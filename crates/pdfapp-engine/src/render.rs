@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
-use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
+use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
 
 use crate::open;
 
@@ -95,7 +95,16 @@ impl Renderer {
         if page >= count {
             return Err(pages::out_of_range(page + 1, count));
         }
-        let page = document.pages().get(page as _).map_err(failed)?;
+        let index = page as _;
+        let mut page = document.pages().get(index).map_err(failed)?;
+        // A crop box outside the page leaves nothing to show for PDFium. Like the other
+        // readers, and as the size of the page is told, show the whole page then.
+        if page.width().value <= 0.0 || page.height().value <= 0.0 {
+            let everything = PdfRect::new_from_values(-1e6, -1e6, 1e6, 1e6);
+            page.boundaries_mut().set_crop(everything).map_err(failed)?;
+            drop(page);
+            page = document.pages().get(index).map_err(failed)?;
+        }
 
         // The size after the rotation of the page.
         let (width, height) = (page.width().value, page.height().value);
@@ -143,7 +152,7 @@ impl Renderer {
             // Closed first, so that there are never two in memory.
             self.open = None;
             self.open = Some(OpenDocument {
-                document: open::pdfium(library()?, input)?,
+                document: load(input)?,
                 input: input.clone(),
                 version,
             });
@@ -160,6 +169,26 @@ impl Renderer {
     pub fn close(&mut self) {
         self.open = None;
     }
+}
+
+/// Opens a document for drawing. PDFium refuses some protections that are valid, such as one
+/// that encrypts the pictures but not the texts, and says that the password is wrong: qpdf
+/// then opens it, and PDFium gets it without protection, in memory.
+fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
+    let library = library()?;
+    let refused = match open::pdfium(library, input) {
+        Err(error) if error.code == ErrorCode::WrongPassword => error,
+        other => return other,
+    };
+    let Ok(pdf) = open::pdf(input) else {
+        return Err(refused);
+    };
+    let mut writer = pdf.writer();
+    writer.preserve_encryption(false);
+    let bytes = writer.write_to_memory().map_err(|_| refused.clone())?;
+    library
+        .load_pdf_from_byte_vec(bytes, None)
+        .map_err(|_| refused)
 }
 
 /// The library, loaded the first time it is needed: most tools do without it.

@@ -17,7 +17,7 @@ use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
 use crate::open::{self, qpdf_error};
 
 /// Larger images are refused: a few bytes of a hostile file can ask for gigabytes of memory.
-const MAX_PIXELS: u64 = 200_000_000;
+pub(crate) const MAX_PIXELS: u64 = 200_000_000;
 
 /// The resolution of an image that does not tell its own, or tells a silly one.
 const DEFAULT_DPI: f64 = 96.0;
@@ -103,6 +103,13 @@ pub(crate) fn jpeg_info(bytes: &[u8]) -> Option<JpegInfo> {
         channels: header.components,
         profile: header.profile(),
     })
+}
+
+/// Width and height of a JPEG that has its pixels but not the end marker: it may be whole,
+/// or cut short.
+pub(crate) fn jpeg_without_end(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (header, ends) = jpeg::segments(bytes).ok()?;
+    (!ends && bytes.starts_with(&[0xff, 0xd8])).then_some((header.width, header.height))
 }
 
 /// The same JPEG, carrying this ICC profile instead of its own. The pixels are not touched.

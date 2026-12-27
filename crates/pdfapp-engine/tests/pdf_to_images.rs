@@ -830,3 +830,219 @@ fn a_damaged_document_is_told_about() {
         assert_eq!(ran.unwrap().notices, [Notice::OriginalDamaged]);
     }
 }
+
+#[test]
+fn short_filter_names_are_understood() {
+    let photo = jpeg(16, 16, ColorType::Rgb, &quarters(16, 16));
+    let mut builder = PdfBuilder::new();
+    let objects = [
+        image(
+            &mut builder,
+            (16, 16),
+            &format!("{RGB8} /Filter /Fl"),
+            &zlib(&quarters(16, 16)),
+        ),
+        image(
+            &mut builder,
+            (16, 16),
+            &format!("{RGB8} /Filter /DCT"),
+            &photo,
+        ),
+    ];
+    let (_bench, ran) = convert(builder.page(showing(&objects)).build(), embedded());
+    let ran = ran.unwrap();
+    assert_eq!(ran.notices, []);
+    assert!(fs::read(&ran.files[1].1).unwrap() == photo);
+}
+
+#[test]
+fn a_whole_jpeg_without_its_end_marker_is_accepted() {
+    let photo = jpeg(64, 64, ColorType::Rgb, &quarters(64, 64));
+    let mut builder = PdfBuilder::new();
+    let object = image(
+        &mut builder,
+        (64, 64),
+        &format!("{RGB8} /Filter /DCTDecode"),
+        &photo[..photo.len() - 2],
+    );
+    let (_bench, ran) = convert(builder.page(showing(&[object])).build(), embedded());
+    let ran = ran.unwrap();
+    assert_eq!(ran.notices, []);
+    for (actual, expected) in read_picture(ran.only()).quarters().iter().zip(QUARTERS) {
+        assert_close(actual, expected);
+    }
+}
+
+/// A picture as it would be seen, whatever its format.
+fn read_picture(path: &std::path::Path) -> Picture {
+    if path.extension().unwrap() == "png" {
+        return read_png(path);
+    }
+    let bench = Bench::new();
+    let back = bench
+        .run(
+            ToolId::ImagesToPdf,
+            &[InputFile::new(path)],
+            Options::new().with("page-size", "image"),
+        )
+        .unwrap();
+    let (width, height, _) = jpeg_facts(path);
+    let bitmap = pdfapp_engine::Renderer::new()
+        .render(&InputFile::new(back.only()), 0, width.max(height))
+        .unwrap();
+    Picture {
+        width: bitmap.width,
+        height: bitmap.height,
+        color: None,
+        rgba: bitmap.rgba,
+        dpi: None,
+    }
+}
+
+/// As in a test document of pdf.js: the size in the document is not that of the JPEG.
+#[test]
+fn a_jpeg_of_another_size_than_declared_is_drawn() {
+    let dot = jpeg(1, 1, ColorType::Rgb, &RED);
+    let hex: String = dot.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut builder = PdfBuilder::new();
+    let objects = [
+        image(
+            &mut builder,
+            (20, 10),
+            &format!("{RGB8} /Filter /DCTDecode"),
+            &dot,
+        ),
+        image(
+            &mut builder,
+            (20, 10),
+            &format!("{RGB8} /Filter [/ASCIIHexDecode /DCTDecode] /DecodeParms []"),
+            format!("{hex}>").as_bytes(),
+        ),
+    ];
+    let (_bench, ran) = convert(builder.page(showing(&objects)).build(), embedded());
+    let ran = ran.unwrap();
+    assert_eq!(ran.files.len(), 2);
+    for (_, path) in &ran.files {
+        let picture = read_picture(path);
+        assert_eq!((picture.width, picture.height), (20, 10));
+        assert_close(&picture.at(10, 5), RED);
+    }
+}
+
+#[test]
+fn the_reason_for_extracting_nothing_is_the_true_one() {
+    let reason = |size, entries: &str, data: &[u8]| {
+        let mut builder = PdfBuilder::new();
+        let object = image(&mut builder, size, entries, data);
+        let (_bench, ran) = convert(builder.page(showing(&[object])).build(), embedded());
+        ran.unwrap_err().code
+    };
+    assert_eq!(
+        reason((100_000, 100_000), GRAY8, &[0]),
+        ErrorCode::OutOfMemory
+    );
+    let odd = "/ColorSpace /Elsewhere /BitsPerComponent 8";
+    assert_eq!(reason((2, 2), odd, &[0; 4]), ErrorCode::UnsupportedPdf);
+    let filter = format!("{GRAY8} /Filter /MadeUpDecode");
+    assert_eq!(reason((2, 2), &filter, b"????"), ErrorCode::UnsupportedPdf);
+    assert_eq!(reason((2, 2), GRAY8, &[0]), ErrorCode::DamagedImage);
+}
+
+/// Larger than what can be drawn, as the app itself makes from a large PNG.
+#[test]
+fn a_very_large_image_made_from_a_png_comes_back() {
+    let (width, height) = (17_000, 40);
+    for (color, samples) in [
+        (png::ColorType::Rgba, vec![200, 10, 20, 90]),
+        (png::ColorType::Grayscale, vec![77]),
+    ] {
+        let bench = Bench::new();
+        let png = Png::new(width, height, color, 8).pixels(|x, y| {
+            let mut pixel = samples.clone();
+            pixel[0] = ((x + y * 3) % 251) as u16;
+            pixel
+        });
+        let input = bench.file("a.png", png.build());
+        let pdf = bench
+            .run(ToolId::ImagesToPdf, &[input], Options::new())
+            .unwrap();
+        let ran = run(&bench, InputFile::new(pdf.only()), embedded()).unwrap();
+        let picture = read_png(ran.only());
+        assert_eq!((picture.width, picture.height), (width, height));
+        assert_eq!(picture.color, Some(color));
+        for (x, y) in [(0, 0), (16_999, 39), (1234, 17)] {
+            let level = ((x + y * 3) % 251) as u8;
+            let expected = if color == png::ColorType::Rgba {
+                [level, 10, 20, 90]
+            } else {
+                [level, level, level, 255]
+            };
+            assert_eq!(picture.at(x, y), expected);
+        }
+    }
+}
+
+/// PDFium refuses a protection that leaves the texts readable and says that the password is
+/// wrong; qpdf opens it.
+#[test]
+fn a_protection_that_only_qpdf_reads_is_drawn() {
+    use qpdf::{EncryptionParams, EncryptionParamsR4, PrintPermission, QPdf};
+
+    let source = QPdf::read_from_memory(numbered(1)).unwrap();
+    let mut writer = source.writer();
+    writer.encryption_params(EncryptionParams::R4(EncryptionParamsR4 {
+        user_password: "secret".into(),
+        owner_password: "owner".into(),
+        allow_accessibility: true,
+        allow_extract: true,
+        allow_assemble: true,
+        allow_annotate_and_form: true,
+        allow_form_filling: true,
+        allow_modify_other: true,
+        allow_print: PrintPermission::Full,
+        encrypt_metadata: false,
+        use_aes: true,
+    }));
+    let mut bytes = writer.write_to_memory().unwrap();
+    // Strings in clear, pictures and page contents encrypted. The dictionary grows by three
+    // bytes, so the position of the table after it moves as well.
+    let find = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).rposition(|w| w == what);
+    let at = find(&bytes, b"/StrF /StdCF").expect("qpdf names the string filter") + 6;
+    bytes.splice(at..at + 6, *b"/Identity");
+    let start = find(&bytes, b"startxref\n").unwrap() + 10;
+    let end = start + bytes[start..].iter().position(|&b| b == b'\n').unwrap();
+    let table: usize = std::str::from_utf8(&bytes[start..end])
+        .unwrap()
+        .parse()
+        .unwrap();
+    bytes.splice(start..end, (table + 3).to_string().into_bytes());
+
+    let bench = Bench::new();
+    let mut input = bench.file("a.pdf", bytes);
+    input.password = Some(pdfapp_core::Secret::new("wrong"));
+    let error = run(&bench, input.clone(), Options::new()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::WrongPassword);
+    input.password = Some(pdfapp_core::Secret::new("secret"));
+    let ran = run(&bench, input, Options::new()).unwrap();
+    assert_eq!(ran.notices, []);
+    let (width, height, _) = jpeg_facts(ran.only());
+    assert_eq!((width, height), (1240, 1754));
+}
+
+#[test]
+fn a_crop_box_outside_the_page_shows_the_whole_page() {
+    let pdf = PdfBuilder::new()
+        .page(
+            Page::new("")
+                .size(72, 144)
+                .entry("/CropBox [72 144 200 200]")
+                .draw("1 0 0 rg 0 0 72 72 re f"),
+        )
+        .inherited("")
+        .build();
+    let (_bench, ran) = convert(pdf, pages("png", "150"));
+    let picture = read_png(ran.unwrap().only());
+    assert_eq!((picture.width, picture.height), (150, 300));
+    assert_close(&picture.at(75, 225), [255, 0, 0]);
+    assert_close(&picture.at(75, 75), WHITE);
+}
