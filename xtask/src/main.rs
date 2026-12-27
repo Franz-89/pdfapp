@@ -14,10 +14,6 @@ use pdfapp_core::ToolId;
 /// The tools that may still answer "not implemented". Remove one when it arrives: from then on
 /// that answer is a failure.
 pub const NOT_YET: &[ToolId] = &[
-    ToolId::Merge,
-    ToolId::Split,
-    ToolId::Organize,
-    ToolId::Extract,
     ToolId::Compress,
     ToolId::Protect,
     ToolId::Unlock,

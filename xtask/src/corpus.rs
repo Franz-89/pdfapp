@@ -168,6 +168,7 @@ mod tests {
             "indesign",
             "chrome",
             "forms",
+            "dynamic-form",
             "signed",
             "encrypted",
             "rtl",
