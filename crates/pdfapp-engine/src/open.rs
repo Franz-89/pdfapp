@@ -35,15 +35,37 @@ pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
         return Err(PdfError::new(ErrorCode::NotAPdf, "no %PDF- header"));
     }
     // An empty password is what qpdf tries by itself.
-    let password = input.password.as_ref().map(|p| p.reveal());
-    let opened = match password {
+    with_password(input, wrong_for_qpdf, |password| match password {
         Some(password) => QPdf::read_encrypted(&input.path, password),
         None => QPdf::read(&input.path),
-    };
-    opened.map_err(|error| match error.error_code() {
-        QPdfErrorCode::InvalidPassword => password_error(input),
-        _ => qpdf_error(&error),
     })
+    .map_err(|error| opening_error(input, &error))
+}
+
+/// Like [`damaged_pdf`], for the bytes of the file, possibly changed to make it readable.
+pub fn from_memory(input: &InputFile, bytes: &[u8]) -> Result<QPdf, PdfError> {
+    with_password(input, wrong_for_qpdf, |password| match password {
+        Some(password) => QPdf::read_from_memory_encrypted(bytes, password),
+        None => QPdf::read_from_memory(bytes),
+    })
+    .map_err(|error| opening_error(input, &error))
+}
+
+/// Whether a document that opens with the password of the person would not open without it.
+pub fn needs_password(input: &InputFile) -> bool {
+    QPdf::read(&input.path).is_err_and(|error| wrong_for_qpdf(&error))
+}
+
+fn wrong_for_qpdf(error: &QPdfError) -> bool {
+    error.error_code() == QPdfErrorCode::InvalidPassword
+}
+
+fn opening_error(input: &InputFile, error: &QPdfError) -> PdfError {
+    if wrong_for_qpdf(error) {
+        password_error(input)
+    } else {
+        qpdf_error(error)
+    }
 }
 
 /// Opens a PDF to draw it.
@@ -53,19 +75,91 @@ pub fn pdfium<'a>(library: &'a Pdfium, input: &InputFile) -> Result<PdfDocument<
     static LOADING: Mutex<()> = Mutex::new(());
     let _guard = LOADING.lock().unwrap_or_else(|error| error.into_inner());
 
-    let file = file(input)?;
+    let wrong = |error: &PdfiumError| {
+        matches!(
+            error,
+            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
+        )
+    };
+    // Checked once here, so that a failure to reopen it below cannot be anything unusual.
+    let mut first = Some(file(input)?);
+    with_password(input, wrong, |password| {
+        let file = match first.take() {
+            Some(file) => file,
+            None => File::open(&input.path).map_err(PdfiumError::IoError)?,
+        };
+        library.load_pdf_from_reader(file, password)
+    })
+    .map_err(|error| match error {
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+            password_error(input)
+        }
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => {
+            PdfError::new(ErrorCode::UnsupportedPdf, "PDFium: security handler")
+        }
+        _ => PdfError::new(ErrorCode::DamagedPdf, format!("PDFium: {error:?}")),
+    })
+}
+
+/// Tries the password as typed, then written the way older programs wrote it.
+///
+/// AES-256 takes UTF-8, but RC4 and AES-128 take bytes: PDFDocEncoding by the standard, the
+/// Windows code page for some programs. A reader cannot know which before opening. These are
+/// spellings of the one password given, not guesses.
+fn with_password<T, E>(
+    input: &InputFile,
+    wrong: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut(Option<&str>) -> Result<T, E>,
+) -> Result<T, E> {
     let password = input.password.as_ref().map(|p| p.reveal());
-    library
-        .load_pdf_from_reader(file, password)
-        .map_err(|error| match error {
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
-                password_error(input)
-            }
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => {
-                PdfError::new(ErrorCode::UnsupportedPdf, "PDFium: security handler")
-            }
-            _ => PdfError::new(ErrorCode::DamagedPdf, format!("PDFium: {error:?}")),
-        })
+    let mut result = attempt(password);
+    let Some(password) = password else {
+        return result;
+    };
+    for bytes in legacy_spellings(password) {
+        if !result.as_ref().is_err_and(&wrong) {
+            break;
+        }
+        // SAFETY: not UTF-8, against the rule of `str`. Both libraries ask for a `&str` only
+        // to copy its bytes into a C string (`CString::new`), which reads no characters, and
+        // the text goes nowhere else.
+        let bytes = unsafe { std::str::from_utf8_unchecked(&bytes) };
+        result = attempt(Some(bytes));
+    }
+    result
+}
+
+/// The password in PDFDocEncoding and in Windows-1252, when they can write it and differ from
+/// UTF-8.
+fn legacy_spellings(password: &str) -> Vec<Vec<u8>> {
+    /// The characters from byte 0x80 on; `\0` where there is none.
+    const PDF_DOC: &str = "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\0€";
+    const WINDOWS: &str = "€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ\u{a0}";
+
+    let mut spellings: Vec<Vec<u8>> = Vec::new();
+    if password.is_ascii() {
+        return spellings;
+    }
+    for table in [PDF_DOC, WINDOWS] {
+        let bytes: Option<Vec<u8>> = password
+            .chars()
+            .map(|c| match c {
+                '\0' => None,
+                c if c.is_ascii() => Some(c as u8),
+                c => match table.chars().position(|other| other == c) {
+                    Some(index) => u8::try_from(0x80 + index).ok(),
+                    // Above the table both are Latin-1.
+                    None => u8::try_from(u32::from(c)).ok().filter(|&b| b > 0xa0),
+                },
+            })
+            .collect();
+        if let Some(bytes) = bytes
+            && !spellings.contains(&bytes)
+        {
+            spellings.push(bytes);
+        }
+    }
+    spellings
 }
 
 fn password_error(input: &InputFile) -> PdfError {
