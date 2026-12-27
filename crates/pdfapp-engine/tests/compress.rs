@@ -3,14 +3,23 @@
 mod common;
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use common::{Bench, Ran};
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 use jpeg_encoder::{ColorType, Encoder};
-use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdfapp_core::{InputFile, Notice, OptionValue, Options, ToolId};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, open};
 use qpdf::{QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel};
+
+fn compress_to_vec_zlib(data: &[u8], level: u32) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
 
 /// The same numbers at every run.
 struct Noise(u32);
@@ -386,7 +395,11 @@ fn images_that_are_not_plain_rgb_or_gray_are_not_touched() {
         assert_eq!((after.width, after.height), (400, 400), "{rest}");
         // Lossless data may be compressed harder, but says the same.
         if after.data != before {
-            let unpack = |data: &[u8]| miniz_oxide::inflate::decompress_to_vec_zlib(data).unwrap();
+            let unpack = |data: &[u8]| {
+                let mut out = Vec::new();
+                ZlibDecoder::new(data).read_to_end(&mut out).unwrap();
+                out
+            };
             assert_eq!(after.filter, "/FlateDecode", "{rest}");
             assert_eq!(unpack(&after.data), unpack(&before), "{rest}");
         }

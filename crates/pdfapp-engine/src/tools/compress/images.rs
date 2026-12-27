@@ -5,12 +5,14 @@
 //! decoded pixels of a long scan are never all in memory.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use jpeg_encoder::{ColorType, Encoder};
-use miniz_oxide::deflate::compress_to_vec_zlib;
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
 };
@@ -310,7 +312,7 @@ fn encode(image: &Candidate, bytes: Vec<u8>, level: Level) -> Option<Encoded> {
     };
 
     let (data, filter) = if drawing {
-        (compress_to_vec_zlib(&pixels, 8), "/FlateDecode")
+        (deflate(&pixels)?, "/FlateDecode")
     } else {
         (
             encode_jpeg(&pixels, width, height, image.channels, level)?,
@@ -436,7 +438,7 @@ pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>)
         let smaller: Vec<(Id, Vec<u8>)> = group
             .into_par_iter()
             .filter_map(|(id, stored, data)| {
-                let again = compress_to_vec_zlib(&data, 8);
+                let again = deflate(&data)?;
                 (again.len() < stored).then_some((id, again))
             })
             .collect();
@@ -446,6 +448,12 @@ pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>)
             }
         }
     }
+}
+
+fn deflate(data: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(8));
+    encoder.write_all(data).ok()?;
+    encoder.finish().ok()
 }
 
 /// The stored size and the content of a stream compressed with Flate only.
