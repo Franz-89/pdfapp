@@ -22,7 +22,16 @@ fn main() {
             }
             Request::Render { input, max_px, .. } => {
                 misbehave(&input.path);
+                if stem(&input.path) == "slow" {
+                    thread::sleep(Duration::from_millis(500));
+                }
                 let pixels = vec![7; if stem(&input.path) == "short" { 3 } else { 16 }];
+                let pixels = if stem(&input.path).starts_with("who") || stem(&input.path) == "slow"
+                {
+                    process::id().to_le_bytes().repeat(4)
+                } else {
+                    pixels
+                };
                 answer(
                     &Response::Bitmap {
                         width: 2,
@@ -63,6 +72,7 @@ fn info(path: &Path) -> DocInfo {
         pages: vec![size; pages],
         encrypted: false,
         restricted: false,
+        damaged: false,
         signed: false,
         pdfa: false,
         tagged: false,

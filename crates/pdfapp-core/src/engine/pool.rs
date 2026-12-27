@@ -34,6 +34,15 @@ struct State {
     idle: Vec<Worker>,
     busy: usize,
     interactive_waiting: usize,
+    next_view: u64,
+    /// The files that busy workers are drawing, by lease.
+    views: HashMap<u64, View>,
+}
+
+struct View {
+    file: PathBuf,
+    /// Asked to let the file go: the worker ends as soon as it has answered.
+    released: bool,
 }
 
 impl Pool {
@@ -86,6 +95,16 @@ impl Pool {
             return Ok(None);
         }
         state.busy += 1;
+        let view = file.map(|file| {
+            state.next_view += 1;
+            let id = state.next_view;
+            let view = View {
+                file: file.to_owned(),
+                released: false,
+            };
+            state.views.insert(id, view);
+            id
+        });
         let mut dead = Vec::new();
         let ready = loop {
             let index = file
@@ -108,12 +127,29 @@ impl Pool {
         let mut lease = Lease {
             pool: self.clone(),
             worker: ready,
+            view,
             broken: false,
         };
         if lease.worker.is_none() {
             lease.worker = Some(Worker::spawn(&self.program)?);
         }
         Ok(Some(lease))
+    }
+
+    /// Closes the file, or every file in the folder, wherever a worker keeps it open.
+    pub fn release(&self, path: &Path) {
+        let mut state = lock(&self.state);
+        for view in state.views.values_mut() {
+            view.released |= view.file.starts_with(path);
+        }
+        let holds = |worker: &mut Worker| {
+            let file = worker.last_file.as_ref();
+            file.is_some_and(|file| file.starts_with(path))
+        };
+        let released: Vec<Worker> = state.idle.extract_if(.., holds).collect();
+        drop(state);
+        // Waits for the processes to end, so the files are closed when this returns.
+        drop(released);
     }
 
     /// Makes whoever waits for a worker look at its cancel token again.
@@ -128,6 +164,7 @@ impl Pool {
 pub struct Lease {
     pool: Arc<Pool>,
     worker: Option<Worker>,
+    view: Option<u64>,
     broken: bool,
 }
 
@@ -140,10 +177,12 @@ impl Lease {
         on_progress: impl FnMut(u32, u32),
     ) -> Result<(Response, Vec<u8>), PdfError> {
         let worker = self.worker.as_mut().expect("a lease has a worker");
-        worker.last_file = match request {
-            Request::Inspect { input } | Request::Render { input, .. } => Some(input.path.clone()),
-            Request::Run(_) => None,
-        };
+        match request {
+            Request::Render { input, .. } => worker.last_file = Some(input.path.clone()),
+            Request::Run(_) => worker.last_file = None,
+            // Does not change what is open for drawing.
+            Request::Inspect { .. } => {}
+        }
         match worker.ask(request, limit, on_progress) {
             Ok((Response::Failed(error), _)) => Err(error),
             Ok(answer) => Ok(answer),
@@ -181,7 +220,10 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut worker = self.worker.take();
-        if self.broken {
+        let view = self
+            .view
+            .and_then(|view| lock(&self.pool.state).views.remove(&view));
+        if self.broken || view.is_some_and(|view| view.released) {
             // Ends the process before giving the place back, so there are never too many.
             drop(worker.take());
         }

@@ -19,6 +19,7 @@ struct Archive {
     sha256: &'static str,
     /// Where the library is inside the archive.
     library: &'static str,
+    library_sha256: &'static str,
 }
 
 const ARCHIVES: &[Archive] = &[
@@ -28,6 +29,7 @@ const ARCHIVES: &[Archive] = &[
         file: "pdfium-mac-univ.tgz",
         sha256: "e22a14f8bc8e4f735d1884f003d080da5bb61a1af7d23b6a899f9951a6a8dec0",
         library: "lib/libpdfium.dylib",
+        library_sha256: "f3ea692bddbf214df1ca8ed57fda5f83dcce7785701e5c4d4caf9d36dc5e528a",
     },
     Archive {
         os: "windows",
@@ -35,6 +37,7 @@ const ARCHIVES: &[Archive] = &[
         file: "pdfium-win-x64.tgz",
         sha256: "87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa",
         library: "bin/pdfium.dll",
+        library_sha256: "1e87882fd4e480fc1ced12d6fb5c1b39f0d920f00a228832422cc8bbc128cb8f",
     },
     Archive {
         os: "windows",
@@ -42,6 +45,7 @@ const ARCHIVES: &[Archive] = &[
         file: "pdfium-win-arm64.tgz",
         sha256: "30d2aa5c8f29a75bb3cb4c722c41231b4c81eb0712125f1fc36a19d08e6d5fe9",
         library: "bin/pdfium.dll",
+        library_sha256: "e21ee49ce64907a8235ae7b26f16b6c8c9a0b2dd48f152c8059ce6bb6acb636b",
     },
     Archive {
         os: "linux",
@@ -49,6 +53,7 @@ const ARCHIVES: &[Archive] = &[
         file: "pdfium-linux-x64.tgz",
         sha256: "c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8",
         library: "lib/libpdfium.so",
+        library_sha256: "340067b494c56e33cd99e952cb0f35e34b66e2bc5a92681b877ea3a54162c931",
     },
     Archive {
         os: "linux",
@@ -56,6 +61,7 @@ const ARCHIVES: &[Archive] = &[
         file: "pdfium-linux-arm64.tgz",
         sha256: "2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842",
         library: "lib/libpdfium.so",
+        library_sha256: "c85910b59a09720fa57cc292917fd6582901d17f62372f6a2ebc82eb09513b2e",
     },
 ];
 
@@ -80,7 +86,7 @@ pub fn fetch() -> Result<(), String> {
     let library = dest.join(Path::new(archive.library).file_name().expect("a file"));
     let stamp = dest.join("VERSION");
     let version = format!("{RELEASE} {}", archive.sha256);
-    if library.is_file() && fs::read_to_string(&stamp).is_ok_and(|text| text.trim() == version) {
+    if is_installed(archive, &library, &stamp, &version) {
         println!("PDFium {RELEASE} is already in {}", dest.display());
         return Ok(());
     }
@@ -92,6 +98,13 @@ pub fn fetch() -> Result<(), String> {
     result?;
     println!("PDFium {RELEASE} is in {}", dest.display());
     Ok(())
+}
+
+/// Looks at the library itself, not only at the note beside it: the folder may come from a
+/// cache, and the workers run what is in it.
+fn is_installed(archive: &Archive, library: &Path, stamp: &Path, version: &str) -> bool {
+    fs::read_to_string(stamp).is_ok_and(|text| text.trim() == version)
+        && fs::read(library).is_ok_and(|bytes| sha256_hex(&bytes) == archive.library_sha256)
 }
 
 fn download_and_unpack(archive: &Archive, work: &Path) -> Result<PathBuf, String> {
@@ -145,6 +158,13 @@ fn install(
     }
     fs::create_dir_all(dest).map_err(context)?;
     let library = unpacked.join(archive.library);
+    let actual = sha256_hex(&fs::read(&library).map_err(context)?);
+    if actual != archive.library_sha256 {
+        return Err(format!(
+            "{} has SHA-256 {actual}, expected {}",
+            archive.library, archive.library_sha256
+        ));
+    }
     let name = library.file_name().expect("the library is a file");
     fs::copy(&library, dest.join(name)).map_err(context)?;
     // The app ships these texts together with the library.
@@ -195,6 +215,36 @@ mod tests {
             assert_eq!(archive_for(os, arch).map(|a| a.file), Some(file));
         }
         assert!(archive_for("linux", "riscv64").is_none());
-        assert!(ARCHIVES.iter().all(|archive| archive.sha256.len() == 64));
+        for archive in ARCHIVES {
+            assert_eq!(archive.sha256.len(), 64);
+            assert_eq!(archive.library_sha256.len(), 64);
+        }
+    }
+
+    #[test]
+    fn a_library_that_was_changed_is_not_trusted() {
+        let folder = std::env::temp_dir().join(format!("pdfapp-xtask-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (library, stamp) = (folder.join("library"), folder.join("VERSION"));
+        let archive = Archive {
+            os: "",
+            arch: None,
+            file: "",
+            sha256: "",
+            library: "",
+            // Of "abc".
+            library_sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        let installed = || is_installed(&archive, &library, &stamp, "1");
+        fs::write(&stamp, "1").unwrap();
+        assert!(!installed(), "there is no library");
+        fs::write(&library, "abc").unwrap();
+        assert!(installed());
+        fs::write(&library, "abd").unwrap();
+        assert!(!installed(), "the library was changed");
+        fs::write(&library, "abc").unwrap();
+        fs::write(&stamp, "2").unwrap();
+        assert!(!installed(), "it is another version");
+        fs::remove_dir_all(folder).unwrap();
     }
 }
