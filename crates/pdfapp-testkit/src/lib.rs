@@ -1,0 +1,19 @@
+//! For tests only: writes PDFs in code, so that the repository holds no binary file of unknown
+//! origin, and reads back the results.
+//!
+//! ```
+//! use pdfapp_testkit::{Page, PdfBuilder, numbered};
+//!
+//! let simple = numbered(3); // three A4 pages with "1", "2" and "3" on them
+//! let special = PdfBuilder::new()
+//!     .page(Page::new("landscape").size(842, 595).rotate(90))
+//!     .catalog("/MarkInfo << /Marked true >>")
+//!     .build();
+//! # assert!(simple.starts_with(b"%PDF") && special.starts_with(b"%PDF"));
+//! ```
+
+mod build;
+mod check;
+
+pub use build::{Page, PdfBuilder, RawPdf, numbered};
+pub use check::{Permissions, check, encrypt, labels, open, rotations};

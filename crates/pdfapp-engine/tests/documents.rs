@@ -1,0 +1,228 @@
+//! Opening, inspecting and drawing documents.
+
+mod common;
+
+use common::Bench;
+use pdfapp_core::{ErrorCode, InputFile, Options, PageSize, ToolId, tools};
+use pdfapp_engine::{Renderer, inspect};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, numbered};
+
+fn size(width: f32, height: f32) -> PageSize {
+    PageSize { width, height }
+}
+
+#[test]
+fn sizes_are_those_on_the_screen() {
+    let bench = Bench::new();
+    let pdf = PdfBuilder::new()
+        .inherited("/MediaBox [0 0 300 400]")
+        .page(Page::new("a4"))
+        .page(Page::new("turned").rotate(90))
+        .page(Page::new("inherits").no_size())
+        .page(Page::new("cropped").entry("/CropBox [10 10 110 60]"))
+        .page(
+            Page::new("corners")
+                .no_size()
+                .entry("/MediaBox [200 100 0 0]"),
+        )
+        .page(Page::new("units").size(100, 50).entry("/UserUnit 2"))
+        .page(Page::new("broken").no_size().entry("/MediaBox [0 0]"))
+        .build();
+    let info = inspect(&bench.file("a.pdf", pdf)).unwrap();
+    assert_eq!(
+        info.pages,
+        [
+            size(595.0, 842.0),
+            size(842.0, 595.0),
+            size(300.0, 400.0),
+            size(100.0, 50.0),
+            size(200.0, 100.0),
+            size(200.0, 100.0),
+            size(612.0, 792.0),
+        ]
+    );
+    assert!(!info.encrypted && !info.restricted && !info.signed && !info.pdfa && !info.tagged);
+}
+
+#[test]
+fn protection_is_recognized() {
+    let bench = Bench::new();
+    let info = |user: &str, permissions| {
+        let bytes = encrypt(&numbered(1), user, "owner", permissions);
+        let info = inspect(&bench.file("a.pdf", bytes).with_password(user)).unwrap();
+        (info.encrypted, info.restricted)
+    };
+    assert_eq!(info("user", Permissions::All), (true, false));
+    assert_eq!(info("user", Permissions::None), (true, true));
+    assert_eq!(info("", Permissions::None), (true, true));
+}
+
+#[test]
+fn promises_of_the_document_are_recognized() {
+    let bench = Bench::new();
+    let mut builder = PdfBuilder::new().numbered(1);
+    let metadata = builder.stream(
+        "/Type /Metadata /Subtype /XML",
+        b"<pdfaid:part>2</pdfaid:part>",
+    );
+    let field = builder.object("<< /T (group) /Kids [<< /FT /Sig /T (s) /V << >> >>] >>");
+    let pdf = builder
+        .catalog(&format!(
+            "/Metadata {metadata} 0 R /StructTreeRoot << /Type /StructTreeRoot >> \
+             /AcroForm << /Fields [{field} 0 R] >>"
+        ))
+        .build();
+    let info = inspect(&bench.file("a.pdf", pdf)).unwrap();
+    assert!(info.signed && info.pdfa && info.tagged, "{info:?}");
+
+    let empty = PdfBuilder::new()
+        .numbered(1)
+        .catalog("/AcroForm << /Fields [<< /FT /Sig /T (s) >>] >>")
+        .build();
+    let info = inspect(&bench.file("b.pdf", empty)).unwrap();
+    assert!(!info.signed, "an empty signature field is not a signature");
+}
+
+#[test]
+fn a_field_that_contains_itself_does_not_hang() {
+    let bench = Bench::new();
+    let mut builder = PdfBuilder::new().numbered(1);
+    // The first object added is number 4.
+    let field = builder.object("<< /T (a) /Kids [4 0 R 4 0 R 4 0 R] >>");
+    assert_eq!(field, 4);
+    let pdf = builder.catalog("/AcroForm << /Fields [4 0 R] >>").build();
+    assert!(!inspect(&bench.file("a.pdf", pdf)).unwrap().signed);
+}
+
+#[test]
+fn what_cannot_be_opened_says_why() {
+    let bench = Bench::new();
+    let code = |input: &InputFile| inspect(input).unwrap_err().code;
+    let missing = InputFile::new("/nowhere/a.pdf");
+    assert_eq!(code(&missing), ErrorCode::FileNotFound);
+    assert_eq!(
+        code(&InputFile::new(std::env::temp_dir())),
+        ErrorCode::FileNotReadable
+    );
+    assert_eq!(code(&bench.file("a.pdf", "")), ErrorCode::NotAPdf);
+    assert_eq!(code(&bench.file("b.pdf", "hello")), ErrorCode::NotAPdf);
+    assert_eq!(
+        code(&bench.file("c.pdf", "%PDF-1.7\nhello")),
+        ErrorCode::DamagedPdf
+    );
+    assert_eq!(code(&bench.file("d.pdf", numbered(0))), ErrorCode::EmptyPdf);
+
+    let mut renderer = Renderer::new();
+    let mut draw = |input: &InputFile| renderer.render(input, 0, 10).unwrap_err().code;
+    assert_eq!(draw(&missing), ErrorCode::FileNotFound);
+    assert_eq!(draw(&bench.file("b.pdf", "hello")), ErrorCode::DamagedPdf);
+}
+
+#[test]
+fn a_file_name_can_have_any_character() {
+    let bench = Bench::new();
+    let input = bench.file("perché 日本 'a' %20.pdf", numbered(1));
+    assert_eq!(inspect(&input).unwrap().page_count(), 1);
+    assert!(Renderer::new().render(&input, 0, 10).is_ok());
+    let ran = bench.run(ToolId::Rotate, &[input], Options::new()).unwrap();
+    pdfapp_testkit::check(ran.only(), None);
+}
+
+/// Colours of the pixels at these positions, from 0 to 1.
+fn pixel(bitmap: &pdfapp_core::Bitmap, x: f32, y: f32) -> [u8; 4] {
+    let at = |position: f32, side: u32| ((position * side as f32) as u32).min(side - 1);
+    let index = (at(y, bitmap.height) * bitmap.width + at(x, bitmap.width)) as usize * 4;
+    bitmap.rgba[index..index + 4].try_into().unwrap()
+}
+
+#[test]
+fn pages_are_drawn_upright_and_in_the_right_colours() {
+    let bench = Bench::new();
+    // The top left quarter is red.
+    let red = "1 0 0 rg 0 100 50 100 re f";
+    let pdf = PdfBuilder::new()
+        .page(Page::new("").size(100, 200).draw(red))
+        .page(Page::new("").size(100, 200).draw(red).rotate(90))
+        .build();
+    let input = bench.file("a.pdf", pdf);
+    let mut renderer = Renderer::new();
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const WHITE: [u8; 4] = [255; 4];
+
+    let page = renderer.render(&input, 0, 300).unwrap();
+    assert_eq!((page.width, page.height), (150, 300));
+    assert_eq!(page.rgba.len(), 150 * 300 * 4);
+    assert_eq!(pixel(&page, 0.25, 0.25), RED);
+    assert_eq!(pixel(&page, 0.75, 0.25), WHITE);
+    assert_eq!(pixel(&page, 0.25, 0.75), WHITE);
+
+    let turned = renderer.render(&input, 1, 300).unwrap();
+    assert_eq!((turned.width, turned.height), (300, 150));
+    assert_eq!(pixel(&turned, 0.75, 0.25), RED);
+    assert_eq!(pixel(&turned, 0.25, 0.25), WHITE);
+
+    let dpi = renderer.render_at_dpi(&input, 0, 144).unwrap();
+    assert_eq!((dpi.width, dpi.height), (200, 400));
+
+    assert_eq!(
+        renderer.render(&input, 2, 300).unwrap_err().args,
+        ["3", "2"]
+    );
+    assert_eq!(
+        renderer.render(&input, 0, 100_000).unwrap_err().code,
+        ErrorCode::RenderFailed
+    );
+    assert!(renderer.render(&input, 0, 0).is_ok());
+}
+
+#[test]
+fn protected_documents_are_drawn_with_their_password() {
+    let bench = Bench::new();
+    let bytes = encrypt(&numbered(1), "user", "owner", Permissions::None);
+    let input = bench.file("a.pdf", bytes);
+    let mut renderer = Renderer::new();
+    let mut draw = |input: &InputFile| renderer.render(input, 0, 50).map_err(|error| error.code);
+    assert_eq!(draw(&input), Err(ErrorCode::PasswordRequired));
+    let wrong = input.clone().with_password("wrong");
+    assert_eq!(draw(&wrong), Err(ErrorCode::WrongPassword));
+    let right = input.clone().with_password("user");
+    assert!(draw(&right).is_ok());
+    assert_eq!(
+        draw(&input),
+        Err(ErrorCode::PasswordRequired),
+        "the open document is not for who has no password"
+    );
+}
+
+#[test]
+fn a_document_changed_on_disk_is_drawn_again() {
+    let bench = Bench::new();
+    let page = |draw: &str| {
+        let page = Page::new("").size(100, 100).draw(draw);
+        PdfBuilder::new().page(page).build()
+    };
+    let mut renderer = Renderer::new();
+    let input = bench.file("a.pdf", page(""));
+    let before = renderer.render(&input, 0, 10).unwrap();
+    bench.file("a.pdf", page("0 0 1 rg 0 0 100 100 re f"));
+    let after = renderer.render(&input, 0, 10).unwrap();
+    assert_ne!(before, after);
+}
+
+#[test]
+fn every_tool_answers() {
+    let bench = Bench::new();
+    let input = bench.file("a.pdf", "not a pdf");
+    for spec in tools() {
+        let mut options = Options::new();
+        for option in spec.options.iter().filter(|option| option.required) {
+            let value = match option.key {
+                "new-password" => "x",
+                _ => "1",
+            };
+            options.set(option.key, option.kind.parse(value).unwrap());
+        }
+        let result = bench.run(spec.id, std::slice::from_ref(&input), options);
+        assert!(result.is_err(), "{} accepted a text", spec.id);
+    }
+}
