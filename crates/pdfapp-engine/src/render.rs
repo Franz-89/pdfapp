@@ -1,0 +1,187 @@
+//! Drawing pages with PDFium.
+
+use std::env;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::SystemTime;
+
+use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
+use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
+
+use crate::open;
+
+/// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
+const MAX_SIDE: u32 = 16_384;
+
+/// Folder of the PDFium library, before every other place.
+const FOLDER_VARIABLE: &str = "PDFAPP_PDFIUM_DIR";
+
+/// Draws pages and keeps the last document open: people look at many pages of the same one.
+#[derive(Default)]
+pub struct Renderer {
+    open: Option<OpenDocument>,
+}
+
+struct OpenDocument {
+    input: InputFile,
+    /// To notice that the file has changed.
+    version: Option<(u64, SystemTime)>,
+    document: PdfDocument<'static>,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Draws a page, 0-based, on white, with its annotations and form fields. The longest side
+    /// has `max_px` pixels.
+    pub fn render(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        max_px: u32,
+    ) -> Result<Bitmap, PdfError> {
+        self.draw(input, page, |width, height| {
+            max_px as f32 / width.max(height)
+        })
+    }
+
+    /// Draws a page, 0-based, at this resolution.
+    pub fn render_at_dpi(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        dpi: u32,
+    ) -> Result<Bitmap, PdfError> {
+        self.draw(input, page, |_, _| dpi as f32 / 72.0)
+    }
+
+    fn draw(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        scale: impl FnOnce(f32, f32) -> f32,
+    ) -> Result<Bitmap, PdfError> {
+        let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
+
+        let document = self.document(input)?;
+        let count = document.pages().len() as u32;
+        if page >= count {
+            return Err(pages::out_of_range(page + 1, count));
+        }
+        let page = document.pages().get(page as _).map_err(failed)?;
+
+        // The size after the rotation of the page.
+        let (width, height) = (page.width().value, page.height().value);
+        let scale = scale(width, height);
+        let side = |points: f32| (points * scale).round().max(1.0);
+        let (width, height) = (side(width), side(height));
+        if !(width <= MAX_SIDE as f32 && height <= MAX_SIDE as f32) {
+            return Err(PdfError::new(
+                ErrorCode::RenderFailed,
+                format!("{width} x {height} pixels are too many"),
+            ));
+        }
+        let config = PdfRenderConfig::new().set_fixed_size(width as _, height as _);
+        let bitmap = page.render_with_config(&config).map_err(failed)?;
+        let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
+        let mut rgba = bitmap.as_rgba_bytes();
+        if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+            return Err(PdfError::new(
+                ErrorCode::RenderFailed,
+                "an unexpected pixel format",
+            ));
+        }
+        // The page is on white, so nothing is transparent. PDFium leaves the fourth byte at 0
+        // in some formats.
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        Ok(Bitmap {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    fn document(&mut self, input: &InputFile) -> Result<&PdfDocument<'static>, PdfError> {
+        let version = input
+            .path
+            .metadata()
+            .ok()
+            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+        let same = |open: &OpenDocument| {
+            version.is_some() && open.version == version && open.input == *input
+        };
+        if !self.open.as_ref().is_some_and(same) {
+            // Closed first, so that there are never two in memory.
+            self.open = None;
+            self.open = Some(OpenDocument {
+                document: open::pdfium(library()?, input)?,
+                input: input.clone(),
+                version,
+            });
+        }
+        Ok(&self.open.as_ref().expect("just opened").document)
+    }
+
+    /// Whether a document is kept open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Closes the document, to free the memory and the file.
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+}
+
+/// The library, loaded the first time it is needed: most tools do without it.
+fn library() -> Result<&'static Pdfium, PdfError> {
+    static LIBRARY: OnceLock<Pdfium> = OnceLock::new();
+    if let Some(library) = LIBRARY.get() {
+        return Ok(library);
+    }
+    let unavailable = |detail| PdfError::new(ErrorCode::RendererUnavailable, detail);
+    let name = Pdfium::pdfium_platform_library_name();
+    let folders = library_folders();
+    let path = folders
+        .iter()
+        .map(|folder| folder.join(&name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            unavailable(format!(
+                "no {} in {folders:?}. While developing, run: cargo xtask fetch-pdfium",
+                name.display()
+            ))
+        })?;
+    let bindings = Pdfium::bind_to_library(&path)
+        .map_err(|error| unavailable(format!("{}: {error:?}", path.display())))?;
+    Ok(LIBRARY.get_or_init(|| Pdfium::new(bindings)))
+}
+
+fn library_folders() -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = env::var_os(FOLDER_VARIABLE)
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    let program = env::current_exe().and_then(|program| program.canonicalize());
+    let Ok(program) = program else {
+        return folders;
+    };
+    if let Some(folder) = program.parent() {
+        folders.push(folder.to_owned());
+        // Inside a Mac app.
+        folders.push(folder.join("../Frameworks"));
+    }
+    // While developing, the program is somewhere inside `target`, beside `vendor`. An
+    // installed program is not, so it does not go looking around the disk.
+    let target = program
+        .ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name == "target"));
+    if let Some(repository) = target.and_then(|target| target.parent()) {
+        folders.push(repository.join("vendor/pdfium"));
+    }
+    folders
+}

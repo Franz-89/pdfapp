@@ -1,0 +1,214 @@
+//! The command as people use it, with the real worker.
+//!
+//! The worker is another package: run the tests of the whole workspace to build it.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use pdfapp_testkit::{Permissions, encrypt, labels, numbered, rotations};
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct Desk(TempDir);
+
+struct Said {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+impl Desk {
+    fn new() -> Desk {
+        let program = Path::new(env!("CARGO_BIN_EXE_pdfapp"));
+        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+        assert!(
+            program.with_file_name(worker).is_file(),
+            "the worker is not built: run cargo build -p pdfapp-worker, or cargo test --workspace"
+        );
+        Desk(tempfile::tempdir().unwrap())
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
+        fs::write(self.at(name), bytes).unwrap();
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.0.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Runs the command in the folder, in English, with this standard input.
+    fn run(&self, args: &str, input: &str) -> Said {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pdfapp"))
+            .args(["--lang", "en"])
+            .args(args.split_whitespace())
+            .current_dir(self.0.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It may not read it.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        Said {
+            code: output.status.code().unwrap(),
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+}
+
+#[test]
+fn rotate_two_files() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(3));
+    desk.write("b.pdf", numbered(1));
+    let said = desk.run("rotate --angle 270 --pages 1 a.pdf b.pdf", "");
+    assert_eq!(said.code, 0, "{}", said.err);
+    assert_eq!(said.err, "");
+    assert!(said.out.contains("a.pdf -> a-rotated.pdf"), "{}", said.out);
+    assert_eq!(rotations(&desk.at("a-rotated.pdf"), None), [270, 0, 0]);
+    assert_eq!(
+        desk.names(),
+        ["a-rotated.pdf", "a.pdf", "b-rotated.pdf", "b.pdf"]
+    );
+}
+
+#[test]
+fn results_in_another_folder() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    fs::create_dir(desk.at("out")).unwrap();
+    let said = desk.run("--lang it rotate a.pdf --output out", "");
+    assert_eq!(said.code, 2, "--lang twice: {}", said.err);
+    assert_eq!(desk.run("rotate a.pdf --output out", "").code, 0);
+    assert!(desk.at("out").join("a-rotated.pdf").is_file());
+    let said = desk.run("rotate a.pdf --output missing", "");
+    assert_eq!(said.code, 1);
+    assert!(said.err.contains("destination folder"), "{}", said.err);
+}
+
+#[test]
+fn json_describes_every_file() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    desk.write("b.pdf", "not a pdf");
+    let said = desk.run("rotate --json b.pdf missing.pdf a.pdf", "");
+    assert_eq!(said.code, 1);
+    let json: Value = serde_json::from_str(&said.out).unwrap();
+    assert_eq!(json["tool"], "rotate");
+    assert_eq!(json["cancelled"], false);
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0]["inputs"][0], "b.pdf");
+    assert_eq!(files[0]["error"]["code"], "not-a-pdf");
+    assert_eq!(files[1]["error"]["code"], "file-not-found");
+    assert_eq!(files[2]["error"], Value::Null);
+    let output = files[2]["outputs"][0].as_str().unwrap();
+    assert!(output.ends_with("a-rotated.pdf"));
+    assert!(files[2]["bytes_after"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn a_protected_file_needs_its_password() {
+    let desk = Desk::new();
+    let bytes = encrypt(&numbered(2), "hunter2", "owner", Permissions::All);
+    desk.write("a.pdf", bytes);
+
+    let said = desk.run("rotate a.pdf", "");
+    assert_eq!(said.code, 1);
+    assert!(said.err.contains("password is needed"), "{}", said.err);
+
+    let said = desk.run("rotate --password-stdin a.pdf", "wrong-one\n");
+    assert_eq!(said.code, 1);
+    assert!(said.err.contains("password is wrong"), "{}", said.err);
+    assert!(!said.err.contains("wrong-one"));
+
+    let said = desk.run("rotate --password-stdin a.pdf", "hunter2\r\n");
+    assert_eq!(said.code, 0, "{}", said.err);
+    let result = desk.at("a-rotated.pdf");
+    assert_eq!(labels(&result, Some("hunter2")), ["1", "2"]);
+    assert!(!format!("{}{}", said.out, said.err).contains("hunter2"));
+
+    let said = desk.run("rotate --password-stdin a.pdf", "");
+    assert_eq!(said.code, 2);
+}
+
+#[test]
+fn mistakes_have_their_own_exit_code() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    for (args, expected) in [
+        ("rotate --pages 8-3 a.pdf", "3-8"),
+        ("rotate --angle 45 a.pdf", "90, 180, 270"),
+        ("explode a.pdf", "explode"),
+        ("merge a.pdf", "at least 2"),
+        ("protect a.pdf", "new-password"),
+        ("rotate", "FILE"),
+    ] {
+        let said = desk.run(args, "");
+        assert_eq!(said.code, 2, "{args}: {}", said.err);
+        assert!(said.err.contains(expected), "{args}: {}", said.err);
+        assert_eq!(said.out, "");
+    }
+    // Only the document knows how many pages there are.
+    let said = desk.run("rotate --pages 1-999 a.pdf", "");
+    assert_eq!(said.code, 1);
+    assert!(said.err.contains("Page 999 does not exist"), "{}", said.err);
+    assert_eq!(desk.names(), ["a.pdf"]);
+}
+
+#[test]
+fn the_help_lists_every_tool() {
+    let desk = Desk::new();
+    let said = desk.run("--help", "");
+    assert_eq!(said.code, 0);
+    for spec in pdfapp_core::tools() {
+        assert!(said.out.contains(spec.id.as_str()), "{}", spec.id);
+    }
+}
+
+/// Ctrl+C, as the terminal sends it: to the whole group of processes.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_leaves_nothing_behind() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(60_000));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pdfapp"))
+        .args(["rotate", "a.pdf"])
+        .current_dir(desk.0.path())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while desk.names().len() < 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "it did not start"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let killed = Command::new("kill")
+        .args(["-INT", "--", &format!("-{}", child.id())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert_eq!(desk.names(), ["a.pdf"]);
+}

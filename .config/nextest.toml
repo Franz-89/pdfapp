@@ -1,0 +1,11 @@
+[profile.default]
+# A test that hangs is a bug: name it instead of waiting for the job to time out.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci]
+# Report every failure in one run instead of stopping at the first one.
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"

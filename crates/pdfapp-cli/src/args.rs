@@ -1,0 +1,412 @@
+//! The command line, built from the catalogue: a new tool or option appears by itself.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use pdfapp_core::texts;
+use pdfapp_core::{
+    APP_NAME, ErrorCode, Lang, OptionKind, OptionSpec, Options, PdfError, ToolId, ToolSpec, tools,
+};
+
+/// What was asked, before reading any password.
+pub struct Request {
+    pub tool: ToolId,
+    pub files: Vec<PathBuf>,
+    pub options: Options,
+    pub output: Option<PathBuf>,
+    pub json: bool,
+    /// The password of the files is on the standard input.
+    pub password_stdin: bool,
+    /// Options that are passwords, and where to read them, in the order of the catalogue.
+    pub secrets: Vec<(&'static str, Source)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Terminal,
+    Stdin,
+}
+
+/// The language has to be known before the texts of the command line are written.
+pub fn language(args: &[OsString]) -> Lang {
+    let mut args = args.iter().skip(1).filter_map(|arg| arg.to_str());
+    while let Some(arg) = args.next() {
+        let value = match arg.strip_prefix("--lang") {
+            Some("") => args.next(),
+            Some(rest) => rest.strip_prefix('='),
+            None if arg == "--" => break,
+            None => continue,
+        };
+        if let Some(lang) = value.and_then(Lang::from_locale) {
+            return lang;
+        }
+    }
+    Lang::system()
+}
+
+pub fn command(lang: Lang) -> Command {
+    let text = |key| texts::get(lang, key);
+    let usage = text("cli.usage");
+    let options = text("cli.options");
+    let help = || {
+        Arg::new("help")
+            .short('h')
+            .long("help")
+            .action(ArgAction::Help)
+            .help(text("cli.help"))
+            .help_heading(options)
+    };
+
+    let mut command = Command::new(APP_NAME)
+        .version(env!("CARGO_PKG_VERSION"))
+        .about(text("cli.about"))
+        .help_template(format!("{{about}}\n\n{usage} {{usage}}\n\n{{all-args}}"))
+        .subcommand_help_heading(text("cli.commands"))
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .disable_help_subcommand(true)
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .arg(help())
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::Version)
+                .help(text("cli.version"))
+                .help_heading(options),
+        )
+        .arg(
+            Arg::new("lang")
+                .long("lang")
+                .value_name("en|it")
+                .value_parser(["en", "it"])
+                .hide_possible_values(true)
+                .global(true)
+                .help(text("cli.lang"))
+                .help_heading(options),
+        );
+    for spec in tools() {
+        let mut tool = Command::new(spec.id.as_str())
+            .about(texts::tool_description(lang, spec.id))
+            .help_template(format!("{{about}}\n\n{usage} {{usage}}\n\n{{all-args}}"))
+            .disable_help_flag(true)
+            .arg(
+                Arg::new("files")
+                    .value_name("FILE")
+                    .num_args(1..)
+                    .required(true)
+                    .value_parser(value_parser!(PathBuf))
+                    .help(text("cli.files"))
+                    .help_heading(options),
+            );
+        for option in spec.options {
+            tool = tool.args(option_args(lang, spec, option));
+        }
+        command = command.subcommand(
+            tool.arg(
+                Arg::new("output")
+                    .short('o')
+                    .long("output")
+                    .value_name("DIR")
+                    .value_parser(value_parser!(PathBuf))
+                    .help(text("cli.output"))
+                    .help_heading(options),
+            )
+            .arg(flag("password-stdin", text("cli.password-stdin"), options))
+            .arg(flag("json", text("cli.json"), options))
+            .arg(help()),
+        );
+    }
+    command
+}
+
+fn flag(name: &'static str, help: &'static str, heading: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .action(ArgAction::SetTrue)
+        .help(help)
+        .help_heading(heading)
+}
+
+fn stdin_flag(key: &str) -> String {
+    format!("{key}-stdin")
+}
+
+fn option_args(lang: Lang, tool: &ToolSpec, option: &OptionSpec) -> Vec<Arg> {
+    let heading = texts::get(lang, "cli.options");
+    let mut help = texts::option_label(lang, tool.id, option.key).to_owned();
+    let mut add = |text: &str| {
+        if !help.ends_with('.') {
+            help.push('.');
+        }
+        help.push(' ');
+        help.push_str(text);
+    };
+    if let Some(hint) = texts::option_hint(lang, tool.id, option.key) {
+        add(hint);
+    }
+    let mut default = |value: &str| add(&texts::format(lang, "cli.default", &[value]));
+
+    let value = |name: String| {
+        Arg::new(option.key)
+            .long(option.key)
+            .value_name(name)
+            // Our own messages are translated: the value is checked later.
+            .allow_hyphen_values(true)
+            .help_heading(heading)
+    };
+    match option.kind {
+        OptionKind::Choice {
+            values,
+            default: chosen,
+        } => {
+            default(chosen);
+            vec![value(values.join("|")).help(help)]
+        }
+        OptionKind::Int {
+            min,
+            max,
+            default: number,
+        } => {
+            default(&number.to_string());
+            vec![value(format!("{min}-{max}")).help(help)]
+        }
+        OptionKind::Text => vec![value("TEXT".into()).help(help)],
+        OptionKind::PageRange { default: range } => {
+            if let Some(range) = range {
+                default(range);
+            }
+            vec![value("PAGES".into()).help(help)]
+        }
+        OptionKind::PageList => vec![value("PAGES".into()).help(help)],
+        OptionKind::Bool { .. } => vec![
+            Arg::new(option.key)
+                .long(option.key)
+                .action(ArgAction::SetTrue)
+                .help(help)
+                .help_heading(heading),
+        ],
+        OptionKind::Password => {
+            add(texts::get(lang, "cli.ask-option"));
+            let stdin = stdin_flag(option.key);
+            vec![
+                Arg::new(option.key)
+                    .long(option.key)
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with(stdin.clone())
+                    .help(help)
+                    .help_heading(heading),
+                Arg::new(stdin.clone())
+                    .long(stdin)
+                    .action(ArgAction::SetTrue)
+                    .help(texts::get(lang, "cli.option-stdin"))
+                    .help_heading(heading),
+            ]
+        }
+    }
+}
+
+/// A mistake in the command line, already in the language of the person.
+pub struct Mistake(pub String);
+
+pub fn request(lang: Lang, matches: &ArgMatches) -> Result<Request, Mistake> {
+    let (name, matches) = matches.subcommand().expect("clap requires a tool");
+    let tool: ToolId = name.parse().expect("clap accepts only our tools");
+    let spec = tool.spec();
+    let mut secrets = Vec::new();
+    let mut options = Options::new();
+    for option in spec.options {
+        match option.kind {
+            OptionKind::Bool { .. } => {
+                if matches.get_flag(option.key) {
+                    options.set(option.key, true);
+                }
+            }
+            OptionKind::Password => {
+                if matches.get_flag(&stdin_flag(option.key)) {
+                    secrets.push((option.key, Source::Stdin));
+                } else if matches.get_flag(option.key) || option.required {
+                    secrets.push((option.key, Source::Terminal));
+                }
+            }
+            _ => {
+                if let Some(text) = matches.get_one::<String>(option.key) {
+                    let value = option
+                        .kind
+                        .parse(text)
+                        .map_err(|error| Mistake(explain(lang, option, error)))?;
+                    options.set(option.key, value);
+                }
+            }
+        }
+    }
+    apply_conditions(lang, spec, &mut options)?;
+    Ok(Request {
+        tool,
+        files: matches
+            .get_many::<PathBuf>("files")
+            .expect("clap requires a file")
+            .cloned()
+            .collect(),
+        options,
+        output: matches.get_one::<PathBuf>("output").cloned(),
+        json: matches.get_flag("json"),
+        password_stdin: matches.get_flag("password-stdin"),
+        secrets,
+    })
+}
+
+/// `--every 3` is enough to mean `--mode every --every 3`, while `--mode ranges --every 3` is
+/// a mistake: ignoring what someone wrote would surprise them.
+fn apply_conditions(lang: Lang, spec: &ToolSpec, options: &mut Options) -> Result<(), Mistake> {
+    for option in spec.options {
+        let Some(when) = option.when else { continue };
+        if options.get(option.key).is_none() || options.holds(when) {
+            continue;
+        }
+        if options.get(when.key).is_some() {
+            let needed = format!("--{} {}", when.key, when.value);
+            let key = format!("--{}", option.key);
+            return Err(Mistake(texts::format(
+                lang,
+                "cli.option-conflict",
+                &[&key, &needed],
+            )));
+        }
+        options.set(when.key, when.value);
+    }
+    Ok(())
+}
+
+fn explain(lang: Lang, option: &OptionSpec, error: PdfError) -> String {
+    if error.code != ErrorCode::InvalidOption {
+        return error.message(lang);
+    }
+    let message = error.arg(format!("--{}", option.key)).message(lang);
+    match option.kind {
+        OptionKind::Choice { values, .. } => format!("{message} ({})", values.join(", ")),
+        OptionKind::Int { min, max, .. } => format!("{message} ({min}-{max})"),
+        _ => message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfapp_core::OptionValue;
+
+    fn parse(line: &str) -> Result<Request, String> {
+        let args = ["pdfapp"].into_iter().chain(line.split_whitespace());
+        let matches = command(Lang::En)
+            .try_get_matches_from(args)
+            .map_err(|error| error.to_string())?;
+        request(Lang::En, &matches).map_err(|mistake| mistake.0)
+    }
+
+    fn mistake(line: &str) -> String {
+        match parse(line) {
+            Ok(_) => panic!("{line} was accepted"),
+            Err(message) => message,
+        }
+    }
+
+    #[test]
+    fn the_command_is_valid_in_every_language() {
+        for &lang in Lang::ALL {
+            command(lang).debug_assert();
+        }
+    }
+
+    #[test]
+    fn every_option_of_the_catalogue_has_its_argument() {
+        let command = command(Lang::En);
+        for spec in tools() {
+            let tool = command.find_subcommand(spec.id.as_str()).unwrap();
+            for option in spec.options {
+                assert!(
+                    tool.get_arguments().any(|arg| arg.get_id() == option.key),
+                    "{} {}",
+                    spec.id,
+                    option.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn values_are_read_with_their_type() {
+        let request = parse("rotate --angle 180 --pages 1-3,5 -o out a.pdf b.pdf").unwrap();
+        assert_eq!(request.tool, ToolId::Rotate);
+        assert_eq!(request.files, [PathBuf::from("a.pdf"), "b.pdf".into()]);
+        assert_eq!(request.options.text("angle"), "180");
+        assert_eq!(request.options.text("pages"), "1-3,5");
+        assert_eq!(request.output, Some("out".into()));
+        assert!(!request.json && !request.password_stdin && request.secrets.is_empty());
+
+        let request = parse("extract --pages 1 --separate --json a.pdf").unwrap();
+        assert!(request.options.flag("separate") && request.json);
+    }
+
+    #[test]
+    fn mistakes_say_what_is_accepted() {
+        let message = mistake("rotate --angle 45 a.pdf");
+        assert!(message.contains("--angle") && message.contains("90, 180, 270"));
+        assert!(mistake("rotate --pages 8-3 a.pdf").contains("3-8"));
+        assert!(mistake("split --every 0 a.pdf").contains("--every"));
+        assert!(mistake("rotate --pages -3 a.pdf").contains("“-3”"));
+        assert!(mistake("rotate").contains("FILE"));
+        assert!(mistake("explode a.pdf").contains("explode"));
+    }
+
+    #[test]
+    fn a_dependent_option_chooses_its_mode() {
+        let request = parse("split --every 3 a.pdf").unwrap();
+        assert_eq!(request.options.text("mode"), "every");
+        assert_eq!(request.options.get("every"), Some(&OptionValue::Int(3)));
+        assert!(mistake("split --mode ranges --every 3 a.pdf").contains("--mode every"));
+        assert!(mistake("split --ranges 1 --every 3 a.pdf").contains("--mode every"));
+    }
+
+    #[test]
+    fn passwords_are_never_arguments() {
+        let secrets = |line| parse(line).unwrap().secrets;
+        assert_eq!(
+            secrets("protect a.pdf"),
+            [("new-password", Source::Terminal)]
+        );
+        assert_eq!(
+            secrets("protect --new-password-stdin a.pdf"),
+            [("new-password", Source::Stdin)]
+        );
+        assert_eq!(secrets("merge a.pdf b.pdf"), []);
+        assert_eq!(
+            secrets("merge a.pdf b.pdf --new-password"),
+            [("new-password", Source::Terminal)]
+        );
+        assert!(parse("protect --new-password=secret a.pdf").is_err());
+    }
+
+    #[test]
+    fn the_language_is_found_before_the_rest() {
+        let lang = |line: &str| {
+            let args: Vec<OsString> = line.split(' ').map(Into::into).collect();
+            language(&args)
+        };
+        assert_eq!(lang("pdfapp --lang it rotate"), Lang::It);
+        assert_eq!(lang("pdfapp rotate --lang=it a.pdf"), Lang::It);
+        assert_eq!(lang("pdfapp rotate --lang en a.pdf"), Lang::En);
+    }
+
+    #[test]
+    fn the_help_is_translated() {
+        let mut command = command(Lang::It);
+        let rotate = command.find_subcommand_mut("rotate").unwrap();
+        let help = rotate.render_help().to_string();
+        assert!(help.contains("--angle <90|180|270>"), "{help}");
+        for english in ["Usage", "Options", "default:", "possible values", "Print"] {
+            assert!(!help.contains(english), "{english} in {help}");
+        }
+    }
+}
