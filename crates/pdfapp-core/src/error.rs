@@ -103,6 +103,12 @@ pub struct PdfError {
     /// Values for the `{0}`, `{1}` in the message, such as the page that does not exist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// Which input file it is about, as an index in [`FileOutcome::inputs`]. For the tools that
+    /// use several files together; `None` when it is about none of them or is not known.
+    ///
+    /// [`FileOutcome::inputs`]: crate::FileOutcome::inputs
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u32>,
 }
 
 impl PdfError {
@@ -111,12 +117,19 @@ impl PdfError {
             code,
             detail: detail.into(),
             args: Vec::new(),
+            input: None,
         }
     }
 
     /// Adds the next value for the message.
     pub fn arg(mut self, value: impl ToString) -> Self {
         self.args.push(value.to_string());
+        self
+    }
+
+    /// Tells which input file the error is about, unless it is already known.
+    pub fn at_input(mut self, index: usize) -> Self {
+        self.input = self.input.or(u32::try_from(index).ok());
         self
     }
 

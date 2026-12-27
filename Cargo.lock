@@ -662,6 +662,7 @@ dependencies = [
  "pdfapp-testkit",
  "pdfium-render",
  "qpdf",
+ "qpdf-sys",
  "rayon",
  "tempfile",
  "zune-jpeg",
