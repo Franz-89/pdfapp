@@ -12,6 +12,9 @@ publish.workspace = true
 pdfapp-core.workspace = true
 qpdf.workspace = true
 stringprep.workspace = true
+flate2.workspace = true
+jpeg-encoder.workspace = true
+png.workspace = true
 # The library under `qpdf`, for the text of its warnings (src/damage.rs).
 qpdf-sys = "0.4"
 # `thread_safe` only makes the library handle storable in a static: a worker has one thread.
