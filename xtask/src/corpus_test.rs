@@ -770,9 +770,12 @@ impl<'a> Subject<'a> {
         }
 
         // The pictures inside the document, when it has any.
-        let damaged = self.entry.tags.iter().any(|tag| tag == "damaged-image");
-        let embedded = Expect::OutputOr(if damaged {
+        let tagged = |name: &str| self.entry.tags.iter().any(|tag| tag == name);
+        let embedded = Expect::OutputOr(if tagged("damaged-image") {
             ErrorCode::DamagedImage
+        } else if tagged("inline-image") {
+            // Pictures written inside the drawing instructions are not extracted.
+            ErrorCode::UnsupportedPdf
         } else {
             ErrorCode::NoImages
         });

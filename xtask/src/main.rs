@@ -19,8 +19,6 @@ pub const NOT_YET: &[ToolId] = &[
     ToolId::Organize,
     ToolId::Extract,
     ToolId::Compress,
-    ToolId::ImagesToPdf,
-    ToolId::PdfToImages,
 ];
 
 use std::path::Path;
