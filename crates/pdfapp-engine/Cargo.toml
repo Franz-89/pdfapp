@@ -27,6 +27,8 @@ zune-jpeg = "0.5"
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
+# Older protections, for documents that readers disagree on.
+qpdf = { workspace = true, features = ["legacy"] }
 tempfile.workspace = true
 
 [lints]
