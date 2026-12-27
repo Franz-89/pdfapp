@@ -18,8 +18,10 @@ pub fn file(input: &InputFile) -> Result<File, PdfError> {
     File::open(&input.path).map_err(|error| PdfError::reading(&error))
 }
 
-/// Opens a PDF to change it. A document with small mistakes is repaired silently; one without
-/// pages is an error.
+/// Opens a PDF to change it. A broken document is repaired as far as possible, and one without
+/// pages is an error. Tools use [`RunCx::open`], which also tells the person about the damage.
+///
+/// [`RunCx::open`]: crate::RunCx::open
 pub fn pdf(input: &InputFile) -> Result<QPdf, PdfError> {
     let pdf = damaged_pdf(input)?;
     match pdf.get_num_pages() {
@@ -101,12 +103,14 @@ pub fn pdfium<'a>(library: &'a Pdfium, input: &InputFile) -> Result<PdfDocument<
     })
 }
 
-/// Tries the password as typed, then written the way older programs wrote it.
+/// Tries the password as typed, then written the way other programs wrote it, then none:
+/// the same password is often given for many files, and those that open without one must not
+/// fail because of it.
 ///
-/// AES-256 takes UTF-8, but RC4 and AES-128 take bytes: PDFDocEncoding by the standard, the
-/// Windows code page for some programs. A reader cannot know which before opening. These are
-/// spellings of the one password given, not guesses.
-fn with_password<T, E>(
+/// AES-256 takes UTF-8, normalized with SASLprep by the standard. RC4 and AES-128 take bytes:
+/// PDFDocEncoding by the standard, the Windows code page for some programs. A reader cannot
+/// know which before opening. These are spellings of the one password given, not guesses.
+pub(crate) fn with_password<T, E>(
     input: &InputFile,
     wrong: impl Fn(&E) -> bool,
     mut attempt: impl FnMut(Option<&str>) -> Result<T, E>,
@@ -116,7 +120,7 @@ fn with_password<T, E>(
     let Some(password) = password else {
         return result;
     };
-    for bytes in legacy_spellings(password) {
+    for bytes in other_spellings(password) {
         if !result.as_ref().is_err_and(&wrong) {
             break;
         }
@@ -126,12 +130,15 @@ fn with_password<T, E>(
         let bytes = unsafe { std::str::from_utf8_unchecked(&bytes) };
         result = attempt(Some(bytes));
     }
+    if result.as_ref().is_err_and(&wrong) {
+        result = attempt(None);
+    }
     result
 }
 
-/// The password in PDFDocEncoding and in Windows-1252, when they can write it and differ from
-/// UTF-8.
-fn legacy_spellings(password: &str) -> Vec<Vec<u8>> {
+/// The password normalized, in PDFDocEncoding and in Windows-1252, when they can write it and
+/// differ from what was typed.
+fn other_spellings(password: &str) -> Vec<Vec<u8>> {
     /// The characters from byte 0x80 on; `\0` where there is none.
     const PDF_DOC: &str = "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\0€";
     const WINDOWS: &str = "€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ\u{a0}";
@@ -139,6 +146,11 @@ fn legacy_spellings(password: &str) -> Vec<Vec<u8>> {
     let mut spellings: Vec<Vec<u8>> = Vec::new();
     if password.is_ascii() {
         return spellings;
+    }
+    if let Ok(normalized) = stringprep::saslprep(password)
+        && normalized != password
+    {
+        spellings.push(normalized.into_owned().into_bytes());
     }
     for table in [PDF_DOC, WINDOWS] {
         let bytes: Option<Vec<u8>> = password

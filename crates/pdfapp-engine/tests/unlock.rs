@@ -176,3 +176,28 @@ fn restrictions_survive_a_rotation() {
     let info = inspect(&InputFile::new(ran.only())).unwrap();
     assert!(info.encrypted && info.restricted);
 }
+
+/// One password given for many files: those that open without one must not fail.
+#[test]
+fn a_password_that_is_not_needed_is_ignored() {
+    let bench = Bench::new();
+    let pdf = encrypt(&numbered(1), "", "owner", Permissions::None);
+    for password in ["for another file", "un’altra pàssword"] {
+        let input = with_password(bench.file("a.pdf", &pdf), password);
+        let ran = bench.run(ToolId::Unlock, &[input], Options::new()).unwrap();
+        assert_eq!(ran.notices, [Notice::RestrictionsRemoved]);
+        is_free(ran.only(), &["1"]);
+    }
+}
+
+/// The standard normalizes AES-256 passwords: here `ª` is `a`, and the soft hyphen is nothing.
+#[test]
+fn a_password_that_the_writer_normalized_opens() {
+    let bench = Bench::new();
+    let pdf = encrypt(&numbered(1), "SaSLprep", "owner", Permissions::All);
+    let input = with_password(bench.file("a.pdf", pdf), "SªSL\u{ad}prep");
+    assert!(Renderer::new().render(&input, 0, 20).is_ok());
+    let ran = bench.run(ToolId::Unlock, &[input], Options::new()).unwrap();
+    assert_eq!(ran.notices, [Notice::PasswordRemoved]);
+    is_free(ran.only(), &["1"]);
+}

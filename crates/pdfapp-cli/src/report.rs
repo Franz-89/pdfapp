@@ -27,6 +27,9 @@ struct File<'a> {
 #[derive(Serialize)]
 struct Problem<'a> {
     code: ErrorCode,
+    /// The input file it is about, when it is known and there are several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
     message: String,
     detail: &'a str,
 }
@@ -39,12 +42,19 @@ struct Note {
     message: String,
 }
 
-fn problem(lang: Lang, error: &PdfError) -> Problem<'_> {
+fn problem<'a>(lang: Lang, error: &'a PdfError, inputs: &[PathBuf]) -> Problem<'a> {
     Problem {
+        input: culprit(error, inputs).map(|path| path.display().to_string()),
         code: error.code,
         message: error.message(lang),
         detail: &error.detail,
     }
+}
+
+/// The file an error is about, when there are several.
+fn culprit<'a>(error: &PdfError, inputs: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    let index = error.input.filter(|_| inputs.len() > 1)?;
+    inputs.get(index as usize)
 }
 
 fn names(paths: &[PathBuf]) -> Vec<String> {
@@ -60,7 +70,10 @@ pub fn json(lang: Lang, tool: ToolId, cancelled: bool, outcomes: &[FileOutcome])
         .map(|outcome| File {
             inputs: names(&outcome.inputs),
             outputs: names(&outcome.outputs),
-            error: outcome.error.as_ref().map(|error| problem(lang, error)),
+            error: outcome
+                .error
+                .as_ref()
+                .map(|error| problem(lang, error, &outcome.inputs)),
             notices: outcome
                 .notices
                 .iter()
@@ -84,7 +97,7 @@ pub fn json(lang: Lang, tool: ToolId, cancelled: bool, outcomes: &[FileOutcome])
 
 /// An error that stops the command before any file, with `--json`.
 pub fn json_error(lang: Lang, error: &PdfError) -> String {
-    serde_json::to_string_pretty(&serde_json::json!({ "error": problem(lang, error) }))
+    serde_json::to_string_pretty(&serde_json::json!({ "error": problem(lang, error, &[]) }))
         .expect("the report has only texts and numbers")
 }
 
@@ -98,7 +111,9 @@ pub fn text(lang: Lang, tool: ToolId, outcome: &FileOutcome) -> (String, String)
         few => names(few).join(" + "),
     };
     if let Some(error) = &outcome.error {
-        err = format!("{inputs}: {}\n", failure(lang, error));
+        let about = culprit(error, &outcome.inputs)
+            .map_or_else(|| inputs.clone(), |path| path.display().to_string());
+        err = format!("{about}: {}\n", failure(lang, error));
     }
     for output in &outcome.outputs {
         out += &format!("{inputs} -> {}", output.display());
@@ -211,6 +226,28 @@ mod tests {
             (out.as_str(), err.as_str()),
             ("", "a.pdf: error: This is not a PDF.\n")
         );
+    }
+
+    #[test]
+    fn an_error_names_the_file_among_many() {
+        let mut outcome = outcome();
+        outcome.inputs = vec!["a.pdf".into(), "b.pdf".into(), "c.pdf".into()];
+        outcome.outputs.clear();
+        outcome.notices.clear();
+        let error = PdfError::new(ErrorCode::NotAPdf, "no header");
+        outcome.error = Some(error.clone().at_input(1));
+        let (_, err) = text(Lang::En, ToolId::Merge, &outcome);
+        assert_eq!(err, "b.pdf: error: This is not a PDF.\n");
+        let json = json(Lang::En, ToolId::Merge, false, &[outcome.clone()]);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["files"][0]["error"]["input"], "b.pdf");
+
+        // Not known, or nonsense from a worker.
+        for error in [error.clone(), error.at_input(9)] {
+            outcome.error = Some(error);
+            let (_, err) = text(Lang::En, ToolId::Merge, &outcome);
+            assert!(err.starts_with("a.pdf + b.pdf + c.pdf: "), "{err}");
+        }
     }
 
     #[test]

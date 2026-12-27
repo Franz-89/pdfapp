@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 pdfapp-core.workspace = true
 qpdf.workspace = true
+stringprep.workspace = true
+# The library under `qpdf`, for the text of its warnings (src/damage.rs).
+qpdf-sys = "0.4"
 # `thread_safe` only makes the library handle storable in a static: a worker has one thread.
 pdfium-render = { version = "0.9", default-features = false, features = [
     "pdfium_latest",

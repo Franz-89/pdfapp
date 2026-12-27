@@ -11,7 +11,7 @@ use pdfapp_core::{ErrorCode, Notice, PdfError, Suffix};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
 use crate::run::{Produced, RunCx, Tool};
-use crate::{document, open, save};
+use crate::{damage, document, open, save};
 
 /// Object numbers above this are not looked at: a damaged file can claim any number.
 const MAX_OBJECT: u32 = 1_000_000;
@@ -21,7 +21,7 @@ pub struct Repair;
 impl Tool for Repair {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
         let mut bytes = Vec::new();
-        open::file(cx.input())?
+        cx.file(0)?
             .read_to_end(&mut bytes)
             .map_err(|error| PdfError::reading(&error))?;
         // A damaged file may have lost its header, or have it far from the start.
@@ -38,12 +38,23 @@ impl Tool for Repair {
             bytes.extend_from_slice(b"\n%%EOF\n");
         }
 
-        let (pdf, pages, damaged) = match as_it_is(cx, &bytes)? {
-            Some(found) => found,
-            None => salvage(cx, bytes)?,
+        let (pdf, pages, damaged, incomplete) = match as_it_is(cx, &bytes)? {
+            Some((pdf, pages, damaged)) => {
+                let incomplete = damage::is_damaged(cx.input(), &pdf);
+                (pdf, pages, damaged, incomplete)
+            }
+            // What only the old catalog knew, such as bookmarks, is lost.
+            None => {
+                let (pdf, pages) = salvage(cx, bytes)?;
+                (pdf, pages, true, true)
+            }
         };
 
         cx.notice_changed(&pdf);
+        // Recovering pages does not mean that everything was recovered: say so too.
+        if incomplete {
+            cx.notice(Notice::OriginalDamaged);
+        }
         if damaged {
             cx.notice(Notice::PagesRecovered(pages));
         }
@@ -94,7 +105,7 @@ fn nothing() -> PdfError {
 
 /// Gives the file a sound catalog with one empty page, so that qpdf reads it, then replaces
 /// that page with those found among the objects.
-fn salvage(cx: &RunCx, mut bytes: Vec<u8>) -> Result<(QPdf, u32, bool), PdfError> {
+fn salvage(cx: &RunCx, mut bytes: Vec<u8>) -> Result<(QPdf, u32), PdfError> {
     let scan = Scan::of(&bytes);
     let last = scan.last_object;
     // The new catalog takes the place of the old one, which the trailer already points to.
@@ -137,7 +148,7 @@ fn salvage(cx: &RunCx, mut bytes: Vec<u8>) -> Result<(QPdf, u32, bool), PdfError
     }
     pdf.remove_page(&stub_page)
         .map_err(|error| open::qpdf_error(&error))?;
-    Ok((pdf, count, true))
+    Ok((pdf, count))
 }
 
 /// What can be read from the bytes without understanding the structure.

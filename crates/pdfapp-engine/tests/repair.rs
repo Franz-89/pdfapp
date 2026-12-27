@@ -12,13 +12,24 @@ fn repair(bytes: &[u8]) -> (Bench, Result<Ran, PdfError>) {
     (bench, ran)
 }
 
+/// The pages are counted, after the warning that not everything may be there if so.
+#[track_caller]
+fn assert_recovered(ran: &Ran, pages: u32) {
+    let recovered = Notice::PagesRecovered(pages);
+    assert!(
+        ran.notices == [recovered.clone()] || ran.notices == [Notice::OriginalDamaged, recovered],
+        "{:?}",
+        ran.notices
+    );
+}
+
 /// The result is sound for qpdf and PDFium and has these pages.
 #[track_caller]
 fn recovers(bytes: &[u8], pages: &[&str]) {
     let (_bench, ran) = repair(bytes);
     let ran = ran.unwrap();
     assert_eq!(ran.files[0].0, Suffix::Tool);
-    assert_eq!(ran.notices, [Notice::PagesRecovered(pages.len() as u32)]);
+    assert_recovered(&ran, pages.len() as u32);
     sound(&ran, pages);
 }
 
@@ -177,7 +188,7 @@ fn a_damaged_protected_file_stays_protected() {
     assert_eq!(error.code, ErrorCode::WrongPassword);
     input.password = Some(Secret::new("user"));
     let ran = bench.run(ToolId::Repair, &[input], Options::new()).unwrap();
-    assert_eq!(ran.notices, [Notice::PagesRecovered(2)]);
+    assert_recovered(&ran, 2);
     check(ran.only(), Some("user"));
     assert_eq!(labels(ran.only(), Some("user")), ["1", "2"]);
 }
@@ -232,7 +243,19 @@ fn a_protected_file_without_its_page_tree() {
     let mut input = bench.file("a.pdf", replace(&protected, "2 0 obj", "2 0 obx"));
     input.password = Some(Secret::new("user"));
     let ran = bench.run(ToolId::Repair, &[input], Options::new()).unwrap();
-    assert_eq!(ran.notices, [Notice::PagesRecovered(2)]);
+    assert_recovered(&ran, 2);
     check(ran.only(), Some("user"));
     assert_eq!(labels(ran.only(), Some("user")), ["1", "2"]);
+}
+
+/// Like the other tools, it says that something may be missing when something is.
+#[test]
+fn lost_pages_are_not_passed_over() {
+    let good = numbered(3);
+    let cut = &good[..position(&good, "9 0 obj") + 20];
+    let (_bench, ran) = repair(cut);
+    assert_eq!(
+        ran.unwrap().notices,
+        [Notice::OriginalDamaged, Notice::PagesRecovered(1)]
+    );
 }

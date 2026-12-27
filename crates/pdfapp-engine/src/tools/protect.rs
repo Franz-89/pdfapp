@@ -30,7 +30,8 @@ impl Tool for Protect {
             return refused("longer than 127 bytes");
         }
 
-        let already = || PdfError::new(ErrorCode::AlreadyProtected, "the file is encrypted");
+        let already =
+            || PdfError::new(ErrorCode::AlreadyProtected, "the file is encrypted").at_input(0);
         let pdf = cx.open(0).map_err(|error| match error.code {
             ErrorCode::PasswordRequired | ErrorCode::WrongPassword => already(),
             _ => error,
