@@ -4,7 +4,7 @@ mod job;
 mod pool;
 mod worker;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -123,6 +123,16 @@ impl Engine {
             }
             _ => Err(unexpected()),
         }
+    }
+
+    /// Closes a file that was drawn, or every file in a folder. The path must be written like
+    /// the one given to [`Engine::render`].
+    ///
+    /// After drawing, the file stays open for a few seconds, because the next page is often of
+    /// the same document. Call this when the person closes it, or to let them eject its disk.
+    /// Drawings still in progress finish, and close the file then.
+    pub fn release(&self, path: &Path) {
+        self.pool.release(path);
     }
 
     fn query(&self, file: &InputFile, request: &Request) -> Result<(Response, Vec<u8>), PdfError> {

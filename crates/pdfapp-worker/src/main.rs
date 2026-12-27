@@ -5,7 +5,7 @@
 use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 use std::{fs, process, thread};
 
@@ -29,7 +29,7 @@ fn main() -> ExitCode {
     });
 
     let mut renderer = Renderer::new();
-    for request in requests {
+    while let Some(request) = next_request(&requests, &mut renderer, IDLE) {
         let (response, body) = answer(&mut renderer, &request)
             .unwrap_or_else(|error| (Response::Failed(error), Vec::new()));
         // If the app is gone, the other thread is about to end the process.
@@ -38,6 +38,26 @@ fn main() -> ExitCode {
     // The other thread has seen the end of the requests: it cleans up and exits.
     loop {
         thread::park();
+    }
+}
+
+/// How long a drawn document stays open when nothing happens.
+const IDLE: Duration = Duration::from_secs(10);
+
+/// Waits for the next request. After a while it closes the document that was drawn last: an open
+/// file keeps its disk from being ejected.
+fn next_request(
+    requests: &mpsc::Receiver<Request>,
+    renderer: &mut Renderer,
+    idle: Duration,
+) -> Option<Request> {
+    match requests.recv_timeout(idle) {
+        Ok(request) => Some(request),
+        Err(RecvTimeoutError::Disconnected) => None,
+        Err(RecvTimeoutError::Timeout) => {
+            renderer.close();
+            requests.recv().ok()
+        }
     }
 }
 
@@ -102,4 +122,41 @@ fn answer(renderer: &mut Renderer, request: &Request) -> Result<(Response, Vec<u
 
 fn send(response: &Response, body: &[u8]) -> io::Result<()> {
     protocol::write_frame(&mut io::stdout().lock(), response, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfapp_core::InputFile;
+
+    #[test]
+    fn a_drawn_document_is_closed_after_a_while() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.pdf");
+        fs::write(&path, pdfapp_testkit::numbered(1)).unwrap();
+        let input = InputFile::new(path);
+        let mut renderer = Renderer::new();
+        renderer.render(&input, 0, 10).unwrap();
+        let (sender, requests) = mpsc::channel();
+        let inspect = || Request::Inspect {
+            input: input.clone(),
+        };
+
+        sender.send(inspect()).unwrap();
+        assert!(next_request(&requests, &mut renderer, Duration::from_secs(20)).is_some());
+        assert!(renderer.is_open(), "a request arrived in time");
+
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                sender.send(inspect()).unwrap();
+            });
+            let request = next_request(&requests, &mut renderer, Duration::from_millis(10));
+            assert!(request.is_some());
+        });
+        assert!(!renderer.is_open(), "nothing happened for a while");
+
+        drop(sender);
+        assert!(next_request(&requests, &mut renderer, Duration::from_millis(10)).is_none());
+    }
 }
