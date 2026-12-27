@@ -19,8 +19,6 @@ pub const NOT_YET: &[ToolId] = &[
     ToolId::Organize,
     ToolId::Extract,
     ToolId::Compress,
-    ToolId::ImagesToPdf,
-    ToolId::PdfToImages,
     ToolId::Protect,
     ToolId::Unlock,
     ToolId::Repair,

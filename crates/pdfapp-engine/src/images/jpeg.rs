@@ -70,6 +70,14 @@ pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
 
 /// Reads the segments up to the pixels, and checks that the file is not cut short.
 pub(super) fn header(bytes: &[u8]) -> Result<Header, PdfError> {
+    match segments(bytes)? {
+        (header, true) => Ok(header),
+        (_, false) => Err(damaged("the JPEG is cut short")),
+    }
+}
+
+/// The segments up to the pixels, and whether the end marker follows them.
+pub(super) fn segments(bytes: &[u8]) -> Result<(Header, bool), PdfError> {
     let cut = || damaged("the JPEG is cut short");
     let mut header = Header::default();
     let mut at = 2;
@@ -144,7 +152,7 @@ pub(super) fn header(bytes: &[u8]) -> Result<Header, PdfError> {
     // Inside the pixels 0xff is always escaped, so this is the end marker. Some cameras write
     // more after it.
     let ends = bytes[at..].windows(2).any(|pair| pair == [0xff, 0xd9]);
-    if ends { Ok(header) } else { Err(cut()) }
+    Ok((header, ends))
 }
 
 /// Orientation and resolution from the TIFF structure of EXIF. What is wrong is ignored.
