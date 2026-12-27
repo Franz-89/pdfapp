@@ -1,6 +1,8 @@
 //! Runs a tool the way a worker does, but in this process.
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
+pub mod read;
+
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -8,6 +10,12 @@ use std::path::{Path, PathBuf};
 use pdfapp_core::protocol::RunRequest;
 use pdfapp_core::{InputFile, Notice, Options, PdfError, Suffix, ToolId};
 use tempfile::TempDir;
+
+/// The pixels of a page, 300 on the longest side.
+pub fn draw(file: &InputFile, page: u32) -> Vec<u8> {
+    let bitmap = pdfapp_engine::Renderer::new().render(file, page, 300);
+    bitmap.unwrap().rgba
+}
 
 /// A folder with the input files, and one for the results.
 pub struct Bench {
