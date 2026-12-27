@@ -187,7 +187,7 @@ Ogni fase ha un proprio documento.
 - **Resto:** forme, evidenziazioni, commenti, disegno a mano, ordine avanti/dietro; poi filigrana, numeri di pagina, ritaglio, moduli, firma disegnata e censura che elimina davvero il contenuto.
 - **Limite noto:** molti PDF contengono solo i caratteri usati. Scrivendo una lettera che manca serve un font simile, e l'app deve dirlo. Il testo inoltre non rifluisce come in Word.
 - **Cosa prepara la fase 1:** "Organizza" usa già un documento aperto con elenco di modifiche, annulla/ripeti e salvataggio finale. L'editor aggiunge nuovi tipi di modifica allo stesso modello.
-- **Prova tecnica nella fase 1:** un esperimento usa e getta sulla modifica del testo esistente con PDFium, su una ventina di PDF reali. È la parte più incerta, meglio saperlo presto. Se PDFium non basta, la funzione resta e la strada diventa un nostro editor del contenuto delle pagine, più lungo da scrivere. Si usano PDF pubblici; Francesco può aggiungerne di suoi in una cartella locale mai versionata.
+- **Prova tecnica, fatta il 2026-12-27** su 30 PDF pubblici (`docs/text-editing-findings.md`): PDFium va bene per disegnare e per trovare il testo sotto il cursore, non per scrivere le modifiche, perché salvando rovina colori e spaziature di altre parti della pagina e non segnala le lettere mancanti. L'editor userà quindi un nostro editor del contenuto delle pagine sopra gli oggetti di qpdf.
 
 ### OCR (fase 4)
 Misure del 2026-12-27 su M4 Pro: 3 pagine A4 in italiano generate al computer, in tre versioni (pulita, scansione storta e rumorosa, finta foto con ombre). Tempo per pagina e caratteri sbagliati:
