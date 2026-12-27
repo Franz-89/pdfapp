@@ -34,7 +34,7 @@ impl fmt::Debug for Secret {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputFile {
     pub path: PathBuf,
-    /// Only for protected files. It is ignored when the file does not need it.
+    /// Only for protected files. It is ignored when the file opens without one.
     pub password: Option<Secret>,
 }
 
@@ -93,6 +93,8 @@ pub struct DocInfo {
     pub encrypted: bool,
     /// Printing, copying or changing is not allowed without the owner password.
     pub restricted: bool,
+    /// Something is broken and was repaired while reading: pages or content may be missing.
+    pub damaged: bool,
     pub signed: bool,
     /// Declares itself PDF/A.
     pub pdfa: bool,

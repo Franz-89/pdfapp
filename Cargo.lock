@@ -571,6 +571,7 @@ dependencies = [
  "pdfapp-testkit",
  "pdfium-render",
  "qpdf",
+ "qpdf-sys",
  "tempfile",
 ]
 
