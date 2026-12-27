@@ -30,7 +30,7 @@ const MOST_PAGES_TO_IMAGES: u32 = 150;
 /// Longest side of the pages compared.
 const DRAWN: u32 = 800;
 
-/// The tag of the files whose images compression must make smaller.
+/// The tag of the files whose images compression must make clearly smaller.
 const COMPRESSIBLE: &str = "compressible";
 
 /// What a tool may say about a damaged file.
@@ -472,7 +472,16 @@ impl<'a> Subject<'a> {
                 ));
             }
             if sample.contains(&(index as u32)) {
-                let original = self.original(index as u32)?;
+                // A page smaller than what is drawn for comparisons is drawn at the size of
+                // its image: enlarging a few pixels would not show the same thing.
+                let side = image.width.max(image.height);
+                let original = if side < DRAWN {
+                    self.engine
+                        .render(&self.input(), index as u32, side)
+                        .map_err(|e| format!("page {}: {}", index + 1, symptom(&e)))?
+                } else {
+                    self.original(index as u32)?
+                };
                 let image = pictures::resized(&image, original.width, original.height);
                 let tolerance = pictures::COMPRESSED;
                 if let Some(why) = pictures::difference(&original, &image, tolerance) {
@@ -512,12 +521,21 @@ impl<'a> Subject<'a> {
         pages: Option<u32>,
         looks: &[Look],
     ) -> Result<(), String> {
+        let tagged = |wanted| self.entry.tags.iter().any(|tag| tag == wanted);
+        let compressible = tagged(COMPRESSIBLE);
         if outcome.outputs.is_empty() && outcome.notices.contains(&Notice::AlreadySmall) {
-            return if self.entry.tags.iter().any(|tag| tag == COMPRESSIBLE) {
-                Err("says it is already small, but its images can be made smaller".into())
+            // Scans are all made smaller, even when it is only their structure.
+            return if compressible || tagged("scan") {
+                Err("says it is already small, but it can be made smaller".into())
             } else {
                 Ok(())
             };
+        }
+        if compressible && outcome.bytes_after * 5 > outcome.bytes_before * 4 {
+            return Err(format!(
+                "its images were not made smaller: {} bytes from {}",
+                outcome.bytes_after, outcome.bytes_before
+            ));
         }
         if outcome.bytes_after >= outcome.bytes_before {
             return Err(format!(
@@ -709,11 +727,17 @@ impl<'a> Subject<'a> {
         }
 
         // The pictures inside the document, when it has any.
+        let damaged = self.entry.tags.iter().any(|tag| tag == "damaged-image");
+        let embedded = Expect::OutputOr(if damaged {
+            ErrorCode::DamagedImage
+        } else {
+            ErrorCode::NoImages
+        });
         self.try_tool(
             ToolId::PdfToImages,
             vec![self.input()],
             Options::new().with("mode", "embedded"),
-            Expect::OutputOr(ErrorCode::NoImages),
+            embedded,
             |_, outcome| {
                 if outcome.outputs.is_empty() {
                     return Err("no result and no reason".into());
@@ -1156,11 +1180,7 @@ mod tests {
             Some(Status::Failed(_))
         ));
         assert_eq!(
-            judged(
-                Some(ErrorCode::NoImages),
-                Expect::OutputOr(ErrorCode::NoImages),
-                false
-            ),
+            judged(Some(ErrorCode::NoImages), embedded, false),
             Some(Status::Refused)
         );
         assert_eq!(judged(None, Expect::Output, false), None);
