@@ -280,9 +280,13 @@ impl Job {
         let (index, pages) = match piece {
             Piece::Span { index, pages, .. } => (*index, Some(pages.clone())),
             Piece::Whole(_) => {
+                let spans = self.divide(unit, &mut lease)?;
+                // Only now: until a worker has been told about the folder, nobody would remove
+                // it if the app were killed, and dividing can take long.
                 let staging = self.create_staging(unit)?;
                 lock(&self.units[unit].state).staging = Some(staging);
-                if self.divide(unit, &mut lease)? {
+                if spans.len() > 1 {
+                    self.queue_spans(unit, spans);
                     return Ok(None);
                 }
                 (0, None)
@@ -312,12 +316,13 @@ impl Job {
             .unwrap_or(Path::new(""))
     }
 
-    /// Shares the pages of a long document among the workers, when the tool allows it.
-    fn divide(&self, unit: usize, lease: &mut Lease) -> Result<bool, Stop> {
+    /// How to share the pages of a long document among the workers, when the tool allows it.
+    /// Less than two parts mean that one worker does everything.
+    fn divide(&self, unit: usize, lease: &mut Lease) -> Result<Vec<Range<u32>>, Stop> {
         let workers = self.pool.job_limit() as u32;
         let applies = |when| self.options.holds(when);
         if workers < 2 || !self.tool.parallel_pages.is_some_and(applies) {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let request = Request::Inspect {
             input: self.units[unit].inputs[0].clone(),
@@ -328,11 +333,10 @@ impl Job {
             Some(Ok((Response::Info(info), _))) => info.page_count(),
             Some(Ok(_)) => return Err(unexpected().into()),
         };
-        let spans = divide_pages(count, workers);
-        if spans.len() < 2 {
-            return Ok(false);
-        }
+        Ok(divide_pages(count, workers))
+    }
 
+    fn queue_spans(&self, unit: usize, spans: Vec<Range<u32>>) {
         let mut state = lock(&self.units[unit].state);
         state.unfinished += spans.len();
         state.parts = spans.iter().map(|_| Part::default()).collect();
@@ -345,7 +349,6 @@ impl Job {
         }
         drop(queue);
         self.queue_changed.notify_all();
-        Ok(true)
     }
 
     fn run_tool(
@@ -488,6 +491,8 @@ impl Job {
         let mut placed = Vec::new();
         for (file, stem) in files.iter().zip(stems) {
             let result = temp_file(staging, file).and_then(|temp| {
+                keep_private(&temp, &self.units[unit].inputs)
+                    .map_err(|error| PdfError::writing(&error))?;
                 naming::publish(&temp, self.folder(unit), &stem, &file.ext)
                     .map_err(|error| PdfError::writing(&error))
             });
@@ -526,6 +531,33 @@ fn temp_file(staging: &Path, file: &ProducedFile) -> Result<PathBuf, PdfError> {
             "the worker named a file it did not write",
         ))
     }
+}
+
+/// Whoever could not read an original must not read the result. The permissions are those that
+/// a new file gets, minus those that some original does not give. The owner can always read and
+/// write the new file.
+#[cfg(unix)]
+fn keep_private(temp: &Path, inputs: &[InputFile]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const OWNER: u32 = 0o600;
+    let mode = |path: &Path| fs::metadata(path).map(|meta| meta.permissions().mode() & 0o777);
+    let new = mode(temp)?;
+    let kept = inputs
+        .iter()
+        // An original that has disappeared in the meantime could have been private.
+        .map(|input| mode(&input.path).unwrap_or(OWNER))
+        .fold(new, |kept, mode| kept & mode)
+        | OWNER;
+    if kept != new {
+        fs::set_permissions(temp, fs::Permissions::from_mode(kept))?;
+    }
+    Ok(())
+}
+
+/// On Windows a new file takes the permissions of its folder.
+#[cfg(not(unix))]
+fn keep_private(_temp: &Path, _inputs: &[InputFile]) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// An antivirus may hold a new file for a moment on Windows.

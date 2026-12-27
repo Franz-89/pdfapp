@@ -740,7 +740,7 @@ fn an_error_says_which_file_it_is_about() {
         let error = bench
             .run(ToolId::Merge, &[a.clone(), b], Options::new())
             .unwrap_err();
-        assert!(error.detail.starts_with("b.pdf: "), "{error}");
+        assert_eq!(error.input, Some(1));
         error.code
     };
     assert_eq!(run(bench.file("b.pdf", "hello")), ErrorCode::NotAPdf);

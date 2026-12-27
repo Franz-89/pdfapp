@@ -3,7 +3,7 @@
 use pdfapp_core::{DocInfo, InputFile, PdfError};
 
 use crate::document::{self, Traits};
-use crate::open;
+use crate::{damage, open};
 
 pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
     let pdf = open::pdf(input)?;
@@ -19,6 +19,7 @@ pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
             .collect(),
         encrypted: pdf.is_encrypted(),
         restricted: document::is_restricted(&pdf),
+        damaged: damage::is_damaged(input, &pdf),
         signed,
         pdfa,
         tagged,

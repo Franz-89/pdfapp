@@ -9,7 +9,7 @@ pub struct Extract;
 
 impl Tool for Extract {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
-        let source = Source::open(cx.input())?;
+        let source = Source::open(cx, 0)?;
         let options = cx.options();
         let chosen = pages::parse_ranges(options.text("pages"), source.page_count())?;
         let parts = if options.flag("separate") {

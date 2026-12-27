@@ -12,7 +12,7 @@ pub struct Split;
 
 impl Tool for Split {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
-        let source = Source::open(cx.input())?;
+        let source = Source::open(cx, 0)?;
         let count = source.page_count();
         let options = cx.options();
         let parts: Vec<RangeInclusive<u32>> = match options.text("mode") {

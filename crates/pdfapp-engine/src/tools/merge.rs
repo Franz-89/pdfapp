@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::PathBuf;
 
-use pdfapp_core::{ErrorCode, InputFile, PageRef, PdfError, Secret, Suffix};
+use pdfapp_core::{ErrorCode, PageRef, PdfError, Secret, Suffix};
 use qpdf::{EncryptionParams, EncryptionParamsR6, PrintPermission, QPdfWriter};
 
+use crate::Notice;
 use crate::assemble::{Losses, Source, assemble, lost_protection};
 use crate::run::{Produced, RunCx, Tool};
-use crate::{Notice, open};
 
 pub struct Merge;
 
@@ -20,7 +20,7 @@ impl Tool for Merge {
         let mut sources = Vec::new();
         for (index, input) in cx.inputs().iter().enumerate() {
             // Several files can have several passwords: none of them is for the result.
-            let source = open_any(input).map_err(naming(input))?.without_protection();
+            let source = open_any(cx, index)?.without_protection();
             match lost_protection(input, source.pdf()) {
                 Some(Notice::PasswordRemoved) if new_password.is_some() => {}
                 Some(notice) => cx.notice(notice),
@@ -54,38 +54,29 @@ impl Tool for Merge {
 }
 
 /// Opens an input as a source of pages, whether it is a PDF or an image.
-fn open_any(input: &InputFile) -> Result<Source, PdfError> {
-    match Source::open(input) {
-        Err(error) if error.code == ErrorCode::NotAPdf && is_image(input)? => image_source(input),
+fn open_any(cx: &RunCx, index: usize) -> Result<Source, PdfError> {
+    match Source::open(cx, index) {
+        Err(error) if error.code == ErrorCode::NotAPdf && is_image(cx, index)? => {
+            image_source(cx, index)
+        }
         other => other,
     }
 }
 
-/// Says in the error which file it is about, for the tools that take several.
-pub(super) fn naming(input: &InputFile) -> impl FnOnce(PdfError) -> PdfError {
-    move |mut error| {
-        let name = input.path.file_name().unwrap_or_default();
-        error.detail = format!("{}: {}", name.to_string_lossy(), error.detail);
-        error
-    }
-}
-
 /// An image as a document with one page.
-fn image_source(_image: &InputFile) -> Result<Source, PdfError> {
-    Err(PdfError::new(
-        ErrorCode::NotImplemented,
-        "images among the files to merge",
-    ))
+fn image_source(_cx: &RunCx, index: usize) -> Result<Source, PdfError> {
+    let error = PdfError::new(ErrorCode::NotImplemented, "images among the files to merge");
+    Err(error.at_input(index))
 }
 
-fn is_image(input: &InputFile) -> Result<bool, PdfError> {
+fn is_image(cx: &RunCx, index: usize) -> Result<bool, PdfError> {
     const JPEG: &[u8] = b"\xff\xd8\xff";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
     let mut start = Vec::new();
-    open::file(input)?
+    cx.file(index)?
         .take(8)
         .read_to_end(&mut start)
-        .map_err(|error| PdfError::reading(&error))?;
+        .map_err(|error| PdfError::reading(&error).at_input(index))?;
     Ok(start.starts_with(JPEG) || start.starts_with(PNG))
 }
 

@@ -460,3 +460,85 @@ fn a_missing_worker_is_reported_at_once() {
     let error = Engine::new(EngineConfig::new("/nowhere/pdfapp-worker")).err();
     assert_eq!(error.unwrap().code, ErrorCode::WorkerUnavailable);
 }
+
+#[test]
+fn a_released_file_is_closed() {
+    let desk = Desk::new(&["who.pdf", "slow.pdf"]);
+    let engine = engine(1);
+    let worker = |name: &str| {
+        let file = InputFile::new(desk.at(name));
+        engine.render(&file, 0, 10).unwrap().rgba[..4].to_vec()
+    };
+    let first = worker("who.pdf");
+    engine.release(&desk.at("another.pdf"));
+    assert_eq!(worker("who.pdf"), first);
+
+    // Looking at another file does not close this one.
+    engine
+        .inspect(&InputFile::new(desk.at("slow.pdf")))
+        .unwrap();
+    engine.release(&desk.at("who.pdf"));
+    let second = worker("who.pdf");
+    assert_ne!(second, first, "the process that had the file is gone");
+
+    // A folder, such as a disk to eject.
+    engine.release(desk.folder.path());
+    let third = worker("who.pdf");
+    assert_ne!(third, second);
+
+    // While it is being drawn.
+    let busy = std::thread::scope(|scope| {
+        let busy = scope.spawn(|| worker("slow.pdf"));
+        std::thread::sleep(Duration::from_millis(200));
+        engine.release(&desk.at("slow.pdf"));
+        busy.join().unwrap()
+    });
+    assert_ne!(worker("slow.pdf"), busy);
+}
+
+/// Counting the pages can take long, and until a worker has been told about the temporary
+/// folder nobody would remove it if the app were killed.
+#[test]
+fn there_is_no_temporary_folder_while_counting_the_pages() {
+    let desk = Desk::new(&["hang.pdf"]);
+    let handle = engine(4)
+        .submit(desk.job(ToolId::PdfToImages, &["hang.pdf"]), |_| {})
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(desk.names(), set(&["hang.pdf"]));
+    handle.cancel();
+    handle.wait();
+    assert_eq!(desk.names(), set(&["hang.pdf"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_result_is_as_private_as_its_originals() {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new(&["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+    let mode = |name: &str| fs::metadata(desk.at(name)).unwrap().permissions().mode() & 0o777;
+    let set_mode = |name: &str, mode| {
+        fs::set_permissions(desk.at(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // What a new file gets here, which depends on the umask.
+    let new = mode("a.pdf");
+    set_mode("a.pdf", 0o600);
+    set_mode("b.pdf", 0o444);
+    set_mode("c.pdf", 0o777);
+    set_mode("d.pdf", 0o640);
+    let files = ["a.pdf", "b.pdf", "c.pdf"];
+    events(&engine(2), desk.job(ToolId::Rotate, &files));
+    assert_eq!(mode("a-rotated.pdf"), 0o600);
+    assert_eq!(
+        mode("b-rotated.pdf"),
+        new & 0o444 | 0o600,
+        "it can be changed"
+    );
+    assert_eq!(mode("c-rotated.pdf"), new, "no wider than a new file");
+
+    events(
+        &engine(2),
+        desk.job(ToolId::Merge, &["c.pdf", "d.pdf", "b.pdf"]),
+    );
+    assert_eq!(mode("c-merged.pdf"), new & 0o640 & 0o444 | 0o600);
+}

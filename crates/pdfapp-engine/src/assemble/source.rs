@@ -12,7 +12,7 @@ use super::object::{Id, id};
 use super::outline::Bookmark;
 use super::{outline, resources};
 use crate::document::{self, array, dict};
-use crate::open;
+use crate::run::RunCx;
 
 /// A document to take pages from. Reading it once and assembling many times is fast.
 pub struct Source {
@@ -30,8 +30,10 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn open(input: &InputFile) -> Result<Source, PdfError> {
-        Source::new(open::pdf(input)?, Some(input.clone()))
+    /// Opens an input of the tool. The error says which one it is about.
+    pub fn open(cx: &RunCx, index: usize) -> Result<Source, PdfError> {
+        Source::new(cx.open(index)?, Some(cx.inputs()[index].clone()))
+            .map_err(|error| error.at_input(index))
     }
 
     /// `input` is the file the document comes from, if any.

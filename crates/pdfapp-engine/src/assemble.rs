@@ -270,10 +270,10 @@ fn arrange<'a>(sources: &'a [Source], pages: &[PageRef]) -> Result<Plan<'a>, Pdf
             .arg("pages")
         })?;
         if reference.page >= source.page_count() {
-            return Err(pages::out_of_range(
-                reference.page.saturating_add(1),
-                source.page_count(),
-            ));
+            return Err(
+                pages::out_of_range(reference.page.saturating_add(1), source.page_count())
+                    .at_input(index),
+            );
         }
         let widgets = source
             .form

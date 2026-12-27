@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use pdfapp_core::{PdfError, Suffix};
 
-use super::merge::{join, naming};
+use super::merge::join;
 use crate::assemble::{Source, lost_protection};
 use crate::run::{Produced, RunCx, Tool};
 
@@ -14,8 +14,8 @@ impl Tool for Organize {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
         let pages = cx.options().pages("pages");
         let mut sources = Vec::new();
-        for input in cx.inputs() {
-            sources.push(Source::open(input).map_err(naming(input))?);
+        for index in 0..cx.inputs().len() {
+            sources.push(Source::open(cx, index)?);
         }
         // The result has the protection of the first file it takes pages from.
         let used: BTreeSet<usize> = pages.iter().map(|page| page.source as usize).collect();

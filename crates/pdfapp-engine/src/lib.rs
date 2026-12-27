@@ -7,6 +7,7 @@
 //! a complete example and `tests/rotate.rs` for its tests.
 
 pub mod assemble;
+pub mod damage;
 pub mod document;
 pub mod inspect;
 pub mod open;
