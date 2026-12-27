@@ -36,6 +36,20 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -1)"
 echo "== $name $version, $profile ($archs)"
 [ -f "$root/vendor/pdfium/libpdfium.dylib" ] || (cd "$root" && cargo xtask fetch-pdfium)
 
+# --- What people download must not tell where it was built: the compilers write the paths of the sources in the
+# messages of the errors. The last rule that matches wins. The same for debug, or each would undo the work of the
+# other.
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+rust_flags=()
+c_flags=""
+for rule in "$HOME=home" "$cargo_home/registry/src=crates" "$root=$name"; do
+  rust_flags+=("--remap-path-prefix=$rule")
+  c_flags+=" '-ffile-prefix-map=$rule'"
+done
+# Not RUSTFLAGS and plain CFLAGS: they cannot hold a path with a space.
+CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${rust_flags[*]}")"
+export CARGO_ENCODED_RUSTFLAGS CC_SHELL_ESCAPED_FLAGS=1 CFLAGS="$c_flags" CXXFLAGS="$c_flags"
+
 # --- Rust
 workers=()
 swift_archs=()
@@ -80,7 +94,25 @@ xcrun actool "$assets" --compile "$app/Contents/Resources" --platform macosx --m
 
 python3 tools/collect-licenses.py "$root" "$app/Contents/Resources/Licenses"
 
-if [ "$profile" = release ]; then strip -x "$app/Contents/MacOS/$name"; fi
+if [ "$profile" = release ]; then
+  strip -S -x "$app/Contents/MacOS/$name"
+  strip -S "$app/Contents/Frameworks/libpdfium.dylib"
+  # Swift also leaves the folder of Xcode among those where the system looks for libraries.
+  otool -l "$app/Contents/MacOS/$name" | sed -n 's/^ *path \(.*\) (offset .*/\1/p' | sort -u | while read -r folder; do
+    case "$folder" in
+      /usr/lib/swift|@*) ;;
+      *) install_name_tool -delete_rpath "$folder" "$app/Contents/MacOS/$name" ;;
+    esac
+  done
+  if found="$(grep -rlaE -e "/Users/|/Applications/Xcode|$HOME" "$app")"; then
+    echo "these files tell where the app was built:" >&2
+    while read -r file; do
+      echo "  $file" >&2
+      strings -a "$file" | grep -E "/Users/|/Applications/Xcode|$HOME" | sort -u | head -5 | sed 's/^/    /' >&2
+    done <<< "$found"
+    exit 1
+  fi
+fi
 
 # From the inside out. "-" is a signature without an identity: Apple Silicon refuses programs without any.
 codesign --force --sign - "$app/Contents/Frameworks/libpdfium.dylib"

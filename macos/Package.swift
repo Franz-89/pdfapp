@@ -5,6 +5,9 @@ import PackageDescription
 // Sources/PdfappCore. Run it once before opening the package.
 let bridge = "\(Context.packageDirectory)/ffi/target/swift/libpdfapp_ffi.a"
 
+// With the second, an error names a source file without the folder of whoever built the app.
+let settings: [SwiftSetting] = [.swiftLanguageMode(.v5), .enableUpcomingFeature("ConciseMagicFile")]
+
 let package = Package(
     name: "Pdfapp",
     platforms: [.macOS(.v14)],
@@ -14,7 +17,7 @@ let package = Package(
         .target(
             name: "PdfappCore",
             dependencies: ["PdfappFFI"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
+            swiftSettings: settings,
             linkerSettings: [
                 .unsafeFlags([bridge]),
                 .linkedFramework("CoreFoundation"),
@@ -24,12 +27,12 @@ let package = Package(
         .executableTarget(
             name: "Pdfapp",
             dependencies: ["PdfappCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: settings
         ),
         .testTarget(
             name: "PdfappTests",
             dependencies: ["Pdfapp"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: settings
         ),
     ]
 )
