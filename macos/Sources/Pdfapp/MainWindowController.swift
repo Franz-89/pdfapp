@@ -1,0 +1,310 @@
+import AppKit
+import PdfappCore
+import UniformTypeIdentifiers
+
+/// A window: the documents on the left, what to do with them on the right.
+@MainActor
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSSearchFieldDelegate,
+    NSMenuItemValidation
+{
+    let workspace: Workspace
+    private let desk: DeskController
+    private let area: WorkAreaController
+    private let panel: PanelController
+    private let drop = DropHandler()
+    private let search = NSSearchToolbarItem(itemIdentifier: .searchTools)
+    private let add = NSToolbarItem(itemIdentifier: .addFiles)
+    var onClose: ((MainWindowController) -> Void)?
+
+    private static let frameName = "main"
+
+    init(workspace: Workspace, thumbnails: Thumbnails) {
+        self.workspace = workspace
+        desk = DeskController(workspace: workspace, thumbnails: thumbnails, drop: drop)
+        area = WorkAreaController(workspace: workspace, desk: desk)
+        panel = PanelController(workspace: workspace, drop: drop)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: true)
+        super.init(window: window)
+
+        let split = NSSplitViewController()
+        let left = NSSplitViewItem(viewController: area)
+        left.minimumThickness = 400
+        let right = NSSplitViewItem(inspectorWithViewController: panel)
+        right.minimumThickness = PanelController.width
+        right.maximumThickness = PanelController.width
+        right.canCollapse = false
+        left.titlebarSeparatorStyle = .none
+        right.titlebarSeparatorStyle = .none
+        split.addSplitViewItem(left)
+        split.addSplitViewItem(right)
+
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 960, height: 640))
+        window.contentMinSize = NSSize(width: 720, height: 540)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.delegate = self
+        window.autorecalculatesKeyViewLoop = true
+        window.center()
+        window.setFrameAutosaveName(Self.frameName)
+
+        let toolbar = NSToolbar(identifier: "main")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+
+        drop.isOpen = { [workspace] in workspace.stage != .running }
+        drop.canAdd = { [workspace] in workspace.canAdd($0) }
+        drop.onDrop = { [weak self] in
+            self?.workspace.add($0)
+            self?.window?.makeKeyAndOrderFront(nil)
+        }
+        desk.onChooseFiles = { [weak self] in self?.addFiles(nil) }
+        desk.onUnlock = { [weak self] in self?.askPassword(of: $0) { _ in } }
+        panel.onUnlock = { [weak self] in self?.askMissingPasswords {} }
+        panel.onStart = { [weak self] in self?.start(nil) }
+        workspace.observe { [weak self] in self?.update($0) }
+        update([.stage, .files])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    // MARK: Title and toolbar
+
+    private func update(_ change: Workspace.Change) {
+        guard let window, !change.isDisjoint(with: [.stage, .files, .details]) else { return }
+        showTitle(in: window)
+        search.searchField.isEnabled = workspace.stage != .running
+        add.isEnabled = workspace.stage != .running
+        if change.contains(.stage), workspace.stage != .tools {
+            search.searchField.stringValue = ""
+            workspace.search = ""
+        }
+    }
+
+    /// The title says what is on the desk: the name of the tool is already in the panel.
+    private func showTitle(in window: NSWindow) {
+        let files = workspace.shown
+        window.title = files.isEmpty ? appName() : counted("app.files", files.count)
+        let pages = files.compactMap(\.pageCount)
+        // Pages not known yet, or never, would make the sum wrong.
+        let isWhole = !files.isEmpty && pages.count == files.count
+        window.subtitle = isWhole ? counted("app.pages", pages.reduce(0, +)) : ""
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, .addFiles, .inspectorTrackingSeparator, .searchTools]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        switch identifier {
+        case .addFiles:
+            add.label = text("app.action.add-files")
+            add.toolTip = text("app.action.add-files")
+            add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: text("app.action.add-files"))
+            add.isBordered = true
+            add.autovalidates = false
+            add.target = self
+            add.action = #selector(addFiles)
+            return add
+        case .searchTools:
+            search.searchField.placeholderString = text("app.search")
+            search.searchField.delegate = self
+            search.preferredWidthForSearchField = PanelController.width - 24
+            search.resignsFirstResponderWithCancel = true
+            return search
+        default: return nil
+        }
+    }
+
+    // MARK: Search
+
+    func controlTextDidChange(_ notification: Notification) {
+        let typed = search.searchField.stringValue
+        if !typed.isEmpty { workspace.lookForAnotherTool() }
+        workspace.search = typed
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard control === search.searchField, workspace.stage == .tools else { return false }
+        switch command {
+        case #selector(NSResponder.insertNewline(_:)):
+            if !workspace.search.isEmpty { panel.chooseFirstTool() }
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            panel.focusTools()
+            return true
+        default: return false
+        }
+    }
+
+    // MARK: Commands
+
+    @objc func addFiles(_ sender: Any?) {
+        guard let window, workspace.stage != .running else { return }
+        let picker = NSOpenPanel()
+        picker.allowsMultipleSelection = true
+        picker.canChooseDirectories = true
+        var types: [UTType] = []
+        if workspace.stage != .options || workspace.tool?.acceptsPdf ?? true { types.append(.pdf) }
+        if workspace.stage != .options || workspace.tool?.acceptsImages ?? true { types += [.jpeg, .png] }
+        picker.allowedContentTypes = types
+        picker.beginSheetModal(for: window) { [weak self] answer in
+            if answer == .OK { self?.workspace.add(picker.urls) }
+        }
+    }
+
+    @objc func start(_ sender: Any?) {
+        guard workspace.canRun else { return }
+        askMissingPasswords { [weak self] in self?.workspace.start() }
+    }
+
+    @objc func stop(_ sender: Any?) { workspace.stop() }
+    @objc func goBack(_ sender: Any?) { workspace.goBack() }
+
+    @objc func findTool(_ sender: Any?) { search.beginSearchInteraction() }
+
+    @objc func chooseTool(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let tool = Catalogue.tool(id) else { return }
+        workspace.choose(tool)
+    }
+
+    @objc func openDocuments(_ sender: Any?) { desk.openTarget() }
+    @objc func revealDocuments(_ sender: Any?) { desk.revealTarget() }
+    @objc func moveEarlier(_ sender: Any?) { desk.shiftSelection(by: -1) }
+    @objc func moveLater(_ sender: Any?) { desk.shiftSelection(by: 1) }
+    @objc func delete(_ sender: Any?) { desk.removeSelection() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(addFiles): return workspace.stage != .running
+        case #selector(start): return workspace.canRun
+        case #selector(stop): return workspace.stage == .running
+        case #selector(goBack): return workspace.stage == .options || workspace.stage == .results
+        case #selector(findTool): return search.searchField.isEnabled
+        case #selector(chooseTool):
+            item.state = item.representedObject as? String == workspace.tool?.id ? .on : .off
+            return workspace.stage == .tools || workspace.stage == .options
+        case #selector(openDocuments), #selector(revealDocuments): return !desk.target.isEmpty
+        case #selector(moveEarlier), #selector(moveLater): return desk.canShift
+        case #selector(delete(_:)): return desk.canRemove
+        default: return true
+        }
+    }
+
+    // MARK: Passwords
+
+    private func askPassword(of item: DocumentItem, then done: @escaping (Bool) -> Void) {
+        guard let window, window.attachedSheet == nil else { return }
+        PasswordSheet.ask(for: item, in: workspace, over: window, then: done)
+    }
+
+    /// One file after the other, until none is locked. Giving up on one stops everything.
+    private func askMissingPasswords(then done: @escaping () -> Void) {
+        guard let next = workspace.lockedFiles.first else { return done() }
+        askPassword(of: next) { [weak self] isUnlocked in
+            if isUnlocked { self?.askMissingPasswords(then: done) }
+        }
+    }
+
+    // MARK: Closing
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard workspace.stage == .running else { return true }
+        askToStop { [weak self] in
+            self?.workspace.stop()
+            self?.window?.close()
+        }
+        return false
+    }
+
+    /// Asks before leaving a job in the middle. `done` is called only to go on.
+    func askToStop(then done: @escaping () -> Void) {
+        guard let window else { return done() }
+        let alert = NSAlert()
+        alert.messageText = text("app.close.title")
+        alert.informativeText = text("app.close.detail")
+        alert.addButton(withTitle: text("app.close.stop"))
+        alert.addButton(withTitle: text("app.close.continue"))
+        window.makeKeyAndOrderFront(nil)
+        alert.beginSheetModal(for: window) { answer in
+            if answer == .alertFirstButtonReturn { done() }
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) { onClose?(self) }
+}
+
+extension NSToolbarItem.Identifier {
+    static let addFiles = NSToolbarItem.Identifier("add-files")
+    static let searchTools = NSToolbarItem.Identifier("search-tools")
+}
+
+/// What is on the left: the documents, or the view of a tool that works on their single pages.
+@MainActor
+final class WorkAreaController: NSViewController {
+    private let workspace: Workspace
+    private let desk: DeskController
+    private var shown: NSViewController?
+
+    init(workspace: Workspace, desk: DeskController) {
+        self.workspace = workspace
+        self.desk = desk
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    /// The view that takes the place of the documents while the options of this tool are shown. The page grid
+    /// of "organize" goes here: it writes its pages with `workspace.form?.set("pages", .pages(...))`, and the
+    /// panel, the button and the job need nothing else. Until then the pages are typed in the panel.
+    private func pageView(for tool: Tool) -> NSViewController? {
+        nil
+    }
+
+    override func loadView() {
+        view = NSView()
+        workspace.observe { [weak self] in if $0.contains(.stage) { self?.update() } }
+        update()
+    }
+
+    private func update() {
+        let pages = workspace.stage == .options ? workspace.tool.flatMap(pageView) : nil
+        let next = pages ?? desk
+        guard next !== shown else { return }
+        shown?.view.removeFromSuperview()
+        shown?.removeFromParent()
+        shown = next
+        addChild(next)
+        next.view.fill(view)
+    }
+}
+
+#if DEBUG
+    extension MainWindowController {
+        func rehearsePassword() { workspace.lockedFiles.first.map { askPassword(of: $0) { _ in } } }
+        func rehearseOptions() { panel.rehearseOptions() }
+        func rehearseDrop() { drop.show(true) }
+
+        func rehearseSearch(_ word: String) {
+            search.beginSearchInteraction()
+            search.searchField.stringValue = word
+            workspace.search = word
+        }
+    }
+#endif

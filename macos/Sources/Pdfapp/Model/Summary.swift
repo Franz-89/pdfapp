@@ -1,0 +1,76 @@
+import Foundation
+import PdfappCore
+
+/// What came out of a job, ready to be told.
+struct Summary: Equatable {
+    struct Problem: Equatable {
+        let file: String
+        let message: String
+    }
+
+    struct Note: Equatable {
+        let message: String
+        /// How many files it is about.
+        var files: Int
+    }
+
+    let tool: Tool
+    let cancelled: Bool
+    let created: [URL]
+    let problems: [Problem]
+    let notes: [Note]
+    let bytesBefore: UInt64
+    let bytesAfter: UInt64
+    /// The tool is in the list but does not work yet: there is no point in repeating it for every file.
+    let isNotReady: Bool
+
+    init(tool: Tool, outcomes: [Outcome], cancelled: Bool) {
+        self.tool = tool
+        self.cancelled = cancelled
+        created = outcomes.flatMap(\.outputs).map { URL(fileURLWithPath: $0) }
+        isNotReady = !outcomes.isEmpty && outcomes.allSatisfy { $0.failure?.kind == .notReady }
+        problems = outcomes.compactMap { outcome in
+            guard let failure = outcome.failure else { return nil }
+            let names = outcome.inputs.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let name = names.count == 1 ? names[0] : counted("app.files", names.count)
+            return Problem(file: name, message: failure.message)
+        }
+
+        var notes: [Note] = []
+        for message in outcomes.flatMap(\.notices) {
+            if let index = notes.firstIndex(where: { $0.message == message }) {
+                notes[index].files += 1
+            } else {
+                notes.append(Note(message: message, files: 1))
+            }
+        }
+        self.notes = notes
+
+        // A file left as it was would make the saving look smaller than it is.
+        let written = outcomes.filter { !$0.outputs.isEmpty }
+        bytesBefore = written.reduce(0) { $0 + $1.bytesBefore }
+        bytesAfter = written.reduce(0) { $0 + $1.bytesAfter }
+    }
+
+    /// How much smaller the results are, from 0 to 1. Only for the tool that exists for this.
+    var saving: Double? {
+        guard tool.id == "compress", !created.isEmpty, bytesBefore > 0, bytesAfter < bytesBefore else {
+            return nil
+        }
+        return 1 - Double(bytesAfter) / Double(bytesBefore)
+    }
+
+    var title: String {
+        if isNotReady { return text("app.result.not-ready") }
+        if cancelled { return text("app.result.stopped") }
+        if created.isEmpty { return text("app.result.nothing") }
+        return problems.isEmpty ? text("app.result.done") : text("app.result.partly")
+    }
+
+    /// How many files were made.
+    var detail: String {
+        if isNotReady { return text("app.result.not-ready.detail") }
+        if created.isEmpty { return text("app.result.nothing.detail") }
+        return counted("app.result.created", created.count)
+    }
+}
