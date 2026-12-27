@@ -392,7 +392,7 @@ fn files_that_are_not_good_images_are_refused_by_name() {
         let (_bench, ran) = convert(&[("good.jpg", whole.clone()), (name, bytes)], as_image());
         let error = ran.unwrap_err();
         assert_eq!(error.code, code, "{name}: {}", error.detail);
-        assert!(error.detail.starts_with(name), "{}", error.detail);
+        assert_eq!(error.input, Some(1), "{name}");
     }
 }
 

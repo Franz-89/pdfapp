@@ -3,7 +3,7 @@
 mod common;
 
 use common::Bench;
-use pdfapp_core::{ErrorCode, InputFile, Options, PageSize, ToolId, tools};
+use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PageSize, ToolId, tools};
 use pdfapp_engine::{Renderer, inspect};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, numbered};
 
@@ -225,4 +225,119 @@ fn every_tool_answers() {
         let result = bench.run(spec.id, std::slice::from_ref(&input), options);
         assert!(result.is_err(), "{} accepted a text", spec.id);
     }
+}
+
+/// 200 pages, of which only the first ones are left.
+fn truncated() -> Vec<u8> {
+    let mut bytes = numbered(200);
+    bytes.truncate(20_000);
+    bytes
+}
+
+#[test]
+fn a_document_that_lost_pages_says_so() {
+    let bench = Bench::new();
+    let input = bench.file("a.pdf", truncated());
+    let info = inspect(&input).unwrap();
+    assert!(info.damaged && info.page_count() < 200);
+    let ran = bench.run(ToolId::Rotate, &[input], Options::new()).unwrap();
+    assert_eq!(ran.notices, [Notice::OriginalDamaged]);
+
+    // The page tree is whole, but one of the pages has become something else.
+    let mut builder = PdfBuilder::new().numbered(2);
+    let wreck = builder.object("42");
+    let missing = builder
+        .inherited(&format!(
+            "/Kids [{} 0 R {wreck} 0 R] /Count 2",
+            PdfBuilder::page_number(0)
+        ))
+        .build();
+    let info = inspect(&bench.file("b.pdf", missing)).unwrap();
+    assert!(info.damaged && info.page_count() == 1);
+}
+
+#[test]
+fn damage_is_seen_in_protected_documents_too() {
+    let bench = Bench::new();
+    for (user, given) in [("user", "user"), ("", ""), ("", "not needed")] {
+        let healthy = encrypt(&numbered(200), user, "owner", Permissions::None);
+        let input = |name: &str, bytes: &[u8]| bench.file(name, bytes).with_password(given);
+        assert!(!inspect(&input("a.pdf", &healthy)).unwrap().damaged);
+        // Only the address of the table of contents is wrong: the keys are still there.
+        let start = b"startxref\n";
+        let at = healthy
+            .windows(start.len())
+            .rposition(|bytes| bytes == start);
+        let mut broken = healthy[..at.unwrap()].to_vec();
+        broken.extend(b"startxref\n7\n%%EOF\n");
+        assert!(
+            inspect(&input("b.pdf", &broken)).unwrap().damaged,
+            "{user:?}"
+        );
+    }
+}
+
+/// qpdf warns about these too, but nothing is missing.
+#[test]
+fn harmless_oddities_are_not_damage() {
+    let bench = Bench::new();
+    let healthy = numbered(3);
+    let text = String::from_utf8_lossy(&healthy);
+    let size = text
+        .split("/Size ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    let replace = |from: &str, to: &str| {
+        let from = from.as_bytes();
+        let at = healthy.windows(from.len()).rposition(|bytes| bytes == from);
+        let at = at.unwrap();
+        [&healthy[..at], to.as_bytes(), &healthy[at + from.len()..]].concat()
+    };
+    let first = PdfBuilder::page_number(0);
+    let repeated = PdfBuilder::new()
+        .numbered(1)
+        .inherited(&format!("/Kids [{first} 0 R {first} 0 R] /Count 2"));
+    for (what, bytes) in [
+        ("nothing", healthy.clone()),
+        (
+            "a wrong number of objects",
+            replace(&format!("/Size {size}"), "/Size 500"),
+        ),
+        (
+            "garbage after the end",
+            [&healthy[..], &[b' '; 5000]].concat(),
+        ),
+        (
+            "garbage before the start",
+            [b"HTTP\r\n\r\n", &healthy[..]].concat(),
+        ),
+        ("the same page twice", repeated.build()),
+        (
+            "a page without size",
+            PdfBuilder::new().page(Page::new("1").no_size()).build(),
+        ),
+    ] {
+        let input = bench.file("a.pdf", bytes);
+        assert!(!inspect(&input).unwrap().damaged, "{what}");
+    }
+}
+
+#[test]
+fn a_password_that_is_not_needed_is_ignored() {
+    let bench = Bench::new();
+    let restricted = encrypt(&numbered(1), "", "owner", Permissions::None);
+    let locked = encrypt(&numbered(1), "user", "owner", Permissions::None);
+    for bytes in [restricted, numbered(1)] {
+        let input = bench.file("a.pdf", bytes).with_password("of another file");
+        assert_eq!(inspect(&input).unwrap().page_count(), 1);
+        assert!(Renderer::new().render(&input, 0, 10).is_ok());
+        assert!(bench.run(ToolId::Rotate, &[input], Options::new()).is_ok());
+    }
+    let input = bench.file("a.pdf", locked).with_password("of another file");
+    assert_eq!(inspect(&input).unwrap_err().code, ErrorCode::WrongPassword);
+    let error = Renderer::new().render(&input, 0, 10).unwrap_err();
+    assert_eq!(error.code, ErrorCode::WrongPassword);
 }

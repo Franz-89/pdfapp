@@ -10,6 +10,8 @@ use crate::texts::{self, Lang};
 pub enum Notice {
     /// Compressing would not make the file smaller, so no file was written.
     AlreadySmall,
+    /// The original is damaged. What could be read is in the result; some may be missing.
+    OriginalDamaged,
     /// The document was signed, and its signature is no longer valid in the result.
     SignatureInvalidated,
     /// The document was PDF/A, and the result is not guaranteed to be.
@@ -36,6 +38,7 @@ impl Notice {
     /// One of each, for the tests that check the texts.
     pub const SAMPLES: &'static [Notice] = &[
         Notice::AlreadySmall,
+        Notice::OriginalDamaged,
         Notice::SignatureInvalidated,
         Notice::PdfaLost,
         Notice::TagsLost,
@@ -52,6 +55,7 @@ impl Notice {
     pub const fn code(&self) -> &'static str {
         match self {
             Notice::AlreadySmall => "already-small",
+            Notice::OriginalDamaged => "original-damaged",
             Notice::SignatureInvalidated => "signature-invalidated",
             Notice::PdfaLost => "pdfa-lost",
             Notice::TagsLost => "tags-lost",

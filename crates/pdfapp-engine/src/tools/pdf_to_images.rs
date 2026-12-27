@@ -8,11 +8,11 @@ use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
 };
 
+use crate::document;
 use crate::images::{self, Raster};
 use crate::open::qpdf_error;
 use crate::render::{self, Renderer};
 use crate::run::{Produced, RunCx, Tool};
-use crate::{document, open};
 
 /// A page larger than this at the chosen resolution is drawn less sharp: each pixel takes 8
 /// bytes while drawing. A1 at 300 dpi still fits.
@@ -42,6 +42,9 @@ fn draw_pages(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
         .parse()
         .expect("the catalogue has only numbers");
 
+    // The renderer repairs a damaged document without a word; this tells the person. Its own
+    // errors are those that count.
+    let _ = cx.open(0);
     let input = cx.input();
     let mut renderer = Renderer::new();
     let pages = match cx.page_span() {
@@ -101,7 +104,7 @@ fn drop_alpha(pixels: &mut Vec<u8>) {
 
 fn extract(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
     let input = cx.input();
-    let pdf = open::pdf(input)?;
+    let pdf = cx.open(0)?;
     let found = embedded_images(&pdf)?;
     if found.images.is_empty() && found.omitted == 0 {
         return Err(PdfError::new(ErrorCode::NoImages, "no image"));

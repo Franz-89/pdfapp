@@ -18,8 +18,10 @@ pub fn file(input: &InputFile) -> Result<File, PdfError> {
     File::open(&input.path).map_err(|error| PdfError::reading(&error))
 }
 
-/// Opens a PDF to change it. A document with small mistakes is repaired silently; one without
-/// pages is an error.
+/// Opens a PDF to change it. A broken document is repaired as far as possible, and one without
+/// pages is an error. Tools use [`RunCx::open`], which also tells the person about the damage.
+///
+/// [`RunCx::open`]: crate::RunCx::open
 pub fn pdf(input: &InputFile) -> Result<QPdf, PdfError> {
     let pdf = damaged_pdf(input)?;
     match pdf.get_num_pages() {
@@ -34,16 +36,33 @@ pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
     if !has_pdf_header(file(input)?)? {
         return Err(PdfError::new(ErrorCode::NotAPdf, "no %PDF- header"));
     }
-    // An empty password is what qpdf tries by itself.
-    let password = input.password.as_ref().map(|p| p.reveal());
-    let opened = match password {
+    let wrong = |error: &QPdfError| error.error_code() == QPdfErrorCode::InvalidPassword;
+    with_password(input, wrong, |password| match password {
         Some(password) => QPdf::read_encrypted(&input.path, password),
         None => QPdf::read(&input.path),
-    };
-    opened.map_err(|error| match error.error_code() {
-        QPdfErrorCode::InvalidPassword => password_error(input),
-        _ => qpdf_error(&error),
     })
+    .map_err(|error| {
+        if wrong(&error) {
+            password_error(input)
+        } else {
+            qpdf_error(&error)
+        }
+    })
+}
+
+/// Tries the password of the person, then none: the same password is often given for many
+/// files, and those that open without one must not fail because of it.
+pub(crate) fn with_password<T, E>(
+    input: &InputFile,
+    wrong: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut(Option<&str>) -> Result<T, E>,
+) -> Result<T, E> {
+    let password = input.password.as_ref().map(|p| p.reveal());
+    let mut result = attempt(password);
+    if password.is_some() && result.as_ref().is_err_and(&wrong) {
+        result = attempt(None);
+    }
+    result
 }
 
 /// Opens a PDF to draw it.
@@ -53,19 +72,30 @@ pub fn pdfium<'a>(library: &'a Pdfium, input: &InputFile) -> Result<PdfDocument<
     static LOADING: Mutex<()> = Mutex::new(());
     let _guard = LOADING.lock().unwrap_or_else(|error| error.into_inner());
 
-    let file = file(input)?;
-    let password = input.password.as_ref().map(|p| p.reveal());
-    library
-        .load_pdf_from_reader(file, password)
-        .map_err(|error| match error {
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
-                password_error(input)
-            }
-            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => {
-                PdfError::new(ErrorCode::UnsupportedPdf, "PDFium: security handler")
-            }
-            _ => PdfError::new(ErrorCode::DamagedPdf, format!("PDFium: {error:?}")),
-        })
+    let wrong = |error: &PdfiumError| {
+        matches!(
+            error,
+            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
+        )
+    };
+    // Checked once here, so that a failure to reopen it below cannot be anything unusual.
+    let mut first = Some(file(input)?);
+    with_password(input, wrong, |password| {
+        let file = match first.take() {
+            Some(file) => file,
+            None => File::open(&input.path).map_err(PdfiumError::IoError)?,
+        };
+        library.load_pdf_from_reader(file, password)
+    })
+    .map_err(|error| match error {
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+            password_error(input)
+        }
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => {
+            PdfError::new(ErrorCode::UnsupportedPdf, "PDFium: security handler")
+        }
+        _ => PdfError::new(ErrorCode::DamagedPdf, format!("PDFium: {error:?}")),
+    })
 }
 
 fn password_error(input: &InputFile) -> PdfError {

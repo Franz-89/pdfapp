@@ -815,3 +815,18 @@ fn a_ycck_jpeg_is_converted_with_its_colors() {
         &pixel[..4]
     );
 }
+
+#[test]
+fn a_damaged_document_is_told_about() {
+    let mut builder = PdfBuilder::new();
+    let good = image(&mut builder, (1, 1), GRAY8, &[1]);
+    let mut pdf = builder.page(showing(&[good])).build();
+    // It says that its table of objects is where it is not: the table has to be rebuilt.
+    let end = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+    pdf.truncate(end);
+    pdf.extend(b"startxref\n9\n%%EOF\n");
+    for options in [Options::new(), embedded()] {
+        let (_bench, ran) = convert(pdf.clone(), options);
+        assert_eq!(ran.unwrap().notices, [Notice::OriginalDamaged]);
+    }
+}

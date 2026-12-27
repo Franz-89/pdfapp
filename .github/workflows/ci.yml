@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    paths:
+    paths: &paths
       - 'crates/**'
       - 'xtask/**'
       - 'Cargo.toml'
@@ -13,6 +13,9 @@ on:
       - '.config/**'
       - '.github/workflows/ci.yml'
       - '!**/*.md'
+  # For forks. A branch of this repository has already run on push: see the `if` of the jobs.
+  pull_request:
+    paths: *paths
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +28,7 @@ permissions:
 jobs:
   check:
     name: Format, lint, test, build (${{ matrix.os }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -89,6 +93,7 @@ jobs:
 
   licenses:
     name: Licenses
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

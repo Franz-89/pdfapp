@@ -15,9 +15,10 @@ impl Tool for ImagesToPdf {
         let inputs = cx.inputs();
         let total = inputs.len() as u32;
         let pdf = QPdf::empty();
-        for (done, input) in (1..).zip(inputs) {
-            images::add_image_page(&pdf, input, &layout)?;
-            cx.progress(done, total);
+        for index in 0..inputs.len() {
+            images::add_opened_image_page(&pdf, cx.file(index)?, &layout)
+                .map_err(|error| error.at_input(index))?;
+            cx.progress(index as u32 + 1, total);
         }
         let temp = cx.temp_out("pdf");
         save::save_with(&pdf, &temp, |writer| {

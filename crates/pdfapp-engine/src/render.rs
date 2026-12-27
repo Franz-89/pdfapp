@@ -151,6 +151,11 @@ impl Renderer {
         Ok(&self.open.as_ref().expect("just opened").document)
     }
 
+    /// Whether a document is kept open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Closes the document, to free the memory and the file.
     pub fn close(&mut self) {
         self.open = None;

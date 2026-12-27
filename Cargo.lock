@@ -642,6 +642,7 @@ dependencies = [
  "pdfium-render",
  "png",
  "qpdf",
+ "qpdf-sys",
  "tempfile",
 ]
 

@@ -6,6 +6,7 @@
 //! To write a tool, implement [`Tool`] in its file in `src/tools/`. See `tools/rotate.rs` for
 //! a complete example and `tests/rotate.rs` for its tests.
 
+pub mod damage;
 pub mod document;
 pub mod images;
 pub mod inspect;

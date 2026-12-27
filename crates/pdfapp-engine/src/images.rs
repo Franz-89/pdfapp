@@ -5,6 +5,7 @@
 mod jpeg;
 mod png_source;
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -130,11 +131,17 @@ pub fn image_to_page(input: &InputFile, layout: &Layout) -> Result<QPdf, PdfErro
 
 /// Adds at the end of `pdf` a page that shows the image file.
 pub fn add_image_page(pdf: &QPdf, input: &InputFile, layout: &Layout) -> Result<(), PdfError> {
+    add_opened_image_page(pdf, open::file(input)?, layout)
+}
+
+/// Like [`add_image_page`], for a file a tool has opened with [`RunCx::file`].
+///
+/// [`RunCx::file`]: crate::RunCx::file
+pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Result<(), PdfError> {
     let mut bytes = Vec::new();
-    open::file(input)?
-        .read_to_end(&mut bytes)
+    file.read_to_end(&mut bytes)
         .map_err(|error| PdfError::reading(&error))?;
-    let image = load(pdf, bytes).map_err(|error| with_name(error, &input.path))?;
+    let image = load(pdf, bytes)?;
 
     let placed = place(&image, layout);
     let [x, y, w, h] = placed.image;
@@ -171,13 +178,6 @@ pub fn add_image_page(pdf: &QPdf, input: &InputFile, layout: &Layout) -> Result<
     page.set("/Contents", pdf.new_stream(content.as_bytes()));
     pdf.add_page(page.into_indirect(), false)
         .map_err(|error| qpdf_error(&error))
-}
-
-/// The message has no place for the name, but with many images people need to know which one.
-fn with_name(mut error: PdfError, path: &Path) -> PdfError {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    error.detail = format!("{name}: {}", error.detail);
-    error
 }
 
 /// An image ready to be drawn.

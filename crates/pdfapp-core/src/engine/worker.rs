@@ -29,7 +29,7 @@ pub struct Worker {
     requests: Requests,
     /// Filled by a thread, so that waiting for an answer can have a time limit.
     answers: Receiver<Answer>,
-    /// The file it opened last. It is still open in the worker, so it is quicker there.
+    /// The file it has drawn last. It may be still open in the worker, so it is quicker there.
     pub last_file: Option<PathBuf>,
 }
 
