@@ -140,6 +140,24 @@ fn symptom(error: &PdfError) -> String {
     format!("{}: {}", error.code.as_str(), detail.replace('\n', " "))
 }
 
+/// Whether a result made from the original says what it should about its damage. A damaged
+/// file that is not marked so in the manifest may still be reported.
+fn check_damage(entry: &Entry, tool: ToolId, notices: &[Notice]) -> Result<(), String> {
+    let says = notices.contains(&Notice::OriginalDamaged);
+    // Repair counts what it saved instead.
+    let recovered = tool == ToolId::Repair
+        && notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::PagesRecovered(_)));
+    if entry.damaged && !says && !recovered {
+        Err("does not say that the original is damaged".into())
+    } else if says && !entry.damaged && !entry.corrupt {
+        Err("says that a healthy original is damaged".into())
+    } else {
+        Ok(())
+    }
+}
+
 /// Every file under a folder, hidden ones included.
 fn files_in(folder: &Path) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
@@ -292,10 +310,17 @@ impl<'a> Subject<'a> {
         let status = match self.engine.inspect(&self.input()) {
             Ok(info) => {
                 let found = info.page_count();
+                let damaged = info.damaged;
                 self.info = Some(info);
                 match self.entry.pages {
                     Some(pages) if pages != found && !self.entry.corrupt => {
                         Status::Failed(format!("{found} pages instead of {pages}"))
+                    }
+                    _ if self.entry.damaged && !damaged => {
+                        Status::Failed("not reported as damaged".into())
+                    }
+                    _ if damaged && !self.entry.damaged && !self.entry.corrupt => {
+                        Status::Failed("a healthy file is reported as damaged".into())
                     }
                     _ => Status::Passed,
                 }
@@ -362,6 +387,8 @@ impl<'a> Subject<'a> {
         inspect: impl FnOnce(&mut Self, &FileOutcome) -> Result<(), String>,
     ) -> (tempfile::TempDir, Vec<PathBuf>) {
         let dest = tempfile::tempdir().expect("a temporary folder");
+        // Not so for a copy the harness has already had the program make.
+        let from_original = inputs.first().is_some_and(|input| input.path == self.path);
         let result = run_job(
             self.engine,
             tool,
@@ -378,7 +405,13 @@ impl<'a> Subject<'a> {
                 let corrupt = self.entry.corrupt;
                 match judge(tool, NOT_YET, outcome.error.as_ref(), expect, corrupt) {
                     Some(status) => status,
-                    None => match inspect(self, &outcome) {
+                    None => match inspect(self, &outcome).and_then(|()| {
+                        if from_original {
+                            check_damage(self.entry, tool, &outcome.notices)
+                        } else {
+                            Ok(())
+                        }
+                    }) {
                         Ok(()) => Status::Passed,
                         Err(why) => Status::Failed(why),
                     },
@@ -880,6 +913,7 @@ fn made_samples(shared: &Shared, program: &Path) -> Result<(), String> {
         pages: Some(1),
         password: None,
         corrupt: false,
+        damaged: false,
     };
     let mut subject = Subject::new(shared, &engine, &entry, scan);
     subject.open();
@@ -1067,7 +1101,11 @@ fn list_pages(entries: &[Entry], engine: &Engine) -> Result<(), String> {
                 "{}\t{}\t{}",
                 entry.name,
                 info.page_count(),
-                if info.encrypted { "encrypted" } else { "" }
+                [(info.encrypted, "encrypted"), (info.damaged, "damaged")]
+                    .iter()
+                    .filter_map(|&(holds, word)| holds.then_some(word))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             ),
             Err(error) => println!("{}\t-\t{}", entry.name, symptom(&error)),
         }
@@ -1180,7 +1218,11 @@ mod tests {
             Some(Status::Failed(_))
         ));
         assert_eq!(
-            judged(Some(ErrorCode::NoImages), embedded, false),
+            judged(
+                Some(ErrorCode::NoImages),
+                Expect::OutputOr(ErrorCode::NoImages),
+                false
+            ),
             Some(Status::Refused)
         );
         assert_eq!(judged(None, Expect::Output, false), None);
@@ -1242,6 +1284,7 @@ mod tests {
                 pages: Some(3),
                 password: None,
                 corrupt: false,
+                damaged: false,
             };
             let shared = Shared {
                 records: Mutex::new(Vec::new()),
@@ -1382,6 +1425,20 @@ mod tests {
                 "{chosen:?}"
             );
         }
+    }
+
+    #[test]
+    fn damage_must_be_told_and_only_when_there() {
+        let mut entry = Bench::new().entry;
+        let told = [Notice::OriginalDamaged];
+        let check = |entry: &Entry, tool, notices: &[Notice]| check_damage(entry, tool, notices);
+        assert!(check(&entry, ToolId::Rotate, &[]).is_ok());
+        assert!(check(&entry, ToolId::Rotate, &told).is_err());
+        entry.damaged = true;
+        assert!(check(&entry, ToolId::Rotate, &told).is_ok());
+        assert!(check(&entry, ToolId::Rotate, &[]).is_err());
+        assert!(check(&entry, ToolId::Repair, &[Notice::PagesRecovered(3)]).is_ok());
+        assert!(check(&entry, ToolId::Rotate, &[Notice::PagesRecovered(3)]).is_err());
     }
 
     #[test]

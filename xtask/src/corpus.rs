@@ -35,6 +35,10 @@ pub struct Entry {
     /// Damaged or hostile: failing with a clear error is as good as succeeding.
     #[serde(default)]
     pub corrupt: bool,
+    /// Broken so that content may be missing: inspecting it and every result made from it must
+    /// say so. No healthy file may be reported that way.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 pub fn manifest() -> Result<Vec<Entry>, String> {
