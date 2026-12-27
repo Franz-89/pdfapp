@@ -18,6 +18,8 @@ pub enum Notice {
     PdfaLost,
     /// The accessibility tags did not survive.
     TagsLost,
+    /// The form was also described in XFA, which only Adobe programs use. That is gone.
+    XfaRemoved,
     /// At least one source had a password, the result has none.
     PasswordRemoved,
     /// The document had only restrictions (printing, copying), now removed.
@@ -26,6 +28,11 @@ pub enum Notice {
     FieldsRenamed(u32),
     /// Links and bookmarks to pages that are not in the result were removed.
     LinksRemoved(u32),
+    /// Fields that were calculated from others, whose names have changed, and now only keep
+    /// their value.
+    CalculationsRemoved(u32),
+    /// Files attached to the document that are not in the result.
+    AttachmentsRemoved(u32),
     /// The document was damaged; this many pages were recovered.
     PagesRecovered(u32),
     /// Images that could not be extracted.
@@ -42,10 +49,13 @@ impl Notice {
         Notice::SignatureInvalidated,
         Notice::PdfaLost,
         Notice::TagsLost,
+        Notice::XfaRemoved,
         Notice::PasswordRemoved,
         Notice::RestrictionsRemoved,
         Notice::FieldsRenamed(2),
         Notice::LinksRemoved(2),
+        Notice::CalculationsRemoved(2),
+        Notice::AttachmentsRemoved(2),
         Notice::PagesRecovered(2),
         Notice::ImagesSkipped(2),
         Notice::ResolutionReduced(2),
@@ -59,10 +69,13 @@ impl Notice {
             Notice::SignatureInvalidated => "signature-invalidated",
             Notice::PdfaLost => "pdfa-lost",
             Notice::TagsLost => "tags-lost",
+            Notice::XfaRemoved => "xfa-removed",
             Notice::PasswordRemoved => "password-removed",
             Notice::RestrictionsRemoved => "restrictions-removed",
             Notice::FieldsRenamed(_) => "fields-renamed",
             Notice::LinksRemoved(_) => "links-removed",
+            Notice::CalculationsRemoved(_) => "calculations-removed",
+            Notice::AttachmentsRemoved(_) => "attachments-removed",
             Notice::PagesRecovered(_) => "pages-recovered",
             Notice::ImagesSkipped(_) => "images-skipped",
             Notice::ResolutionReduced(_) => "resolution-reduced",
@@ -73,6 +86,8 @@ impl Notice {
         match self {
             Notice::FieldsRenamed(n)
             | Notice::LinksRemoved(n)
+            | Notice::CalculationsRemoved(n)
+            | Notice::AttachmentsRemoved(n)
             | Notice::PagesRecovered(n)
             | Notice::ImagesSkipped(n)
             | Notice::ResolutionReduced(n) => Some(*n),
@@ -90,6 +105,8 @@ impl Notice {
         match (found, self) {
             (Notice::FieldsRenamed(sum), Notice::FieldsRenamed(n))
             | (Notice::LinksRemoved(sum), Notice::LinksRemoved(n))
+            | (Notice::CalculationsRemoved(sum), Notice::CalculationsRemoved(n))
+            | (Notice::AttachmentsRemoved(sum), Notice::AttachmentsRemoved(n))
             | (Notice::PagesRecovered(sum), Notice::PagesRecovered(n))
             | (Notice::ImagesSkipped(sum), Notice::ImagesSkipped(n))
             | (Notice::ResolutionReduced(sum), Notice::ResolutionReduced(n)) => {
