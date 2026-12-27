@@ -60,6 +60,11 @@ impl OptionKind {
         Ok(value)
     }
 
+    /// Whether the value is one that this option can have.
+    pub fn accepts(&self, value: &OptionValue) -> bool {
+        self.check(value).is_ok()
+    }
+
     /// Checks a value. The error does not say which option it is: the caller knows.
     fn check(&self, value: &OptionValue) -> Result<(), PdfError> {
         match (self, value) {
