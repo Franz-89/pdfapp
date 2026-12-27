@@ -1,0 +1,20 @@
+[package]
+name = "pdfapp-worker"
+description = "The process that opens PDFs on behalf of the app"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pdfapp-core.workspace = true
+pdfapp-engine.workspace = true
+
+[dev-dependencies]
+pdfapp-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
