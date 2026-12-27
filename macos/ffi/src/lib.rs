@@ -349,6 +349,8 @@ pub struct Document {
     pub encrypted: bool,
     pub restricted: bool,
     pub signed: bool,
+    /// Something is broken and was repaired while reading: pages or content may be missing.
+    pub damaged: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -380,6 +382,8 @@ pub struct Outcome {
     /// Empty when it failed, and when there was nothing to do.
     pub outputs: Vec<String>,
     pub failure: Option<Failure>,
+    /// Which of the inputs the failure is about, when it is known.
+    pub failed_input: Option<u32>,
     /// What to tell people about the result.
     pub notices: Vec<String>,
     pub bytes_before: u64,
@@ -444,6 +448,7 @@ impl Engine {
             encrypted: info.encrypted,
             restricted: info.restricted,
             signed: info.signed,
+            damaged: info.damaged,
         })
     }
 
@@ -463,6 +468,11 @@ impl Engine {
             height: bitmap.height,
             rgba: bitmap.rgba,
         })
+    }
+
+    /// Closes a file that was drawn, so that it can be moved or its disk ejected.
+    pub fn release(&self, path: String) {
+        self.engine.release(Path::new(&path));
     }
 
     /// Starts a job and returns at once. A mistake in the request is an error here; what
@@ -502,6 +512,7 @@ fn outcome(lang: core::Lang, file: core::FileOutcome) -> Outcome {
         inputs: names(&file.inputs),
         outputs: names(&file.outputs),
         failure: file.error.as_ref().map(|error| failure(lang, error)),
+        failed_input: file.error.as_ref().and_then(|error| error.input),
         notices: file.notices.iter().map(|n| n.message(lang)).collect(),
         bytes_before: file.bytes_before,
         bytes_after: file.bytes_after,

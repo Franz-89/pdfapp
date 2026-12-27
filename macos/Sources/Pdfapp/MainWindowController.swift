@@ -248,7 +248,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    func windowWillClose(_ notification: Notification) { onClose?(self) }
+    func windowWillClose(_ notification: Notification) {
+        workspace.close()
+        onClose?(self)
+    }
 }
 
 extension NSToolbarItem.Identifier {

@@ -7,6 +7,8 @@ protocol PdfService: AnyObject, Sendable {
     func inspect(_ file: SourceFile) throws -> Document
     func render(_ file: SourceFile, page: UInt32, maxPixels: UInt32) throws -> Bitmap
     func submit(_ request: JobRequest, listener: JobListener) throws -> RunningJob
+    /// Closes a file that was drawn: the engine keeps it open for a while.
+    func release(_ path: String)
 }
 
 protocol RunningJob: AnyObject, Sendable {
@@ -59,6 +61,8 @@ final class EngineService: PdfService, @unchecked Sendable {
     func submit(_ request: JobRequest, listener: JobListener) throws -> RunningJob {
         try engine().submit(request: request, listener: listener)
     }
+
+    func release(_ path: String) { try? engine().release(path: path) }
 }
 
 /// Runs what blocks away from the main thread. Tests run it on the spot.

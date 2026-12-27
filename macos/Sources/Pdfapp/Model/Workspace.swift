@@ -28,7 +28,7 @@ final class Workspace {
 
     /// Something to know before starting.
     struct Advice: Equatable {
-        enum Kind { case locked, signed, passwordLost }
+        enum Kind { case locked, damaged, signed, passwordLost }
         let kind: Kind
         let message: String
     }
@@ -202,10 +202,20 @@ final class Workspace {
 
     func remove(_ ids: Set<UUID>) {
         guard stage == .tools || stage == .options, !ids.isEmpty else { return }
+        release(files.filter { ids.contains($0.id) })
         files.removeAll { ids.contains($0.id) }
         startFailure = nil
         changed([.files, .tools, .options])
     }
+
+    /// Lets go of the files, so that they can be moved, deleted or ejected at once.
+    private func release(_ items: [DocumentItem]) {
+        let (service, paths) = (service, items.map(\.url.path))
+        executor.background({ paths.forEach(service.release) }) { _ in }
+    }
+
+    /// The window is closing.
+    func close() { release(files + results) }
 
     /// Moves some files, together and in their order, before the one that is now at `position`.
     func move(_ ids: Set<UUID>, to position: Int) {
@@ -321,6 +331,10 @@ final class Workspace {
             advice.append(Advice(kind: .locked, message: counted("app.advice.locked", locked)))
         }
         let documents = files.compactMap(\.document)
+        let damaged = documents.filter(\.damaged).count
+        if damaged > 0, tool.id != "repair" {
+            advice.append(Advice(kind: .damaged, message: counted("app.advice.damaged", damaged)))
+        }
         let signed = documents.filter(\.signed).count
         if signed > 0, !Catalogue.withoutPdfResults.contains(tool.id) {
             advice.append(Advice(kind: .signed, message: counted("app.advice.signed", signed)))
@@ -417,14 +431,15 @@ final class Workspace {
             return outcome.outputs.map { DocumentItem(url: URL(fileURLWithPath: $0), password: password) }
         }
         for outcome in outcomes {
-            guard let failure = outcome.failure, outcome.inputs.count == 1, !summary.isNotReady else { continue }
-            for file in byPath[outcome.inputs[0]] ?? [] {
+            guard let failure = outcome.failure, let culprit = outcome.culprit, !summary.isNotReady else { continue }
+            for file in byPath[culprit] ?? [] {
                 file.jobFailure = failure.message
                 // The originals that failed stay on the desk, beside the results.
                 results.append(file)
             }
         }
-        if results.isEmpty { results = files }
+        // Nothing new, or a result of all the files that could not be made: they are all still to be used.
+        if summary.created.isEmpty { results = files }
         stage = .results
         changed([.stage, .files])
         results.filter { $0.state == .checking }.forEach(check)

@@ -159,6 +159,8 @@
   "app.destination.use": "Use This Folder",
   "app.advice.locked.one": "{0} file needs its password.",
   "app.advice.locked.many": "{0} files need their password.",
+  "app.advice.damaged.one": "{0} file is damaged: something may be missing in the result. You can try Repair first.",
+  "app.advice.damaged.many": "{0} files are damaged: something may be missing in the results. You can try Repair first.",
   "app.advice.signed.one": "{0} file is signed. The signature will not be valid in the new file; the original keeps it.",
   "app.advice.signed.many": "{0} files are signed. The signatures will not be valid in the new files; the originals keep them.",
   "app.advice.password-lost": "A file here has a password, but the result will have none. To protect it, type a new password above.",

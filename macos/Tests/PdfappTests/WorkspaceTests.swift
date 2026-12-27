@@ -104,6 +104,40 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(workspace.advice, [])
     }
 
+    func testADamagedFileIsToldExceptToRepairIt() throws {
+        let service = FakeService()
+        service.documents["a.pdf"] = FakeService.document(damaged: true)
+        let workspace = try makeWorkspace(service)
+        workspace.add(files("a.pdf", "b.pdf"))
+        workspace.choose(try tool("rotate"))
+        XCTAssertEqual(workspace.advice.map(\.message), [counted("app.advice.damaged", 1)])
+        workspace.choose(try tool("repair"))
+        XCTAssertEqual(workspace.advice, [])
+    }
+
+    func testAFileTakenAwayIsLetGo() throws {
+        let service = FakeService()
+        let workspace = try makeWorkspace(service)
+        workspace.add(files("a.pdf", "b.pdf"))
+        workspace.remove([workspace.files[0].id])
+        XCTAssertEqual(service.released, ["/files/a.pdf"])
+        workspace.close()
+        XCTAssertEqual(service.released, ["/files/a.pdf", "/files/b.pdf"])
+    }
+
+    func testAMergeThatFailsShowsWhichFileIsToBlame() throws {
+        let service = FakeService()
+        let workspace = try running(service, "merge", "a.pdf", "b.pdf", "c.pdf")
+        service.listener?.fileDone(
+            outcome: Outcome(
+                inputs: ["/files/a.pdf", "/files/b.pdf", "/files/c.pdf"], outputs: [], failure: someFailure,
+                failedInput: 1, notices: [], bytesBefore: 0, bytesAfter: 0))
+        service.listener?.finished(cancelled: false)
+        XCTAssertEqual(workspace.summary?.problems, [Summary.Problem(file: "b.pdf", message: "damaged")])
+        XCTAssertEqual(names(workspace), ["a.pdf", "b.pdf", "c.pdf"])
+        XCTAssertEqual(workspace.files.map(\.jobFailure), [nil, "damaged", nil])
+    }
+
     func testMergingAProtectedFileWarnsUntilThereIsANewPassword() throws {
         let service = FakeService()
         service.documents["a.pdf"] = FakeService.document(encrypted: true)

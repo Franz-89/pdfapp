@@ -159,6 +159,8 @@
   "app.destination.use": "Usa questa cartella",
   "app.advice.locked.one": "{0} file richiede la password.",
   "app.advice.locked.many": "{0} file richiedono la password.",
+  "app.advice.damaged.one": "{0} file è danneggiato: potrebbe mancare qualcosa nel risultato. Puoi provare prima Ripara.",
+  "app.advice.damaged.many": "{0} file sono danneggiati: potrebbe mancare qualcosa nei risultati. Puoi provare prima Ripara.",
   "app.advice.signed.one": "{0} file è firmato. La firma non sarà valida nel nuovo file; resterà valida nell'originale.",
   "app.advice.signed.many": "{0} file sono firmati. Le firme non saranno valide nei nuovi file; resteranno valide negli originali.",
   "app.advice.password-lost": "Un file ha una password, ma il file ottenuto non ne avrà una. Per proteggerlo, inserisci una nuova password qui sopra.",

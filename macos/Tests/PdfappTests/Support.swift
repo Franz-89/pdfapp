@@ -32,11 +32,14 @@ final class FakeService: PdfService, @unchecked Sendable {
     private(set) var request: JobRequest?
     private(set) var listener: JobListener?
     let job = FakeJob()
+    private(set) var released: [String] = []
 
-    static func document(pages: Int = 1, encrypted: Bool = false, signed: Bool = false) -> Document {
+    static func document(
+        pages: Int = 1, encrypted: Bool = false, signed: Bool = false, damaged: Bool = false
+    ) -> Document {
         Document(
             pages: Array(repeating: PageSize(width: 595, height: 842), count: pages), encrypted: encrypted,
-            restricted: false, signed: signed)
+            restricted: false, signed: signed, damaged: damaged)
     }
 
     func inspect(_ file: SourceFile) throws -> Document {
@@ -60,6 +63,8 @@ final class FakeService: PdfService, @unchecked Sendable {
         return job
     }
 
+    func release(_ path: String) { released.append(path) }
+
     private func failed(_ kind: FailureKind, _ code: String) -> CoreError {
         .Failed(failure: Failure(kind: kind, code: code, message: code))
     }
@@ -70,7 +75,7 @@ func outcome(
     before: UInt64 = 0, after: UInt64 = 0
 ) -> Outcome {
     Outcome(
-        inputs: [input], outputs: outputs, failure: failure, notices: notices, bytesBefore: before,
+        inputs: [input], outputs: outputs, failure: failure, failedInput: nil, notices: notices, bytesBefore: before,
         bytesAfter: after)
 }
 

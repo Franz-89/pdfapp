@@ -31,8 +31,9 @@ struct Summary: Equatable {
         isNotReady = !outcomes.isEmpty && outcomes.allSatisfy { $0.failure?.kind == .notReady }
         problems = outcomes.compactMap { outcome in
             guard let failure = outcome.failure else { return nil }
-            let names = outcome.inputs.map { URL(fileURLWithPath: $0).lastPathComponent }
-            let name = names.count == 1 ? names[0] : counted("app.files", names.count)
+            let name =
+                outcome.culprit.map { URL(fileURLWithPath: $0).lastPathComponent }
+                ?? counted("app.files", outcome.inputs.count)
             return Problem(file: name, message: failure.message)
         }
 
@@ -72,5 +73,14 @@ struct Summary: Equatable {
         if isNotReady { return text("app.result.not-ready.detail") }
         if created.isEmpty { return text("app.result.nothing.detail") }
         return counted("app.result.created", created.count)
+    }
+}
+
+extension Outcome {
+    /// The file that made it fail, when it is known.
+    var culprit: String? {
+        guard failure != nil else { return nil }
+        if inputs.count == 1 { return inputs[0] }
+        return failedInput.flatMap { inputs.indices.contains(Int($0)) ? inputs[Int($0)] : nil }
     }
 }
