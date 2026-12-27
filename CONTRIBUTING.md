@@ -27,6 +27,26 @@ Run the tests of the whole workspace: those of the command line need the worker,
 package, and an old one gives confusing results. To see what the workers print, set
 `PDFAPP_WORKER_STDERR=1`.
 
+### The Mac app
+
+It has its own Rust workspace, `macos/ffi`, and a Swift package, `macos`.
+
+```sh
+(cd macos/ffi && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+(cd macos/ffi && cargo deny check licenses)
+macos/build.sh debug        # makes the Swift code of the bridge too: run it once before anything else
+(cd macos && PDFAPP_WORKER="$PWD/build/pdfapp.app/Contents/MacOS/pdfapp-worker" swift test)
+```
+
+- The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
+  a symbol in `Model/Catalogue.swift`.
+- What a window does is in `Model/Workspace.swift`, without views, and has the tests.
+- Nothing that waits runs on the main thread: it goes through `Executor`.
+- A debug build can be brought to a state without clicking, for a screenshot. The steps are in
+  `Rehearsal.swift`:
+  `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
+- `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
+
 ## Test corpus and speed
 
 ```sh
