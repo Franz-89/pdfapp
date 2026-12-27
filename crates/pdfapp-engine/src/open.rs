@@ -11,12 +11,11 @@ use qpdf::{QPdf, QPdfError, QPdfErrorCode};
 
 /// Opens a file for reading, for what is not a PDF.
 pub fn file(input: &InputFile) -> Result<File, PdfError> {
-    let file = File::open(&input.path).map_err(|error| PdfError::reading(&error))?;
-    let meta = file.metadata().map_err(|error| PdfError::reading(&error))?;
-    if meta.is_dir() {
+    // Before opening: for a folder, Windows may answer that it does not exist.
+    if input.path.is_dir() {
         return Err(PdfError::new(ErrorCode::FileNotReadable, "it is a folder"));
     }
-    Ok(file)
+    File::open(&input.path).map_err(|error| PdfError::reading(&error))
 }
 
 /// Opens a PDF to change it. A document with small mistakes is repaired silently; one without
