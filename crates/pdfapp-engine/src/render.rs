@@ -2,7 +2,7 @@
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
@@ -11,7 +11,7 @@ use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
 use crate::open;
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
-const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_SIDE: u32 = 16_384;
 
 /// Folder of the PDFium library, before every other place.
 const FOLDER_VARIABLE: &str = "PDFAPP_PDFIUM_DIR";
@@ -55,6 +55,31 @@ impl Renderer {
         dpi: u32,
     ) -> Result<Bitmap, PdfError> {
         self.draw(input, page, |_, _| dpi as f32 / 72.0)
+    }
+
+    /// Draws a page, 0-based, at `dpi`, or as sharp as `max_pixels` allow when the page is
+    /// too large for that. Also tells the resolution used.
+    pub fn render_within(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        dpi: u32,
+        max_pixels: u64,
+    ) -> Result<(Bitmap, f64), PdfError> {
+        let mut used = f64::from(dpi);
+        let bitmap = self.draw(input, page, |width, height| {
+            let (width, height) = (f64::from(width), f64::from(height));
+            let scale = (f64::from(dpi) / 72.0)
+                .min((max_pixels as f64 / (width * height)).sqrt())
+                .min(f64::from(MAX_SIDE) / width.max(height));
+            used = scale * 72.0;
+            scale as f32
+        })?;
+        Ok((bitmap, used))
+    }
+
+    pub fn page_count(&mut self, input: &InputFile) -> Result<u32, PdfError> {
+        Ok(self.document(input)?.pages().len() as u32)
     }
 
     fn draw(
@@ -133,8 +158,11 @@ impl Renderer {
 }
 
 /// The library, loaded the first time it is needed: most tools do without it.
-fn library() -> Result<&'static Pdfium, PdfError> {
+pub(crate) fn library() -> Result<&'static Pdfium, PdfError> {
     static LIBRARY: OnceLock<Pdfium> = OnceLock::new();
+    // The library can be bound only once, and the tests draw from several threads.
+    static BINDING: Mutex<()> = Mutex::new(());
+    let _guard = BINDING.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(library) = LIBRARY.get() {
         return Ok(library);
     }

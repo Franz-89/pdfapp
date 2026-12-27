@@ -7,6 +7,7 @@
 //! a complete example and `tests/rotate.rs` for its tests.
 
 pub mod document;
+pub mod images;
 pub mod inspect;
 pub mod open;
 pub mod render;
