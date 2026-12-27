@@ -19,6 +19,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    allow_many_open_files();
+
     let (sender, requests) = mpsc::channel();
     thread::spawn(move || {
         // The app has closed, or crashed: nobody else would remove these files.
@@ -39,6 +41,40 @@ fn main() -> ExitCode {
     loop {
         thread::park();
     }
+}
+
+/// A tool keeps all its files open until the result is written. Apps on a Mac start with room for
+/// only 256, far fewer than what the system allows on request. If it does not work, a job with
+/// too many files says so.
+#[cfg(unix)]
+fn allow_many_open_files() {
+    // macOS refuses more than this, even when it says that there is no limit.
+    const ENOUGH: libc::rlim_t = 10_240;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both functions only use the structure, which lives until the end.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            let wanted = ENOUGH.min(limit.rlim_max);
+            if limit.rlim_cur < wanted {
+                limit.rlim_cur = wanted;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+}
+
+/// The C library, which qpdf reads files with, has room for only 512.
+#[cfg(windows)]
+fn allow_many_open_files() {
+    unsafe extern "C" {
+        fn _setmaxstdio(new_max: i32) -> i32;
+    }
+    // SAFETY: a function of the C runtime that takes a number, called before any file is open.
+    // 8192 is the largest number it accepts.
+    unsafe { _setmaxstdio(8192) };
 }
 
 /// How long a drawn document stays open when nothing happens.
