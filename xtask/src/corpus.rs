@@ -25,10 +25,10 @@ pub struct Entry {
     pub sha256: String,
     pub bytes: u64,
     /// What the file is there to cover.
-    #[cfg_attr(not(test), allow(dead_code))]
     #[serde(default)]
     pub tags: Vec<String>,
-    /// How many pages it has. `null` when it is not known, as for files that do not open.
+    /// How many pages it has; for a damaged file, how many can be saved. `null` when it is not
+    /// known.
     pub pages: Option<u32>,
     /// The public password of the test file, when it does not open without.
     pub password: Option<String>,

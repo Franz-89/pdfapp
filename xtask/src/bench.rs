@@ -14,7 +14,7 @@ use pdfapp_core::{
 };
 
 use crate::inputs::{self, Inputs};
-use crate::{corpus, worker};
+use crate::{NOT_YET, corpus, worker};
 
 const USAGE: &str = "Usage: cargo xtask bench [--runs <n>] [--save <file>] [--baseline <file>]";
 
@@ -146,7 +146,9 @@ fn job(
     };
     let outcome = outcome.ok_or_else(|| Failure::Broken("no outcome".into()))?;
     match &outcome.error {
-        Some(e) if e.code == ErrorCode::NotImplemented => Err(Failure::NotMeasurable),
+        Some(e) if e.code == ErrorCode::NotImplemented && NOT_YET.contains(&tool) => {
+            Err(Failure::NotMeasurable)
+        }
         Some(e) => Err(Failure::Broken(format!("{e:?}"))),
         None => Ok((took, outcome, dest)),
     }
@@ -182,6 +184,12 @@ fn compress(program: &Path, inputs: &Inputs, beside: &Path) -> Result<Duration, 
     if outcome.outputs.is_empty() || outcome.bytes_after >= outcome.bytes_before {
         return Err(Failure::Broken("nothing was compressed".into()));
     }
+    let pages = engine(program)?
+        .inspect(&InputFile::new(&outcome.outputs[0]))
+        .map(|info| info.page_count());
+    if pages != Ok(inputs::SCAN_PAGES as u32) {
+        return Err(Failure::Broken(format!("the result has {pages:?} pages")));
+    }
     Ok(took)
 }
 
@@ -202,14 +210,17 @@ fn median(sorted: &[f64]) -> f64 {
     }
 }
 
-/// The measures that are slower than the baseline allows.
+/// The measures of the baseline that are slower than it allows, or were not taken.
 fn regressions(baseline: &BTreeMap<String, f64>, now: &BTreeMap<String, f64>) -> Vec<String> {
-    now.iter()
-        .filter_map(|(key, &ms)| {
-            let before = *baseline.get(key)?;
+    baseline
+        .iter()
+        .filter_map(|(key, &before)| {
+            let Some(&ms) = now.get(key) else {
+                return Some(format!("{key}: in the baseline, not measured now"));
+            };
             (ms > before * REGRESSION).then(|| {
                 format!(
-                    "{key}: {ms:.0} ms, was {before:.0} ms (+{:.0}%)",
+                    "slower than the baseline, {key}: {ms:.0} ms, was {before:.0} ms (+{:.0}%)",
                     (ms / before - 1.0) * 100.0
                 )
             })
@@ -308,11 +319,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
     }
     if let Some(baseline) = baseline {
-        broken.extend(
-            regressions(&baseline, &medians)
-                .into_iter()
-                .map(|line| format!("slower than the baseline, {line}")),
-        );
+        broken.extend(regressions(&baseline, &medians));
     }
     if broken.is_empty() {
         Ok(())
@@ -339,7 +346,13 @@ mod tests {
         };
         let before = map(&[("a", 100.0), ("b", 100.0), ("gone", 1.0)]);
         let now = map(&[("a", 119.0), ("b", 130.0), ("new", 500.0)]);
-        assert_eq!(regressions(&before, &now), ["b: 130 ms, was 100 ms (+30%)"]);
+        assert_eq!(
+            regressions(&before, &now),
+            [
+                "slower than the baseline, b: 130 ms, was 100 ms (+30%)",
+                "gone: in the baseline, not measured now"
+            ]
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use pdfapp_core::{
 };
 
 use crate::corpus::{self, Entry};
-use crate::{check, pictures, worker};
+use crate::{NOT_YET, check, inputs, pictures, worker};
 
 const USAGE: &str = "Usage: cargo xtask corpus-test [--only <part of a name>] [--jobs <n>] \
                      [--limit <seconds>] [--pages]";
@@ -28,6 +29,9 @@ const MOST_PAGES_TO_IMAGES: u32 = 150;
 
 /// Longest side of the pages compared.
 const DRAWN: u32 = 800;
+
+/// The tag of the files whose images compression must make smaller.
+const COMPRESSIBLE: &str = "compressible";
 
 /// What a tool may say about a damaged file.
 const CLEAN: &[ErrorCode] = &[
@@ -100,8 +104,15 @@ enum Expect {
     Refusal(ErrorCode),
 }
 
-/// Judges how a job ended. `None` when there are results to look at.
-fn judge(error: Option<&PdfError>, expect: Expect, corrupt: bool) -> Option<Status> {
+/// Judges how a job ended. `None` when there are results to look at. `missing` are the tools
+/// that may still say they are not implemented.
+fn judge(
+    tool: ToolId,
+    missing: &[ToolId],
+    error: Option<&PdfError>,
+    expect: Expect,
+    corrupt: bool,
+) -> Option<Status> {
     let Some(error) = error else {
         return match expect {
             Expect::Refusal(code) if !corrupt => Some(Status::Failed(format!(
@@ -113,13 +124,15 @@ fn judge(error: Option<&PdfError>, expect: Expect, corrupt: bool) -> Option<Stat
     };
     let code = error.code;
     let expected = matches!(expect, Expect::Refusal(c) | Expect::OutputOr(c) if c == code);
-    Some(if code == ErrorCode::NotImplemented {
-        Status::NotImplemented
-    } else if expected || (corrupt && CLEAN.contains(&code)) {
-        Status::Refused
-    } else {
-        Status::Failed(symptom(error))
-    })
+    Some(
+        if code == ErrorCode::NotImplemented && missing.contains(&tool) {
+            Status::NotImplemented
+        } else if expected || (corrupt && CLEAN.contains(&code)) {
+            Status::Refused
+        } else {
+            Status::Failed(symptom(error))
+        },
+    )
 }
 
 fn symptom(error: &PdfError) -> String {
@@ -160,6 +173,8 @@ struct Shared {
     limit: Duration,
     /// A one page document to merge with.
     companion: PathBuf,
+    /// qpdf's check of a PDF.
+    checker: fn(&Path, Option<&str>, Duration) -> Result<(), String>,
 }
 
 impl Shared {
@@ -223,7 +238,7 @@ struct Subject<'a> {
     entry: &'a Entry,
     path: PathBuf,
     info: Option<DocInfo>,
-    drawn: HashMap<u32, Option<Bitmap>>,
+    drawn: HashMap<u32, Result<Bitmap, String>>,
     /// Whether the original itself passes qpdf's check, once somebody needed to know.
     original_passes: Option<bool>,
 }
@@ -237,7 +252,19 @@ struct Look {
     tolerance: pictures::Tolerance,
 }
 
-impl Subject<'_> {
+impl<'a> Subject<'a> {
+    fn new(shared: &'a Shared, engine: &'a Engine, entry: &'a Entry, path: PathBuf) -> Self {
+        Subject {
+            shared,
+            engine,
+            entry,
+            path,
+            info: None,
+            drawn: HashMap::new(),
+            original_passes: None,
+        }
+    }
+
     fn input(&self) -> InputFile {
         with_password(&self.path, self.entry.password.as_deref())
     }
@@ -290,28 +317,37 @@ impl Subject<'_> {
         pages.into_iter().collect()
     }
 
-    /// Draws the original pages that results are compared with.
+    /// A page of the original as it looks, drawn once.
+    fn original(&mut self, page: u32) -> Result<Bitmap, String> {
+        if let Some(drawn) = self.drawn.get(&page) {
+            return drawn.clone();
+        }
+        let drawn = self
+            .engine
+            .render(&self.input(), page, DRAWN)
+            .map_err(|e| format!("page {}: {}", page + 1, symptom(&e)));
+        self.drawn.insert(page, drawn.clone());
+        drawn
+    }
+
+    /// Whether the pages that most results are compared with can be drawn.
     fn draw(&mut self) {
         let Some(info) = &self.info else {
             return;
         };
-        let mut pages: BTreeSet<u32> = self.sample().into_iter().collect();
-        pages.insert(0);
-        pages.retain(|&page| page < info.page_count());
+        let mut pages = self.sample();
+        if pages.is_empty() && info.page_count() > 0 {
+            pages.push(0);
+        }
         let mut status = Status::Passed;
         for page in pages {
-            let bitmap = match self.engine.render(&self.input(), page, DRAWN) {
-                Ok(bitmap) => Some(bitmap),
-                Err(e) => {
-                    status = if self.entry.corrupt && CLEAN.contains(&e.code) {
-                        Status::Refused
-                    } else {
-                        Status::Failed(format!("page {}: {}", page + 1, symptom(&e)))
-                    };
-                    None
-                }
-            };
-            self.drawn.insert(page, bitmap);
+            if let Err(why) = self.original(page) {
+                status = if self.entry.corrupt {
+                    Status::Refused
+                } else {
+                    Status::Failed(why)
+                };
+            }
         }
         self.record("render", status);
     }
@@ -339,7 +375,8 @@ impl Subject<'_> {
             Err(why) => Status::Failed(why),
             Ok(outcome) => {
                 outputs.clone_from(&outcome.outputs);
-                match judge(outcome.error.as_ref(), expect, self.entry.corrupt) {
+                let corrupt = self.entry.corrupt;
+                match judge(tool, NOT_YET, outcome.error.as_ref(), expect, corrupt) {
                     Some(status) => status,
                     None => match inspect(self, &outcome) {
                         Ok(()) => Status::Passed,
@@ -386,9 +423,10 @@ impl Subject<'_> {
             return Err(format!("{total} pages instead of {pages}"));
         }
         for look in looks {
-            let Some(Some(original)) = self.drawn.get(&look.original) else {
-                continue;
-            };
+            let mut original = self.original(look.original)?;
+            if look.turned {
+                original = pictures::turned(&original);
+            }
             let Some(output) = outputs.get(look.output) else {
                 return Err(format!("there is no result number {}", look.output + 1));
             };
@@ -396,29 +434,110 @@ impl Subject<'_> {
                 .engine
                 .render(&with_password(output, password), look.page, DRAWN)
                 .map_err(|e| format!("a result cannot be drawn: {}", symptom(&e)))?;
-            let turned;
-            let original = if look.turned {
-                turned = pictures::turned(original);
-                &turned
-            } else {
-                original
-            };
-            if let Some(why) = pictures::difference(original, &drawn, look.tolerance) {
+            if let Some(why) = pictures::difference(&original, &drawn, look.tolerance) {
                 return Err(format!("page {} {why}", look.original + 1));
             }
         }
         Ok(())
     }
 
+    /// Images of the sampled pages show what those pages show, and every one can be read.
+    fn verify_pages_as_images(&mut self, images: &[PathBuf]) -> Result<(), String> {
+        let sizes = self.info.as_ref().map(|info| info.pages.clone());
+        let count = self.count();
+        if let Some(count) = count
+            && count as usize != images.len()
+        {
+            return Err(format!("{} images instead of {count}", images.len()));
+        }
+        let sample = self.sample();
+        for (index, path) in images.iter().enumerate() {
+            let image = read_image(path, index)?;
+            let Some(page) = sizes.as_ref().and_then(|sizes| sizes.get(index)) else {
+                continue;
+            };
+            let expected = [page.width, page.height].map(|points| points * 150.0 / 72.0);
+            // Huge pages may be drawn smaller.
+            let huge = expected.iter().any(|&side| side > 8000.0);
+            let off = expected
+                .iter()
+                .zip([image.width, image.height])
+                .any(|(&e, a)| (e - a as f32).abs() > 2.0);
+            if count.is_some() && off && !huge {
+                return Err(format!(
+                    "image {} is {}x{} instead of {expected:?}",
+                    index + 1,
+                    image.width,
+                    image.height
+                ));
+            }
+            if sample.contains(&(index as u32)) {
+                let original = self.original(index as u32)?;
+                let image = pictures::resized(&image, original.width, original.height);
+                let tolerance = pictures::COMPRESSED;
+                if let Some(why) = pictures::difference(&original, &image, tolerance) {
+                    return Err(format!("image {} {why}", index + 1));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A PDF made of images, one a page and as large as the image, shows them in order.
+    fn verify_images_as_pages(
+        &mut self,
+        outputs: &[PathBuf],
+        images: &[PathBuf],
+    ) -> Result<(), String> {
+        self.verify(outputs, None, Some(images.len() as u32), &[])?;
+        for (index, path) in images.iter().enumerate() {
+            let image = read_image(path, index)?;
+            let drawn = self
+                .engine
+                .render(&InputFile::new(&outputs[0]), index as u32, DRAWN)
+                .map_err(|e| format!("a result cannot be drawn: {}", symptom(&e)))?;
+            let image = pictures::resized(&image, drawn.width, drawn.height);
+            if let Some(why) = pictures::difference(&image, &drawn, pictures::COMPRESSED) {
+                return Err(format!("page {} {why}", index + 1));
+            }
+        }
+        Ok(())
+    }
+
+    /// Files with images that can be made smaller must come out smaller.
+    fn verify_compressed(
+        &mut self,
+        outcome: &FileOutcome,
+        password: Option<&str>,
+        pages: Option<u32>,
+        looks: &[Look],
+    ) -> Result<(), String> {
+        if outcome.outputs.is_empty() && outcome.notices.contains(&Notice::AlreadySmall) {
+            return if self.entry.tags.iter().any(|tag| tag == COMPRESSIBLE) {
+                Err("says it is already small, but its images can be made smaller".into())
+            } else {
+                Ok(())
+            };
+        }
+        if outcome.bytes_after >= outcome.bytes_before {
+            return Err(format!(
+                "the result is not smaller: {} bytes from {}",
+                outcome.bytes_after, outcome.bytes_before
+            ));
+        }
+        self.verify(&outcome.outputs, password, pages, looks)
+    }
+
     fn check_pdf(&mut self, output: &Path, password: Option<&str>) -> Result<(), String> {
         let limit = self.shared.limit;
-        let Err(why) = check::check(output, password, limit) else {
+        let checker = self.shared.checker;
+        let Err(why) = checker(output, password, limit) else {
             return Ok(());
         };
         let password = self.entry.password.as_deref();
         let original = *self
             .original_passes
-            .get_or_insert_with(|| check::check(&self.path, password, limit).is_ok());
+            .get_or_insert_with(|| checker(&self.path, password, limit).is_ok());
         if original {
             Err(format!("qpdf's check fails on the result: {why}"))
         } else {
@@ -510,7 +629,10 @@ impl Subject<'_> {
         } else {
             (format!("1,{}", last + 1), 2)
         };
-        let mut looks = vec![same(0, 0, 0)];
+        let mut looks = Vec::new();
+        if count.is_some() {
+            looks.push(same(0, 0, 0));
+        }
         if last > 0 {
             looks.push(same(0, 1, last));
         }
@@ -527,6 +649,7 @@ impl Subject<'_> {
             .iter()
             .map(|&p| Look {
                 turned: true,
+                tolerance: pictures::TURNED,
                 ..same(0, p, p)
             })
             .collect();
@@ -551,81 +674,37 @@ impl Subject<'_> {
             vec![self.input()],
             Options::new().with("level", "recommended"),
             Expect::Output,
-            |this, outcome| {
-                if outcome.outputs.is_empty() && outcome.notices.contains(&Notice::AlreadySmall) {
-                    return Ok(());
-                }
-                if outcome.bytes_after >= outcome.bytes_before {
-                    return Err(format!(
-                        "the result is not smaller: {} bytes from {}",
-                        outcome.bytes_after, outcome.bytes_before
-                    ));
-                }
-                this.verify(&outcome.outputs, password, count, &looks)
-            },
+            |this, outcome| this.verify_compressed(outcome, password, count, &looks),
         );
 
-        self.images(count);
+        self.images();
         self.protection(count, encrypted, &sample);
 
-        // Repair.
+        // Repair: of a damaged file, at least the pages the manifest says can be saved.
         let looks: Vec<Look> = sample.iter().map(|&p| same(0, p, p)).collect();
+        let pages = self.entry.pages.or(count);
         self.try_tool(
             ToolId::Repair,
             vec![self.input()],
             Options::new(),
             Expect::Output,
-            |this, outcome| this.verify(&outcome.outputs, password, count, &looks),
+            |this, outcome| this.verify(&outcome.outputs, password, pages, &looks),
         );
     }
 
     /// PDF to images, and the images back to a PDF.
-    fn images(&mut self, count: Option<u32>) {
+    fn images(&mut self) {
         let pages = self.info.as_ref().map(DocInfo::page_count);
         let mut images = None;
         if pages.is_some_and(|pages| pages > MOST_PAGES_TO_IMAGES) {
             self.record(ToolId::PdfToImages.as_str(), Status::NotApplicable);
         } else {
-            let sizes = self.info.as_ref().map(|info| info.pages.clone());
             images = Some(self.try_tool(
                 ToolId::PdfToImages,
                 vec![self.input()],
                 Options::new().with("mode", "pages").with("dpi", "150"),
                 Expect::Output,
-                |_, outcome| {
-                    if let Some(count) = count
-                        && count as usize != outcome.outputs.len()
-                    {
-                        return Err(format!(
-                            "{} images instead of {count}",
-                            outcome.outputs.len()
-                        ));
-                    }
-                    for (index, output) in outcome.outputs.iter().enumerate() {
-                        let bytes = fs::read(output).map_err(|e| e.to_string())?;
-                        let size = pictures::size(&bytes)
-                            .ok_or_else(|| format!("image {} is not an image", index + 1))?;
-                        let Some(page) = sizes.as_ref().and_then(|sizes| sizes.get(index)) else {
-                            continue;
-                        };
-                        let expected =
-                            [page.width, page.height].map(|points| points * 150.0 / 72.0);
-                        let actual = [size.0, size.1];
-                        // Huge pages may be drawn smaller.
-                        let huge = expected.iter().any(|&side| side > 10_000.0);
-                        let off = expected
-                            .iter()
-                            .zip(actual)
-                            .any(|(&e, a)| (e - a as f32).abs() > 2.0);
-                        if count.is_some() && off && !huge {
-                            return Err(format!(
-                                "image {} is {size:?} instead of {expected:?}",
-                                index + 1
-                            ));
-                        }
-                    }
-                    Ok(())
-                },
+                |this, outcome| this.verify_pages_as_images(&outcome.outputs),
             ));
         }
 
@@ -639,25 +718,27 @@ impl Subject<'_> {
                 if outcome.outputs.is_empty() {
                     return Err("no result and no reason".into());
                 }
+                for (index, path) in outcome.outputs.iter().enumerate() {
+                    read_image(path, index)?;
+                }
                 Ok(())
             },
         );
 
-        let pictures: Vec<InputFile> = images
+        let pictures: Vec<PathBuf> = images
             .as_ref()
-            .map(|(_, outputs)| outputs.iter().take(3).map(InputFile::new).collect())
+            .map(|(_, outputs)| outputs.iter().take(3).cloned().collect())
             .unwrap_or_default();
-        if pictures.is_empty() {
+        if pictures.is_empty() || !pictures.iter().all(|path| path.is_file()) {
             self.record(ToolId::ImagesToPdf.as_str(), Status::NotApplicable);
             return;
         }
-        let expected = pictures.len() as u32;
         self.try_tool(
             ToolId::ImagesToPdf,
-            pictures,
-            Options::new(),
+            pictures.iter().map(InputFile::new).collect(),
+            Options::new().with("page-size", "image"),
             Expect::Output,
-            |this, outcome| this.verify(&outcome.outputs, None, Some(expected), &[]),
+            |this, outcome| this.verify_images_as_pages(&outcome.outputs, &pictures),
         );
     }
 
@@ -744,43 +825,90 @@ fn engine(program: &Path, limit: Duration) -> Result<Engine, String> {
     Engine::new(config).map_err(|e| symptom(&e))
 }
 
-/// Images to PDF does not depend on the corpus alone: it is always tried on some pictures.
-fn sample_images(shared: &Shared, program: &Path) -> Result<(), String> {
+fn read_image(path: &Path, index: usize) -> Result<Bitmap, String> {
+    let number = index + 1;
+    let bytes = fs::read(path).map_err(|e| format!("image {number} cannot be read: {e}"))?;
+    pictures::decode(&bytes).map_err(|e| format!("image {number} cannot be decoded: {e}"))
+}
+
+/// Images to PDF and compression do not depend on the corpus alone: they are always tried on
+/// made documents, whose right result is known.
+fn made_samples(shared: &Shared, program: &Path) -> Result<(), String> {
     let engine = engine(program, shared.limit)?;
     let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut inputs = Vec::new();
+    let mut images = Vec::new();
     for (name, width, height) in [("wide.png", 640, 360), ("tall.png", 300, 900)] {
         let rgb: Vec<u8> = (0..width * height)
-            .flat_map(|i| [(i % width % 256) as u8, (i / width % 256) as u8, 160])
+            .flat_map(|i| [(i % width % 200) as u8, (i / width % 200) as u8, 160])
             .collect();
         let path = folder.path().join(name);
         fs::write(&path, pictures::png(width, height, &rgb)).map_err(|e| e.to_string())?;
-        inputs.push(InputFile::new(path));
+        images.push(path);
     }
-    let dest = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let status = match run_job(
-        &engine,
-        ToolId::ImagesToPdf,
-        inputs,
-        Options::new(),
-        dest.path(),
-        shared.limit,
-    ) {
-        Err(why) => Status::Failed(why),
-        Ok(outcome) => judge(outcome.error.as_ref(), Expect::Output, false).unwrap_or_else(|| {
-            let sound = outcome.outputs.len() == 1
-                && check::check(&outcome.outputs[0], None, shared.limit).is_ok()
-                && engine
-                    .inspect(&InputFile::new(&outcome.outputs[0]))
-                    .is_ok_and(|info| info.page_count() == 2);
-            if sound {
-                Status::Passed
-            } else {
-                Status::Failed("no sound PDF with two pages".into())
-            }
-        }),
+    let scan = folder.path().join("scan-300-dpi.pdf");
+    fs::write(&scan, inputs::scanned_page()).map_err(|e| e.to_string())?;
+    let entry = Entry {
+        name: "(made scan at 300 dpi)".into(),
+        url: String::new(),
+        sha256: crate::pdfium::sha256_hex(&fs::read(&scan).map_err(|e| e.to_string())?),
+        bytes: 0,
+        tags: vec![COMPRESSIBLE.into()],
+        pages: Some(1),
+        password: None,
+        corrupt: false,
     };
-    shared.record(ToolId::ImagesToPdf.as_str(), "(two generated PNGs)", status);
+    let mut subject = Subject::new(shared, &engine, &entry, scan);
+    subject.open();
+    let looks = [Look {
+        output: 0,
+        page: 0,
+        original: 0,
+        turned: false,
+        tolerance: pictures::COMPRESSED,
+    }];
+    subject.try_tool(
+        ToolId::Compress,
+        vec![subject.input()],
+        Options::new().with("level", "recommended"),
+        Expect::Output,
+        |this, outcome| this.verify_compressed(outcome, None, Some(1), &looks),
+    );
+
+    subject.try_tool(
+        ToolId::ImagesToPdf,
+        images.iter().map(InputFile::new).collect(),
+        Options::new().with("page-size", "image"),
+        Expect::Output,
+        |this, outcome| this.verify_images_as_pages(&outcome.outputs, &images),
+    );
+    // On A4 pages the picture is centred and keeps its proportions.
+    subject.try_tool(
+        ToolId::ImagesToPdf,
+        images.iter().map(InputFile::new).collect(),
+        Options::new(),
+        Expect::Output,
+        |this, outcome| {
+            this.verify(&outcome.outputs, None, Some(2), &[])?;
+            for (index, path) in images.iter().enumerate() {
+                let image = read_image(path, index)?;
+                let page = this
+                    .engine
+                    .render(&InputFile::new(&outcome.outputs[0]), index as u32, DRAWN)
+                    .map_err(|e| format!("a result cannot be drawn: {}", symptom(&e)))?;
+                let shown = pictures::drawn_part(&page)
+                    .ok_or_else(|| format!("page {} is white", index + 1))?;
+                let shape = |b: &Bitmap| b.width as f32 / b.height as f32;
+                if (shape(&shown) / shape(&image) - 1.0).abs() > 0.02 {
+                    return Err(format!("page {} distorts the image", index + 1));
+                }
+                let image = pictures::resized(&image, shown.width, shown.height);
+                if let Some(why) = pictures::difference(&image, &shown, pictures::COMPRESSED) {
+                    return Err(format!("page {} {why}", index + 1));
+                }
+            }
+            Ok(())
+        },
+    );
     Ok(())
 }
 
@@ -805,7 +933,11 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             ));
         }
     }
-    let program = worker::build()?;
+    // The harness runs again as a child whose temporary folder is its own, so that anything a
+    // worker leaves in the system's one can be seen.
+    let Some(program) = std::env::var_os(WORKER).map(PathBuf::from) else {
+        return isolated(args, &worker::build()?);
+    };
     if settings.pages {
         return list_pages(&entries, &engine(&program, settings.limit)?);
     }
@@ -820,6 +952,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         inherited: Mutex::new(BTreeSet::new()),
         limit: settings.limit,
         companion,
+        checker: check::check,
     };
 
     // The largest first, so that the last ones to finish are quick.
@@ -835,15 +968,8 @@ pub fn run(args: &[&str]) -> Result<(), String> {
                     let Some(entry) = queue.lock().expect("no panic holds it").next() else {
                         break;
                     };
-                    let mut subject = Subject {
-                        shared,
-                        engine: &engine,
-                        entry,
-                        path: folder.join(&entry.name),
-                        info: None,
-                        drawn: HashMap::new(),
-                        original_passes: None,
-                    };
+                    let path = folder.join(&entry.name);
+                    let mut subject = Subject::new(shared, &engine, entry, path);
                     subject.open();
                     subject.draw();
                     subject.run_tools();
@@ -852,7 +978,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         }
         Ok(())
     })?;
-    sample_images(&shared, &program)?;
+    made_samples(&shared, &program)?;
     if files_in(&folder) != listing {
         shared.record(
             "(all)",
@@ -867,6 +993,45 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     } else {
         Err(format!("{failed} failures"))
     }
+}
+
+/// Set in the child that does the work, with the worker to use.
+const WORKER: &str = "PDFAPP_CORPUS_WORKER";
+
+/// Runs the harness with a temporary folder that must be empty at the end.
+fn isolated(args: &[&str], program: &Path) -> Result<(), String> {
+    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .arg("corpus-test")
+        .args(args)
+        .env(WORKER, program)
+        // Unix, then Windows.
+        .env("TMPDIR", temporary.path())
+        .env("TMP", temporary.path())
+        .env("TEMP", temporary.path())
+        .status()
+        .map_err(|e| format!("cannot start the harness: {e}"))?;
+    let left = left_in(temporary.path())?;
+    if !left.is_empty() {
+        return Err(format!(
+            "left in the system temporary folder: {}",
+            left.join(", ")
+        ));
+    }
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the corpus test failed".into())
+    }
+}
+
+/// The names of what is in a folder.
+fn left_in(folder: &Path) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(folder).map_err(|e| e.to_string())?;
+    Ok(entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect())
 }
 
 /// What the corpus says about itself, to fill in the manifest when files are added.
@@ -951,10 +1116,23 @@ fn report(shared: &Shared, files: usize, took: Duration) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use pdfapp_testkit::{Page, PdfBuilder};
+
     use super::*;
 
     fn error(code: ErrorCode) -> PdfError {
         PdfError::new(code, "detail")
+    }
+
+    fn judged(code: Option<ErrorCode>, expect: Expect, corrupt: bool) -> Option<Status> {
+        let error = code.map(error);
+        judge(
+            ToolId::Merge,
+            &[ToolId::Merge],
+            error.as_ref(),
+            expect,
+            corrupt,
+        )
     }
 
     #[test]
@@ -964,37 +1142,245 @@ mod tests {
             ErrorCode::TimedOut,
             ErrorCode::WorkerUnavailable,
         ] {
-            let status = judge(Some(&error(code)), Expect::Output, true);
+            let status = judged(Some(code), Expect::Output, true);
             assert!(matches!(status, Some(Status::Failed(_))), "{code:?}");
         }
     }
 
     #[test]
     fn a_clear_error_is_right_only_where_expected() {
-        let damaged = error(ErrorCode::DamagedPdf);
-        assert_eq!(
-            judge(Some(&damaged), Expect::Output, true),
-            Some(Status::Refused)
-        );
+        let damaged = Some(ErrorCode::DamagedPdf);
+        assert_eq!(judged(damaged, Expect::Output, true), Some(Status::Refused));
         assert!(matches!(
-            judge(Some(&damaged), Expect::Output, false),
+            judged(damaged, Expect::Output, false),
             Some(Status::Failed(_))
         ));
-        let none = error(ErrorCode::NoImages);
         assert_eq!(
-            judge(Some(&none), Expect::OutputOr(ErrorCode::NoImages), false),
+            judged(
+                Some(ErrorCode::NoImages),
+                Expect::OutputOr(ErrorCode::NoImages),
+                false
+            ),
             Some(Status::Refused)
         );
+        assert_eq!(judged(None, Expect::Output, false), None);
+        assert!(matches!(
+            judged(None, Expect::Refusal(ErrorCode::NotProtected), false),
+            Some(Status::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn not_implemented_is_right_only_for_the_tools_still_missing() {
         let todo = error(ErrorCode::NotImplemented);
-        assert_eq!(
-            judge(Some(&todo), Expect::Output, false),
-            Some(Status::NotImplemented)
+        let status =
+            |missing: &[ToolId]| judge(ToolId::Merge, missing, Some(&todo), Expect::Output, false);
+        assert_eq!(status(&[ToolId::Merge]), Some(Status::NotImplemented));
+        assert!(matches!(status(&[ToolId::Split]), Some(Status::Failed(_))));
+    }
+
+    /// The harness looking at results made up by the test, with the real worker.
+    struct Bench {
+        folder: tempfile::TempDir,
+        shared: Shared,
+        engine: Engine,
+        entry: Entry,
+    }
+
+    fn trusted_check(path: &Path, _: Option<&str>, _: Duration) -> Result<(), String> {
+        qpdf::QPdf::read(path)
+            .and_then(|pdf| pdf.check_pdf())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Three sparse pages that are not alike.
+    fn pages() -> [Page; 3] {
+        let bar = |x, y| Page::new("").draw(&format!("{x} {y} 180 14 re f"));
+        [bar(60, 760), bar(300, 420), bar(120, 140)]
+    }
+
+    impl Bench {
+        fn new() -> Bench {
+            // This test is somewhere under <target>/<profile>, the worker directly in it.
+            let test = std::env::current_exe().unwrap();
+            let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+            let program = test
+                .ancestors()
+                .map(|folder| folder.join(&name))
+                .find(|path| path.is_file())
+                .expect(
+                    "the worker is not built: run cargo build -p pdfapp-worker, \
+                     or cargo test --workspace",
+                );
+            let folder = tempfile::tempdir().unwrap();
+            let entry = Entry {
+                name: "original.pdf".into(),
+                url: String::new(),
+                sha256: String::new(),
+                bytes: 0,
+                tags: vec![COMPRESSIBLE.into()],
+                pages: Some(3),
+                password: None,
+                corrupt: false,
+            };
+            let shared = Shared {
+                records: Mutex::new(Vec::new()),
+                inherited: Mutex::new(BTreeSet::new()),
+                limit: Duration::from_secs(30),
+                companion: PathBuf::new(),
+                checker: trusted_check,
+            };
+            let bench = Bench {
+                engine: engine(&program, shared.limit).unwrap(),
+                folder,
+                shared,
+                entry,
+            };
+            bench.document("original.pdf", &[0, 1, 2]);
+            bench
+        }
+
+        /// A document with these pages of the original; `None` is not among them: 3 is blank.
+        fn document(&self, name: &str, chosen: &[usize]) -> PathBuf {
+            let builder = chosen.iter().fold(PdfBuilder::new(), |builder, &n| {
+                let page = pages().get(n).cloned().unwrap_or_else(|| Page::new(""));
+                builder.page(page)
+            });
+            let path = self.folder.path().join(name);
+            fs::write(&path, builder.build()).unwrap();
+            path
+        }
+
+        fn subject(&self) -> Subject<'_> {
+            let path = self.folder.path().join("original.pdf");
+            let mut subject = Subject::new(&self.shared, &self.engine, &self.entry, path);
+            subject.open();
+            subject
+        }
+
+        fn image(&self, name: &str, page: Option<u32>) -> PathBuf {
+            let mut bitmap = self
+                .engine
+                .render(
+                    &InputFile::new(self.folder.path().join("original.pdf")),
+                    page.unwrap_or(0),
+                    1754,
+                )
+                .unwrap();
+            if page.is_none() {
+                bitmap.rgba.fill(255);
+            }
+            let rgb: Vec<u8> = bitmap
+                .rgba
+                .chunks(4)
+                .flat_map(|p| p[..3].to_vec())
+                .collect();
+            let path = self.folder.path().join(name);
+            fs::write(&path, pictures::png(bitmap.width, bitmap.height, &rgb)).unwrap();
+            path
+        }
+    }
+
+    fn look(page: u32, original: u32) -> Look {
+        Look {
+            output: 0,
+            page,
+            original,
+            turned: false,
+            tolerance: pictures::SAME,
+        }
+    }
+
+    #[test]
+    fn made_up_wrong_documents_are_caught() {
+        let bench = Bench::new();
+        let mut subject = bench.subject();
+        let looks = [look(0, 0), look(1, 1), look(2, 2)];
+        let mut verify = |outputs: &[PathBuf]| subject.verify(outputs, None, Some(3), &looks);
+
+        let right = bench.document("right.pdf", &[0, 1, 2]);
+        verify(&[right]).unwrap();
+        for (name, chosen, says) in [
+            ("blank.pdf", &[0, 3, 2][..], "page 2 looks different"),
+            ("swapped.pdf", &[1, 0, 2][..], "looks different"),
+            ("short.pdf", &[0, 1][..], "2 pages instead of 3"),
+        ] {
+            let why = verify(&[bench.document(name, chosen)]).unwrap_err();
+            assert!(why.contains(says), "{name}: {why}");
+        }
+        let gone = bench.folder.path().join("gone.pdf");
+        assert!(verify(&[gone]).is_err());
+        assert!(verify(&[]).is_err());
+
+        // A part whose original page nothing has drawn yet is drawn, not skipped.
+        let other = bench.document("other.pdf", &[0]);
+        let why = subject
+            .verify(&[other], None, Some(1), &[look(0, 2)])
+            .unwrap_err();
+        assert!(why.contains("page 3 looks different"), "{why}");
+        // An original page that cannot be drawn is a failure.
+        let right = bench.folder.path().join("right.pdf");
+        assert!(subject.verify(&[right], None, None, &[look(0, 7)]).is_err());
+    }
+
+    #[test]
+    fn made_up_wrong_images_are_caught() {
+        let bench = Bench::new();
+        let mut subject = bench.subject();
+        let pages: Vec<PathBuf> = (0..3)
+            .map(|n| bench.image(&format!("{n}.png"), Some(n)))
+            .collect();
+        subject.verify_pages_as_images(&pages).unwrap();
+
+        let with = |index: usize, path: PathBuf| {
+            let mut wrong = pages.clone();
+            wrong[index] = path;
+            wrong
+        };
+        let blank = bench.image("blank.png", None);
+        let broken = bench.folder.path().join("broken.png");
+        fs::write(&broken, &fs::read(&pages[1]).unwrap()[..100]).unwrap();
+        for wrong in [
+            with(1, blank),
+            with(1, pages[2].clone()),
+            with(2, bench.folder.path().join("gone.png")),
+            with(1, broken),
+            pages[..2].to_vec(),
+        ] {
+            assert!(subject.verify_pages_as_images(&wrong).is_err(), "{wrong:?}");
+        }
+
+        // The same pictures, as the pages of a PDF made from them.
+        let right = bench.document("right.pdf", &[0, 1, 2]);
+        subject
+            .verify_images_as_pages(std::slice::from_ref(&right), &pages)
+            .unwrap();
+        for chosen in [&[0, 3, 2][..], &[1, 0, 2], &[0, 1]] {
+            let wrong = bench.document("wrong.pdf", chosen);
+            assert!(
+                subject.verify_images_as_pages(&[wrong], &pages).is_err(),
+                "{chosen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn giving_up_on_a_file_that_can_be_compressed_is_caught() {
+        let bench = Bench::new();
+        let mut subject = bench.subject();
+        let outcome = FileOutcome {
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            error: None,
+            notices: vec![Notice::AlreadySmall],
+            bytes_before: 100,
+            bytes_after: 0,
+        };
+        assert!(
+            subject
+                .verify_compressed(&outcome, None, Some(3), &[])
+                .is_err()
         );
-        assert_eq!(judge(None, Expect::Output, false), None);
-        assert!(matches!(
-            judge(None, Expect::Refusal(ErrorCode::NotProtected), false),
-            Some(Status::Failed(_))
-        ));
     }
 
     #[test]

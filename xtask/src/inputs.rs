@@ -215,6 +215,13 @@ fn image_document(pages: &[(Vec<u8>, (u16, u16))]) -> Vec<u8> {
     finish(pdf, &kids)
 }
 
+/// One A4 page scanned at 300 dpi, which compression must be able to make smaller.
+pub fn scanned_page() -> Vec<u8> {
+    let (width, height) = SCAN;
+    let page = jpeg(&scan(width.into(), height.into(), 4), SCAN, 92);
+    image_document(&[page])
+}
+
 fn text_document(pages: usize) -> Vec<u8> {
     const WORDS: &str = "the report of year shows that each office must keep a copy and send \
                          it before the end month with all figures checked by another person";
