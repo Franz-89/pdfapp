@@ -13,10 +13,22 @@ pub(super) struct Header {
     pub components: u8,
     /// The marker of Adobe programs, which store CMYK values inverted.
     pub adobe: bool,
-    profile: Vec<(u8, Vec<u8>)>,
+    /// The ICC profile, in numbered pieces.
+    pieces: Vec<(u8, Vec<u8>)>,
     exif: Exif,
     /// Resolution of the JFIF header.
     jfif_dpi: Option<(f64, f64)>,
+}
+
+impl Header {
+    pub fn profile(&self) -> Vec<u8> {
+        let mut pieces: Vec<_> = self.pieces.iter().collect();
+        pieces.sort_by_key(|(number, _)| *number);
+        pieces
+            .iter()
+            .flat_map(|(_, piece)| piece.iter().copied())
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -26,15 +38,10 @@ pub(super) struct Exif {
 }
 
 pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
-    let mut header = header(bytes)?;
+    let header = header(bytes)?;
     check_size(header.width, header.height)?;
 
-    header.profile.sort_by_key(|(number, _)| *number);
-    let profile: Vec<u8> = header
-        .profile
-        .iter()
-        .flat_map(|(_, part)| part.iter().copied())
-        .collect();
+    let profile = header.profile();
     let space = color_space(pdf, header.components, Some(&profile))?;
     let decode = if header.components == 4 && header.adobe {
         " /Decode [1 0 1 0 1 0 1 0]"
@@ -123,7 +130,7 @@ pub(super) fn header(bytes: &[u8]) -> Result<Header, PdfError> {
             }
             0xe2 => {
                 if let Some([number, _count, part @ ..]) = data.strip_prefix(b"ICC_PROFILE\0") {
-                    header.profile.push((*number, part.to_vec()));
+                    header.pieces.push((*number, part.to_vec()));
                 }
             }
             0xee => header.adobe |= data.starts_with(b"Adobe"),
@@ -185,4 +192,56 @@ pub(super) fn exif(tiff: &[u8]) -> Exif {
     let per_inch = if unit == 3 { 2.54 } else { 1.0 };
     found.dpi = x.zip(y).map(|(x, y)| (x * per_inch, y * per_inch));
     found
+}
+
+/// Rewrites the segments before the pixels: the profile goes after the JFIF and EXIF ones,
+/// which must come first, and any other profile is left out.
+pub(super) fn with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
+    const NAME: &[u8] = b"ICC_PROFILE\0";
+    // A segment holds 65535 bytes: its length, the name, two counters and a piece.
+    const PIECE: usize = 65_535 - 2 - 12 - 2;
+    let count = u8::try_from(profile.len().div_ceil(PIECE)).ok()?;
+    let mut own = Vec::new();
+    for (number, piece) in (1..=count).zip(profile.chunks(PIECE)) {
+        own.extend([0xff, 0xe2]);
+        own.extend(((piece.len() + 16) as u16).to_be_bytes());
+        own.extend(NAME);
+        own.extend([number, count]);
+        own.extend(piece);
+    }
+
+    let mut out = bytes.get(..2)?.to_vec();
+    let mut at = 2;
+    loop {
+        let start = at;
+        while *bytes.get(at)? != 0xff {
+            at += 1;
+        }
+        while *bytes.get(at)? == 0xff {
+            at += 1;
+        }
+        let marker = bytes[at];
+        at += 1;
+        let alone = matches!(marker, 0x00 | 0x01 | 0xd0..=0xd9);
+        if !alone {
+            let length = bytes.get(at..at + 2)?;
+            at += usize::from(u16::from_be_bytes([length[0], length[1]])).max(2);
+        }
+        let segment = bytes.get(start..at)?;
+        if !matches!(marker, 0xe0 | 0xe1) {
+            out.append(&mut own);
+        }
+        let profile = marker == 0xe2
+            && segment
+                .windows(NAME.len())
+                .take(8)
+                .any(|window| window == NAME);
+        if !profile {
+            out.extend(segment);
+        }
+        if marker == 0xda {
+            out.extend(&bytes[at..]);
+            return Some(out);
+        }
+    }
 }

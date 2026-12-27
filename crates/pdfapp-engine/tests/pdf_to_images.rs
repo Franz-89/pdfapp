@@ -147,7 +147,9 @@ fn a_huge_page_is_drawn_less_sharp() {
         .page(Page::new("big").size(14_400, 14_400))
         .build();
     let (_bench, ran) = convert(pdf, pages("jpg", "150"));
-    let (width, height, dpi) = jpeg_facts(ran.unwrap().only());
+    let ran = ran.unwrap();
+    assert_eq!(ran.notices, [Notice::ResolutionReduced(1)]);
+    let (width, height, dpi) = jpeg_facts(ran.only());
     assert!(width == height && (8000..9000).contains(&width), "{width}");
     assert_eq!(dpi, Some((f64::from(width) / 200.0).round() as u16));
 }
@@ -441,7 +443,8 @@ fn a_shared_image_is_extracted_once_also_from_inside_forms() {
     let ran = ran.unwrap();
     let widths: Vec<u32> = ran.files.iter().map(|(_, p)| read_png(p).width).collect();
     assert_eq!(widths, [1, 2, 3]);
-    assert_eq!(ran.notices, []);
+    // The stencil is painted on the page: it is not extracted, and that is said.
+    assert_eq!(ran.notices, [Notice::ImagesSkipped(1)]);
 }
 
 #[test]
@@ -495,4 +498,320 @@ fn images_of_a_protected_document_can_be_extracted() {
 fn a_document_without_images_says_so() {
     let (_bench, ran) = convert(numbered(2), embedded());
     assert_eq!(ran.unwrap_err().code, ErrorCode::NoImages);
+}
+
+fn profiled(profile: &[u8], builder: &mut PdfBuilder) -> String {
+    let stream = builder.stream("/N 3 /Alternate /DeviceRGB", profile);
+    format!("/ColorSpace [/ICCBased {stream} 0 R] /BitsPerComponent 8")
+}
+
+/// The ICC profile in the segments of a JPEG.
+fn jpeg_profile(bytes: &[u8]) -> Vec<u8> {
+    let mut at = 2;
+    let mut profile = Vec::new();
+    while bytes[at + 1] != 0xda {
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        let data = &bytes[at + 4..at + 2 + length];
+        if bytes[at + 1] == 0xe2 && data.starts_with(b"ICC_PROFILE\0") {
+            profile.extend(&data[14..]);
+        }
+        at += 2 + length;
+    }
+    profile
+}
+
+/// What follows the first scan marker: the pixels.
+fn scan(jpeg: &[u8]) -> &[u8] {
+    &jpeg[jpeg.windows(2).position(|w| w == [0xff, 0xda]).unwrap()..]
+}
+
+#[test]
+fn a_profile_of_the_document_goes_into_the_jpeg() {
+    // Larger than one segment holds.
+    let mut wide = profile(b"RGB ");
+    wide.resize(150_000, 3);
+    let plain = jpeg(16, 16, ColorType::Rgb, &quarters(16, 16));
+    let other = jpeg_with(16, 16, ColorType::Rgb, &quarters(16, 16), |e| {
+        let mut other = profile(b"RGB ");
+        other[150] = 1;
+        e.add_icc_profile(&other).unwrap();
+    });
+    let same = jpeg_with(16, 16, ColorType::Rgb, &quarters(16, 16), |e| {
+        e.add_icc_profile(&wide).unwrap();
+    });
+    for source in [&plain, &other, &same] {
+        let mut builder = PdfBuilder::new();
+        let space = profiled(&wide, &mut builder);
+        let object = image(
+            &mut builder,
+            (16, 16),
+            &format!("{space} /Filter /DCTDecode"),
+            source,
+        );
+        let (_bench, ran) = convert(builder.page(showing(&[object])).build(), embedded());
+        let out = fs::read(ran.unwrap().only()).unwrap();
+        assert!(jpeg_profile(&out) == wide);
+        assert!(scan(&out) == scan(source), "the pixels were encoded again");
+        if source == &same {
+            assert!(out == same);
+        }
+    }
+}
+
+#[test]
+fn a_jpeg_in_a_calibrated_space_is_converted() {
+    let source = jpeg(16, 16, ColorType::Luma, &[90; 256]);
+    let mut builder = PdfBuilder::new();
+    let object = image(
+        &mut builder,
+        (16, 16),
+        "/ColorSpace [/CalGray << /WhitePoint [0.95 1 1.09] /Gamma 2.2 >>] \
+         /BitsPerComponent 8 /Filter /DCTDecode",
+        &source,
+    );
+    let (_bench, ran) = convert(builder.page(showing(&[object])).build(), embedded());
+    let ran = ran.unwrap();
+    assert!(fs::read(ran.only()).unwrap() != source);
+}
+
+#[test]
+fn a_large_jpeg_is_copied_whatever_its_size() {
+    // Over both limits for drawing an image.
+    for (width, height) in [(10_000, 9_000), (17_000, 8)] {
+        let data = vec![90; usize::from(width) * usize::from(height)];
+        let source = jpeg(width, height, ColorType::Luma, &data);
+        let mut builder = PdfBuilder::new();
+        let object = image(
+            &mut builder,
+            (width.into(), height.into()),
+            &format!("{GRAY8} /Filter /DCTDecode"),
+            &source,
+        );
+        let (_bench, ran) = convert(builder.page(showing(&[object])).build(), embedded());
+        assert!(fs::read(ran.unwrap().only()).unwrap() == source);
+    }
+}
+
+#[test]
+fn damaged_pixels_are_not_written() {
+    let photo = jpeg(64, 64, ColorType::Rgb, &quarters(64, 64));
+    let turned = jpeg(64, 64, ColorType::Cmyk, &[9; 64 * 64 * 4]);
+    let flate = format!("{RGB8} /Filter /FlateDecode");
+    let dct = format!("{RGB8} /Filter /DCTDecode");
+    let whole = zlib(&quarters(64, 64));
+    let mut builder = PdfBuilder::new();
+    let good = image(&mut builder, (64, 64), &flate, &whole);
+    let bad_mask = image(
+        &mut builder,
+        (64, 64),
+        &format!("{GRAY8} /Filter /FlateDecode"),
+        b"??",
+    );
+    let objects = [
+        good,
+        image(&mut builder, (64, 64), &flate, b"garbage"),
+        image(&mut builder, (64, 64), &flate, &zlib(&[1; 100])),
+        image(&mut builder, (64, 64), &flate, &whole[..whole.len() / 2]),
+        image(&mut builder, (64, 64), RGB8, &[1; 100]),
+        image(&mut builder, (64, 64), &dct, &photo[..photo.len() * 3 / 4]),
+        image(
+            &mut builder,
+            (64, 64),
+            "/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode",
+            &turned[..turned.len() * 3 / 4],
+        ),
+        image(
+            &mut builder,
+            (64, 64),
+            &format!("{RGB8} /SMask {bad_mask} 0 R"),
+            &quarters(64, 64),
+        ),
+    ];
+    let (_bench, ran) = convert(builder.page(showing(&objects)).build(), embedded());
+    let ran = ran.unwrap();
+    assert_eq!(ran.files.len(), 1);
+    assert_eq!(ran.notices, [Notice::ImagesSkipped(7)]);
+}
+
+#[test]
+fn nothing_readable_is_an_error() {
+    let mut builder = PdfBuilder::new();
+    let broken = image(
+        &mut builder,
+        (8, 8),
+        &format!("{GRAY8} /Filter /FlateDecode"),
+        b"??",
+    );
+    let (_bench, ran) = convert(builder.page(showing(&[broken])).build(), embedded());
+    assert_eq!(ran.unwrap_err().code, ErrorCode::DamagedImage);
+
+    // Only a stencil and a picture inside the drawing instructions.
+    let mut builder = PdfBuilder::new();
+    let stencil = image(
+        &mut builder,
+        (8, 1),
+        "/ImageMask true /BitsPerComponent 1",
+        &[0xf0],
+    );
+    let page = showing(&[stencil]).draw("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI");
+    let (_bench, ran) = convert(builder.page(page).build(), embedded());
+    assert_eq!(ran.unwrap_err().code, ErrorCode::UnsupportedPdf);
+}
+
+#[test]
+fn stencils_and_inline_images_are_counted() {
+    let mut builder = PdfBuilder::new();
+    let good = image(&mut builder, (1, 1), GRAY8, &[1]);
+    let stencil = image(
+        &mut builder,
+        (8, 1),
+        "/ImageMask true /BitsPerComponent 1",
+        &[0xf0],
+    );
+    let form = builder.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
+        b"q BI /W 1 /H 1 /CS /G /BPC 8 ID ) EI Q",
+    );
+    let page = showing(&[good, stencil, form]).draw(
+        "% BI in a comment\n(BI \\) BI) Tj /BI gs \
+         q BI /W 2 /H 1 /CS /G /BPC 8 ID (% EI Q q BI /W 1 /H 1 /CS /G /BPC 8 ID y EI Q",
+    );
+    let (_bench, ran) = convert(builder.page(page).build(), embedded());
+    let ran = ran.unwrap();
+    assert_eq!(ran.files.len(), 1);
+    assert_eq!(ran.notices, [Notice::ImagesSkipped(4)]);
+}
+
+/// The bit depth, color type and samples of a PNG, as written.
+fn samples(path: &std::path::Path) -> (png::BitDepth, png::ColorType, Vec<u16>) {
+    let file = std::io::BufReader::new(fs::File::open(path).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut data).unwrap();
+    let samples = data.chunks(2).map(|s| u16::from_be_bytes([s[0], s[1]]));
+    (frame.bit_depth, frame.color_type, samples.collect())
+}
+
+#[test]
+fn sixteen_bits_stay_sixteen() {
+    use png::BitDepth::Sixteen;
+    use png::ColorType::{Grayscale, GrayscaleAlpha, Rgba};
+
+    let bytes = |values: &[u16]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect::<Vec<u8>>()
+    };
+    let flate = "/BitsPerComponent 16 /Filter /FlateDecode";
+    let gray = format!("/ColorSpace /DeviceGray {flate}");
+    let mut builder = PdfBuilder::new();
+    let deep_mask = image(
+        &mut builder,
+        (2, 1),
+        &gray,
+        &zlib(&bytes(&[0x0102, 0xfffe])),
+    );
+    let small_mask = image(&mut builder, (1, 1), GRAY8, &[128]);
+    let rgb = bytes(&[1, 2, 3, 4000, 5000, 6000]);
+    let objects = [
+        image(
+            &mut builder,
+            (2, 1),
+            &gray,
+            &zlib(&bytes(&[0x1234, 0xabcd])),
+        ),
+        image(
+            &mut builder,
+            (2, 1),
+            &format!("/ColorSpace /DeviceRGB {flate} /SMask {deep_mask} 0 R"),
+            &zlib(&rgb),
+        ),
+        image(
+            &mut builder,
+            (2, 1),
+            &format!("{gray} /SMask {small_mask} 0 R"),
+            &zlib(&bytes(&[7, 8])),
+        ),
+        image(
+            &mut builder,
+            (2, 1),
+            &format!("{gray} /Mask [8 8]"),
+            &zlib(&bytes(&[7, 8])),
+        ),
+    ];
+    let (_bench, ran) = convert(builder.page(showing(&objects)).build(), embedded());
+    let ran = ran.unwrap();
+    let out: Vec<_> = ran.files.iter().map(|(_, path)| samples(path)).collect();
+    assert_eq!(out[0], (Sixteen, Grayscale, vec![0x1234, 0xabcd]));
+    assert_eq!(
+        out[1],
+        (
+            Sixteen,
+            Rgba,
+            vec![1, 2, 3, 0x0102, 4000, 5000, 6000, 0xfffe]
+        )
+    );
+    assert_eq!(
+        out[2],
+        (Sixteen, GrayscaleAlpha, vec![7, 0x8080, 8, 0x8080])
+    );
+    assert_eq!(out[3], (Sixteen, GrayscaleAlpha, vec![7, 0xffff, 8, 0]));
+}
+
+#[test]
+fn a_16_bit_png_comes_back_with_its_profile() {
+    let bench = Bench::new();
+    let png = Png::new(8, 8, png::ColorType::Rgb, 16)
+        .pixels(|x, y| vec![x as u16 * 999, y as u16, 65535]);
+    let icc = profile(b"RGB ");
+    let chunk = [b"t\0\0".as_slice(), &zlib(&icc)].concat();
+    let input = bench.file("a.png", with_chunk(&png.build(), b"iCCP", &chunk));
+    let pdf = bench
+        .run(ToolId::ImagesToPdf, &[input], Options::new())
+        .unwrap();
+    let ran = run(&bench, InputFile::new(pdf.only()), embedded()).unwrap();
+    let (depth, _, values) = samples(ran.only());
+    assert_eq!(depth, png::BitDepth::Sixteen);
+    assert_eq!(&values[3..6], [999, 0, 65535]);
+    let file = std::io::BufReader::new(fs::File::open(ran.only()).unwrap());
+    let reader = png::Decoder::new(file).read_info().unwrap();
+    assert!(reader.info().icc_profile.as_deref() == Some(icc.as_slice()));
+}
+
+#[test]
+fn a_ycck_jpeg_is_converted_with_its_colors() {
+    // Red ink.
+    let source = jpeg(16, 16, ColorType::CmykAsYcck, &[0, 230, 230, 0].repeat(256));
+    // The color transform of the Adobe marker: 2 is YCCK.
+    let adobe = source.windows(5).position(|w| w == b"Adobe").unwrap();
+    assert_eq!(source[adobe + 11], 2);
+    let mut builder = PdfBuilder::new();
+    let object = image(
+        &mut builder,
+        (16, 16),
+        "/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode \
+         /Decode [1 0 1 0 1 0 1 0]",
+        &source,
+    );
+    let (_bench, ran) = convert(builder.page(showing(&[object])).build(), embedded());
+    let ran = ran.unwrap();
+    assert_eq!(extensions(&ran), ["jpg"]);
+    let bench = Bench::new();
+    let back = bench
+        .run(
+            ToolId::ImagesToPdf,
+            &[InputFile::new(ran.only())],
+            Options::new().with("page-size", "image"),
+        )
+        .unwrap();
+    let pixel = pdfapp_engine::Renderer::new()
+        .render(&InputFile::new(back.only()), 0, 16)
+        .unwrap()
+        .rgba;
+    assert!(
+        pixel[0] > 180 && pixel[1] < 90 && pixel[2] < 90,
+        "{:?}",
+        &pixel[..4]
+    );
 }

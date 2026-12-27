@@ -84,12 +84,40 @@ impl Layout {
     }
 }
 
-/// Width, height and channels of a JPEG, or `None` when it is not one that can be read.
-pub(crate) fn jpeg_header(bytes: &[u8]) -> Option<(u32, u32, u8)> {
+/// What the headers of a JPEG say.
+pub(crate) struct JpegInfo {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    /// The ICC profile it carries.
+    pub profile: Vec<u8>,
+}
+
+/// `None` when the bytes are not a whole JPEG that can be read.
+pub(crate) fn jpeg_info(bytes: &[u8]) -> Option<JpegInfo> {
     let header = jpeg::header(bytes).ok()?;
-    bytes
-        .starts_with(&[0xff, 0xd8])
-        .then_some((header.width, header.height, header.components))
+    bytes.starts_with(&[0xff, 0xd8]).then(|| JpegInfo {
+        width: header.width,
+        height: header.height,
+        channels: header.components,
+        profile: header.profile(),
+    })
+}
+
+/// The same JPEG, carrying this ICC profile instead of its own. The pixels are not touched.
+/// `None` when the profile is too large for a JPEG.
+pub(crate) fn jpeg_with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
+    jpeg::with_profile(bytes, profile)
+}
+
+/// Whether an ICC profile is one for images with so many channels.
+pub(crate) fn profile_fits(profile: &[u8], channels: u8) -> bool {
+    let signature: &[u8] = match channels {
+        1 => b"GRAY",
+        3 => b"RGB ",
+        _ => b"CMYK",
+    };
+    profile.len() >= 128 && &profile[16..20] == signature
 }
 
 /// A document with one page that shows the image file. Its page can be added to another
@@ -293,14 +321,14 @@ fn stream(pdf: &QPdf, entries: &str, data: &[u8]) -> Result<QPdfStream, PdfError
 /// The color space of an image with `components` channels: its profile when it has one that
 /// fits, else the device space.
 fn color_space(pdf: &QPdf, components: u8, profile: Option<&[u8]>) -> Result<QPdfObject, PdfError> {
-    let (device, signature) = match components {
-        1 => ("/DeviceGray", b"GRAY"),
-        3 => ("/DeviceRGB", b"RGB "),
-        _ => ("/DeviceCMYK", b"CMYK"),
+    let device = match components {
+        1 => "/DeviceGray",
+        3 => "/DeviceRGB",
+        _ => "/DeviceCMYK",
     };
     let device_space = object(pdf, device)?;
     // A profile of another kind would make readers refuse the image.
-    let Some(profile) = profile.filter(|p| p.len() >= 128 && &p[16..20] == signature) else {
+    let Some(profile) = profile.filter(|p| profile_fits(p, components)) else {
         return Ok(device_space);
     };
     let icc = stream(
@@ -326,9 +354,13 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>, PdfError> {
 pub(crate) struct Raster<'a> {
     pub width: u32,
     pub height: u32,
-    /// 1 gray, 2 gray and alpha, 3 RGB, 4 RGBA; 8 bits each.
+    /// 1 gray, 2 gray and alpha, 3 RGB, 4 RGBA.
     pub channels: u8,
+    /// Bits of each sample: 8, or 16 (big-endian, only for PNG).
+    pub depth: u8,
     pub data: &'a [u8],
+    /// The ICC profile of the samples, only written in a PNG.
+    pub profile: Option<&'a [u8]>,
 }
 
 /// Writes a JPEG, which has no alpha: `channels` is 1 or 3.
@@ -370,14 +402,20 @@ pub(crate) fn write_png(path: &Path, raster: &Raster, dpi: Option<f64>) -> Resul
     let failed =
         |error: png::EncodingError| PdfError::new(ErrorCode::WriteFailed, format!("PNG: {error}"));
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, raster.width, raster.height);
+    let mut info = png::Info::with_size(raster.width, raster.height);
+    info.icc_profile = raster.profile.map(Into::into);
+    let mut encoder = png::Encoder::with_info(&mut bytes, info).map_err(failed)?;
     encoder.set_color(match raster.channels {
         1 => png::ColorType::Grayscale,
         2 => png::ColorType::GrayscaleAlpha,
         3 => png::ColorType::Rgb,
         _ => png::ColorType::Rgba,
     });
-    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_depth(if raster.depth == 16 {
+        png::BitDepth::Sixteen
+    } else {
+        png::BitDepth::Eight
+    });
     encoder.set_compression(png::Compression::Balanced);
     if let Some(dpi) = dpi {
         let per_meter = (dpi / 0.0254).round() as u32;

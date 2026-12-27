@@ -535,3 +535,31 @@ fn the_page_of_an_image_can_join_another_document() {
         RED,
     );
 }
+
+/// Preview and Poppler ignore a color key on 16-bit samples.
+#[test]
+fn a_transparent_color_of_16_bits_becomes_a_mask() {
+    for color in [Grayscale, Truecolor] {
+        let channels = if color == Grayscale { 1 } else { 3 };
+        let mut png = Png::new(40, 40, color, 16)
+            // The two halves differ only in the low byte.
+            .pixels(|x, _| vec![if x < 20 { 0x1200 } else { 0x1234 }; channels]);
+        png.transparency = Some(0x1234u16.to_be_bytes().repeat(channels));
+        let (_bench, ran) = one("a.png", png.build());
+        check(ran.only(), None);
+        let pdf = open(ran.only(), None);
+        let stream = image(&pdf, 0);
+        assert!(entry(&stream, "/Mask").is_none());
+        assert!(entry(&stream, "/SMask").is_some());
+        assert_quarters(ran.only(), [[18; 3], WHITE, [18; 3], WHITE]);
+    }
+}
+
+#[test]
+fn a_truncated_png_with_transparency_is_refused() {
+    let png = Png::new(64, 64, Rgba, 8)
+        .pixels(|x, y| vec![x as u16, y as u16, 9, 200])
+        .build();
+    let (_bench, ran) = convert(&[("a.png", png[..png.len() / 2].to_vec())], as_image());
+    assert_eq!(ran.unwrap_err().code, ErrorCode::DamagedImage);
+}
