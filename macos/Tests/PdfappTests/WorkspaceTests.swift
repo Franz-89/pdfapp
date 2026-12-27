@@ -386,18 +386,12 @@ final class WorkspaceTests: XCTestCase {
 
     // MARK: Undo
 
-    /// The changes made in one turn of the loop are one for the undo manager, as one click is.
-    private func turn() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-
     func testRemovingAndReorderingAreUndone() throws {
         let workspace = try makeWorkspace()
         workspace.choose(try tool("merge"))
         workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
-        turn()
         workspace.move([workspace.files[2].id], to: 0)
-        turn()
         workspace.remove([workspace.files[1].id])
-        turn()
         XCTAssertEqual(names(workspace), ["c.pdf", "b.pdf"])
         XCTAssertEqual(workspace.undo.undoActionName, text("app.action.remove"))
         workspace.undo.undo()
@@ -409,12 +403,40 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(names(workspace), ["c.pdf", "b.pdf"])
     }
 
+    /// Without any event between the two, as when a folder has just been read.
+    func testTwoChangesInARowAreTwoSteps() throws {
+        let workspace = try makeWorkspace()
+        workspace.add(files("a.pdf", "b.pdf"))
+        workspace.remove([workspace.files[0].id])
+        workspace.undo.undo()
+        XCTAssertEqual(names(workspace), ["a.pdf", "b.pdf"])
+    }
+
+    func testThePasswordOfARemovedFileIsForgotten() throws {
+        let service = FakeService()
+        service.passwords = ["a.pdf": "secret"]
+        let workspace = try makeWorkspace(service)
+        workspace.add(files("a.pdf", "b.pdf"))
+        let file = workspace.files[0]
+        workspace.unlock(file, with: "secret") { _ in }
+        XCTAssertNotNil(file.document)
+        workspace.remove([file.id])
+        XCTAssertNil(file.password)
+        workspace.undo.undo()
+        XCTAssertEqual(names(workspace), ["a.pdf", "b.pdf"])
+        XCTAssertEqual(workspace.lockedFiles.count, 1, "it is asked for again")
+
+        // The same when it is the undo that takes the file away.
+        workspace.unlock(file, with: "secret") { _ in }
+        workspace.undo.undo()
+        XCTAssertEqual(names(workspace), [])
+        XCTAssertNil(file.password)
+    }
+
     func testUndoGivesTheToolOnlyFilesItTakes() throws {
         let workspace = try makeWorkspace()
         workspace.add(files("a.pdf", "b.png", "c.pdf"))
-        turn()
         workspace.remove(Set(workspace.files.dropFirst().map(\.id)))
-        turn()
         workspace.choose(try tool("rotate"))
         workspace.undo.undo()
         XCTAssertEqual(names(workspace), ["a.pdf", "c.pdf"])

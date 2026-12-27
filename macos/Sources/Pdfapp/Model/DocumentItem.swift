@@ -19,13 +19,19 @@ final class DocumentItem {
     nonisolated let url: URL
     nonisolated let isImage: Bool
     nonisolated let bytes: UInt64
+    /// The image this document was made from, when the app made it to take its page.
+    nonisolated let origin: URL?
+    /// Where that document is, for as long as it is needed.
+    private let folder: PrivateFolder?
     var password: String?
     var state: State = .checking
     /// Why the last job failed on this file.
     var jobFailure: String?
 
-    init(url: URL, password: String? = nil) {
+    init(url: URL, password: String? = nil, origin: URL? = nil, folder: PrivateFolder? = nil) {
         self.url = url
+        self.origin = origin
+        self.folder = folder
         self.password = password
         isImage = url.pathExtension.lowercased() != "pdf"
         let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
@@ -34,7 +40,7 @@ final class DocumentItem {
 
     var source: SourceFile { SourceFile(path: url.path, password: password) }
 
-    var name: String { FileManager.default.displayName(atPath: url.path) }
+    var name: String { FileManager.default.displayName(atPath: (origin ?? url).path) }
 
     var pageCount: Int? {
         switch state {

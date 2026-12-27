@@ -14,11 +14,16 @@ final class OptionsController: PanelPageController {
     private let destination = NSPopUpButton()
     private var start: NSButton!
     private var rows: [OptionRow] = []
+    private let grid: PageGridController
+    private var pageActions: PageActionsRow?
     private var shownAdvice: [Workspace.Advice]?
 
     override var firstFocus: NSView? { rows.first?.focus ?? start }
 
-    init(workspace: Workspace, onStart: @escaping () -> Void, onUnlock: @escaping () -> Void) {
+    init(
+        workspace: Workspace, grid: PageGridController, onStart: @escaping () -> Void, onUnlock: @escaping () -> Void
+    ) {
+        self.grid = grid
         form = workspace.form!
         self.onStart = onStart
         self.onUnlock = onUnlock
@@ -63,6 +68,7 @@ final class OptionsController: PanelPageController {
         workspace.observe { [weak self] change in
             guard let self, self.workspace.form === self.form else { return }
             if !change.isDisjoint(with: [.options, .files, .details, .stage]) { self.refresh() }
+            if change.contains(.pageSelection) { self.pageActions?.refresh() }
             // The folder may have gone, or come back.
             if change.contains(.stage) { self.showDestinations() }
         }
@@ -81,7 +87,8 @@ final class OptionsController: PanelPageController {
     #endif
 
     private func refresh() {
-        let visible = form.visible
+        let visible = form.visible.filter { $0.kind != .pageList }
+        showPageActions()
         if visible.map(\.key) != rows.map(\.option.key) {
             // Only what appears is made anew: the others keep the focus and what is being typed.
             let kept = Dictionary(uniqueKeysWithValues: rows.map { ($0.option.key, $0) })
@@ -90,8 +97,9 @@ final class OptionsController: PanelPageController {
             rows.forEach(fields.addFullWidth)
             view.window?.recalculateKeyViewLoop()
         }
-        fields.isHidden = rows.isEmpty
+        fields.isHidden = fields.arrangedSubviews.isEmpty
         for row in rows {
+            row.follow()
             row.showProblem(form.problem(row.option, pageCount: workspace.onlyPageCount))
         }
         showNotes()
@@ -100,6 +108,20 @@ final class OptionsController: PanelPageController {
         let needs = workspace.whatIsMissing
         missing.stringValue = needs ?? ""
         missing.isHidden = needs == nil
+    }
+
+    /// The list of pages is not written: it is made with the pages in the grid, when they can be seen.
+    private func showPageActions() {
+        let isNeeded = workspace.pageEditor != nil
+        if isNeeded, pageActions == nil {
+            let actions = PageActionsRow(grid: grid)
+            pageActions = actions
+            fields.addFullWidth(actions)
+        } else if !isNeeded {
+            pageActions?.removeFromSuperview()
+            pageActions = nil
+        }
+        pageActions?.refresh()
     }
 
     /// What to know before starting, just above the button that starts.

@@ -15,6 +15,14 @@ final class DocumentCell: NSCollectionViewItem {
         didSet { cell.isSelected = isSelected || highlightState == .forSelection }
     }
 
+    /// The sheet alone: the standard picture would leave out what is drawn by layers.
+    override var draggingImageComponents: [NSDraggingImageComponent] {
+        let component = NSDraggingImageComponent(key: .icon)
+        component.contents = cell.page.picture()
+        component.frame = view.convert(cell.page.sheetFrame, from: cell.page)
+        return [component]
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         cell.reset()
@@ -38,7 +46,7 @@ final class DocumentCellView: NSView {
         var actions: [NSAccessibilityCustomAction] = []
     }
 
-    private let page = PageView()
+    let page = PageView()
     private let name = NSTextField(labelWithString: "")
     private let caption = NSTextField(wrappingLabelWithString: "")
     private let number = NumberBadge()

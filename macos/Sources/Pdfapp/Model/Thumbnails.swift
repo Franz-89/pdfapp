@@ -45,7 +45,7 @@ final class Thumbnails {
         }
     }
 
-    nonisolated private static func page(_ bitmap: Bitmap) -> CGImage? {
+    nonisolated static func page(_ bitmap: Bitmap) -> CGImage? {
         guard let data = CGDataProvider(data: bitmap.rgba as CFData) else { return nil }
         return CGImage(
             width: Int(bitmap.width), height: Int(bitmap.height), bitsPerComponent: 8, bitsPerPixel: 32,
@@ -54,7 +54,7 @@ final class Thumbnails {
             decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    nonisolated private static func photo(at url: URL, pixels: UInt32) -> CGImage? {
+    nonisolated static func photo(at url: URL, pixels: UInt32) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

@@ -14,6 +14,8 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     private let collection = DeskCollectionView()
     private let empty: EmptyDeskView
     private let toast = ToastView()
+    private let mark = InsertionMark()
+    private let roof = RoofView()
     private var source: NSCollectionViewDiffableDataSource<Int, UUID>!
 
     /// Asks for the password of a file.
@@ -55,12 +57,25 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
             return cell
         }
 
+        collection.addSubview(mark)
+        collection.onDragLeft = { [weak self] in self?.mark.isHidden = true }
         scroll.documentView = collection
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
         scroll.fill(root)
+        roof.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(roof)
+        NSLayoutConstraint.activate([
+            roof.topAnchor.constraint(equalTo: root.topAnchor),
+            roof.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            roof.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            roof.bottomAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
+        ])
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         empty.fill(root)
         empty.onChoose = { [weak self] in self?.onChooseFiles?() }
 
@@ -95,6 +110,8 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     }
 
     var firstResponder: NSView { collection }
+
+    @objc private func scrolled() { roof.isScrolled = scroll.contentView.bounds.minY > 1 }
 
     // MARK: Showing the documents
 
@@ -257,7 +274,9 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         guard info.draggingSource as? NSCollectionView === view, canEdit, isOrdered else { return [] }
         operation.pointee = .before
         let point = view.convert(info.draggingLocation, from: nil)
-        path.pointee = NSIndexPath(forItem: layout.grid.gap(at: point), inSection: 0)
+        let gap = layout.grid.gap(at: point)
+        path.pointee = NSIndexPath(forItem: gap, inSection: 0)
+        mark.show(at: gap, in: layout.grid, offset: 0, caption: layout.caption)
         return .move
     }
 
@@ -265,6 +284,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         _ view: NSCollectionView, acceptDrop info: NSDraggingInfo, indexPath: IndexPath,
         dropOperation: NSCollectionView.DropOperation
     ) -> Bool {
+        mark.isHidden = true
         let ids = (info.draggingPasteboard.pasteboardItems ?? [])
             .compactMap { $0.string(forType: .deskItem).flatMap(UUID.init) }
         workspace.move(Set(ids), to: indexPath.item)
@@ -344,6 +364,30 @@ extension NSEvent {
 
 final class DeskCollectionView: NSCollectionView {
     weak var keys: DeskKeys?
+    /// What was being dragged has left, or has been let go.
+    var onDragLeft: (() -> Void)?
+    var onMagnify: ((CGFloat) -> Void)?
+    var onSelectAll: (() -> Void)?
+    /// Whether arriving with the keyboard selects the first document.
+    var selectsOnFocus = true
+
+    override func selectAll(_ sender: Any?) {
+        if let onSelectAll { onSelectAll() } else { super.selectAll(sender) }
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        onDragLeft?()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        super.draggingEnded(sender)
+        onDragLeft?()
+    }
+
+    override func magnify(with event: NSEvent) {
+        if let onMagnify { onMagnify(event.magnification) } else { super.magnify(with: event) }
+    }
 
     override func keyDown(with event: NSEvent) {
         if keys?.pressed(event) != true { super.keyDown(with: event) }
@@ -364,7 +408,7 @@ final class DeskCollectionView: NSCollectionView {
     /// Reaching the documents with the keyboard selects one, or there would be nothing to see.
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
-        if accepted, NSApp.currentEvent?.type == .keyDown, selectionIndexPaths.isEmpty,
+        if accepted, selectsOnFocus, NSApp.currentEvent?.type == .keyDown, selectionIndexPaths.isEmpty,
             numberOfSections > 0, numberOfItems(inSection: 0) > 0
         {
             selectionIndexPaths = [IndexPath(item: 0, section: 0)]

@@ -132,6 +132,13 @@ final class OptionRow: NSStackView, NSTextFieldDelegate {
         addArrangedSubview(column)
     }
 
+    /// Shows a text that was changed somewhere else, such as by selecting pages.
+    func follow() {
+        guard case .pageRange = option.kind, let field = focus as? NSTextField else { return }
+        let current = form.string(option.key)
+        if field.stringValue != current { field.stringValue = current }
+    }
+
     /// Shows what to correct in the place of the hint.
     func showProblem(_ problem: String?) {
         let message = problem ?? (hasDefaultPages ? text("app.pages.all.hint") : option.hint)

@@ -5,7 +5,7 @@ import PdfappCore
 enum MainMenu {
     static func install() {
         let bar = NSMenu()
-        for menu in [app(), file(), edit(), tools(), window()] {
+        for menu in [app(), file(), edit(), pages(), tools(), window()] {
             let item = NSMenuItem()
             item.submenu = menu
             bar.addItem(item)
@@ -71,6 +71,23 @@ enum MainMenu {
             .separator(),
             item("app.action.earlier", #selector(MainWindowController.moveEarlier), "\u{F702}", [.command, .option]),
             item("app.action.later", #selector(MainWindowController.moveLater), "\u{F703}", [.command, .option]),
+        ]
+        return menu
+    }
+
+    private static func pages() -> NSMenu {
+        let menu = NSMenu(title: text("app.group.pages"))
+        menu.items = [
+            item("app.pages.rotate-left", #selector(MainWindowController.rotatePagesLeft), "l"),
+            item("app.pages.rotate-right", #selector(MainWindowController.rotatePagesRight), "r"),
+            item("app.pages.duplicate", #selector(MainWindowController.duplicatePages), "d"),
+            item("app.pages.insert", #selector(MainWindowController.insertPages), "i", [.command, .shift]),
+            .separator(),
+            item("app.pages.divide", #selector(MainWindowController.dividePages), "k"),
+            item("app.pages.reset", #selector(MainWindowController.resetPages)),
+            .separator(),
+            item("app.menu.zoom-in", #selector(MainWindowController.zoomIn), "+"),
+            item("app.menu.zoom-out", #selector(MainWindowController.zoomOut), "-"),
         ]
         return menu
     }

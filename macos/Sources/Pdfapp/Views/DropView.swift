@@ -12,7 +12,7 @@ final class DropHandler {
         views.allObjects.forEach { $0.setHighlighted(isOver) }
     }
 
-    fileprivate func files(_ info: NSDraggingInfo) -> [URL] {
+    func files(_ info: NSDraggingInfo) -> [URL] {
         // The results of this very window are not new files.
         if info.draggingSource is DeskCollectionView { return [] }
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
@@ -23,13 +23,44 @@ final class DropHandler {
     /// The answer for the drag in progress: it is asked again at every movement of the pointer.
     private var answer: (drag: Int, isAccepted: Bool)?
 
-    fileprivate func accepts(_ info: NSDraggingInfo) -> Bool {
+    func accepts(_ info: NSDraggingInfo) -> Bool {
         guard isOpen?() ?? false else { return false }
         if let answer, answer.drag == info.draggingSequenceNumber { return answer.isAccepted }
         let isAccepted = files(info).contains { $0.hasDirectoryPath || canAdd?($0) ?? false }
         answer = (info.draggingSequenceNumber, isAccepted)
         return isAccepted
     }
+}
+
+/// Behind the title of the window, so that what scrolls does not end up under the words.
+final class RoofView: NSView {
+    private let line = CALayer()
+
+    var isScrolled = false { didSet { if isScrolled != oldValue { needsDisplay = true } } }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.addSublayer(line)
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.desk.cgColor
+        line.backgroundColor = isScrolled ? NSColor.separatorColor.cgColor : nil
+    }
+
+    override func layout() {
+        super.layout()
+        line.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
+    }
+
+    /// The window can still be moved by its title.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// A side of the window that takes files. Both sides light up together, because it makes no difference.
