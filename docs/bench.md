@@ -41,5 +41,17 @@ was also busy with other builds (load average about 5).
 |---|---|---|---|
 | First page of a 100 page PDF, with worker start | 30 ms | 26–76 ms | under 200 ms |
 | Merge 10 PDFs, 109 MB in total | not measurable yet: the tool is not implemented | | under 1 s |
-| Compress 100 scanned pages at 300 dpi | not measurable yet: the tool is not implemented | | under 5 s |
+| Compress 100 scanned pages at 300 dpi | 644 ms (measured 2026-12-28, see below) | 636–717 ms | under 5 s |
 | Start to usable window | not measurable yet: there is no app | | under 300 ms |
+
+### Compress
+
+2026-12-28, same computer, with a load average of about 20 from other builds: `cargo xtask bench
+--runs 7`, then one run of the command line in release on the same 100 scans (109 MB) for each
+level.
+
+| Level | Size of the result | Time |
+|---|---|---|
+| Light | 92.6 MB | 1.1 s |
+| Recommended | 40.6 MB | 0.7 s |
+| Strong | 19.0 MB | 0.5 s |
