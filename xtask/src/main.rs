@@ -21,9 +21,6 @@ pub const NOT_YET: &[ToolId] = &[
     ToolId::Compress,
     ToolId::ImagesToPdf,
     ToolId::PdfToImages,
-    ToolId::Protect,
-    ToolId::Unlock,
-    ToolId::Repair,
 ];
 
 use std::path::Path;

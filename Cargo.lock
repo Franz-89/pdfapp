@@ -645,6 +645,7 @@ dependencies = [
  "qpdf-sys",
  "stringprep",
  "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -95,6 +95,8 @@
   "error.password-required": "Il file è protetto: serve la sua password.",
   "error.wrong-password": "La password è errata.",
   "error.already-protected": "Il file ha già una password. Rimuovila prima di impostare quella nuova.",
+  "error.password-too-long": "La nuova password è troppo lunga. Usa al massimo 127 caratteri; le lettere accentate e i simboli contano come due o più caratteri.",
+  "error.attachments-encrypted": "Solo i file allegati a questo PDF sono crittografati e questa modalità non è supportata.",
   "error.not-protected": "Il file non ha password né restrizioni.",
   "error.nothing-to-recover": "Non è stato possibile recuperare nulla da questo file.",
   "error.no-images": "Il documento non contiene immagini da estrarre.",

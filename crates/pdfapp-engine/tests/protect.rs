@@ -103,14 +103,44 @@ fn an_empty_password_is_refused() {
 #[test]
 fn a_password_that_would_be_cut_is_refused() {
     // The second has 128 bytes in 64 characters.
-    for password in ["ab\0cd", &"é".repeat(64), &"x".repeat(128)] {
+    for (password, code) in [
+        ("ab\0cd".to_owned(), ErrorCode::InvalidOption),
+        ("é".repeat(64), ErrorCode::PasswordTooLong),
+        ("x".repeat(128), ErrorCode::PasswordTooLong),
+        // Nothing is left of it: the file would open for anyone.
+        ("\u{ad}\u{ad}".to_owned(), ErrorCode::MissingOption),
+    ] {
         let bench = Bench::new();
         let input = bench.file("a.pdf", numbered(1));
         let error = bench
-            .run(ToolId::Protect, &[input], with(password))
+            .run(ToolId::Protect, &[input], with(&password))
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidOption);
-        assert!(!format!("{error:?}").contains(password));
+        assert_eq!(error.code, code);
+        assert!(!format!("{error:?}").contains(&password));
+    }
+}
+
+/// An accent can be typed as one character or as two, depending on the system, and some
+/// characters are written in the file as others.
+#[test]
+fn the_password_is_written_as_the_standard_wants_it() {
+    for (typed, written, also) in [
+        ("caffe\u{300}", "caffè", "caffè"),
+        ("caffè", "caffè", "caffe\u{300}"),
+        ("1ª", "1a", "1ª"),
+        // SASLprep refuses this mix of writing directions: the accents are still composed.
+        ("e\u{301}\u{5d0}", "é\u{5d0}", "é\u{5d0}"),
+    ] {
+        let bench = Bench::new();
+        let input = bench.file("a.pdf", numbered(1));
+        let ran = bench.run(ToolId::Protect, &[input], with(typed)).unwrap();
+        check(ran.only(), Some(written));
+        for password in [typed, written, also] {
+            let result = locked(ran.only(), password);
+            assert!(Renderer::new().render(&result, 0, 20).is_ok(), "{typed}");
+            let unlocked = bench.run(ToolId::Unlock, &[result], Options::new());
+            assert!(unlocked.is_ok(), "{typed}: {unlocked:?}");
+        }
     }
 }
 

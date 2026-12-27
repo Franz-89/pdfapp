@@ -4,7 +4,8 @@ use common::Bench;
 use pdfapp_core::{ErrorCode, InputFile, Notice, Options, Secret, Suffix, ToolId};
 use pdfapp_engine::{Renderer, inspect};
 use pdfapp_testkit::{
-    Legacy, PdfBuilder, Permissions, check, encrypt, encrypt_legacy, labels, numbered, rotations,
+    Legacy, PdfBuilder, Permissions, RawPdf, check, encrypt, encrypt_legacy, labels, numbered,
+    rotations,
 };
 
 fn with_password(mut input: InputFile, password: &str) -> InputFile {
@@ -200,4 +201,48 @@ fn a_password_that_the_writer_normalized_opens() {
     let ran = bench.run(ToolId::Unlock, &[input], Options::new()).unwrap();
     assert_eq!(ran.notices, [Notice::PasswordRemoved]);
     is_free(ran.only(), &["1"]);
+}
+
+#[test]
+fn a_password_with_a_null_character_is_just_wrong() {
+    let bench = Bench::new();
+    let pdf = encrypt(&numbered(1), "user", "owner", Permissions::All);
+    // Not cut at the null, which would open the file.
+    let input = with_password(bench.file("a.pdf", pdf), "user\0more");
+    let error = bench
+        .run(ToolId::Unlock, std::slice::from_ref(&input), Options::new())
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::WrongPassword);
+    let error = Renderer::new().render(&input, 0, 20).unwrap_err();
+    assert_eq!(error.code, ErrorCode::WrongPassword);
+
+    let free = with_password(bench.file("b.pdf", numbered(1)), "a\0b");
+    assert!(bench.run(ToolId::Rotate, &[free], Options::new()).is_ok());
+}
+
+/// Pages and texts are in clear, so readers show the document. qpdf asks for the password.
+#[test]
+fn a_document_with_only_encrypted_attachments_says_so() {
+    let mut pdf = RawPdf::new();
+    let catalog = pdf.add("<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>");
+    let [long, short] = [48, 32].map(|length| "ab".repeat(length));
+    let encrypt = pdf.add(format!(
+        "<< /Filter /Standard /V 5 /R 6 /Length 256 /P -4 /O <{long}> /U <{long}> \
+         /OE <{short}> /UE <{short}> /Perms <{}> /StmF /Identity /StrF /Identity /EFF /StdCF \
+         /CF << /StdCF << /CFM /AESV3 /AuthEvent /EFOpen /Length 32 >> >> >>",
+        "ab".repeat(16)
+    ));
+    pdf.trailer(&format!("/Encrypt {encrypt} 0 R /ID [<00><00>]"));
+    let bench = Bench::new();
+    let input = bench.file("a.pdf", pdf.finish(catalog));
+    for tool in [ToolId::Unlock, ToolId::Rotate, ToolId::Repair] {
+        let error = bench
+            .run(tool, std::slice::from_ref(&input), Options::new())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::AttachmentsEncrypted, "{tool}");
+    }
+    let error = inspect(&input).unwrap_err();
+    assert_eq!(error.code, ErrorCode::AttachmentsEncrypted);
 }

@@ -3,11 +3,13 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 use std::sync::Mutex;
 
 use pdfapp_core::{ErrorCode, InputFile, PdfError};
 use pdfium_render::prelude::{PdfDocument, Pdfium, PdfiumError, PdfiumInternalError};
 use qpdf::{QPdf, QPdfError, QPdfErrorCode};
+use unicode_normalization::UnicodeNormalization;
 
 /// Opens a file for reading, for what is not a PDF.
 pub fn file(input: &InputFile) -> Result<File, PdfError> {
@@ -115,7 +117,12 @@ pub(crate) fn with_password<T, E>(
     wrong: impl Fn(&E) -> bool,
     mut attempt: impl FnMut(Option<&str>) -> Result<T, E>,
 ) -> Result<T, E> {
-    let password = input.password.as_ref().map(|p| p.reveal());
+    // A null character would cut a C string: such a password opens nothing.
+    let password = input
+        .password
+        .as_ref()
+        .map(|p| p.reveal())
+        .filter(|password| !password.contains('\0'));
     let mut result = attempt(password);
     let Some(password) = password else {
         return result;
@@ -147,10 +154,13 @@ fn other_spellings(password: &str) -> Vec<Vec<u8>> {
     if password.is_ascii() {
         return spellings;
     }
-    if let Ok(normalized) = stringprep::saslprep(password)
-        && normalized != password
-    {
-        spellings.push(normalized.into_owned().into_bytes());
+    // As [`crate::save::new_protection`] writes it.
+    let normalized = stringprep::saslprep(password).map_or_else(
+        |_| password.nfc().collect(),
+        |prepared| prepared.into_owned(),
+    );
+    if normalized != password {
+        spellings.push(normalized.into_bytes());
     }
     for table in [PDF_DOC, WINDOWS] {
         let bytes: Option<Vec<u8>> = password
@@ -179,11 +189,41 @@ fn password_error(input: &InputFile) -> PdfError {
         .password
         .as_ref()
         .is_some_and(|p| !p.reveal().is_empty());
-    if given {
+    if !given && only_attachments_are_encrypted(&input.path) {
+        PdfError::new(
+            ErrorCode::AttachmentsEncrypted,
+            "only the embedded files are encrypted, and qpdf asks for the password anyway",
+        )
+    } else if given {
         PdfError::new(ErrorCode::WrongPassword, "the password does not open it")
     } else {
         PdfError::new(ErrorCode::PasswordRequired, "a password is needed")
     }
+}
+
+/// Whether pages and texts are in clear and only the attached files are encrypted. A reader
+/// shows such a document without a password, but qpdf cannot open it, and working around that
+/// would destroy the attachments. The encryption dictionary is never compressed, so it can be
+/// looked for in the bytes.
+fn only_attachments_are_encrypted(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let name_after = |key: &[u8]| {
+        let at = bytes.windows(key.len()).rposition(|window| window == key)?;
+        let rest = bytes[at + key.len()..]
+            .trim_ascii_start()
+            .strip_prefix(b"/")?;
+        let end = rest
+            .iter()
+            .position(|b| !b.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        Some(&rest[..end])
+    };
+    let identity: Option<&[u8]> = Some(b"Identity");
+    name_after(b"/StmF") == identity
+        && name_after(b"/StrF") == identity
+        && name_after(b"/EFF").is_some_and(|filter| filter != b"Identity")
 }
 
 /// Like the other readers, accepts some garbage before the header.
