@@ -1,0 +1,198 @@
+//! What can go wrong, as a code that interfaces can react to.
+
+use std::{fmt, io};
+
+use serde::{Deserialize, Serialize};
+
+use crate::texts::{self, Lang};
+
+macro_rules! error_codes {
+    ($($(#[$doc:meta])* $variant:ident => $name:literal,)*) => {
+        /// The reason of a failure. The message for people is in [`texts::error`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum ErrorCode {
+            $($(#[$doc])* #[serde(rename = $name)] $variant,)*
+        }
+
+        impl ErrorCode {
+            pub const ALL: &'static [ErrorCode] = &[$(ErrorCode::$variant,)*];
+
+            /// The stable name, used in `--json` and as the key of the message.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(ErrorCode::$variant => $name,)*
+                }
+            }
+        }
+    };
+}
+
+error_codes! {
+    // Input files.
+    FileNotFound => "file-not-found",
+    /// The file exists but the system does not let us read it.
+    FileNotReadable => "file-not-readable",
+    NotAPdf => "not-a-pdf",
+    DamagedPdf => "damaged-pdf",
+    /// A valid PDF that uses something we cannot handle, such as certificate encryption.
+    UnsupportedPdf => "unsupported-pdf",
+    /// The document has no pages.
+    EmptyPdf => "empty-pdf",
+    UnsupportedImage => "unsupported-image",
+    DamagedImage => "damaged-image",
+    /// The file is protected and no password was given.
+    PasswordRequired => "password-required",
+    WrongPassword => "wrong-password",
+    /// Asked to protect a file that already has a password.
+    AlreadyProtected => "already-protected",
+    /// Asked to remove a protection that is not there.
+    NotProtected => "not-protected",
+    /// Repair found no page to save.
+    NothingToRecover => "nothing-to-recover",
+    /// Asked to extract the images of a document that has none.
+    NoImages => "no-images",
+
+    // The request.
+    TooFewFiles => "too-few-files",
+    TooManyFiles => "too-many-files",
+    UnknownTool => "unknown-tool",
+    UnknownOption => "unknown-option",
+    MissingOption => "missing-option",
+    InvalidOption => "invalid-option",
+    /// Not a list of pages at all, such as `1,,2`.
+    PageRangeSyntax => "page-range-syntax",
+    /// An interval written backwards, such as `8-3`.
+    PageRangeReversed => "page-range-reversed",
+    /// A page that the document does not have, or page 0.
+    PageOutOfRange => "page-out-of-range",
+
+    // Writing the result.
+    DestinationNotFound => "destination-not-found",
+    DestinationNotWritable => "destination-not-writable",
+    DiskFull => "disk-full",
+    WriteFailed => "write-failed",
+
+    // The program itself.
+    /// The tool is in the catalogue but not written yet.
+    NotImplemented => "not-implemented",
+    /// The worker program is missing or cannot start.
+    WorkerUnavailable => "worker-unavailable",
+    /// The worker died while it was working on the file.
+    WorkerCrashed => "worker-crashed",
+    TimedOut => "timed-out",
+    /// The PDFium library is missing or cannot be loaded.
+    RendererUnavailable => "renderer-unavailable",
+    RenderFailed => "render-failed",
+    OutOfMemory => "out-of-memory",
+    /// A bug.
+    Internal => "internal",
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A failure. People read [`PdfError::message`]; `detail` is for developers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfError {
+    pub code: ErrorCode,
+    /// Technical explanation in English. It must never contain a password.
+    pub detail: String,
+    /// Values for the `{0}`, `{1}` in the message, such as the page that does not exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+impl PdfError {
+    pub fn new(code: ErrorCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+            args: Vec::new(),
+        }
+    }
+
+    /// Adds the next value for the message.
+    pub fn arg(mut self, value: impl ToString) -> Self {
+        self.args.push(value.to_string());
+        self
+    }
+
+    pub fn internal(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Internal, detail)
+    }
+
+    /// An error while opening or reading an input file.
+    pub fn reading(error: &io::Error) -> Self {
+        let code = match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => ErrorCode::FileNotFound,
+            io::ErrorKind::OutOfMemory => ErrorCode::OutOfMemory,
+            _ => ErrorCode::FileNotReadable,
+        };
+        Self::new(code, error.to_string())
+    }
+
+    /// An error while writing in the destination folder.
+    pub fn writing(error: &io::Error) -> Self {
+        let code = match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+                ErrorCode::DestinationNotFound
+            }
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                ErrorCode::DestinationNotWritable
+            }
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => ErrorCode::DiskFull,
+            _ => ErrorCode::WriteFailed,
+        };
+        Self::new(code, error.to_string())
+    }
+
+    /// What to tell people.
+    pub fn message(&self, lang: Lang) -> String {
+        texts::error(lang, self)
+    }
+}
+
+impl fmt::Display for PdfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
+impl std::error::Error for PdfError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_errors_say_what_is_wrong_with_the_destination() {
+        for (kind, code) in [
+            (
+                io::ErrorKind::PermissionDenied,
+                ErrorCode::DestinationNotWritable,
+            ),
+            (
+                io::ErrorKind::ReadOnlyFilesystem,
+                ErrorCode::DestinationNotWritable,
+            ),
+            (io::ErrorKind::NotFound, ErrorCode::DestinationNotFound),
+            (io::ErrorKind::StorageFull, ErrorCode::DiskFull),
+            (io::ErrorKind::QuotaExceeded, ErrorCode::DiskFull),
+            (io::ErrorKind::Other, ErrorCode::WriteFailed),
+        ] {
+            assert_eq!(PdfError::writing(&kind.into()).code, code, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn code_names_survive_json() {
+        for &code in ErrorCode::ALL {
+            let json = serde_json::to_string(&code).unwrap();
+            assert_eq!(json, format!("\"{code}\""));
+            assert_eq!(serde_json::from_str::<ErrorCode>(&json).unwrap(), code);
+        }
+    }
+}

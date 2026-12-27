@@ -1,0 +1,119 @@
+//! Things worth telling about a file that was processed without errors.
+
+use serde::{Deserialize, Serialize};
+
+use crate::texts::{self, Lang};
+
+/// Something the person should know about the result. It is not an error.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", content = "count", rename_all = "kebab-case")]
+pub enum Notice {
+    /// Compressing would not make the file smaller, so no file was written.
+    AlreadySmall,
+    /// The document was signed, and its signature is no longer valid in the result.
+    SignatureInvalidated,
+    /// The document was PDF/A, and the result is not guaranteed to be.
+    PdfaLost,
+    /// The accessibility tags did not survive.
+    TagsLost,
+    /// At least one source had a password, the result has none.
+    PasswordRemoved,
+    /// The document had only restrictions (printing, copying), now removed.
+    RestrictionsRemoved,
+    /// Form fields with the same name were renamed.
+    FieldsRenamed(u32),
+    /// Links and bookmarks to pages that are not in the result were removed.
+    LinksRemoved(u32),
+    /// The document was damaged; this many pages were recovered.
+    PagesRecovered(u32),
+    /// Images that could not be extracted.
+    ImagesSkipped(u32),
+}
+
+impl Notice {
+    /// One of each, for the tests that check the texts.
+    pub const SAMPLES: &'static [Notice] = &[
+        Notice::AlreadySmall,
+        Notice::SignatureInvalidated,
+        Notice::PdfaLost,
+        Notice::TagsLost,
+        Notice::PasswordRemoved,
+        Notice::RestrictionsRemoved,
+        Notice::FieldsRenamed(2),
+        Notice::LinksRemoved(2),
+        Notice::PagesRecovered(2),
+        Notice::ImagesSkipped(2),
+    ];
+
+    /// The stable name, used in `--json` and as the key of the message.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Notice::AlreadySmall => "already-small",
+            Notice::SignatureInvalidated => "signature-invalidated",
+            Notice::PdfaLost => "pdfa-lost",
+            Notice::TagsLost => "tags-lost",
+            Notice::PasswordRemoved => "password-removed",
+            Notice::RestrictionsRemoved => "restrictions-removed",
+            Notice::FieldsRenamed(_) => "fields-renamed",
+            Notice::LinksRemoved(_) => "links-removed",
+            Notice::PagesRecovered(_) => "pages-recovered",
+            Notice::ImagesSkipped(_) => "images-skipped",
+        }
+    }
+
+    pub const fn count(&self) -> Option<u32> {
+        match self {
+            Notice::FieldsRenamed(n)
+            | Notice::LinksRemoved(n)
+            | Notice::PagesRecovered(n)
+            | Notice::ImagesSkipped(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// Adds a notice to a list, summing the count when the same kind is already there: the
+    /// pages of one file may be shared among several workers.
+    pub fn merge_into(self, notices: &mut Vec<Notice>) {
+        let Some(found) = notices.iter_mut().find(|n| n.code() == self.code()) else {
+            notices.push(self);
+            return;
+        };
+        match (found, self) {
+            (Notice::FieldsRenamed(sum), Notice::FieldsRenamed(n))
+            | (Notice::LinksRemoved(sum), Notice::LinksRemoved(n))
+            | (Notice::PagesRecovered(sum), Notice::PagesRecovered(n))
+            | (Notice::ImagesSkipped(sum), Notice::ImagesSkipped(n)) => {
+                *sum = sum.saturating_add(n);
+            }
+            _ => {}
+        }
+    }
+
+    /// What to tell people.
+    pub fn message(&self, lang: Lang) -> String {
+        texts::notice(lang, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_names_survive_json() {
+        for notice in Notice::SAMPLES {
+            let json = serde_json::to_value(notice).unwrap();
+            assert_eq!(json["code"], notice.code());
+            assert_eq!(&serde_json::from_value::<Notice>(json).unwrap(), notice);
+        }
+    }
+
+    #[test]
+    fn notices_of_the_same_kind_are_summed() {
+        let mut notices = vec![Notice::PdfaLost];
+        Notice::ImagesSkipped(2).merge_into(&mut notices);
+        Notice::ImagesSkipped(3).merge_into(&mut notices);
+        Notice::PdfaLost.merge_into(&mut notices);
+        assert_eq!(notices, [Notice::PdfaLost, Notice::ImagesSkipped(5)]);
+    }
+}

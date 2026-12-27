@@ -1,0 +1,166 @@
+//! Runs jobs in worker processes.
+
+mod job;
+mod pool;
+mod worker;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::error::{ErrorCode, PdfError};
+use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
+use crate::protocol::{Request, Response};
+use crate::texts::Lang;
+
+pub use job::JobHandle;
+
+use pool::{Lane, Pool};
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    /// The `pdfapp-worker` program.
+    pub worker: PathBuf,
+    /// The most worker processes at the same time. `None` decides from the processors and the
+    /// memory of the computer.
+    pub max_workers: Option<usize>,
+    /// The language of the names of the results.
+    pub lang: Lang,
+    /// How long [`Engine::inspect`] and [`Engine::render`] wait for a document that never ends.
+    /// Jobs have no limit, because they can be cancelled.
+    pub query_timeout: Duration,
+}
+
+impl EngineConfig {
+    pub fn new(worker: impl Into<PathBuf>) -> EngineConfig {
+        EngineConfig {
+            worker: worker.into(),
+            max_workers: None,
+            lang: Lang::system(),
+            query_timeout: Duration::from_secs(60),
+        }
+    }
+
+    /// With the worker that is in the same folder as this program.
+    pub fn beside_this_program() -> Result<EngineConfig, PdfError> {
+        let unavailable = |detail: String| PdfError::new(ErrorCode::WorkerUnavailable, detail);
+        let program = std::env::current_exe().map_err(|e| unavailable(e.to_string()))?;
+        // The program may have been started through a link in another folder.
+        let program = program.canonicalize().unwrap_or(program);
+        let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+        Ok(EngineConfig::new(program.with_file_name(name)))
+    }
+}
+
+/// Starts workers and gives them things to do. It can be shared among threads.
+///
+/// Dropping it does not stop the jobs already submitted.
+pub struct Engine {
+    config: EngineConfig,
+    pool: Arc<Pool>,
+}
+
+impl Engine {
+    pub fn new(config: EngineConfig) -> Result<Engine, PdfError> {
+        if !config.worker.is_file() {
+            return Err(PdfError::new(
+                ErrorCode::WorkerUnavailable,
+                format!("{} does not exist", config.worker.display()),
+            ));
+        }
+        let limit = config.max_workers.unwrap_or_else(worker_limit);
+        Ok(Engine {
+            pool: Arc::new(Pool::new(config.worker.clone(), limit)),
+            config,
+        })
+    }
+
+    /// Starts a job and returns at once. A mistake in the request is reported here, before
+    /// touching any file; what happens to each file arrives as a [`JobEvent`].
+    ///
+    /// `on_event` must be quick: the job waits for it.
+    pub fn submit(
+        &self,
+        spec: JobSpec,
+        on_event: impl Fn(JobEvent) + Send + Sync + 'static,
+    ) -> Result<JobHandle, PdfError> {
+        job::start(
+            self.pool.clone(),
+            self.config.lang,
+            spec,
+            Box::new(on_event),
+        )
+    }
+
+    /// Reads what kind of document it is. Blocks: do not call it from the thread that draws.
+    pub fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError> {
+        let request = Request::Inspect {
+            input: file.clone(),
+        };
+        match self.query(file, &request)? {
+            (Response::Info(info), _) => Ok(info),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Draws a page, 0-based, with the longest side of `max_px` pixels. Blocks: do not call it
+    /// from the thread that draws.
+    pub fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
+        let request = Request::Render {
+            input: file.clone(),
+            page,
+            max_px,
+        };
+        match self.query(file, &request)? {
+            (Response::Bitmap { width, height }, rgba)
+                if rgba.len() as u64 == u64::from(width) * u64::from(height) * 4 =>
+            {
+                Ok(Bitmap {
+                    width,
+                    height,
+                    rgba,
+                })
+            }
+            _ => Err(unexpected()),
+        }
+    }
+
+    fn query(&self, file: &InputFile, request: &Request) -> Result<(Response, Vec<u8>), PdfError> {
+        let mut lease = self
+            .pool
+            .lease(Lane::Interactive, Some(&file.path), None)?
+            .ok_or_else(|| PdfError::internal("a query was cancelled"))?;
+        lease.ask(request, Some(self.config.query_timeout), |_, _| {})
+    }
+}
+
+fn unexpected() -> PdfError {
+    PdfError::internal("the worker answered another question")
+}
+
+/// One worker per processor, minus one for everything else, and fewer when there is little
+/// free memory.
+fn worker_limit() -> usize {
+    /// What a worker can need with a large scanned document.
+    const MEMORY_PER_WORKER: u64 = 512 << 20;
+
+    let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let free = sysinfo::System::new().map_or(0, |mut system| {
+        system.refresh_memory();
+        system.available_memory()
+    });
+    let by_memory = match free {
+        // Unknown.
+        0 => usize::MAX,
+        free => (free / MEMORY_PER_WORKER) as usize,
+    };
+    (processors - 1).min(by_memory).max(1)
+}
+
+/// A thread that panicked must not stop the others: every state behind these locks is valid
+/// between one statement and the next.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}

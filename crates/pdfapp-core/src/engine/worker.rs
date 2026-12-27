@@ -1,0 +1,199 @@
+//! One worker process.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::error::{ErrorCode, PdfError};
+use crate::protocol::{self, Request, Response};
+
+use super::lock;
+
+/// The writing end of the worker's standard input.
+///
+/// On Unix it is a socket, not a pipe: writing to a pipe whose reader has died raises SIGPIPE,
+/// which kills a program that does not ignore it, such as a Swift app.
+#[cfg(unix)]
+type Requests = std::os::unix::net::UnixStream;
+#[cfg(not(unix))]
+type Requests = std::process::ChildStdin;
+
+type Answer = io::Result<(Response, Vec<u8>)>;
+
+pub struct Worker {
+    process: Process,
+    requests: Requests,
+    /// Filled by a thread, so that waiting for an answer can have a time limit.
+    answers: Receiver<Answer>,
+    /// The file it opened last. It is still open in the worker, so it is quicker there.
+    pub last_file: Option<PathBuf>,
+}
+
+/// A handle to kill the process from another thread.
+#[derive(Clone)]
+pub struct Process(Arc<Mutex<Child>>);
+
+impl Process {
+    pub fn kill(&self) {
+        let _ = lock(&self.0).kill();
+    }
+}
+
+impl Worker {
+    pub fn spawn(program: &Path) -> Result<Worker, PdfError> {
+        let (child, requests, output) = spawn(program).map_err(|error| {
+            PdfError::new(
+                ErrorCode::WorkerUnavailable,
+                format!("{}: {error}", program.display()),
+            )
+        })?;
+        let (sender, answers) = mpsc::channel();
+        thread::spawn(move || read_answers(output, &sender));
+        Ok(Worker {
+            process: Process(Arc::new(Mutex::new(child))),
+            requests,
+            answers,
+            last_file: None,
+        })
+    }
+
+    pub fn process(&self) -> Process {
+        self.process.clone()
+    }
+
+    /// False when the process has died while it was idle.
+    pub fn is_alive(&self) -> bool {
+        matches!(lock(&self.process.0).try_wait(), Ok(None))
+    }
+
+    /// Sends a request and waits for its answer. After any error made here, and not by the
+    /// worker, the worker cannot be used again.
+    pub fn ask(
+        &mut self,
+        request: &Request,
+        limit: Option<Duration>,
+        mut on_progress: impl FnMut(u32, u32),
+    ) -> Result<(Response, Vec<u8>), Broken> {
+        protocol::write_frame(&mut self.requests, request, &[]).map_err(|_| self.crashed())?;
+        loop {
+            let answer = match limit {
+                None => self.answers.recv().map_err(|_| self.crashed())?,
+                Some(limit) => self.answers.recv_timeout(limit).map_err(|error| {
+                    if error == RecvTimeoutError::Timeout {
+                        Broken(PdfError::new(
+                            ErrorCode::TimedOut,
+                            format!("no answer in {limit:?}"),
+                        ))
+                    } else {
+                        self.crashed()
+                    }
+                })?,
+            };
+            match answer {
+                Ok((Response::Progress { done, total }, _)) => on_progress(done, total),
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    return Err(Broken(PdfError::internal(format!(
+                        "the worker does not make sense: {error}"
+                    ))));
+                }
+            }
+        }
+    }
+
+    fn crashed(&self) -> Broken {
+        let mut child = lock(&self.process.0);
+        // It has closed its output, so it is about to end: a moment of patience gives the true
+        // reason instead of our kill.
+        for _ in 0..40 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = child.kill();
+        let how = match child.wait() {
+            Ok(status) => status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        Broken(PdfError::new(ErrorCode::WorkerCrashed, how))
+    }
+}
+
+/// The worker is not usable any more, and why.
+pub struct Broken(pub PdfError);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let mut child = lock(&self.process.0);
+        let _ = child.kill();
+        // Until it is gone, Windows does not let us delete the files it had open.
+        let _ = child.wait();
+    }
+}
+
+fn read_answers(mut output: ChildStdout, sender: &mpsc::Sender<Answer>) {
+    loop {
+        let answer = match protocol::read_frame(&mut output) {
+            Ok(None) => return,
+            // Cut in the middle of a frame: the worker died while it was answering.
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
+            Ok(Some(answer)) => Ok(answer),
+            Err(error) => Err(error),
+        };
+        let stop = answer.is_err();
+        if sender.send(answer).is_err() || stop {
+            return;
+        }
+    }
+}
+
+/// Set to any value to see what the workers print, while developing.
+const STDERR_VARIABLE: &str = "PDFAPP_WORKER_STDERR";
+
+fn spawn(program: &Path) -> io::Result<(Child, Requests, ChildStdout)> {
+    // On macOS a socket exists for a moment before it is marked as not inheritable. If two
+    // workers started in that moment, each could keep the other's input open.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = lock(&ONE_AT_A_TIME);
+
+    let mut command = Command::new(program);
+    command.stdout(Stdio::piped());
+    command.stderr(if std::env::var_os(STDERR_VARIABLE).is_some() {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    });
+
+    #[cfg(unix)]
+    let (mut child, requests) = {
+        use std::os::unix::process::CommandExt;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+        command.stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)));
+        // Ctrl+C in a terminal reaches the whole group. Only the app must react to it: it
+        // stops the workers and cleans up.
+        command.process_group(0);
+        (command.spawn()?, ours)
+    };
+    #[cfg(not(unix))]
+    let (mut child, requests) = {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // No console window behind the app, and no Ctrl+C from the terminal.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        command.stdin(Stdio::piped());
+        let mut child = command.spawn()?;
+        let requests = child.stdin.take().expect("the input is piped");
+        (child, requests)
+    };
+
+    let output = child.stdout.take().expect("the output is piped");
+    Ok((child, requests, output))
+}

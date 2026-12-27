@@ -1,0 +1,20 @@
+[package]
+name = "pdfapp-core"
+description = "Catalogue of the PDF tools, jobs, texts and the pool of worker processes"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# This crate never opens a PDF. It must not depend on pdfapp-engine, qpdf or PDFium.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sys-locale = "0.3"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
