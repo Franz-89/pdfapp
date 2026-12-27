@@ -982,30 +982,14 @@ fn a_very_large_image_made_from_a_png_comes_back() {
     }
 }
 
-/// PDFium refuses a protection that leaves the texts readable and says that the password is
-/// wrong; qpdf opens it.
-#[test]
-fn a_protection_that_only_qpdf_reads_is_drawn() {
-    use qpdf::{EncryptionParams, EncryptionParamsR4, PrintPermission, QPdf};
-
-    let source = QPdf::read_from_memory(numbered(1)).unwrap();
+/// Encrypts a document, then leaves its strings in clear: page contents and pictures stay
+/// encrypted. qpdf reads this protection, PDFium does not.
+fn clear_strings(pdf: &[u8], params: qpdf::EncryptionParams) -> Vec<u8> {
+    let source = qpdf::QPdf::read_from_memory(pdf).unwrap();
     let mut writer = source.writer();
-    writer.encryption_params(EncryptionParams::R4(EncryptionParamsR4 {
-        user_password: "secret".into(),
-        owner_password: "owner".into(),
-        allow_accessibility: true,
-        allow_extract: true,
-        allow_assemble: true,
-        allow_annotate_and_form: true,
-        allow_form_filling: true,
-        allow_modify_other: true,
-        allow_print: PrintPermission::Full,
-        encrypt_metadata: false,
-        use_aes: true,
-    }));
+    writer.encryption_params(params);
     let mut bytes = writer.write_to_memory().unwrap();
-    // Strings in clear, pictures and page contents encrypted. The dictionary grows by three
-    // bytes, so the position of the table after it moves as well.
+    // The dictionary grows by three bytes, so the position of the table after it moves too.
     let find = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).rposition(|w| w == what);
     let at = find(&bytes, b"/StrF /StdCF").expect("qpdf names the string filter") + 6;
     bytes.splice(at..at + 6, *b"/Identity");
@@ -1016,17 +1000,63 @@ fn a_protection_that_only_qpdf_reads_is_drawn() {
         .parse()
         .unwrap();
     bytes.splice(start..end, (table + 3).to_string().into_bytes());
+    bytes
+}
 
-    let bench = Bench::new();
-    let mut input = bench.file("a.pdf", bytes);
-    input.password = Some(pdfapp_core::Secret::new("wrong"));
-    let error = run(&bench, input.clone(), Options::new()).unwrap_err();
-    assert_eq!(error.code, ErrorCode::WrongPassword);
-    input.password = Some(pdfapp_core::Secret::new("secret"));
-    let ran = run(&bench, input, Options::new()).unwrap();
-    assert_eq!(ran.notices, []);
-    let (width, height, _) = jpeg_facts(ran.only());
-    assert_eq!((width, height), (1240, 1754));
+fn r4(user: &str) -> qpdf::EncryptionParams {
+    qpdf::EncryptionParams::R4(qpdf::EncryptionParamsR4 {
+        user_password: user.into(),
+        owner_password: "owner".into(),
+        allow_accessibility: true,
+        allow_extract: true,
+        allow_assemble: true,
+        allow_annotate_and_form: true,
+        allow_form_filling: true,
+        allow_modify_other: true,
+        allow_print: qpdf::PrintPermission::Full,
+        encrypt_metadata: false,
+        use_aes: true,
+    })
+}
+
+fn r6(user: &str) -> qpdf::EncryptionParams {
+    qpdf::EncryptionParams::R6(qpdf::EncryptionParamsR6 {
+        user_password: user.into(),
+        owner_password: "owner".into(),
+        allow_accessibility: true,
+        allow_extract: true,
+        allow_assemble: true,
+        allow_annotate_and_form: true,
+        allow_form_filling: true,
+        allow_modify_other: true,
+        allow_print: qpdf::PrintPermission::Full,
+        encrypt_metadata: false,
+    })
+}
+
+/// PDFium refuses such a protection and says that a password is wrong, or needed.
+#[test]
+fn a_protection_that_only_qpdf_reads_is_drawn() {
+    let secret = |text| Some(pdfapp_core::Secret::new(text));
+    for params in [r4, r6] {
+        let bench = Bench::new();
+        let mut input = bench.file("a.pdf", clear_strings(&numbered(1), params("secret")));
+        let error = run(&bench, input.clone(), Options::new()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PasswordRequired);
+        input.password = secret("wrong");
+        let error = run(&bench, input.clone(), Options::new()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::WrongPassword);
+        input.password = secret("secret");
+        let ran = run(&bench, input, Options::new()).unwrap();
+        assert_eq!(ran.notices, []);
+        let (width, height, _) = jpeg_facts(ran.only());
+        assert_eq!((width, height), (1240, 1754));
+
+        // Only an owner password: it opens without one.
+        let bench = Bench::new();
+        let input = bench.file("a.pdf", clear_strings(&numbered(1), params("")));
+        assert_eq!(run(&bench, input, Options::new()).unwrap().files.len(), 1);
+    }
 }
 
 #[test]

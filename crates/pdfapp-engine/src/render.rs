@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
 use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
+use qpdf::{ObjectStreamMode, StreamDataMode};
 
 use crate::open;
 
@@ -172,20 +173,37 @@ impl Renderer {
 }
 
 /// Opens a document for drawing. PDFium refuses some protections that are valid, such as one
-/// that encrypts the pictures but not the texts, and says that the password is wrong: qpdf
-/// then opens it, and PDFium gets it without protection, in memory.
+/// that encrypts the pictures but not the texts, and says that the password is wrong, or
+/// needed. qpdf then decides: when it opens the document, PDFium gets it without protection,
+/// in memory.
 fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
     let library = library()?;
     let refused = match open::pdfium(library, input) {
-        Err(error) if error.code == ErrorCode::WrongPassword => error,
+        Err(error)
+            if matches!(
+                error.code,
+                ErrorCode::WrongPassword | ErrorCode::PasswordRequired
+            ) =>
+        {
+            error
+        }
         other => return other,
     };
     let Ok(pdf) = open::pdf(input) else {
         return Err(refused);
     };
     let mut writer = pdf.writer();
-    writer.preserve_encryption(false);
+    // Streams are copied as they are: compressing them again would take seconds and several
+    // times the size of a large file.
+    writer
+        .preserve_encryption(false)
+        .compress_streams(false)
+        .stream_data_mode(StreamDataMode::Preserve)
+        .object_stream_mode(ObjectStreamMode::Disable);
     let bytes = writer.write_to_memory().map_err(|_| refused.clone())?;
+    // Freed before the document is read again, which takes memory too.
+    drop(writer);
+    drop(pdf);
     library
         .load_pdf_from_byte_vec(bytes, None)
         .map_err(|_| refused)
