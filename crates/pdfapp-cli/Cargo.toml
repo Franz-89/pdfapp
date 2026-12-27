@@ -1,0 +1,31 @@
+[package]
+name = "pdfapp-cli"
+description = "The PDF tools on the command line"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+# Cargo needs a literal here: keep it equal to `pdfapp_core::APP_NAME`.
+name = "pdfapp"
+path = "src/main.rs"
+
+[dependencies]
+pdfapp-core.workspace = true
+clap = { version = "4.6", features = ["string"] }
+ctrlc = { version = "3.4", features = ["termination"] }
+rpassword = "8"
+serde.workspace = true
+serde_json.workspace = true
+# Expands `*.pdf` on Windows, where the shell does not.
+wild = "2.2"
+
+[dev-dependencies]
+pdfapp-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
