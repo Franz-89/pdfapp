@@ -113,7 +113,18 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
         snapshot.appendSections([0])
         snapshot.appendItems(ids)
-        source.apply(snapshot, animatingDifferences: animated && !Motion.isReduced)
+        // Some versions of macOS forget the selection when the documents change place.
+        let selected = selection
+        source.apply(snapshot, animatingDifferences: animated && !Motion.isReduced) { [weak self] in
+            guard let self, self.collection.selectionIndexPaths.isEmpty else { return }
+            self.restore(selected)
+        }
+        restore(selected)
+    }
+
+    private func restore(_ ids: Set<UUID>) {
+        let paths = Set(ids.compactMap { source.indexPath(for: $0) })
+        if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
     }
 
     private func fitRows() {
