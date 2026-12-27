@@ -135,7 +135,7 @@
   "notice.calculations-removed": "Campi del modulo non più calcolati automaticamente perché alcuni campi sono stati rinominati: {0}. Mantengono il loro valore.",
   "notice.attachments-removed": "File allegati non presenti nel nuovo file: {0}.",
   "notice.pages-recovered": "Pagine recuperate: {0}.",
-  "notice.images-skipped": "Immagini che non è stato possibile estrarre: {0}.",
+  "notice.images-skipped": "Immagini che non è stato possibile elaborare: {0}.",
   "notice.resolution-reduced": "Pagine salvate a una risoluzione inferiore perché sono molto grandi: {0}.",
 
   "cli.about": "Strumenti PDF che funzionano sul tuo computer, senza inviare i tuoi file altrove.",

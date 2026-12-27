@@ -35,7 +35,7 @@ pub enum Notice {
     AttachmentsRemoved(u32),
     /// The document was damaged; this many pages were recovered.
     PagesRecovered(u32),
-    /// Images that could not be extracted.
+    /// Images that could not be extracted, or compressed.
     ImagesSkipped(u32),
     /// This many pages were too large to be drawn at the resolution asked for.
     ResolutionReduced(u32),
