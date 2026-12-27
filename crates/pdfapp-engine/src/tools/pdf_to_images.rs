@@ -1,7 +1,9 @@
 //! Turns pages into images, or extracts the images in a document.
 
 use std::collections::HashSet;
+use std::io::{Cursor, Read};
 
+use flate2::read::ZlibDecoder;
 use pdfapp_core::{ErrorCode, InputFile, Notice, PdfError, Suffix};
 use pdfium_render::prelude::{PdfColor, PdfRenderConfig};
 use qpdf::{
@@ -112,10 +114,10 @@ fn extract(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
 
     let total = found.images.len() as u32;
     let mut produced = Vec::new();
-    let mut unreadable = 0;
+    let mut reasons = Vec::new();
     for (done, image) in (1..).zip(&found.images) {
         match Extracted::from(image, input)? {
-            Some(extracted) => {
+            Ok(extracted) => {
                 let ext = extracted.ext();
                 let temp = cx.temp_out(ext);
                 extracted.write(&temp)?;
@@ -125,14 +127,17 @@ fn extract(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
                     ext,
                 });
             }
-            None => unreadable += 1,
+            Err(reason) => reasons.push(reason),
         }
         cx.progress(done, total);
     }
-    let skipped = unreadable + found.omitted;
+    let skipped = reasons.len() as u32 + found.omitted;
     if produced.is_empty() {
-        let code = if unreadable > 0 {
+        let too_large = found.omitted == 0 && reasons.iter().all(|r| *r == Skip::TooLarge);
+        let code = if reasons.contains(&Skip::Damaged) {
             ErrorCode::DamagedImage
+        } else if too_large {
+            ErrorCode::OutOfMemory
         } else {
             ErrorCode::UnsupportedPdf
         };
@@ -339,8 +344,19 @@ fn flag(dictionary: &QPdfDictionary, key: &str) -> bool {
     })
 }
 
+/// Why an image is not extracted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    Damaged,
+    TooLarge,
+    /// A compression or color space that nothing here reads.
+    Unsupported,
+}
+
 /// An image of the document, ready to be written.
 enum Extracted {
+    /// A large image, already a PNG file.
+    Png(Vec<u8>),
     /// The very bytes in the document, at most with its color profile added.
     Jpeg(Vec<u8>),
     Pixels {
@@ -356,26 +372,21 @@ enum Extracted {
 }
 
 impl Extracted {
-    /// `None` when the image is of a kind that cannot be read, or its data is damaged.
-    fn from(image: &QPdfStream, input: &InputFile) -> Result<Option<Self>, PdfError> {
+    /// The inner error tells why the image is left out.
+    fn from(image: &QPdfStream, input: &InputFile) -> Result<Result<Self, Skip>, PdfError> {
         let dictionary = image.get_dictionary();
         let side = |key| {
             let value = dictionary.get(key).and_then(document::number)?;
             (value >= 1.0 && value <= f64::from(u32::MAX)).then_some(value as u32)
         };
         let (Some(width), Some(height)) = (side("/Width"), side("/Height")) else {
-            return Ok(None);
+            return Ok(Err(Skip::Damaged));
         };
         // Copying a JPEG takes no memory for its pixels, so the limits come after.
         if let Ok(data) = image.get_data(StreamDecodeLevel::None)
             && let Some(jpeg) = plain_jpeg(&dictionary, data.as_ref(), width, height)
         {
-            return Ok(Some(Extracted::Jpeg(jpeg)));
-        }
-        let fits = width.max(height) <= render::MAX_SIDE
-            && u64::from(width) * u64::from(height) <= MAX_PAGE_PIXELS;
-        if !fits || !complete(image) {
-            return Ok(None);
+            return Ok(Ok(Extracted::Jpeg(jpeg)));
         }
         let soft = dictionary
             .get("/SMask")
@@ -385,12 +396,18 @@ impl Extracted {
             .get("/Mask")
             .filter(is_stream)
             .map(QPdfStream::from);
-        if [&soft, &stencil]
+        let fits = width.max(height) <= render::MAX_SIDE
+            && u64::from(width) * u64::from(height) <= MAX_PAGE_PIXELS;
+        if !fits {
+            return large_png(image, width, height);
+        }
+        for checked in [Some(image), soft.as_ref(), stencil.as_ref()]
             .into_iter()
             .flatten()
-            .any(|mask| !complete(mask))
         {
-            return Ok(None);
+            if let Err(reason) = complete(checked) {
+                return Ok(Err(reason));
+            }
         }
         let lossy = filters(&dictionary)
             .iter()
@@ -398,16 +415,16 @@ impl Extracted {
         drop(dictionary);
 
         if let Some(deep) = deep(input, image, soft.as_ref(), width, height)? {
-            return Ok(Some(deep));
+            return Ok(Ok(deep));
         }
         let Some(mut pixels) = draw(input, image, width, height)? else {
-            return Ok(None);
+            return Ok(Err(Skip::Unsupported));
         };
         if let Some(mask) = soft {
             // Drawn as an image of its own: its gray levels are the transparency. Its size
             // may differ; it covers the same square.
             let Some(levels) = draw(input, &mask, width, height)? else {
-                return Ok(None);
+                return Ok(Err(Skip::Unsupported));
             };
             for (pixel, level) in pixels
                 .as_chunks_mut::<4>()
@@ -419,7 +436,7 @@ impl Extracted {
             }
         }
         let (channels, data) = narrowest(&pixels);
-        Ok(Some(Extracted::Pixels {
+        Ok(Ok(Extracted::Pixels {
             width,
             height,
             channels,
@@ -440,13 +457,13 @@ impl Extracted {
                 depth: 8,
                 ..
             } if *lossy && (*channels == 1 || *channels == 3) => "jpg",
-            Extracted::Pixels { .. } => "png",
+            Extracted::Pixels { .. } | Extracted::Png(_) => "png",
         }
     }
 
     fn write(&self, path: &std::path::Path) -> Result<(), PdfError> {
         match self {
-            Extracted::Jpeg(bytes) => {
+            Extracted::Jpeg(bytes) | Extracted::Png(bytes) => {
                 std::fs::write(path, bytes).map_err(|error| PdfError::writing(&error))
             }
             Extracted::Pixels {
@@ -479,12 +496,12 @@ impl Extracted {
 /// Whether all the pixels are there. PDFium draws what it finds and says nothing, so damaged
 /// data would give a black or half image. The compressions of faxes and JPEG 2000 cannot be
 /// checked here.
-fn complete(image: &QPdfStream) -> bool {
+fn complete(image: &QPdfStream) -> Result<(), Skip> {
     let dictionary = image.get_dictionary();
     let filters = filters(&dictionary);
     let unchecked = ["/CCITTFaxDecode", "/JBIG2Decode", "/JPXDecode"];
     if filters.iter().any(|f| unchecked.contains(&f.as_str())) {
-        return true;
+        return Ok(());
     }
     let known = [
         "/FlateDecode",
@@ -495,35 +512,286 @@ fn complete(image: &QPdfStream) -> bool {
         "/DCTDecode",
     ];
     if !filters.iter().all(|f| known.contains(&f.as_str())) {
-        return false;
+        return Err(Skip::Unsupported);
+    }
+    if filters.last().is_some_and(|f| f == "/DCTDecode") {
+        // A JPEG tells its own size, which readers follow even when the document says
+        // another.
+        return whole_jpeg(image, filters.len() - 1);
     }
     let number = |key| dictionary.get(key).and_then(document::number);
     let (Some(width), Some(height)) = (number("/Width"), number("/Height")) else {
-        return false;
+        return Err(Skip::Damaged);
     };
-    let (width, height) = (width as u64, height as u64);
-    if filters == ["/DCTDecode"] {
-        // The end marker is what a truncated JPEG misses.
-        return image.get_data(StreamDecodeLevel::None).is_ok_and(|data| {
-            images::jpeg_info(data.as_ref()).is_some_and(|jpeg| {
-                u64::from(jpeg.width) == width && u64::from(jpeg.height) == height
-            })
-        });
-    }
     let (channels, bits) = if flag(&dictionary, "/ImageMask") {
         (1, 1)
     } else {
-        let channels = dictionary.get("/ColorSpace").and_then(channels);
-        let bits = number("/BitsPerComponent");
-        let (Some(channels), Some(bits)) = (channels, bits) else {
-            return false;
+        let Some(channels) = dictionary.get("/ColorSpace").and_then(channels) else {
+            return Err(Skip::Unsupported);
+        };
+        let Some(bits) = number("/BitsPerComponent") else {
+            return Err(Skip::Damaged);
         };
         (u64::from(channels), bits as u64)
     };
-    let needed = (width * channels * bits).div_ceil(8) * height;
-    image
-        .get_data(StreamDecodeLevel::All)
-        .is_ok_and(|data| data.len() as u64 >= needed)
+    let needed = (width as u64 * channels * bits).div_ceil(8) * height as u64;
+    let data = image.get_data(StreamDecodeLevel::All);
+    if data.is_ok_and(|data| data.len() as u64 >= needed) {
+        Ok(())
+    } else {
+        Err(Skip::Damaged)
+    }
+}
+
+/// Checks a JPEG that is behind `outer` other filters.
+fn whole_jpeg(image: &QPdfStream, outer: usize) -> Result<(), Skip> {
+    let scratch = QPdf::empty();
+    let bytes = if outer == 0 {
+        image.get_data(StreamDecodeLevel::None)
+    } else {
+        // Without the last filter, what is left decodes to the JPEG.
+        let copy = QPdfStream::from(scratch.copy_from_foreign(image));
+        let dictionary = copy.get_dictionary();
+        let list = dictionary.get("/Filter").and_then(document::array);
+        let kept = scratch.new_array();
+        for filter in list.iter().flat_map(|list| list.iter()).take(outer) {
+            kept.push(filter);
+        }
+        dictionary.set("/Filter", &kept);
+        dictionary.remove("/DecodeParms");
+        drop(dictionary);
+        // Its data is read only when the document is written.
+        let Ok(written) = written_alone(&scratch, &copy) else {
+            return Err(Skip::Damaged);
+        };
+        return check_jpeg(&written);
+    };
+    match bytes {
+        Ok(bytes) => check_jpeg(bytes.as_ref()),
+        Err(_) => Err(Skip::Damaged),
+    }
+}
+
+/// The data of a stream copied from another document, without its outer filters.
+fn written_alone(scratch: &QPdf, copy: &QPdfStream) -> Result<Vec<u8>, PdfError> {
+    let page = scratch
+        .parse_object("<< /Type /Page /MediaBox [0 0 3 3] >>")
+        .map_err(|error| qpdf_error(&error))?;
+    let page = QPdfDictionary::from(page);
+    page.set("/Held", copy);
+    scratch
+        .add_page(page.into_indirect(), false)
+        .map_err(|error| qpdf_error(&error))?;
+    let bytes = scratch
+        .writer()
+        .write_to_memory()
+        .map_err(|error| qpdf_error(&error))?;
+    let written = QPdf::read_from_memory(bytes).map_err(|error| qpdf_error(&error))?;
+    let held = written
+        .get_page(0)
+        .and_then(|page| page.get("/Held"))
+        .ok_or_else(|| PdfError::internal("the stream was lost"))?;
+    let data = QPdfStream::from(held)
+        .get_data(StreamDecodeLevel::Generalized)
+        .map_err(|error| qpdf_error(&error))?;
+    Ok(data.as_ref().to_vec())
+}
+
+/// Some programs forget the end marker of a JPEG. Such a file is accepted when, with the
+/// marker added, the decoder finds all its pixels: it refuses a JPEG that is cut short.
+fn check_jpeg(bytes: &[u8]) -> Result<(), Skip> {
+    let fits = |width: u32, height: u32| u64::from(width) * u64::from(height) <= MAX_PAGE_PIXELS;
+    if let Some(jpeg) = images::jpeg_info(bytes) {
+        return if fits(jpeg.width, jpeg.height) {
+            Ok(())
+        } else {
+            Err(Skip::TooLarge)
+        };
+    }
+    let (width, height) = images::jpeg_without_end(bytes).ok_or(Skip::Damaged)?;
+    if !fits(width, height) {
+        return Err(Skip::TooLarge);
+    }
+    let pdf = QPdf::empty();
+    let ended = [bytes, &[0xff, 0xd9]].concat();
+    let stream = pdf.new_stream(&ended);
+    stream
+        .get_dictionary()
+        .set("/Filter", pdf.new_name("/DCTDecode"));
+    match stream.get_data(StreamDecodeLevel::All) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Skip::Damaged),
+    }
+}
+
+/// An image too large to be drawn. The plain ones, 8-bit gray or RGB compressed with Flate,
+/// such as those made from a PNG, are turned into a PNG a row at a time.
+fn large_png(
+    image: &QPdfStream,
+    width: u32,
+    height: u32,
+) -> Result<Result<Extracted, Skip>, PdfError> {
+    if u64::from(width) * u64::from(height) > images::MAX_PIXELS {
+        return Ok(Err(Skip::TooLarge));
+    }
+    let dictionary = image.get_dictionary();
+    let Some(space) = dictionary.get("/ColorSpace") else {
+        return Ok(Err(Skip::TooLarge));
+    };
+    let device = matches!(
+        name(Some(space.clone())).as_deref(),
+        Some("/DeviceGray" | "/DeviceRGB")
+    );
+    let profile = icc_profile(&space);
+    let colors = channels(space);
+    let soft = dictionary
+        .get("/SMask")
+        .filter(is_stream)
+        .map(QPdfStream::from);
+    let (Some(colors @ (1 | 3)), true, None) =
+        (colors, device || profile.is_some(), dictionary.get("/Mask"))
+    else {
+        return Ok(Err(Skip::TooLarge));
+    };
+    let Some(mut color) = Rows::new(image, width, height, colors) else {
+        return Ok(Err(Skip::TooLarge));
+    };
+    let mut mask = match &soft {
+        Some(soft) => match Rows::new(soft, width, height, 1) {
+            Some(rows) => Some(rows),
+            None => return Ok(Err(Skip::TooLarge)),
+        },
+        None => None,
+    };
+
+    let failed =
+        |error: png::EncodingError| PdfError::new(ErrorCode::WriteFailed, format!("PNG: {error}"));
+    let mut bytes = Vec::new();
+    let mut info = png::Info::with_size(width, height);
+    info.icc_profile = profile
+        .filter(|p| images::profile_fits(p, colors))
+        .map(Into::into);
+    let mut encoder = png::Encoder::with_info(&mut bytes, info).map_err(failed)?;
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_color(match (colors, mask.is_some()) {
+        (1, false) => png::ColorType::Grayscale,
+        (1, true) => png::ColorType::GrayscaleAlpha,
+        (_, false) => png::ColorType::Rgb,
+        (_, true) => png::ColorType::Rgba,
+    });
+    let mut writer = encoder.write_header().map_err(failed)?;
+    let mut stream = writer.stream_writer().map_err(failed)?;
+    let mut joined = Vec::new();
+    for _ in 0..height {
+        let Some(row) = color.next() else {
+            return Ok(Err(Skip::Damaged));
+        };
+        let row = match &mut mask {
+            Some(mask) => {
+                let Some(levels) = mask.next() else {
+                    return Ok(Err(Skip::Damaged));
+                };
+                joined.clear();
+                for (pixel, level) in row.chunks_exact(colors.into()).zip(levels) {
+                    joined.extend_from_slice(pixel);
+                    joined.push(*level);
+                }
+                &joined
+            }
+            None => row,
+        };
+        std::io::Write::write_all(&mut stream, row)
+            .map_err(|error| PdfError::new(ErrorCode::WriteFailed, format!("PNG: {error}")))?;
+    }
+    stream.finish().map_err(failed)?;
+    writer.finish().map_err(failed)?;
+    Ok(Ok(Extracted::Png(bytes)))
+}
+
+/// The rows of a Flate image of 8 bits, decompressed one at a time.
+struct Rows {
+    data: ZlibDecoder<Cursor<Vec<u8>>>,
+    /// Whether each row starts with the number of a PNG filter.
+    filtered: bool,
+    pixel: usize,
+    above: Vec<u8>,
+    row: Vec<u8>,
+}
+
+impl Rows {
+    /// `None` when the image is not of this kind.
+    fn new(image: &QPdfStream, width: u32, height: u32, colors: u8) -> Option<Rows> {
+        let dictionary = image.get_dictionary();
+        let number = |key| dictionary.get(key).and_then(document::number);
+        let plain = number("/Width") == Some(width.into())
+            && number("/Height") == Some(height.into())
+            && number("/BitsPerComponent") == Some(8.0)
+            && dictionary.get("/Decode").is_none()
+            && filters(&dictionary) == ["/FlateDecode"];
+        if !plain {
+            return None;
+        }
+        let predictor = dictionary
+            .get("/DecodeParms")
+            .and_then(document::dict)
+            .and_then(|parms| parms.get("/Predictor"))
+            .and_then(document::number)
+            .unwrap_or(1.0);
+        // The other predictor, of TIFF, is not worth it.
+        if predictor != 1.0 && predictor < 10.0 {
+            return None;
+        }
+        let data = image.get_data(StreamDecodeLevel::None).ok()?;
+        let length = width as usize * usize::from(colors);
+        Some(Rows {
+            data: ZlibDecoder::new(Cursor::new(data.as_ref().to_vec())),
+            filtered: predictor >= 10.0,
+            pixel: colors.into(),
+            above: vec![0; length],
+            row: vec![0; length],
+        })
+    }
+
+    /// `None` when the data ends or is damaged.
+    fn next(&mut self) -> Option<&[u8]> {
+        std::mem::swap(&mut self.above, &mut self.row);
+        let mut filter = [0];
+        if self.filtered {
+            self.data.read_exact(&mut filter).ok()?;
+        }
+        self.data.read_exact(&mut self.row).ok()?;
+        unfilter(filter[0], self.pixel, &self.above, &mut self.row)?;
+        Some(&self.row)
+    }
+}
+
+/// Undoes a PNG row filter in place.
+fn unfilter(filter: u8, pixel: usize, above: &[u8], row: &mut [u8]) -> Option<()> {
+    for at in 0..row.len() {
+        let left = if at >= pixel { row[at - pixel] } else { 0 };
+        let up = above[at];
+        let corner = if at >= pixel { above[at - pixel] } else { 0 };
+        let predicted = match filter {
+            0 => 0,
+            1 => left,
+            2 => up,
+            3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+            4 => {
+                let guess = i16::from(left) + i16::from(up) - i16::from(corner);
+                let off = |value: u8| (guess - i16::from(value)).abs();
+                if off(left) <= off(up) && off(left) <= off(corner) {
+                    left
+                } else if off(up) <= off(corner) {
+                    up
+                } else {
+                    corner
+                }
+            }
+            _ => return None,
+        };
+        row[at] = row[at].wrapping_add(predicted);
+    }
+    Some(())
 }
 
 /// The samples of each pixel in a color space.
@@ -673,10 +941,22 @@ fn filters(dictionary: &QPdfDictionary) -> Vec<String> {
     let Some(filter) = dictionary.get("/Filter") else {
         return Vec::new();
     };
-    match document::array(filter.clone()) {
+    let names: Vec<String> = match document::array(filter.clone()) {
         Some(list) => list.iter().filter_map(|f| name(Some(f))).collect(),
         None => name(Some(filter)).into_iter().collect(),
-    }
+    };
+    // Some programs use the short names meant for images inside the drawing instructions.
+    let full = |name: String| match name.as_str() {
+        "/Fl" => "/FlateDecode".to_owned(),
+        "/LZW" => "/LZWDecode".to_owned(),
+        "/A85" => "/ASCII85Decode".to_owned(),
+        "/AHx" => "/ASCIIHexDecode".to_owned(),
+        "/RL" => "/RunLengthDecode".to_owned(),
+        "/DCT" => "/DCTDecode".to_owned(),
+        "/CCF" => "/CCITTFaxDecode".to_owned(),
+        _ => name,
+    };
+    names.into_iter().map(full).collect()
 }
 
 /// The bytes of the stream, when they are a JPEG that every program shows as the document

@@ -24,6 +24,8 @@ pdfium-render = { version = "0.9", default-features = false, features = [
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
+# Older protections, for documents that readers disagree on.
+qpdf = { workspace = true, features = ["legacy"] }
 tempfile.workspace = true
 
 [lints]
