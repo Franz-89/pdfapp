@@ -212,3 +212,19 @@ fn ctrl_c_leaves_nothing_behind() {
     assert_eq!(child.wait().unwrap().code(), Some(130));
     assert_eq!(desk.names(), ["a.pdf"]);
 }
+
+/// The pages of a long document are shared among several workers: each sees the damage.
+#[test]
+fn a_damaged_original_is_told_once_for_all_its_pages() {
+    let desk = Desk::new();
+    let mut pdf = numbered(40);
+    // The table of objects is not where the file says.
+    let end = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+    pdf.truncate(end);
+    pdf.extend(b"startxref\n9\n%%EOF\n");
+    desk.write("a.pdf", pdf);
+    let said = desk.run("pdf-to-images a.pdf", "");
+    assert_eq!(said.code, 0, "{}", said.err);
+    let both = format!("{}{}", said.out, said.err);
+    assert_eq!(both.matches("original is damaged").count(), 1, "{both}");
+}
