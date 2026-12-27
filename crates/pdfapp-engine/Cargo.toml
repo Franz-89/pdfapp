@@ -16,6 +16,11 @@ pdfium-render = { version = "0.9", default-features = false, features = [
     "pdfium_latest",
     "thread_safe",
 ] }
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+rayon = "1"
+fast_image_resize = "6"
+zune-jpeg = "0.5"
+miniz_oxide = "0.9"
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
