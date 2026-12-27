@@ -699,7 +699,8 @@ final class PageGridBar: NSView {
     func show(count: Int, chosen: Int, file: String?, canRemove: Bool) {
         let pages =
             chosen == 0
-            ? counted("app.pages", count) : text("app.pages.chosen", chosen.formatted(), count.formatted())
+            ? counted("app.pages", count) : text(
+                chosen == 1 ? "app.pages.chosen.one" : "app.pages.chosen.many", chosen.formatted(), count.formatted())
         label.stringValue = [file, pages].compactMap { $0 }.joined(separator: " · ")
         remove.isHidden = file == nil || !canRemove
     }

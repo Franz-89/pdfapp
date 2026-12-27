@@ -14,29 +14,28 @@ final class PagePreviews {
 
     private let service: PdfService
     private let executor: Executor
-    private let cache = NSCache<NSString, NSImage>()
+    /// Not `NSImage`, which keeps copies of its own for each size it is shown in.
+    private let cache = NSCache<NSString, CGImage>()
     private var wanted: [(key: Key, item: DocumentItem)] = []
     private var drawing: Set<Key> = []
     /// Pages that cannot be drawn: they stay blank, and are not tried for ever.
     private var failed: Set<Key> = []
     private static let limit = 4
-    /// Every size a page may have been drawn in, from the best.
-    private static let sizes: [UInt32] = [1536, 1024, 512, 256]
 
     var onReady: ((Key) -> Void)?
 
     init(service: PdfService, executor: Executor) {
         self.service = service
         self.executor = executor
-        cache.totalCostLimit = 160 << 20
+        cache.totalCostLimit = 96 << 20
     }
 
     private func name(_ key: Key) -> NSString { "\(key.file) \(key.page) \(key.pixels)" as NSString }
 
     /// The page in this size, or in another while this one is not ready.
-    func image(_ key: Key) -> NSImage? {
+    func image(_ key: Key) -> CGImage? {
         if let exact = cache.object(forKey: name(key)) { return exact }
-        for pixels in Self.sizes where pixels != key.pixels {
+        for pixels in Thumbnails.sizes.reversed() where pixels != key.pixels {
             let other = Key(file: key.file, page: key.page, pixels: pixels)
             if let image = cache.object(forKey: name(other)) { return image }
         }
@@ -68,7 +67,7 @@ final class PagePreviews {
                 self.drawing.remove(key)
                 if case .success(let image?) = result {
                     let cost = image.bytesPerRow * image.height
-                    self.cache.setObject(NSImage(cgImage: image, size: .zero), forKey: self.name(key), cost: cost)
+                    self.cache.setObject(image, forKey: self.name(key), cost: cost)
                     self.onReady?(key)
                 } else {
                     self.failed.insert(key)

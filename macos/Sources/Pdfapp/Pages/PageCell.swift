@@ -100,7 +100,7 @@ final class PageCellView: NSView {
         cut.isHidden = true
     }
 
-    func show(_ next: Content, image: NSImage?) {
+    func show(_ next: Content, image: CGImage?) {
         let isSame = content?.key.file == next.key.file && content?.key.page == next.key.page
         content = next
         sheet.pageSize = next.size
@@ -121,7 +121,7 @@ final class PageCellView: NSView {
     }
 
     /// The page has just been drawn.
-    func received(_ image: NSImage) {
+    func received(_ image: CGImage) {
         let isFirst = sheet.image == nil
         sheet.image = image
         guard isFirst, !Motion.isReduced else { return }

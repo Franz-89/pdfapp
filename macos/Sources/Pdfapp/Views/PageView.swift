@@ -8,7 +8,7 @@ final class PageView: NSView {
     private let ring = CALayer()
     private var symbolName: String?
 
-    var image: NSImage? { didSet { needsLayout = true } }
+    var image: CGImage? { didSet { needsLayout = true } }
     /// Of the page, to have the right shape before the image is ready. A4 when it is not known.
     var pageSize: CGSize? { didSet { if pageSize != oldValue { needsLayout = true } } }
     /// Clockwise degrees: shows the effect of a rotation before doing it.
@@ -51,7 +51,7 @@ final class PageView: NSView {
     /// The sheet as a picture, to drag it.
     func picture() -> NSImage {
         let size = sheet.frame.size
-        return NSImage(size: size, flipped: false) { [sheet] _ in
+        return NSImage(size: size, flipped: false) { [sheet, image] _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.translateBy(x: size.width / 2, y: size.height / 2)
             context.concatenate(CATransform3DGetAffineTransform(sheet.transform))
@@ -60,7 +60,7 @@ final class PageView: NSView {
                 height: sheet.bounds.height)
             context.setFillColor(.white)
             context.fill(rect)
-            (sheet.contents as? NSImage)?.draw(in: rect)
+            if let image { context.draw(image, in: rect) }
             context.setStrokeColor(CGColor(gray: 0, alpha: 0.2))
             context.stroke(rect.insetBy(dx: 0.25, dy: 0.25), width: 0.5)
             return true

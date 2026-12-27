@@ -227,6 +227,26 @@ final class PageGridTests: XCTestCase {
         XCTAssertTrue(mark.isHidden)
     }
 
+    func testDraggingNearTheEdgeScrolls() throws {
+        try open("organize", ["a.pdf": 300])
+        let grid = try grid()
+        let clip = try XCTUnwrap(grid.enclosingScrollView?.contentView)
+        let drag = try drag([0], source: grid)
+        // The pointer is still while the pages go by under it.
+        func hold(at fraction: CGFloat) -> CGFloat {
+            for _ in 0..<10 {
+                drag.draggingLocation = clip.convert(NSPoint(x: 200, y: clip.bounds.minY + clip.bounds.height * fraction), to: nil)
+                _ = grid.draggingUpdated(drag)
+            }
+            return clip.bounds.minY
+        }
+        XCTAssertEqual(hold(at: 0.5), 0)
+        let down = hold(at: 0.99)
+        XCTAssertGreaterThan(down, 100)
+        XCTAssertLessThan(hold(at: 0.1), down)
+        XCTAssertEqual(hold(at: 0.5), clip.bounds.minY, "in the middle nothing moves")
+    }
+
     func testDraggingWithOptionCopies() throws {
         try open("organize", ["a.pdf": 3])
         let grid = try grid()
@@ -256,12 +276,13 @@ final class PageGridTests: XCTestCase {
         try open("organize", ["a.pdf": 2])
         let grid = try grid()
         let cell = try XCTUnwrap(grid.item(at: 0) as? PageCell)
-        let page = NSImage(size: NSSize(width: 20, height: 30), flipped: false) { rect in
-            NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).setFill()
-            rect.fill()
-            return true
-        }
-        cell.pageView.received(page)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 20, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 20, height: 30))
+        cell.pageView.received(try XCTUnwrap(context.makeImage()))
         cell.pageView.layoutSubtreeIfNeeded()
         let picture = try XCTUnwrap(cell.draggingImageComponents.first?.contents as? NSImage)
         let bitmap = try XCTUnwrap(picture.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))

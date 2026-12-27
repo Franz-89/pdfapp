@@ -84,13 +84,11 @@ final class EngineTests: XCTestCase {
         let url = try temporaryFolder().appendingPathComponent("a.pdf")
         try makePdf(url, pages: 1)
         let item = DocumentItem(url: url)
-        var image: NSImage?
+        var image: CGImage?
         let thumbnails = Thumbnails(service: service, executor: QueueExecutor())
         _ = thumbnails.image(of: item, length: 200) { image = $0 }
         wait { image != nil }
-        let bitmap = try XCTUnwrap(image?.representations.first.flatMap { _ in
-            image?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))
-        })
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(image))
         XCTAssertEqual(bitmap.pixelsHigh, 256)
         let top = try XCTUnwrap(bitmap.colorAt(x: 80, y: 20)?.usingColorSpace(.sRGB))
         XCTAssertGreaterThan(top.redComponent, 0.9)

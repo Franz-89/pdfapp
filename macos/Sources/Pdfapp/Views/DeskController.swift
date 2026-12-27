@@ -375,6 +375,21 @@ final class DeskCollectionView: NSCollectionView {
         if let onSelectAll { onSelectAll() } else { super.selectAll(sender) }
     }
 
+    /// Dragging near the top or the bottom scrolls, faster and faster towards the edge: it is the only way to
+    /// take a page from one end of a long document to the other.
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let clip = enclosingScrollView?.contentView {
+            let edge: CGFloat = 48
+            let place = clip.convert(sender.draggingLocation, from: nil).y
+            let top = clip.bounds.minY + ((collectionViewLayout as? DeskLayout)?.top ?? 0)
+            let depth = place < top + edge ? place - top - edge : max(0, place - clip.bounds.maxY + edge)
+            let last = max(0, bounds.height - clip.bounds.height)
+            let target = min(max(clip.bounds.minY + max(min(depth, edge), -edge) * 0.5, 0), last)
+            if depth != 0, target != clip.bounds.minY { scroll(NSPoint(x: clip.bounds.minX, y: target)) }
+        }
+        return super.draggingUpdated(sender)
+    }
+
     override func draggingExited(_ sender: NSDraggingInfo?) {
         super.draggingExited(sender)
         onDragLeft?()
