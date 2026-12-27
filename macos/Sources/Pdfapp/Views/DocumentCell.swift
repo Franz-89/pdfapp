@@ -31,6 +31,8 @@ final class DocumentCellView: NSView {
         /// From 1, when the order matters.
         var number: Int?
         var angle = 0
+        /// Whether to tell that it is signed or damaged: of a result it would say nothing true.
+        var isMarked = true
         var remove: (() -> Void)?
         var unlock: (() -> Void)?
         var actions: [NSAccessibilityCustomAction] = []
@@ -42,6 +44,7 @@ final class DocumentCellView: NSView {
     private let number = NumberBadge()
     private let warning = symbolView(
         "exclamationmark.triangle.fill", size: 15, weight: .medium, color: .systemOrange)
+    private let signature = SignatureBadge()
     private let removeButton = NSButton()
     private let unlockButton = NSButton()
 
@@ -84,7 +87,7 @@ final class DocumentCellView: NSView {
         unlockButton.controlSize = .small
         unlockButton.isHidden = true
 
-        for view in [page, name, caption, number, warning, removeButton, unlockButton] { addSubview(view) }
+        for view in [page, name, caption, number, warning, signature, removeButton, unlockButton] { addSubview(view) }
         reset()
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -124,7 +127,8 @@ final class DocumentCellView: NSView {
 
         name.stringValue = item.name
         name.toolTip = item.url.path
-        caption.stringValue = item.jobFailure ?? item.caption
+        let mark = content.isMarked ? item.mark : nil
+        caption.stringValue = item.jobFailure ?? [item.caption, mark].compactMap { $0 }.joined(separator: "\n")
         caption.toolTip = caption.stringValue
         number.number = content.number
 
@@ -140,7 +144,9 @@ final class DocumentCellView: NSView {
         case .checking, .pdf, .image:
             page.setSymbol(nil)
         }
-        warning.isHidden = !isBad
+        let document = content.isMarked ? item.document : nil
+        warning.isHidden = !isBad && document?.damaged != true
+        signature.isHidden = document?.signed != true
         page.pageSize = item.firstPage.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
         page.setAngle(content.angle, animated: isSame)
         unlockButton.isHidden = !isLocked || content.unlock == nil
@@ -149,7 +155,8 @@ final class DocumentCellView: NSView {
         if content.remove == nil { removeButton.isHidden = true }
 
         let position = content.number.map { "\($0). " } ?? ""
-        setAccessibilityLabel("\(position)\(item.name), \(caption.stringValue)")
+        let words = caption.stringValue.replacingOccurrences(of: "\n", with: ", ")
+        setAccessibilityLabel("\(position)\(item.name), \(words)")
         setAccessibilityCustomActions(content.actions)
 
         loadImage(thumbnails)
@@ -204,6 +211,7 @@ final class DocumentCellView: NSView {
         number.frame = CGRect(x: sheet.minX - 9, y: sheet.minY - 9, width: number.fittingWidth, height: 22)
         removeButton.frame = CGRect(x: sheet.maxX - 12, y: sheet.minY - 10, width: 22, height: 22)
         warning.frame = CGRect(x: sheet.maxX - 13, y: sheet.maxY - 14, width: 22, height: 20)
+        signature.frame = CGRect(x: sheet.minX - 9, y: sheet.maxY - 15, width: 28, height: 22)
     }
 
     // MARK: The button to remove, shown under the pointer
@@ -218,6 +226,24 @@ final class DocumentCellView: NSView {
 
     override func mouseEntered(with event: NSEvent) { removeButton.isHidden = content?.remove == nil }
     override func mouseExited(with event: NSEvent) { removeButton.isHidden = true }
+}
+
+/// The sign of a signed document.
+private final class SignatureBadge: NSView {
+    private let symbol = symbolView("signature", size: 12, weight: .semibold, color: .white)
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        symbol.fill(self)
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = NSColor.controlAccentColor.cgColor }
 }
 
 /// The place of a document in the result.

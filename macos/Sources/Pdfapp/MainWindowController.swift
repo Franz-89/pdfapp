@@ -227,26 +227,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard workspace.stage == .running else { return true }
-        askToStop { [weak self] in
-            self?.workspace.stop()
-            self?.window?.close()
+        guard window?.attachedSheet == nil else { return false }
+        askToStop { [weak self] isStopping in
+            guard isStopping else { return }
+            // Closed only when the job has cleaned up after itself.
+            self?.workspace.stop { self?.window?.close() }
         }
         return false
     }
 
-    /// Asks before leaving a job in the middle. `done` is called only to go on.
-    func askToStop(then done: @escaping () -> Void) {
-        guard let window else { return done() }
+    /// Asks before leaving a job in the middle. Going on with it is what happens by mistake, with Return or
+    /// Escape.
+    func askToStop(then done: @escaping (Bool) -> Void) {
+        guard let window else { return done(true) }
         let alert = NSAlert()
         alert.messageText = text("app.close.title")
         alert.informativeText = text("app.close.detail")
-        alert.addButton(withTitle: text("app.close.stop"))
-        alert.addButton(withTitle: text("app.close.continue"))
+        let goOn = alert.addButton(withTitle: text("app.close.continue"))
+        alert.addButton(withTitle: text("app.close.stop")).hasDestructiveAction = true
+        // A button has one key only, and Return is already the one of this.
+        let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === alert.window, event.charactersIgnoringModifiers == "\u{1b}" else { return event }
+            goOn.performClick(nil)
+            return nil
+        }
         window.makeKeyAndOrderFront(nil)
         alert.beginSheetModal(for: window) { answer in
-            if answer == .alertFirstButtonReturn { done() }
+            escape.map(NSEvent.removeMonitor)
+            done(answer == .alertSecondButtonReturn)
         }
     }
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { workspace.undo }
 
     func windowWillClose(_ notification: Notification) {
         workspace.close()

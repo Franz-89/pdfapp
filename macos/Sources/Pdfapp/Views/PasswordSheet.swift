@@ -81,6 +81,8 @@ final class PasswordSheet: NSObject {
             words.widthAnchor.constraint(equalToConstant: 330),
         ])
         window.contentView = content
+        // Nothing is lost by quitting here.
+        window.preventsApplicationTerminationWhenModal = false
         window.setContentSize(content.fittingSize)
     }
 

@@ -53,6 +53,12 @@ struct Summary: Equatable {
         bytesAfter = written.reduce(0) { $0 + $1.bytesAfter }
     }
 
+    /// The folders where the results are, in order.
+    var folders: [URL] {
+        var seen: Set<String> = []
+        return created.map { $0.deletingLastPathComponent() }.filter { seen.insert($0.path).inserted }
+    }
+
     /// How much smaller the results are, from 0 to 1. Only for the tool that exists for this.
     var saving: Double? {
         guard tool.id == "compress", !created.isEmpty, bytesBefore > 0, bytesAfter < bytesBefore else {

@@ -57,6 +57,16 @@ final class DocumentItem {
         if case .pdf(let document) = state { document } else { nil }
     }
 
+    /// What to know about it before working on it, in a word.
+    var mark: String? {
+        guard let document else { return nil }
+        let marks = [
+            document.damaged ? text("app.file.damaged") : nil, document.signed ? text("app.file.signed") : nil,
+        ]
+        let known = marks.compactMap { $0 }
+        return known.isEmpty ? nil : known.joined(separator: " · ")
+    }
+
     /// The line under the name.
     var caption: String {
         switch state {

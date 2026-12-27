@@ -15,6 +15,7 @@ struct ImmediateExecutor: Executor {
     }
 
     func main(_ work: @escaping @MainActor () -> Void) { MainActor.assumeIsolated { work() } }
+    func main(after seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) {}
     func soon(_ work: @escaping @MainActor () -> Void) { main(work) }
 }
 

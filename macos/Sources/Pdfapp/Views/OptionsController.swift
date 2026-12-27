@@ -57,9 +57,14 @@ final class OptionsController: PanelPageController {
         footer.setCustomSpacing(8, after: start)
 
         showDestinations()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(showDestinations), name: Preferences.destinationChanged,
+            object: workspace.preferences)
         workspace.observe { [weak self] change in
             guard let self, self.workspace.form === self.form else { return }
             if !change.isDisjoint(with: [.options, .files, .details, .stage]) { self.refresh() }
+            // The folder may have gone, or come back.
+            if change.contains(.stage) { self.showDestinations() }
         }
         refresh()
     }
@@ -121,7 +126,7 @@ final class OptionsController: PanelPageController {
 
     // MARK: Destination
 
-    private func showDestinations() {
+    @objc private func showDestinations() {
         destination.removeAllItems()
         let menu = destination.menu!
         let beside = NSMenuItem(title: text("app.destination.beside"), action: nil, keyEquivalent: "")
@@ -129,9 +134,7 @@ final class OptionsController: PanelPageController {
         if let folder = workspace.preferences.destination {
             let item = NSMenuItem(
                 title: FileManager.default.displayName(atPath: folder.path), action: nil, keyEquivalent: "")
-            let icon = NSWorkspace.shared.icon(forFile: folder.path)
-            icon.size = NSSize(width: 16, height: 16)
-            item.image = icon
+            item.image = folderIcon(folder)
             item.toolTip = folder.path
             item.representedObject = folder
             menu.addItem(item)
@@ -144,14 +147,29 @@ final class OptionsController: PanelPageController {
         menu.addItem(NSMenuItem(title: text("app.destination.choose"), action: nil, keyEquivalent: ""))
     }
 
+    private func folderIcon(_ folder: URL) -> NSImage? {
+        guard folder.isFolder else {
+            let warning = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
+            return warning?.withSymbolConfiguration(.init(paletteColors: [.white, .systemOrange]))
+        }
+        let icon = NSWorkspace.shared.icon(forFile: folder.path)
+        icon.size = NSSize(width: 16, height: 16)
+        return icon
+    }
+
     private func destinationChosen() {
         let index = destination.indexOfSelectedItem
         if index == 0 {
-            workspace.preferences.destination = nil
-            showDestinations()
+            setDestination(nil)
         } else if index == destination.numberOfItems - 1 {
             chooseFolder()
         }
+    }
+
+    private func setDestination(_ folder: URL?) {
+        workspace.preferences.destination = folder
+        // A complaint about the folder of before is no longer true.
+        workspace.forgetFailure()
     }
 
     private func chooseFolder() {
@@ -164,8 +182,7 @@ final class OptionsController: PanelPageController {
         guard let window = view.window else { return }
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard let self else { return }
-            if answer == .OK, let folder = panel.url { self.workspace.preferences.destination = folder }
-            self.showDestinations()
+            if answer == .OK, let folder = panel.url { self.setDestination(folder) } else { self.showDestinations() }
         }
     }
 }

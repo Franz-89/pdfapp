@@ -134,6 +134,9 @@ final class ManyFilesTests: XCTestCase {
         while workspace.stage != .results || workspace.results.contains(where: { $0.state == .checking }) {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
+        workspace.continueWithResults()
+        for word in ["r", "ro", "rot"] { workspace.search = word }
+        XCTAssertEqual(workspace.files.count, 3000)
         let seconds = Date().timeIntervalSince(start)
         print("3000 files: \(seconds) s")
         // Far more than the fraction of a second it takes, so that a busy computer does not fail.

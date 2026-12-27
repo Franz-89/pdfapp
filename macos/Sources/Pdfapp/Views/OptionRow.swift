@@ -45,7 +45,8 @@ final class OptionRow: NSStackView, NSTextFieldDelegate {
             buildChoice(choices)
 
         case .number(let min, let max, _):
-            guard case .number(let current)? = form.value(key) else { return }
+            var current = min
+            if case .number(let number)? = form.value(key) { current = number }
             let field = NSTextField(string: String(current))
             field.bezelStyle = .roundedBezel
             field.alignment = .right
@@ -147,13 +148,9 @@ final class OptionRow: NSStackView, NSTextFieldDelegate {
         if let number = Int64(field.stringValue.trimmingCharacters(in: .whitespaces)), number >= min, number <= max {
             stepper?.integerValue = Int(number)
             form.set(option.key, .number(number: number))
-        }
-    }
-
-    /// Leaving the field with a number that is not possible shows the last good one again.
-    func controlTextDidEndEditing(_ notification: Notification) {
-        if let numberField, case .number(let number)? = form.value(option.key) {
-            numberField.integerValue = Int(number)
+        } else {
+            // Kept as it is, so that the job does not start with a number the person did not write.
+            form.set(option.key, .text(text: field.stringValue))
         }
     }
 }

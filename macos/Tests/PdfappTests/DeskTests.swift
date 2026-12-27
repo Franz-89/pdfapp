@@ -252,6 +252,18 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(desk.selectionIndexPaths.count, 1, "deleting goes on from the next one")
     }
 
+    func testTheDestinationIsTheSameInEveryWindow() throws {
+        let controller = try window()
+        controller.workspace.choose(try tool("rotate"))
+        let menu = try XCTUnwrap(descendants(controller.window?.contentView, of: NSPopUpButton.self).first)
+        XCTAssertEqual(menu.titleOfSelectedItem, text("app.destination.beside"))
+        // As another window would do.
+        let folder = try temporaryFolder()
+        controller.workspace.preferences.destination = folder
+        XCTAssertEqual(menu.titleOfSelectedItem, folder.lastPathComponent)
+        XCTAssertEqual(menu.selectedItem?.representedObject as? URL, controller.workspace.preferences.destination)
+    }
+
     func testTheMenuFollowsTheStage() throws {
         let controller = try window()
         func isOn(_ action: Selector) -> Bool {

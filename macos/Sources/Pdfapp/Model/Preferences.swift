@@ -22,18 +22,17 @@ final class Preferences {
         return Preferences(file: folder.appendingPathComponent("\(appName())/settings.json"))
     }
 
-    /// The folder for the results, or `nil` for next to each original. A folder that is no longer there, such
-    /// as one on a disk taken away, does not count.
+    /// Told to every window when the destination changes, because they share it.
+    static let destinationChanged = Notification.Name("destination-changed")
+
+    /// The folder for the results, or `nil` for next to each original. The folder may be gone, such as one on a
+    /// disk taken away: see `isFolder`. It is kept, because the results must not go to another place in silence.
     var destination: URL? {
-        get {
-            guard let path = store.destination() else { return nil }
-            var isFolder: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
-            return exists && isFolder.boolValue ? URL(fileURLWithPath: path, isDirectory: true) : nil
-        }
+        get { store.destination().map { URL(fileURLWithPath: $0, isDirectory: true) } }
         set {
             store.setDestination(folder: newValue?.path)
             save()
+            NotificationCenter.default.post(name: Self.destinationChanged, object: self)
         }
     }
 

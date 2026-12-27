@@ -330,13 +330,114 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(workspace.form?.string("new-password"), "")
     }
 
-    func testAFolderThatIsGoneIsNotTheDestination() throws {
-        let preferences = Preferences(file: try temporaryFolder().appendingPathComponent("settings.json"))
-        let folder = try temporaryFolder()
-        preferences.destination = folder
-        XCTAssertEqual(preferences.destination?.path, folder.path)
+    /// The results must never go to another place in silence.
+    func testADestinationThatIsGoneStopsTheStart() throws {
+        let service = FakeService()
+        let workspace = try makeWorkspace(service)
+        let folder = try temporaryFolder().appendingPathComponent("Results")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        workspace.preferences.destination = folder
+        workspace.add(files("a.pdf"))
+        workspace.choose(try tool("rotate"))
         try FileManager.default.removeItem(at: folder)
-        XCTAssertNil(preferences.destination)
+        workspace.start()
+        XCTAssertEqual(workspace.stage, .options)
+        XCTAssertNil(service.request)
+        XCTAssertEqual(workspace.startFailure, text("app.destination.missing", "Results"))
+        XCTAssertEqual(workspace.preferences.destination?.path, folder.path)
+
+        // The disk is back.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        workspace.start()
+        XCTAssertEqual(service.request?.destination, folder.path)
+    }
+
+    // MARK: Leaving
+
+    func testLeavingWaitsForTheEndOfTheJob() throws {
+        let service = FakeService()
+        let workspace = try running(service, "rotate", "a.pdf")
+        var isOver = false
+        workspace.stop { isOver = true }
+        XCTAssertTrue(service.job.isCancelled)
+        XCTAssertFalse(isOver, "the temporary files are still there")
+        service.listener?.finished(cancelled: true)
+        XCTAssertTrue(isOver)
+        isOver = false
+        workspace.stop { isOver = true }
+        XCTAssertTrue(isOver, "nothing to wait for")
+    }
+
+    func testLeavingDoesNotWaitForEver() throws {
+        let service = FakeService()
+        let workspace = try makeWorkspace(service, executor: QueueExecutor())
+        workspace.add(files("a.pdf"))
+        while workspace.isChecking { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        workspace.choose(try tool("rotate"))
+        workspace.start()
+        var calls = 0
+        workspace.stop(limit: 0.1) { calls += 1 }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(calls, 1)
+        service.listener?.finished(cancelled: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(calls, 1, "the end that comes late is not told twice")
+    }
+
+    // MARK: Undo
+
+    /// The changes made in one turn of the loop are one for the undo manager, as one click is.
+    private func turn() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+
+    func testRemovingAndReorderingAreUndone() throws {
+        let workspace = try makeWorkspace()
+        workspace.choose(try tool("merge"))
+        workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
+        turn()
+        workspace.move([workspace.files[2].id], to: 0)
+        turn()
+        workspace.remove([workspace.files[1].id])
+        turn()
+        XCTAssertEqual(names(workspace), ["c.pdf", "b.pdf"])
+        XCTAssertEqual(workspace.undo.undoActionName, text("app.action.remove"))
+        workspace.undo.undo()
+        XCTAssertEqual(names(workspace), ["c.pdf", "a.pdf", "b.pdf"])
+        workspace.undo.undo()
+        XCTAssertEqual(names(workspace), ["a.pdf", "b.pdf", "c.pdf"])
+        workspace.undo.redo()
+        workspace.undo.redo()
+        XCTAssertEqual(names(workspace), ["c.pdf", "b.pdf"])
+    }
+
+    func testUndoGivesTheToolOnlyFilesItTakes() throws {
+        let workspace = try makeWorkspace()
+        workspace.add(files("a.pdf", "b.png", "c.pdf"))
+        turn()
+        workspace.remove(Set(workspace.files.dropFirst().map(\.id)))
+        turn()
+        workspace.choose(try tool("rotate"))
+        workspace.undo.undo()
+        XCTAssertEqual(names(workspace), ["a.pdf", "c.pdf"])
+    }
+
+    func testAJobIsNotUndone() throws {
+        let service = FakeService()
+        let workspace = try running(service, "rotate", "a.pdf")
+        XCTAssertFalse(workspace.undo.canUndo)
+        service.listener?.fileDone(outcome: outcome("/files/a.pdf", ["/files/a-rotated.pdf"]))
+        service.listener?.finished(cancelled: false)
+        workspace.continueWithResults()
+        XCTAssertFalse(workspace.undo.canUndo)
+    }
+
+    func testTheFilesToKnowAboutAreMarked() throws {
+        let service = FakeService()
+        service.documents["a.pdf"] = FakeService.document(signed: true)
+        service.documents["b.pdf"] = FakeService.document(signed: true, damaged: true)
+        let workspace = try makeWorkspace(service)
+        workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
+        let (signed, damaged) = (text("app.file.signed"), text("app.file.damaged"))
+        XCTAssertEqual(workspace.files.map(\.mark), [signed, "\(damaged) · \(signed)", nil])
     }
 }
 
@@ -361,5 +462,11 @@ final class SummaryTests: XCTestCase {
             cancelled: false)
         XCTAssertNil(nothing.saving)
         XCTAssertEqual(nothing.title, text("app.result.nothing"))
+    }
+
+    func testTheFoldersOfTheResultsAreToldOnce() throws {
+        let outputs = ["/x/1.jpg", "/x/2.jpg", "/y/3.jpg", "/x/4.jpg"]
+        let summary = Summary(tool: try tool("pdf-to-images"), outcomes: [outcome("/a.pdf", outputs)], cancelled: false)
+        XCTAssertEqual(summary.folders.map(\.path), ["/x", "/y"])
     }
 }

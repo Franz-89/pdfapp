@@ -151,6 +151,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         let item = workspace.shown[index]
         let isEditable = canEdit
         var content = DocumentCellView.Content(item: item)
+        content.isMarked = workspace.stage != .results
         content.number = isEditable && isOrdered && workspace.files.count > 1 ? index + 1 : nil
         content.angle = workspace.previewAngle(of: item)
         if isEditable {

@@ -76,6 +76,9 @@ protocol Executor: Sendable {
     /// Goes to the main thread, keeping the order of the calls.
     func main(_ work: @escaping @MainActor () -> Void)
 
+    /// Goes to the main thread after some seconds.
+    func main(after seconds: TimeInterval, _ work: @escaping @MainActor () -> Void)
+
     /// Goes to the main thread after a moment too short to be noticed, to do once what many events ask for.
     func soon(_ work: @escaping @MainActor () -> Void)
 }
@@ -107,8 +110,18 @@ final class QueueExecutor: Executor, @unchecked Sendable {
         DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
     }
 
-    func soon(_ work: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { MainActor.assumeIsolated { work() } }
+    func main(after seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated { work() } }
+    }
+
+    func soon(_ work: @escaping @MainActor () -> Void) { main(after: 0.03, work) }
+}
+
+extension URL {
+    /// Whether there is a folder here now.
+    var isFolder: Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
     }
 }
 

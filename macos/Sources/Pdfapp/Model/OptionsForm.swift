@@ -45,6 +45,8 @@ final class OptionsForm {
     private func isBlank(_ option: ToolOption) -> Bool {
         switch values[option.key] {
         case nil: true
+        // An empty number is a mistake to correct: it has a default, so it is never just missing.
+        case .text where option.kind.isNumber: false
         case .text(let text): text.trimmingCharacters(in: .whitespaces).isEmpty
         case .password(let password): password.isEmpty
         case .pages(let pages): pages.isEmpty
@@ -62,6 +64,9 @@ final class OptionsForm {
                 _ = try readPageRanges(language: Texts.language, text: typed, pageCount: pageCount)
             case .pageList:
                 _ = try readPageList(language: Texts.language, text: typed)
+            case .number(let min, let max, _):
+                // A good number is kept as a number: this is what was typed in its place.
+                return text("app.number.range", min.formatted(.number.grouping(.never)), max.formatted(.number.grouping(.never)))
             default: break
             }
             return nil
@@ -105,6 +110,10 @@ final class OptionsForm {
 }
 
 extension OptionKind {
+    var isNumber: Bool {
+        if case .number = self { true } else { false }
+    }
+
     var initial: OptionValue {
         switch self {
         case .choice(_, let initial): .text(text: initial)

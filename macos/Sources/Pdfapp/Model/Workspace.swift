@@ -76,8 +76,9 @@ final class Workspace {
 
     /// The tools that take all the files on the desk and match the search.
     var offeredTools: [Tool] {
-        let urls = files.map(\.url)
-        return Catalogue.tools.filter { tool in urls.allSatisfy(tool.accepts) && tool.matches(search) }
+        // One file for each kind is enough: there may be thousands, and this is asked at every key pressed.
+        let kinds = Dictionary(files.map { ($0.url.pathExtension.lowercased(), $0.url) }) { first, _ in first }
+        return Catalogue.tools.filter { tool in kinds.values.allSatisfy(tool.accepts) && tool.matches(search) }
     }
 
     func choose(_ tool: Tool) {
@@ -97,7 +98,10 @@ final class Workspace {
         self.form = form
         stage = .options
         changed([.stage, .files, .options])
-        if left > 0 { onSkipped?(counted("app.skipped", left)) }
+        if left > 0 {
+            undo.removeAllActions()
+            onSkipped?(counted("app.skipped", left))
+        }
     }
 
     /// One step back: from the results to the options, from the options to the tools.
@@ -121,7 +125,9 @@ final class Workspace {
     func continueWithResults() {
         guard stage == .results, let created = summary?.created, !created.isEmpty else { return }
         // Not the originals that failed: they may be beside the results.
-        files = results.filter { created.contains($0.url) }
+        let new = Set(created)
+        files = results.filter { new.contains($0.url) }
+        undo.removeAllActions()
         results = []
         summary = nil
         tool = nil
@@ -178,9 +184,11 @@ final class Workspace {
         }
         let refused = urls.filter { !canAdd($0) }.count
         let items = accepted.map { DocumentItem(url: $0) }
-        files.insert(contentsOf: items, at: min(position ?? files.count, files.count))
-        startFailure = nil
-        changed([.files, .tools, .options])
+        if !items.isEmpty {
+            var next = files
+            next.insert(contentsOf: items, at: min(position ?? files.count, files.count))
+            arrange(next, action: text("app.action.add-files"))
+        }
         items.forEach(check)
         if refused > 0 { onSkipped?(counted("app.skipped", refused)) }
     }
@@ -188,6 +196,7 @@ final class Workspace {
     /// New files after a job: the old ones have had their turn. The tool stays if it takes them.
     private func startOver(for urls: [URL]) {
         files = []
+        undo.removeAllActions()
         results = []
         summary = nil
         if let tool, urls.contains(where: tool.accepts) {
@@ -203,9 +212,30 @@ final class Workspace {
     func remove(_ ids: Set<UUID>) {
         guard stage == .tools || stage == .options, !ids.isEmpty else { return }
         release(files.filter { ids.contains($0.id) })
-        files.removeAll { ids.contains($0.id) }
+        arrange(files.filter { !ids.contains($0.id) }, action: text("app.action.remove"))
+    }
+
+    // MARK: Undo
+
+    /// Undoes what is done to the files on the desk: adding, removing, changing the order.
+    let undo = UndoManager()
+
+    /// Every change to the files that can be undone goes through here.
+    private func arrange(_ next: [DocumentItem], action: String) {
+        let previous = files
+        undo.registerUndo(withTarget: self) { workspace in
+            MainActor.assumeIsolated { workspace.bringBack(previous, action: action) }
+        }
+        undo.setActionName(action)
+        files = next
         startFailure = nil
         changed([.files, .tools, .options])
+    }
+
+    private func bringBack(_ previous: [DocumentItem], action: String) {
+        guard stage == .tools || stage == .options else { return }
+        // The tool may have been chosen after: it cannot get files it does not take.
+        arrange(previous.filter { tool?.accepts($0.url) ?? true }, action: action)
     }
 
     /// Lets go of the files, so that they can be moved, deleted or ejected at once.
@@ -225,8 +255,7 @@ final class Workspace {
         let after = files.dropFirst(position).filter { !ids.contains($0.id) }
         let order = before + moved + after
         guard order.map(\.id) != files.map(\.id) else { return }
-        files = order
-        changed([.files, .options])
+        arrange(order, action: text("app.action.reorder"))
     }
 
     private var isTellingDetails = false
@@ -347,6 +376,13 @@ final class Workspace {
         return advice
     }
 
+    /// What made the last start fail has been dealt with.
+    func forgetFailure() {
+        guard startFailure != nil else { return }
+        startFailure = nil
+        changed(.options)
+    }
+
     // MARK: The job
 
     /// Starts the job. The locked files must have been dealt with before.
@@ -354,10 +390,11 @@ final class Workspace {
         guard canRun, let tool, let form else { return }
         let values = form.request
         preferences.remember(values, for: tool)
+        let destination = preferences.destination
         let request = JobRequest(
-            tool: tool.id, files: files.map(\.source), options: values,
-            destination: preferences.destination?.path)
+            tool: tool.id, files: files.map(\.source), options: values, destination: destination?.path)
 
+        undo.removeAllActions()
         run += 1
         let run = run
         outcomes = []
@@ -373,16 +410,20 @@ final class Workspace {
         let relay = Relay { [weak self] event in
             executor.main { self?.received(event, run: run) }
         }
-        executor.background({ try service.submit(request, listener: relay) }) { [weak self] result in
+        executor.background({ () throws -> RunningJob in
+            if let destination, !destination.isFolder { throw MissingDestination(folder: destination) }
+            return try service.submit(request, listener: relay)
+        }) { [weak self] result in
             guard let self, self.run == run, self.stage == .running else { return }
             switch result {
             case .success(let job):
                 self.job = job
                 if self.isStopping { job.cancel() }
             case .failure(let error):
-                self.startFailure = error.failure.message
+                self.startFailure = (error as? MissingDestination)?.message ?? error.failure.message
                 self.stage = .options
                 self.changed([.stage, .options])
+                self.jobEnded()
             }
         }
     }
@@ -393,6 +434,30 @@ final class Workspace {
         isStopping = true
         job?.cancel()
         changed(.progress)
+    }
+
+    private var waiting: [@MainActor () -> Void] = []
+
+    /// Stops the job and calls back when it is really over, with its temporary files removed, or after `limit`
+    /// seconds: a program that never answers must not keep the app open.
+    func stop(limit: TimeInterval = 10, then done: @escaping @MainActor () -> Void) {
+        guard stage == .running else { return done() }
+        var isDone = false
+        let once: @MainActor () -> Void = {
+            if !isDone {
+                isDone = true
+                done()
+            }
+        }
+        waiting.append(once)
+        stop()
+        executor.main(after: limit, once)
+    }
+
+    private func jobEnded() {
+        let waiting = waiting
+        self.waiting = []
+        waiting.forEach { $0() }
     }
 
     var isStoppingJob: Bool { stage == .running && isStopping }
@@ -407,6 +472,7 @@ final class Workspace {
             outcomes.append(outcome)
         case .finished(let cancelled):
             finish(cancelled: cancelled)
+            jobEnded()
         }
     }
 
@@ -444,6 +510,13 @@ final class Workspace {
         changed([.stage, .files])
         results.filter { $0.state == .checking }.forEach(check)
     }
+}
+
+/// The folder chosen for the results is not there.
+private struct MissingDestination: Error {
+    let folder: URL
+
+    var message: String { text("app.destination.missing", folder.lastPathComponent) }
 }
 
 /// Passes the events of a job on, without knowing who listens.

@@ -126,17 +126,25 @@ final class OptionRowTests: XCTestCase {
         XCTAssertEqual(buttons.map(\.state), [.off, .off, .on])
     }
 
-    func testAnImpossibleNumberIsNotTaken() throws {
+    func testAnImpossibleNumberIsTold() throws {
         let form = OptionsForm(tool: try tool("split"))
         form.set("mode", .text(text: "every"))
         let option = try XCTUnwrap(form.visible.last)
         let row = OptionRow(option: option, form: form)
         let field = try XCTUnwrap(row.focus as? NSTextField)
-        for (typed, expected) in [("7", 7), ("0", 7), ("many", 7), ("", 7), ("12", 12)] {
+        for (typed, isGood) in [("7", true), ("0", false), ("many", false), ("", false), ("-3", false), (" 12 ", true)] {
             field.stringValue = typed
             row.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
-            XCTAssertEqual(form.value("every"), .number(number: Int64(expected)), typed)
+            XCTAssertEqual(form.isReady(), isGood, typed)
+            XCTAssertEqual(
+                form.problem(option), isGood ? nil : text("app.number.range", "1", "100000"), typed)
         }
+        XCTAssertEqual(form.value("every"), .number(number: 12))
+        // The mistake of an option that is no longer shown stops nothing.
+        form.set("every", .text(text: "0"))
+        form.set("ranges", .text(text: "1"))
+        form.set("mode", .text(text: "ranges"))
+        XCTAssertTrue(form.isReady())
     }
 
     func testTheProblemTakesThePlaceOfTheHint() throws {

@@ -5,7 +5,8 @@
     /// Brings a window to a certain state from the command line, to look at it without clicking. Only in debug
     /// builds. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
-    /// (the password sheet), `size=960x640`, `dark`, `light`, `wait=0.5`.
+    /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
+    /// sheet), `escape`, `size=960x640`, `dark`, `light`, `wait=0.5`.
     @MainActor
     enum Rehearsal {
         static func beginIfAsked(_ controller: MainWindowController) {
@@ -41,6 +42,21 @@
             case "search":
                 controller.rehearseSearch(value)
             case "drop": controller.rehearseDrop()
+            case "quit":
+                // As an event would, and not from a block of the main queue: the queue would wait for its end.
+                NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            case "close": controller.window?.performClose(nil)
+            case "press": press(value, in: controller.window?.attachedSheet?.contentView)
+            case "escape":
+                guard let sheet = controller.window?.attachedSheet,
+                    let event = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}",
+                        charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)
+                else { return print("no sheet") }
+                NSApp.postEvent(event, atStart: false)
+            case "undo": controller.window?.undoManager?.undo()
+            case "remove": workspace.files.first.map { workspace.remove([$0.id]) }
             case "size":
                 let sides = value.split(separator: "x").compactMap { Double($0) }
                 controller.window?.setContentSize(NSSize(width: sides[0], height: sides[1]))
@@ -50,6 +66,12 @@
             default: print("unknown step \(step)")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + pause) { next(Array(steps.dropFirst()), controller) }
+        }
+
+        private static func press(_ title: String, in view: NSView?) {
+            guard let view else { return print("no sheet") }
+            if let button = view as? NSButton, button.title == title { return button.performClick(nil) }
+            view.subviews.forEach { press(title, in: $0) }
         }
 
         private static func set(_ value: String, in form: OptionsForm?) {

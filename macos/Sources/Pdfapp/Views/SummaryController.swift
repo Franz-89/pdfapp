@@ -24,6 +24,10 @@ final class SummaryController: PanelPageController {
         title.setAccessibilityRole(.init(rawValue: "AXHeading"))
         header.addFullWidth(title)
         header.addFullWidth(Label(summary.detail, color: .secondaryLabelColor))
+        if let place = place() {
+            header.setCustomSpacing(12, after: header.arrangedSubviews[header.arrangedSubviews.count - 1])
+            header.addFullWidth(place)
+        }
         body.addFullWidth(header)
 
         if let saving = summary.saving { body.addFullWidth(SavingView(summary, saving: saving)) }
@@ -37,6 +41,25 @@ final class SummaryController: PanelPageController {
 
         if !summary.created.isEmpty { showActions() }
         announce("\(summary.title). \(summary.detail)")
+    }
+
+    /// Where the results are.
+    private func place() -> NSView? {
+        let folders = summary.folders
+        guard let first = folders.first else { return nil }
+        let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: first.path))
+        icon.setAccessibilityElement(false)
+        icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        let label = Label(
+            folders.count == 1
+                ? text("app.result.folder", FileManager.default.displayName(atPath: first.path))
+                : text("app.result.folders", folders.count.formatted()), lines: 2)
+        let line = NSStackView(views: [icon, label])
+        line.alignment = .centerY
+        line.spacing = 7
+        line.toolTip = folders.prefix(20).map(\.path).joined(separator: "\n")
+        return line
     }
 
     private func showProblems() {
