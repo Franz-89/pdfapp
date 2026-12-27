@@ -7,8 +7,8 @@ The name is temporary.
 
 **Status: in development.** There is nothing to install yet. The foundations are here: the command
 line works on macOS, Windows and Linux, and so far only `rotate` is complete. The other tools
-answer "This tool is not ready yet". A native app for each system comes later, starting from the
-Mac.
+answer "This tool is not ready yet". There is a native app for the Mac; those for Windows and Linux
+come later.
 
 ## Try it
 
@@ -30,6 +30,18 @@ changed. `pdfapp --help` lists the tools, `pdfapp rotate --help` the options of 
 - The exit code is 0 when everything is done, 1 when at least one file failed, 2 for a mistake in
   the command, 130 when cancelled.
 
+### The Mac app
+
+It needs macOS 14 or later, and Xcode to build it.
+
+```sh
+macos/build.sh              # Apple Silicon and Intel, with the .dmg, in macos/build
+macos/build.sh debug        # only for this Mac, quicker
+```
+
+The app is not notarized by Apple: the first time, macOS asks to confirm in System Settings,
+Privacy & Security, with "Open Anyway".
+
 ## How it is made
 
 ```
@@ -49,10 +61,12 @@ changed. `pdfapp --help` lists the tools, `pdfapp rotate --help` the options of 
   [PDFium](https://pdfium.googlesource.com/pdfium/).
 - `crates/pdfapp-cli`: the command line, built from the catalogue in the core.
 - `crates/pdfapp-testkit`: PDFs made in code, for the tests.
+- `macos`: the Mac app, in Swift and AppKit. `macos/ffi` joins it to the core.
 
 To work on it, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
 [0BSD](LICENSE): do what you want with it, no conditions. The libraries it uses have their own
-permissive licenses.
+permissive licenses; the Mac app also contains [UniFFI](https://github.com/mozilla/uniffi-rs),
+under the MPL.
