@@ -131,6 +131,7 @@
   "notice.links-removed": "Links and bookmarks removed because their page is not in the new file: {0}.",
   "notice.pages-recovered": "Pages recovered: {0}.",
   "notice.images-skipped": "Images that could not be extracted: {0}.",
+  "notice.resolution-reduced": "Pages saved at a lower resolution because they are very large: {0}.",
 
   "app.tools": "Tools",
   "app.desk": "Documents",

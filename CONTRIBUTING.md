@@ -47,6 +47,18 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
 
+## Test corpus and speed
+
+```sh
+cargo xtask corpus       # downloads about 30 MB of public test PDFs into corpus/
+cargo xtask corpus-test  # every tool over every file; fails on a crash, a hang or a wrong result
+cargo xtask bench        # the speed targets, see docs/bench.md
+```
+
+The files are listed in `xtask/corpus.json`, each pinned by commit and SHA-256; they belong to
+their authors and are not part of the repository. To add one, add its entry and take the page count
+from `cargo xtask corpus-test --pages`. Treat them as hostile: open them only through the engine.
+
 ## Rules
 
 - **Originals are never touched.** Results are written to a temporary folder in the destination and
