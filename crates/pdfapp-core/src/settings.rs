@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::catalog::{OptionKind, ToolId};
 use crate::options::{OptionValue, Options};
@@ -19,66 +19,74 @@ pub struct Settings {
     /// The folder for the results. `None` puts them next to each original.
     pub destination: Option<PathBuf>,
     options: BTreeMap<ToolId, Options>,
+    /// What the file has and this version does not know, written by a newer one: it is saved again
+    /// as it was.
+    unknown: Map<String, Value>,
 }
 
 impl Settings {
-    /// Reads the settings. What is missing, damaged or no longer valid is left out: a bad file
+    /// Reads the settings. What is missing, damaged or no longer valid is not used: a bad file
     /// must never stop the app.
     pub fn load(file: &Path) -> Settings {
-        let content: Value = fs::read(file)
+        let content = fs::read(file)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let Some(Value::Object(mut content)) = content else {
+            return Settings::default();
+        };
 
         let mut settings = Settings {
-            destination: content["destination"].as_str().map(PathBuf::from),
+            destination: content
+                .remove(DESTINATION)
+                .and_then(|folder| folder.as_str().map(PathBuf::from)),
             ..Settings::default()
         };
-        for (tool, saved) in content["options"].as_object().into_iter().flatten() {
-            let (Ok(tool), Some(saved)) = (tool.parse::<ToolId>(), saved.as_object()) else {
-                continue;
-            };
-            let mut options = Options::new();
-            for (key, value) in saved {
-                match value {
-                    Value::String(text) => options.set(key.as_str(), text.as_str()),
-                    Value::Bool(flag) => options.set(key.as_str(), *flag),
-                    Value::Number(number) => {
-                        if let Some(number) = number.as_i64() {
-                            options.set(key.as_str(), number);
-                        }
-                    }
-                    _ => {}
+        if let Some(Value::Object(mut tools)) = content.remove(OPTIONS) {
+            for (tool, saved) in &mut tools {
+                if let (Ok(tool), Some(saved)) = (tool.parse::<ToolId>(), saved.as_object_mut()) {
+                    settings.options.insert(tool, take_habits(tool, saved));
                 }
             }
-            settings.remember(tool, &options);
+            tools.retain(|_, saved| saved.as_object().is_none_or(|saved| !saved.is_empty()));
+            if !tools.is_empty() {
+                content.insert(OPTIONS.to_owned(), tools.into());
+            }
         }
+        settings
+            .options
+            .retain(|_, options| options.iter().next().is_some());
+        settings.unknown = content;
         settings
     }
 
     /// Writes the settings, creating the folder if needed. The file is replaced in one step, so
     /// closing the app in the middle does not leave half of it.
     pub fn save(&self, file: &Path) -> io::Result<()> {
-        let options: Map<String, Value> = self
-            .options
-            .iter()
-            .map(|(tool, options)| {
-                let saved: Map<String, Value> = options
-                    .iter()
-                    .filter_map(|(key, value)| Some((key.to_owned(), to_json(value)?)))
-                    .collect();
-                (tool.to_string(), saved.into())
-            })
-            .collect();
-        let content = json!({
-            "destination": self.destination.as_deref().and_then(Path::to_str),
-            "options": options,
-        });
+        let mut content = self.unknown.clone();
+        content.insert(
+            DESTINATION.to_owned(),
+            self.destination.as_deref().and_then(Path::to_str).into(),
+        );
+        let mut tools = match content.remove(OPTIONS) {
+            Some(Value::Object(tools)) => tools,
+            _ => Map::new(),
+        };
+        for (tool, options) in &self.options {
+            let saved = tools
+                .entry(tool.to_string())
+                .or_insert_with(|| Map::new().into());
+            if let Some(saved) = saved.as_object_mut() {
+                for (key, value) in options.iter() {
+                    saved.extend(to_json(value).map(|value| (key.to_owned(), value)));
+                }
+            }
+        }
+        content.insert(OPTIONS.to_owned(), tools.into());
 
         let folder = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(folder)?;
         let mut temp = tempfile::NamedTempFile::new_in(folder)?;
-        temp.write_all(format!("{content:#}\n").as_bytes())?;
+        temp.write_all(format!("{:#}\n", Value::Object(content)).as_bytes())?;
         temp.persist(file)?;
         Ok(())
     }
@@ -92,18 +100,56 @@ impl Settings {
     pub fn remember(&mut self, tool: ToolId, options: &Options) {
         let mut kept = Options::new();
         for (key, value) in options.iter() {
-            let kind = tool.spec().option(key).map(|option| option.kind);
-            let is_habit = match kind {
-                Some(
-                    OptionKind::Choice { .. } | OptionKind::Int { .. } | OptionKind::Bool { .. },
-                ) => kind.is_some_and(|kind| kind.accepts(value)),
-                _ => false,
-            };
-            if is_habit {
+            if is_habit(tool, key) == Some(true) && accepts(tool, key, value) {
                 kept.set(key, value.clone());
             }
         }
         self.options.insert(tool, kept);
+    }
+}
+
+const DESTINATION: &str = "destination";
+const OPTIONS: &str = "options";
+
+/// Whether an option is worth remembering, or `None` when the tool does not have it.
+fn is_habit(tool: ToolId, key: &str) -> Option<bool> {
+    let kind = tool.spec().option(key)?.kind;
+    Some(matches!(
+        kind,
+        OptionKind::Choice { .. } | OptionKind::Int { .. } | OptionKind::Bool { .. }
+    ))
+}
+
+fn accepts(tool: ToolId, key: &str, value: &OptionValue) -> bool {
+    tool.spec()
+        .option(key)
+        .is_some_and(|option| option.kind.accepts(value))
+}
+
+/// Takes the values this version understands, and leaves those it does not. What must never be
+/// in the file, such as a password, is dropped.
+fn take_habits(tool: ToolId, saved: &mut Map<String, Value>) -> Options {
+    let mut habits = Options::new();
+    saved.retain(|key, value| match is_habit(tool, key) {
+        None => true,
+        Some(false) => false,
+        Some(true) => match from_json(value).filter(|value| accepts(tool, key, value)) {
+            Some(value) => {
+                habits.set(key.as_str(), value);
+                false
+            }
+            None => true,
+        },
+    });
+    habits
+}
+
+fn from_json(value: &Value) -> Option<OptionValue> {
+    match value {
+        Value::String(text) => Some(text.as_str().into()),
+        Value::Bool(flag) => Some((*flag).into()),
+        Value::Number(number) => number.as_i64().map(Into::into),
+        _ => None,
     }
 }
 
@@ -119,6 +165,8 @@ fn to_json(value: &OptionValue) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::job::Secret;
 
@@ -192,6 +240,46 @@ mod tests {
         for content in ["", "{", "[]", "null", "\u{0}", r#"{"options": 3}"#] {
             assert_eq!(loaded_from(content), Settings::default(), "{content:?}");
         }
+    }
+
+    /// Going back to an older version, even for a moment, must not cost the habits of the newer.
+    #[test]
+    fn what_a_newer_version_wrote_is_saved_again() {
+        let mut settings = loaded_from(
+            r#"{
+                "destination": "/tmp",
+                "theme": {"accent": [1, 2]},
+                "options": {
+                    "translate": {"language": "it"},
+                    "compress": {"level": "extreme", "grey": true},
+                    "rotate": {"angle": "270", "flip": "vertical"},
+                    "protect": {"new-password": "hunter2"}
+                }
+            }"#,
+        );
+        assert_eq!(settings.options(ToolId::Rotate).text("angle"), "270");
+        settings.destination = None;
+        settings.remember(ToolId::Rotate, &Options::new().with("angle", "180"));
+
+        let (again, written) = reloaded(&settings);
+        assert_eq!(again, settings);
+        let written: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(
+            written,
+            json!({
+                "destination": null,
+                "theme": {"accent": [1, 2]},
+                "options": {
+                    "translate": {"language": "it"},
+                    "compress": {"level": "extreme", "grey": true},
+                    "rotate": {"angle": "180", "flip": "vertical"},
+                }
+            })
+        );
+        // Choosing a level that this version knows takes the place of the other.
+        settings.remember(ToolId::Compress, &Options::new().with("level", "light"));
+        let (again, _) = reloaded(&settings);
+        assert_eq!(again.options(ToolId::Compress).text("level"), "light");
     }
 
     #[test]
