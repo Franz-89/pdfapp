@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    paths:
+      - 'crates/**'
+      - 'xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'deny.toml'
+      - '.cargo/**'
+      - '.config/**'
+      - '.github/workflows/ci.yml'
+      - '!**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !contains(fromJSON('["refs/heads/main","refs/heads/master","refs/heads/develop","refs/heads/initial-development"]'), github.ref) }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Format, lint, test, build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      # The three systems fail for different reasons: always show all of them.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # Reads rust-toolchain.toml, caches the cargo build and registers problem
+      # matchers so rustc, clippy and rustfmt messages become file:line annotations.
+      - id: install
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      # The archives are pinned by hash in xtask, so the hash of that file is a good key.
+      - uses: actions/cache@v6
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      - name: PDFium
+        id: pdfium
+        run: cargo xtask fetch-pdfium
+
+      - name: Format
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo clippy --workspace --all-targets --quiet -- -D warnings
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.pdfium.outcome == 'success' }}
+        run: cargo nextest run --workspace --profile ci
+
+      # nextest does not run the examples in the documentation.
+      - name: Documentation tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo test --workspace --doc --quiet
+
+      - name: Test annotations
+        if: ${{ !cancelled() && steps.pdfium.outcome == 'success' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: Test report (${{ matrix.os }})
+          report_paths: target/nextest/ci/junit.xml
+          annotate_only: true
+          require_tests: true
+
+      - name: Release build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo build --release --workspace --quiet
+
+  licenses:
+    name: Licenses
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      # Only permissive licenses: see deny.toml.
+      - name: Licenses of the dependencies
+        run: cargo deny check licenses
