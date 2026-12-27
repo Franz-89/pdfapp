@@ -27,6 +27,18 @@ Run the tests of the whole workspace: those of the command line need the worker,
 package, and an old one gives confusing results. To see what the workers print, set
 `PDFAPP_WORKER_STDERR=1`.
 
+## Test corpus and speed
+
+```sh
+cargo xtask corpus       # downloads about 30 MB of public test PDFs into corpus/
+cargo xtask corpus-test  # every tool over every file; fails on a crash, a hang or a wrong result
+cargo xtask bench        # the speed targets, see docs/bench.md
+```
+
+The files are listed in `xtask/corpus.json`, each pinned by commit and SHA-256; they belong to
+their authors and are not part of the repository. To add one, add its entry and take the page count
+from `cargo xtask corpus-test --pages`. Treat them as hostile: open them only through the engine.
+
 ## Rules
 
 - **Originals are never touched.** Results are written to a temporary folder in the destination and

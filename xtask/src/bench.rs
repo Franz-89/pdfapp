@@ -1,0 +1,353 @@
+//! Measures the speed targets of the design that do not need the app.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use pdfapp_core::{
+    Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Options,
+    ToolId,
+};
+
+use crate::inputs::{self, Inputs};
+use crate::{corpus, worker};
+
+const USAGE: &str = "Usage: cargo xtask bench [--runs <n>] [--save <file>] [--baseline <file>]";
+
+/// A measure this much slower than the baseline is a regression.
+const REGRESSION: f64 = 1.2;
+
+/// How long a measured job may take before it counts as stuck.
+const LIMIT: Duration = Duration::from_secs(600);
+
+struct Settings {
+    runs: usize,
+    save: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+}
+
+fn settings(args: &[&str]) -> Result<Settings, String> {
+    let mut settings = Settings {
+        runs: 5,
+        save: None,
+        baseline: None,
+    };
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        let value = args.next().copied().ok_or_else(|| USAGE.to_owned())?;
+        match arg {
+            "--runs" => {
+                settings.runs = value
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| USAGE.to_owned())?;
+            }
+            "--save" => settings.save = Some(value.into()),
+            "--baseline" => settings.baseline = Some(value.into()),
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    Ok(settings)
+}
+
+#[derive(Debug)]
+enum Failure {
+    /// The tool is not there yet.
+    NotMeasurable,
+    Broken(String),
+}
+
+struct Measure {
+    key: &'static str,
+    name: &'static str,
+    target_ms: f64,
+}
+
+const MEASURES: [Measure; 3] = [
+    Measure {
+        key: "first-page",
+        name: "first page of 100, with worker start",
+        target_ms: 200.0,
+    },
+    Measure {
+        key: "merge",
+        name: "merge 10 PDFs",
+        target_ms: 1000.0,
+    },
+    Measure {
+        key: "compress",
+        name: "compress 100 scanned pages",
+        target_ms: 5000.0,
+    },
+];
+
+fn engine(program: &Path) -> Result<Engine, Failure> {
+    let mut config = EngineConfig::new(program);
+    config.lang = Lang::En;
+    Engine::new(config).map_err(|e| Failure::Broken(format!("{e:?}")))
+}
+
+/// From nothing to the pixels of the first page, as when a document is opened.
+fn first_page(program: &Path, inputs: &Inputs) -> Result<Duration, Failure> {
+    let broken = |e: pdfapp_core::PdfError| Failure::Broken(format!("{e:?}"));
+    let file = InputFile::new(&inputs.text);
+    let start = Instant::now();
+    let engine = engine(program)?;
+    let info = engine.inspect(&file).map_err(broken)?;
+    let page = engine.render(&file, 0, 1600).map_err(broken)?;
+    let took = start.elapsed();
+    if info.page_count() != 100 || page.height != 1600 {
+        return Err(Failure::Broken("the wrong page was drawn".into()));
+    }
+    Ok(took)
+}
+
+/// A job from the request to its end, workers included, then a look at the result.
+fn job(
+    program: &Path,
+    tool: ToolId,
+    files: &[PathBuf],
+    options: Options,
+    beside: &Path,
+) -> Result<(Duration, FileOutcome, tempfile::TempDir), Failure> {
+    let dest = tempfile::tempdir_in(beside).map_err(|e| Failure::Broken(e.to_string()))?;
+    let (events, received) = mpsc::channel();
+    let events = Mutex::new(events);
+    let spec = JobSpec {
+        tool,
+        inputs: files.iter().map(InputFile::new).collect(),
+        options,
+        dest: Some(dest.path().to_owned()),
+    };
+    let start = Instant::now();
+    let engine = engine(program)?;
+    let handle = engine
+        .submit(spec, move |event| {
+            let _ = events.lock().expect("no panic holds it").send(event);
+        })
+        .map_err(|e| Failure::Broken(format!("{e:?}")))?;
+    let mut outcome = None;
+    let took = loop {
+        match received.recv_timeout(LIMIT.saturating_sub(start.elapsed())) {
+            Ok(JobEvent::File(file)) => outcome = Some(file),
+            Ok(JobEvent::Finished { .. }) => break start.elapsed(),
+            Ok(JobEvent::Progress { .. }) => {}
+            Err(_) => {
+                handle.cancel();
+                handle.wait();
+                return Err(Failure::Broken("the job did not end".into()));
+            }
+        }
+    };
+    let outcome = outcome.ok_or_else(|| Failure::Broken("no outcome".into()))?;
+    match &outcome.error {
+        Some(e) if e.code == ErrorCode::NotImplemented => Err(Failure::NotMeasurable),
+        Some(e) => Err(Failure::Broken(format!("{e:?}"))),
+        None => Ok((took, outcome, dest)),
+    }
+}
+
+fn merge(program: &Path, inputs: &Inputs, beside: &Path) -> Result<Duration, Failure> {
+    let (took, outcome, _dest) = job(
+        program,
+        ToolId::Merge,
+        &inputs.parts,
+        Options::new(),
+        beside,
+    )?;
+    let pages = outcome
+        .outputs
+        .first()
+        .and_then(|output| engine(program).ok()?.inspect(&InputFile::new(output)).ok())
+        .map(|info| info.page_count());
+    if pages != Some(inputs::SCAN_PAGES as u32) {
+        return Err(Failure::Broken(format!("the result has {pages:?} pages")));
+    }
+    Ok(took)
+}
+
+fn compress(program: &Path, inputs: &Inputs, beside: &Path) -> Result<Duration, Failure> {
+    let (took, outcome, _dest) = job(
+        program,
+        ToolId::Compress,
+        std::slice::from_ref(&inputs.scans),
+        Options::new().with("level", "recommended"),
+        beside,
+    )?;
+    if outcome.outputs.is_empty() || outcome.bytes_after >= outcome.bytes_before {
+        return Err(Failure::Broken("nothing was compressed".into()));
+    }
+    Ok(took)
+}
+
+fn megabytes(bytes: u64) -> f64 {
+    bytes as f64 / 1_000_000.0
+}
+
+fn milliseconds(duration: &Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn median(sorted: &[f64]) -> f64 {
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[middle]
+    } else {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    }
+}
+
+/// The measures that are slower than the baseline allows.
+fn regressions(baseline: &BTreeMap<String, f64>, now: &BTreeMap<String, f64>) -> Vec<String> {
+    now.iter()
+        .filter_map(|(key, &ms)| {
+            let before = *baseline.get(key)?;
+            (ms > before * REGRESSION).then(|| {
+                format!(
+                    "{key}: {ms:.0} ms, was {before:.0} ms (+{:.0}%)",
+                    (ms / before - 1.0) * 100.0
+                )
+            })
+        })
+        .collect()
+}
+
+/// Measures the optimized program, building it first when this one is not.
+fn in_release(args: &[&str]) -> Result<(), String> {
+    let status = Command::new(env!("CARGO"))
+        .current_dir(corpus::root())
+        .args(["run", "--release", "--quiet", "--package", "xtask"])
+        .arg("--target-dir")
+        .arg(worker::target()?)
+        .args(["--", "bench"])
+        .args(args)
+        .status()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("the measures failed".into())
+    }
+}
+
+pub fn run(args: &[&str]) -> Result<(), String> {
+    let settings = settings(args)?;
+    if cfg!(debug_assertions) {
+        return in_release(args);
+    }
+    let baseline: Option<BTreeMap<String, f64>> = match &settings.baseline {
+        Some(path) => {
+            let text = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        None => None,
+    };
+    let program = worker::build()?;
+    let beside = worker::target()?.join("bench");
+    let inputs = inputs::prepare(&beside)?;
+    let size = |path: &Path| fs::metadata(path).map_or(0, |m| m.len());
+    println!(
+        "text: {:.0} MB; scans: {:.0} MB; ten parts: {:.0} MB",
+        megabytes(size(&inputs.text)),
+        megabytes(size(&inputs.scans)),
+        megabytes(inputs.parts.iter().map(|p| size(p)).sum()),
+    );
+
+    let mut medians = BTreeMap::new();
+    let mut rows = Vec::new();
+    let mut broken = Vec::new();
+    for measure in &MEASURES {
+        let once = || match measure.key {
+            "first-page" => first_page(&program, &inputs),
+            "merge" => merge(&program, &inputs, &beside),
+            _ => compress(&program, &inputs, &beside),
+        };
+        let times: Result<Vec<Duration>, Failure> = (0..settings.runs).map(|_| once()).collect();
+        let row = match times {
+            Ok(times) => {
+                let mut ms: Vec<f64> = times.iter().map(milliseconds).collect();
+                ms.sort_by(f64::total_cmp);
+                let middle = median(&ms);
+                medians.insert(measure.key.to_owned(), middle);
+                let verdict = if middle < measure.target_ms {
+                    "met"
+                } else {
+                    "MISSED"
+                };
+                format!(
+                    "{middle:>6.0} ms {:>6.0}-{:<6.0} < {:>5.0} ms  {verdict}",
+                    ms[0],
+                    ms[ms.len() - 1],
+                    measure.target_ms
+                )
+            }
+            Err(Failure::NotMeasurable) => "not measurable yet: not implemented".into(),
+            Err(Failure::Broken(why)) => {
+                broken.push(format!("{}: {why}", measure.key));
+                "failed".into()
+            }
+        };
+        rows.push(format!("{:<38} {row}", measure.name));
+    }
+    rows.push(format!(
+        "{:<38} not measurable yet: there is no app",
+        "start to usable window"
+    ));
+    println!("\n{:<38} median of {}  range  target", "", settings.runs);
+    for row in rows {
+        println!("{row}");
+    }
+
+    if let Some(path) = &settings.save {
+        let text = serde_json::to_string_pretty(&medians).map_err(|e| e.to_string())?;
+        fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    if let Some(baseline) = baseline {
+        broken.extend(
+            regressions(&baseline, &medians)
+                .into_iter()
+                .map(|line| format!("slower than the baseline, {line}")),
+        );
+    }
+    if broken.is_empty() {
+        Ok(())
+    } else {
+        Err(broken.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_median_ignores_one_slow_run() {
+        assert_eq!(median(&[1.0, 2.0, 90.0]), 2.0);
+        assert_eq!(median(&[1.0, 2.0, 4.0, 90.0]), 3.0);
+        assert_eq!(median(&[5.0]), 5.0);
+    }
+
+    #[test]
+    fn only_more_than_a_fifth_slower_is_a_regression() {
+        let map = |pairs: &[(&str, f64)]| -> BTreeMap<String, f64> {
+            pairs.iter().map(|&(k, v)| (k.to_owned(), v)).collect()
+        };
+        let before = map(&[("a", 100.0), ("b", 100.0), ("gone", 1.0)]);
+        let now = map(&[("a", 119.0), ("b", 130.0), ("new", 500.0)]);
+        assert_eq!(regressions(&before, &now), ["b: 130 ms, was 100 ms (+30%)"]);
+    }
+
+    #[test]
+    fn the_settings_are_read() {
+        assert_eq!(settings(&[]).unwrap().runs, 5);
+        let read = settings(&["--runs", "3", "--save", "a.json"]).unwrap();
+        assert_eq!((read.runs, read.save), (3, Some("a.json".into())));
+        assert!(settings(&["--runs", "0"]).is_err());
+        assert!(settings(&["--baseline"]).is_err());
+    }
+}

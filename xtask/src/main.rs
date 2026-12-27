@@ -1,18 +1,34 @@
 //! Chores of the repository: `cargo xtask <chore>`.
 
+mod bench;
+mod check;
+mod corpus;
+mod corpus_test;
+mod inputs;
 mod pdfium;
+mod pictures;
+mod worker;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: cargo xtask <chore>
 
 Chores:
-  fetch-pdfium   Download the PDFium library for this system into vendor/pdfium";
+  fetch-pdfium   Download the PDFium library for this system into vendor/pdfium
+  corpus         Download the public test PDFs into corpus/
+  corpus-test    Run every tool over the corpus and check the results
+  bench          Measure the speed targets";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
         ["fetch-pdfium"] => pdfium::fetch(),
+        ["corpus"] => corpus::fetch(),
+        ["corpus-test", ..] => corpus_test::run(&args[1..]),
+        ["bench", ..] => bench::run(&args[1..]),
+        [check::CHORE, path] => check::run(Path::new(path)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
