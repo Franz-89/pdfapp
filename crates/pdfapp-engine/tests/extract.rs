@@ -4,8 +4,8 @@ mod pictures;
 use common::Bench;
 use common::read::{dict, entry, fields, links, list, names, verify};
 use pdfapp_core::{ErrorCode, InputFile, Notice, Options, Suffix, ToolId};
-use pdfapp_testkit::{Page, PdfBuilder, labels, numbered, open};
-use qpdf::QPdfObjectLike;
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, labels, numbered, open};
+use qpdf::{QPdfObjectLike, QPdfObjectType, QPdfStream};
 
 fn extract(bench: &Bench, input: InputFile, pages: &str) -> common::Ran {
     let options = Options::new().with("pages", pages);
@@ -237,28 +237,232 @@ fn images_drawn_by_letters_are_kept() {
 #[test]
 fn names_that_are_not_text_are_kept() {
     let bench = Bench::new();
+    let file = |category: &str| {
+        let mut pdf = PdfBuilder::new();
+        let square = pdf.stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 99 99]",
+            b"0 0 99 99 re f",
+        );
+        let times = pdf.object("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>");
+        let unused = pdf.stream(PHOTO, &photo(2));
+        let (lists, content) = match category {
+            "/Font" => (
+                format!(
+                    "/Font << /#CB#CE#CC#E5 {times} 0 R /F1 3 0 R >> \
+                     /XObject << /Im {unused} 0 R >>"
+                ),
+                "BT /#CB#CE#CC#E5 48 Tf 200 400 Td (text) Tj ET",
+            ),
+            _ => (
+                format!("/XObject << /#CB#CE#CC#E5 {square} 0 R /Im {unused} 0 R >>"),
+                "q 1 0 0 1 200 400 cm /#CB#CE#CC#E5 Do Q",
+            ),
+        };
+        let page = Page::new("1")
+            .entry(&format!("/Resources << {lists} >>"))
+            .draw(content);
+        bench.file("a.pdf", pdf.page(page).page(Page::new("2")).build())
+    };
+    for (category, keeps_all) in [("/Font", false), ("/XObject", true)] {
+        let input = file(category);
+        let ran = extract(&bench, input.clone(), "1");
+        let drawn = common::draw(&input, 0);
+        assert_eq!(common::draw(&InputFile::new(ran.only()), 0), drawn);
+        assert_ne!(common::draw(&input, 1), drawn);
+        // What such a drawing needs cannot be known: then everything stays.
+        assert_eq!(has_photo(ran.only(), 2), keeps_all, "{category}");
+    }
+}
+
+/// Which of the photos from 1 to 5 are in a file.
+fn photos(path: &std::path::Path) -> Vec<u16> {
+    (1..=5).filter(|&n| has_photo(path, n)).collect()
+}
+
+/// Checks that pages look the same in the result, and that they are not empty.
+#[track_caller]
+fn assert_same_look(ran: &common::Ran, input: &InputFile, pages: &[u32]) {
+    let empty = common::draw(&InputFile::new(empty_page().path()), 0);
+    for (position, &page) in (0..).zip(pages) {
+        let original = common::draw(input, page);
+        assert!(original != empty, "page {page} draws nothing");
+        let result = common::draw(&InputFile::new(ran.only()), position);
+        assert!(result == original, "page {page} looks different");
+    }
+}
+
+/// A page with only the label "x".
+fn empty_page() -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), PdfBuilder::new().page(Page::new("x")).build()).unwrap();
+    file
+}
+
+const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 600 800]";
+
+/// Adds the photos from 1 to 5 and returns their list, `/Im1` to `/Im5`.
+fn add_photos(pdf: &mut PdfBuilder) -> String {
+    (1..=5)
+        .map(|n| format!("/Im{n} {} 0 R ", pdf.stream(PHOTO, &photo(n))))
+        .collect()
+}
+
+#[test]
+fn images_of_a_soft_mask_are_kept() {
+    let bench = Bench::new();
     let mut pdf = PdfBuilder::new();
-    let image = pdf.stream(PHOTO, &photo(1));
-    let square = pdf.stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 99 99]",
-        b"0 0 99 99 re f",
+    let list = add_photos(&mut pdf);
+    // Without a list of its own: the image is in that of the page.
+    let mask = pdf.stream(
+        &format!("{FORM} /Group << /S /Transparency /CS /DeviceRGB >>"),
+        b"q 300 0 0 300 100 200 cm /Im2 Do Q",
     );
-    let other = pdf.stream(PHOTO, &photo(2));
-    let page = Page::new("1")
+    let state = format!("<< /SMask << /Type /Mask /S /Luminosity /G {mask} 0 R >> >>");
+    let page = Page::new("x")
         .entry(&format!(
-            "/Resources << /XObject << /#CB#CE#CC#E5 {square} 0 R /Im#E9 {image} 0 R >> \
-             /ExtGState << /G {other} 0 R >> >>"
+            "/Resources << /XObject << {list} >> /ExtGState << /GS {state} >> >>"
         ))
-        .draw("q 1 0 0 1 200 400 cm /#CB#CE#CC#E5 Do Q");
+        .draw("q /GS gs 1 0 0 rg 0 0 600 800 re f Q");
     let input = bench.file("a.pdf", pdf.page(page).page(Page::new("2")).build());
     let ran = extract(&bench, input.clone(), "1");
-    assert_eq!(
-        common::draw(&InputFile::new(ran.only()), 0),
-        common::draw(&input, 0)
+    assert_same_look(&ran, &input, &[0]);
+    assert_eq!(photos(ran.only()), [2]);
+}
+
+#[test]
+fn a_drawing_can_use_the_list_of_the_page_too() {
+    let bench = Bench::new();
+    let own_lists = [
+        ("", false),
+        ("/Resources << >>", true),
+        ("/Resources << /ProcSet [/PDF] >>", true),
+        ("/Resources << /XObject << >> >>", false),
+    ];
+    for (own, is_drawn) in own_lists {
+        let mut pdf = PdfBuilder::new();
+        let list = add_photos(&mut pdf);
+        let inner = pdf.stream(
+            &format!("{FORM} {own}"),
+            b"q 300 0 0 300 100 200 cm /Im3 Do Q",
+        );
+        // This one finds the inner drawing in its own list, and nothing else.
+        let outer = pdf.stream(
+            &format!("{FORM} /Resources << /XObject << /In {inner} 0 R >> >>"),
+            b"/In Do",
+        );
+        let page = Page::new("x")
+            .entry(&format!(
+                "/Resources << /XObject << {list} /Out {outer} 0 R >> >>"
+            ))
+            .draw("/Out Do");
+        let input = bench.file("a.pdf", pdf.page(page).page(Page::new("2")).build());
+        let ran = extract(&bench, input.clone(), "1");
+        assert_eq!(photos(ran.only()), [3], "{own}");
+        // PDFium does not look in the list of the page in every case, but others do.
+        if is_drawn {
+            assert_same_look(&ran, &input, &[0]);
+        }
+    }
+}
+
+#[test]
+fn drawings_with_a_list_of_every_image_keep_only_theirs() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let list = add_photos(&mut pdf);
+    let resources = format!("/Resources << /XObject << {list} >> >>");
+    // On every page. It also draws something that each page chooses.
+    let common = pdf.stream(
+        &format!("{FORM} {resources}"),
+        b"q 90 0 0 90 0 200 cm /Im1 Do Q /Own Do",
     );
+    let look = pdf.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 90 90] \
+         /Resources << /XObject << /A 4 0 R /B 12 0 R >> >>",
+        b"90 0 0 90 0 0 cm /B Do",
+    );
+    let stamp = pdf.object(format!(
+        "<< /Subtype /Stamp /Rect [400 400 490 490] /F 4 /AP << /N {look} 0 R >> >>"
+    ));
+    let mut pages = Vec::new();
+    for n in [2, 3, 2, 4] {
+        // It has no list, so it looks in that of the drawing around it.
+        let own = pdf.stream(
+            FORM,
+            format!("q 90 0 0 90 200 {n}00 cm /Im{n} Do Q").as_bytes(),
+        );
+        pages.push(
+            Page::new("x")
+                .entry(&format!(
+                    "/Resources << /XObject << /All {common} 0 R /Own {own} 0 R >> >>"
+                ))
+                .draw("/All Do"),
+        );
+    }
+    pages[3] = pages[3].clone().entry(&format!("/Annots [{stamp} 0 R]"));
+    let bytes = pages.into_iter().fold(pdf, PdfBuilder::page).build();
+    let plain = bench.file("a.pdf", &bytes);
+    let restricted = encrypt(&bytes, "", "owner", Permissions::None);
+    let restricted = bench.file("b.pdf", restricted);
+
+    let forms = |ran: &common::Ran| {
+        let pdf = open(ran.only(), None);
+        let objects = common::read::objects(&pdf);
+        let streams = objects
+            .into_iter()
+            .filter(|object| object.get_type() == QPdfObjectType::Stream);
+        streams
+            .filter(|stream| {
+                let entries = QPdfStream::from(stream.clone()).get_dictionary();
+                entries.has("/BBox") && entries.has("/Resources")
+            })
+            .count()
+    };
+    for (pages, expected, copies) in [
+        ("1", vec![1, 2], 1),
+        ("2", vec![1, 3], 1),
+        // The same needs share a copy, different ones do not.
+        ("1,3", vec![1, 2], 1),
+        ("1-3", vec![1, 2, 3], 2),
+        // With the appearance of the comment, which draws photo 5.
+        ("4", vec![1, 4, 5], 2),
+    ] {
+        let ran = extract(&bench, plain.clone(), pages);
+        assert_eq!(photos(ran.only()), expected, "{pages}");
+        assert_eq!(forms(&ran), copies, "{pages}");
+        let numbers = pdfapp_core::pages::parse_ranges(pages, 4).unwrap();
+        assert_same_look(&ran, &plain, &numbers);
+        // The content of a protected file is copied readable.
+        assert_same_look(
+            &extract(&bench, restricted.clone(), pages),
+            &plain,
+            &numbers,
+        );
+    }
+    // The document can be used again, and is still whole.
+    assert_eq!(
+        photos(extract(&bench, plain, "1-4").only()),
+        [1, 2, 3, 4, 5]
+    );
+}
+
+#[test]
+fn drawings_inside_themselves_do_not_loop() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let list = add_photos(&mut pdf);
+    let again = 14;
+    let same = pdf.stream(
+        &format!("{FORM} /Resources << /XObject << {list} /Me {again} 0 R >> >>"),
+        b"/Me Do q 90 0 0 90 0 200 cm /Im1 Do Q",
+    );
+    assert_eq!(same, again);
+    let page = Page::new("1")
+        .entry(&format!("/Resources << /XObject << /Me {again} 0 R >> >>"))
+        .draw("/Me Do");
+    let input = bench.file("a.pdf", pdf.page(page).page(Page::new("2")).build());
+    let ran = extract(&bench, input, "1");
     assert!(has_photo(ran.only(), 1));
-    // The other lists are still reduced.
-    assert!(!has_photo(ran.only(), 2));
 }
 
 #[test]

@@ -461,13 +461,13 @@ fn fill_page(plan: &Plan, wiring: &mut Wiring, page: u32, position: usize) {
             new.set(key, value);
         }
     }
-    let resources = match resources::of(old) {
+    let resources = resources::of(old).unwrap_or_else(|| source.pdf.new_dictionary());
+    if plan.whole.contains(&source_index) {
         // With every page in the result there is nothing to leave out.
-        Some(all) if plan.whole.contains(&source_index) => all,
-        Some(all) => resources::trimmed(old, all),
-        None => source.pdf.new_dictionary(),
-    };
-    new.set("/Resources", resources);
+        new.set("/Resources", resources);
+    } else {
+        resources::trim(old, new, resources, &source.drawings);
+    }
 }
 
 /// What only one document can decide: title and author, how to open it, its language.

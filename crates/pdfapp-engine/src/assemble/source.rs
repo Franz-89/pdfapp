@@ -14,6 +14,7 @@ use super::labels::Labels;
 use super::object::{Id, id};
 use super::outline;
 use super::outline::Bookmark;
+use super::resources::Known;
 use crate::document::{self, array, dict};
 use crate::{open, run::RunCx};
 
@@ -33,6 +34,7 @@ pub struct Source {
     pub(super) has_xfa: bool,
     /// The files attached to the document, if the result can have them.
     pub(super) attachments: Vec<(Vec<u8>, QPdfObject)>,
+    pub(super) drawings: Known,
     /// See [`Source::new_document`].
     empty: OnceCell<Empty>,
 }
@@ -65,6 +67,7 @@ impl Source {
             has_xfa,
             has_layers: root.has("/OCProperties"),
             attachments: read_name_tree(&root, "/EmbeddedFiles"),
+            drawings: Known::default(),
             empty: OnceCell::new(),
             labels: Labels::read(&root),
             input,
