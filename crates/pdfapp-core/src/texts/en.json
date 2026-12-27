@@ -120,7 +120,7 @@
   "error.out-of-memory": "There is not enough memory for this file.",
   "error.internal": "Something went wrong in the program.",
 
-  "notice.already-small": "The file is already as small as it can be: no new file was created.",
+  "notice.already-small": "The file could not be made smaller: no new file was created.",
   "notice.original-damaged": "The original is damaged: pages or content may be missing. Compare the new file with it.",
   "notice.signature-invalidated": "The document was signed: the signature is no longer valid in the new file.",
   "notice.pdfa-lost": "The document was PDF/A: the new file may not be.",

@@ -852,3 +852,27 @@ fn pictures_of_unusual_shapes_are_encoded_right() {
         );
     }
 }
+
+#[test]
+fn an_image_too_large_to_reduce_is_still_compressed_without_loss() {
+    // 420 million bytes of pixels of one colour, stored with little effort.
+    let (width, height) = (14_000_u32, 10_000_u32);
+    let row = vec![200_u8; width as usize * 3];
+    let mut weak = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    for _ in 0..height {
+        weak.write_all(&row).unwrap();
+    }
+    let stored = weak.finish().unwrap();
+    let mut pdf = PdfBuilder::new();
+    let image = pdf.stream(&image_entries(width, height, RGB_FLATE), &stored);
+    let pdf = pdf.page(page("1", image, FOUR_INCHES)).build();
+    let bench = Bench::new();
+    let ran = compress(&bench, bench.file("a.pdf", pdf), "strong");
+    assert_eq!(ran.notices, [Notice::ImagesSkipped(1)]);
+    let after = only_image(ran.only());
+    assert_eq!(
+        (after.width, after.filter.as_str()),
+        (14_000, "/FlateDecode")
+    );
+    assert!(after.data.len() < stored.len());
+}

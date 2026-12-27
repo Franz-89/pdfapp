@@ -9,7 +9,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use mozjpeg_rs::{Encoder, Subsampling};
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
 };
@@ -28,13 +27,14 @@ use crate::document;
 const SMALLEST: usize = 4 * 1024;
 /// An image with more decoded bytes than this is left alone.
 const LARGEST: usize = 400 * 1024 * 1024;
-/// A stream that unpacks into more than this is not compressed again.
-const LARGEST_DEFLATED: usize = 128 * 1024 * 1024;
+/// A stream that unpacks into more than this is not compressed again: the time it takes
+/// would not be worth it.
+const MOST_UNPACKED: u64 = 1024 * 1024 * 1024;
 /// How many times smaller than it is an image can be made. Past this, it is more likely that
 /// the size at which it is drawn was misread than that it is really shown so small: a mistake
 /// there would ruin the image, giving up loses only a part of the gain.
 const MOST_REDUCTION: f64 = 16.0;
-/// Decoded bytes of the images worked on at the same time.
+/// The cost of the images worked on at the same time, see [`Candidate::cost`].
 const AT_ONCE: usize = 256 * 1024 * 1024;
 
 /// An image that can be encoded again, without its bytes.
@@ -53,6 +53,15 @@ struct Candidate {
 impl Candidate {
     fn decoded(&self) -> usize {
         self.width as usize * self.height as usize * usize::from(self.channels)
+    }
+
+    /// The memory that working on the image takes, roughly: its pixels, or what the encoder
+    /// needs for the pixels it writes when that is more.
+    fn cost(&self, level: Level) -> usize {
+        let (width, height) = self.target.unwrap_or((self.width, self.height));
+        let written = width as usize * height as usize * usize::from(self.channels);
+        self.decoded()
+            .max(written.saturating_mul(level.jpeg.memory_factor()))
     }
 }
 
@@ -108,7 +117,7 @@ pub fn recompress(
             .iter()
             .take(most)
             .take_while(|image| {
-                bytes += image.decoded();
+                bytes += image.cost(level);
                 bytes <= AT_ONCE
             })
             .count()
@@ -319,7 +328,7 @@ fn encode(image: &Candidate, bytes: Vec<u8>, level: Level) -> Option<Encoded> {
         (deflate(&pixels)?, "/FlateDecode")
     } else {
         (
-            encode_jpeg(&pixels, width, height, image.channels, level)?,
+            level.jpeg.write(&pixels, width, height, image.channels)?,
             "/DCTDecode",
         )
     };
@@ -389,25 +398,6 @@ fn resample(image: &Candidate, pixels: &[u8], (width, height): (u32, u32)) -> Op
     Some(target.into_vec())
 }
 
-fn encode_jpeg(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    channels: u8,
-    level: Level,
-) -> Option<Vec<u8>> {
-    // Trellis quantization and progressive scans, as mozjpeg does: smaller files than a plain
-    // encoder at the same quality, for more time spent writing and drawing them.
-    let encoder = Encoder::progressive_balanced()
-        .quality(level.jpeg_quality)
-        .subsampling(Subsampling::S420);
-    match channels {
-        1 => encoder.encode_gray(pixels, width, height),
-        _ => encoder.encode_rgb(pixels, width, height),
-    }
-    .ok()
-}
-
 fn store(pdf: &QPdf, id: Id, encoded: &Encoded) -> bool {
     let Some(stream) = graph::stream(pdf, id) else {
         return false;
@@ -421,6 +411,8 @@ fn store(pdf: &QPdf, id: Id, encoded: &Encoded) -> bool {
 
 /// Compresses again the streams that some programs write with little effort. The writer of
 /// qpdf does not touch what is already compressed. A predictor, if any, stays as it is.
+///
+/// The data is never unpacked whole, so that no stream is too large for this.
 pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>) {
     let ids: Vec<Id> = streams
         .keys()
@@ -434,17 +426,14 @@ pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>)
         let mut group = Vec::new();
         while group.len() < most && bytes < AT_ONCE / 4 {
             let Some(id) = waiting.next() else { break };
-            if let Some((stored, data)) = deflated(pdf, id) {
-                bytes += data.len();
-                group.push((id, stored, data));
+            if let Some(stored) = flate_bytes(pdf, id) {
+                bytes += stored.len();
+                group.push((id, stored));
             }
         }
         let smaller: Vec<(Id, Vec<u8>)> = group
             .into_par_iter()
-            .filter_map(|(id, stored, data)| {
-                let again = deflate(&data)?;
-                (again.len() < stored).then_some((id, again))
-            })
+            .filter_map(|(id, stored)| Some((id, decode::redeflate(&stored, MOST_UNPACKED)?)))
             .collect();
         for (id, data) in smaller {
             if let Some(stream) = graph::stream(pdf, id) {
@@ -459,9 +448,8 @@ pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>)
     }
 }
 
-/// The stored size and the unpacked bytes of a stream compressed with Flate only. A damaged
-/// one is left as it is: writing what could be read as a whole stream would hide the damage.
-fn deflated(pdf: &QPdf, id: Id) -> Option<(usize, Vec<u8>)> {
+/// The stored bytes of a stream compressed with Flate only.
+fn flate_bytes(pdf: &QPdf, id: Id) -> Option<Vec<u8>> {
     let stream = graph::stream(pdf, id)?;
     let dictionary = stream.get_dictionary();
     if filters(&dictionary)? != ["/FlateDecode"]
@@ -469,9 +457,7 @@ fn deflated(pdf: &QPdf, id: Id) -> Option<(usize, Vec<u8>)> {
     {
         return None;
     }
-    let stored = stream.get_data(StreamDecodeLevel::None).ok()?.len();
-    let data = decode::unfiltered(&stream, LARGEST_DEFLATED)?;
-    Some((stored, data))
+    Some(stream.get_data(StreamDecodeLevel::None).ok()?.to_vec())
 }
 
 #[cfg(test)]
