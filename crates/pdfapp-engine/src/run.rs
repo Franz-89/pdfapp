@@ -1,5 +1,7 @@
 //! Running a tool on behalf of the core.
 
+use std::cell::RefCell;
+use std::fs::File;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -8,7 +10,7 @@ use pdfapp_core::{InputFile, Notice, Options, PdfError, Suffix};
 use qpdf::QPdf;
 
 use crate::document::{self, Traits};
-use crate::{open, tools};
+use crate::{damage, open, tools};
 
 /// One of the tools of the catalogue.
 pub trait Tool: Sync {
@@ -30,7 +32,8 @@ pub struct Produced {
 pub struct RunCx<'a> {
     request: &'a RunRequest,
     on_progress: &'a mut dyn FnMut(u32, u32),
-    notices: Vec<Notice>,
+    /// In a cell, so that reading an input does not need the whole context for itself.
+    notices: RefCell<Vec<Notice>>,
     outputs: u32,
 }
 
@@ -70,18 +73,30 @@ impl<'a> RunCx<'a> {
     }
 
     /// Tells the person something about the result. See [`Notice`].
-    pub fn notice(&mut self, notice: Notice) {
-        notice.merge_into(&mut self.notices);
+    pub fn notice(&self, notice: Notice) {
+        notice.merge_into(&mut self.notices.borrow_mut());
     }
 
-    /// Opens an input as a document that can be changed.
+    /// Opens an input as a document that can be changed. If it is damaged the person is told.
+    /// An error says which input it is about.
     pub fn open(&self, index: usize) -> Result<QPdf, PdfError> {
-        open::pdf(&self.request.inputs[index])
+        let input = &self.request.inputs[index];
+        let pdf = open::pdf(input).map_err(|error| error.at_input(index))?;
+        if damage::is_damaged(input, &pdf) {
+            self.notice(Notice::OriginalDamaged);
+        }
+        Ok(pdf)
+    }
+
+    /// Opens an input that is not a PDF, for reading. For an error found later in its content,
+    /// use [`PdfError::at_input`].
+    pub fn file(&self, index: usize) -> Result<File, PdfError> {
+        open::file(&self.request.inputs[index]).map_err(|error| error.at_input(index))
     }
 
     /// The notices for a tool that keeps the whole document and changes only a part of it: a
     /// signature stops being valid, the rest survives.
-    pub fn notice_changed(&mut self, original: &QPdf) {
+    pub fn notice_changed(&self, original: &QPdf) {
         let Traits { signed, .. } = document::traits(original);
         if signed {
             self.notice(Notice::SignatureInvalidated);
@@ -89,7 +104,7 @@ impl<'a> RunCx<'a> {
     }
 
     /// The notices for a tool that builds a new document with pages of others.
-    pub fn notice_rebuilt(&mut self, original: &QPdf) {
+    pub fn notice_rebuilt(&self, original: &QPdf) {
         let Traits { pdfa, tagged, .. } = document::traits(original);
         self.notice_changed(original);
         if pdfa {
@@ -134,12 +149,55 @@ pub fn run(
     let mut cx = RunCx {
         request,
         on_progress,
-        notices: Vec::new(),
+        notices: RefCell::default(),
         outputs: 0,
     };
     let files = tools::get(request.tool).run(&mut cx)?;
     Ok(Outcome {
         files,
-        notices: cx.notices,
+        notices: cx.notices.into_inner(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfapp_core::{ErrorCode, ToolId};
+
+    #[test]
+    fn an_error_says_which_input_it_is_about() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            InputFile::new(path)
+        };
+        let request = RunRequest {
+            tool: ToolId::Merge,
+            inputs: vec![
+                file("a.pdf", &pdfapp_testkit::numbered(1)),
+                file("b.pdf", b"not a pdf"),
+                InputFile::new(folder.path().join("missing.png")),
+            ],
+            options: Options::new(),
+            pages: None,
+            temp_dir: folder.path().to_owned(),
+            temp_prefix: String::new(),
+        };
+        let cx = RunCx {
+            request: &request,
+            on_progress: &mut |_, _| {},
+            notices: RefCell::default(),
+            outputs: 0,
+        };
+        assert!(cx.open(0).is_ok());
+        let error = cx.open(1).unwrap_err();
+        assert_eq!((error.code, error.input), (ErrorCode::NotAPdf, Some(1)));
+        let error = cx.file(2).unwrap_err();
+        assert_eq!(
+            (error.code, error.input),
+            (ErrorCode::FileNotFound, Some(2))
+        );
+        assert_eq!(error.at_input(0).input, Some(2), "the first answer stays");
+    }
 }

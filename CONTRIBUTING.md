@@ -69,7 +69,9 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
    does, and checks that the originals do not change. `pdfapp_testkit` makes the PDFs and reads the
    results. No binary files in the repository.
 3. Implement `Tool` in `pdfapp-engine/src/tools/<tool>.rs`. `rotate.rs` is a complete example:
-   - `cx.open(0)` opens an input, with its password;
+   - `cx.open(0)` opens an input, with its password, and tells the person if it is damaged. Do not
+     use `open::pdf` for that. `cx.file(0)` is for what is not a PDF. Their errors say which input
+     they are about; add `.at_input(0)` to those you find later;
    - `cx.options().text("angle")` reads an option, already checked and with its default;
    - `save::save(&pdf, &cx.temp_out("pdf"))` writes a result and keeps its protection;
    - `cx.notice(...)` tells the person something, `cx.progress(done, total)` how far it is;

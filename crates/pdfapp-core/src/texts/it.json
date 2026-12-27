@@ -121,6 +121,7 @@
   "error.internal": "Qualcosa è andato storto nel programma.",
 
   "notice.already-small": "Il file è già il più piccolo possibile: non è stato creato un nuovo file.",
+  "notice.original-damaged": "Il file originale è danneggiato: potrebbero mancare pagine o contenuti. Confrontalo con il nuovo file.",
   "notice.signature-invalidated": "Il documento era firmato: la firma non è più valida nel nuovo file.",
   "notice.pdfa-lost": "Il documento era PDF/A: il nuovo file potrebbe non esserlo.",
   "notice.tags-lost": "I tag di accessibilità sono stati persi.",
