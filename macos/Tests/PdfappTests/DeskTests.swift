@@ -32,6 +32,13 @@ final class DeskGridTests: XCTestCase {
         }
     }
 
+    func testLandscapePagesNeedLowerRows() {
+        let slides = DeskGrid(count: 60, in: space, aspect: 0.56)
+        let pages = DeskGrid(count: 60, in: space, aspect: 1.41)
+        XCTAssertLessThan(slides.cell.height, pages.cell.height)
+        XCTAssertEqual(slides.columns, pages.columns)
+    }
+
     func testNoSpaceIsNotACrash() {
         for size in [CGSize.zero, CGSize(width: 10, height: 10)] {
             let grid = DeskGrid(count: 3, in: size)
@@ -162,6 +169,87 @@ final class WindowTests: XCTestCase {
             thumbnails: Thumbnails(service: service, executor: ImmediateExecutor()))
         let label = try XCTUnwrap(cell.accessibilityLabel())
         XCTAssertTrue(label.contains("2. a.pdf") && label.contains(counted("app.pages", 3)), label)
+    }
+
+    /// Everything that can be used has a name that VoiceOver can say.
+    func testEveryControlHasAName() throws {
+        let controller = try window()
+        for tool in Catalogue.tools {
+            controller.workspace.choose(tool)
+            controller.window?.layoutIfNeeded()
+            let controls = descendants(controller.window?.contentView, of: NSControl.self).filter {
+                $0 is NSButton || $0 is NSSegmentedControl || $0 is NSStepper || ($0 as? NSTextField)?.isEditable ?? false
+            }
+            XCTAssertGreaterThan(controls.count, 2)
+            for control in controls {
+                let name = [control.accessibilityLabel(), control.accessibilityTitle(), control.toolTip]
+                    .compactMap { $0 }.joined()
+                XCTAssertFalse(name.isEmpty, "\(tool.id): \(control)")
+            }
+        }
+    }
+
+    func testADocumentDraggedAmongTheOthersChangesPlace() throws {
+        let controller = try window()
+        let workspace = controller.workspace
+        workspace.choose(try tool("merge"))
+        workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
+        controller.window?.layoutIfNeeded()
+        let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
+        let owner = try XCTUnwrap(desk.delegate as? DeskController)
+        let first = IndexPath(item: 0, section: 0)
+        let writer = try XCTUnwrap(owner.collectionView(desk, pasteboardWriterForItemAt: first))
+        let drag = FakeDrag([], number: 1)
+        drag.draggingPasteboard.writeObjects([writer])
+        XCTAssertTrue(
+            owner.collectionView(
+                desk, acceptDrop: drag, indexPath: IndexPath(item: 3, section: 0), dropOperation: .before))
+        XCTAssertEqual(workspace.files.map(\.url.lastPathComponent), ["b.pdf", "c.pdf", "a.pdf"])
+        // Where the order means nothing there is nothing to drag.
+        workspace.choose(try tool("rotate"))
+        XCTAssertNil(owner.collectionView(desk, pasteboardWriterForItemAt: first))
+    }
+
+    private func press(_ character: Int, in view: NSView, _ window: NSWindow?) throws {
+        let text = String(UnicodeScalar(UInt16(character))!)
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window?.windowNumber ?? 0, context: nil, characters: text,
+                charactersIgnoringModifiers: text, isARepeat: false, keyCode: 0))
+        view.keyDown(with: event)
+    }
+
+    func testAToolIsChosenWithTheKeyboard() throws {
+        let controller = try window()
+        let list = try XCTUnwrap(descendants(controller.window?.contentView, of: ToolTableView.self).first)
+        XCTAssertTrue(controller.window?.initialFirstResponder === list)
+        list.selectFirst()
+        XCTAssertEqual(list.selectedRow, 1, "the title of the group is not a tool")
+        try press(NSCarriageReturnCharacter, in: list, controller.window)
+        XCTAssertEqual(controller.workspace.tool?.id, Catalogue.tools[0].id)
+    }
+
+    func testDocumentsAreMovedAndRemovedWithTheKeyboard() throws {
+        let controller = try window()
+        let workspace = controller.workspace
+        workspace.choose(try tool("merge"))
+        workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
+        controller.window?.layoutIfNeeded()
+        let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
+        func names() -> String { workspace.files.map { String($0.url.lastPathComponent.prefix(1)) }.joined() }
+
+        try press(NSRightArrowFunctionKey, in: desk, controller.window)
+        XCTAssertEqual(desk.selectionIndexPaths, [IndexPath(item: 0, section: 0)])
+        controller.moveLater(nil)
+        XCTAssertEqual(names(), "bac")
+        controller.moveLater(nil)
+        XCTAssertEqual(names(), "bca", "the document that moves stays selected")
+        controller.moveEarlier(nil)
+        XCTAssertEqual(names(), "bac")
+        try press(NSDeleteCharacter, in: desk, controller.window)
+        XCTAssertEqual(names(), "bc")
+        XCTAssertEqual(desk.selectionIndexPaths.count, 1, "deleting goes on from the next one")
     }
 
     func testTheMenuFollowsTheStage() throws {

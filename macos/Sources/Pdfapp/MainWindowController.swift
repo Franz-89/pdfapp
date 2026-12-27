@@ -71,6 +71,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         desk.onUnlock = { [weak self] in self?.askPassword(of: $0) { _ in } }
         panel.onUnlock = { [weak self] in self?.askMissingPasswords {} }
         panel.onStart = { [weak self] in self?.start(nil) }
+        window.initialFirstResponder = panel.firstFocus
         workspace.observe { [weak self] in self?.update($0) }
         update([.stage, .files])
     }

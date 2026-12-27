@@ -15,6 +15,7 @@ struct ImmediateExecutor: Executor {
     }
 
     func main(_ work: @escaping @MainActor () -> Void) { MainActor.assumeIsolated { work() } }
+    func soon(_ work: @escaping @MainActor () -> Void) { main(work) }
 }
 
 final class FakeJob: RunningJob, @unchecked Sendable {

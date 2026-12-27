@@ -48,6 +48,17 @@ def license_files(folder):
             yield inside
 
 
+def shared_text(package, out):
+    """The standard text, for the packages that name their license without including it."""
+    if "Apache-2.0" in package["license"]:
+        # Every package under Apache has the same text: this one is always here.
+        return "thiserror-*/LICENSE-APACHE.txt"
+    if package["license"] == "MPL-2.0":
+        shutil.copy(Path(__file__).parent / "MPL-2.0.txt", out)
+        return "MPL-2.0.txt"
+    sys.exit(f"{package['name']} is under {package['license']} and has no license text: add it here")
+
+
 def main():
     repository, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
@@ -70,7 +81,7 @@ def main():
             target = out / name / file.with_name(file.name if file.suffix else file.name + ".txt")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source / file, target)
-        note = "" if files else "  (the package has no license file)"
+        note = "" if files else f"  (the package has no license file: see {shared_text(package, out)})"
         rows.append(f"{name}: {package['license']}  {package['repository'] or ''}{note}")
 
     (out / "README.txt").write_text(

@@ -5,6 +5,7 @@ on:
     paths:
       - 'crates/**'
       - 'xtask/**'
+      - 'macos/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -87,6 +88,51 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: cargo build --release --workspace --quiet
 
+  mac-app:
+    name: Mac app
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-workspaces: |
+            .
+            macos/ffi
+          cache-key: mac-app
+
+      - uses: actions/cache@v6
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      - name: PDFium
+        run: cargo xtask fetch-pdfium
+
+      - name: Bridge to Swift
+        working-directory: macos/ffi
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --quiet -- -D warnings
+          cargo test --locked --quiet
+
+      # For both processors, with the disk image: what people download.
+      - name: App
+        run: macos/build.sh release
+
+      - name: Swift tests
+        working-directory: macos
+        env:
+          PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
+        run: swift test
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac-app
+          path: macos/build/*.dmg
+          retention-days: 7
+
   licenses:
     name: Licenses
     runs-on: ubuntu-latest
@@ -101,3 +147,6 @@ jobs:
       # Only permissive licenses: see deny.toml.
       - name: Licenses of the dependencies
         run: cargo deny check licenses
+
+      - name: Licenses of the Mac bridge
+        run: cargo deny --manifest-path macos/ffi/Cargo.toml check licenses

@@ -219,6 +219,18 @@ final class Workspace {
         changed([.files, .options])
     }
 
+    private var isTellingDetails = false
+
+    /// Hundreds of files may be opened in a moment: the window is drawn again once for many of them.
+    private func detailsChanged() {
+        guard !isTellingDetails else { return }
+        isTellingDetails = true
+        executor.soon { [weak self] in
+            self?.isTellingDetails = false
+            self?.changed([.details, .options])
+        }
+    }
+
     /// Opens the file to know what it is.
     private func check(_ item: DocumentItem) {
         let (service, source, url) = (service, item.source, item.url)
@@ -233,7 +245,7 @@ final class Workspace {
                 let isLocked = failure.kind == .passwordRequired || failure.kind == .wrongPassword
                 item.state = isLocked ? .locked : .failed(failure)
             }
-            self?.changed([.details, .options])
+            self?.detailsChanged()
         }
     }
 
@@ -397,15 +409,16 @@ final class Workspace {
         outcomes.sort { places[$0.inputs.first ?? ""] ?? 0 < places[$1.inputs.first ?? ""] ?? 0 }
         let summary = Summary(tool: tool, outcomes: outcomes, cancelled: cancelled)
         self.summary = summary
+        let byPath = Dictionary(grouping: files) { $0.url.path }
         results = outcomes.flatMap { outcome -> [DocumentItem] in
             // A result keeps the protection of its original, unless it has a new one.
-            let original = files.first { $0.url.path == outcome.inputs.first }
+            let original = outcome.inputs.first.flatMap { byPath[$0]?.first }
             let password = form?.newPassword ?? original?.password
             return outcome.outputs.map { DocumentItem(url: URL(fileURLWithPath: $0), password: password) }
         }
         for outcome in outcomes {
             guard let failure = outcome.failure, outcome.inputs.count == 1, !summary.isNotReady else { continue }
-            for file in files where file.url.path == outcome.inputs[0] {
+            for file in byPath[outcome.inputs[0]] ?? [] {
                 file.jobFailure = failure.message
                 // The originals that failed stay on the desk, beside the results.
                 results.append(file)

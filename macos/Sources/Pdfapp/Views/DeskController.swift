@@ -100,6 +100,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
 
     private func update(_ change: Workspace.Change) {
         if !change.isDisjoint(with: [.files, .stage]) { reload(animated: view.window != nil) }
+        if !change.isDisjoint(with: [.files, .stage, .details]) { fitRows() }
         if !change.isDisjoint(with: [.files, .stage, .details, .options]) { refresh() }
     }
 
@@ -113,6 +114,18 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         snapshot.appendSections([0])
         snapshot.appendItems(ids)
         source.apply(snapshot, animatingDifferences: animated && !Motion.isReduced)
+    }
+
+    private func fitRows() {
+        // A file not known yet counts as a portrait page, the most common.
+        let aspects = workspace.shown.map { item in
+            item.firstPage.map { CGFloat($0.height / max($0.width, 1)) } ?? DeskGrid.aspects.upperBound
+        }
+        let limits = DeskGrid.aspects
+        let tallest = min(max(aspects.max() ?? limits.upperBound, limits.lowerBound), limits.upperBound)
+        guard tallest != layout.aspect else { return }
+        layout.aspect = tallest
+        layout.invalidateLayout()
     }
 
     private func refresh() {

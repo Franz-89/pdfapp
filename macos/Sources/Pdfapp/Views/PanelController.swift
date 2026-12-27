@@ -116,7 +116,8 @@ final class PanelController: NSViewController {
         }
 
         if hadFocus || window?.firstResponder === window, let focus = (next as? PanelPage)?.firstFocus {
-            window?.makeFirstResponder(focus)
+            // Without the keyboard navigation of the system, a ring around a button would only be noise.
+            window?.makeFirstResponder(focus.canBecomeKeyView ? focus : nil)
         }
     }
 
@@ -126,6 +127,8 @@ final class PanelController: NSViewController {
         if let editor = next as? NSTextView, editor.isFieldEditor { next = editor.delegate as? NSView }
         return next?.isDescendant(of: view) ?? false
     }
+
+    var firstFocus: NSView? { tools.firstFocus }
 
     /// Moves from the search field to the list.
     func focusTools() { tools.focus() }
@@ -244,7 +247,9 @@ final class ProgressController: PanelPageController {
 
     private func refresh() {
         bar.doubleValue = workspace.progress
-        percent.stringValue = workspace.progress.formatted(.percent.precision(.fractionLength(0)))
+        // Rounded down: 100% must mean that nothing is left.
+        percent.stringValue = workspace.progress.formatted(
+            .percent.precision(.fractionLength(0)).rounded(rule: .down))
         stop.isEnabled = !workspace.isStoppingJob
         if workspace.isStoppingJob { stop.title = text("app.progress.stopping") }
     }

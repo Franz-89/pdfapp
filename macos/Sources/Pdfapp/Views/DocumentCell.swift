@@ -58,7 +58,10 @@ final class DocumentCellView: NSView {
 
         name.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
         name.alignment = .center
-        name.lineBreakMode = .byTruncatingMiddle
+        name.maximumNumberOfLines = 2
+        name.lineBreakMode = .byWordWrapping
+        name.cell?.wraps = true
+        name.cell?.truncatesLastVisibleLine = true
         caption.font = .caption
         caption.textColor = .secondaryLabelColor
         caption.alignment = .center
@@ -182,15 +185,18 @@ final class DocumentCellView: NSView {
         let width = bounds.width - 2 * padding
         page.frame = CGRect(x: padding, y: padding, width: width, height: textTop - padding - 4)
         page.layoutSubtreeIfNeeded()
-        name.frame = CGRect(x: 4, y: textTop + 4, width: bounds.width - 8, height: 17)
+        let room = CGRect(x: 0, y: 0, width: bounds.width - 8, height: 100)
+        let nameHeight = min(name.cell?.cellSize(forBounds: room).height ?? 17, 34)
+        name.frame = CGRect(x: 4, y: textTop + 4, width: room.width, height: nameHeight)
+        let captionTop = textTop + 5 + nameHeight
         if unlockButton.isHidden {
-            caption.frame = CGRect(x: 4, y: textTop + 22, width: bounds.width - 8, height: 30)
+            caption.frame = CGRect(x: 4, y: captionTop, width: room.width, height: 30)
         } else {
-            caption.frame = CGRect(x: 4, y: textTop + 22, width: bounds.width - 8, height: 15)
+            caption.frame = CGRect(x: 4, y: captionTop, width: room.width, height: 15)
             let size = unlockButton.fittingSize
             let buttonWidth = min(size.width, bounds.width - 8)
             unlockButton.frame = CGRect(
-                x: (bounds.width - buttonWidth) / 2, y: textTop + 39, width: buttonWidth, height: size.height)
+                x: (bounds.width - buttonWidth) / 2, y: captionTop + 17, width: buttonWidth, height: size.height)
         }
 
         // The badges sit on the corners of the sheet, whose shape changes with the document.

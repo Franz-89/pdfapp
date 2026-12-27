@@ -112,3 +112,31 @@ final class EngineTests: XCTestCase {
         }
     }
 }
+
+/// Many files at once must not keep the window busy.
+@MainActor
+final class ManyFilesTests: XCTestCase {
+    func testThreeThousandFilesAreQuick() throws {
+        let service = FakeService()
+        let workspace = try makeWorkspace(service, executor: QueueExecutor())
+        let controller = MainWindowController(
+            workspace: workspace, thumbnails: Thumbnails(service: service, executor: QueueExecutor()))
+        controller.window?.layoutIfNeeded()
+        let urls = (1...3000).map { URL(fileURLWithPath: "/files/\($0).pdf") }
+        let start = Date()
+        workspace.choose(try tool("rotate"))
+        workspace.add(urls)
+        while workspace.isChecking { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        controller.start(nil)
+        while service.listener == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        for url in urls { service.listener?.fileDone(outcome: outcome(url.path, [url.path + ".pdf"])) }
+        service.listener?.finished(cancelled: false)
+        while workspace.stage != .results || workspace.results.contains(where: { $0.state == .checking }) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let seconds = Date().timeIntervalSince(start)
+        print("3000 files: \(seconds) s")
+        // Far more than the fraction of a second it takes, so that a busy computer does not fail.
+        XCTAssertLessThan(seconds, 10)
+    }
+}

@@ -6,9 +6,11 @@ struct DeskGrid: Equatable {
     static let largest: CGFloat = 300
     static let smallest: CGFloat = 124
     /// Room for the name and the line under it.
-    static let captionHeight: CGFloat = 62
+    static let captionHeight: CGFloat = 74
     static let padding: CGFloat = 10
     static let margin: CGFloat = 20
+    /// Height of the sheets for their width: from slides to portrait pages.
+    static let aspects: ClosedRange<CGFloat> = 0.7...1.25
 
     let count: Int
     let columns: Int
@@ -16,16 +18,18 @@ struct DeskGrid: Equatable {
     let origin: CGPoint
     let contentSize: CGSize
 
-    /// `top` is the part of the space covered by the toolbar.
-    init(count: Int, in size: CGSize, top: CGFloat = 0) {
+    /// `top` is the part of the space covered by the toolbar, `aspect` the height of the tallest page for its
+    /// width.
+    init(count: Int, in size: CGSize, top: CGFloat = 0, aspect: CGFloat = 1.25) {
         self.count = count
+        let aspect = min(max(aspect, Self.aspects.lowerBound), Self.aspects.upperBound)
         let width = max(size.width - 2 * Self.margin, 1)
         let height = max(size.height - top - 2 * Self.margin, 1)
 
         func cell(_ side: CGFloat) -> CGSize {
             CGSize(
                 width: side + 2 * Self.padding,
-                height: (side * 1.25).rounded() + 2 * Self.padding + Self.captionHeight)
+                height: (side * aspect).rounded() + 2 * Self.padding + Self.captionHeight)
         }
         func columns(_ cell: CGSize) -> Int { max(1, Int(width / cell.width)) }
         func rows(_ columns: Int) -> Int { (count + columns - 1) / max(columns, 1) }
@@ -84,11 +88,14 @@ final class DeskLayout: NSCollectionViewLayout {
     private(set) var grid = DeskGrid(count: 0, in: .zero)
     /// The part of the view under the toolbar.
     var top: CGFloat = 0
+    /// Of the tallest page on the desk: landscape pages alone need lower rows.
+    var aspect: CGFloat = 1.25
 
     override func prepare() {
         guard let view = collectionView else { return }
         let count = view.numberOfSections > 0 ? view.numberOfItems(inSection: 0) : 0
-        grid = DeskGrid(count: count, in: view.enclosingScrollView?.contentSize ?? view.bounds.size, top: top)
+        grid = DeskGrid(count: count, in: view.enclosingScrollView?.contentSize ?? view.bounds.size, top: top,
+            aspect: aspect)
     }
 
     override var collectionViewContentSize: NSSize { grid.contentSize }
