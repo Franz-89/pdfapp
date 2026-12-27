@@ -132,7 +132,7 @@
   "notice.fields-renamed": "Form fields renamed because they had the same name: {0}.",
   "notice.links-removed": "Links and bookmarks removed because their page is not in the new file: {0}.",
   "notice.pages-recovered": "Pages recovered: {0}.",
-  "notice.images-skipped": "Images that could not be extracted: {0}.",
+  "notice.images-skipped": "Images that could not be processed: {0}.",
   "notice.resolution-reduced": "Pages saved at a lower resolution because they are very large: {0}.",
 
   "cli.about": "PDF tools that work on your computer, without sending your files anywhere.",

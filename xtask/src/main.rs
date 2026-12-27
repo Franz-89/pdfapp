@@ -18,7 +18,6 @@ pub const NOT_YET: &[ToolId] = &[
     ToolId::Split,
     ToolId::Organize,
     ToolId::Extract,
-    ToolId::Compress,
 ];
 
 use std::path::Path;
