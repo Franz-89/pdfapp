@@ -5,6 +5,7 @@
 //! not smaller than the file it comes from is thrown away.
 
 mod content;
+mod decode;
 mod graph;
 mod images;
 mod usage;
@@ -47,10 +48,13 @@ impl Tool for Compress {
         graph::share_identical_streams(&pdf)?;
         let streams = graph::streams(&pdf)?;
         let drawn = usage::drawn_sizes(&pdf)?;
-        let replaced = images::recompress(&pdf, &streams, &drawn, level, &mut |done, total| {
+        let images = images::recompress(&pdf, &streams, &drawn, level, &mut |done, total| {
             cx.progress(done, total)
         });
-        images::deflate_again(&pdf, &streams, &replaced);
+        images::deflate_again(&pdf, &streams, &images.replaced);
+        if images.too_large > 0 {
+            cx.notice(Notice::ImagesSkipped(images.too_large));
+        }
 
         let traits = document::traits(&pdf);
         let temp = cx.temp_out("pdf");

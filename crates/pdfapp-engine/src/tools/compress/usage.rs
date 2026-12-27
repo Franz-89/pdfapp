@@ -4,11 +4,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pdfapp_core::PdfError;
-use qpdf::{
-    QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
-};
+use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
 use super::content::{self, Operation};
+use super::decode;
 use super::graph::{self, Id};
 use crate::document;
 
@@ -26,16 +25,15 @@ pub fn drawn_sizes(pdf: &QPdf) -> Result<HashMap<Id, (f64, f64)>, PdfError> {
             .and_then(document::number)
             .filter(|&unit| unit > 0.0)
             .unwrap_or(1.0);
-        if page.get("/Contents").is_none() {
-            continue;
-        }
-        match page.get_page_content_data() {
-            Ok(content) => walk.content(
-                &content::operations(&content),
+        let operations =
+            page_content(&page).and_then(|content| content::operations(&content, MOST_OPERATIONS));
+        match operations {
+            Some(operations) => walk.content(
+                &operations,
                 resources.as_ref(),
                 [unit, 0.0, 0.0, unit, 0.0, 0.0],
             ),
-            Err(_) => walk.incomplete = true,
+            None => walk.incomplete = true,
         }
     }
     if walk.incomplete {
@@ -44,7 +42,36 @@ pub fn drawn_sizes(pdf: &QPdf) -> Result<HashMap<Id, (f64, f64)>, PdfError> {
     Ok(walk.sizes)
 }
 
+/// The streams of a page, one after the other. `None` when one of them cannot be read whole.
+fn page_content(page: &QPdfDictionary) -> Option<Vec<u8>> {
+    let Some(contents) = page.get("/Contents") else {
+        return Some(Vec::new());
+    };
+    let parts = match document::array(contents.clone()) {
+        Some(array) => array.iter().collect(),
+        None => vec![contents],
+    };
+    let mut content = Vec::new();
+    for part in parts {
+        if part.get_type() != QPdfObjectType::Stream {
+            return None;
+        }
+        let stream = QPdfStream::from(part);
+        content.extend(read(&stream, LONGEST_CONTENT - content.len())?);
+        content.push(b'\n');
+    }
+    Some(content)
+}
+
+fn read(stream: &QPdfStream, limit: usize) -> Option<Vec<u8>> {
+    if decode::has_predictor(&stream.get_dictionary()) {
+        return None;
+    }
+    decode::unfiltered(stream, limit.saturating_sub(1))
+}
+
 /// Limits for documents built to never end.
+const LONGEST_CONTENT: usize = 32 * 1024 * 1024;
 const DEEPEST_FORM: usize = 16;
 const MOST_OPERATIONS: usize = 2_000_000;
 
@@ -56,6 +83,8 @@ struct Walk {
     /// The forms being drawn now.
     open: Vec<Id>,
     operations: usize,
+    /// Operations kept in `forms`.
+    cached: usize,
     incomplete: bool,
 }
 
@@ -88,6 +117,8 @@ impl Walk {
             .and_then(document::dict);
         let mut current = start;
         let mut saved = Vec::new();
+        // After a `Q` without its `q`, readers do not agree on where things are.
+        let mut lost = false;
         for operation in operations {
             self.operations += 1;
             if self.operations > MOST_OPERATIONS {
@@ -96,9 +127,13 @@ impl Walk {
             }
             match operation {
                 Operation::Save => saved.push(current),
-                Operation::Restore => current = saved.pop().unwrap_or(current),
+                Operation::Restore => match saved.pop() {
+                    Some(matrix) => current = matrix,
+                    None => lost = true,
+                },
                 Operation::Transform(matrix) => current = multiply(*matrix, current),
                 Operation::Draw(name) => {
+                    self.incomplete |= lost;
                     let object = xobjects.as_ref().and_then(|xobjects| xobjects.get(name));
                     if let Some(object) = object {
                         self.draw(object, resources, current);
@@ -152,12 +187,12 @@ impl Walk {
         if let Some(found) = self.forms.get(&id) {
             return Some(found.clone());
         }
-        // Data that cannot be decoded comes back as it is: do not read it as content.
-        if !super::images::only_lossless_filters(&stream.get_dictionary()) {
+        let data = read(stream, LONGEST_CONTENT)?;
+        let operations = Rc::new(content::operations(&data, MOST_OPERATIONS)?);
+        self.cached += operations.len();
+        if self.cached > MOST_OPERATIONS {
             return None;
         }
-        let data = stream.get_data(StreamDecodeLevel::Specialized).ok()?;
-        let operations = Rc::new(content::operations(&data));
         self.forms.insert(id, operations.clone());
         Some(operations)
     }

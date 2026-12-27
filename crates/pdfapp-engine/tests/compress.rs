@@ -626,3 +626,201 @@ fn a_pdfa_document_gets_no_object_streams() {
     assert!(!bytes.windows(7).any(|w| w == b"/ObjStm"));
     assert!(bytes.windows(11).any(|w| w == b"pdfaid:part"));
 }
+
+#[test]
+fn a_size_that_can_be_read_in_two_ways_reduces_nothing() {
+    let big = "q 288 0 0 288 6 6 cm /Im Do Q";
+    for operators in [
+        // Readers repair these numbers; dropping the operator would leave a size of 1 point.
+        "q 288 0.00-1 0 288 6 6 cm /Im Do Q".to_owned(),
+        "q 288 --288 0 288 6 6 cm /Im Do Q".to_owned(),
+        "q 288 0 0 288 6 --6 cm /Im Do Q".to_owned(),
+        "q 288 0 0 288 cm /Im Do Q".to_owned(),
+        // An inline image whose bytes hold an `EI`.
+        format!("BI /W 8 /H 1 /CS /G /BPC 8 ID ab EI (x EI Q {big}"),
+        // A `Q` too many, and then a drawing.
+        format!("q 0.5 0 0 0.5 0 0 cm Q Q {big}"),
+    ] {
+        let mut pdf = PdfBuilder::new();
+        let image = add_photo(&mut pdf, 1200, 1200);
+        let pdf = pdf
+            .page(page("1", image, "q 144 0 0 144 0 0 cm /Im Do Q"))
+            .page(page("2", image, &operators))
+            .build();
+        let bench = Bench::new();
+        let ran = compress(&bench, bench.file("a.pdf", pdf), "recommended");
+        for file in &ran.files {
+            for image in images(&file.1, None) {
+                assert_eq!(image.width, 1200, "{operators}");
+            }
+        }
+    }
+    // One `Q` too many at the very end changes nothing that is drawn.
+    let mut pdf = PdfBuilder::new();
+    let image = add_photo(&mut pdf, 1200, 1200);
+    let pdf = pdf.page(page("1", image, &format!("{big} Q"))).build();
+    let bench = Bench::new();
+    let ran = compress(&bench, bench.file("a.pdf", pdf), "recommended");
+    assert_eq!(only_image(ran.only()).width, 600);
+}
+
+#[test]
+fn an_implausibly_small_size_does_not_ruin_an_image() {
+    // 20 points for 1200 pixels would ask for 42 pixels.
+    let mut pdf = PdfBuilder::new();
+    let image = add_photo(&mut pdf, 1200, 1200);
+    let pdf = pdf
+        .page(page("1", image, "q 20 0 0 20 0 0 cm /Im Do Q"))
+        .build();
+    let bench = Bench::new();
+    let ran = compress(&bench, bench.file("a.pdf", pdf), "recommended");
+    assert_eq!(only_image(ran.only()).width, 1200);
+}
+
+/// PDF's text form of binary data.
+fn ascii85(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in data.chunks(4) {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let mut value = u32::from_be_bytes(word);
+        let mut digits = [0; 5];
+        for digit in digits.iter_mut().rev() {
+            *digit = b'!' + (value % 85) as u8;
+            value /= 85;
+        }
+        out.extend(&digits[..chunk.len() + 1]);
+    }
+    out.extend(b"~>");
+    out
+}
+
+#[test]
+fn images_behind_a_predictor_or_a_text_encoding_are_reduced() {
+    let pixels = photo(600, 600, 3);
+    // Each row of a PNG predictor starts with the kind of prediction; 0 is none.
+    let rows: Vec<u8> = pixels
+        .chunks(1800)
+        .flat_map(|row| [&[0][..], row].concat())
+        .collect();
+    let predicted = format!("{RGB_FLATE} /DecodeParms << /Predictor 15 /Colors 3 /Columns 600 >>");
+    let text = "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCII85Decode /FlateDecode]";
+    for (entries, data) in [
+        (predicted.as_str(), compress_to_vec_zlib(&rows, 6)),
+        (text, ascii85(&compress_to_vec_zlib(&pixels, 6))),
+    ] {
+        let mut pdf = PdfBuilder::new();
+        let image = pdf.stream(&image_entries(600, 600, entries), &data);
+        let pdf = pdf
+            .page(page("1", image, "q 144 0 0 144 0 0 cm /Im Do Q"))
+            .build();
+        let bench = Bench::new();
+        let input = bench.file("a.pdf", pdf);
+        let ran = compress(&bench, input.clone(), "recommended");
+        check(ran.only(), None);
+        let image = only_image(ran.only());
+        assert_eq!(
+            (image.width, image.filter.as_str()),
+            (300, "/DCTDecode"),
+            "{entries}"
+        );
+        assert!(difference(&input, ran.only(), 300) < 8.0, "{entries}");
+    }
+}
+
+#[test]
+fn what_unpacks_into_far_more_than_it_declares_is_left_alone() {
+    let zeros = compress_to_vec_zlib(&vec![0; 64 << 20], 9);
+    let mut pdf = PdfBuilder::new();
+    let bomb = pdf.stream(&image_entries(10, 10, RGB_FLATE), &zeros);
+    let other = add_photo(&mut pdf, 900, 900);
+    let resources = format!("/Resources << /XObject << /Im {bomb} 0 R /O {other} 0 R >> >>");
+    let pdf = pdf
+        .page(
+            Page::new("1")
+                .size(72, 72)
+                .entry(&resources)
+                .draw("q 72 0 0 72 0 0 cm /Im Do /O Do Q"),
+        )
+        .build();
+    let bench = Bench::new();
+    let ran = compress(&bench, bench.file("a.pdf", pdf), "strong");
+    let found = images(ran.only(), None);
+    assert!(found[0].data == zeros);
+    assert_eq!(found[1].width, 100);
+}
+
+#[test]
+fn an_image_too_large_to_work_on_is_said() {
+    // 588 million bytes of pixels. Its bytes are never read as an image.
+    let huge = image_entries(14_000, 14_000, RGB_JPEG);
+    for (with_photo, level) in [(true, "recommended"), (false, "strong")] {
+        let mut pdf = PdfBuilder::new();
+        let image = pdf.stream(&huge, &photo(80, 80, 1));
+        let mut operators = "q 288 0 0 288 0 0 cm /Im Do Q".to_owned();
+        let mut resources = format!("/Im {image} 0 R");
+        if with_photo {
+            let other = add_photo(&mut pdf, 900, 900);
+            resources.push_str(&format!(" /O {other} 0 R"));
+            operators.push_str(" q 72 0 0 72 0 0 cm /O Do Q");
+        }
+        let pdf = pdf
+            .page(
+                Page::new("1")
+                    .entry(&format!("/Resources << /XObject << {resources} >> >>"))
+                    .draw(&operators),
+            )
+            .build();
+        let bench = Bench::new();
+        let ran = compress(&bench, bench.file("a.pdf", pdf), level);
+        assert!(
+            ran.notices.contains(&Notice::ImagesSkipped(1)),
+            "{:?}",
+            ran.notices
+        );
+        assert_eq!(
+            ran.files.len(),
+            usize::from(with_photo),
+            "{:?}",
+            ran.notices
+        );
+    }
+}
+
+#[test]
+fn a_damaged_stream_is_not_rewritten_as_a_whole_one() {
+    let commands: Vec<u8> = (0..4000)
+        .flat_map(|n| format!("{} {} 5 5 re f\n", n * 7 % 290, n * 13 % 290).into_bytes())
+        .collect();
+    let whole = compress_to_vec_zlib(&commands, 1);
+    let cut = whole[..whole.len() * 2 / 3].to_vec();
+    let mut pdf = PdfBuilder::new();
+    let image = add_photo(&mut pdf, 1200, 1200);
+    let form = pdf.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 288 288] /Filter /FlateDecode",
+        &cut,
+    );
+    let resources = format!("/Resources << /XObject << /Im {image} 0 R /F {form} 0 R >> >>");
+    let pdf = pdf
+        .page(
+            Page::new("1")
+                .size(288, 288)
+                .entry(&resources)
+                .draw("q 144 0 0 144 0 0 cm /Im Do Q /F Do"),
+        )
+        .build();
+    let bench = Bench::new();
+    let input = bench.file("a.pdf", pdf);
+    let ran = compress(&bench, input, "recommended");
+    let out = open(ran.only(), None);
+    let page = &out.get_pages().unwrap()[0];
+    let resources = QPdfDictionary::from(page.get("/Resources").unwrap());
+    let xobjects = QPdfDictionary::from(resources.get("/XObject").unwrap());
+    let form = QPdfStream::from(xobjects.get("/F").unwrap());
+    let stored = form.get_data(StreamDecodeLevel::None).unwrap();
+    assert!(stored.as_ref() == cut.as_slice());
+    // What it draws is not known: the image next to it keeps its size.
+    let image = QPdfStream::from(xobjects.get("/Im").unwrap());
+    let width = image.get_dictionary().get("/Width").unwrap();
+    assert_eq!(width.to_binary(), "1200");
+}

@@ -5,14 +5,11 @@
 //! decoded pixels of a long scan are never all in memory.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
-use jpeg_encoder::{ColorType, Encoder};
+use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder};
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
 };
@@ -23,6 +20,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use super::Level;
+use super::decode::{self, deflate, filters};
 use super::graph::{self, DRAWN_ELSEWHERE, Id, MASK};
 use crate::document;
 
@@ -30,6 +28,12 @@ use crate::document;
 const SMALLEST: usize = 4 * 1024;
 /// An image with more decoded bytes than this is left alone.
 const LARGEST: usize = 400 * 1024 * 1024;
+/// A stream that unpacks into more than this is not compressed again.
+const LARGEST_DEFLATED: usize = 128 * 1024 * 1024;
+/// How many times smaller than it is an image can be made. Past this, it is more likely that
+/// the size at which it is drawn was misread than that it is really shown so small: a mistake
+/// there would ruin the image, giving up loses only a part of the gain.
+const MOST_REDUCTION: f64 = 16.0;
 /// Decoded bytes of the images worked on at the same time.
 const AT_ONCE: usize = 256 * 1024 * 1024;
 
@@ -60,14 +64,22 @@ struct Encoded {
     height: u32,
 }
 
-/// Encodes again the images for which this makes the file smaller, and says which they are.
+pub struct Recompressed {
+    /// The images that have new bytes.
+    pub replaced: HashSet<Id>,
+    /// Images that would have been worked on, but are too large for that.
+    pub too_large: u32,
+}
+
+/// Encodes again the images for which this makes the file smaller.
 pub fn recompress(
     pdf: &QPdf,
     streams: &BTreeMap<Id, u8>,
     drawn: &HashMap<Id, (f64, f64)>,
     level: Level,
     progress: &mut dyn FnMut(u32, u32),
-) -> HashSet<Id> {
+) -> Recompressed {
+    let mut too_large = 0;
     let candidates: Vec<Candidate> = streams
         .iter()
         .filter(|&(_, &flags)| flags & MASK == 0)
@@ -77,6 +89,11 @@ pub fn recompress(
                 .filter(|_| flags & DRAWN_ELSEWHERE == 0)
                 .copied();
             candidate(pdf, id, size, level)
+        })
+        .filter(|image| {
+            let fits = image.decoded() <= LARGEST;
+            too_large += u32::from(!fits);
+            fits
         })
         .collect();
 
@@ -121,7 +138,10 @@ pub fn recompress(
         done += group.len() as u32;
         progress(done, total);
     }
-    replaced
+    Recompressed {
+        replaced,
+        too_large,
+    }
 }
 
 /// What to do with a stream, if it is an image of a kind that is understood completely.
@@ -161,7 +181,7 @@ fn candidate(pdf: &QPdf, id: Id, drawn: Option<(f64, f64)>, level: Level) -> Opt
         if dictionary.has("/DecodeParms") {
             return None;
         }
-    } else if !filters.iter().all(|filter| is_lossless(filter)) {
+    } else if !decode::supported(&filters) {
         return None;
     }
 
@@ -170,7 +190,7 @@ fn candidate(pdf: &QPdf, id: Id, drawn: Option<(f64, f64)>, level: Level) -> Opt
         return None;
     }
     let target = drawn.and_then(|(across, up)| target_size(width, height, across, up, level.dpi));
-    let image = Candidate {
+    Some(Candidate {
         id,
         width,
         height,
@@ -178,8 +198,7 @@ fn candidate(pdf: &QPdf, id: Id, drawn: Option<(f64, f64)>, level: Level) -> Opt
         jpeg,
         stored,
         target,
-    };
-    (image.decoded() <= LARGEST).then_some(image)
+    })
 }
 
 /// The size that gives the resolution of the level where the image is drawn largest, or
@@ -189,7 +208,7 @@ fn target_size(width: u32, height: u32, across: f64, up: f64, dpi: f64) -> Optio
     // One factor for both sides, so that neither goes below the resolution asked.
     let scale = needed(across, width).max(needed(up, height));
     // A small reduction would blur the image for almost nothing.
-    if scale > 0.9 {
+    if scale > 0.9 || scale < 1.0 / MOST_REDUCTION {
         return None;
     }
     let side = |pixels: u32| (f64::from(pixels) * scale).round().max(1.0) as u32;
@@ -256,41 +275,26 @@ fn masks_allow_resampling(dictionary: &QPdfDictionary) -> bool {
     !colour_key && !matte
 }
 
-/// The names of the filters of a stream, in the order in which they are applied to read it.
-fn filters(dictionary: &QPdfDictionary) -> Option<Vec<String>> {
-    let Some(filter) = dictionary.get("/Filter") else {
-        return Some(Vec::new());
-    };
-    let name =
-        |object: QPdfObject| (object.get_type() == QPdfObjectType::Name).then(|| object.as_name());
-    match document::array(filter.clone()) {
-        Some(array) => array.iter().map(name).collect(),
-        None => Some(vec![name(filter)?]),
-    }
-}
-
-fn is_lossless(filter: &str) -> bool {
-    matches!(
-        filter,
-        "/FlateDecode" | "/LZWDecode" | "/ASCII85Decode" | "/ASCIIHexDecode" | "/RunLengthDecode"
-    )
-}
-
-/// Whether qpdf can give back the data of a stream as it was before any filter.
-pub fn only_lossless_filters(dictionary: &QPdfDictionary) -> bool {
-    filters(dictionary).is_some_and(|filters| filters.iter().all(|f| is_lossless(f)))
-}
-
 /// The JPEG as it is, or the pixels of an image stored without loss.
 fn load(pdf: &QPdf, image: &Candidate) -> Option<Vec<u8>> {
-    let level = if image.jpeg {
-        StreamDecodeLevel::None
+    let stream = graph::stream(pdf, image.id)?;
+    if image.jpeg {
+        return Some(stream.get_data(StreamDecodeLevel::None).ok()?.to_vec());
+    }
+    // A predictor adds one byte to each row. What unpacks into more is not this image.
+    let limit = image.decoded() + image.height as usize;
+    let data = decode::unfiltered(&stream, limit)?;
+    let data = if decode::has_predictor(&stream.get_dictionary()) {
+        drop(data);
+        stream
+            .get_data(StreamDecodeLevel::Specialized)
+            .ok()?
+            .to_vec()
     } else {
-        StreamDecodeLevel::Specialized
+        data
     };
-    let data = graph::stream(pdf, image.id)?.get_data(level).ok()?;
     // Data that is too short or too long is damaged: leave the image as it is.
-    (image.jpeg || data.len() == image.decoded()).then(|| data.to_vec())
+    (data.len() == image.decoded()).then_some(data)
 }
 
 fn encode(image: &Candidate, bytes: Vec<u8>, level: Level) -> Option<Encoded> {
@@ -394,7 +398,11 @@ fn encode_jpeg(
 ) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     let mut encoder = Encoder::new(&mut data, level.jpeg_quality);
+    // Progressive scans and the other quantization tables of the library make the files larger
+    // at the same quality, or gain too little to leave the standard ones.
     encoder.set_optimized_huffman_tables(true);
+    // As libjpeg does, instead of keeping one colour sample out of four.
+    encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
     let colors = match channels {
         1 => ColorType::Luma,
         _ => ColorType::Rgb,
@@ -416,7 +424,7 @@ fn store(pdf: &QPdf, id: Id, encoded: &Encoded) -> bool {
 }
 
 /// Compresses again the streams that some programs write with little effort. The writer of
-/// qpdf does not touch what is already compressed.
+/// qpdf does not touch what is already compressed. A predictor, if any, stays as it is.
 pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>) {
     let ids: Vec<Id> = streams
         .keys()
@@ -444,19 +452,19 @@ pub fn deflate_again(pdf: &QPdf, streams: &BTreeMap<Id, u8>, skip: &HashSet<Id>)
             .collect();
         for (id, data) in smaller {
             if let Some(stream) = graph::stream(pdf, id) {
-                stream.replace_data(data, pdf.new_name("/FlateDecode"), pdf.new_null());
+                let parameters = stream.get_dictionary().get("/DecodeParms");
+                stream.replace_data(
+                    data,
+                    pdf.new_name("/FlateDecode"),
+                    parameters.unwrap_or_else(|| pdf.new_null()),
+                );
             }
         }
     }
 }
 
-fn deflate(data: &[u8]) -> Option<Vec<u8>> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(8));
-    encoder.write_all(data).ok()?;
-    encoder.finish().ok()
-}
-
-/// The stored size and the content of a stream compressed with Flate only.
+/// The stored size and the unpacked bytes of a stream compressed with Flate only. A damaged
+/// one is left as it is: writing what could be read as a whole stream would hide the damage.
 fn deflated(pdf: &QPdf, id: Id) -> Option<(usize, Vec<u8>)> {
     let stream = graph::stream(pdf, id)?;
     let dictionary = stream.get_dictionary();
@@ -466,8 +474,8 @@ fn deflated(pdf: &QPdf, id: Id) -> Option<(usize, Vec<u8>)> {
         return None;
     }
     let stored = stream.get_data(StreamDecodeLevel::None).ok()?.len();
-    let data = stream.get_data(StreamDecodeLevel::Generalized).ok()?;
-    Some((stored, data.to_vec()))
+    let data = decode::unfiltered(&stream, LARGEST_DEFLATED)?;
+    Some((stored, data))
 }
 
 #[cfg(test)]
@@ -488,6 +496,9 @@ mod tests {
             target_size(1000, 1000, 72.0, 360.0, 100.0),
             Some((500, 500))
         );
-        assert_eq!(target_size(10, 10, 0.001, 0.001, 100.0), Some((1, 1)));
+        // Sixteen times smaller can be true, much more is more likely a mistake.
+        assert_eq!(target_size(1600, 1600, 72.0, 72.0, 100.0), Some((100, 100)));
+        assert_eq!(target_size(1601, 1601, 72.0, 72.0, 100.0), None);
+        assert_eq!(target_size(1000, 1000, 1.0, 1.0, 150.0), None);
     }
 }
