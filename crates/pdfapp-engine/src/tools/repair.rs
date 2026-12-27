@@ -19,6 +19,8 @@ use crate::damage::{self, Harm};
 use crate::run::{Produced, RunCx, Tool};
 use crate::{document, open, save};
 
+mod fonts;
+
 /// Object numbers above this are not looked at: a damaged file can claim any number.
 const MAX_OBJECT: u32 = 1_000_000;
 
@@ -70,8 +72,11 @@ impl Tool for Repair {
             cx.notice(Notice::OriginalDamaged);
         }
         if harm != Harm::None {
-            // Pages whose content is gone are kept, but not counted as recovered.
-            let recovered = pages_with_content(&pdf, pages);
+            // Pages of which nothing is left to see are kept, but not counted as recovered.
+            let (recovered, fonts_lost) = clean_pages(&pdf, pages);
+            if fonts_lost {
+                cx.notice(Notice::FontsLost);
+            }
             if recovered == 0 {
                 return Err(nothing());
             }
@@ -152,27 +157,16 @@ fn has_unreadable_streams(pdf: &QPdf, last_object: u32) -> bool {
         })
 }
 
-/// How many pages have something to draw.
-fn pages_with_content(pdf: &QPdf, count: u32) -> u32 {
-    let has_something = |object: QPdfObject| {
-        object.get_type() == QPdfObjectType::Stream
-            && QPdfStream::from(object)
-                .get_data(StreamDecodeLevel::Generalized)
-                // Data that is damaged half way is still drawn up to there.
-                .map_or(true, |data| data.iter().any(|b| !b.is_ascii_whitespace()))
-    };
+/// Takes away the text that can no longer be shown as it was, then counts the pages that
+/// have something left. Also tells whether fonts were lost.
+fn clean_pages(pdf: &QPdf, count: u32) -> (u32, bool) {
+    let mut cleaner = fonts::Cleaner::new(pdf);
     // Not `get_pages`: after salvaging, qpdf counts the pages it added.
     let recovered = (0..count)
         .filter_map(|index| pdf.get_page(index))
-        .filter(|page| match page.get("/Contents") {
-            Some(contents) if contents.get_type() == QPdfObjectType::Array => {
-                QPdfArray::from(contents).iter().any(has_something)
-            }
-            Some(contents) => has_something(contents),
-            None => false,
-        })
+        .filter(|page| cleaner.clean(page))
         .count();
-    recovered as u32
+    (recovered as u32, cleaner.lost)
 }
 
 fn is_about_password(error: &PdfError) -> bool {
@@ -217,7 +211,6 @@ fn salvage(cx: &RunCx, bytes: Vec<u8>) -> Result<(QPdf, u32), PdfError> {
     let mut count = 0;
     for page in found {
         keep_inherited(&pdf, &page);
-        replace_lost_fonts(&pdf, &page);
         if pdf.add_page(&page, false).is_ok() {
             count += 1;
         }
@@ -524,70 +517,6 @@ fn walk(
             left.extend(kids.into_iter().rev());
         }
     }
-}
-
-/// Without its font a text is not drawn at all: where one was lost, a standard one in its
-/// place shows most of the text.
-fn replace_lost_fonts(pdf: &QPdf, page: &QPdfObject) {
-    let page: QPdfDictionary = page.clone().into();
-    let names = font_names(&content_of(&page));
-    if names.is_empty() {
-        return;
-    }
-    let dictionary_in = |parent: &QPdfDictionary, key: &str| {
-        if parent.get(key).and_then(document::dict).is_none() {
-            parent.set(key, pdf.new_dictionary());
-        }
-        parent.get(key).and_then(document::dict)
-    };
-    let Some(fonts) =
-        dictionary_in(&page, "/Resources").and_then(|resources| dictionary_in(&resources, "/Font"))
-    else {
-        return;
-    };
-    for name in names {
-        if fonts.get(&name).and_then(document::dict).is_none()
-            && let Ok(font) = pdf.parse_object(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
-                 /Encoding /WinAnsiEncoding >>",
-            )
-        {
-            fonts.set(&name, font);
-        }
-    }
-}
-
-/// The decoded content streams of a page, one after the other.
-fn content_of(page: &QPdfDictionary) -> Vec<u8> {
-    let streams = match page.get("/Contents") {
-        Some(contents) if contents.get_type() == QPdfObjectType::Array => {
-            QPdfArray::from(contents).iter().collect()
-        }
-        contents => contents.into_iter().collect::<Vec<_>>(),
-    };
-    let mut content = Vec::new();
-    for stream in streams {
-        if stream.get_type() == QPdfObjectType::Stream
-            && let Ok(data) = QPdfStream::from(stream).get_data(StreamDecodeLevel::Generalized)
-        {
-            content.extend_from_slice(&data);
-            content.push(b'\n');
-        }
-    }
-    content
-}
-
-/// The names of the fonts that the content selects, as in `/F1 12 Tf`.
-fn font_names(content: &[u8]) -> BTreeSet<String> {
-    let words: Vec<&[u8]> = content
-        .split(u8::is_ascii_whitespace)
-        .filter(|word| !word.is_empty())
-        .collect();
-    words
-        .windows(3)
-        .filter(|three| three[2] == b"Tf" && three[0].starts_with(b"/"))
-        .filter_map(|three| Some(std::str::from_utf8(three[0]).ok()?.to_owned()))
-        .collect()
 }
 
 /// Copies into the page what it took from its parents, before it gets new ones.

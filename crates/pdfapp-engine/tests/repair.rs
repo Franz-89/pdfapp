@@ -339,15 +339,15 @@ fn a_harmless_oddity_is_not_a_repair() {
 }
 
 /// A file as pdfTeX writes it: the contents first, then the pages, the catalog and the font
-/// packed in an object stream. It is cut in the middle of the last one, the font.
-fn cut_in_its_object_stream() -> Vec<u8> {
+/// packed in an object stream, which is cut in its last object.
+fn cut_in_its_object_stream(last: usize) -> Vec<u8> {
     use std::io::Write;
 
     let mut pdf = RawPdf::new();
     let contents: Vec<usize> = (1..=3)
         .map(|n| pdf.add_stream("", format!("BT /F1 48 Tf 40 40 Td ({n}) Tj ET").as_bytes()))
         .collect();
-    let (stream, catalog, tree, font) = (4, 5, 6, 10);
+    let (stream, catalog, tree, font, filler) = (4, 5, 6, 10, 11);
     let mut objects = vec![
         (catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>")),
         (
@@ -366,10 +366,17 @@ fn cut_in_its_object_stream() -> Vec<u8> {
     }
     // Long and unlike itself, so that the cut falls inside it.
     let noise: Vec<String> = (0..300).map(|n| (n * 7919 % 10007).to_string()).collect();
-    objects.push((
-        font,
-        format!("<< /Type /Font /Widths [{}] >>", noise.join(" ")),
-    ));
+    let noise = format!("[{}]", noise.join(" "));
+    let plain = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned();
+    if last == font {
+        objects.push((
+            font,
+            format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Widths {noise} >>"),
+        ));
+    } else {
+        objects.push((font, plain));
+        objects.push((filler, noise));
+    }
     let (mut header, mut body) = (String::new(), String::new());
     for (number, object) in &objects {
         header += &format!("{number} {} ", body.len());
@@ -390,12 +397,171 @@ fn cut_in_its_object_stream() -> Vec<u8> {
 
 #[test]
 fn an_object_stream_cut_short_gives_what_it_still_holds() {
-    let (_bench, ran) = repair(&cut_in_its_object_stream());
+    let (_bench, ran) = repair(&cut_in_its_object_stream(11));
     let ran = ran.unwrap();
     assert_eq!(
         ran.notices,
         [Notice::OriginalDamaged, Notice::PagesRecovered(3)]
     );
-    // Drawn too: a standard font stands in for the lost one.
     sound(&ran, &["1", "2", "3"]);
+}
+
+/// Without the font nothing says what the codes of the text mean: nothing is left to show.
+#[test]
+fn a_text_without_its_font_is_not_guessed() {
+    let (_bench, ran) = repair(&cut_in_its_object_stream(10));
+    assert_eq!(ran.unwrap_err().code, ErrorCode::NothingToRecover);
+}
+
+/// A damaged file (its table is gone) with one page for each font, each showing `text`.
+fn with_fonts(fonts: &[(&str, &str)]) -> Vec<u8> {
+    let mut pdf = RawPdf::new();
+    let catalog = pdf.reserve();
+    let tree = pdf.reserve();
+    let mut pages = Vec::new();
+    for (font, text) in fonts {
+        let number = if font.is_empty() {
+            // A reference to nothing.
+            999
+        } else {
+            pdf.add(*font)
+        };
+        let drawing = format!("10 10 m 90 90 l S BT /F2 12 Tf 10 100 Td {text} ET");
+        let content = pdf.add_stream("", drawing.as_bytes());
+        pages.push(pdf.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 200 200] /Contents {content} 0 R \
+             /Resources << /Font << /F2 {number} 0 R >> >> >>"
+        )));
+    }
+    let kids: Vec<String> = pages.iter().map(|page| format!("{page} 0 R")).collect();
+    pdf.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    pdf.set(
+        tree,
+        format!(
+            "<< /Type /Pages /Count {} /Kids [{}] >>",
+            kids.len(),
+            kids.join(" ")
+        ),
+    );
+    let bytes = pdf.finish(catalog);
+    bytes[..position(&bytes, "\nxref\n") + 1].to_vec()
+}
+
+/// The content of each page of the result.
+fn contents(ran: &Ran) -> Vec<String> {
+    let pdf = pdfapp_testkit::open(ran.only(), None);
+    pdf.get_pages()
+        .unwrap()
+        .iter()
+        .map(|page| {
+            let stream = qpdf::QPdfStream::from(page.get("/Contents").unwrap());
+            let data = stream
+                .get_data(qpdf::StreamDecodeLevel::Generalized)
+                .unwrap();
+            String::from_utf8_lossy(&data).into_owned()
+        })
+        .collect()
+}
+
+/// A font that was in the file, with these entries: its program is not there any more.
+fn lost_program(entries: &str) -> String {
+    format!(
+        "<< /Type /Font /BaseFont /ABCDEF+Gone {entries} \
+         /FontDescriptor << /Type /FontDescriptor /FontFile2 998 0 R >> >>"
+    )
+}
+
+#[test]
+fn text_is_kept_only_where_the_meaning_of_its_codes_is_known() {
+    let win = lost_program("/Subtype /TrueType /Encoding /WinAnsiEncoding");
+    let named =
+        lost_program("/Subtype /Type1 /Encoding << /Differences [65 /H /i /g999 /ff 102 /f] >>");
+    let tex = lost_program("/Subtype /Type1");
+    let composite = lost_program(
+        "/Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /Type /Font \
+         /Subtype /CIDFontType2 /BaseFont /ABCDEF+Gone >>]",
+    );
+    let bytes = with_fonts(&[
+        (&win, "(Hello) Tj"),
+        // H, i, an unknown glyph, the ligature, and a code that is not listed.
+        (&named, "[(AB) -20 (CDz)] TJ"),
+        (&tex, "(wrong) Tj"),
+        (&composite, "<0041> Tj"),
+        ("", "(gone) ' 1 2 (gone) \""),
+    ]);
+    let (_bench, ran) = repair(&bytes);
+    let ran = ran.unwrap();
+    assert_eq!(
+        ran.notices,
+        [
+            Notice::OriginalDamaged,
+            Notice::FontsLost,
+            // Lines are left on the others, which is not enough.
+            Notice::PagesRecovered(2),
+        ]
+    );
+    check(ran.only(), None);
+    let contents = contents(&ran);
+    assert!(contents[0].contains("(Hello) Tj"), "{}", contents[0]);
+    // "Hi" and, for the ligature, "ff".
+    assert!(
+        contents[1].contains("[<4142>-20 <6666>] TJ"),
+        "{}",
+        contents[1]
+    );
+    for page in &contents[2..] {
+        assert!(!page.contains("Tj") && !page.contains("TJ"), "{page}");
+        assert!(!page.contains("wrong") && !page.contains("gone"), "{page}");
+    }
+    assert!(contents[4].contains("1 Tw 2 Tc T*"), "{}", contents[4]);
+}
+
+/// A standard font is not in the file to begin with.
+#[test]
+fn a_font_that_was_never_in_the_file_is_not_lost() {
+    let plain = "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>";
+    let (_bench, ran) = repair(&with_fonts(&[(plain, "(Hello) Tj")]));
+    let ran = ran.unwrap();
+    assert_eq!(
+        ran.notices,
+        [Notice::OriginalDamaged, Notice::PagesRecovered(1)]
+    );
+    assert!(contents(&ran)[0].contains("(Hello) Tj"));
+}
+
+/// Forms have their own fonts.
+#[test]
+fn a_form_is_cleaned_too() {
+    let mut builder = pdfapp_testkit::PdfBuilder::new();
+    let form = builder.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 200 200] \
+         /Resources << /Font << /F9 999 0 R >> >>",
+        b"BT /F9 12 Tf (hidden) Tj ET",
+    );
+    let bytes = builder
+        .page(
+            pdfapp_testkit::Page::new("shown")
+                .entry(&format!("/Resources << /XObject << /X {form} 0 R >> >>"))
+                .draw("/X Do"),
+        )
+        .build();
+    let (_bench, ran) = repair(&bytes[..position(&bytes, "\nxref\n") + 1]);
+    let ran = ran.unwrap();
+    assert!(
+        ran.notices.contains(&Notice::FontsLost),
+        "{:?}",
+        ran.notices
+    );
+    let pdf = pdfapp_testkit::open(ran.only(), None);
+    let page = pdf.get_pages().unwrap().remove(0);
+    let get = |dictionary: &qpdf::QPdfDictionary, key| {
+        pdfapp_engine::document::dict(dictionary.get(key).unwrap()).unwrap()
+    };
+    let form = get(&get(&page, "/Resources"), "/XObject")
+        .get("/X")
+        .unwrap();
+    let data = qpdf::QPdfStream::from(form)
+        .get_data(qpdf::StreamDecodeLevel::Generalized)
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&data).contains("hidden"));
 }

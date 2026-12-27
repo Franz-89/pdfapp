@@ -4,7 +4,7 @@
 //! Every step keeps the original bytes unless the new ones are smaller, and a result that is
 //! not smaller than the file it comes from is thrown away.
 
-mod content;
+pub(crate) mod content;
 mod decode;
 mod graph;
 mod images;
