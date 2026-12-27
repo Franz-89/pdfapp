@@ -30,6 +30,8 @@ pub enum Notice {
     PagesRecovered(u32),
     /// Images that could not be extracted.
     ImagesSkipped(u32),
+    /// This many pages were too large to be drawn at the resolution asked for.
+    ResolutionReduced(u32),
 }
 
 impl Notice {
@@ -46,6 +48,7 @@ impl Notice {
         Notice::LinksRemoved(2),
         Notice::PagesRecovered(2),
         Notice::ImagesSkipped(2),
+        Notice::ResolutionReduced(2),
     ];
 
     /// The stable name, used in `--json` and as the key of the message.
@@ -62,6 +65,7 @@ impl Notice {
             Notice::LinksRemoved(_) => "links-removed",
             Notice::PagesRecovered(_) => "pages-recovered",
             Notice::ImagesSkipped(_) => "images-skipped",
+            Notice::ResolutionReduced(_) => "resolution-reduced",
         }
     }
 
@@ -70,7 +74,8 @@ impl Notice {
             Notice::FieldsRenamed(n)
             | Notice::LinksRemoved(n)
             | Notice::PagesRecovered(n)
-            | Notice::ImagesSkipped(n) => Some(*n),
+            | Notice::ImagesSkipped(n)
+            | Notice::ResolutionReduced(n) => Some(*n),
             _ => None,
         }
     }
@@ -86,7 +91,8 @@ impl Notice {
             (Notice::FieldsRenamed(sum), Notice::FieldsRenamed(n))
             | (Notice::LinksRemoved(sum), Notice::LinksRemoved(n))
             | (Notice::PagesRecovered(sum), Notice::PagesRecovered(n))
-            | (Notice::ImagesSkipped(sum), Notice::ImagesSkipped(n)) => {
+            | (Notice::ImagesSkipped(sum), Notice::ImagesSkipped(n))
+            | (Notice::ResolutionReduced(sum), Notice::ResolutionReduced(n)) => {
                 *sum = sum.saturating_add(n);
             }
             _ => {}

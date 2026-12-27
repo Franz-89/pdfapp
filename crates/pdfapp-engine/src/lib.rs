@@ -9,6 +9,7 @@
 pub mod assemble;
 pub mod damage;
 pub mod document;
+pub mod images;
 pub mod inspect;
 pub mod open;
 pub mod render;

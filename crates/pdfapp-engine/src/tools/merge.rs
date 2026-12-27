@@ -5,10 +5,11 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use pdfapp_core::{ErrorCode, PageRef, PdfError, Secret, Suffix};
-use qpdf::{EncryptionParams, EncryptionParamsR6, PrintPermission, QPdfWriter};
+use qpdf::{EncryptionParams, EncryptionParamsR6, PrintPermission, QPdf, QPdfWriter};
 
 use crate::Notice;
 use crate::assemble::{Losses, Source, assemble, lost_protection};
+use crate::images::{self, Layout};
 use crate::run::{Produced, RunCx, Tool};
 
 pub struct Merge;
@@ -64,9 +65,11 @@ fn open_any(cx: &RunCx, index: usize) -> Result<Source, PdfError> {
 }
 
 /// An image as a document with one page.
-fn image_source(_cx: &RunCx, index: usize) -> Result<Source, PdfError> {
-    let error = PdfError::new(ErrorCode::NotImplemented, "images among the files to merge");
-    Err(error.at_input(index))
+fn image_source(cx: &RunCx, index: usize) -> Result<Source, PdfError> {
+    let pdf = QPdf::empty();
+    images::add_opened_image_page(&pdf, cx.file(index)?, &Layout::default())
+        .and_then(|()| Source::new(pdf, None))
+        .map_err(|error| error.at_input(index))
 }
 
 fn is_image(cx: &RunCx, index: usize) -> Result<bool, PdfError> {

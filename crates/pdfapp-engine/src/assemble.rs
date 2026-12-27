@@ -607,6 +607,8 @@ fn newest_version<'a>(sources: impl Iterator<Item = &'a Source>) -> String {
         // Nonsense in a damaged header must not stop readers.
         .filter(|&(major, minor)| (major == 1 && minor < 8) || (major, minor) == (2, 0))
         .max()
-        .unwrap_or((1, 5));
+        .unwrap_or_default()
+        // What the results are written with, and images with transparency, need this.
+        .max((1, 5));
     format!("{major}.{minor}")
 }

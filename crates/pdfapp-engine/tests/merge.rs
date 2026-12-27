@@ -1,4 +1,5 @@
 mod common;
+mod pictures;
 
 use common::Bench;
 use common::read::{bookmarks, dict, entry, field, fields, links, list, names, objects, verify};
@@ -98,6 +99,51 @@ fn a_file_can_be_there_twice() {
     assert_eq!(
         fields(ran.only()),
         [("name".into(), vec![1]), ("name_2".into(), vec![2])].into()
+    );
+}
+
+#[test]
+fn images_become_pages() {
+    let bench = Bench::new();
+    let photo = pictures::jpeg_at(40, 20, 72);
+    let png = pictures::interlaced(20, 40);
+    let inputs = [
+        bench.file("a.jpg", &photo),
+        bench.file("b.pdf", with_links()),
+        // The content counts, not the name.
+        bench.file("c.pdf", &png),
+    ];
+    let ran = merge(&bench, &inputs);
+    assert_eq!(ran.notices, []);
+    assert_eq!(labels(ran.only(), None)[1..3], ["1", "2"]);
+    assert_eq!(links(ran.only())[1][0], "3");
+    // The same pages that the tool for images makes.
+    let merged = InputFile::new(ran.only());
+    for (image, page) in [(0, 0), (2, 3)] {
+        let alone = bench
+            .run(ToolId::ImagesToPdf, &inputs[image..=image], Options::new())
+            .unwrap();
+        let alone = common::draw(&InputFile::new(alone.only()), 0);
+        assert!(alone.iter().any(|&byte| byte != 255), "an empty page");
+        assert!(alone == common::draw(&merged, page), "page {page}");
+    }
+    // The photo is not compressed again.
+    let bytes = std::fs::read(ran.only()).unwrap();
+    assert!(bytes.windows(photo.len()).any(|part| part == photo));
+}
+
+#[test]
+fn a_damaged_image_is_an_error() {
+    let bench = Bench::new();
+    let a = bench.file("a.pdf", numbered(1));
+    let photo = pictures::jpeg_at(40, 20, 72);
+    let b = bench.file("b.jpg", &photo[..30]);
+    let error = bench
+        .run(ToolId::Merge, &[a, b], Options::new())
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.input),
+        (ErrorCode::DamagedImage, Some(1))
     );
 }
 
