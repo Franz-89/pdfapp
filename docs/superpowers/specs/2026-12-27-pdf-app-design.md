@@ -74,9 +74,9 @@ Ogni PDF viene aperto solo in processi separati, mai dentro l'app. Motivi: PDFiu
 | struttura: unire, dividere, ruotare, password, riparare | qpdf |
 | disegnare pagine, estrarre testo | PDFium |
 | creare PDF da immagini | krilla |
-| ricomprimere immagini | codice nostro + `jpeg-encoder` (scrive) e `zune-jpeg` (legge) |
+| ricomprimere immagini | codice nostro + `mozjpeg-rs` (scrive) e `zune-jpeg` (legge) |
 
-**Niente mozjpeg.** A parità di qualità (SSIM) farebbe file più piccoli del 5% a qualità 55, del 13% a 75 e del 30% a 85. Però definisce le stesse funzioni C della libjpeg che qpdf compila nello stesso programma: il collegamento riesce, ma ne resta una copia sola e qpdf non legge più i JPEG (provato su macOS). Servirebbe una copia modificata di una delle due librerie. In `jpeg-encoder` i passaggi progressivi fanno file dal 7 al 12% più grandi e le altre tabelle di quantizzazione disponibili guadagnano al massimo il 5%: restano le tabelle standard con Huffman ottimizzato.
+**JPEG con `mozjpeg-rs`**, una riscrittura in Rust di mozjpeg. La libreria C di mozjpeg non si può usare: definisce le stesse funzioni della libjpeg che qpdf compila nello stesso programma, ne resta una copia sola e qpdf non legge più i JPEG (provato su macOS). A parità di qualità (SSIM e SSIMULACRA2), alla qualità consigliata `mozjpeg-rs` progressivo fa file più piccoli di circa il 12% della media di `jpeg-encoder` (dal 12 al 15% sulle scansioni, da 0 al 5% sulle fotografie). In cambio scrive più lentamente, usa più memoria e le pagine si disegnano più lentamente. Le sue qualità 65, 80 e 88 corrispondono alle 55, 75 e 85 della tabella dei livelli.
 
 Ogni motore sta dietro un'interfaccia interna, per poterlo cambiare (per esempio PDFium con hayro, tutto Rust, quando sarà maturo).
 

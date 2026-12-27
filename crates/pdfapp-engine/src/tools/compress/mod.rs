@@ -30,10 +30,12 @@ struct Level {
 
 impl Level {
     fn from_option(name: &str) -> Level {
+        // The design names the qualities 85, 75 and 55 of a common JPEG encoder. These are
+        // the settings of ours that look the same, as measured with SSIM and SSIMULACRA2.
         let (dpi, jpeg_quality) = match name {
-            "light" => (220.0, 85),
-            "strong" => (100.0, 55),
-            _ => (150.0, 75),
+            "light" => (220.0, 88),
+            "strong" => (100.0, 65),
+            _ => (150.0, 80),
         };
         Level { dpi, jpeg_quality }
     }

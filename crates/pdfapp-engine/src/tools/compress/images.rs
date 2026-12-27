@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder};
+use mozjpeg_rs::{Encoder, Subsampling};
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
 };
@@ -396,20 +396,16 @@ fn encode_jpeg(
     channels: u8,
     level: Level,
 ) -> Option<Vec<u8>> {
-    let mut data = Vec::new();
-    let mut encoder = Encoder::new(&mut data, level.jpeg_quality);
-    // Progressive scans and the other quantization tables of the library make the files larger
-    // at the same quality, or gain too little to leave the standard ones.
-    encoder.set_optimized_huffman_tables(true);
-    // As libjpeg does, instead of keeping one colour sample out of four.
-    encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
-    let colors = match channels {
-        1 => ColorType::Luma,
-        _ => ColorType::Rgb,
-    };
-    let (width, height) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
-    encoder.encode(pixels, width, height, colors).ok()?;
-    Some(data)
+    // Trellis quantization and progressive scans, as mozjpeg does: smaller files than a plain
+    // encoder at the same quality, for more time spent writing and drawing them.
+    let encoder = Encoder::progressive_balanced()
+        .quality(level.jpeg_quality)
+        .subsampling(Subsampling::S420);
+    match channels {
+        1 => encoder.encode_gray(pixels, width, height),
+        _ => encoder.encode_rgb(pixels, width, height),
+    }
+    .ok()
 }
 
 fn store(pdf: &QPdf, id: Id, encoded: &Encoded) -> bool {
