@@ -1,4 +1,5 @@
 mod common;
+mod pictures;
 
 use common::Bench;
 use common::read::{dict, entry, fields, links, list, names, verify};
@@ -149,9 +150,175 @@ fn a_page_does_not_bring_the_rest_of_the_document() {
     assert!(names(&pdf, "/EmbeddedFiles").is_empty());
     assert!(std::fs::metadata(ran.only()).unwrap().len() < 1500);
 
-    // With all the pages, the attached file is still there.
+    assert_eq!(
+        ran.notices,
+        [Notice::AttachmentsRemoved(1), Notice::LinksRemoved(1)]
+    );
+
     let ran = extract(&bench, input, "50,1-49");
     let pdf = open(ran.only(), None);
     assert!(entry(&pdf, "/OpenAction").is_some());
-    assert_eq!(names(&pdf, "/EmbeddedFiles").len(), 1);
+    assert_eq!(ran.notices, [Notice::AttachmentsRemoved(1)]);
+}
+
+/// A photo that is different for each number.
+fn photo(n: u16) -> Vec<u8> {
+    pictures::jpeg_at(8, 8, 100 + n)
+}
+
+/// Whether a file contains a photo. The data of a JPEG is never changed.
+fn has_photo(path: &std::path::Path, n: u16) -> bool {
+    let (file, photo) = (std::fs::read(path).unwrap(), photo(n));
+    file.windows(photo.len()).any(|part| part == photo)
+}
+
+const PHOTO: &str = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 \
+                     /ColorSpace /DeviceRGB /Filter /DCTDecode";
+
+#[test]
+fn images_of_other_pages_are_left_out_even_if_every_page_lists_them() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let mut list = String::new();
+    for n in 1..=5 {
+        let image = pdf.stream(PHOTO, &photo(n));
+        list += &format!("/Im{n} {image} 0 R ");
+    }
+    // Used by the appearance of a comment, which has no list of its own.
+    let look = pdf.stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"/Im4 Do");
+    let comment = pdf.object(format!(
+        "<< /Subtype /Stamp /Rect [0 0 9 9] /AP << /N {look} 0 R >> >>"
+    ));
+    for n in 1..=3 {
+        let page = Page::new(n.to_string())
+            .entry(&format!("/Resources << /XObject << {list} >> >>"))
+            .draw(&format!("/Im{n} Do"));
+        pdf = pdf.page(match n {
+            1 => page.entry(&format!("/Annots [{comment} 0 R]")),
+            _ => page,
+        });
+    }
+    let input = bench.file("a.pdf", pdf.build());
+    let ran = extract(&bench, input.clone(), "1");
+    let found =
+        |path: &std::path::Path| -> Vec<u16> { (1..=5).filter(|&n| has_photo(path, n)).collect() };
+    assert_eq!(found(ran.only()), [1, 4]);
+    assert_eq!(found(extract(&bench, input.clone(), "2-3").only()), [2, 3]);
+    // Nothing is left out when every page is there.
+    let ran = extract(&bench, input, "1-3");
+    assert_eq!(found(ran.only()), [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn images_drawn_by_letters_are_kept() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let photos = [1, 2].map(|n| pdf.stream(PHOTO, &photo(n)));
+    let letter = pdf.stream("", b"9 0 d0 /Im1 Do");
+    let font = pdf.object(format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs << /a {letter} 0 R >> /Encoding << /Differences [97 /a] >> \
+         /FirstChar 97 /LastChar 97 /Widths [9] >>"
+    ));
+    let [one, two] = photos;
+    let page = Page::new("1")
+        .entry(&format!(
+            // This list of fonts takes the place of the one of the builder.
+            "/Resources << /XObject << /Im1 {one} 0 R /Im2 {two} 0 R >> \
+             /Font << /T3 {font} 0 R >> >>"
+        ))
+        .draw("BT /T3 9 Tf (a) Tj ET");
+    let input = bench.file("a.pdf", pdf.page(page).page(Page::new("2")).build());
+    let ran = extract(&bench, input, "1");
+    assert!(has_photo(ran.only(), 1));
+    assert!(!has_photo(ran.only(), 2));
+}
+
+#[test]
+fn names_that_are_not_text_are_kept() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let image = pdf.stream(PHOTO, &photo(1));
+    let square = pdf.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 99 99]",
+        b"0 0 99 99 re f",
+    );
+    let other = pdf.stream(PHOTO, &photo(2));
+    let page = Page::new("1")
+        .entry(&format!(
+            "/Resources << /XObject << /#CB#CE#CC#E5 {square} 0 R /Im#E9 {image} 0 R >> \
+             /ExtGState << /G {other} 0 R >> >>"
+        ))
+        .draw("q 1 0 0 1 200 400 cm /#CB#CE#CC#E5 Do Q");
+    let input = bench.file("a.pdf", pdf.page(page).page(Page::new("2")).build());
+    let ran = extract(&bench, input.clone(), "1");
+    assert_eq!(
+        common::draw(&InputFile::new(ran.only()), 0),
+        common::draw(&input, 0)
+    );
+    assert!(has_photo(ran.only(), 1));
+    // The other lists are still reduced.
+    assert!(!has_photo(ran.only(), 2));
+}
+
+#[test]
+fn nothing_of_the_pages_left_out_can_be_found() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let there = PdfBuilder::page_number(1);
+    // On page 2, but page 2 does not say so.
+    let forgotten = pdf.object(format!(
+        "<< /Subtype /Widget /FT /Tx /T (salary) /V (secret) /Rect [0 0 9 9] /P {there} 0 R >>"
+    ));
+    let hidden = pdf.object("<< /FT /Tx /T (hidden) /V (x) >>");
+    let shown = pdf.object("<< /Subtype /Widget /FT /Tx /T (name) /Rect [0 0 9 9] >>");
+    let here = pdf.object("<< /Type /OCG /Name (Plan) >>");
+    let absent = pdf.object("<< /Type /OCG /Name (Client) >>");
+    let layer = |number: usize| format!("/Resources << /Properties << /L {number} 0 R >> >>");
+    let pdf = pdf
+        .page(
+            Page::new("1")
+                .entry(&format!("/Annots [{shown} 0 R] {}", layer(here)))
+                .draw("/OC /L BDC EMC"),
+        )
+        .page(Page::new("2").entry(&layer(absent)).draw("/OC /L BDC EMC"))
+        .catalog(&format!(
+            "/AcroForm << /Fields [{shown} 0 R {forgotten} 0 R {hidden} 0 R] >> \
+             /OCProperties << /OCGs [{here} 0 R {absent} 0 R] /D << /OFF [{absent} 0 R] \
+             /Order [[(Drawings) {here} 0 R] [(Offers) {absent} 0 R]] \
+             /AS [<< /Event /View /Category [/View] /OCGs [{here} 0 R {absent} 0 R] >>] >> >>"
+        ));
+    let input = bench.file("a.pdf", pdf.build());
+
+    let ran = extract(&bench, input.clone(), "1");
+    let names: Vec<String> = fields(ran.only()).into_keys().collect();
+    assert_eq!(names, ["hidden", "name"]);
+    let pdf = open(ran.only(), None);
+    let all: String = common::read::objects(&pdf)
+        .iter()
+        .filter_map(|object| dict(object.clone()))
+        .flat_map(|object| {
+            let values = object
+                .keys()
+                .into_iter()
+                .filter_map(move |key| object.get(&key));
+            values.map(|value| value.to_string()).collect::<Vec<_>>()
+        })
+        .collect();
+    for word in ["Plan", "Drawings"] {
+        assert!(all.contains(word), "{word} is missing");
+    }
+    for word in ["secret", "salary", "Client", "Offers"] {
+        assert!(!all.contains(word), "{word} is still there");
+    }
+    let layers = |path: &str| list(entry(&pdf, path)).len();
+    assert_eq!(layers("/OCProperties/OCGs"), 1);
+    assert_eq!(layers("/OCProperties/D/OFF"), 0);
+    assert_eq!(layers("/OCProperties/D/Order"), 1);
+    assert_eq!(layers("/OCProperties/D/AS"), 1);
+
+    // It goes with the page it says it is on.
+    let options = Options::new().with("pages", "2");
+    let ran = bench.run(ToolId::Extract, &[input], options).unwrap();
+    assert!(fields(ran.only()).contains_key("salary"));
 }

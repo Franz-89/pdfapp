@@ -1,16 +1,16 @@
 //! Fonts and images of a page.
 //!
-//! Some programs write one list of resources for the whole document. A single page would then
-//! bring along every image of the original, so only what the page draws is kept.
+//! Some programs list the images of the whole document in every page. A single page would then
+//! bring all of them along, so only what the page draws is kept.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use qpdf::{
     QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
 };
 
-use super::object::{Id, id, indirect, is_name};
-use crate::document::{dict, inherited};
+use super::object::{indirect, is_exact, is_name};
+use crate::document::{array, dict, inherited};
 
 /// The resources of a page, as an object that several pages can refer to.
 pub fn of(page: &QPdfDictionary) -> Option<QPdfDictionary> {
@@ -20,45 +20,26 @@ pub fn of(page: &QPdfDictionary) -> Option<QPdfDictionary> {
     dict(if own { resources } else { indirect(resources) })
 }
 
-/// The lists used by more than one page.
-pub fn shared(pages: &[QPdfDictionary]) -> HashSet<Id> {
-    let mut uses: HashMap<Id, u32> = HashMap::new();
-    for resources in pages.iter().filter_map(of) {
-        let lists = ["/XObject", "/Font"].map(|category| resources.get(category));
-        let ids = lists.iter().flatten().filter_map(id);
-        for id in id(&resources).into_iter().chain(ids) {
-            *uses.entry(id).or_default() += 1;
-        }
-    }
-    uses.retain(|_, count| *count > 1);
-    uses.into_keys().collect()
-}
-
-/// The resources without what this page does not use, when they are shared with other pages.
-pub fn trimmed(
-    page: &QPdfDictionary,
-    resources: QPdfDictionary,
-    shared: &HashSet<Id>,
-) -> QPdfDictionary {
-    let is_shared = |object: &QPdfObject| id(object).is_some_and(|id| shared.contains(&id));
-    let any_shared = is_shared(resources.as_object())
-        || ["/XObject", "/Font"]
-            .iter()
-            .any(|category| resources.get(category).is_some_and(|list| is_shared(&list)));
-    if !any_shared {
-        return resources;
-    }
+/// The resources without what this page does not use.
+pub fn trimmed(page: &QPdfDictionary, resources: QPdfDictionary) -> QPdfDictionary {
     // When in doubt, everything stays.
     let Some(used) = names_in_page(page, &resources) else {
         return resources;
     };
+    let categories = resources.keys();
+    if !categories.iter().all(|category| is_exact(category)) {
+        return resources;
+    }
     let pdf = resources.owner();
     let new = pdf.new_dictionary();
-    for category in resources.keys() {
+    for category in categories {
         let Some(value) = resources.get(&category) else {
             continue;
         };
-        let Some(list) = dict(value.clone()) else {
+        let list = dict(value.clone());
+        // Names that cannot be copied one by one are copied with their whole list.
+        let list = list.filter(|list| list.keys().iter().all(|name| is_exact(name)));
+        let Some(list) = list else {
             new.set(&category, value);
             continue;
         };
@@ -83,6 +64,17 @@ fn names_in_page(page: &QPdfDictionary, resources: &QPdfDictionary) -> Option<Ha
     if page.has("/Contents") {
         add_names(&page.get_page_content_data().ok()?, &mut names);
     }
+    for annotation in page
+        .get("/Annots")
+        .and_then(array)
+        .iter()
+        .flat_map(|a| a.iter())
+    {
+        let looks = dict(annotation).and_then(|annotation| annotation.get("/AP"));
+        if let Some(looks) = looks.and_then(dict) {
+            add_drawings(&looks, 2, &mut names)?;
+        }
+    }
     let mut looked_at = HashSet::new();
     loop {
         let new: Vec<String> = names.difference(&looked_at).cloned().collect();
@@ -97,19 +89,15 @@ fn names_in_page(page: &QPdfDictionary, resources: &QPdfDictionary) -> Option<Ha
                     .and_then(|list| list.get(&name));
                 let Some(resource) = resource else { continue };
                 match resource.get_type() {
-                    QPdfObjectType::Stream => {
-                        let stream = QPdfStream::from(resource);
-                        let entries = stream.get_dictionary();
-                        if !is_name(&entries, "/Subtype", "/Image") && !entries.has("/Resources") {
-                            let data = stream.get_data(StreamDecodeLevel::Generalized).ok()?;
-                            add_names(&data, &mut names);
-                        }
-                    }
+                    QPdfObjectType::Stream => add_drawing(resource, &mut names)?,
                     QPdfObjectType::Dictionary => {
                         let font = QPdfDictionary::from(resource);
                         // Letters that are drawings.
-                        if is_name(&font, "/Subtype", "/Type3") && !font.has("/Resources") {
-                            return None;
+                        if is_name(&font, "/Subtype", "/Type3")
+                            && !font.has("/Resources")
+                            && let Some(letters) = font.get("/CharProcs").and_then(dict)
+                        {
+                            add_drawings(&letters, 1, &mut names)?;
                         }
                     }
                     _ => {}
@@ -118,6 +106,37 @@ fn names_in_page(page: &QPdfDictionary, resources: &QPdfDictionary) -> Option<Ha
             looked_at.insert(name);
         }
     }
+}
+
+/// The names in all the drawings of a dictionary, and in the dictionaries in it.
+fn add_drawings(all: &QPdfDictionary, depth: u32, names: &mut HashSet<String>) -> Option<()> {
+    for key in all.keys() {
+        if !is_exact(&key) {
+            return None;
+        }
+        let Some(value) = all.get(&key) else { continue };
+        match value.get_type() {
+            QPdfObjectType::Stream => add_drawing(value, names)?,
+            QPdfObjectType::Dictionary if depth > 1 => {
+                add_drawings(&value.into(), depth - 1, names)?;
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// The names in a drawing without its own resources.
+fn add_drawing(drawing: QPdfObject, names: &mut HashSet<String>) -> Option<()> {
+    let stream = QPdfStream::from(drawing);
+    let entries = stream.get_dictionary();
+    if !is_name(&entries, "/Subtype", "/Image") && !entries.has("/Resources") {
+        add_names(
+            &stream.get_data(StreamDecodeLevel::Generalized).ok()?,
+            names,
+        );
+    }
+    Some(())
 }
 
 /// Finds more names than there are, because it also looks inside texts and inline images.

@@ -169,8 +169,9 @@ impl Writer<'_> {
         if goal.is_none() && kids.is_empty() {
             match bookmark.goal {
                 // The title of an empty group says nothing.
-                Goal::None if !bookmark.kids.is_empty() => return None,
-                Goal::None => {}
+                Goal::None | Goal::Nowhere if !bookmark.kids.is_empty() => return None,
+                // It did nothing in the original either.
+                Goal::None | Goal::Nowhere => {}
                 _ => {
                     self.lost.insert((source, bookmark.index));
                     return None;

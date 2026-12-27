@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use qpdf::{QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
-use super::object::{Id, bring, free_name, id, integer, is_name, same, string, text};
+use super::object::{Id, bring, free_name, id, integer, is_exact, is_name, same, string, text};
 use super::source::Pages;
 use crate::document::{array, dict};
 
@@ -17,6 +17,10 @@ struct Node {
     signature: bool,
     /// Neither the node nor what is under it is on a page.
     hidden: bool,
+    /// Hidden, but it has a place to be shown, which its page does not list.
+    forgotten: bool,
+    /// The pages where a forgotten one says it is.
+    says: Vec<u32>,
 }
 
 /// The form of a document.
@@ -57,7 +61,7 @@ impl Form {
                 }
             }
         }
-        form.look_at_parents();
+        form.look_at_parents(pages);
         Some(form)
     }
 
@@ -76,6 +80,8 @@ impl Form {
             name: dictionary.get("/T").and_then(|name| text(&name)),
             signature: is_name(&dictionary, "/FT", "/Sig"),
             hidden: true,
+            forgotten: false,
+            says: Vec::new(),
             dictionary,
         });
         node
@@ -139,7 +145,7 @@ impl Form {
         node
     }
 
-    fn look_at_parents(&mut self) {
+    fn look_at_parents(&mut self, pages: &Pages) {
         // Parents come before their kids.
         for node in 0..self.nodes.len() {
             if let Some(parent) = self.nodes[node].parent {
@@ -153,6 +159,29 @@ impl Form {
                 up = self.nodes[node].parent;
             }
         }
+        for node in 0..self.nodes.len() {
+            let dictionary = &self.nodes[node].dictionary;
+            if !self.nodes[node].hidden || !dictionary.has("/Rect") {
+                continue;
+            }
+            let page = dictionary
+                .get("/P")
+                .and_then(|page| pages.index(id(&page)?));
+            let mut up = Some(node);
+            while let Some(node) = up.filter(|&node| self.nodes[node].hidden) {
+                self.nodes[node].forgotten = true;
+                self.nodes[node].says.extend(page);
+                up = self.nodes[node].parent;
+            }
+        }
+    }
+
+    pub fn has_xfa(&self) -> bool {
+        self.dictionary.has("/XFA")
+    }
+
+    pub fn has_widgets(&self) -> bool {
+        !self.widgets.is_empty()
     }
 
     pub fn dictionary(&self, node: usize) -> &QPdfDictionary {
@@ -223,8 +252,9 @@ impl Form {
     }
 
     /// The fields with a place on these pages, with their groups. The first time that a
-    /// document is used, also the fields that are on no page: scripts keep values there.
-    pub fn choose(&self, pages: impl Iterator<Item = u32>, first: bool) -> Fields {
+    /// document is used, also the fields that are on no page: scripts keep values there. `whole`
+    /// means that these are all the pages.
+    pub fn choose(&self, pages: &BTreeMap<u32, usize>, first: bool, whole: bool) -> Fields {
         let mut present = vec![false; self.nodes.len()];
         let mut mark = |mut node: Option<usize>| {
             while let Some(up) = node.filter(|&up| !present[up]) {
@@ -232,15 +262,18 @@ impl Form {
                 node = self.nodes[up].parent;
             }
         };
-        for page in pages {
+        for &page in pages.keys() {
             for &widget in self.widgets_of(page) {
                 mark(Some(widget));
             }
         }
         if first {
             for (index, node) in self.nodes.iter().enumerate() {
-                let whole = node.name.is_some() || node.parent.is_none();
-                if node.hidden && whole {
+                let is_field = node.name.is_some() || node.parent.is_none();
+                // What was on a page that is left out must not be found in the result.
+                let belongs =
+                    whole || !node.forgotten || node.says.iter().any(|p| pages.contains_key(p));
+                if node.hidden && is_field && belongs {
                     mark(Some(index));
                 }
             }
@@ -280,11 +313,21 @@ impl Form {
     }
 }
 
-/// Fields have no type, and widgets have that of annotations.
+/// Fields have no type, and widgets have that of annotations. Some programs write one of their
+/// own, so what counts is that nothing else has it.
 fn is_other_type(dictionary: &QPdfDictionary) -> bool {
-    dictionary.has("/Type")
-        && !is_name(dictionary, "/Type", "/Annot")
-        && !is_name(dictionary, "/Subtype", "/Widget")
+    const OTHERS: [&str; 5] = [
+        "/Catalog",
+        "/Page",
+        "/Pages",
+        "/StructElem",
+        "/StructTreeRoot",
+    ];
+    OTHERS.iter().any(|kind| is_name(dictionary, "/Type", kind))
+        || (dictionary.has("/Type")
+            && !["/T", "/FT", "/Kids", "/Rect"]
+                .iter()
+                .any(|key| dictionary.has(key)))
 }
 
 /// The fields of one form that go in the result.
@@ -337,6 +380,32 @@ impl Fields {
         !self.present.contains(&true)
     }
 
+    /// Whether the full name of a field changes.
+    pub fn is_renamed(&self, form: &Form, node: usize) -> bool {
+        let mut up = Some(node);
+        while let Some(node) = up {
+            if self.renamed.contains_key(&node) {
+                return true;
+            }
+            up = form.parent(node);
+        }
+        false
+    }
+
+    /// Whether a script contains the old name of a renamed field, as a whole word.
+    pub fn is_mentioned(&self, script: &str) -> bool {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        self.by_name
+            .keys()
+            .filter(|name| !name.is_empty())
+            .any(|name| {
+                script.match_indices(name.as_str()).any(|(start, _)| {
+                    !script[..start].ends_with(is_word)
+                        && !script[start + name.len()..].starts_with(is_word)
+                })
+            })
+    }
+
     pub fn new_name(&self, node: usize) -> Option<&str> {
         self.renamed.get(&node).map(String::as_str)
     }
@@ -356,6 +425,8 @@ pub struct Adapted {
     /// The defaults of the source, when they are not those of the result.
     appearance: Option<Vec<u8>>,
     alignment: Option<i64>,
+    /// The whole `/DR`, when it has names that cannot be copied one by one.
+    resources: Option<QPdfObject>,
 }
 
 impl Adapted {
@@ -372,6 +443,11 @@ impl Adapted {
         {
             field.set("/Q", pdf.new_integer(alignment));
         }
+        if let Some(resources) = &self.resources
+            && !field.has("/DR")
+        {
+            field.set("/DR", resources);
+        }
     }
 }
 
@@ -379,6 +455,8 @@ impl Adapted {
 #[derive(Default)]
 pub struct Common {
     forms: u32,
+    /// The `/DR` of the first form: with only one, it is copied as it is.
+    first: Option<QPdfObject>,
     /// `/DR`: category, name, resource.
     resources: BTreeMap<String, BTreeMap<String, QPdfObject>>,
     appearance: Option<Vec<u8>>,
@@ -393,6 +471,9 @@ impl Common {
         let mut adapted = Adapted::default();
         let form = &form.dictionary;
         let categories = form.get("/DR").and_then(dict);
+        if self.forms == 0 {
+            self.first = form.get("/DR");
+        }
         for category in categories.iter().flat_map(|all| all.keys()) {
             let Some(own) = categories
                 .as_ref()
@@ -403,6 +484,10 @@ impl Common {
             };
             let common = self.resources.entry(category.clone()).or_default();
             let names = own.keys();
+            if !names.iter().all(|name| is_exact(name)) {
+                // Fields used to have their own list, and some programs still look at it.
+                adapted.resources = form.get("/DR");
+            }
             for name in &names {
                 let Some(resource) = own.get(name) else {
                     continue;
@@ -454,15 +539,19 @@ impl Common {
         if !order.is_empty() {
             form.set("/CO", target.new_array_from(order));
         }
-        let categories = target.new_dictionary();
-        for (category, resources) in &self.resources {
-            let all = target.new_dictionary();
-            for (name, resource) in resources {
-                all.set(name, bring(target, resource.clone()));
+        if self.forms == 1 {
+            if let Some(resources) = &self.first {
+                form.set("/DR", bring(target, resources.clone()));
             }
-            categories.set(category, all);
-        }
-        if !self.resources.is_empty() {
+        } else if !self.resources.is_empty() {
+            let categories = target.new_dictionary();
+            for (category, resources) in &self.resources {
+                let all = target.new_dictionary();
+                for (name, resource) in resources {
+                    all.set(name, bring(target, resource.clone()));
+                }
+                categories.set(category, all);
+            }
             form.set("/DR", categories);
         }
         if let Some(appearance) = &self.appearance {

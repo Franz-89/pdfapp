@@ -294,7 +294,8 @@ fn a_link_to_a_name_that_does_not_exist_is_removed() {
     let b = bench.file("b.pdf", with_links());
     let ran = merge(&bench, &[a, b]);
     assert!(links(ran.only())[0].is_empty());
-    assert_eq!(ran.notices, [Notice::LinksRemoved(1)]);
+    // It was already broken: nothing was lost.
+    assert_eq!(ran.notices, []);
 }
 
 #[test]
@@ -458,6 +459,7 @@ fn each_field_keeps_its_font_and_its_defaults() {
         form_with("c", "/DA (/Helv 7 Tf)", "/XFA (old)", times),
     );
     let ran = merge(&bench, &[a, b, c]);
+    assert_eq!(ran.notices, [Notice::XfaRemoved]);
     let pdf = open(ran.only(), None);
     let form = entry(&pdf, "/AcroForm").and_then(dict).unwrap();
     assert!(form.get("/XFA").is_none());
@@ -541,6 +543,152 @@ fn a_field_with_a_wrong_parent_is_kept() {
         fields(ran.only()),
         [("a".into(), vec![1]), ("b".into(), vec![2])].into()
     );
+}
+
+#[test]
+fn a_parent_with_a_type_of_its_own_is_still_a_field() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let parent = pdf.object("<< /Type /Field /FT /Tx /T (total) /V (12) /Kids [6 0 R] >>");
+    let kid = pdf.object(format!(
+        "<< /Subtype /Widget /Rect [0 0 9 9] /Parent {parent} 0 R >>"
+    ));
+    let a = pdf
+        .page(Page::new("1").entry(&format!("/Annots [{kid} 0 R]")))
+        .catalog(&format!("/AcroForm << /Fields [{parent} 0 R] >>"))
+        .build();
+    let a = bench.file("a.pdf", a);
+    let b = bench.file("b.pdf", numbered(1));
+    let ran = merge(&bench, &[a, b]);
+    assert_eq!(fields(ran.only()), [("total".into(), vec![1])].into());
+    let pdf = open(ran.only(), None);
+    let total = field(&pdf, "total");
+    assert_eq!(total.get("/V").unwrap().as_string(), "12");
+}
+
+/// `a`, `b` and their sum, with the script written in two ways.
+fn with_total(total: &str) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let script = pdf.stream("", b"AFSimple_Calculate('SUM', new Array('a', 'b'));");
+    let sum = format!(
+        "/AA << /C << /S /JavaScript /JS {script} 0 R >> /F << /S /JavaScript /JS (AFNumber_Format\\(2\\)) >> >>"
+    );
+    let other = "/AA << /C << /S /JavaScript /JS (AFSimple_Calculate\\('SUM', 'ab, ba'\\)) >> >>";
+    let all: Vec<String> = [("a", ""), ("b", ""), (total, &sum), ("free", other)]
+        .iter()
+        .map(|(name, more)| format!("{} 0 R", pdf.object(text_field(name, more))))
+        .collect();
+    let fields = all.join(" ");
+    pdf.page(Page::new("t").entry(&format!("/Annots [{fields}]")))
+        .catalog(&format!(
+            "/AcroForm << /Fields [{fields}] /CO [{} {}] >>",
+            all[2], all[3]
+        ))
+        .build()
+}
+
+#[test]
+fn a_sum_does_not_use_the_fields_of_another_file() {
+    let bench = Bench::new();
+    let a = bench.file("a.pdf", form("a"));
+    // The sum keeps its name, but one of the fields it adds does not.
+    let b = bench.file("b.pdf", with_total("total"));
+    let ran = merge(&bench, &[a, b.clone()]);
+    assert_eq!(
+        ran.notices,
+        [Notice::FieldsRenamed(1), Notice::CalculationsRemoved(1)]
+    );
+    let pdf = open(ran.only(), None);
+    let total = field(&pdf, "total");
+    assert_eq!(total.get("/V").unwrap().as_string(), "value of total");
+    let events = dict(total.get("/AA").unwrap()).unwrap();
+    assert_eq!(events.keys(), ["/F"]);
+    // This one only adds fields that are not renamed.
+    let free = field(&pdf, "free");
+    assert!(dict(free.get("/AA").unwrap()).unwrap().has("/C"));
+    let order = list(entry(&pdf, "/AcroForm/CO"));
+    assert_eq!(order.len(), 1);
+    assert_eq!(order[0].get_id(), free.get_id());
+
+    // Both sums, with the same name: the first one goes on working.
+    let ran = merge(&bench, &[b.clone(), b]);
+    assert_eq!(
+        ran.notices,
+        [Notice::FieldsRenamed(4), Notice::CalculationsRemoved(2)]
+    );
+    let pdf = open(ran.only(), None);
+    assert!(
+        dict(field(&pdf, "total").get("/AA").unwrap())
+            .unwrap()
+            .has("/C")
+    );
+    assert!(
+        !dict(field(&pdf, "total_2").get("/AA").unwrap())
+            .unwrap()
+            .has("/C")
+    );
+    assert_eq!(list(entry(&pdf, "/AcroForm/CO")).len(), 2);
+}
+
+#[test]
+fn fonts_with_names_that_are_not_text_are_kept() {
+    let bench = Bench::new();
+    let file = |name: &str, font: &str| {
+        let mut pdf = PdfBuilder::new();
+        let field = pdf.object(text_field(name, "/DA (/F\\351 9 Tf)"));
+        let font = pdf.object(font);
+        pdf.page(Page::new("f").entry(&format!("/Annots [{field} 0 R]")))
+            .catalog(&format!(
+                "/AcroForm << /Fields [{field} 0 R] /DR << /Font << /F#E9 {font} 0 R >> >> >>"
+            ))
+            .build()
+    };
+    let a = bench.file("a.pdf", file("a", HELVETICA));
+    let times = "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>";
+    let b = bench.file("b.pdf", file("b", times));
+    let plain = bench.file("c.pdf", numbered(1));
+    let ran = merge(&bench, &[a.clone(), plain]);
+    let pdf = open(ran.only(), None);
+    let fonts = entry(&pdf, "/AcroForm/DR/Font").and_then(dict).unwrap();
+    assert_eq!(fonts.keys().len(), 1);
+
+    let ran = merge(&bench, &[a, b]);
+    let pdf = open(ran.only(), None);
+    for (name, font) in [("a", "/Helvetica"), ("b", "/Times-Roman")] {
+        let own = dict(field(&pdf, name).get("/DR").unwrap()).unwrap();
+        let fonts = dict(own.get("/Font").unwrap()).unwrap().to_string();
+        assert!(fonts.starts_with("<< /F#e9 "), "{fonts}");
+        let number = fonts.split(' ').nth(2).unwrap().parse().unwrap();
+        let found = pdf.get_object_by_id(number, 0).and_then(dict).unwrap();
+        assert_eq!(found.get("/BaseFont").unwrap().as_name(), font);
+    }
+}
+
+#[test]
+fn a_form_that_only_adobe_can_show_is_refused() {
+    let bench = Bench::new();
+    let plain = bench.file("a.pdf", numbered(1));
+    let refused = [
+        ("/NeedsRendering true", 1),
+        ("/NeedsRendering true", 2),
+        ("", 1),
+    ];
+    for (more, pages) in refused {
+        let form = format!("/AcroForm << /Fields [] /XFA (x) >> {more}");
+        let pdf = PdfBuilder::new().numbered(pages).catalog(&form).build();
+        let b = bench.file("b.pdf", pdf);
+        let error = bench
+            .run(ToolId::Merge, &[plain.clone(), b], Options::new())
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.input),
+            (ErrorCode::UnsupportedForm, Some(1))
+        );
+    }
+    // Real pages without fields.
+    let form = "/AcroForm << /Fields [] /XFA (x) >>";
+    let b = bench.file("b.pdf", PdfBuilder::new().numbered(2).catalog(form).build());
+    assert_eq!(merge(&bench, &[plain, b]).notices, [Notice::XfaRemoved]);
 }
 
 // The rest of the document.

@@ -7,8 +7,7 @@ use std::path::PathBuf;
 use pdfapp_core::{ErrorCode, PageRef, PdfError, Secret, Suffix};
 use qpdf::{EncryptionParams, EncryptionParamsR6, PrintPermission, QPdf, QPdfWriter};
 
-use crate::Notice;
-use crate::assemble::{Losses, Source, assemble, lost_protection};
+use crate::assemble::{Losses, Protection, Source, assemble};
 use crate::images::{self, Layout};
 use crate::run::{Produced, RunCx, Tool};
 
@@ -17,15 +16,17 @@ pub struct Merge;
 impl Tool for Merge {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
         let new_password = cx.options().password("new-password");
+        let result = Protection {
+            password: new_password.is_some(),
+            forbidden: 0,
+        };
         let total = cx.inputs().len() as u32 + 1;
         let mut sources = Vec::new();
         for (index, input) in cx.inputs().iter().enumerate() {
             // Several files can have several passwords: none of them is for the result.
             let source = open_any(cx, index)?.without_protection();
-            match lost_protection(input, source.pdf()) {
-                Some(Notice::PasswordRemoved) if new_password.is_some() => {}
-                Some(notice) => cx.notice(notice),
-                None => {}
+            if let Some(notice) = Protection::of(input, source.pdf()).lost_in(result) {
+                cx.notice(notice);
             }
             sources.push(source);
             cx.progress(index as u32 + 1, total);
@@ -40,7 +41,7 @@ impl Tool for Merge {
                 })
             })
             .collect();
-        let temp = join(cx, &sources, &pages, |writer| {
+        let temp = join(cx, &mut sources, &pages, |writer| {
             if let Some(password) = new_password {
                 protect(writer, password);
             }
@@ -86,15 +87,17 @@ fn is_image(cx: &RunCx, index: usize) -> Result<bool, PdfError> {
 /// Writes one document with these pages, and tells what was lost on the way.
 pub(super) fn join(
     cx: &mut RunCx,
-    sources: &[Source],
+    sources: &mut [Source],
     pages: &[PageRef],
     configure: impl FnOnce(&mut QPdfWriter),
 ) -> Result<PathBuf, PdfError> {
-    let result = assemble(sources, pages)?;
     let used: BTreeSet<u32> = pages.iter().map(|page| page.source).collect();
     for source in used {
-        cx.notice_rebuilt(sources[source as usize].pdf());
+        if let Some(source) = sources.get(source as usize) {
+            cx.notice_rebuilt(source.pdf());
+        }
     }
+    let result = assemble(sources, pages)?;
     let mut losses = Losses::default();
     losses.add(&result);
     let temp = cx.temp_out("pdf");

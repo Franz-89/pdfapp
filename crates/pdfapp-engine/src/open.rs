@@ -127,6 +127,10 @@ pub fn qpdf_error(error: &QPdfError) -> PdfError {
             ErrorCode::DamagedPdf
         }
         QPdfErrorCode::Unsupported => ErrorCode::UnsupportedPdf,
+        // The reason is only in the text, which comes from the C library in English.
+        QPdfErrorCode::SystemError if error.to_string().contains("Too many open files") => {
+            ErrorCode::TooManyOpenFiles
+        }
         QPdfErrorCode::SystemError => ErrorCode::FileNotReadable,
         _ => ErrorCode::Internal,
     };

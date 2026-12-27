@@ -1,9 +1,9 @@
 mod common;
 
 use common::Bench;
-use common::read::{bookmarks, verify};
+use common::read::{bookmarks, names, verify};
 use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PdfError, Suffix, ToolId, pages};
-use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, labels, numbered, rotations};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, labels, numbered, open, rotations};
 
 fn organize(bench: &Bench, inputs: &[InputFile], pages: &str) -> Result<common::Ran, PdfError> {
     let pages = pages::parse_page_list(pages).unwrap();
@@ -85,4 +85,60 @@ fn the_protection_of_the_first_file_stays() {
     let ran = organize(&bench, &[b, a], "1,2:2").unwrap();
     verify(ran.only(), None);
     assert_eq!(ran.notices, [Notice::PasswordRemoved]);
+}
+
+#[test]
+fn every_protection_that_is_lost_is_told() {
+    let bench = Bench::new();
+    let file = |name: &str, user: &str, permissions| {
+        let bytes = encrypt(&numbered(1), user, "owner", permissions);
+        let file = bench.file(name, bytes);
+        if user.is_empty() {
+            file
+        } else {
+            file.with_password(user)
+        }
+    };
+    let restricted = file("restricted.pdf", "", Permissions::None);
+    let locked = file("locked.pdf", "one", Permissions::All);
+    let other = file("other.pdf", "two", Permissions::All);
+    let both = file("both.pdf", "three", Permissions::None);
+    let check = |first: &InputFile, second: &InputFile, password, notices: &[Notice]| {
+        let inputs = [first.clone(), second.clone()];
+        let ran = organize(&bench, &inputs, "1:1,2:1").unwrap();
+        verify(ran.only(), password);
+        assert_eq!(ran.notices, notices);
+    };
+    check(&restricted, &locked, None, &[Notice::PasswordRemoved]);
+    check(&restricted, &both, None, &[Notice::PasswordRemoved]);
+    check(
+        &locked,
+        &restricted,
+        Some("one"),
+        &[Notice::RestrictionsRemoved],
+    );
+    check(&locked, &both, Some("one"), &[Notice::RestrictionsRemoved]);
+    // Still protected by a password, and as much as before.
+    check(&locked, &other, Some("one"), &[]);
+    check(&both, &restricted, Some("three"), &[]);
+}
+
+#[test]
+fn attached_files_stay_with_the_pages_of_their_file() {
+    let bench = Bench::new();
+    let file = |name: &str| {
+        let mut pdf = PdfBuilder::new();
+        let data = pdf.stream("/Type /EmbeddedFile", b"data");
+        let pdf = pdf.numbered(2).catalog(&format!(
+            "/Names << /EmbeddedFiles << /Names [({name}) << /Type /Filespec /F ({name}) \
+             /EF << /F {data} 0 R >> >>] >> >>"
+        ));
+        bench.file(&format!("{name}.pdf"), pdf.build())
+    };
+    let inputs = [file("a"), file("b"), file("unused")];
+    let ran = organize(&bench, &inputs, "1:1,2:2").unwrap();
+    let pdf = open(ran.only(), None);
+    let found: Vec<String> = names(&pdf, "/EmbeddedFiles").into_keys().collect();
+    assert_eq!(found, ["a", "b"]);
+    assert_eq!(ran.notices, []);
 }

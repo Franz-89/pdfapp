@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use pdfapp_core::{PdfError, Suffix};
 
 use super::merge::join;
-use crate::assemble::{Source, lost_protection};
+use crate::assemble::{Protection, Source};
 use crate::run::{Produced, RunCx, Tool};
 
 pub struct Organize;
@@ -23,16 +23,16 @@ impl Tool for Organize {
             .into_iter()
             .filter(|&index| index < sources.len())
             .collect();
-        if let Some(&first) = used.first()
-            && !sources[first].pdf().is_encrypted()
-        {
-            for &index in &used {
-                if let Some(notice) = lost_protection(&cx.inputs()[index], sources[index].pdf()) {
-                    cx.notice(notice);
-                }
+        let protections: Vec<Protection> = used
+            .iter()
+            .map(|&index| Protection::of(&cx.inputs()[index], sources[index].pdf()))
+            .collect();
+        for protection in &protections {
+            if let Some(notice) = protection.lost_in(protections[0]) {
+                cx.notice(notice);
             }
         }
-        let temp = join(cx, &sources, pages, |_| {})?;
+        let temp = join(cx, &mut sources, pages, |_| {})?;
         Ok(vec![Produced {
             temp,
             suffix: Suffix::Tool,

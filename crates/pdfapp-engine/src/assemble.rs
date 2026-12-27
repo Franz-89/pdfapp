@@ -17,6 +17,7 @@ mod wiring;
 mod xmp;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::marker::PhantomData;
 use std::path::Path;
 
 use pdfapp_core::{ErrorCode, InputFile, Notice, PageRef, PdfError, pages};
@@ -35,7 +36,7 @@ use object::{bring, free_name, name, new_indirect};
 use wiring::Wiring;
 
 /// A new document, not written yet.
-pub struct Assembled {
+pub struct Assembled<'a> {
     pub pdf: QPdf,
     /// What happened to the form. For the links see [`Losses`].
     pub notices: Vec<Notice>,
@@ -43,11 +44,13 @@ pub struct Assembled {
     lost_links: u32,
     /// The bookmarks that were left out: source and position.
     lost_bookmarks: BTreeSet<(usize, u32)>,
+    /// The next document may be built in the same place: this one must be gone by then.
+    sources: PhantomData<&'a mut [Source]>,
     /// The newest version of the format among the sources.
     version: String,
 }
 
-impl Assembled {
+impl Assembled<'_> {
     pub fn save(
         &self,
         path: &Path,
@@ -86,17 +89,37 @@ impl Losses {
     }
 }
 
-/// What to say when the result does not have the protection of this file.
-pub fn lost_protection(input: &InputFile, pdf: &QPdf) -> Option<Notice> {
-    if !pdf.is_encrypted() {
-        return None;
+/// What keeps a document from being read or used freely.
+#[derive(Clone, Copy, Default)]
+pub struct Protection {
+    /// It cannot be opened without a password.
+    pub password: bool,
+    /// What is forbidden, as in [`document::forbidden`].
+    pub forbidden: i64,
+}
+
+impl Protection {
+    pub fn of(input: &InputFile, pdf: &QPdf) -> Protection {
+        if !pdf.is_encrypted() {
+            return Protection::default();
+        }
+        // The password that was given may be the one that only lifts the restrictions.
+        let opens_freely =
+            input.password.is_none() || open::pdf(&InputFile::new(&input.path)).is_ok();
+        Protection {
+            password: !opens_freely,
+            forbidden: document::forbidden(pdf),
+        }
     }
-    // The password that was given may be the one that only lifts the restrictions.
-    let opens_freely = input.password.is_none() || open::pdf(&InputFile::new(&input.path)).is_ok();
-    if !opens_freely {
-        Some(Notice::PasswordRemoved)
-    } else {
-        document::is_restricted(pdf).then_some(Notice::RestrictionsRemoved)
+
+    /// What to say when pages with this protection go in a document with another one. A
+    /// different password is still a password.
+    pub fn lost_in(self, result: Protection) -> Option<Notice> {
+        if self.password && !result.password {
+            Some(Notice::PasswordRemoved)
+        } else {
+            (self.forbidden & !result.forbidden != 0).then_some(Notice::RestrictionsRemoved)
+        }
     }
 }
 
@@ -150,9 +173,13 @@ impl Plan<'_> {
     }
 }
 
-/// Builds a document with these pages, in this order. The sources do not change, and can be
-/// used again.
-pub fn assemble(sources: &[Source], pages: &[PageRef]) -> Result<Assembled, PdfError> {
+/// Builds a document with these pages, in this order. The sources can be used again as soon as
+/// the document is written and dropped.
+pub fn assemble<'a>(
+    sources: &'a mut [Source],
+    pages: &[PageRef],
+) -> Result<Assembled<'a>, PdfError> {
+    let sources: &[Source] = sources;
     let mut plan = arrange(sources, pages)?;
     let used = plan.used();
     let first_source = &sources[*used.keys().next().expect("there is at least a page")];
@@ -165,7 +192,9 @@ pub fn assemble(sources: &[Source], pages: &[PageRef]) -> Result<Assembled, PdfE
         .map(|instance| Wiring::connect(&plan, instance))
         .collect();
 
-    let target = empty_like(first_source)?;
+    // To know which layers the pages use, no earlier result can be in the same document.
+    let has_layers = used.keys().any(|&source| sources[source].has_layers);
+    let target = first_source.new_document(has_layers)?;
     let mut copied = Vec::with_capacity(pages.len());
     for (position, reference) in pages.iter().enumerate() {
         let (instance, page) = plan.places[position];
@@ -182,6 +211,8 @@ pub fn assemble(sources: &[Source], pages: &[PageRef]) -> Result<Assembled, PdfE
             .map_err(|error| open::qpdf_error(&error))?;
         copied.push(page);
     }
+    // Everything the pages use has a smaller number than this.
+    let after_pages = target.new_null().into_indirect();
 
     let root = target
         .get_root()
@@ -218,7 +249,12 @@ pub fn assemble(sources: &[Source], pages: &[PageRef]) -> Result<Assembled, PdfE
     };
 
     write_names(&target, &root, &plan, &used, &named, &copied);
-    if let Some(layers) = layers::write(&target, used.keys().map(|&source| &sources[source])) {
+    if let Some(layers) = layers::write(
+        &target,
+        used.keys()
+            .map(|&source| (&sources[source], plan.whole.contains(&source))),
+        &after_pages,
+    ) {
         root.set("/OCProperties", layers);
     }
     let labels = plan.places.iter().map(|&(instance, page)| {
@@ -229,14 +265,23 @@ pub fn assemble(sources: &[Source], pages: &[PageRef]) -> Result<Assembled, PdfE
         root.set("/PageLabels", labels);
     }
 
+    let mut notices = Vec::new();
+    if used.keys().any(|&source| sources[source].has_xfa) {
+        notices.push(Notice::XfaRemoved);
+    }
+    if renamed_fields > 0 {
+        notices.push(Notice::FieldsRenamed(renamed_fields));
+    }
+    let not_calculated: usize = wirings.iter().map(|w| w.not_calculated.len()).sum();
+    if not_calculated > 0 {
+        notices.push(Notice::CalculationsRemoved(not_calculated as u32));
+    }
     Ok(Assembled {
-        notices: (renamed_fields > 0)
-            .then_some(Notice::FieldsRenamed(renamed_fields))
-            .into_iter()
-            .collect(),
+        notices,
         lost_links: wirings.iter().map(|wiring| wiring.lost).sum(),
         lost_bookmarks,
         version: newest_version(used.keys().map(|&source| &sources[source])),
+        sources: PhantomData,
         pdf: target,
     })
 }
@@ -331,7 +376,11 @@ fn plan_forms(plan: &mut Plan) -> (Common, u32) {
         let fields = match &plan.sources[instance.source].form {
             Some(form) => {
                 let first = seen.insert(instance.source);
-                let mut fields = form.choose(instance.pages.keys().copied(), first);
+                let mut fields = form.choose(
+                    &instance.pages,
+                    first,
+                    plan.whole.contains(&instance.source),
+                );
                 count += fields.rename(form, &mut taken);
                 if first {
                     plan.adapted[instance.source] = common.add(form);
@@ -376,40 +425,6 @@ fn plan_destinations(plan: &mut Plan, used: &BTreeMap<usize, usize>) -> Named {
     named
 }
 
-/// An empty document. It has the passwords and restrictions of the source, if the source comes
-/// with its file.
-fn empty_like(source: &Source) -> Result<QPdf, PdfError> {
-    let Some(input) = source.input.as_ref().filter(|_| source.pdf.is_encrypted()) else {
-        return Ok(QPdf::empty());
-    };
-    // Only a document that was read can be written with the same protection: this one is
-    // emptied. What nothing refers to any more is not written.
-    let pdf = open::pdf(input)?;
-    for page in document::pages(&pdf)?.iter().rev() {
-        pdf.remove_page(page)
-            .map_err(|error| open::qpdf_error(&error))?;
-    }
-    let root = pdf
-        .get_root()
-        .ok_or_else(|| PdfError::new(ErrorCode::DamagedPdf, "no catalog"))?;
-    keep_only(&root, &["/Type", "/Pages"]);
-    if let Some(pages) = root.get("/Pages").and_then(dict) {
-        keep_only(&pages, &["/Type", "/Kids", "/Count"]);
-    }
-    if let Some(trailer) = pdf.get_trailer() {
-        trailer.remove("/Info");
-    }
-    Ok(pdf)
-}
-
-fn keep_only(dictionary: &QPdfDictionary, keys: &[&str]) {
-    for key in dictionary.keys() {
-        if !keys.contains(&key.as_str()) {
-            dictionary.remove(&key);
-        }
-    }
-}
-
 /// Writes in a new page what was in the old one. The annotations are already there.
 fn fill_page(plan: &Plan, wiring: &mut Wiring, page: u32, position: usize) {
     let source_index = plan.instances[plan.places[position].0].source;
@@ -449,7 +464,7 @@ fn fill_page(plan: &Plan, wiring: &mut Wiring, page: u32, position: usize) {
     let resources = match resources::of(old) {
         // With every page in the result there is nothing to leave out.
         Some(all) if plan.whole.contains(&source_index) => all,
-        Some(all) => resources::trimmed(old, all, &source.shared),
+        Some(all) => resources::trimmed(old, all),
         None => source.pdf.new_dictionary(),
     };
     new.set("/Resources", resources);
@@ -501,7 +516,7 @@ fn write_first(target: &QPdf, root: &QPdfDictionary, source: &Source) {
 fn opening(source: &Source, wiring: &mut Wiring) -> Option<QPdfObject> {
     let start = source.root.get("/OpenAction")?;
     if start.get_type() == QPdfObjectType::Array {
-        return wiring.destination(&start);
+        return wiring.destination(&start).ok();
     }
     // Nobody misses it: it does not count as a lost link.
     let lost = wiring.lost;
@@ -526,7 +541,15 @@ fn write_form(
             new.map(|field| bring(target, field.clone())).collect()
         };
         fields.extend(copies(form.roots()));
-        order.extend(copies(&form.calculation_order()));
+        let calculated: Vec<usize> = form
+            .calculation_order()
+            .into_iter()
+            .filter(|node| {
+                !wiring.not_calculated.contains(node)
+                    && !plan.fields[instance].is_renamed(form, *node)
+            })
+            .collect();
+        order.extend(copies(&calculated));
     }
     (!fields.is_empty()).then(|| common.write(target, fields, order))
 }
@@ -567,13 +590,14 @@ fn write_names(
     for tree in ["/EmbeddedFiles", "/JavaScript"] {
         let mut entries: BTreeMap<Vec<u8>, QPdfObject> = BTreeMap::new();
         for (&source, &instance) in used {
-            // Attached files belong to the whole document, not to a few of its pages.
-            let wanted = plan.whole.contains(&source)
-                || (tree == "/JavaScript" && !plan.fields[instance].is_empty());
-            if !wanted {
-                continue;
-            }
-            for (key, value) in read_name_tree(&plan.sources[source].root, tree) {
+            let own = if tree == "/EmbeddedFiles" {
+                plan.sources[source].attachments.clone()
+            } else if plan.whole.contains(&source) || !plan.fields[instance].is_empty() {
+                read_name_tree(&plan.sources[source].root, tree)
+            } else {
+                Vec::new()
+            };
+            for (key, value) in own {
                 let key = if entries.contains_key(&key) {
                     let text = String::from_utf8_lossy(&key);
                     free_name(&text, |new| entries.contains_key(new.as_bytes())).into_bytes()

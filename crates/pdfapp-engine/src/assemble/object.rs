@@ -55,7 +55,14 @@ pub fn bring(target: &QPdf, object: QPdfObject) -> QPdfObject {
     target.copy_from_foreign(indirect(object))
 }
 
-/// A dictionary with the same entries.
+/// Whether a key can be used to read and write its entry. The `qpdf` crate takes names as text,
+/// but some programs write them in other encodings, such as those of Chinese fonts. The entries
+/// that the format defines are always plain ASCII: only names chosen by a program can be so.
+pub fn is_exact(key: &str) -> bool {
+    !key.contains(char::REPLACEMENT_CHARACTER)
+}
+
+/// A dictionary with the same entries. They must be exact: see [`is_exact`].
 pub fn shallow_copy(original: &QPdfDictionary) -> QPdfDictionary {
     let copy = original.owner().new_dictionary();
     for key in original.keys() {
@@ -88,6 +95,7 @@ pub fn same(a: &QPdfObject, b: &QPdfObject, depth: u32) -> bool {
             };
             let keys = a.keys();
             keys == b.keys()
+                && keys.iter().all(|key| is_exact(key))
                 && keys.iter().all(|key| match (a.get(key), b.get(key)) {
                     (Some(a), Some(b)) => same(&a, &b, depth - 1),
                     (None, None) => true,

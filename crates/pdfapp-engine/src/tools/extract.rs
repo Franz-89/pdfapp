@@ -2,6 +2,7 @@
 
 use pdfapp_core::{PageRef, PdfError, Suffix, pages};
 
+use crate::Notice;
 use crate::assemble::{Losses, Source, assemble};
 use crate::run::{Produced, RunCx, Tool};
 
@@ -27,11 +28,16 @@ impl Tool for Extract {
 /// Writes one file for each list of pages of the same document. They have its protection.
 pub(super) fn write_parts(
     cx: &mut RunCx,
-    source: Source,
+    mut source: Source,
     parts: Vec<(Vec<u32>, Suffix)>,
 ) -> Result<Vec<Produced>, PdfError> {
     cx.notice_rebuilt(source.pdf());
-    let sources = [source];
+    // They belong to the whole document, and may tell what is on the other pages.
+    let attachments = source.leave_attachments();
+    if attachments > 0 {
+        cx.notice(Notice::AttachmentsRemoved(attachments));
+    }
+    let mut sources = [source];
     let total = parts.len() as u32;
     let mut losses = Losses::default();
     let mut files = Vec::with_capacity(parts.len());
@@ -44,7 +50,7 @@ pub(super) fn write_parts(
                 rotate: 0,
             })
             .collect();
-        let result = assemble(&sources, &pages)?;
+        let result = assemble(&mut sources, &pages)?;
         losses.add(&result);
         let temp = cx.temp_out("pdf");
         result.save(&temp, |_| {})?;

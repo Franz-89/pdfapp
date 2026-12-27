@@ -312,3 +312,71 @@ fn the_parts_keep_passwords_and_restrictions() {
         ["Two > -", "  c > 1"]
     );
 }
+
+#[test]
+fn a_protected_file_is_divided_quickly() {
+    let bench = Bench::new();
+    let run = |bytes: Vec<u8>| {
+        let input = bench.file("a.pdf", bytes).with_password("user");
+        let start = std::time::Instant::now();
+        let ran = bench.run(ToolId::Split, &[input], every(1)).unwrap();
+        (ran, start.elapsed())
+    };
+    let plain = numbered(600);
+    let (_, normal) = run(plain.clone());
+    let (ran, time) = run(encrypt(&plain, "user", "owner", Permissions::None));
+    assert_eq!(ran.files.len(), 600);
+    // Reading the original, or only checking the password, for each part took much longer.
+    assert!(
+        time < normal * 4 + std::time::Duration::from_secs(2),
+        "{time:?}"
+    );
+    for n in [0, 1, 599] {
+        let (_, path) = &ran.files[n];
+        verify(path, Some("user"));
+        assert_eq!(labels(path, Some("user")), [(n + 1).to_string()]);
+    }
+}
+
+/// The parts of a protected file are built one after the other in the same place, except when
+/// there are layers.
+#[test]
+fn nothing_of_a_part_is_in_the_next() {
+    let bench = Bench::new();
+    for with_layers in [false, true] {
+        let mut pdf = PdfBuilder::new();
+        let field = pdf.object("<< /Subtype /Widget /FT /Tx /T (one) /Rect [0 0 9 9] >>");
+        let layer = pdf.object("<< /Type /OCG /Name (Plan) >>");
+        let here = PdfBuilder::page_number(0);
+        let page = Page::new("1")
+            .entry(&format!("/Annots [{field} 0 R]"))
+            .entry(&format!(
+                "/Resources << /Properties << /L {layer} 0 R >> >>"
+            ))
+            .draw("/OC /L BDC EMC");
+        let layers = format!("/OCProperties << /OCGs [{layer} 0 R] /D << >> >>");
+        let pdf = pdf.page(page).page(Page::new("2")).catalog(&format!(
+            "/AcroForm << /Fields [{field} 0 R] >> \
+             /Names << /Dests << /Names [(place) [{here} 0 R /Fit]] >> >> {}",
+            if with_layers { &layers } else { "" }
+        ));
+        let bytes = encrypt(&pdf.build(), "user", "owner", Permissions::None);
+        let input = bench.file("a.pdf", bytes).with_password("user");
+        let ran = bench.run(ToolId::Split, &[input], every(1)).unwrap();
+        let keys = |index: usize| {
+            let pdf = pdfapp_testkit::open(&ran.files[index].1, Some("user"));
+            let mut keys = pdf.get_root().unwrap().keys();
+            // qpdf writes it for this kind of protection.
+            keys.retain(|key| key != "/Extensions");
+            keys.sort();
+            keys
+        };
+        verify(&ran.files[1].1, Some("user"));
+        let mut expected = vec!["/AcroForm", "/Names", "/Pages", "/Type"];
+        if with_layers {
+            expected.insert(2, "/OCProperties");
+        }
+        assert_eq!(keys(0), expected);
+        assert_eq!(keys(1), ["/Pages", "/Type"]);
+    }
+}

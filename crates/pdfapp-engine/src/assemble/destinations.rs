@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use qpdf::{QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
-use super::object::{Id, id, integer, name, new_indirect, string};
+use super::object::{Id, id, integer, is_exact, name, new_indirect, string};
 use super::source::Pages;
 use crate::document::{array, dict, number};
 
@@ -77,7 +77,7 @@ impl Name {
 
     /// qpdf gives names as text. One that is not would not be found again if written.
     pub fn is_exact(&self) -> bool {
-        !matches!(self, Name::Old(name) if name.contains(char::REPLACEMENT_CHARACTER))
+        !matches!(self, Name::Old(name) if !is_exact(name))
     }
 }
 

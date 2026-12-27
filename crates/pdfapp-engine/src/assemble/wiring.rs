@@ -5,13 +5,16 @@
 //! stay as they are. Copying the new pages then brings along only what they need: a forgotten
 //! reference to an old page, field or annotation would bring much of the document with it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use qpdf::{QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
+use qpdf::{
+    QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream,
+    StreamDecodeLevel,
+};
 
 use super::Plan;
 use super::form::{self, Form};
-use super::object::{Id, id, is_name, name, new_indirect, shallow_copy, string, text};
+use super::object::{Id, id, is_exact, is_name, name, new_indirect, shallow_copy, string, text};
 use super::source::Source;
 use crate::document::{array, dict};
 
@@ -36,6 +39,16 @@ pub struct Wiring<'a> {
     depth: u32,
     /// Links to pages that are not in the result.
     pub lost: u32,
+    /// The fields that are no longer calculated.
+    pub not_calculated: HashSet<usize>,
+}
+
+/// Why a link cannot be connected.
+pub enum Missing {
+    /// Its page is not in the result.
+    Page,
+    /// It went nowhere in the original, too.
+    Nowhere,
 }
 
 /// Entries that never refer to other annotations, pages or fields: not looking into them saves
@@ -82,6 +95,7 @@ impl<'a> Wiring<'a> {
             done: HashMap::new(),
             depth: 0,
             lost: 0,
+            not_calculated: HashSet::new(),
         };
         wiring.connect_annotations();
         wiring
@@ -103,8 +117,8 @@ impl<'a> Wiring<'a> {
         for (&page, &position) in &self.plan.instances[self.instance].pages {
             let annotations = self.source.pages.annotations(page);
             for (index, old) in annotations.into_iter().enumerate() {
-                if self.is_lost_link(&old) {
-                    self.lost += 1;
+                if let Err(missing) = self.check_link(&old) {
+                    self.count(missing);
                     continue;
                 }
                 let new = new_indirect(self.pdf());
@@ -183,10 +197,12 @@ impl<'a> Wiring<'a> {
                     Some(renamed.map_or(value, |name| self.pdf().new_utf8_string(name)))
                 }
                 "/DA" => Some(self.appearance(value)),
-                "/Dest" => {
-                    let place = self.destination(&value);
-                    self.lost += u32::from(place.is_none());
-                    place
+                "/Dest" => self.destination_or_count(&value),
+                "/AA" => {
+                    let value = node.map_or(Some(value.clone()), |node| {
+                        self.without_wrong_calculation(node, value)
+                    });
+                    value.and_then(|value| self.rewire_or_drop(value))
                 }
                 key if PLAIN.contains(&key) => Some(value),
                 _ => self.rewire_or_drop(value),
@@ -207,47 +223,79 @@ impl<'a> Wiring<'a> {
         }
     }
 
-    /// A link that would do nothing. Links that do also something else stay.
-    fn is_lost_link(&self, annotation: &QPdfDictionary) -> bool {
+    /// The events of a field, without its calculation if that would use the fields of another
+    /// file: scripts find the fields by name.
+    fn without_wrong_calculation(&mut self, node: usize, events: QPdfObject) -> Option<QPdfObject> {
+        let (Some(form), Some(all)) = (&self.source.form, dict(events.clone())) else {
+            return Some(events);
+        };
+        let Some(calculation) = all.get("/C") else {
+            return Some(events);
+        };
+        let fields = &self.plan.fields[self.instance];
+        if !fields.is_renamed(form, node) && !fields.is_mentioned(&script(calculation)) {
+            return Some(events);
+        }
+        self.not_calculated.insert(node);
+        let rest = shallow_copy(&all);
+        rest.remove("/C");
+        (!rest.keys().is_empty()).then(|| rest.into())
+    }
+
+    /// Finds the links that would do nothing. Those that do also something else are fine.
+    fn check_link(&self, annotation: &QPdfDictionary) -> Result<(), Missing> {
         if !is_name(annotation, "/Subtype", "/Link") {
-            return false;
+            return Ok(());
         }
         if let Some(place) = annotation.get("/Dest") {
-            return self.destination(&place).is_none();
+            return self.destination(&place).map(drop);
         }
-        annotation
-            .get("/A")
-            .and_then(dict)
-            .is_some_and(|action| self.is_lost_action(&action))
+        match annotation.get("/A").and_then(dict) {
+            Some(action) if is_name(&action, "/S", "/GoTo") && !action.has("/Next") => {
+                let place = action.get("/D").ok_or(Missing::Nowhere)?;
+                self.destination(&place).map(drop)
+            }
+            _ => Ok(()),
+        }
     }
 
-    fn is_lost_action(&self, action: &QPdfDictionary) -> bool {
-        is_name(action, "/S", "/GoTo")
-            && !action.has("/Next")
-            && action
-                .get("/D")
-                .is_none_or(|place| self.destination(&place).is_none())
-    }
-
-    /// The new value of a `/Dest` or `/D`, or `None` when the page is not in the result.
-    pub fn destination(&self, value: &QPdfObject) -> Option<QPdfObject> {
+    /// The new value of a `/Dest` or `/D`.
+    pub fn destination(&self, value: &QPdfObject) -> Result<QPdfObject, Missing> {
         let source = self.plan.instances[self.instance].source;
         let (name, place) = self
             .source
             .destinations
-            .resolve(value, &self.source.pages)?;
-        let position = self.plan.locate(self.instance, place.page)?;
+            .resolve(value, &self.source.pages)
+            .ok_or(Missing::Nowhere)?;
+        let position = self
+            .plan
+            .locate(self.instance, place.page)
+            .ok_or(Missing::Page)?;
         // A name goes to the first copy of the page.
         if let Some(name) = name
             && name.is_exact()
             && self.plan.first(source, place.page) == Some(position)
         {
-            return Some(match self.plan.renamed[source].get(&name) {
+            return Ok(match self.plan.renamed[source].get(&name) {
                 Some(new) => new.to_object(self.pdf()),
                 None => value.clone(),
             });
         }
-        Some(place.to_array(&self.plan.new_pages[position]))
+        Ok(place.to_array(&self.plan.new_pages[position]))
+    }
+
+    fn destination_or_count(&mut self, value: &QPdfObject) -> Option<QPdfObject> {
+        match self.destination(value) {
+            Ok(place) => Some(place),
+            Err(missing) => {
+                self.count(missing);
+                None
+            }
+        }
+    }
+
+    fn count(&mut self, missing: Missing) {
+        self.lost += u32::from(matches!(missing, Missing::Page));
     }
 
     /// An action, or whatever else can refer to parts of the document.
@@ -350,8 +398,13 @@ impl<'a> Wiring<'a> {
             _ => "",
         };
 
+        let keys = value.keys();
+        if !keys.iter().all(|key| is_exact(key)) {
+            // It could not be copied without losing something.
+            return Rewired::Same;
+        }
         let mut changes = Vec::new();
-        for key in value.keys() {
+        for key in keys {
             let Some(entry) = value.get(&key) else {
                 continue;
             };
@@ -383,9 +436,10 @@ impl<'a> Wiring<'a> {
         let next = action
             .get("/Next")
             .and_then(|next| self.rewire_or_drop(next));
-        let place = action.get("/D").and_then(|place| self.destination(&place));
+        let place = action
+            .get("/D")
+            .and_then(|place| self.destination_or_count(&place));
         let Some(place) = place else {
-            self.lost += 1;
             // What came after it still happens.
             return match next {
                 Some(next) if next.get_type() == QPdfObjectType::Dictionary => Rewired::New(next),
@@ -424,5 +478,21 @@ impl<'a> Wiring<'a> {
             .collect();
         // Even when empty: without the list, "reset" would mean every field.
         Rewired::New(self.pdf().new_array_from(items).into())
+    }
+}
+
+/// The text of a JavaScript action. Empty when it cannot be read.
+fn script(action: QPdfObject) -> String {
+    let Some(script) = dict(action).and_then(|action| action.get("/JS")) else {
+        return String::new();
+    };
+    if script.get_type() == QPdfObjectType::Stream {
+        let data = QPdfStream::from(script).get_data(StreamDecodeLevel::Generalized);
+        data.map_or_else(
+            |_| String::new(),
+            |data| String::from_utf8_lossy(&data).into_owned(),
+        )
+    } else {
+        text(&script).unwrap_or_default()
     }
 }
