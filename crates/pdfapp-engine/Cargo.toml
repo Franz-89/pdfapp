@@ -21,6 +21,9 @@ pdfium-render = { version = "0.9", default-features = false, features = [
     "pdfium_latest",
     "thread_safe",
 ] }
+rayon = "1"
+fast_image_resize = "6"
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
