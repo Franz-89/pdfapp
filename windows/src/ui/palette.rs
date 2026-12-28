@@ -75,6 +75,15 @@ pub struct Palette {
     pub focus: Color,
     pub track: Color,
     pub scroll_bar: Color,
+    /// Something of a grid under the pointer. When it is selected it is as a chosen row.
+    pub tile: Fill,
+    /// A quiet box for something to know.
+    pub note: Color,
+    /// Dialogs and passing messages, above the rest.
+    pub raised: Color,
+    /// What must be corrected.
+    pub problem: Color,
+    pub warning: Color,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -118,6 +127,16 @@ pub const LIGHT: Palette = Palette {
     focus: rgb(0x1B1B1B),
     track: rgb(0xD6D6D6),
     scroll_bar: rgb(0x858585),
+    tile: Fill {
+        normal: rgb(0xF3F3F3),
+        hovered: rgb(0xEAEAEA),
+        pressed: rgb(0xE4E4E4),
+        text: rgb(0x1B1B1B),
+    },
+    note: rgb(0xF3F3F3),
+    raised: rgb(0xFFFFFF),
+    problem: rgb(0xB3261E),
+    warning: rgb(0x9D5D00),
 };
 
 pub const DARK: Palette = Palette {
@@ -163,6 +182,16 @@ pub const DARK: Palette = Palette {
     focus: rgb(0xFFFFFF),
     track: rgb(0x555555),
     scroll_bar: rgb(0x9E9E9E),
+    tile: Fill {
+        normal: rgb(0x202020),
+        hovered: rgb(0x2D2D2D),
+        pressed: rgb(0x292929),
+        text: rgb(0xFFFFFF),
+    },
+    note: rgb(0x343434),
+    raised: rgb(0x2C2C2C),
+    problem: rgb(0xFF99A4),
+    warning: rgb(0xFCE100),
 };
 
 /// The colours of a high contrast theme of Windows.
@@ -214,6 +243,11 @@ impl Palette {
             focus: system.window_text,
             track: system.window_text,
             scroll_bar: system.window_text,
+            tile: plain(system.window, system.window_text),
+            note: system.window,
+            raised: system.window,
+            problem: system.window_text,
+            warning: system.window_text,
         }
     }
 
@@ -222,6 +256,10 @@ impl Palette {
             Surface::Desk => self.desk,
             Surface::Panel => self.panel,
             Surface::Separator => self.separator,
+            Surface::Note => self.note,
+            Surface::Toast | Surface::Dialog => self.raised,
+            Surface::DropFrame => self.link,
+            Surface::Shade => rgb(0x000000),
         }
     }
 }
@@ -241,15 +279,20 @@ mod tests {
     fn every_text_can_be_read() {
         for (theme, p) in [("light", LIGHT), ("dark", DARK)] {
             let mut pairs = Vec::new();
-            for background in [p.desk, p.panel] {
+            for background in [p.desk, p.panel, p.note, p.raised] {
                 pairs.extend([
                     (p.text, background),
                     (p.secondary, background),
                     (p.link, background),
+                    (p.problem, background),
                 ]);
             }
+            // The words under a sheet.
+            for background in [p.tile.hovered, p.tile.pressed, p.chosen.normal] {
+                pairs.push((p.secondary, background));
+            }
             pairs.extend([(p.text, p.field), (p.secondary, p.field)]);
-            for fill in [p.accent, p.control, p.row, p.chosen] {
+            for fill in [p.accent, p.control, p.row, p.chosen, p.tile] {
                 pairs.extend([
                     (fill.text, fill.normal),
                     (fill.text, fill.hovered),
@@ -266,8 +309,9 @@ mod tests {
     #[test]
     fn every_mark_can_be_seen() {
         for (theme, p) in [("light", LIGHT), ("dark", DARK)] {
-            for background in [p.desk, p.panel] {
+            for background in [p.desk, p.panel, p.note, p.raised] {
                 for mark in [
+                    p.warning,
                     p.accent.normal,
                     p.strong_edge,
                     p.focus,

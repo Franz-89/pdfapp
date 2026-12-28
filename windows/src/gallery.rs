@@ -2,7 +2,7 @@
 //! `pdfapp-desktop --gallery`, only in debug builds. The words are borrowed from the texts of
 //! the app.
 
-use pdfapp_core::{Lang, ToolId, texts};
+use pdfapp_core::{Lang, Secret, ToolId, texts};
 
 use crate::ui::{
     Align, App, ButtonKind, Event, Icon, Length, Look, Node, Picture, Surface, TextStyle,
@@ -87,7 +87,7 @@ impl Gallery {
                 .width(Length::Fixed(COLUMN * 1.5))
         };
         let secret = |id: &str| {
-            Node::password(id, password)
+            Node::password(id, password, Secret::new(""))
                 .hint(password)
                 .width(Length::Fixed(COLUMN * 1.5))
         };
@@ -130,7 +130,7 @@ impl Gallery {
             Node::progress("progress.some", start, Some(0.4)),
             Node::progress("progress.all", start, Some(1.0)),
             Node::progress("progress.unknown", start, None),
-            Node::picture(Picture::Papers, 96.0, 96.0),
+            Node::picture(Picture::Papers { is_open: false }, 96.0, 96.0),
         ])
         .spacing(10.0)
         .padding([24.0; 4])
@@ -187,7 +187,7 @@ impl Gallery {
                 Some(self.tool),
             ),
             Node::edit("live.edit", self.text("app.search"), self.typed.clone()),
-            Node::password("live.password", self.text("app.password")),
+            Node::password("live.password", self.text("app.password"), Secret::new("")),
             Node::scroll(
                 "live.pages",
                 pages_name,
@@ -244,7 +244,7 @@ impl App for Gallery {
 mod tests {
     use super::*;
     use crate::ui::layout::tests::Typewriter;
-    use crate::ui::{Key, View, size};
+    use crate::ui::{Held, Key, View, size};
 
     #[test]
     fn what_is_live_answers() {
@@ -252,7 +252,7 @@ mod tests {
         let mut view = View::new();
         view.show(&gallery, size(1200.0, 900.0), &mut Typewriter);
         view.set_focus(&"live.turn.0".into());
-        view.key_down(Key::Down);
+        view.key_down(Key::Down, Held::default());
         view.use_element(&"live.check".into());
         view.use_element(&"live.page.7".into());
         for event in view.take_events() {

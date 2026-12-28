@@ -1,83 +1,309 @@
 //! The window of the app: the desk with the documents, and the panel with the tools.
+//!
+//! What is being done is in [`pdfapp_desk::Desk`]; here it is said how it looks, and which
+//! command answers to what the person does. The parts:
+//!
+//! - `desk`: the documents, or an invitation to bring some;
+//! - `panel`: the tools, the job in progress, the results;
+//! - `options`: the options of a tool, drawn from the catalogue;
+//! - `dialogs`: what must be answered first;
+//! - `commands`: what menus and keys do.
 
-use pdfapp_core::{APP_NAME, Lang, texts};
+mod commands;
+mod desk;
+mod dialogs;
+mod options;
+mod panel;
+#[cfg(test)]
+mod tests;
 
-use crate::ui::{
-    Align, App, ButtonKind, Event, Icon, Length, Node, Picture, Size, Surface, TextStyle, size,
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pdfapp_core::{APP_NAME, Lang, OptionKind, OptionSpec, ToolId, texts};
+use pdfapp_desk::{
+    Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service, Stage, Wake,
 };
 
+use crate::ui::{
+    App, DropKind, Ending, Event, Id, Keys, Length, MenuPlace, Node, Room, Shortcut, ShortcutKey,
+    Size, Surface, Task, size,
+};
+use commands::{Command, MenuAction};
+use dialogs::Dialog;
+
 /// The size of the content of a new window, and the least it can have.
-pub const WINDOW: Size = size(960.0, 640.0);
+pub const WINDOW: Size = size(1000.0, 680.0);
 pub const LEAST_WINDOW: Size = size(720.0, 540.0);
 
-const PANEL_WIDTH: f32 = 320.0;
+/// How long a passing message stays.
+const TOAST: Duration = Duration::from_secs(7);
+
+/// The grid with the files.
+const FILES: &str = "desk.files";
 
 pub struct Home {
     lang: Lang,
-    search: String,
+    desk: Desk,
+    preferences: Preferences,
+    room: Room,
+    /// The files on the desk, as the grid wants them.
+    keys: Rc<Keys>,
+    selected: Rc<BTreeSet<u32>>,
+    /// Height for width of the tallest sheet.
+    aspect: f32,
+    /// How large the previews are.
+    pixels: f64,
+    dialog: Option<Dialog>,
+    toast: Option<String>,
+    /// Files that came during a job.
+    waiting: Vec<PathBuf>,
+    /// The password options that are shown as they are.
+    in_clear: BTreeSet<&'static str>,
+    is_dragged_over: bool,
+    /// What the menu that is open does, by number.
+    menu: Vec<MenuAction>,
+    tasks: Vec<Task>,
+    can_leave: bool,
 }
 
 impl Home {
-    pub fn new(lang: Lang) -> Home {
-        Home {
+    pub fn new(
+        lang: Lang,
+        service: Arc<dyn Service>,
+        preferences: Preferences,
+        wake: Wake,
+        files: Vec<PathBuf>,
+    ) -> Home {
+        Home::with_background(lang, service, preferences, wake, files, Background::new())
+    }
+
+    pub fn with_background(
+        lang: Lang,
+        service: Arc<dyn Service>,
+        preferences: Preferences,
+        wake: Wake,
+        files: Vec<PathBuf>,
+        background: Background,
+    ) -> Home {
+        let desk = Desk::with_background(service, preferences.clone(), lang, wake, background);
+        let mut home = Home {
             lang,
-            search: String::new(),
-        }
+            desk,
+            preferences,
+            room: Room {
+                size: WINDOW,
+                text_scale: 1.0,
+            },
+            keys: Rc::default(),
+            selected: Rc::default(),
+            aspect: 1.25,
+            pixels: 256.0,
+            dialog: None,
+            toast: None,
+            waiting: Vec::new(),
+            in_clear: BTreeSet::new(),
+            is_dragged_over: false,
+            menu: Vec::new(),
+            tasks: Vec::new(),
+            can_leave: false,
+        };
+        home.desk.add(files, None);
+        home.look();
+        home
+    }
+
+    /// Writes what is still to be written: before the program ends.
+    pub fn flush(preferences: &Preferences) {
+        preferences.flush();
+        pdfapp_desk::remove_temporary_files();
     }
 
     fn text(&self, key: &str) -> &'static str {
         texts::get(self.lang, key)
     }
 
-    fn desk(&self) -> Node {
-        let title = Node::text(
-            "desk.title",
-            self.text("app.empty.any"),
-            TextStyle::Subtitle,
-        );
-        let detail = Node::text(
-            "desk.detail",
-            self.text("app.empty.detail"),
-            TextStyle::Body,
-        );
-        let choose = Node::button(
-            "desk.choose",
-            self.text("app.action.choose-files"),
-            ButtonKind::Secondary,
-        );
-        let empty = vec![
-            Node::picture(Picture::Papers, 150.0, 150.0),
-            Node::space(0.0, 16.0),
-            title.max_width(380.0).text_align(Align::Center),
-            Node::space(0.0, 4.0),
-            detail
-                .secondary()
-                .max_width(360.0)
-                .text_align(Align::Center),
-            Node::space(0.0, 20.0),
-            choose,
-        ];
-        Node::group("desk", self.text("app.desk"), empty)
-            .align(Align::Center, Align::Center)
-            .padding([24.0, 24.0, 24.0, 40.0])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .on(Surface::Desk)
+    fn format(&self, key: &str, values: &[&str]) -> String {
+        texts::format(self.lang, key, values)
     }
 
-    fn panel(&self) -> Node {
-        let search = self.text("app.search");
-        Node::column(vec![
-            Node::edit("search", search, self.search.clone())
-                .hint(search)
-                .icon(Icon::Search),
-            Node::list("tools", self.text("app.tools"), Vec::new()).height(Length::Fill),
-        ])
-        .spacing(12.0)
-        .padding([16.0; 4])
-        .width(Length::Fixed(PANEL_WIDTH))
-        .height(Length::Fill)
-        .on(Surface::Panel)
+    /// Takes in what has changed on the desk, after every command and every news.
+    fn look(&mut self) -> bool {
+        let events = self.desk.take_events();
+        let changes = self.desk.take_changes();
+        let has_news = !events.is_empty() || !changes.is_empty();
+        for event in events {
+            self.hear(event);
+        }
+        if let Some(Dialog::Password(asked)) = &self.dialog
+            && self.desk.password_asked_for() != Some(asked.file)
+        {
+            self.dialog = None;
+        }
+        if matches!(self.dialog, Some(Dialog::Stop)) && !self.desk.must_ask_to_close() {
+            // The job has ended by itself: its results are worth a look.
+            self.dialog = None;
+        }
+        if changes.intersects(Changes::FILES | Changes::STAGE) {
+            self.take_files();
+        }
+        if changes.intersects(Changes::FILES | Changes::DETAILS | Changes::OPTIONS) {
+            self.aspect = self.tallest();
+        }
+        if changes.contains(Changes::STAGE) {
+            self.enter_stage();
+        }
+        has_news
+    }
+
+    fn hear(&mut self, event: DeskEvent) {
+        match event {
+            DeskEvent::Skipped { message } => self.say(message),
+            DeskEvent::PasswordNeeded { file, title } => {
+                self.dialog = Some(Dialog::password(file, title));
+            }
+            DeskEvent::PasswordTried { file, is_right } => self.password_tried(file, is_right),
+            DeskEvent::CanClose => {
+                self.can_leave = true;
+                self.tasks.push(Task::Leave);
+            }
+        }
+    }
+
+    /// The grid shows the files that are on the desk now.
+    fn take_files(&mut self) {
+        let shown: Vec<u32> = self.desk.shown().iter().map(|id| id.0).collect();
+        if self.keys.list() != shown {
+            self.keys = Keys::new(shown);
+        }
+        let to_select = self.desk.files_to_select();
+        let wanted: BTreeSet<u32> = if to_select.is_empty() {
+            self.selected.iter().copied().collect()
+        } else {
+            to_select.iter().map(|id| id.0).collect()
+        };
+        let is_here = |key: &u32| self.keys.position(*key).is_some();
+        let selected: BTreeSet<u32> = wanted.into_iter().filter(is_here).collect();
+        if *self.selected != selected {
+            if let Some(first) = self.keys.list().iter().find(|key| selected.contains(key)) {
+                let first = Id::of_cell(&FILES.into(), *first);
+                self.tasks.push(Task::Show(first));
+            }
+            self.selected = Rc::new(selected);
+        }
+    }
+
+    /// Of the pages as they will be turned. An unknown one is upright.
+    fn tallest(&self) -> f32 {
+        let files = self.desk.shown().iter();
+        let aspects = files.filter_map(|id| self.desk.file(*id)).map(|file| {
+            let sheet = desk::sheet(&file, None);
+            sheet.aspect()
+        });
+        aspects.reduce(f32::max).unwrap_or(1.25)
+    }
+
+    fn enter_stage(&mut self) {
+        match self.desk.stage() {
+            Stage::Results => {
+                if let Some(summary) = self.desk.summary() {
+                    let told = format!("{}. {}", summary.title(), summary.detail());
+                    self.tasks.push(Task::Say(told));
+                }
+            }
+            Stage::Tools => self.in_clear.clear(),
+            Stage::Options | Stage::Running => {}
+        }
+        // Not beside the results: they would go away before anybody has seen them.
+        let is_free = matches!(self.desk.stage(), Stage::Tools | Stage::Options);
+        if is_free && !self.waiting.is_empty() {
+            let files = std::mem::take(&mut self.waiting);
+            self.desk.add(files, None);
+        }
+    }
+
+    /// A passing message, also for who listens.
+    fn say(&mut self, message: String) {
+        self.tasks.push(Task::Say(message.clone()));
+        self.tasks.push(Task::Wait(TOAST));
+        self.toast = Some(message);
+    }
+
+    fn add(&mut self, files: Vec<PathBuf>, position: Option<usize>) {
+        if files.is_empty() {
+            return;
+        }
+        if self.desk.can_add_files() {
+            self.desk.add(files, position);
+        } else {
+            self.waiting.extend(files);
+            self.say(self.text("app.adding.later").to_owned());
+        }
+    }
+
+    fn selected_files(&self) -> BTreeSet<FileId> {
+        self.selected.iter().map(|key| FileId(*key)).collect()
+    }
+
+    fn panel_width(&self) -> f32 {
+        // Larger words need more room, as long as the desk keeps its own.
+        let wanted = 320.0 * (1.0 + (self.room.text_scale - 1.0) * 0.45);
+        wanted.min(self.room.size.width * 0.5).max(320.0)
+    }
+
+    /// The tool makes something of the single pages, which cannot be shown yet.
+    fn needs_pages(tool: ToolId) -> bool {
+        let is_list = |option: &OptionSpec| option.kind == OptionKind::PageList;
+        tool.spec().options.iter().any(is_list)
+    }
+
+    fn pressed(&mut self, id: &str) {
+        if let Some(rest) = id.strip_prefix("file.") {
+            self.file_button_pressed(rest);
+        } else if self.dialog.is_some() {
+            self.dialog_pressed(id);
+        } else if !self.option_pressed(id) {
+            self.panel_pressed(id);
+        }
+    }
+
+    fn typed(&mut self, id: &str, text: &str) {
+        if id == "search" {
+            self.desk.search_for(text);
+        } else if let Some(key) = id.strip_prefix("option.") {
+            self.desk.type_option(key, text);
+        }
+    }
+
+    fn submitted(&mut self, id: &str) {
+        match id {
+            "search" => self.choose_first_tool(),
+            "dialog.password" => self.try_password(),
+            _ => self.run(Command::Start),
+        }
+    }
+
+    fn dropped(&mut self, paths: Vec<PathBuf>, position: Option<usize>) {
+        self.is_dragged_over = false;
+        self.add(paths, position);
+    }
+
+    fn escape(&mut self) {
+        if self.dialog.is_some() {
+            self.dialog_pressed("dialog.cancel");
+        } else if self.toast.take().is_some() {
+            // Only the message goes.
+        } else if self.desk.stage() == Stage::Running {
+            self.run(Command::Stop);
+        } else if !self.desk.search().is_empty() {
+            self.desk.search_for("");
+        } else {
+            self.desk.go_back();
+        }
     }
 }
 
@@ -91,56 +317,130 @@ impl App for Home {
             .on(Surface::Separator)
             .width(Length::Fixed(1.0))
             .height(Length::Fill);
-        Node::line(vec![self.desk(), line, self.panel()])
+        let window = Node::line(vec![self.desk_view(), line, self.panel_view()])
             .width(Length::Fill)
-            .height(Length::Fill)
+            .height(Length::Fill);
+        let layers = [window].into_iter().chain(self.dialog_view());
+        Node::layers(layers.collect())
+    }
+
+    fn cell(&self, grid: &Id, index: usize) -> Option<Node> {
+        self.file_view(grid, index)
+    }
+
+    fn in_sight(&mut self, _: &Id, seen: Range<usize>, pixels: f64) {
+        self.pixels = pixels;
+        let seen = &self.keys.list()[seen];
+        let wanted: Vec<PreviewRequest> = seen.iter().map(|key| self.preview_of(*key)).collect();
+        self.desk.want_previews(&wanted);
+    }
+
+    fn fit(&mut self, room: Room) {
+        self.room = room;
+    }
+
+    fn take_tasks(&mut self) -> Vec<Task> {
+        std::mem::take(&mut self.tasks)
+    }
+
+    fn pump(&mut self) -> bool {
+        self.desk.pump();
+        self.look()
     }
 
     fn handle(&mut self, event: Event) {
-        if let Event::Edited(id, text) = event
-            && id.as_str() == "search"
-        {
-            self.search = text;
+        match event {
+            Event::Pressed(id) => self.pressed(id.as_str()),
+            Event::Toggled(id) => self.option_toggled(id.as_str()),
+            Event::Selected(id) => self.option_selected(id.as_str()),
+            Event::Edited(id, text) => self.typed(id.as_str(), &text),
+            Event::PasswordEdited(id, secret) => self.password_typed(id.as_str(), secret),
+            Event::Submitted(id) => self.submitted(id.as_str()),
+            Event::Stepped(id, is_more) => self.stepped(id.as_str(), is_more),
+            Event::Picked(..) => {}
+            Event::Chosen(_, keys) => self.selected = Rc::new(keys),
+            Event::Opened(id) => self.opened(&id),
+            Event::Moved(_, keys, to) => {
+                let ids = keys.into_iter().map(FileId).collect();
+                self.desk.move_to(&ids, to);
+            }
+            Event::MenuAsked(id, place) => self.context_menu(id, place),
+            Event::MenuPicked(number) => self.menu_picked(number),
+            Event::Pressing(shortcut) if shortcut.key == ShortcutKey::Escape => self.escape(),
+            Event::Pressing(shortcut) => {
+                if let Some(command) = Command::of(shortcut) {
+                    self.run(command);
+                }
+            }
+            Event::Dropped(paths, position) => self.dropped(paths, position),
+            Event::FilesChosen(paths) | Event::Handed(paths) => self.add(paths, None),
+            Event::FolderChosen(folder) => self.desk.set_destination(Some(folder)),
+            Event::CouldNotOpen => self.say(self.text("app.open.failed").to_owned()),
+            Event::CouldNotShow => self.say(self.text("app.reveal.failed").to_owned()),
+            Event::TimeIsUp => self.toast = None,
+            Event::CameToFront => self.desk.look_again(),
         }
+        self.look();
+    }
+
+    fn takes(&self, shortcut: Shortcut) -> bool {
+        if shortcut.key == ShortcutKey::Escape {
+            return true;
+        }
+        // Under a dialog nothing answers.
+        self.dialog.is_none() && Command::of(shortcut).is_some()
+    }
+
+    fn could_drop(&self, paths: &[PathBuf]) -> Option<DropKind> {
+        let is_possible = self.dialog.is_none() && self.desk.could_drop(paths);
+        is_possible.then(|| {
+            if self.desk.can_order_files() && !self.keys.is_empty() {
+                DropKind::Between
+            } else {
+                DropKind::Anywhere
+            }
+        })
+    }
+
+    fn dragged_over(&mut self, is_over: bool) {
+        self.is_dragged_over = is_over;
+    }
+
+    fn progress(&self) -> Option<f64> {
+        (self.desk.stage() == Stage::Running).then(|| self.desk.progress())
+    }
+
+    fn close(&mut self) {
+        if self.desk.must_ask_to_close() {
+            self.dialog = Some(Dialog::Stop);
+        } else {
+            self.desk.close();
+            self.look();
+        }
+    }
+
+    fn ending(&mut self) -> Ending {
+        if !self.desk.must_ask_to_close() {
+            return Ending::CanEnd;
+        }
+        self.dialog = Some(Dialog::Stop);
+        Ending::Busy(self.text("app.close.reason").to_owned())
+    }
+
+    fn stop_now(&mut self) -> bool {
+        if !self.can_leave {
+            self.desk.close();
+            self.desk.pump();
+            self.look();
+        }
+        if self.can_leave {
+            Home::flush(&self.preferences);
+        }
+        self.can_leave
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::layout::tests::Typewriter;
-    use crate::ui::{Id, View};
-
-    fn shown(lang: Lang, window: Size) -> View {
-        let mut view = View::new();
-        view.show(&Home::new(lang), window, &mut Typewriter);
-        view
-    }
-
-    #[test]
-    fn nothing_is_cut_in_the_smallest_window() {
-        for lang in Lang::ALL {
-            let view = shown(*lang, LEAST_WINDOW);
-            for item in view.items().iter().filter(|item| item.element().is_some()) {
-                assert_eq!(item.visible(), item.rect, "{:?}", item.element());
-            }
-        }
-    }
-
-    #[test]
-    fn the_keyboard_goes_from_the_desk_to_the_search() {
-        let view = shown(Lang::En, WINDOW);
-        let expected: [Id; 2] = ["desk.choose".into(), "search".into()];
-        assert_eq!(view.stops(), expected);
-    }
-
-    #[test]
-    fn what_is_typed_stays_in_the_field() {
-        let mut home = Home::new(Lang::En);
-        home.handle(Event::Edited("search".into(), "perché".into()));
-        let mut view = View::new();
-        view.show(&home, WINDOW, &mut Typewriter);
-        let field = view.element(&"search".into()).unwrap();
-        assert!(format!("{:?}", field.content()).contains("perché"));
-    }
+/// The menu opens where the button is.
+fn under(id: &'static str) -> MenuPlace {
+    MenuPlace::At(id.into())
 }

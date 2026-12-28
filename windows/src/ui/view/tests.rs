@@ -1,6 +1,7 @@
-use super::super::element::{ButtonKind, Length, Node, TextStyle};
+use super::super::element::{ButtonKind, TextStyle};
 use super::super::geometry::{point, size};
 use super::super::layout::tests::Typewriter;
+use super::super::node::{Length, Node};
 use super::*;
 
 /// A window with everything that can take the keyboard.
@@ -96,15 +97,15 @@ impl Window {
     }
 
     fn key(&mut self, key: Key) -> Vec<String> {
-        self.view.key_down(key);
+        self.view.key_down(key, Held::default());
         self.view.key_up(key);
         self.settle()
     }
 
     fn click(&mut self, id: &str) -> Vec<String> {
         let at = self.view.item(&id.into()).unwrap().rect.center();
-        self.view.pointer_down(at);
-        self.view.pointer_up(at);
+        self.view.pointer_down(at, Held::default());
+        self.view.pointer_up(at, Held::default());
         self.settle()
     }
 
@@ -193,7 +194,7 @@ fn the_focus_scrolls_into_view() {
 fn space_acts_when_it_goes_up() {
     let mut window = Window::new(Form::default());
     window.view.set_focus(&"check".into());
-    window.view.key_down(Key::Space);
+    window.view.key_down(Key::Space, Held::default());
     assert!(window.look("check").pressed);
     assert!(window.view.take_events().is_empty());
     window.view.key_up(Key::Space);
@@ -206,11 +207,13 @@ fn space_acts_when_it_goes_up() {
 fn a_click_that_ends_elsewhere_does_nothing() {
     let mut window = Window::new(Form::default());
     let at = window.view.item(&"check".into()).unwrap().rect.center();
-    window.view.pointer_down(at);
+    window.view.pointer_down(at, Held::default());
     assert!(window.look("check").pressed);
-    window.view.pointer_moved(point(200.0, 5.0));
+    window
+        .view
+        .pointer_moved(point(200.0, 5.0), Held::default());
     assert!(!window.look("check").pressed);
-    window.view.pointer_up(point(200.0, 5.0));
+    window.view.pointer_up(point(200.0, 5.0), Held::default());
     assert!(window.settle().is_empty());
     assert_eq!(window.click("check"), ["Toggled(#check)"]);
 }
@@ -309,12 +312,16 @@ fn the_bar_can_be_dragged() {
         window.view.scroll_bar(item).unwrap()
     };
     let (start, _) = bar(&window);
-    window.view.pointer_down(start.thumb.center());
-    window.view.pointer_moved(point(0.0, 5000.0));
+    window
+        .view
+        .pointer_down(start.thumb.center(), Held::default());
+    window
+        .view
+        .pointer_moved(point(0.0, 5000.0), Held::default());
     let (end, active) = bar(&window);
     assert!(active);
     assert_eq!(end.thumb.bottom(), end.track.bottom());
-    window.view.pointer_up(point(0.0, 5000.0));
+    window.view.pointer_up(point(0.0, 5000.0), Held::default());
     assert!(!bar(&window).1);
     // No row was used on the way.
     assert!(window.settle().is_empty());
@@ -351,10 +358,10 @@ fn a_long_text_can_be_read_with_the_keyboard() {
     view.show(&Licenses, size(200.0, 100.0), &mut Typewriter);
     let area: Id = "area".into();
     assert_eq!(view.stops(), std::slice::from_ref(&area));
-    view.key_down(Key::Tab);
-    view.key_down(Key::PageDown);
+    view.key_down(Key::Tab, Held::default());
+    view.key_down(Key::PageDown, Held::default());
     assert_eq!(view.scrolled(&area), 90.0);
-    view.key_down(Key::End);
+    view.key_down(Key::End, Held::default());
     assert_eq!(view.scrolled(&area), 900.0);
 }
 
@@ -372,8 +379,8 @@ fn elements_are_a_tree_for_screen_readers() {
         names(view.children(Some(&"side".into()))),
         ["left", "middle", "right"]
     );
-    assert_eq!(view.parent(&"row3".into()), Some(&"rows".into()));
-    assert_eq!(view.parent(&"rows".into()), Some(&"area".into()));
+    assert_eq!(view.parent(&"row3".into()), Some("rows".into()));
+    assert_eq!(view.parent(&"rows".into()), Some("area".into()));
     let at = view.item(&"left".into()).unwrap().rect.center();
     assert_eq!(view.element_at(at), Some(&"left".into()));
     let number = view.number(&"row3".into());

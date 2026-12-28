@@ -1,0 +1,500 @@
+//! The tree of what a window shows, and the only ways to build it.
+
+use pdfapp_core::Secret;
+
+use super::element::{
+    Button, ButtonKind, Cell, Content, Element, Id, Look, Picture, Surface, TextStyle, Tone,
+};
+use super::geometry::{Size, size};
+use super::grid::Grid;
+use super::icons::Icon;
+
+/// Where the texts are on a line, or what is inside a container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Length {
+    /// As much as the content needs.
+    Fit,
+    Fixed(f32),
+    /// What the others leave, in equal parts.
+    Fill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+/// How a container arranges its children.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Stack {
+    pub axis: Axis,
+    pub spacing: f32,
+    /// Left, top, right, bottom.
+    pub padding: [f32; 4],
+    /// Along the axis, when there is room left.
+    pub along: Align,
+    /// Across the axis. A child that fills takes all the room instead.
+    pub across: Align,
+    pub surface: Option<Surface>,
+}
+
+impl Stack {
+    const fn new(axis: Axis) -> Stack {
+        Stack {
+            axis,
+            spacing: 0.0,
+            padding: [0.0; 4],
+            along: Align::Start,
+            across: Align::Start,
+            surface: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Kind {
+    Leaf,
+    Picture(Picture, Size),
+    Stack(Stack, Vec<Node>),
+    Scroll(Box<Node>),
+    /// One above the other, in the same place. With a dialog on top the others only look on.
+    Layers(Vec<Node>),
+    /// Its content is asked to the app.
+    Grid,
+    /// With its buttons.
+    Cell(Vec<(Slot, Node)>),
+}
+
+/// Where a button of a [`Node::cell`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// On the corner of the sheet.
+    Corner,
+    /// Under the words.
+    Below,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub(super) element: Option<Element>,
+    pub(super) kind: Kind,
+    pub(super) width: Length,
+    pub(super) height: Length,
+    pub(super) max_width: f32,
+}
+
+impl Node {
+    fn new(kind: Kind, element: Option<Element>) -> Node {
+        Node {
+            element,
+            kind,
+            width: Length::Fit,
+            height: Length::Fit,
+            max_width: f32::INFINITY,
+        }
+    }
+
+    fn element(id: impl Into<Id>, name: impl Into<String>, content: Content, kind: Kind) -> Node {
+        let (id, name) = (id.into(), name.into());
+        debug_assert!(!name.trim().is_empty(), "{id:?} has no name");
+        let element = Element {
+            id,
+            name,
+            help: None,
+            tip: None,
+            enabled: true,
+            content,
+            is_aside: false,
+            is_entrance: false,
+            shown_as: None,
+        };
+        Node::new(kind, Some(element))
+    }
+
+    pub fn text(id: impl Into<Id>, text: impl Into<String>, style: TextStyle) -> Node {
+        let content = Content::Text {
+            style,
+            tone: Tone::Normal,
+            align: Align::Start,
+            written: None,
+        };
+        Node::element(id, text, content, Kind::Leaf)
+    }
+
+    pub fn button(id: impl Into<Id>, name: impl Into<String>, kind: ButtonKind) -> Node {
+        Node::element(id, name, Content::Button(Button::new(kind)), Kind::Leaf)
+    }
+
+    /// A button that is only a symbol: its name is said, and appears near the pointer.
+    pub fn symbol(id: impl Into<Id>, name: impl Into<String>, icon: Icon) -> Node {
+        let name = name.into();
+        let button = Button {
+            icon: Some(icon),
+            is_named: false,
+            ..Button::new(ButtonKind::Quiet)
+        };
+        Node::element(id, name.clone(), Content::Button(button), Kind::Leaf).tip(name)
+    }
+
+    pub fn check_box(id: impl Into<Id>, name: impl Into<String>, checked: bool) -> Node {
+        Node::element(id, name, Content::CheckBox { checked }, Kind::Leaf)
+    }
+
+    /// Radio buttons, one under the other. The name says what is being chosen: it is not drawn.
+    pub fn choice<I: Into<Id>, N: Into<String>>(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        options: impl IntoIterator<Item = (I, N)>,
+        selected: Option<usize>,
+    ) -> Node {
+        let radios = options
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, name))| {
+                let selected = selected == Some(index);
+                Node::element(id, name, Content::Radio { selected }, Kind::Leaf)
+            })
+            .collect();
+        let stack = Kind::Stack(Stack::new(Axis::Vertical), radios);
+        Node::element(id, name, Content::Choice, stack)
+    }
+
+    pub fn progress(id: impl Into<Id>, name: impl Into<String>, done: Option<f32>) -> Node {
+        let done = done.map(|done| done.clamp(0.0, 1.0));
+        Node::element(id, name, Content::Progress { done }, Kind::Leaf).width(Length::Fill)
+    }
+
+    /// A line of a [`Node::list`].
+    pub fn row(id: impl Into<Id>, name: impl Into<String>) -> Node {
+        let content = Content::Row {
+            detail: None,
+            selected: None,
+            icon: None,
+        };
+        Node::element(id, name, content, Kind::Leaf).width(Length::Fill)
+    }
+
+    pub fn list(id: impl Into<Id>, name: impl Into<String>, rows: Vec<Node>) -> Node {
+        let stack = Kind::Stack(Stack::new(Axis::Vertical), rows);
+        Node::element(id, name, Content::List, stack).width(Length::Fill)
+    }
+
+    /// Room for `child`, which moves when it is taller.
+    pub fn scroll(id: impl Into<Id>, name: impl Into<String>, child: Node) -> Node {
+        Node::element(id, name, Content::Scroll, Kind::Scroll(Box::new(child)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+    }
+
+    pub fn edit(id: impl Into<Id>, name: impl Into<String>, text: impl Into<String>) -> Node {
+        let content = Content::Edit {
+            text: text.into(),
+            hint: String::new(),
+            icon: None,
+            is_number: false,
+        };
+        Node::element(id, name, content, Kind::Leaf).width(Length::Fill)
+    }
+
+    pub fn password(id: impl Into<Id>, name: impl Into<String>, text: Secret) -> Node {
+        let content = Content::Password {
+            text,
+            hint: String::new(),
+            is_shown: false,
+        };
+        Node::element(id, name, content, Kind::Leaf).width(Length::Fill)
+    }
+
+    pub fn combo(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        choices: Vec<String>,
+        selected: Option<usize>,
+    ) -> Node {
+        let content = Content::Combo { choices, selected };
+        Node::element(id, name, content, Kind::Leaf).width(Length::Fill)
+    }
+
+    /// A column that a screen reader names when it enters: a part of the window.
+    pub fn group(id: impl Into<Id>, name: impl Into<String>, children: Vec<Node>) -> Node {
+        let stack = Kind::Stack(Stack::new(Axis::Vertical), children);
+        Node::element(id, name, Content::Group, stack)
+    }
+
+    /// Something that must be answered first. It goes on top of [`Node::layers`].
+    pub fn dialog(id: impl Into<Id>, name: impl Into<String>, children: Vec<Node>) -> Node {
+        let stack = Kind::Stack(Stack::new(Axis::Vertical), children);
+        Node::element(id, name, Content::Dialog, stack).on(Surface::Dialog)
+    }
+
+    /// Fills its room, and scrolls. What is in it comes from [`App::cell`](super::App::cell).
+    pub fn grid(id: impl Into<Id>, name: impl Into<String>, grid: Grid) -> Node {
+        Node::element(id, name, Content::Grid(grid), Kind::Grid)
+            .width(Length::Fill)
+            .height(Length::Fill)
+    }
+
+    /// Something in a grid. The name is all that there is to say about it.
+    pub fn cell(id: Id, name: impl Into<String>, cell: Cell, buttons: Vec<(Slot, Node)>) -> Node {
+        Node::element(id, name, Content::Cell(Box::new(cell)), Kind::Cell(buttons))
+    }
+
+    /// One above the other, each with all the room.
+    pub fn layers(layers: Vec<Node>) -> Node {
+        Node::new(Kind::Layers(layers), None)
+            .width(Length::Fill)
+            .height(Length::Fill)
+    }
+
+    pub fn column(children: Vec<Node>) -> Node {
+        Node::new(Kind::Stack(Stack::new(Axis::Vertical), children), None)
+    }
+
+    pub fn line(children: Vec<Node>) -> Node {
+        Node::new(Kind::Stack(Stack::new(Axis::Horizontal), children), None)
+    }
+
+    pub fn picture(picture: Picture, width: f32, height: f32) -> Node {
+        Node::new(Kind::Picture(picture, size(width, height)), None)
+    }
+
+    /// Empty room.
+    pub fn space(width: f32, height: f32) -> Node {
+        Node::column(Vec::new())
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+    }
+
+    pub fn width(mut self, width: Length) -> Node {
+        self.width = width;
+        self
+    }
+
+    pub fn height(mut self, height: Length) -> Node {
+        self.height = height;
+        self
+    }
+
+    pub fn max_width(mut self, width: f32) -> Node {
+        self.max_width = width;
+        self
+    }
+
+    /// What is disabled cannot be used, and neither can anything inside it.
+    pub fn enabled(self, enabled: bool) -> Node {
+        let mut node = if enabled {
+            self
+        } else {
+            self.each_inside(|child| child.enabled(false))
+        };
+        if let Some(element) = &mut node.element {
+            element.enabled = enabled;
+        }
+        node
+    }
+
+    fn each_inside(mut self, change: impl Fn(Node) -> Node) -> Node {
+        if let Kind::Stack(_, children) | Kind::Layers(children) = &mut self.kind {
+            *children = std::mem::take(children).into_iter().map(change).collect();
+        }
+        self
+    }
+
+    /// Appears near the pointer when it stays on the element.
+    pub fn tip(self, tip: impl Into<String>) -> Node {
+        let tip = tip.into();
+        self.with(|element| element.tip = Some(tip))
+    }
+
+    /// Tab does not stop here: there is another way with the keyboard.
+    pub fn aside(self) -> Node {
+        self.with(|element| element.is_aside = true)
+    }
+
+    /// Gets the keyboard when what had it is gone, instead of what took its place.
+    pub fn entrance(self) -> Node {
+        self.with(|element| element.is_entrance = true)
+    }
+
+    fn with(mut self, change: impl FnOnce(&mut Element)) -> Node {
+        if let Some(element) = &mut self.element {
+            change(element);
+        }
+        self
+    }
+
+    /// More than the name says, for a screen reader.
+    pub fn help(self, help: impl Into<String>) -> Node {
+        let help = help.into();
+        self.with(|element| element.help = Some(help))
+    }
+
+    /// The grey text of an empty field.
+    pub fn hint(mut self, text: impl Into<String>) -> Node {
+        if let Some(Content::Edit { hint, .. } | Content::Password { hint, .. }) =
+            self.content_mut()
+        {
+            *hint = text.into();
+        }
+        self
+    }
+
+    /// Before the text of a button, a row or a field.
+    pub fn icon(mut self, symbol: Icon) -> Node {
+        match self.content_mut() {
+            Some(Content::Edit { icon, .. } | Content::Row { icon, .. }) => *icon = Some(symbol),
+            Some(Content::Button(button)) => button.icon = Some(symbol),
+            _ => {}
+        }
+        self
+    }
+
+    /// The button opens a menu.
+    pub fn opens_menu(mut self) -> Node {
+        if let Some(Content::Button(button)) = self.content_mut() {
+            button.has_menu = true;
+        }
+        self
+    }
+
+    /// The button stays down until it is used again.
+    pub fn stays_down(mut self, is_on: bool) -> Node {
+        if let Some(Content::Button(button)) = self.content_mut() {
+            button.is_on = Some(is_on);
+        }
+        self
+    }
+
+    /// The field has a number, which the arrows change.
+    pub fn number(mut self) -> Node {
+        if let Some(Content::Edit { is_number, .. }) = self.content_mut() {
+            *is_number = true;
+        }
+        self
+    }
+
+    /// Shows what is in a password field, while the keyboard is elsewhere.
+    pub fn shown(mut self, shown: bool) -> Node {
+        if let Some(Content::Password { is_shown, .. }) = self.content_mut() {
+            *is_shown = shown;
+        }
+        self
+    }
+
+    /// The second line of a row.
+    pub fn detail(mut self, text: impl Into<String>) -> Node {
+        if let Some(Content::Row { detail, .. }) = self.content_mut() {
+            *detail = Some(text.into());
+        }
+        self
+    }
+
+    /// Makes a row something to choose, and says whether it is chosen.
+    pub fn selected(mut self, is_selected: bool) -> Node {
+        if let Some(Content::Row { selected, .. }) = self.content_mut() {
+            *selected = Some(is_selected);
+        }
+        self
+    }
+
+    /// Draws this in the place of the name, such as a sign that is not read well.
+    pub fn written(mut self, text: impl Into<String>) -> Node {
+        if let Some(Content::Text { written, .. }) = self.content_mut() {
+            *written = Some(text.into());
+        }
+        self
+    }
+
+    pub fn secondary(self) -> Node {
+        self.tone(Tone::Secondary)
+    }
+
+    pub fn tone(mut self, how: Tone) -> Node {
+        if let Some(Content::Text { tone, .. }) = self.content_mut() {
+            *tone = how;
+        }
+        self
+    }
+
+    pub fn text_align(mut self, to: Align) -> Node {
+        if let Some(Content::Text { align, .. }) = self.content_mut() {
+            *align = to;
+        }
+        self
+    }
+
+    /// Always drawn like this, to look at every state together. In a choice it is for the radio
+    /// buttons.
+    pub fn shown_as(self, look: Look) -> Node {
+        let mut node = self.each_inside(|child| child.shown_as(look));
+        if let Some(element) = node.element.as_mut().filter(|element| element.is_control()) {
+            element.shown_as = Some(look);
+        }
+        node
+    }
+
+    pub fn spacing(mut self, spacing: f32) -> Node {
+        if let Some(stack) = self.stack_mut() {
+            stack.spacing = spacing;
+        }
+        self
+    }
+
+    /// Left, top, right, bottom.
+    pub fn padding(mut self, padding: [f32; 4]) -> Node {
+        if let Some(stack) = self.stack_mut() {
+            stack.padding = padding;
+        }
+        self
+    }
+
+    pub fn align(mut self, along: Align, across: Align) -> Node {
+        if let Some(stack) = self.stack_mut() {
+            (stack.along, stack.across) = (along, across);
+        }
+        self
+    }
+
+    pub fn on(mut self, surface: Surface) -> Node {
+        if let Some(stack) = self.stack_mut() {
+            stack.surface = Some(surface);
+        }
+        self
+    }
+
+    fn content_mut(&mut self) -> Option<&mut Content> {
+        self.element.as_mut().map(|element| &mut element.content)
+    }
+
+    fn stack_mut(&mut self) -> Option<&mut Stack> {
+        match &mut self.kind {
+            Kind::Stack(stack, _) => Some(stack),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_inside_something_disabled_is_too() {
+        let choice = Node::choice("side", "Side", [("left", "Left")], None).enabled(false);
+        let Kind::Stack(_, radios) = &Node::column(vec![choice]).kind else {
+            panic!("a column is a stack");
+        };
+        let Kind::Stack(_, radios) = &radios[0].kind else {
+            panic!("a choice is a stack");
+        };
+        assert!(!radios[0].element.as_ref().unwrap().is_enabled());
+    }
+}
