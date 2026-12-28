@@ -100,7 +100,7 @@ def main():
             known = json.load(file)
         values = values.unpack()
         if method == "ShowItems":
-            write(method, values[0])
+            write(method, *values)
             invocation.return_value(None)
         elif method == "GetHostPaths":
             write(method, values[0])

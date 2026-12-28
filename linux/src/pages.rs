@@ -264,7 +264,7 @@ impl PagesView {
             self.fit_later();
         }
         let focused = self.focused();
-        let has_keyboard = focused.is_some() || self.empty.has_focus();
+        let has_keyboard = focused.is_some() || self.empty.is_focus();
         let keyboard = focused.filter(|_| !is_another);
         let keyboard = keyboard.and_then(|place| Some(before.get(place as usize)?.id));
         self.empty.set_visible(tiles.is_empty() && set.is_some());

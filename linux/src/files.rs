@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 
 use crate::session::Session;
 
@@ -100,7 +100,7 @@ pub fn reveal(widget: &impl IsA<gtk::Widget>, paths: Vec<PathBuf>, session: &Rc<
     };
     let (widget, session) = (widget.clone().upcast::<gtk::Widget>(), session.clone());
     glib::spawn_future_local(async move {
-        if show_items(&files).await.is_ok() {
+        if show_items(&files, &widget.display()).await.is_ok() {
             return;
         }
         // Without the right to talk to the file manager, or without one that understands: this
@@ -114,15 +114,21 @@ pub fn reveal(widget: &impl IsA<gtk::Widget>, paths: Vec<PathBuf>, session: &Rc<
     });
 }
 
-async fn show_items(files: &[gio::File]) -> Result<(), glib::Error> {
+async fn show_items(files: &[gio::File], display: &gdk::Display) -> Result<(), glib::Error> {
     let uris: Vec<String> = files.iter().map(|file| file.uri().into()).collect();
+    // The leave to come to the front. Without it a file manager that is already open stays behind
+    // on Wayland, and the desktop only says that it is ready.
+    let leave = display
+        .app_launch_context()
+        .startup_notify_id(None::<&gio::AppInfo>, &[]);
+    let leave = leave.unwrap_or_default();
     let bus = gio::bus_get_future(gio::BusType::Session).await?;
     bus.call_future(
         Some("org.freedesktop.FileManager1"),
         "/org/freedesktop/FileManager1",
         "org.freedesktop.FileManager1",
         "ShowItems",
-        Some(&(uris, "").to_variant()),
+        Some(&(uris, leave.as_str()).to_variant()),
         None,
         gio::DBusCallFlags::NONE,
         // It may have to start.

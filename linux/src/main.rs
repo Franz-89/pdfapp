@@ -10,6 +10,7 @@
 //! - `panel`: the pages on the right, `tools`, `options`, `progress` and `results`, with their
 //!   parts, `field`, `destination` and `notes`;
 //! - `commands` and `menu`: the actions with their keys, the menus;
+//! - `keyboard`: what has the keyboard;
 //! - `password`: the question about a file;
 //! - `files`: choosing files, and handing them to the other programs.
 
@@ -22,6 +23,7 @@ mod destination;
 mod drag;
 mod field;
 mod files;
+mod keyboard;
 mod menu;
 mod notes;
 mod options;
