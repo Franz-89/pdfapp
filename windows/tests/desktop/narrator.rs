@@ -408,21 +408,31 @@ impl<'a> Narrator<'a> {
     /// Presses a key until something is there, as a person does when nothing seems to happen: a
     /// window of the machine may have taken the key, or it came before the button could be known.
     pub fn press_until(&self, held: &[VIRTUAL_KEY], which: VIRTUAL_KEY, id: &str) {
+        self.press_until_there(held, which, id, || self.app.look(id));
+    }
+
+    pub fn press_until_there<T>(
+        &self,
+        held: &[VIRTUAL_KEY],
+        which: VIRTUAL_KEY,
+        what: &str,
+        mut look: impl FnMut() -> Option<T>,
+    ) -> T {
         const PATIENCE: Duration = Duration::from_secs(4);
         for _ in 0..5 {
             self.press_with(held, which);
             let start = Instant::now();
             while start.elapsed() < PATIENCE {
-                if self.app.look(id).is_some() {
+                if let Some(found) = look() {
                     self.is_quiet.set(false);
                     self.listen();
-                    return;
+                    return found;
                 }
                 sleep(QUIET / 10);
             }
         }
         // It says what is on the screen, and fails.
-        self.app.by_id(id);
+        wait(what, look)
     }
 
     /// The last key: after it there is nothing to listen to.

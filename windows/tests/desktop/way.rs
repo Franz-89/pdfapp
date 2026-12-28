@@ -158,8 +158,8 @@ fn the_whole_way(lang: Lang) {
     wait_done(&narrator, lang);
     narrator.read_all("the results");
     let explorers = Explorers;
-    narrator.press(VK_RETURN);
-    let shown = wait("the folder", || Explorers::all().first().copied());
+    let first = || Explorers::all().first().copied();
+    let shown = narrator.press_until_there(&[], VK_RETURN, "the folder", first);
     drop(explorers);
     close(shown);
     narrator.wait_for_focus("result.show");
