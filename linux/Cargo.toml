@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.100"
 description = "The Linux app: GTK4 and libadwaita"
 license = "0BSD"
+repository = "https://github.com/Franz-89/pdfapp"
 publish = false
 
 # Not part of the root workspace: only this app needs GTK, and it has its own lockfile.
@@ -20,8 +21,13 @@ path = "src/main.rs"
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_8"] }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_20"] }
 pdfapp-core = { path = "../crates/pdfapp-core" }
+pdfapp-desk = { path = "../crates/pdfapp-desk" }
+
+[build-dependencies]
+glib-build-tools = "0.22"
 
 [dev-dependencies]
+pdfapp-testkit = { path = "../crates/pdfapp-testkit" }
 tempfile = "3.27"
 
 [lints.clippy]
