@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{glib, graphene};
-use pdfapp_desk::{FileId, PreviewRequest};
-use pdfapp_linux::layout::{self, Place};
+use pdfapp_desk::{FileId, Place, PreviewRequest};
+use pdfapp_linux::layout;
 use pdfapp_linux::style;
 
 use super::DeskView;

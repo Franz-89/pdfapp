@@ -336,7 +336,10 @@ impl Desk {
         }
         self.move_to(
             ids,
-            shifted(self.files.iter().map(|id| ids.contains(id)), later)?,
+            shifted(
+                self.files.iter().map(|id| ids.contains(id)),
+                if later { 1 } else { -1 },
+            )?,
         );
         let position = self.files.iter().position(|id| ids.contains(id))?;
         Some(self.position_in_words(position, self.files.len()))

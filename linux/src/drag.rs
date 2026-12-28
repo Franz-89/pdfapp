@@ -6,8 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use pdfapp_desk::{FileId, Stage, counted};
-use pdfapp_linux::layout::{self, Gap};
+use pdfapp_desk::{FileId, Gap, Stage, counted, gap};
 
 use crate::cell::Cell;
 use crate::desk::DeskView;
@@ -164,7 +163,7 @@ fn gap_at(desk: &DeskView, target: &gtk::DropTarget, x: f64, y: f64) -> Option<G
     let point = target.widget()?.compute_point(&desk.root, &point)?;
     let is_over = (0.0..desk.root.width() as f32).contains(&point.x());
     is_over
-        .then(|| layout::gap(&desk.places(), point.x(), point.y()))
+        .then(|| gap(&desk.places(), point.x(), point.y()))
         .flatten()
 }
 

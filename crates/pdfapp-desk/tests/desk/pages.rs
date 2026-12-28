@@ -119,6 +119,26 @@ fn undo_selects_the_pages_that_come_back() {
 }
 
 #[test]
+fn pages_move_by_a_row_or_where_they_are_dropped() {
+    let mut bench = open(ToolId::Organize, &[("a.pdf", 6)]);
+    let place = |place: &str| Some(text("app.announce.position", &[place, "6"]));
+    let some = ids(&bench, &[0, 1]);
+    assert_eq!(bench.desk.shift_pages(&some, 3), place("4"));
+    assert_eq!(bench.order(), "a3 a4 a5 a1 a2 a6");
+    assert_eq!(bench.desk.pages_to_select(), some);
+    // Past the end they stop at the end.
+    assert_eq!(bench.desk.shift_pages(&some, 3), place("5"));
+    assert_eq!(bench.desk.shift_pages(&some, -3), place("2"));
+    assert_eq!(bench.order(), "a3 a1 a2 a4 a5 a6");
+    assert_eq!(bench.desk.move_pages(&some, 5), place("4"));
+    assert_eq!(bench.order(), "a3 a4 a5 a1 a2 a6");
+
+    bench.start();
+    assert_eq!(bench.desk.shift_pages(&some, 1), None, "not during a job");
+    assert_eq!(bench.desk.move_pages(&some, 0), None);
+}
+
+#[test]
 fn pages_of_another_file_go_where_asked() {
     let mut bench = open(ToolId::Organize, &[("a.pdf", 3)]);
     let new = ("new.pdf".to_owned(), document(2));
