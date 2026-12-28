@@ -6,7 +6,7 @@
     /// builds. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
     /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
-    /// sheet), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
+    /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
     /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`.
     @MainActor
     enum Rehearsal {
@@ -47,6 +47,13 @@
                 // As an event would, and not from a block of the main queue: the queue would wait for its end.
                 NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
             case "close": controller.window?.performClose(nil)
+            case "type":
+                func field(_ view: NSView) -> SecretField? {
+                    view as? SecretField ?? view.subviews.lazy.compactMap(field).first
+                }
+                guard let field = controller.window?.attachedSheet?.contentView.flatMap(field) else { print("no field"); break }
+                field.string = value
+                field.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
             case "press": press(value, in: controller.window?.attachedSheet?.contentView)
             case "escape":
                 guard let sheet = controller.window?.attachedSheet,
@@ -68,6 +75,7 @@
             case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
             case "undo": controller.window?.undoManager?.undo()
             case "remove": workspace.files.first.map { workspace.remove([$0.id]) }
+            case "licenses": (NSApp.delegate as? AppDelegate)?.showLicenses(nil)
             case "size":
                 let sides = value.split(separator: "x").compactMap { Double($0) }
                 controller.window?.setContentSize(NSSize(width: sides[0], height: sides[1]))

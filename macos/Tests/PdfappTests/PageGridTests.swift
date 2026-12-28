@@ -100,6 +100,64 @@ final class PageGridTests: XCTestCase {
         XCTAssertEqual(order(), "a1 a4 a5 a2> a3> a6")
     }
 
+    func testUndoSelectsThePagesThatComeBack() throws {
+        try open("organize", ["a.pdf": 8])
+        try grid().selectionIndexPaths = Set([2, 3, 6].map { IndexPath(item: $0, section: 0) })
+        controller.delete(nil)
+        XCTAssertEqual(order(), "a1 a2 a5 a6 a8")
+        let undo = try XCTUnwrap(controller.window?.undoManager)
+        undo.undo()
+        XCTAssertEqual(try selected(), [3, 4, 7])
+        controller.moveEarlier(nil)
+        XCTAssertEqual(order(), "a1 a3 a4 a7 a2 a5 a6 a8")
+        undo.undo()
+        XCTAssertEqual(try selected(), [3, 4, 7], "the pages that moved, where they were")
+        undo.redo()
+        XCTAssertEqual(try selected(), [2, 3, 4])
+        controller.duplicatePages(nil)
+        undo.undo()
+        XCTAssertEqual(try selected(), [], "the copies are gone")
+    }
+
+    /// The page VoiceOver is on, as the system asks the window.
+    private func spoken() throws -> String? {
+        let grid = try grid()
+        guard let cell = grid.accessibilityFocusedUIElement as? PageCellView else { return nil }
+        let page = try XCTUnwrap(cell.content)
+        XCTAssertTrue(cell.isDescendant(of: grid))
+        return "\(page.number): page \(page.key.page + 1)"
+    }
+
+    private func act(_ place: Int, _ name: String) throws {
+        let cell = try XCTUnwrap(try grid().item(at: place - 1) as? PageCell)
+        let actions = try XCTUnwrap(cell.pageView.accessibilityCustomActions())
+        let action = try XCTUnwrap(actions.first { $0.name == text(name) })
+        XCTAssertTrue(action.handler?() ?? false)
+    }
+
+    func testVoiceOverStaysOnThePage() throws {
+        try open("organize", ["a.pdf": 60])
+        controller.window?.makeFirstResponder(try grid())
+        try act(5, "app.action.later")
+        XCTAssertEqual(try spoken(), "6: page 5")
+        try act(6, "app.pages.rotate-right")
+        XCTAssertEqual(try spoken(), "6: page 5")
+        try act(6, "app.pages.delete")
+        XCTAssertEqual(try spoken(), "6: page 7", "the neighbour that takes its place")
+        controller.window?.undoManager?.undo()
+        XCTAssertEqual(try spoken(), "6: page 5")
+        try press(NSRightArrowFunctionKey)
+        XCTAssertEqual(try spoken(), "7: page 7")
+        try press(NSEndFunctionKey)
+        XCTAssertEqual(try spoken(), "60: page 60")
+        try act(60, "app.pages.delete")
+        XCTAssertEqual(try spoken(), "59: page 59", "the last one has only the one before")
+        // From a button of the panel nobody is taken away.
+        controller.window?.makeFirstResponder(nil)
+        controller.rotatePagesLeft(nil)
+        XCTAssertNil(try spoken())
+    }
+
     func testTheJobGetsThePagesAndOnlyTheFilesTheyComeFrom() throws {
         try open("organize", ["a.pdf": 2, "b.pdf": 2, "c.pdf": 1])
         XCTAssertEqual(order(), "a1 a2 b1 b2 c1")

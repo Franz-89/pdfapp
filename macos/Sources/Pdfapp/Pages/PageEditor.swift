@@ -64,17 +64,23 @@ final class PageEditor {
     }
 
     private func goBack(_ name: String) {
+        let change = edits.changes[edits.done - 1]
         edits.undo()
         register(name: text(name)) { $0.goForward(name) }
-        touched = []
-        onChange?([])
+        tell(change)
     }
 
     private func goForward(_ name: String) {
+        let change = edits.changes[edits.done]
         edits.redo()
         register(name: text(name)) { $0.goBack(name) }
-        touched = []
-        onChange?([])
+        tell(change)
+    }
+
+    /// After going back or forth: selects what has come back, or is where it was.
+    private func tell(_ change: PageChange) {
+        touched = change.pages.intersection(edits.pages.map(\.id))
+        onChange?(touched)
     }
 
     private func register(name: String, _ run: @escaping @MainActor (PageEditor) -> Void) {

@@ -160,6 +160,7 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
             anchor = first
             focus = first
             reveal(first)
+            collection.speak(first)
         }
         refresh()
         wantPreviews()
@@ -260,19 +261,22 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
         guard isOpen else { return }
         // Weak: a cell may stay, out of sight, longer than the document.
-        func action(_ key: String, _ run: @escaping () -> Void) -> NSAccessibilityCustomAction {
-            NSAccessibilityCustomAction(name: text(key)) {
-                run()
+        func action(_ key: String, _ command: Command) -> NSAccessibilityCustomAction {
+            NSAccessibilityCustomAction(name: text(key)) { [weak self] in
+                guard let self else { return false }
+                // The keyboard goes where VoiceOver is.
+                self.collection.window?.makeFirstResponder(self.collection)
+                self.perform(command, on: [page.id])
                 return true
             }
         }
         content.actions = [
-            action("app.pages.rotate-left") { [weak editor] in editor?.rotate([page.id], by: -90) },
-            action("app.pages.rotate-right") { [weak editor] in editor?.rotate([page.id], by: 90) },
-            action("app.action.earlier") { [weak self] in self?.shift([page.id], by: -1) },
-            action("app.action.later") { [weak self] in self?.shift([page.id], by: 1) },
-            action("app.pages.duplicate") { [weak editor] in editor?.duplicate([page.id]) },
-            action("app.pages.delete") { [weak editor] in editor?.remove([page.id]) },
+            action("app.pages.rotate-left", .rotateLeft),
+            action("app.pages.rotate-right", .rotateRight),
+            action("app.action.earlier", .earlier),
+            action("app.action.later", .later),
+            action("app.pages.duplicate", .duplicate),
+            action("app.pages.delete", .delete),
         ]
     }
 
@@ -437,6 +441,7 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         select(IndexSet(integersIn: min(anchor, focus)...max(anchor, focus)))
         reveal(focus)
         selectionChanged()
+        collection.speak(focus)
     }
 
     // MARK: Commands
@@ -455,8 +460,11 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     }
 
     func perform(_ command: Command) {
-        guard can(command) else { return }
-        let ids = selectedIDs
+        if can(command) { perform(command, on: selectedIDs) }
+    }
+
+    private func perform(_ command: Command, on ids: Set<Int>) {
+        guard isOpen else { return }
         let count = counted("app.pages", ids.count)
         switch command {
         case .rotateLeft, .rotateRight:
@@ -466,7 +474,7 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
             editor?.duplicate(ids)
             announce("\(text("app.pages.duplicate")), \(count)")
         case .delete:
-            let first = selectedPositions.first ?? 0
+            let first = pages.firstIndex { ids.contains($0.id) } ?? 0
             editor?.remove(ids)
             // Going on deleting must not need a new selection.
             if !pages.isEmpty { go(to: first, extending: false) }

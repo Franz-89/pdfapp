@@ -183,12 +183,15 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
 
     private func actions(for item: DocumentItem, at index: Int) -> [NSAccessibilityCustomAction] {
         func action(_ key: String, _ run: @escaping () -> Void) -> NSAccessibilityCustomAction {
-            NSAccessibilityCustomAction(name: text(key)) {
+            NSAccessibilityCustomAction(name: text(key)) { [weak self] in
+                guard let self else { return false }
+                // The keyboard goes where VoiceOver is.
+                self.collection.window?.makeFirstResponder(self.collection)
                 run()
                 return true
             }
         }
-        var actions = [action("app.action.remove") { [workspace] in workspace.remove([item.id]) }]
+        var actions = [action("app.action.remove") { [weak self] in self?.remove([item.id]) }]
         if isOrdered {
             actions.append(action("app.action.earlier") { [weak self] in self?.shift([item.id], by: -1) })
             actions.append(action("app.action.later") { [weak self] in self?.shift([item.id], by: 1) })
@@ -220,9 +223,13 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
     var canRemove: Bool { canEdit && !selection.isEmpty }
 
     func removeSelection() {
-        guard canRemove else { return }
-        let first = collection.selectionIndexPaths.map(\.item).min() ?? 0
-        workspace.remove(selection)
+        if canRemove { remove(selection) }
+    }
+
+    /// Removes some files and goes on from the one that takes their place.
+    private func remove(_ ids: Set<UUID>) {
+        let first = self.ids.firstIndex { ids.contains($0) } ?? 0
+        workspace.remove(ids)
         select(min(first, workspace.shown.count - 1))
     }
 
@@ -235,6 +242,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         guard let first = places.first, let last = places.last else { return }
         workspace.move(ids, to: offset < 0 ? max(0, first - 1) : min(workspace.files.count, last + 2))
         if let index = workspace.files.firstIndex(where: { ids.contains($0.id) }) {
+            collection.speak(index)
             announce(text("app.announce.position", (index + 1).formatted(), workspace.files.count.formatted()))
         }
     }
@@ -244,6 +252,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         let path = IndexPath(item: index, section: 0)
         collection.selectionIndexPaths = [path]
         collection.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+        collection.speak(index)
     }
 
     func openTarget() { target.forEach { NSWorkspace.shared.open($0.url) } }
@@ -369,6 +378,24 @@ final class DeskCollectionView: NSCollectionView {
     /// What was being dragged has left, or has been let go.
     var onDragLeft: (() -> Void)?
     var onMagnify: ((CGFloat) -> Void)?
+
+    /// The item VoiceOver is on. Loading the items again gives their views to others: without this, after moving
+    /// or removing something the cursor would be found on another one.
+    private weak var spoken: NSView?
+
+    override var accessibilityFocusedUIElement: Any? {
+        if window?.firstResponder === self, let spoken, spoken.isDescendant(of: self) { return spoken }
+        return super.accessibilityFocusedUIElement
+    }
+
+    /// Takes VoiceOver to an item. Only if the person was among the items: not away from a button, for example.
+    func speak(_ index: Int) {
+        guard window?.firstResponder === self else { return }
+        layoutSubtreeIfNeeded()
+        guard let view = item(at: IndexPath(item: index, section: 0))?.view else { return }
+        spoken = view
+        NSAccessibility.post(element: view, notification: .focusedUIElementChanged)
+    }
     var onSelectAll: (() -> Void)?
     /// Whether arriving with the keyboard selects the first document.
     var selectsOnFocus = true

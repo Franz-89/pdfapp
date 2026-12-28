@@ -83,6 +83,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The licenses of what is inside the app.
     @objc func showLicenses(_ sender: Any?) {
-        if let folder = Bundle.main.url(forResource: "Licenses", withExtension: nil) { NSWorkspace.shared.open(folder) }
+        // The list is selected among the folders with the texts, because it says which is which.
+        guard let list = Bundle.main.url(forResource: "README", withExtension: "txt", subdirectory: "Licenses") else {
+            return NSSound.beep()
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([list])
     }
 }

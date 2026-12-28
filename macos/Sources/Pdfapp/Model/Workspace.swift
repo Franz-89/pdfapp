@@ -568,7 +568,20 @@ final class Workspace {
             if !pageEditor.isWorthSaving { return text("app.pages.unchanged") }
         }
         if let max = tool.maxFiles, files.count > max { return text("error.too-many-files", max.formatted()) }
-        return nil
+        return files.count == 1 ? refusal(of: files[0], by: tool) : nil
+    }
+
+    /// Why a tool can do nothing with a file, when what is known of it already says so. With more files the
+    /// results tell it, one by one.
+    private func refusal(of file: DocumentItem, by tool: Tool) -> String? {
+        switch (tool.id, file.state) {
+        case ("repair", _): return nil
+        case (_, .failed(let failure)): return failure.message
+        case ("protect", .locked): return text("error.already-protected")
+        case ("protect", .pdf(let document)) where document.encrypted: return text("error.already-protected")
+        case ("unlock", .pdf(let document)) where !document.encrypted: return text("error.not-protected")
+        default: return nil
+        }
     }
 
     var canRun: Bool {
@@ -580,7 +593,8 @@ final class Workspace {
         guard stage == .options, let tool, let form else { return [] }
         var advice: [Advice] = []
         let locked = lockedFiles.count
-        if locked > 0 {
+        // Asking for a password that would be of no use is only a waste of time.
+        if locked > 0, files.count > 1 || refusal(of: files[0], by: tool) == nil {
             advice.append(Advice(kind: .locked, message: counted("app.advice.locked", locked)))
         }
         let documents = jobFiles.compactMap(\.document)

@@ -24,6 +24,15 @@ enum PageChange: Equatable {
     /// Everything as it was at the beginning.
     case reset
 
+    /// The pages it is about.
+    var pages: Set<Int> {
+        switch self {
+        case .insert(let new, _): Set(new.map(\.id))
+        case .remove(let ids), .move(let ids, _), .rotate(let ids, _): ids
+        case .reset: []
+        }
+    }
+
     func apply(to pages: [GridPage], original: [GridPage]) -> [GridPage] {
         switch self {
         case .insert(let new, let position):

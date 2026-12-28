@@ -92,6 +92,30 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(workspace.canRun)
     }
 
+    func testWhatIsUselessIsToldBeforeStarting() throws {
+        let service = FakeService()
+        service.documents["secret.pdf"] = FakeService.document(encrypted: true)
+        service.passwords["locked.pdf"] = "x"
+        service.broken = ["broken.pdf"]
+        func missing(_ id: String, _ names: String...) throws -> String? {
+            let workspace = try makeWorkspace(service)
+            workspace.add(names.map { URL(fileURLWithPath: "/files/\($0)") })
+            workspace.choose(try tool(id))
+            workspace.form?.set("new-password", .password(password: "new"))
+            XCTAssertEqual(workspace.canRun, workspace.whatIsMissing == nil)
+            return workspace.whatIsMissing
+        }
+        XCTAssertEqual(try missing("unlock", "plain.pdf"), text("error.not-protected"))
+        XCTAssertNil(try missing("unlock", "secret.pdf"))
+        XCTAssertNil(try missing("unlock", "locked.pdf"), "the password will be asked for")
+        XCTAssertEqual(try missing("protect", "secret.pdf"), text("error.already-protected"))
+        XCTAssertEqual(try missing("protect", "locked.pdf"), text("error.already-protected"))
+        XCTAssertNil(try missing("protect", "plain.pdf"))
+        XCTAssertNotNil(try missing("rotate", "broken.pdf"))
+        XCTAssertNil(try missing("repair", "broken.pdf"))
+        XCTAssertNil(try missing("unlock", "plain.pdf", "secret.pdf"), "one of them can be done")
+    }
+
     func testASignedFileIsToldBeforeTouchingIt() throws {
         let service = FakeService()
         service.documents["a.pdf"] = FakeService.document(signed: true)
