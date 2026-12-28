@@ -204,6 +204,34 @@ fn what_is_missing_is_told() {
 }
 
 #[test]
+fn an_option_still_empty_is_told_by_its_name() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Extract, &["a.pdf"]);
+    let pages = Some(text("app.needs.option", &["Pages"]));
+    assert_eq!(bench.desk.needs(), pages);
+    // What is wrong is told beside the field, and not twice.
+    bench.desk.type_option("pages", "9-");
+    assert!(bench.desk.options()[0].problem.is_some());
+    assert_eq!((bench.desk.needs(), bench.desk.can_run()), (None, false));
+    bench.desk.type_option("pages", " ");
+    assert_eq!(bench.desk.needs(), pages);
+    bench.desk.type_option("pages", "1");
+    assert_eq!((bench.desk.needs(), bench.desk.can_run()), (None, true));
+
+    bench.choose(ToolId::Protect);
+    let password = Some(text("app.needs.option", &["New password"]));
+    assert_eq!(bench.desk.needs(), password);
+    // Only what is shown: with "every so many pages" there is no range.
+    bench.choose(ToolId::Split);
+    assert_eq!(bench.desk.needs(), pages);
+    bench.desk.set_option("mode", "every");
+    assert!(bench.desk.can_run());
+    // First what the files lack.
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    bench.choose(ToolId::Protect);
+    assert_eq!(bench.desk.needs(), Some(text("app.needs.files", &[])));
+}
+
+#[test]
 fn what_is_useless_is_told_before_starting() {
     let missing = |tool, names: &[&str]| {
         let service = FakeService::with(&[("secret.pdf", encrypted())])

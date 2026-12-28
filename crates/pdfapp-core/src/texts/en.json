@@ -321,6 +321,8 @@
   "app.key.shift": "Shift",
   "app.key.delete": "Del",
   "app.key.enter": "Enter",
+  "app.needs.option": "Fill in “{0}” to start.",
+  "app.password.skip": "Skip This File",
 
   "cli.about": "PDF tools that work on your computer, without sending your files anywhere.",
   "cli.usage": "Usage:",

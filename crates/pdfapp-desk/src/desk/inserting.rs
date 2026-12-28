@@ -32,6 +32,8 @@ pub(super) struct Insertion {
     ready: Vec<FileId>,
     /// It is taking long enough to say it.
     is_slow: Arc<AtomicBool>,
+    /// The person does not want to be asked for more passwords.
+    leaves_locked: bool,
 }
 
 impl Insertion {
@@ -89,6 +91,7 @@ impl Desk {
             waiting,
             ready: Vec::new(),
             is_slow: is_slow.clone(),
+            leaves_locked: false,
         });
         let tell = move |desk: &mut Desk| {
             let now = desk.insertion.as_ref();
@@ -139,6 +142,21 @@ impl Desk {
         insertion.is_some_and(|one| one.is_slow.load(Ordering::Relaxed))
     }
 
+    pub(super) fn leave_out_locked(&mut self) {
+        if let Some(insertion) = &mut self.insertion {
+            insertion.leaves_locked = true;
+        }
+    }
+
+    /// Those found locked up to now, still to be asked for.
+    pub(super) fn locked_to_insert(&self) -> Vec<FileId> {
+        let waiting = self.insertion.iter().flat_map(|one| one.waiting.iter());
+        waiting
+            .filter(|id| self.items[id].state == State::Locked)
+            .copied()
+            .collect()
+    }
+
     /// Gives up the files being opened: the answers still to come find nobody.
     pub(super) fn stop_inserting(&mut self) {
         self.to_insert.clear();
@@ -163,8 +181,9 @@ impl Desk {
             let Some(&id) = insertion.waiting.front() else {
                 return self.end_insertion();
             };
-            // When the document is no longer on screen, nothing more is asked about it.
-            let is_wanted = self.is_for_this(insertion);
+            // When the document is no longer on screen, or the person has had enough, nothing
+            // more is asked.
+            let is_wanted = self.is_for_this(insertion) && !insertion.leaves_locked;
             match &self.items[&id].state {
                 State::Checking => return,
                 State::Locked if is_wanted => return self.ask_to_insert(id),

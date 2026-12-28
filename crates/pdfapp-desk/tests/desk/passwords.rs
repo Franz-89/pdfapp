@@ -69,6 +69,100 @@ fn starting_asks_for_the_passwords_one_after_the_other() {
     assert_eq!(bench.desk.stage(), Stage::Running);
 }
 
+const THREE: [&str; 3] = ["a.pdf", "b.pdf", "c.pdf"];
+
+fn three_locked(tool: ToolId) -> Bench {
+    let service =
+        FakeService::default().lock(&[("a.pdf", "one"), ("b.pdf", "two"), ("c.pdf", "three")]);
+    Bench::on(service, tool, &THREE)
+}
+
+#[test]
+fn a_file_can_be_skipped_and_the_others_go_on() {
+    let mut bench = three_locked(ToolId::Compress);
+    bench.start();
+    assert_eq!(bench.desk.passwords_after_this(), 2);
+    bench.desk.skip_password();
+    bench.settle();
+    assert_eq!(bench.desk.passwords_after_this(), 1);
+    bench.unlock("b.pdf", "two");
+    assert_eq!(asked(&bench), THREE.map(title));
+    assert_eq!(bench.desk.passwords_after_this(), 0);
+    bench.desk.skip_password();
+    bench.settle();
+    // The one that opens is enough. The results tell of the others.
+    assert_eq!(bench.desk.stage(), Stage::Running);
+    let inputs = bench.service.says().job.as_ref().unwrap().inputs.len();
+    assert_eq!(inputs, 3);
+
+    // Beside the results there is nothing to ask about the originals.
+    bench.done("b.pdf", &["b-compressed.pdf"]);
+    bench.finish(false);
+    bench.desk.ask_passwords();
+    assert_eq!(bench.desk.password_asked_for(), None);
+}
+
+#[test]
+fn a_file_that_does_not_open_is_no_reason_to_start_without_the_others() {
+    for (tool, stage) in [
+        (ToolId::Compress, Stage::Options),
+        (ToolId::Repair, Stage::Running),
+    ] {
+        let service = FakeService::default()
+            .lock(&[("a.pdf", "one")])
+            .breaks(&["b.pdf"]);
+        let mut bench = Bench::on(service, tool, &["a.pdf", "b.pdf"]);
+        bench.start();
+        bench.desk.skip_password();
+        assert_eq!(bench.desk.stage(), stage, "{tool}");
+    }
+}
+
+#[test]
+fn skipping_starts_nothing_that_cannot_be_done() {
+    // Nothing is left to do, or the result needs them all.
+    for (tool, password) in [(ToolId::Compress, None), (ToolId::Merge, Some("one"))] {
+        let mut bench = three_locked(tool);
+        bench.start();
+        match password {
+            Some(password) => bench.unlock("a.pdf", password),
+            None => bench.desk.skip_password(),
+        }
+        bench.desk.skip_password();
+        bench.desk.skip_password();
+        bench.settle();
+        assert_eq!(asked(&bench), THREE.map(title), "{tool}");
+        assert_eq!(bench.desk.password_asked_for(), None);
+        assert_eq!(bench.desk.stage(), Stage::Options, "{tool}");
+        // Starting again asks for them all again.
+        let next = if password.is_some() { "b.pdf" } else { "a.pdf" };
+        bench.start();
+        assert_eq!(bench.desk.password_asked_for(), Some(bench.id(next)));
+    }
+}
+
+#[test]
+fn stopping_the_questions_starts_nothing() {
+    let mut bench = three_locked(ToolId::Compress);
+    bench.start();
+    bench.unlock("a.pdf", "one");
+    bench.desk.stop_passwords();
+    bench.settle();
+    assert_eq!(bench.desk.password_asked_for(), None);
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    // Without starting, they go on in the same way.
+    bench.desk.ask_passwords();
+    bench.desk.skip_password();
+    assert_eq!(bench.desk.password_asked_for(), Some(bench.id("c.pdf")));
+    bench.desk.skip_password();
+    assert_eq!(bench.desk.password_asked_for(), None);
+    // One question alone has no next.
+    bench.desk.ask_password(bench.id("b.pdf"));
+    assert_eq!(bench.desk.passwords_after_this(), 0);
+    bench.desk.skip_password();
+    assert_eq!(bench.desk.password_asked_for(), None);
+}
+
 #[test]
 fn a_password_can_be_given_without_starting() {
     let service = FakeService::default().lock(&[("a.pdf", "one"), ("b.pdf", "two")]);

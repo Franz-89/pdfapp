@@ -108,9 +108,29 @@ impl Order {
 
 impl Desk {
     /// Starts the job. When some files are locked their passwords are asked for first, one
-    /// after the other: giving up on one leaves everything as it is.
+    /// after the other: giving up on one leaves everything as it is, and those
+    /// [skipped](Self::skip_password) are told among the results.
     pub fn start(&mut self) {
-        if self.can_run() && !self.ask_next(super::passwords::Purpose::Start) {
+        if self.can_run() && !self.ask_first(super::passwords::Purpose::Start) {
+            self.launch();
+        }
+    }
+
+    /// The next password, or the job when there are no more to ask for.
+    pub(super) fn go_on_starting(&mut self) {
+        if !self.can_run() || self.ask_next(super::passwords::Purpose::Start) {
+            return;
+        }
+        // Without one of the files nothing can be put together, and without any that opens there
+        // is nothing to do. To repair a file it does not have to open.
+        let is_repair = self.tool.is_some_and(|tool| tool.id == ToolId::Repair);
+        let is_of_use = |item: &Item| match item.state {
+            State::Locked => false,
+            State::Failed(_) => is_repair,
+            _ => true,
+        };
+        let has_use = self.those(&self.files).any(|(_, item)| is_of_use(item));
+        if self.locked_files().is_empty() || (!self.is_ordered() && has_use) {
             self.launch();
         }
     }
