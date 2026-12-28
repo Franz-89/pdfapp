@@ -61,6 +61,22 @@ fn the_files_of_the_package_have_the_name_and_the_identifier_of_the_code() {
 }
 
 #[test]
+fn the_package_installs_the_programs_under_the_names_of_the_code() {
+    has_lines(
+        &format!("linux/flatpak/{APP_ID}.yml"),
+        &[
+            format!("- install -Dm755 linux/target/release/{APP_NAME} /app/bin/{APP_NAME}"),
+            format!("- install -Dm755 target/release/{APP_NAME} /app/bin/{APP_NAME}-cli"),
+            format!("- install -Dm755 target/release/{APP_NAME}-worker /app/bin/{APP_NAME}-worker"),
+        ],
+    );
+    has_lines(
+        ".github/workflows/flatpak.yml",
+        &[format!("manifest-path: linux/flatpak/{APP_ID}.yml")],
+    );
+}
+
+#[test]
 fn the_package_has_the_pdfium_of_the_other_builds() {
     let manifest = read(&format!("linux/flatpak/{APP_ID}.yml"));
     let pinned = read("xtask/src/pdfium.rs");

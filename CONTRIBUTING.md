@@ -127,7 +127,11 @@ flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
 alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'   # in ~/.bashrc
 ```
 
-The sandbox has a `/tmp` of its own: files in the `/tmp` of the system cannot be reached.
+The sandbox keeps a few folders to itself, such as `/dev/shm`, `/etc` and `/usr`: the app and the
+command line say that they cannot see a file there, and refuse to save there. `/tmp` and `/var/tmp`
+are those of the computer. One thing they cannot tell: when the command line is started in such a
+folder and the sandbox has no folder of that name, such as `/var/log`, Flatpak starts it in the home
+instead, and relative paths are taken from there.
 
 To build it on a Linux with `flatpak` and `flatpak-builder`, from the root of the repository:
 

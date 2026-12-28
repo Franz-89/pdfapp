@@ -19,6 +19,11 @@ finish-args:
   # A result is written beside its original, wherever that is. With access to single files only,
   # the portal shows each one alone in a folder of its own, where nothing can be saved.
   - --filesystem=host
+  # "host" leaves these out, and people do keep files in them: without them a result saved there
+  # would stay inside the sandbox. What the sandbox still keeps to itself, such as /dev/shm, is
+  # refused by the app and the command line (crates/pdfapp-core/src/sandbox.rs).
+  - --filesystem=/tmp
+  - --filesystem=/var/tmp
   # "Show in File Manager" with the results selected.
   - --talk-name=org.freedesktop.FileManager1
 modules:

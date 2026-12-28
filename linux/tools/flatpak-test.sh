@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs a bundle of the Flatpak for this user and tests it on a screen without a monitor (Xvfb),
 # with a session bus of its own and the real portals. Meant for a throwaway machine, such as that of
-# CI: it installs the app and writes in the home.
+# CI: it installs the app, writes in the home and, with sudo, in /var/cache.
 #   flatpak-test.sh pdfapp.flatpak
 # Needs flatpak, the portals with their GTK backend, Xvfb, xprop, xdotool, ImageMagick, pyatspi,
 # desktop-file-validate, appstreamcli and what `check.sh build` needs. PDFAPP_PAPERS names an
@@ -21,8 +21,8 @@ desktop-file-validate "$root/linux/data/$PDFAPP_ID.desktop"
 appstreamcli validate --no-net "$root/linux/data/$PDFAPP_ID.metainfo.xml"
 
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user --noninteractive --or-update flathub "$bundle" 2>/dev/null ||
-    flatpak install --user --noninteractive --reinstall "$bundle"
+# --reinstall: also over a bundle of the same version installed before.
+flatpak install --user --noninteractive --reinstall --bundle "$bundle"
 
 if [ -z "${PDFAPP_PAPERS:-}" ]; then
     cargo build --quiet --locked --manifest-path "$root/linux/Cargo.toml" \
