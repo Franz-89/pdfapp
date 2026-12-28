@@ -3,7 +3,7 @@
 use pdfapp_core::PdfError;
 use qpdf::{QPdf, QPdfObjectLike};
 
-use super::{Image, check_size, color_space, damaged, stream, unsupported};
+use super::{Image, Shape, check_size, color_space, damaged, stream, unsupported};
 
 /// What the headers of a JPEG say.
 #[derive(Default)]
@@ -21,6 +21,15 @@ pub(super) struct Header {
 }
 
 impl Header {
+    pub fn shape(&self) -> Shape {
+        Shape {
+            width: self.width,
+            height: self.height,
+            orientation: self.exif.orientation.unwrap_or(1),
+            dpi: self.jfif_dpi.or(self.exif.dpi),
+        }
+    }
+
     pub fn profile(&self) -> Vec<u8> {
         let mut pieces: Vec<_> = self.pieces.iter().collect();
         pieces.sort_by_key(|(number, _)| *number);
@@ -61,10 +70,7 @@ pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
 
     Ok(Image {
         xobject: xobject.as_object().clone(),
-        width: header.width,
-        height: header.height,
-        orientation: header.exif.orientation.unwrap_or(1),
-        dpi: header.jfif_dpi.or(header.exif.dpi),
+        shape: header.shape(),
     })
 }
 

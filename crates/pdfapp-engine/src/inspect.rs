@@ -8,12 +8,8 @@ use crate::{damage, images, open};
 /// An image, by its name, is a document with one page of its shape.
 pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
     if images::is_image(input) {
-        let pdf = images::as_document(input)?;
         return Ok(DocInfo {
-            pages: document::pages(&pdf)?
-                .iter()
-                .map(document::displayed_size)
-                .collect(),
+            pages: vec![images::size_as_document(input)?],
             encrypted: false,
             restricted: false,
             damaged: false,

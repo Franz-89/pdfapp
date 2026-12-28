@@ -63,3 +63,17 @@ fn the_name_decides_what_a_file_is_opened_as() {
     assert_eq!(code(cut.clone()), ErrorCode::DamagedImage);
     assert!(Renderer::new().render(&cut, 0, 100).is_err());
 }
+
+/// Unpacking all the pixels of a large one only to know its size would take seconds.
+#[test]
+fn the_size_of_a_png_is_known_from_its_start() {
+    let bench = Bench::new();
+    let row = |x: u32, y: u32| vec![(x * 7 % 251) as u16, (y * 13 % 251) as u16, 9];
+    let whole = Png::new(600, 200, png::ColorType::Rgb, 8)
+        .pixels(row)
+        .build();
+    let cut = bench.file("cut.png", &whole[..whole.len() / 2]);
+    let size = inspect(&cut).unwrap().pages[0];
+    assert_eq!((size.width, size.height), (450.0, 150.0));
+    assert!(Renderer::new().render(&cut, 0, 100).is_err());
+}
