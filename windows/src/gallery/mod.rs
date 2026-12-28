@@ -274,7 +274,10 @@ impl App for Gallery {
     }
 
     fn handle(&mut self, event: Event) {
-        self.heard = (self.heard.0 + 1, format!("{event:?}"));
+        // That happens by itself.
+        if !matches!(event, Event::CameToFront) {
+            self.heard = (self.heard.0 + 1, format!("{event:?}"));
+        }
         let number = |id: &str| id.rsplit('.').next().and_then(|n| n.parse().ok());
         match event {
             Event::Pressed(id) if id.as_str() == "live.button" => {

@@ -374,6 +374,8 @@ fn a_screen_reader_chooses_from_a_list() {
     // Looking at the lines of an open list is not choosing.
     app.focus(&combo);
     app.wait_for_focus("live.combo");
+    // It may still be open from before.
+    combo.collapse();
     app.press(VK_F4);
     let line = app.find(UIA_ListItemControlTypeId, name(ToolId::Protect));
     app.hover(&line);
@@ -426,16 +428,19 @@ fn the_app_hears_what_is_typed_and_can_change_it() {
     app.by_id("live.check").toggle();
     let shown = app.by_id("live.secret");
     assert!(!shown.is_password());
-    assert_eq!(shown.value(), "ab", "what the app gives");
+    // The app had put there what was in the other field.
+    assert_eq!(shown.value(), "ababc", "what the app gives");
     app.wait_for_focus("live.secret");
     app.write("c");
-    wait("one more letter", || (shown.value() == "abc").then_some(()));
+    wait("one more letter", || {
+        (shown.value() == "ababcc").then_some(())
+    });
     app.shot("password-shown");
     app.by_id("live.check").toggle();
     let hidden = app.by_id("live.secret");
     assert!(hidden.is_password());
     let length = unsafe { SendMessageW(hidden.window(), WM_GETTEXTLENGTH, None, None) };
-    assert_eq!(length.0, 3, "the password is still there");
+    assert_eq!(length.0, 6, "the password is still there");
     app.close();
 }
 

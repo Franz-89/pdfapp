@@ -347,6 +347,8 @@ impl Native {
                     Some(LPARAM(moved(end) as isize)),
                 );
                 SendMessageW(self.window, EM_SCROLLCARET, None, None);
+            } else {
+                self.go_to_end();
             }
         }
     }

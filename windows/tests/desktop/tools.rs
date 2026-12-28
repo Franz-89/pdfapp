@@ -42,8 +42,11 @@ fn run(app: &App, folder: &Folder) -> Vec<PathBuf> {
     made
 }
 
+/// In the order of the pages, whatever the names of the files are.
 fn all_labels(files: &[PathBuf]) -> Vec<Vec<String>> {
-    files.iter().map(|file| labels(file, None)).collect()
+    let mut all: Vec<Vec<String>> = files.iter().map(|file| labels(file, None)).collect();
+    all.sort();
+    all
 }
 
 #[test]

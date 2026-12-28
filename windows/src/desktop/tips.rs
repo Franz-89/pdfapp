@@ -1,12 +1,15 @@
 //! The words that appear when the pointer stays on something.
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::{
     SetWindowTheme, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_POP,
-    TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+    TTM_RELAYEVENT, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX,
+    TTTOOLINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, SendMessageW, WINDOW_STYLE, WS_EX_TOPMOST, WS_POPUP,
+    CW_USEDEFAULT, CreateWindowExW, GetCursorPos, MSG, SendMessageW, WINDOW_STYLE, WM_MOUSEMOVE,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -80,6 +83,25 @@ impl Tips {
         unsafe { SendMessageW(self.window, message, None, Some(LPARAM(tool))) };
     }
 
+    /// The pointer may stay still from now on: the time that it waits starts here.
+    fn tell_pointer(&self) {
+        let mut at = POINT::default();
+        // SAFETY: windows of ours, and a structure that lives longer than the message.
+        unsafe {
+            let _ = GetCursorPos(&mut at);
+            let _ = ScreenToClient(self.parent, &mut at);
+            let place = (at.y as u32 & 0xFFFF) << 16 | (at.x as u32 & 0xFFFF);
+            let moved = MSG {
+                hwnd: self.parent,
+                message: WM_MOUSEMOVE,
+                lParam: LPARAM(place as isize),
+                ..Default::default()
+            };
+            let moved = LPARAM(std::ptr::from_ref(&moved) as isize);
+            SendMessageW(self.window, TTM_RELAYEVENT, None, Some(moved));
+        }
+    }
+
     pub fn show(&mut self, tip: Option<(Id, String, Rect)>, scale: f32) {
         if tip == self.shown {
             return;
@@ -115,5 +137,8 @@ impl Tips {
         }
         self.send(TTM_NEWTOOLRECTW, &mut self.tool(place));
         self.send(TTM_UPDATETIPTEXTW, &mut self.tool(place));
+        if self.shown.is_some() {
+            self.tell_pointer();
+        }
     }
 }

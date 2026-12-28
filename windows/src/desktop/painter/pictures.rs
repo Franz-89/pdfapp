@@ -177,7 +177,7 @@ impl Canvas<'_> {
             return;
         }
         const BLACK: Color = rgb(0x000000);
-        let opacity = if self.palette.is_dark { 0.05 } else { 0.012 };
+        let opacity = if self.palette.is_dark { 0.05 } else { 0.009 };
         self.with_opacity(opacity * strength, |canvas| {
             for grow in 1..=7 {
                 let around = place.inset(-(grow as f32));

@@ -63,7 +63,8 @@ fn walk(desktop: &Desktop, lang: Lang, look: &str, prepare: impl Fn(&App)) {
     let files = app.files();
     app.click(&files[1]);
     shot(&app, "files");
-    app.use_it("tool.merge");
+    // What is used with the mouse has the keyboard, and gives it to the first option.
+    app.click(&app.by_id("tool.merge"));
     app.wait_for_focus("option.new-password");
     shot(&app, "merge");
     app.use_it("notes.unlock");

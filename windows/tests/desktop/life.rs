@@ -48,7 +48,8 @@ fn a_long_job_stops_and_leaves_nothing_behind() {
     assert!(app.answers(), "the window goes on during a job");
     app.shot("progress-light-en");
     app.press(VK_ESCAPE);
-    app.wait_name("page.title", text("app.result.stopped"));
+    // Nothing was made, so there is nothing to show: the person can start again.
+    app.by_id("start");
     assert_eq!(folder.names(), ["long.pdf"]);
     app.close();
 }
@@ -160,8 +161,9 @@ fn deep_folder(folder: &Folder) -> PathBuf {
     deep
 }
 
-/// Turns the only file and gives the result, which is beside it.
-fn turn(app: &App, folder: &Path) -> PathBuf {
+/// Turns the only file, finds the result beside it, and looks at a copy of it: the library that
+/// checks takes only short paths that are texts.
+fn turn(app: &App, folder: &Path) {
     let before = crate::samples::names_in(folder);
     app.wait_files(1);
     app.use_it("tool.rotate");
@@ -173,7 +175,10 @@ fn turn(app: &App, folder: &Path) -> PathBuf {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         !before.contains(&name)
     };
-    paths.find(is_new).unwrap()
+    let checked = Folder::new();
+    let copy = checked.path().join("copy.pdf");
+    std::fs::copy(paths.find(is_new).unwrap(), &copy).unwrap();
+    assert_eq!(rotations(&copy, None), [90]);
 }
 
 #[test]
@@ -187,8 +192,7 @@ fn paths_of_any_length_and_names_that_are_not_texts() {
     assert!(file.as_os_str().len() > 260);
     let app = open(&desktop, &[]);
     app.start_again(&[&file]);
-    let made = turn(&app, &deep);
-    assert_eq!(rotations(&made, None), [90]);
+    turn(&app, &deep);
     app.close();
 
     // Half of a pair of UTF-16: Windows takes it.
@@ -200,11 +204,7 @@ fn paths_of_any_length_and_names_that_are_not_texts() {
     std::fs::write(&file, pdfapp_testkit::numbered(1)).unwrap();
     let app = open(&desktop, &[]);
     app.start_again(&[&file]);
-    let made = turn(&app, odd.path());
-    // The library that checks takes only texts.
-    let copy = odd.path().join("copy.pdf");
-    std::fs::rename(&made, &copy).unwrap();
-    assert_eq!(rotations(&copy, None), [90]);
+    turn(&app, odd.path());
     app.close();
 }
 

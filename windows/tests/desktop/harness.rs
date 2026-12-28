@@ -253,7 +253,7 @@ impl App<'_> {
         let last = RefCell::new(String::new());
         wait(&format!("{id} to be {name:?}"), || {
             let now = self.look(id)?.name();
-            if last.replace(now.clone()) != now {
+            if now != name && last.replace(now.clone()) != now {
                 println!("{id} is {now:?}, not {name:?} yet");
             }
             (now == name).then_some(())

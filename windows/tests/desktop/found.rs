@@ -25,6 +25,11 @@ impl Found {
         unsafe { pattern.Expand() }.unwrap();
     }
 
+    pub fn collapse(&self) {
+        let pattern: IUIAutomationExpandCollapsePattern = self.pattern(UIA_ExpandCollapsePatternId);
+        unsafe { pattern.Collapse() }.unwrap();
+    }
+
     pub fn scroll_to_percent(&self, percent: f64) {
         let pattern: IUIAutomationScrollPattern = self.pattern(UIA_ScrollPatternId);
         // The first is horizontal: leave it.

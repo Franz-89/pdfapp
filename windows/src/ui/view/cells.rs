@@ -58,6 +58,9 @@ impl View {
         };
         let own = item.element().map(Element::id);
         let is_wanted = |id: Option<&Id>| id.is_some() && (id == own || id == Some(cell.id()));
+        if self.is_dragging() {
+            return false;
+        }
         is_wanted(self.hover.as_ref())
             || (self.by_keyboard && is_wanted(self.focus()))
             || self.is_chosen(cell.id())
