@@ -285,6 +285,22 @@ class Pages(Case):
             ["a8", "a4", "a5", "a6", "a1", "a2", "a3", "a7"],
         )
 
+    def test_a_page_just_clicked_can_be_dragged_at_once(self):
+        app = self.organize(self.make("named", "a.pdf", 8))
+        x, y, _, _ = app.place(app.page(2))
+        end_x, end_y, _, _ = app.place(app.page(7))
+        # The two presses are as near as those of a double click.
+        app.click_page(2)
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, 1, 3, 4, 5, 6, 2, 7, 8))
+        # Return on a page does nothing: it is the button of the panel that starts.
+        app.key("Return")
+        app.select_settles(6)
+        self.assertTrue(app.can_press("tool.organize.name"))
+        self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
     def test_with_ctrl_the_pointer_copies(self):
         app = self.organize(self.make("named", "a.pdf", 3))
         x, y, _, _ = app.place(app.page(1))
