@@ -5,7 +5,7 @@ more, like the websites that do these jobs, without giving your documents to any
 
 The name "pdfapp" is provisional and will change before the first release.
 
-**Status: in development.** There are no downloads yet: to use it you build it yourself. All the
+**Status: in development.** There are no releases yet: to use it you build it yourself. All the
 tools below work from the command line on macOS, Windows and Linux. There is also a native app for
 the Mac. Windows and Linux have only the command line and the shared core for now; their apps come
 later.
@@ -35,7 +35,97 @@ Originals are never changed or overwritten. A result is a new file next to the o
 `document-rotated.pdf`, or in the folder you choose. Passwords are never taken as arguments and
 are not stored.
 
-## Build and use the command line
+## The command line
+
+The program is `pdfapp`. It does all the tools above, on macOS, Windows and Linux, from a terminal
+or from a script.
+
+### Install it
+
+**With the Mac app.** Move the app to Applications, open it and choose **Install Command Line
+Tool…** in the app menu. It makes `/usr/local/bin/pdfapp` point to the program inside the app. When
+only an administrator can write there, it shows the command to copy and run in Terminal: the app
+never asks for your password. The same menu item removes it. It does not touch a `pdfapp` that
+something else put there.
+
+**With the Flatpak** (the Linux app package, x86_64 and ARM64; CONTRIBUTING.md says how to get
+one). The command is in the package as `pdfapp-cli`, because `pdfapp` is the app. It takes paths
+from the folder it is started in and writes the results beside the originals. The alias, in
+`~/.bashrc`, gives it the usual name:
+
+```sh
+flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
+alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'
+```
+
+The package has a `/tmp` of its own: files in the `/tmp` of the system cannot be reached.
+
+**With the archive of the command line alone**, `pdfapp-cli-<version>-<system>-<processor>`
+(`.tar.gz` for macOS and Linux, `.zip` for Windows). There are no releases to download yet: the
+archives are made by the "Command line archives" workflow, or by `cargo xtask cli-archive` on the
+system they are for. Unpack it where you like and keep its files together: the program needs the
+worker and PDFium beside it.
+
+- **macOS** (Apple Silicon and Intel, macOS 14 or later): the programs are not notarized by Apple,
+  so macOS blocks them when they were downloaded. If you trust where the archive comes from, remove
+  the mark of the download, then link the program into a folder of your `PATH`:
+
+  ```sh
+  xattr -dr com.apple.quarantine pdfapp-cli-0.1.0-macos-universal
+  sudo mkdir -p /usr/local/bin
+  sudo ln -s "$PWD/pdfapp-cli-0.1.0-macos-universal/pdfapp" /usr/local/bin/pdfapp
+  ```
+
+- **Linux** (x86_64 and ARM, with glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and
+  newer). `~/.local/bin` must be in your `PATH`:
+
+  ```sh
+  mkdir -p ~/.local/bin
+  ln -s "$PWD/pdfapp-cli-0.1.0-linux-x86_64/pdfapp" ~/.local/bin/pdfapp
+  ```
+
+- **Windows** (x64 and ARM): add the unpacked folder to your `PATH`, in Settings, "Edit
+  environment variables for your account", `Path`, New. Then open a new terminal. Nothing else to
+  install.
+
+### Use it
+
+```sh
+pdfapp merge cover.pdf report.pdf photo.jpg          # one PDF, in this order
+pdfapp split --mode every --every 10 book.pdf        # files of ten pages each
+pdfapp organize --pages "3, 1-2r90" document.pdf     # page 3 first, then 1 and 2 turned
+pdfapp compress --level strong --output small -- *.pdf # all of them, into a folder that exists
+pdfapp protect contract.pdf                          # asks for the new password, twice
+pdfapp rotate --angle 180 -- -draft.pdf              # a name that starts with a hyphen
+```
+
+In a script:
+
+```sh
+# The password on the standard input, never among the arguments.
+printf '%s\n' "$PASSWORD" | pdfapp unlock --password-stdin locked.pdf
+
+# The outcome of each file for another program; here with jq.
+pdfapp compress --json -- *.pdf | jq -r '.files[] | select(.error == null) | .outputs[]'
+
+# The exit code says how it went.
+if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
+```
+
+- With `*`, write `--` first: a file whose name starts with `-` would be taken for an option. The
+  program refuses such a name without it.
+- `pdfapp --help` lists the tools, `pdfapp compress --help` the options of one.
+- A result is a new file next to the original, or in the folder given with `--output`.
+- `--json` prints the outcome of each file, with the codes of errors and notices.
+- A password is asked on the terminal, or read with `--password-stdin`. A new one, for `protect`,
+  with `--new-password-stdin`.
+- The progress is shown only on a terminal. In a pipe there are only results, and errors on the
+  standard error.
+- `--lang en` or `--lang it` chooses the language; without it, that of the system.
+- The exit code is 0 when everything is done, 1 when at least one file failed, 2 for a mistake in
+  the command, 130 when cancelled.
+
+## Build it
 
 You need [Rust](https://rustup.rs/) and a C++ compiler (the Xcode command line tools, the Visual
 Studio Build Tools or GCC). The Rust version is pinned in `rust-toolchain.toml`.
@@ -43,26 +133,11 @@ Studio Build Tools or GCC). The Rust version is pinned in `rust-toolchain.toml`.
 ```sh
 cargo xtask fetch-pdfium            # once: downloads PDFium, the library that draws pages
 cargo build --release --workspace
+cargo xtask cli-archive             # the archive for this system, in target/dist
 ```
 
-The program is `target/release/pdfapp`. It needs `pdfapp-worker` beside it and finds PDFium in
-`vendor/pdfium`, so run it from this folder's build.
-
-```sh
-target/release/pdfapp merge first.pdf second.pdf photo.jpg
-target/release/pdfapp split --mode every --every 10 book.pdf
-target/release/pdfapp organize --pages "3, 1-2r90" document.pdf
-target/release/pdfapp compress --level strong --output small/ *.pdf
-target/release/pdfapp protect document.pdf        # asks for the new password
-```
-
-- `pdfapp --help` lists the tools, `pdfapp compress --help` the options of one.
-- `--output DIR` puts the results in another folder.
-- `--json` prints the outcome of each file for other programs.
-- A password is asked on the terminal, or read with `--password-stdin`.
-- `--lang en` or `--lang it` chooses the language; without it, that of the system.
-- The exit code is 0 when everything is done, 1 when at least one file failed, 2 for a mistake in
-  the command, 130 when cancelled.
+The command line built this way is `target/release/pdfapp`. It needs `pdfapp-worker` beside it and
+finds PDFium in `vendor/pdfium`. The archive needs Python 3, for the licence texts.
 
 ## The Mac app
 
@@ -100,8 +175,8 @@ Privacy & Security, with "Open Anyway".
   notice.
 - **Extracting images** skips pictures written inside a page's drawing instructions. HEIC photos
   are accepted by the Mac app, not by the command line.
-- **Not tried** on a real Intel Mac, on macOS 14, or on Windows and Linux with ARM processors.
-  On Windows and Linux only the automatic tests have run.
+- **Not tried** on a real Intel Mac or on macOS 14. On Windows and Linux only the automatic tests
+  have run; with ARM processors they cover the command line, not every tool.
 
 ## How it is made
 
@@ -135,6 +210,6 @@ The code is [0BSD](LICENSE): do what you want with it, no conditions.
 
 What the programs are built from has its own permissive licences, which ask for their texts to
 travel with the program. `cargo xtask licenses` (it needs Python 3) collects those of the command
-line and the worker into `target/licenses`; the Mac app carries its own set inside it, and also
+line and the worker into `target/licenses`, and the archives carry them; the Mac app carries its own set inside it, and also
 contains [UniFFI](https://github.com/mozilla/uniffi-rs), under the MPL. This software is based in
 part on the work of the Independent JPEG Group.

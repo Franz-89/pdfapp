@@ -84,6 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Menu
 
+    @objc func installCommandLine(_ sender: Any?) {
+        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last ?? openWindow()
+        guard let window = front.window, window.attachedSheet == nil else { return NSSound.beep() }
+        window.makeKeyAndOrderFront(nil)
+        CommandLineSheet.show(.bundled(name: appName()), over: window)
+    }
+
     /// The licenses of what is inside the app.
     @objc func showLicenses(_ sender: Any?) {
         // The list is selected among the folders with the texts, because it says which is which.

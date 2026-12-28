@@ -1,0 +1,62 @@
+name: Command line archives
+
+# The archives with the command line alone: made on every system and processor, then used from
+# another machine that has nothing of the repository. They take five release builds, so they do not
+# run on every push of every branch. They run on a pull request that touches how the command line
+# is made and packaged; on the branches that pull requests are merged into, for any change to what
+# is inside, the engine and the texts too; and on demand, with "Run workflow".
+on:
+  pull_request:
+    paths:
+      - 'crates/pdfapp-cli/**'
+      - 'crates/pdfapp-worker/**'
+      - 'crates/pdfapp-core/src/engine/**'
+      - 'xtask/**'
+      - 'macos/tools/collect-licenses.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/cli*.yml'
+  push:
+    branches: [main, master, initial-development]
+    paths:
+      - 'crates/**'
+      - 'xtask/**'
+      - 'macos/tools/collect-licenses.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/cli*.yml'
+      - '!**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # One run of cli-system.yml for each system: none waits for the machines of the others.
+  system:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-universal, build: macos-latest, use: macos-latest }
+          # Linux is built on the oldest system it has to run on: a program asks for at least
+          # the glibc it was built with.
+          - { name: linux-x86_64, build: ubuntu-22.04, use: ubuntu-latest, images: 'debian:12 ubuntu:22.04 fedora:45' }
+          - { name: linux-aarch64, build: ubuntu-22.04-arm, use: ubuntu-24.04-arm, images: 'debian:12 ubuntu:22.04 fedora:45' }
+          - { name: windows-x64, build: windows-latest, use: windows-latest }
+          - { name: windows-arm64, build: windows-11-arm, use: windows-11-arm }
+    uses: ./.github/workflows/cli-system.yml
+    with:
+      name: ${{ matrix.name }}
+      build: ${{ matrix.build }}
+      use: ${{ matrix.use }}
+      images: ${{ matrix.images }}

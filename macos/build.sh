@@ -52,6 +52,7 @@ export CARGO_ENCODED_RUSTFLAGS CC_SHELL_ESCAPED_FLAGS=1 CFLAGS="$c_flags" CXXFLA
 
 # --- Rust
 workers=()
+clis=()
 swift_archs=()
 for arch in $archs; do
   case "$arch" in
@@ -59,8 +60,9 @@ for arch in $archs; do
     x86_64) target=x86_64-apple-darwin ;;
     *) echo "unknown processor: $arch" >&2; exit 2 ;;
   esac
-  (cd "$root" && cargo build --release --locked -j "$jobs" -p pdfapp-worker --target "$target")
+  (cd "$root" && cargo build --release --locked -j "$jobs" -p pdfapp-worker -p pdfapp-cli --target "$target")
   workers+=("$root/target/$target/release/pdfapp-worker")
+  clis+=("$root/target/$target/release/pdfapp")
   swift_archs+=(--arch "$arch")
 done
 if [ "${#workers[@]}" -gt 1 ]; then "$here/ffi/generate-swift.sh" --release --universal
@@ -75,9 +77,11 @@ program="$(swift build -c "$profile" ${swift_archs[@]+"${swift_archs[@]}"} --sho
 # --- Bundle
 app="$here/build/$name.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$program" "$app/Contents/MacOS/$name"
 lipo -create "${workers[@]}" -output "$app/Contents/MacOS/pdfapp-worker"
+# The command line. Not in MacOS: its name and that of the app can differ only in the case, which Mac disks ignore.
+lipo -create "${clis[@]}" -output "$app/Contents/Helpers/$name"
 cp "$root/vendor/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/"
 sed -e "s/@NAME@/$name/g" -e "s/@VERSION@/$version/g" Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
@@ -117,6 +121,7 @@ fi
 # From the inside out. "-" is a signature without an identity: Apple Silicon refuses programs without any.
 codesign --force --sign - "$app/Contents/Frameworks/libpdfium.dylib"
 codesign --force --sign - "$app/Contents/MacOS/pdfapp-worker"
+codesign --force --sign - "$app/Contents/Helpers/$name"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 echo "== $app ($(lipo -archs "$app/Contents/MacOS/$name"))"
