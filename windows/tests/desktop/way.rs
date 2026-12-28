@@ -73,10 +73,13 @@ fn the_whole_way(lang: Lang) {
     narrator.read_all("the empty desk");
 
     narrator.chapter("Files are added");
-    narrator.tab_to("desk.choose", false);
+    // Before any key: or only the name of the window would be heard.
+    narrator.wait_said(text("app.action.choose-files"));
     narrator.press(VK_RETURN);
     app.answer_dialog_with_keys(&lease);
     app.wait_files(1);
+    // The button is gone: what came in its place has the keyboard.
+    app.wait_for_focus(&app.files()[0].id());
     narrator.press_with(&CTRL, VK_O);
     app.answer_dialog_with_keys(&payslip);
     let files = app.wait_files(2);
@@ -86,19 +89,22 @@ fn the_whole_way(lang: Lang) {
             .contains(text("app.file.locked"))
             .then_some(())
     });
-    narrator.tab_to(&files[0].id(), false);
+    app.wait_for_focus(&files[0].id());
     narrator.press(VK_RIGHT);
     narrator.wait_for_focus(&files[1].id());
-    narrator.press_with(&MOVE, VK_LEFT);
-    wait("another order", || {
-        (app.files()[0].id() == files[1].id()).then_some(())
-    });
     narrator.read_all("two files");
 
     narrator.chapter("A tool is found by its name, with a password to set");
     search(&narrator, lang, ToolId::Merge);
     narrator.wait_for_focus("option.new-password");
     narrator.read_all("the options of Merge");
+    narrator.tab_to(&files[1].id(), true);
+    narrator.press_with(&MOVE, VK_LEFT);
+    wait("another order", || {
+        (app.files()[0].id() == files[1].id()).then_some(())
+    });
+    narrator.press_with(&MOVE, VK_RIGHT);
+    narrator.tab_to("option.new-password", false);
     narrator.write("abc");
     narrator.press(VK_TAB);
     narrator.wait_for_focus("show.new-password");
