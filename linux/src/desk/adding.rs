@@ -43,7 +43,9 @@ impl Adding {
     }
 
     pub fn refresh(self: &Rc<Self>) {
-        let is_adding = self.session.read(|desk| desk.is_adding());
+        let is_adding = self
+            .session
+            .read(|desk| desk.is_adding() || desk.is_inserting());
         if !is_adding && !self.session.is_expecting_files() {
             self.root.set_visible(false);
             if let Some(waiting) = self.waiting.take() {

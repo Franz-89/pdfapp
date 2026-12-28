@@ -277,10 +277,8 @@ impl Desk {
                 Some(named(self, "app.pages.delete"))
             }
             PageCommand::Earlier | PageCommand::Later => {
-                self.edit_pages(|editor| editor.shift(ids, command == PageCommand::Later));
-                let pages = self.page_editor()?.pages();
-                let position = pages.iter().position(|page| ids.contains(&page.id))?;
-                Some(self.position_in_words(position, pages.len()))
+                let by = if command == PageCommand::Later { 1 } else { -1 };
+                self.shift_pages(ids, by)
             }
             PageCommand::Reset => {
                 self.edit_pages(PageEditor::reset);
@@ -293,6 +291,29 @@ impl Desk {
             }
             PageCommand::Insert => None,
         }
+    }
+
+    /// Moves some pages, together, some places later, or earlier when it is negative, such as by
+    /// as many as there are in a row. Gives what to say to who listens.
+    pub fn shift_pages(&mut self, ids: &BTreeSet<PageId>, by: isize) -> Option<String> {
+        self.edit_pages(|editor| editor.shift(ids, by));
+        self.place_of_pages(ids)
+    }
+
+    /// Moves some pages, together, before the one that is now at `position`, as when they are
+    /// dropped there. Gives what to say to who listens.
+    pub fn move_pages(&mut self, ids: &BTreeSet<PageId>, position: usize) -> Option<String> {
+        self.edit_pages(|editor| editor.move_to(ids, position));
+        self.place_of_pages(ids)
+    }
+
+    fn place_of_pages(&self, ids: &BTreeSet<PageId>) -> Option<String> {
+        let pages = self
+            .page_editor()
+            .filter(|_| self.stage == Stage::Options)?;
+        let pages = pages.pages();
+        let position = pages.iter().position(|page| ids.contains(&page.id))?;
+        Some(self.position_in_words(position, pages.len()))
     }
 
     /// The pages to select in the grid: those chosen for the tool or, when a document is put

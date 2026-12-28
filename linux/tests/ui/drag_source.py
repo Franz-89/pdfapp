@@ -14,9 +14,10 @@ def main():
     files = [Gio.File.new_for_path(path) for path in sys.argv[1:]]
     label = Gtk.Label(label="Drag me")
     source = Gtk.DragSource(actions=Gdk.DragAction.COPY)
-    content = Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_list(files))
-    source.connect("prepare", lambda *_: content)
-    label.add_controller(source)
+    if files:
+        content = Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_list(files))
+        source.connect("prepare", lambda *_: content)
+        label.add_controller(source)
     window = Gtk.Window(title="Other program", child=label, decorated=False)
     window.set_default_size(200, 200)
     window.present()

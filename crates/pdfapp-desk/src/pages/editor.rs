@@ -93,10 +93,11 @@ impl PageEditor {
         self.perform(change, "app.pages.move", ids.clone());
     }
 
-    /// Moves some pages, together, one place before or after where they are.
-    pub fn shift(&mut self, ids: &BTreeSet<PageId>, later: bool) {
+    /// Moves some pages, together, some places after where they are, or before when it is
+    /// negative: one place, or as many as there are in a row.
+    pub fn shift(&mut self, ids: &BTreeSet<PageId>, by: isize) {
         let is_moved = self.pages().iter().map(|page| ids.contains(&page.id));
-        if let Some(position) = shifted(is_moved, later) {
+        if let Some(position) = shifted(is_moved, by) {
             self.move_to(ids, position);
         }
     }
@@ -207,18 +208,18 @@ fn has_many_sources(pages: &[GridPage]) -> bool {
     pages.iter().any(|page| page.source != pages[0].source)
 }
 
-/// Where to move what is marked so that it goes one place earlier or later.
+/// Where to move what is marked so that it goes some places later, or earlier.
 pub(crate) fn shifted(
     is_moved: impl DoubleEndedIterator<Item = bool> + ExactSizeIterator + Clone,
-    later: bool,
+    by: isize,
 ) -> Option<usize> {
     let count = is_moved.len();
     let first = is_moved.clone().position(|moved| moved)?;
     let last = is_moved.clone().rposition(|moved| moved)?;
-    Some(if later {
-        (last + 2).min(count)
+    Some(if by > 0 {
+        (last + 1).saturating_add_signed(by).min(count)
     } else {
-        first.saturating_sub(1)
+        first.saturating_add_signed(by)
     })
 }
 
@@ -236,10 +237,12 @@ mod tests {
         let mut editor = PageEditor::new(&[(FileId(1), 3)]);
         let first: BTreeSet<_> = [PageId(0)].into();
         assert!(!editor.is_worth_saving());
-        editor.shift(&first, true);
+        editor.shift(&first, 2);
+        assert_eq!(order(&editor), "01 02 00");
+        editor.shift(&first, -1);
         assert_eq!(order(&editor), "01 00 02");
-        editor.shift(&first, false);
-        editor.shift(&first, false);
+        editor.shift(&first, -5);
+        editor.shift(&first, -1);
         assert_eq!(order(&editor), "00 01 02", "it is already the first");
         editor.duplicate(&first, None);
         assert_eq!(order(&editor), "00 00 01 02");

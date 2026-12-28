@@ -58,49 +58,6 @@ pub fn fit(count: usize, (width, height): (i32, i32), aspect: f64, words: i32, t
     }
 }
 
-/// Where a document is on the desk now.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Place {
-    pub index: u32,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-/// A space between two documents, or at an end of a row.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gap {
-    /// From 0, before the first document.
-    pub index: u32,
-    pub x: f32,
-    pub y: f32,
-    pub height: f32,
-}
-
-/// The gap nearest to a point, among the documents in sight.
-pub fn gap(places: &[Place], x: f32, y: f32) -> Option<Gap> {
-    let distance = |from: f32, length: f32, to: f32| (from - to).max(to - from - length).max(0.0);
-    // The row first: a point beside the last document is about its row.
-    let nearest = places.iter().min_by(|a, b| {
-        let key = |place: &Place| {
-            (
-                distance(place.y, place.height, y),
-                distance(place.x, place.width, x),
-            )
-        };
-        let (a, b) = (key(a), key(b));
-        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-    })?;
-    let is_after = x > nearest.x + nearest.width / 2.0;
-    Some(Gap {
-        index: nearest.index + u32::from(is_after),
-        x: nearest.x + if is_after { nearest.width } else { 0.0 },
-        y: nearest.y,
-        height: nearest.height,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,31 +112,5 @@ mod tests {
         let fit = fit(3, (100, 80), 2.0, WORDS, 1.0);
         assert_eq!(fit.columns, 1);
         assert!(fit.width > 0 && fit.left >= 0);
-    }
-
-    /// Two rows of two, and one alone.
-    fn places() -> Vec<Place> {
-        (0..5)
-            .map(|index| Place {
-                index,
-                x: (index % 2) as f32 * 100.0,
-                y: (index / 2) as f32 * 200.0,
-                width: 100.0,
-                height: 200.0,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_gap_is_the_side_nearest_to_the_pointer() {
-        let at = |x, y| gap(&places(), x, y).unwrap().index;
-        assert_eq!(at(10.0, 10.0), 0);
-        assert_eq!(at(90.0, 10.0), 1);
-        assert_eq!(at(110.0, 250.0), 3);
-        assert_eq!(at(-50.0, 250.0), 2);
-        // Beside and below the last one.
-        assert_eq!(at(500.0, 450.0), 5);
-        assert_eq!(at(500.0, 900.0), 5);
-        assert_eq!(gap(&[], 1.0, 1.0), None);
     }
 }

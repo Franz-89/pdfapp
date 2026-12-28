@@ -1,6 +1,6 @@
 //! The options of the chosen tool, drawn from the catalogue, and the button that starts.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -24,8 +24,6 @@ pub struct OptionsPage {
     destination: DestinationRow,
     start: gtk::Button,
     needs: gtk::Label,
-    /// The tool works on pages seen one by one, and they cannot be seen yet.
-    needs_pages: Cell<bool>,
 }
 
 impl OptionsPage {
@@ -43,6 +41,10 @@ impl OptionsPage {
         // Just above the button that starts, and they scroll when there is no room.
         notes.set_valign(gtk::Align::End);
         notes.set_vexpand(true);
+        let is_list = |option: &pdfapp_core::OptionSpec| option.kind == OptionKind::PageList;
+        if tool.is_some_and(|tool| tool.id.spec().options.iter().any(is_list)) {
+            page.body.append(&crate::pages::actions::new(session));
+        }
         page.body.append(&fields);
         page.body.append(&notes);
 
@@ -55,8 +57,6 @@ impl OptionsPage {
         page.footer.append(&start);
         page.footer.append(&needs);
 
-        let is_list = |option: &pdfapp_core::OptionSpec| option.kind == OptionKind::PageList;
-        let needs_pages = tool.is_some_and(|tool| tool.id.spec().options.iter().any(is_list));
         let options = Rc::new(OptionsPage {
             page,
             session: session.clone(),
@@ -67,7 +67,6 @@ impl OptionsPage {
             destination,
             start,
             needs,
-            needs_pages: Cell::new(needs_pages),
         });
         let this = Rc::downgrade(&options);
         options.start.connect_clicked(move |_| {
@@ -116,10 +115,8 @@ impl OptionsPage {
         self.destination.refresh();
         let (can_run, needs) = self.session.read(|desk| (desk.can_run(), desk.needs()));
         let is_whole = !self.session.is_expecting_files();
-        self.start
-            .set_sensitive(can_run && is_whole && !self.needs_pages.get());
+        self.start.set_sensitive(can_run && is_whole);
         let needs = match needs {
-            _ if self.needs_pages.get() => Some(self.session.text("error.not-implemented").into()),
             None if self.session.needs_destination() => {
                 Some(self.session.text("app.destination.unreachable").to_owned())
             }

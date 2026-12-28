@@ -8,6 +8,8 @@ use std::thread::{self, JoinHandle};
 
 use pdfapp_core::{Options, Settings, ToolId};
 
+use crate::layout::PageLayout;
+
 /// The habits shared by all the windows: a clone is the same. The core keeps them, and leaves
 /// out passwords and pages.
 ///
@@ -52,6 +54,23 @@ impl Preferences {
         self.0.revision.set(self.0.revision.get() + 1);
         self.save();
         self.0.windows.borrow_mut().retain(|tell| tell());
+    }
+
+    /// How wide the pages are shown in the grid: see [`PageLayout`](crate::PageLayout).
+    pub fn page_width(&self) -> u32 {
+        let width = self.0.settings.borrow().page_width;
+        let widths = PageLayout::WIDTHS;
+        width.map_or(PageLayout::USUAL_WIDTH, |width| {
+            width.clamp(*widths.start(), *widths.end())
+        })
+    }
+
+    /// Of every window opened from now on: those open stay as they are.
+    pub fn set_page_width(&self, width: u32) {
+        if self.page_width() != width {
+            self.0.settings.borrow_mut().page_width = Some(width);
+            self.save();
+        }
     }
 
     /// The options last used with a tool.
@@ -166,6 +185,14 @@ mod tests {
         let again = Preferences::load(file.clone());
         assert_eq!(again.destination(), Some("/results".into()));
         assert_eq!(again.options(ToolId::Rotate).text("angle"), "180");
+        assert_eq!(again.page_width(), PageLayout::USUAL_WIDTH);
+
+        again.set_page_width(200);
+        preferences.flush();
+        again.flush();
+        assert_eq!(Preferences::load(file.clone()).page_width(), 200);
+        again.set_page_width(5000);
+        assert_eq!(again.page_width(), 420, "no wider than it can be");
 
         again.set_destination(None);
         drop(again);
