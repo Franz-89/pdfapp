@@ -513,3 +513,19 @@ fn every_page_has_its_own_picture() {
     window.pressing(ShortcutKey::Delete, NONE);
     assert_eq!(pictures(&window), [1, 2, 3, 4]);
 }
+
+/// Twice on the tool, Space must not choose a page that nobody has seen; after a page is deleted
+/// it does what it always does there.
+#[test]
+fn space_on_a_page_right_after_a_change() {
+    let mut window = organize("6 a.pdf");
+    window.key_at_once(Key::Space, NONE);
+    assert!(window.chosen().is_empty());
+    window.key(Key::Home);
+    window.pressing(ShortcutKey::Delete, NONE);
+    window.key_at_once(Key::Space, CTRL);
+    assert!(window.chosen().is_empty(), "the next one was selected");
+    window.pressing(ShortcutKey::Letter('Z'), CTRL);
+    window.key_at_once(Key::Space, NONE);
+    assert_eq!(window.chosen(), [1]);
+}

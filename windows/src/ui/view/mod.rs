@@ -13,7 +13,7 @@ use std::mem::take;
 use super::app::{App, Event, Held, Sight};
 use super::element::{Content, Element, Id, Look, Role};
 use super::geometry::{Point, Size};
-use super::grid::Gap;
+use super::grid::{Gap, Sheets};
 use super::layout::metrics::Metrics;
 use super::layout::{Asks, Item, Measure, layout};
 use pointer::Drag;
@@ -213,7 +213,19 @@ impl View {
             .map(|(grid, _)| grid)
             .filter(is_empty)
             .or(lost.map(|(grid, _)| grid));
-        self.jump(next);
+        // From a page that is deleted to the next: the person is still there, and what Space does
+        // to a page is nothing to protect from.
+        let stays = |next: &Id| {
+            let grid = next.as_cell().map(|(grid, _)| grid);
+            let grid = grid.filter(|grid| focus.as_cell().is_some_and(|(of, _)| of == *grid));
+            let grid = grid.and_then(|grid| self.element(&grid)?.as_grid());
+            grid.is_some_and(|grid| matches!(grid.sheets, Sheets::Pages { .. }))
+        };
+        if next.as_ref().is_some_and(stays) {
+            self.move_focus(next, self.by_keyboard);
+        } else {
+            self.jump(next);
+        }
         self.lost = gone.zip(self.focus.clone());
     }
 
