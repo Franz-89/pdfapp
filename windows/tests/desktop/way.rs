@@ -287,7 +287,7 @@ fn the_whole_way(lang: Lang) {
     narrator.read_all("the keys");
     narrator.press(VK_ESCAPE);
     narrator.wait_for_focus("start");
-    narrator.press_with(&[VK_MENU], VK_F4);
+    narrator.press_at_last(&[VK_MENU], VK_F4);
     drop(narrator);
     app.wait_end();
 }

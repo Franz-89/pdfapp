@@ -89,12 +89,14 @@ fn ask(
         let answer = unsafe {
             let is_ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
             let answer = question(owner.0);
+            // The dialog has gone, and the person may want the next one. What follows can take
+            // seconds on a slow computer.
+            inbox.end_asking();
             if is_ready {
                 CoUninitialize();
             }
             answer
         };
-        inbox.end_asking();
         // When the person gives up there is an error, which is not one.
         if let Ok(event) = answer {
             inbox.send(event);

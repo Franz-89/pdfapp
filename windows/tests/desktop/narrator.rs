@@ -391,8 +391,7 @@ impl<'a> Narrator<'a> {
     }
 
     pub fn press_with(&self, held: &[VIRTUAL_KEY], which: VIRTUAL_KEY) {
-        let names: Vec<String> = held.iter().chain([&which]).map(|key| name(*key)).collect();
-        self.title(format!("{{{}}}", names.join("+")));
+        self.title(format!("{{{}}}", names(held, which)));
         // A window of the machine can take the front, and the key with it: then nothing is heard.
         for _ in 0..3 {
             let before = self.notes.change(|notes| notes.last);
@@ -424,6 +423,12 @@ impl<'a> Narrator<'a> {
         }
         // It says what is on the screen, and fails.
         self.app.by_id(id);
+    }
+
+    /// The last key: after it there is nothing to listen to.
+    pub fn press_at_last(&self, held: &[VIRTUAL_KEY], which: VIRTUAL_KEY) {
+        self.title(format!("{{{}}}", names(held, which)));
+        self.app.press_with(held, which);
     }
 
     /// In a menu of Windows, which has the keyboard while our window stays in front.
@@ -559,6 +564,11 @@ fn read(
         }
         child = unsafe { walker.GetNextSiblingElement(&element) }.ok();
     }
+}
+
+fn names(held: &[VIRTUAL_KEY], which: VIRTUAL_KEY) -> String {
+    let names: Vec<String> = held.iter().chain([&which]).map(|key| name(*key)).collect();
+    names.join("+")
 }
 
 fn name(key: VIRTUAL_KEY) -> String {
