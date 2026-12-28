@@ -92,6 +92,35 @@ pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     }
 }
 
+/// A whole zlib stream compressed again, holding only a small part of its content at a time.
+/// `None` when the result is not smaller, when the stream is damaged or cut short, or when it
+/// unpacks into more than `limit`.
+pub fn redeflate(data: &[u8], limit: u64) -> Option<Vec<u8>> {
+    let mut inflater = Decompress::new(true);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(8));
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let (read, written) = (inflater.total_in(), inflater.total_out());
+        let status = inflater
+            .decompress(&data[read as usize..], &mut chunk, FlushDecompress::None)
+            .ok()?;
+        let length = (inflater.total_out() - written) as usize;
+        encoder.write_all(&chunk[..length]).ok()?;
+        if inflater.total_out() > limit || encoder.get_ref().len() >= data.len() {
+            return None;
+        }
+        if status == Status::StreamEnd {
+            break;
+        }
+        // No progress: the data ends before the stream does.
+        if inflater.total_in() == read && length == 0 {
+            return None;
+        }
+    }
+    let again = encoder.finish().ok()?;
+    (again.len() < data.len()).then_some(again)
+}
+
 pub fn deflate(data: &[u8]) -> Option<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(8));
     encoder.write_all(data).ok()?;
@@ -160,6 +189,22 @@ mod tests {
         *broken.last_mut().unwrap() ^= 1;
         assert_eq!(inflate(&broken, data.len()), None);
         assert_eq!(inflate(&deflate(b"").unwrap(), 0), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_stream_is_compressed_again_only_when_whole_and_smaller() {
+        let data: Vec<u8> = (0..1_000_000_u32).map(|n| (n % 1000 / 3) as u8).collect();
+        let mut weak = ZlibEncoder::new(Vec::new(), Compression::new(0));
+        weak.write_all(&data).unwrap();
+        let weak = weak.finish().unwrap();
+        let limit = data.len() as u64;
+        let again = redeflate(&weak, limit).unwrap();
+        assert!(again.len() < weak.len() / 10);
+        assert_eq!(inflate(&again, data.len()), Some(data));
+        assert_eq!(redeflate(&weak, limit - 1), None);
+        assert_eq!(redeflate(&weak[..weak.len() - 1], limit), None);
+        // Nothing to gain.
+        assert_eq!(redeflate(&again, limit), None);
     }
 
     #[test]

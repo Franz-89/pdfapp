@@ -8,6 +8,7 @@ pub(crate) mod content;
 mod decode;
 mod graph;
 mod images;
+mod jpeg;
 mod usage;
 
 use std::fs;
@@ -17,6 +18,7 @@ use qpdf::ObjectStreamMode;
 
 use crate::run::{Produced, RunCx, Tool};
 use crate::{document, save};
+use jpeg::JpegWriter;
 
 pub struct Compress;
 
@@ -25,17 +27,19 @@ pub struct Compress;
 struct Level {
     /// Images are not reduced below this, at the size at which they are drawn.
     dpi: f64,
-    jpeg_quality: u8,
+    jpeg: &'static dyn JpegWriter,
 }
 
 impl Level {
     fn from_option(name: &str) -> Level {
-        let (dpi, jpeg_quality) = match name {
-            "light" => (220.0, 85),
-            "strong" => (100.0, 55),
-            _ => (150.0, 75),
+        // Speed comes first, except when the smallest file is what was asked. The quality 67
+        // of the slow encoder looks like the 55 of the fast one, as measured with SSIM.
+        let (dpi, jpeg): (f64, &'static dyn JpegWriter) = match name {
+            "light" => (220.0, &jpeg::Fast(85)),
+            "strong" => (100.0, &jpeg::Smallest(67)),
+            _ => (150.0, &jpeg::Fast(75)),
         };
-        Level { dpi, jpeg_quality }
+        Level { dpi, jpeg }
     }
 }
 

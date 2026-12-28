@@ -41,17 +41,22 @@ was also busy with other builds (load average about 5).
 |---|---|---|---|
 | First page of a 100 page PDF, with worker start | 30 ms | 26–76 ms | under 200 ms |
 | Merge 10 PDFs, 109 MB in total | not measurable yet: the tool is not implemented | | under 1 s |
-| Compress 100 scanned pages at 300 dpi | 644 ms (measured 2026-12-28, see below) | 636–717 ms | under 5 s |
+| Compress 100 scanned pages at 300 dpi | 670 ms (measured 2026-12-28, see below) | 654–832 ms | under 5 s |
 | Start to usable window | not measurable yet: there is no app | | under 300 ms |
 
 ### Compress
 
-2026-12-28, same computer, with a load average of about 20 from other builds: `cargo xtask bench
---runs 7`, then one run of the command line in release on the same 100 scans (109 MB) for each
-level.
+2026-12-28, same computer, with a load average of about 9 from other programs: `cargo xtask bench
+--runs 7`, then three runs of the command line in release on the same 100 scans (109 MB) for each
+level; the median time and peak are shown. The worker's memory was sampled every 20 ms.
 
-| Level | Size of the result | Time |
-|---|---|---|
-| Light | 92.6 MB | 1.1 s |
-| Recommended | 40.6 MB | 0.7 s |
-| Strong | 19.0 MB | 0.5 s |
+| Level | JPEG encoder | Size of the result | Time | Peak memory |
+|---|---|---|---|---|
+| Light | `jpeg-encoder` | 92.6 MB | 1.2 s | 1.0 GB |
+| Recommended | `jpeg-encoder` | 40.6 MB | 0.8 s | 650 MB |
+| Strong | `mozjpeg-rs` | 16.5 MB | 1.2 s | 580 MB |
+
+With `jpeg-encoder`, Strong gave 19.0 MB in 0.5 s. `mozjpeg-rs` for the other two levels was
+measured and left out, because speed comes first: at settings that look the same, Light would
+give 78.5 MB in 4.6 s and Recommended 34.5 MB in 2.1 s, and pages would be slower to draw (with
+PDFium, 12.5 ms instead of 7.8 for a Recommended result).
