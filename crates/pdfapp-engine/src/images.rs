@@ -112,6 +112,16 @@ pub(crate) fn jpeg_without_end(bytes: &[u8]) -> Option<(u32, u32)> {
     (!ends && bytes.starts_with(&[0xff, 0xd8])).then_some((header.width, header.height))
 }
 
+/// Whether a JPEG has lost its start, a part of its headers or its end.
+pub(crate) fn jpeg_is_cut(bytes: &[u8]) -> bool {
+    !bytes.starts_with(&[0xff, 0xd8])
+        || match jpeg::segments(bytes) {
+            Ok((_, ends)) => !ends,
+            // A kind that is not handled here may be whole all the same.
+            Err(error) => error.code == ErrorCode::DamagedImage,
+        }
+}
+
 /// The same JPEG, carrying this ICC profile instead of its own. The pixels are not touched.
 /// `None` when the profile is too large for a JPEG.
 pub(crate) fn jpeg_with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
