@@ -638,3 +638,16 @@ fn what_a_sandbox_keeps_to_itself_is_neither_written_nor_taken_for_missing() {
         ErrorCode::FileNotVisible
     );
 }
+
+#[test]
+fn a_worker_that_cannot_start_does_not_blame_the_files() {
+    let desk = Desk::new(&["a.pdf", "b.pdf"]);
+    let name = format!("cannot-start{}", std::env::consts::EXE_SUFFIX);
+    let worker = desk.at(&name);
+    fs::copy(fake_worker(), &worker).unwrap();
+    let engine = Engine::new(EngineConfig::new(worker)).unwrap();
+    let error = engine
+        .inspect(&InputFile::new(desk.at("a.pdf")))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::WorkerUnavailable, "{}", error.detail);
+}

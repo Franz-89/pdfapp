@@ -3,11 +3,10 @@
 
 Usage: collect-licenses.py <repository> <folder> [--command-line | --linux]
 
-For the Mac app: the worker and the bridge, on macOS. With --command-line, for the command line
-and the worker on every system. With --linux, for the Linux app, the command line
-and the worker. The Rust packages are those the programs are really made of,
-not the tools used to build them. `cargo xtask licenses` runs this, and so do macos/build.sh and
-the Flatpak manifest.
+For the Mac app: the worker, the bridge and the command line, on macOS. With --command-line, for
+the command line and the worker on every system. With --linux, for the Linux app, the command line
+and the worker. The Rust packages are those the programs are really made of, not the tools used to
+build them. `cargo xtask licenses` runs this, and so do macos/build.sh and the Flatpak manifest.
 """
 
 import json
@@ -115,12 +114,11 @@ def main():
 
     targets = EVERY_SYSTEM if command_line else LINUX if linux else MAC
     found = packages(repository / "Cargo.toml", "pdfapp-worker", targets)
-    if command_line:
-        found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
-    elif linux:
-        found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
+    # The command line is inside the Mac app and the Flatpak too.
+    found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
+    if linux:
         found.update(packages(repository / "linux/Cargo.toml", "pdfapp-linux", targets))
-    else:
+    elif not command_line:
         found.update(packages(repository / "macos/ffi/Cargo.toml", "pdfapp-ffi", targets))
     missing = set(EXPECTED) - {package["name"] for package in found.values()}
     if missing:

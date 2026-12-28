@@ -18,6 +18,11 @@ struct Report<'a> {
 struct File<'a> {
     inputs: Vec<String>,
     outputs: Vec<String>,
+    /// The bytes of the names, when one of them is not UTF-8 and the name above is not exact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inputs_percent: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outputs_percent: Option<Vec<String>>,
     error: Option<Problem<'a>>,
     notices: Vec<Note>,
     bytes_before: u64,
@@ -64,12 +69,34 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// Every name with the bytes that are not plain ASCII, and `%`, written as `%XX`: only when a
+/// name cannot be written as text.
+fn exact(paths: &[PathBuf]) -> Option<Vec<String>> {
+    if paths.iter().all(|path| path.to_str().is_some()) {
+        return None;
+    }
+    let escape = |byte: &u8| match byte {
+        b' '..=b'~' if *byte != b'%' => char::from(*byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    };
+    let name = |path: &PathBuf| {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .map(escape)
+            .collect()
+    };
+    Some(paths.iter().map(name).collect())
+}
+
 pub fn json(lang: Lang, tool: ToolId, cancelled: bool, outcomes: &[FileOutcome]) -> String {
     let files = outcomes
         .iter()
         .map(|outcome| File {
             inputs: names(&outcome.inputs),
             outputs: names(&outcome.outputs),
+            inputs_percent: exact(&outcome.inputs),
+            outputs_percent: exact(&outcome.outputs),
             error: outcome
                 .error
                 .as_ref()
@@ -99,6 +126,13 @@ pub fn json(lang: Lang, tool: ToolId, cancelled: bool, outcomes: &[FileOutcome])
 pub fn json_error(lang: Lang, error: &PdfError) -> String {
     serde_json::to_string_pretty(&serde_json::json!({ "error": problem(lang, error, &[]) }))
         .expect("the report has only texts and numbers")
+}
+
+/// A mistake in the command, with `--json`.
+pub fn json_mistake(message: &str, detail: &str) -> String {
+    let error = serde_json::json!({ "code": "usage", "message": message, "detail": detail });
+    serde_json::to_string_pretty(&serde_json::json!({ "error": error }))
+        .expect("the report has only texts")
 }
 
 /// The lines about a file for people: results on the standard output, errors on the other.
@@ -248,6 +282,18 @@ mod tests {
             let (_, err) = text(Lang::En, ToolId::Merge, &outcome);
             assert!(err.starts_with("a.pdf + b.pdf + c.pdf: "), "{err}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_text_keeps_its_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut outcome = outcome();
+        outcome.inputs = vec![std::ffi::OsString::from_vec(b"100%\xff.pdf".to_vec()).into()];
+        let json: serde_json::Value =
+            serde_json::from_str(&json(Lang::En, ToolId::Compress, false, &[outcome])).unwrap();
+        assert_eq!(json["files"][0]["inputs_percent"][0], "100%25%FF.pdf");
+        assert_eq!(json["files"][0]["outputs_percent"], serde_json::Value::Null);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -41,6 +42,8 @@ pub struct Worker {
     requests: Requests,
     /// Filled by a thread, so that waiting for an answer can have a time limit.
     answers: Receiver<Answer>,
+    /// Set when it has said that it started.
+    ready: Arc<AtomicBool>,
     /// The file it has drawn last. It may be still open in the worker, so it is quicker there.
     pub last_file: Option<PathBuf>,
 }
@@ -64,11 +67,14 @@ impl Worker {
             )
         })?;
         let (sender, answers) = mpsc::channel();
-        thread::spawn(move || read_answers(output, &sender));
+        let ready = Arc::new(AtomicBool::new(false));
+        let greeted = ready.clone();
+        thread::spawn(move || read_answers(output, &sender, &greeted));
         Ok(Worker {
             process: Process(Arc::new(Mutex::new(child))),
             requests,
             answers,
+            ready,
             last_file: None,
         })
     }
@@ -141,7 +147,15 @@ impl Worker {
             Ok(status) => status.to_string(),
             Err(error) => error.to_string(),
         };
-        Broken(PdfError::new(ErrorCode::WorkerCrashed, how))
+        drop(child);
+        // Everything it wrote has been read once the other side is closed.
+        while self.answers.recv().is_ok() {}
+        if self.ready.load(Ordering::Relaxed) {
+            Broken(PdfError::new(ErrorCode::WorkerCrashed, how))
+        } else {
+            // A system too old for it, a missing library: no file is to blame.
+            Broken(PdfError::new(ErrorCode::WorkerUnavailable, how))
+        }
     }
 }
 
@@ -157,12 +171,16 @@ impl Drop for Worker {
     }
 }
 
-fn read_answers(mut output: ChildStdout, sender: &mpsc::Sender<Answer>) {
+fn read_answers(mut output: ChildStdout, sender: &mpsc::Sender<Answer>, ready: &AtomicBool) {
     loop {
         let answer = match protocol::read_frame(&mut output) {
             Ok(None) => return,
             // Cut in the middle of a frame: the worker died while it was answering.
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return,
+            Ok(Some((Response::Ready, _))) => {
+                ready.store(true, Ordering::Relaxed);
+                continue;
+            }
             Ok(Some(answer)) => Ok(answer),
             Err(error) => Err(error),
         };

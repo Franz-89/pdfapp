@@ -190,6 +190,15 @@ class Flatpak(Case):
                 self.assertEqual(set(Path("/dev/shm").iterdir()), before)
                 self.assertEqual(list(folder.iterdir()), [])
 
+    def test_a_refusal_is_in_the_report_for_programs(self):
+        original = self.make("plain", "a.pdf", 2)
+        folder = self.outside("/dev/shm")
+        done = self.command_line("rotate", "--json", "--output", str(folder), original.name)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        [file] = json.loads(done.stdout)["files"]
+        self.assertEqual(file["error"]["code"], "destination-not-visible")
+        self.assertEqual(file["outputs"], [])
+
     def test_the_command_line_says_that_it_cannot_see_a_folder(self):
         folder = self.outside("/dev/shm")
         shutil.move(self.make("plain", "a.pdf", 2), folder / "a.pdf")
