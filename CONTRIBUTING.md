@@ -25,7 +25,8 @@ cargo deny check licenses
 
 Run the tests of the whole workspace: those of the command line need the worker, which is another
 package, and an old one gives confusing results. To see what the workers print, set
-`PDFAPP_WORKER_STDERR=1`.
+`PDFAPP_WORKER_STDERR=1`. With `CARGO_TARGET_DIR` out of the repository, as in the container of the Linux
+app, set `PDFAPP_PDFIUM_DIR` to `vendor/pdfium` too: the worker looks for it beside `target`.
 
 ### The Mac app
 
