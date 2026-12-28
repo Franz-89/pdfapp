@@ -8,6 +8,7 @@ mod automation;
 mod choose;
 mod drawing;
 mod drop;
+mod first_page;
 pub mod inbox;
 pub mod instance;
 mod keyboard;
@@ -44,6 +45,7 @@ use crate::identity::WINDOW_CLASS;
 use crate::ui::{
     App, Color, Content, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
 };
+use first_page::FirstPage;
 use inbox::Inbox;
 use measure::Measured;
 use native::{Natives, Wants};
@@ -91,6 +93,8 @@ const TIMER_WAIT: usize = 3;
 const TIMER_DRAG: usize = 4;
 /// Until the person can have seen where the keyboard is.
 const TIMER_REST: usize = 5;
+/// The next thing to do, while the program measures itself.
+const TIMER_MEASURE: usize = 6;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -123,6 +127,7 @@ pub struct Shell {
     title: RefCell<String>,
     launch: RefCell<Option<LaunchTime>>,
     measured: RefCell<Option<Measured>>,
+    first_page: RefCell<Option<FirstPage>>,
     painted: Cell<bool>,
     has_timer: Cell<bool>,
     inbox: Arc<Inbox>,
@@ -189,6 +194,7 @@ impl Shell {
             title: RefCell::new(title.clone()),
             launch: RefCell::new(launch),
             measured: RefCell::new(Measured::if_asked()),
+            first_page: RefCell::new(FirstPage::if_asked()),
             painted: Cell::new(false),
             has_timer: Cell::new(false),
             inbox: Arc::clone(&inbox),
@@ -260,6 +266,7 @@ impl Shell {
             let _ = UpdateWindow(window);
             system::set_hidden(window, false);
         }
+        shell.start_measuring_the_first_page();
         Ok(shell)
     }
 

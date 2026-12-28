@@ -12,5 +12,8 @@ publish.workspace = true
 # `legacy` writes the old encryptions, for the files that the tests open.
 qpdf = { workspace = true, features = ["legacy"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

@@ -40,6 +40,10 @@ impl Sheet {
         }
     }
 
+    pub fn has_picture(&self) -> bool {
+        self.imp().picture.borrow().is_some()
+    }
+
     pub fn set_picture(&self, picture: Option<gdk::Texture>) {
         self.imp().picture.replace(picture);
         self.queue_draw();
