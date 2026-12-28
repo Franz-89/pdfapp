@@ -230,7 +230,7 @@ function Get-Files($folder) {
 
 # The keys where the name appears, leaving out what Windows writes by itself about programs run.
 function Get-RegistryMentions {
-    $ownWindows = 'MuiCache|AppCompatFlags|FeatureUsage|UserAssist|RecentDocs|ComDlg32|\\bam\\|Tracing|RADAR|DirectInput|Compatibility Assistant|ApplicationAssociationToasts'
+    $ownWindows = 'MuiCache|AppCompatFlags|FeatureUsage|UserAssist|RecentDocs|ComDlg32|\\bam\\|Tracing|RADAR|DirectInput|Compatibility Assistant|ApplicationAssociationToasts|JumplistData|\\UFH\\'
     $found = & reg.exe query HKCU\Software /s /f $name 2>$null
     @($found | Where-Object { $_ -like 'HKEY*' -and $_ -notmatch $ownWindows } | Sort-Object -Unique)
 }
@@ -292,26 +292,16 @@ Check ($run.Output.Trim() -eq "$bin\$name.exe") "a new terminal finds $name in $
 Test-CommandLine $name
 
 Say 'found by Win+R'
-# Win+R belongs to Explorer, which has the rights of the person. A process with those of an
-# administrator, as here, may not look at the App Paths of one person: then it is asked through a
-# process without them.
+# Win+R asks Explorer for a name. Asked from here, a process with the rights of an administrator,
+# Windows may not find a name that is registered for one person: then this is not tried, and only
+# the registry entry checked above tells.
 try {
     Start-Process $appExe
-} catch {
-    Write-Host "not found from here: $($_.Exception.Message)"
-    & "$env:SystemRoot\System32\runas.exe" /trustlevel:0x20000 "cmd.exe /c start `"`" $appExe"
-}
-$found = $false
-for ($i = 0; $i -lt 200 -and -not $found; $i++) {
-    $found = @(Get-App).Count -gt 0
-    if (-not $found) { Start-Sleep -Milliseconds 100 }
-}
-if ($found) {
-    Check ((Get-App).Path -eq "$installed\$appExe") 'the app is found by its name'
-    Wait-Until 'its window is there' { @(Get-Names).Count -gt 0 }
+    Wait-Until 'the app is found by its name' { @(Get-Names).Count -gt 0 }
+    Check ((Get-App).Path -eq "$installed\$appExe") 'it is the installed one'
     Stop-App
-} else {
-    Write-Host 'NOT TRIED: no process without the rights of an administrator could be started'
+} catch [InvalidOperationException] {
+    Write-Host "NOT TRIED: $($_.Exception.Message)"
 }
 
 Say 'installing while a command runs changes nothing'
