@@ -9,10 +9,12 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::catalog::{OptionKind, ToolId};
 use crate::options::{OptionValue, Options};
+use crate::protocol::wire;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -38,7 +40,8 @@ impl Settings {
         let mut settings = Settings {
             destination: content
                 .remove(DESTINATION)
-                .and_then(|folder| folder.as_str().map(PathBuf::from)),
+                .and_then(|folder| serde_json::from_value(folder).ok())
+                .map(|Folder(folder)| folder),
             ..Settings::default()
         };
         if let Some(Value::Object(mut tools)) = content.remove(OPTIONS) {
@@ -65,7 +68,7 @@ impl Settings {
         let mut content = self.unknown.clone();
         content.insert(
             DESTINATION.to_owned(),
-            self.destination.as_deref().and_then(Path::to_str).into(),
+            serde_json::to_value(self.destination.clone().map(Folder))?,
         );
         let mut tools = match content.remove(OPTIONS) {
             Some(Value::Object(tools)) => tools,
@@ -110,6 +113,11 @@ impl Settings {
 
 const DESTINATION: &str = "destination";
 const OPTIONS: &str = "options";
+
+/// As text, or as numbers when the name is not valid Unicode: the results must not go to another
+/// place because the folder has an old name.
+#[derive(Serialize, Deserialize)]
+struct Folder(#[serde(with = "wire::path")] PathBuf);
 
 /// Whether an option is worth remembering, or `None` when the tool does not have it.
 fn is_habit(tool: ToolId, key: &str) -> Option<bool> {
@@ -204,6 +212,18 @@ mod tests {
         assert_eq!(again, settings);
         assert_eq!(again.options(ToolId::Split).int("every"), 4);
         assert_eq!(again.options(ToolId::Compress), Options::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_name_is_not_unicode_comes_back() {
+        use std::os::unix::ffi::OsStringExt;
+        let folder = PathBuf::from(std::ffi::OsString::from_vec(b"/r\xe9sultats".to_vec()));
+        let settings = Settings {
+            destination: Some(folder.clone()),
+            ..Settings::default()
+        };
+        assert_eq!(reloaded(&settings).0.destination, Some(folder));
     }
 
     #[test]
