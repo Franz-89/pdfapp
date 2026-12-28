@@ -64,6 +64,25 @@ target/release/pdfapp protect document.pdf        # asks for the new password
 - The exit code is 0 when everything is done, 1 when at least one file failed, 2 for a mistake in
   the command, 130 when cancelled.
 
+## Windows
+
+For Windows 10 (22H2) and 11, with x64 or ARM processors: take the packages of yours. There are no
+releases yet: they are made by the "Windows packages" workflow, or by `cargo xtask windows-package`
+on Windows (it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php); the result is in
+`target/dist`).
+
+- **Installer** (`…-setup.exe`): installs for you only, without an administrator. It adds a Start
+  menu entry and offers the app in "Open with" for PDF, JPG and PNG files, without changing your
+  default programs. The `pdfapp` command is added to your `PATH` (you can untick this): open a new
+  terminal to use it. Uninstall from Settings, "Installed apps"; your settings are kept unless you
+  ask to delete them.
+- **Zip**: unpack it anywhere and run `pdfapp-desktop.exe`; the command line is `bin\pdfapp.exe`.
+  Keep the files together. Settings are kept in the same place as with the installer.
+
+The programs are not signed with a paid certificate, so Windows SmartScreen may warn you that it
+"protected your PC". This only means that Windows does not know the publisher. If you trust where
+the file comes from, choose "More info", then "Run anyway".
+
 ## The Mac app
 
 It needs macOS 14 or later, and Xcode and Python 3 to build it.

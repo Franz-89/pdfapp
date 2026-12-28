@@ -37,9 +37,10 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result};
 
 use crate::home::{LEAST_WINDOW, WINDOW};
+use crate::identity::WINDOW_CLASS;
 use crate::ui::{
     App, Color, Content, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
 };
@@ -51,7 +52,19 @@ use taskbar::Taskbar;
 use tips::Tips;
 
 /// The name of the class of the window, by which a program started again finds the first.
-pub const CLASS: PCWSTR = w!("PdfappWindow");
+pub const CLASS: PCWSTR = {
+    const NAME: [u16; WINDOW_CLASS.len() + 1] = {
+        // The name is plain ASCII. The last place stays zero.
+        let mut wide = [0; WINDOW_CLASS.len() + 1];
+        let mut at = 0;
+        while at < WINDOW_CLASS.len() {
+            wide[at] = WINDOW_CLASS.as_bytes()[at] as u16;
+            at += 1;
+        }
+        wide
+    };
+    PCWSTR(&NAME as *const u16)
+};
 
 /// Uses the elements in `Shell::waiting`.
 const WM_USE_WAITING: u32 = WM_APP;

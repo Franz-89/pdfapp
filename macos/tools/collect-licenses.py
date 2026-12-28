@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Copies the license texts of everything that is inside a program we give out.
 
-Usage: collect-licenses.py <repository> <folder> [--command-line]
+Usage: collect-licenses.py <repository> <folder> [--command-line | --windows]
 
 For the Mac app: the worker and the bridge, on macOS. With --command-line, for the command line
 and the worker on every system. The Rust packages are those the programs are really made of,
@@ -94,7 +94,9 @@ def shared_text(package, out):
 
 def main():
     repository, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
-    command_line = sys.argv[3:] == ["--command-line"]
+    # The Windows packages have the app, the command line and the worker.
+    windows = sys.argv[3:] == ["--windows"]
+    command_line = windows or sys.argv[3:] == ["--command-line"]
     if sys.argv[3:] and not command_line:
         sys.exit(__doc__)
     out.mkdir(parents=True, exist_ok=True)
@@ -110,11 +112,15 @@ def main():
     shutil.copy(Path(sysroot) / "share/doc/rust/COPYRIGHT-library.html", out / "Rust-standard-library.html")
 
     targets = EVERY_SYSTEM if command_line else MAC
+    if windows:
+        targets = [target for target in EVERY_SYSTEM if "windows" in target]
     found = packages(repository / "Cargo.toml", "pdfapp-worker", targets)
     if command_line:
         found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
     else:
         found.update(packages(repository / "macos/ffi/Cargo.toml", "pdfapp-ffi", targets))
+    if windows:
+        found.update(packages(repository / "Cargo.toml", "pdfapp-windows", targets))
     rows = []
     for package in sorted(found.values(), key=lambda package: package["name"]):
         if package["source"] is None:

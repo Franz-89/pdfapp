@@ -47,14 +47,29 @@ impl EngineConfig {
         }
     }
 
-    /// With the worker that is in the same folder as this program.
+    /// With the worker that is in the same folder as this program, or, for a program in a `bin`
+    /// folder of its own, in the folder above.
     pub fn beside_this_program() -> Result<EngineConfig, PdfError> {
         let unavailable = |detail: String| PdfError::new(ErrorCode::WorkerUnavailable, detail);
         let program = std::env::current_exe().map_err(|e| unavailable(e.to_string()))?;
         // The program may have been started through a link in another folder.
         let program = program.canonicalize().unwrap_or(program);
-        let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
-        Ok(EngineConfig::new(program.with_file_name(name)))
+        Ok(EngineConfig::new(worker_beside(&program)))
+    }
+}
+
+/// Where the worker of a program is. On Windows the installer puts the command line alone in a
+/// `bin` folder, so that adding it to the PATH does not expose the other programs and libraries.
+fn worker_beside(program: &Path) -> PathBuf {
+    let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+    let beside = program.with_file_name(&name);
+    let above = program
+        .parent()
+        .filter(|folder| folder.ends_with("bin"))
+        .and_then(Path::parent);
+    match above {
+        Some(above) if !beside.is_file() => above.join(name),
+        _ => beside,
     }
 }
 
@@ -181,4 +196,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_in_a_bin_folder_uses_the_worker_above_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+        let program = bin.join("cli");
+        assert_eq!(worker_beside(&program), folder.path().join(&worker));
+        std::fs::write(bin.join(&worker), []).unwrap();
+        assert_eq!(worker_beside(&program), bin.join(&worker));
+        let other = folder.path().join("cli");
+        assert_eq!(worker_beside(&other), folder.path().join(&worker));
+    }
 }

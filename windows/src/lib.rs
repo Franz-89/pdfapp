@@ -8,6 +8,7 @@ pub mod desktop;
 #[cfg(debug_assertions)]
 pub mod gallery;
 pub mod home;
+pub mod identity;
 pub mod launch;
 pub mod ui;
 
