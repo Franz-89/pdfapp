@@ -67,7 +67,8 @@ class Desktop(Case):
 
     def test_files_come_in_the_order_in_which_they_were_given(self):
         real = self.make("plain", "b.pdf")
-        self.answer(documents={"id-b": real}, delay=1500)
+        # Longer than two starts of the app on a busy computer.
+        self.answer(documents={"id-b": real}, delay=5000)
         app = self.open_with_portals(self.make("plain", "a.pdf"))
         app.settle("a.pdf")
         app.choose("rotate")
