@@ -476,6 +476,14 @@ pub(super) unsafe extern "system" fn procedure(
         }
         Rc::increment_strong_count(pointer);
         let shell = Rc::from_raw(pointer);
+        if matches!(
+            message,
+            0x6 | 0x7 | 0x8 | 0x201 | 0x202 | 0x203 | 0x215 | 0x100 | 0x104 | 0x2E0
+        ) && std::env::var_os("PDFAPP_TRACE").is_some()
+        {
+            let time = windows::Win32::System::SystemInformation::GetTickCount64();
+            eprintln!("{time} {message:#x} {:#x} {:#x}", wparam.0, lparam.0);
+        }
         match shell.message(message, wparam, lparam) {
             Some(result) => result,
             None => DefWindowProcW(window, message, wparam, lparam),

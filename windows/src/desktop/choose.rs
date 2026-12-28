@@ -66,6 +66,9 @@ pub fn folder(owner: HWND, start: Option<PathBuf>, button: String, inbox: Arc<In
 /// opening for a long time, and it is only where to start from.
 fn is_there(folder: &Path) -> bool {
     const MOMENT: Duration = Duration::from_millis(700);
+    if std::env::var_os("PDFAPP_SLOW_FOLDER").is_some() {
+        std::thread::sleep(Duration::from_secs(12));
+    }
     let (tell, answer) = channel();
     let folder = folder.to_owned();
     std::thread::spawn(move || {

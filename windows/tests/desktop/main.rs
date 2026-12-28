@@ -25,6 +25,7 @@ mod samples;
 mod screen;
 mod shots;
 mod tools;
+mod trial;
 mod way;
 
 use std::time::Instant;

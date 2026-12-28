@@ -438,6 +438,10 @@ impl App<'_> {
         window_of(self.process.id(), class)
     }
 
+    pub fn main_window(&self) -> HWND {
+        self.window
+    }
+
     pub fn process(&self) -> u32 {
         self.process.id()
     }

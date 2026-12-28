@@ -182,3 +182,11 @@ impl View {
         self.entrance(self.index(id)?)
     }
 }
+
+#[cfg(test)]
+impl View {
+    pub fn focus_for_trial(&mut self, id: &Id) {
+        self.focus = None;
+        self.begin(id);
+    }
+}

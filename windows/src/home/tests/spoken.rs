@@ -180,3 +180,82 @@ fn the_window_has_titles_and_parts() {
     let written = window.element("shortcut.0").unwrap().written();
     assert_eq!(window.name("shortcut.0"), format!("{written}: Ctrl+O"));
 }
+
+fn told(window: &mut Window) -> Vec<String> {
+    window
+        .said()
+        .into_iter()
+        .chain([format!("focus {:?}", window.view.focus())])
+        .collect()
+}
+
+#[test]
+fn trial_the_same_search_twice() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.does(Event::Edited("search".into(), "rot".into()));
+    println!("first {:?}", told(&mut window));
+    window.press("tool.rotate");
+    window.press("back");
+    println!("search now {:?}", window.home.desk.search());
+    window.said();
+    window.does(Event::Edited("search".into(), "rot".into()));
+    println!("again {:?}", told(&mut window));
+}
+
+#[test]
+fn trial_the_last_file_goes_after_a_tool() {
+    for leaves in [false, true] {
+        let mut window = Window::new(&["a.pdf"]);
+        if leaves {
+            window.press("tool.compress");
+            window.press("back");
+        }
+        let grid = window.home.first_focus().unwrap();
+        window.view.focus_for_trial(&grid);
+        window.settle();
+        println!("in the grid {:?}", window.view.focus());
+        window.pressing(ShortcutKey::Letter('A'), CTRL);
+        window.pressing(ShortcutKey::Delete, NONE);
+        window.settle();
+        println!(
+            "leaves {leaves}: files {} {:?}",
+            window.home.keys.len(),
+            told(&mut window)
+        );
+    }
+}
+
+#[test]
+fn trial_start_when_wrong() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.split");
+    window.does(Event::Edited("option.ranges".into(), "1-9".into()));
+    window.view.set_focus(&"back".into());
+    window.view.take_changes();
+    window.said();
+    window.pressing(ShortcutKey::Enter, CTRL);
+    println!(
+        "{:?} help {:?}",
+        told(&mut window),
+        window.help("option.ranges")
+    );
+    println!("changes {:?}", window.view.take_changes());
+}
+
+#[test]
+fn trial_names_cost() {
+    use std::time::Instant;
+    let names: Vec<String> = (0..300).map(|n| format!("f{n}.pdf")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut window = Window::new(&names);
+    let start = Instant::now();
+    for _ in 0..200 {
+        window.show();
+    }
+    println!("300 files: {:?} a frame", start.elapsed() / 200);
+    let start = Instant::now();
+    for _ in 0..2000 {
+        std::hint::black_box(window.home.desk.title());
+    }
+    println!("title: {:?}", start.elapsed() / 2000);
+}

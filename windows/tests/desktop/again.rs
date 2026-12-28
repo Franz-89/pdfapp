@@ -290,7 +290,7 @@ fn a_folder_that_is_gone_does_not_hide_the_others() {
 
 #[test]
 #[ignore = "needs a desktop"]
-fn a_destination_on_a_network_that_is_gone() {
+pub fn a_destination_on_a_network_that_is_gone() {
     let desktop = Desktop::take();
     let folder = Folder::new();
     let file = folder.numbered("a.pdf", 1);
