@@ -230,7 +230,7 @@ function Get-Files($folder) {
 
 # The keys where the name appears, leaving out what Windows writes by itself about programs run.
 function Get-RegistryMentions {
-    $ownWindows = 'MuiCache|AppCompatFlags|FeatureUsage|UserAssist|RecentDocs|ComDlg32|\\bam\\|Tracing|RADAR|DirectInput|Compatibility Assistant|ApplicationAssociationToasts|JumplistData|\\UFH\\'
+    $ownWindows = 'MuiCache|AppCompatFlags|FeatureUsage|UserAssist|RecentDocs|ComDlg32|\\bam\\|Tracing|RADAR|DirectInput|Compatibility Assistant|ApplicationAssociationToasts|JumplistData|TileProperties|\\UFH\\'
     $found = & reg.exe query HKCU\Software /s /f $name 2>$null
     @($found | Where-Object { $_ -like 'HKEY*' -and $_ -notmatch $ownWindows } | Sort-Object -Unique)
 }
