@@ -402,11 +402,17 @@ pub fn refresh(window: &Window) {
         states.extend(on_pages.filter_map(|one| Some((one.name, can_do(one.on_pages?)))));
         states
     });
+    let focus = gtk::prelude::GtkWindowExt::focus(&window.root);
     for (name, is_enabled) in states {
         let action = window.root.lookup_action(name);
         if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
             action.set_enabled(is_enabled);
         }
+    }
+    // A button that had the keyboard may have nothing more to do, such as after undoing all.
+    let is_lost = focus.is_some_and(|focus| !focus.is_sensitive());
+    if is_lost && !is_running && desk.shows_pages() {
+        desk.pages.take_the_keyboard();
     }
 }
 

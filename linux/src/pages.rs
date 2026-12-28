@@ -244,6 +244,9 @@ impl PagesView {
             self.remember_the_view();
         }
         self.set.set(set);
+        if is_another {
+            self.lifted.take();
+        }
 
         if self.grid.has_css_class("splitting") != is_splitting {
             // There the files say it all: a selection would be one more thing.

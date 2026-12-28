@@ -158,9 +158,17 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
                 return none;
             }
         }
-        let is_page = value
+        let moving = value
             .as_ref()
-            .is_some_and(|value| value.is::<pages::Moving>());
+            .and_then(|value| value.get::<pages::Moving>().ok());
+        if moving
+            .as_ref()
+            .is_some_and(|moving| !desk.pages.has(moving))
+        {
+            show_drop(&desk, None);
+            return none;
+        }
+        let is_page = moving.is_some();
         let is_file = value.is_some_and(|value| value.is::<Moving>());
         show_drop(&desk, hovering(&desk, target, (x, y), !is_page && !is_file));
         match (is_page, is_file) {
@@ -188,10 +196,10 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
         let gap = over.and_then(|over| gap_at(&desk, over));
         let position = gap.map(|gap| gap.index as usize);
         show_drop(&desk, None);
-        if let Ok(pages::Moving(pages)) = value.get() {
+        if let Ok(moving) = value.get::<pages::Moving>() {
+            let position = position.filter(|_| desk.pages.has(&moving));
             if let Some(position) = position {
-                let pages = pages.into_iter().collect();
-                desk.pages.let_go_at(&pages, position, copies(target));
+                desk.pages.let_go_at(moving, position, copies(target));
             }
             return position.is_some();
         }

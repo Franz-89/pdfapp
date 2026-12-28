@@ -198,9 +198,13 @@ impl Panel {
         }
     }
 
-    /// Nobody else has taken it meanwhile.
+    /// Nobody else has taken it meanwhile. What had it elsewhere may have lost it, such as the
+    /// search, which cannot be used during a job.
     fn give_the_keyboard(&self) {
-        if !self.wants_keyboard.take() || !self.has_keyboard.get() {
+        let window = self.root.root().and_downcast::<gtk::Window>();
+        let focus = window.and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+        let is_lost = focus.is_none_or(|focus| !focus.is_sensitive());
+        if !self.wants_keyboard.take() || !(self.has_keyboard.get() || is_lost) {
             return;
         }
         let options = self.options.borrow().clone();
