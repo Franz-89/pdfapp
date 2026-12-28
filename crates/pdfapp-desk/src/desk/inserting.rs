@@ -4,7 +4,9 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::files::SLOW;
 use super::{Desk, Stage, folder_of};
 use crate::background::Urgency;
 use crate::changes::{Changes, DeskEvent};
@@ -28,6 +30,8 @@ pub(super) struct Insertion {
     /// Those still to be taken. Whether they have been opened is in their state.
     waiting: VecDeque<FileId>,
     ready: Vec<FileId>,
+    /// It is taking long enough to say it.
+    is_slow: Arc<AtomicBool>,
 }
 
 impl Insertion {
@@ -78,12 +82,22 @@ impl Desk {
         for &id in &waiting {
             self.open_to_insert(id);
         }
+        let is_slow = Arc::new(AtomicBool::new(false));
         self.insertion = Some(Insertion {
             number,
             next,
             waiting,
             ready: Vec::new(),
+            is_slow: is_slow.clone(),
         });
+        let tell = move |desk: &mut Desk| {
+            let now = desk.insertion.as_ref();
+            if now.is_some_and(|one| Arc::ptr_eq(&one.is_slow, &is_slow)) {
+                is_slow.store(true, Ordering::Relaxed);
+                desk.changed(Changes::OPTIONS);
+            }
+        };
+        self.outbox.send_after(SLOW, Box::new(tell));
         self.changed(Changes::OPTIONS);
         self.go_on_inserting();
     }
@@ -118,6 +132,29 @@ impl Desk {
                 desk.open_file(Urgency::Urgent, page, take);
             },
         );
+    }
+
+    pub(super) fn is_inserting_slow(&self) -> bool {
+        let insertion = self.insertion.as_ref();
+        insertion.is_some_and(|one| one.is_slow.load(Ordering::Relaxed))
+    }
+
+    /// Gives up the files being opened: the answers still to come find nobody.
+    pub(super) fn stop_inserting(&mut self) {
+        self.to_insert.clear();
+        if let Some(insertion) = self.insertion.take() {
+            self.asking.take_if(|asking| insertion.has(asking.file));
+            let files: Vec<FileId> = insertion.files().copied().collect();
+            self.forget(&files);
+        }
+    }
+
+    /// The files are for a document on screen: when it goes, nobody waits for them any more.
+    pub(super) fn check_insertion(&mut self) {
+        let insertion = self.insertion.as_ref();
+        if insertion.is_some_and(|one| !self.is_for_this(one)) {
+            self.stop_inserting();
+        }
     }
 
     /// Takes the files that are ready, up to one that is not.

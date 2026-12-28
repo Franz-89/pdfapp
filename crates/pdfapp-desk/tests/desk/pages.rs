@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::Duration;
 
 use pdfapp_core::{ErrorCode, OptionValue, PageRef, Secret, ToolId};
 use pdfapp_desk::{Cut, DeskEvent, PageCommand, PageId, Stage};
@@ -268,6 +269,40 @@ fn another_tool_sees_the_pages_in_their_own_order() {
         bench.choose(ToolId::Organize);
         assert_eq!(bench.order(), "a5 a1 a2 a3 a4 a6");
         assert_eq!(pages(&bench)[0], 4);
+    }
+}
+
+/// Its disk may be dead: nothing else must wait for it.
+#[test]
+fn an_image_that_never_answers_among_the_pages_can_be_left_behind() {
+    for way in ["given up", "another tool", "back"] {
+        let mut bench = open(ToolId::Organize, &[("a.pdf", 2)]);
+        act(&mut bench, PageCommand::RotateLeft, &[0]);
+        bench.desk.add(vec![at("stuck.png")], None);
+        assert!(bench.background.run_next(), "is it a folder");
+        bench.desk.pump();
+        assert!(bench.desk.is_inserting() && !bench.desk.can_run());
+        bench.background.advance(Duration::from_millis(500));
+        bench.desk.pump();
+        assert_eq!(bench.desk.needs(), Some(text("app.adding", &[])));
+
+        match way {
+            "given up" => bench.desk.stop_adding(),
+            "another tool" => bench.desk.choose(ToolId::Compress),
+            _ => {
+                bench.desk.go_back();
+                bench.desk.choose(ToolId::Rotate);
+            }
+        }
+        assert!(!bench.desk.is_inserting() && bench.desk.can_run(), "{way}");
+        assert_eq!(bench.desk.what_is_missing(), None);
+
+        // What comes late finds nobody.
+        bench.settle();
+        assert_eq!(bench.names(), ["a.pdf"]);
+        bench.choose(ToolId::Organize);
+        assert_eq!(bench.order(), "a1< a2", "{way}");
+        assert!(bench.skipped().is_empty());
     }
 }
 

@@ -26,7 +26,7 @@ pub(super) struct Adding {
 }
 
 /// A wait shorter than this is not worth a word.
-const SLOW: Duration = Duration::from_millis(500);
+pub(super) const SLOW: Duration = Duration::from_millis(500);
 
 /// The other files that people have. What has none of these endings may be a folder with a dot
 /// in its name, such as that of a company.
@@ -182,14 +182,16 @@ impl Desk {
     }
 
     pub(super) fn is_adding_slow(&self) -> bool {
-        self.adding.front().is_some_and(|first| first.is_slow)
+        self.adding.front().is_some_and(|first| first.is_slow) || self.is_inserting_slow()
     }
 
-    /// Gives up the files still to appear, such as those on a disk that does not answer.
+    /// Gives up the files still to appear, also among the pages, such as those on a disk that
+    /// does not answer.
     pub fn stop_adding(&mut self) {
         for one in self.adding.drain(..) {
             one.is_given_up.store(true, Ordering::Relaxed);
         }
+        self.stop_inserting();
         self.changed(Changes::OPTIONS);
     }
 

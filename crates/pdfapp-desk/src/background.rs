@@ -18,10 +18,14 @@ type Work = Box<dyn FnOnce() + Send>;
 const THREADS: usize = 4;
 
 /// Asking the system about a file takes no time, or minutes when its disk no longer answers, as
-/// a network share can do. So it has threads of its own, and one folder never takes more than a
-/// few of them: neither the previews nor the files of another disk wait for a dead one.
+/// a network share can do. So it has threads of its own, few for each folder, and those that
+/// have waited too long do not count: others take their place. The previews never wait for a dead
+/// disk, and the files of another disk only for a few seconds, unless questions about it have
+/// taken [`MOST_DISK_THREADS`], in dozens of its folders.
 const DISK_THREADS: usize = 16;
+const MOST_DISK_THREADS: usize = 128;
 const PER_FOLDER: usize = 2;
+const TOO_LONG: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 /// The threads for slow work. All the windows of an app share one: a clone is the same.
 ///
@@ -64,6 +68,11 @@ struct Disk {
     turns: VecDeque<PathBuf>,
     threads: usize,
     idle: usize,
+    /// Since when each piece of work is being done, by its number.
+    busy: HashMap<u64, Duration>,
+    works_done: u64,
+    /// In a moment it will be seen whether more threads are needed.
+    is_watched: bool,
 }
 
 #[derive(Default)]
@@ -299,11 +308,45 @@ impl Shared {
     /// One more, when there is something to do and nobody free to do it.
     fn start_disk_thread(self: &Arc<Self>, queue: &mut Queue) {
         let disk = &mut queue.disk;
-        if !self.by_hand && disk.idle == 0 && disk.threads < DISK_THREADS && disk.turn().is_some() {
-            disk.threads += 1;
-            let shared = self.clone();
-            thread::spawn(move || shared.work_on_disk());
+        let is_enough = disk.idle > 0 || disk.threads >= MOST_DISK_THREADS;
+        if self.by_hand || is_enough || disk.turn().is_none() {
+            return;
         }
+        let now = self.start.elapsed();
+        let is_stuck = |since: &&Duration| now.saturating_sub(**since) >= TOO_LONG;
+        let stuck = disk.busy.values().filter(is_stuck).count();
+        let shared = self.clone();
+        if disk.threads - stuck < DISK_THREADS {
+            disk.threads += 1;
+            thread::spawn(move || shared.work_on_disk());
+        } else if !disk.is_watched {
+            disk.is_watched = true;
+            self.after(queue, TOO_LONG, move || {
+                let mut queue = shared.lock();
+                queue.disk.is_watched = false;
+                shared.start_disk_thread(&mut queue);
+            });
+        }
+    }
+
+    fn after(
+        self: &Arc<Self>,
+        queue: &mut Queue,
+        time: Duration,
+        work: impl FnOnce() + Send + 'static,
+    ) {
+        self.start_threads(queue);
+        let now = if self.by_hand {
+            queue.now
+        } else {
+            self.start.elapsed()
+        };
+        queue.timers_made += 1;
+        queue.timers.push(Reverse(Timer {
+            at: (now + time, queue.timers_made),
+            work: Box::new(work),
+        }));
+        self.timer_arrived.notify_one();
     }
 
     fn work_on_disk(self: &Arc<Self>) {
@@ -311,12 +354,18 @@ impl Shared {
         loop {
             if let Some((folder, work)) = queue.disk.next() {
                 // This one may take minutes.
+                queue.disk.works_done += 1;
+                let number = queue.disk.works_done;
+                queue.disk.busy.insert(number, self.start.elapsed());
                 self.start_disk_thread(&mut queue);
                 drop(queue);
                 work();
                 queue = self.lock();
+                queue.disk.busy.remove(&number);
                 queue.disk.done(&folder);
-            } else if queue.is_closed {
+            } else if queue.is_closed || queue.disk.threads > DISK_THREADS {
+                // The disk has answered at last: there are more than needed.
+                queue.disk.threads -= 1;
                 return;
             } else {
                 queue.disk.idle += 1;
@@ -354,6 +403,10 @@ impl Shared {
                 queue = wait(&self.timer_arrived, queue, next);
             }
         }
+        // They hold what holds them.
+        let left = std::mem::take(&mut queue.timers);
+        drop(queue);
+        drop(left);
     }
 }
 
@@ -378,21 +431,7 @@ struct Clock(Arc<Shared>);
 
 impl Clock {
     fn after(&self, time: Duration, work: impl FnOnce() + Send + 'static) {
-        let mut queue = self.0.lock();
-        self.0.start_threads(&mut queue);
-        let now = if self.0.by_hand {
-            queue.now
-        } else {
-            self.0.start.elapsed()
-        };
-        queue.timers_made += 1;
-        let at = (now + time, queue.timers_made);
-        queue.timers.push(Reverse(Timer {
-            at,
-            work: Box::new(work),
-        }));
-        drop(queue);
-        self.0.timer_arrived.notify_one();
+        self.0.after(&mut self.0.lock(), time, work);
     }
 }
 
@@ -596,6 +635,32 @@ mod tests {
         let threads = background.0.0.lock().disk.threads;
         assert!(threads <= DISK_THREADS, "{threads}");
         drop(release);
+    }
+
+    #[test]
+    fn a_dead_disk_with_many_folders_does_not_stop_the_others() {
+        let background = Background::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Arc::new(Mutex::new(blocked));
+        for number in 0..40 {
+            let blocked = blocked.clone();
+            background.run_on_disk(format!("/dead/{}", number / 2).into(), move || {
+                let _ = blocked.lock().map(|blocked| blocked.recv());
+            });
+        }
+        let (sender, done) = mpsc::channel();
+        background.run_on_disk("/alive".into(), move || sender.send(()).unwrap());
+        done.recv_timeout(Duration::from_secs(20)).unwrap();
+        let threads = || background.0.0.lock().disk.threads;
+        assert!(threads() > DISK_THREADS && threads() <= MOST_DISK_THREADS);
+
+        // Once it answers, those too many go.
+        drop(release);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while threads() > DISK_THREADS {
+            assert!(Instant::now() < limit, "{}", threads());
+            thread::yield_now();
+        }
     }
 
     #[test]
