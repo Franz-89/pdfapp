@@ -5,7 +5,8 @@
 //! wakes the app, once however many they are.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
@@ -15,6 +16,16 @@ type Work = Box<dyn FnOnce() + Send>;
 
 /// Each waits for a worker process: more of them would only wait in another place.
 const THREADS: usize = 4;
+
+/// Asking the system about a file takes no time, or minutes when its disk no longer answers, as
+/// a network share can do. So it has threads of its own, few for each folder, and those that
+/// have waited too long do not count: others take their place. The previews never wait for a dead
+/// disk, and the files of another disk only for a few seconds, unless questions about it have
+/// taken [`MOST_DISK_THREADS`], in dozens of its folders.
+const DISK_THREADS: usize = 16;
+const MOST_DISK_THREADS: usize = 128;
+const PER_FOLDER: usize = 2;
+const TOO_LONG: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 /// The threads for slow work. All the windows of an app share one: a clone is the same.
 ///
@@ -28,6 +39,7 @@ struct Handle(Arc<Shared>);
 struct Shared {
     queue: Mutex<Queue>,
     work_arrived: Condvar,
+    disk_arrived: Condvar,
     timer_arrived: Condvar,
     by_hand: bool,
     start: Instant,
@@ -39,12 +51,70 @@ struct Queue {
     urgent: VecDeque<Work>,
     /// What can be many, such as reading hundreds of files.
     patient: VecDeque<Work>,
+    disk: Disk,
     timers: BinaryHeap<Reverse<Timer>>,
     timers_made: u64,
     has_threads: bool,
     is_closed: bool,
     /// The time, when it goes by hand.
     now: Duration,
+}
+
+/// What waits for the disk, by folder.
+#[derive(Default)]
+struct Disk {
+    folders: HashMap<PathBuf, Folder>,
+    /// Those with something waiting, in turn.
+    turns: VecDeque<PathBuf>,
+    threads: usize,
+    idle: usize,
+    /// Since when each piece of work is being done, by its number.
+    busy: HashMap<u64, Duration>,
+    works_done: u64,
+    /// In a moment it will be seen whether more threads are needed.
+    is_watched: bool,
+}
+
+#[derive(Default)]
+struct Folder {
+    waiting: VecDeque<Work>,
+    running: usize,
+}
+
+impl Disk {
+    fn add(&mut self, folder: PathBuf, work: Work) {
+        let one = self.folders.entry(folder.clone()).or_default();
+        if one.waiting.is_empty() {
+            self.turns.push_back(folder);
+        }
+        one.waiting.push_back(work);
+    }
+
+    /// The place in `turns` of the next folder that can do something.
+    fn turn(&self) -> Option<usize> {
+        let is_free = |folder: &PathBuf| self.folders[folder].running < PER_FOLDER;
+        self.turns.iter().position(is_free)
+    }
+
+    fn next(&mut self) -> Option<(PathBuf, Work)> {
+        let folder = self.turns.remove(self.turn()?)?;
+        let one = self.folders.get_mut(&folder)?;
+        let work = one.waiting.pop_front()?;
+        one.running += 1;
+        if !one.waiting.is_empty() {
+            self.turns.push_back(folder.clone());
+        }
+        Some((folder, work))
+    }
+
+    fn done(&mut self, folder: &Path) {
+        if let Some(one) = self.folders.get_mut(folder) {
+            one.running -= 1;
+            if one.running == 0 && one.waiting.is_empty() {
+                self.folders.remove(folder);
+            }
+        }
+    }
 }
 
 struct Timer {
@@ -101,6 +171,7 @@ impl Background {
         Background(Arc::new(Handle(Arc::new(Shared {
             queue: Mutex::default(),
             work_arrived: Condvar::new(),
+            disk_arrived: Condvar::new(),
             timer_arrived: Condvar::new(),
             by_hand,
             start: Instant::now(),
@@ -110,7 +181,17 @@ impl Background {
     /// By hand: does the next piece of work, here. False when there is none.
     pub fn run_next(&self) -> bool {
         assert!(self.0.0.by_hand, "the threads do the work");
-        let work = self.0.0.lock().next();
+        let shared = &self.0.0;
+        let mut queue = shared.lock();
+        // What the disk is asked goes before what needs its answer.
+        if let Some((folder, work)) = queue.disk.next() {
+            drop(queue);
+            work();
+            shared.lock().disk.done(&folder);
+            return true;
+        }
+        let work = queue.next();
+        drop(queue);
         work.map(|work| work()).is_some()
     }
 
@@ -133,15 +214,33 @@ impl Background {
     }
 
     pub(crate) fn run(&self, urgency: Urgency, work: impl FnOnce() + Send + 'static) {
+        self.0.0.run(urgency, Box::new(work));
+    }
+
+    /// Asks the disk about something in a folder, and does something else with the answer.
+    pub(crate) fn look<T: Send + 'static>(
+        &self,
+        folder: PathBuf,
+        look: impl FnOnce() -> T + Send + 'static,
+        urgency: Urgency,
+        then: impl FnOnce(T) + Send + 'static,
+    ) {
+        // Not the handle: it would keep the threads going.
+        let shared = self.0.0.clone();
+        self.run_on_disk(folder, move || {
+            let found = look();
+            shared.run(urgency, Box::new(move || then(found)));
+        });
+    }
+
+    /// Work that waits for the disk, and mostly for what is in this folder.
+    pub(crate) fn run_on_disk(&self, folder: PathBuf, work: impl FnOnce() + Send + 'static) {
         let shared = &self.0.0;
         let mut queue = shared.lock();
-        shared.start_threads(&mut queue);
-        match urgency {
-            Urgency::Urgent => queue.urgent.push_back(Box::new(work)),
-            Urgency::Patient => queue.patient.push_back(Box::new(work)),
-        }
+        queue.disk.add(folder, Box::new(work));
+        shared.start_disk_thread(&mut queue);
         drop(queue);
-        shared.work_arrived.notify_one();
+        shared.disk_arrived.notify_one();
     }
 
     fn clock(&self) -> Clock {
@@ -153,6 +252,7 @@ impl Drop for Handle {
     fn drop(&mut self) {
         self.0.lock().is_closed = true;
         self.0.work_arrived.notify_all();
+        self.0.disk_arrived.notify_all();
         self.0.timer_arrived.notify_all();
     }
 }
@@ -194,6 +294,87 @@ impl Shared {
         thread::spawn(move || shared.tell_time());
     }
 
+    fn run(self: &Arc<Self>, urgency: Urgency, work: Work) {
+        let mut queue = self.lock();
+        self.start_threads(&mut queue);
+        match urgency {
+            Urgency::Urgent => queue.urgent.push_back(work),
+            Urgency::Patient => queue.patient.push_back(work),
+        }
+        drop(queue);
+        self.work_arrived.notify_one();
+    }
+
+    /// One more, when there is something to do and nobody free to do it.
+    fn start_disk_thread(self: &Arc<Self>, queue: &mut Queue) {
+        let disk = &mut queue.disk;
+        let is_enough = disk.idle > 0 || disk.threads >= MOST_DISK_THREADS;
+        if self.by_hand || is_enough || disk.turn().is_none() {
+            return;
+        }
+        let now = self.start.elapsed();
+        let is_stuck = |since: &&Duration| now.saturating_sub(**since) >= TOO_LONG;
+        let stuck = disk.busy.values().filter(is_stuck).count();
+        let shared = self.clone();
+        if disk.threads - stuck < DISK_THREADS {
+            disk.threads += 1;
+            thread::spawn(move || shared.work_on_disk());
+        } else if !disk.is_watched {
+            disk.is_watched = true;
+            self.after(queue, TOO_LONG, move || {
+                let mut queue = shared.lock();
+                queue.disk.is_watched = false;
+                shared.start_disk_thread(&mut queue);
+            });
+        }
+    }
+
+    fn after(
+        self: &Arc<Self>,
+        queue: &mut Queue,
+        time: Duration,
+        work: impl FnOnce() + Send + 'static,
+    ) {
+        self.start_threads(queue);
+        let now = if self.by_hand {
+            queue.now
+        } else {
+            self.start.elapsed()
+        };
+        queue.timers_made += 1;
+        queue.timers.push(Reverse(Timer {
+            at: (now + time, queue.timers_made),
+            work: Box::new(work),
+        }));
+        self.timer_arrived.notify_one();
+    }
+
+    fn work_on_disk(self: &Arc<Self>) {
+        let mut queue = self.lock();
+        loop {
+            if let Some((folder, work)) = queue.disk.next() {
+                // This one may take minutes.
+                queue.disk.works_done += 1;
+                let number = queue.disk.works_done;
+                queue.disk.busy.insert(number, self.start.elapsed());
+                self.start_disk_thread(&mut queue);
+                drop(queue);
+                work();
+                queue = self.lock();
+                queue.disk.busy.remove(&number);
+                queue.disk.done(&folder);
+            } else if queue.is_closed || queue.disk.threads > DISK_THREADS {
+                // The disk has answered at last: there are more than needed.
+                queue.disk.threads -= 1;
+                return;
+            } else {
+                queue.disk.idle += 1;
+                queue = wait(&self.disk_arrived, queue, None);
+                queue.disk.idle -= 1;
+            }
+        }
+    }
+
     fn work(&self) {
         let mut queue = self.lock();
         loop {
@@ -222,6 +403,10 @@ impl Shared {
                 queue = wait(&self.timer_arrived, queue, next);
             }
         }
+        // They hold what holds them.
+        let left = std::mem::take(&mut queue.timers);
+        drop(queue);
+        drop(left);
     }
 }
 
@@ -246,21 +431,7 @@ struct Clock(Arc<Shared>);
 
 impl Clock {
     fn after(&self, time: Duration, work: impl FnOnce() + Send + 'static) {
-        let mut queue = self.0.lock();
-        self.0.start_threads(&mut queue);
-        let now = if self.0.by_hand {
-            queue.now
-        } else {
-            self.0.start.elapsed()
-        };
-        queue.timers_made += 1;
-        let at = (now + time, queue.timers_made);
-        queue.timers.push(Reverse(Timer {
-            at,
-            work: Box::new(work),
-        }));
-        drop(queue);
-        self.0.timer_arrived.notify_one();
+        self.0.after(&mut self.0.lock(), time, work);
     }
 }
 
@@ -318,6 +489,13 @@ impl<M: Send + 'static> Outbox<M> {
                 }
             });
         }
+    }
+
+    /// Wakes the app from another thread, also when this is the one of the interface: it could
+    /// be in the middle of a command.
+    pub fn wake_from_afar(self: &Arc<Self>) {
+        let outbox = self.clone();
+        self.clock.after(Duration::ZERO, move || outbox.wake());
     }
 
     pub fn send_after(self: &Arc<Self>, time: Duration, message: M) {
@@ -428,6 +606,61 @@ mod tests {
         }
         drop((background, sender));
         assert_eq!(done.iter().count(), 100);
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_stops_only_what_is_on_it() {
+        let background = Background::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Arc::new(Mutex::new(blocked));
+        for _ in 0..50 {
+            let blocked = blocked.clone();
+            background.run_on_disk("/dead".into(), move || {
+                let _ = blocked.lock().map(|blocked| blocked.recv());
+            });
+        }
+        let (sender, done) = mpsc::channel();
+        for number in 0..50 {
+            let sender = sender.clone();
+            background.look(
+                format!("/alive {}", number % 5).into(),
+                move || number,
+                Urgency::Patient,
+                move |found| sender.send(found).unwrap(),
+            );
+        }
+        for _ in 0..50 {
+            done.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        let threads = background.0.0.lock().disk.threads;
+        assert!(threads <= DISK_THREADS, "{threads}");
+        drop(release);
+    }
+
+    #[test]
+    fn a_dead_disk_with_many_folders_does_not_stop_the_others() {
+        let background = Background::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Arc::new(Mutex::new(blocked));
+        for number in 0..40 {
+            let blocked = blocked.clone();
+            background.run_on_disk(format!("/dead/{}", number / 2).into(), move || {
+                let _ = blocked.lock().map(|blocked| blocked.recv());
+            });
+        }
+        let (sender, done) = mpsc::channel();
+        background.run_on_disk("/alive".into(), move || sender.send(()).unwrap());
+        done.recv_timeout(Duration::from_secs(20)).unwrap();
+        let threads = || background.0.0.lock().disk.threads;
+        assert!(threads() > DISK_THREADS && threads() <= MOST_DISK_THREADS);
+
+        // Once it answers, those too many go.
+        drop(release);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while threads() > DISK_THREADS {
+            assert!(Instant::now() < limit, "{}", threads());
+            thread::yield_now();
+        }
     }
 
     #[test]

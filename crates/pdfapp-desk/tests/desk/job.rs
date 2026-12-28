@@ -287,6 +287,23 @@ fn a_destination_that_is_gone_stops_the_start() {
     assert_eq!(dest, Some(folder));
 }
 
+/// A folder on a dead disk takes minutes: asking again does not help.
+#[test]
+fn one_look_at_the_destination_is_enough() {
+    let mut bench = Bench::new();
+    bench.desk.set_destination(Some(at("gone")));
+    bench.settle();
+    for _ in 0..20 {
+        bench.desk.look_again();
+    }
+    assert!(bench.background.run_next());
+    assert!(!bench.background.run_next());
+    bench.settle();
+    // The next time it is looked at again.
+    bench.desk.look_again();
+    assert!(bench.background.run_next());
+}
+
 #[test]
 fn another_folder_answers_the_complaint_and_every_window_knows_it() {
     let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &["a.pdf"]);

@@ -150,27 +150,23 @@ impl Desk {
             path: item.path.clone(),
             password: Some(password.clone()),
         };
-        self.slowly(
-            Urgency::Urgent,
-            move |service| Opened::new(service, &input),
-            move |desk, opened| {
-                let is_right = !matches!(opened.state, State::Locked);
-                // A file that has left meanwhile does not get its password back.
-                let is_current = desk.is_here(file)
-                    && desk.items.get(&file).is_some_and(|item| {
-                        item.generation == generation && item.state == State::Locked
-                    });
-                if is_current && is_right {
-                    let is_open = !matches!(opened.state, State::Failed(_));
-                    desk.opened(file, generation, opened);
-                    if let Some(item) = desk.items.get_mut(&file) {
-                        item.password = is_open.then_some(password);
-                    }
-                    desk.has_details = true;
+        self.open_file(Urgency::Urgent, input, move |desk, opened: Opened| {
+            let is_right = !matches!(opened.state, State::Locked);
+            // A file that has left meanwhile does not get its password back.
+            let is_current = desk.is_here(file)
+                && desk.items.get(&file).is_some_and(|item| {
+                    item.generation == generation && item.state == State::Locked
+                });
+            if is_current && is_right {
+                let is_open = !matches!(opened.state, State::Failed(_));
+                desk.opened(file, generation, opened);
+                if let Some(item) = desk.items.get_mut(&file) {
+                    item.password = is_open.then_some(password);
                 }
-                done(desk, is_right);
-            },
-        );
+                desk.has_details = true;
+            }
+            done(desk, is_right);
+        });
     }
 
     /// The end of an attempt.
@@ -209,12 +205,11 @@ impl Desk {
             let item = self.items.get(id);
             item.is_some_and(|item| item.state == State::Locked)
         };
-        if !self.is_here(asking.file) || !is_locked(&asking.file) {
-            // An attempt that is about to end goes on from there.
-            if self.attempts.iter().all(|one| one.file != asking.file) {
-                self.asking = None;
-                self.go_on_inserting();
-            }
+        // An attempt that is about to end goes on from there, if the file is still here.
+        let is_tried = self.attempts.iter().any(|one| one.file == asking.file);
+        if !self.is_here(asking.file) || (!is_locked(&asking.file) && !is_tried) {
+            self.asking = None;
+            self.go_on_inserting();
         }
     }
 }

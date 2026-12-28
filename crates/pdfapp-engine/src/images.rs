@@ -6,12 +6,12 @@ mod jpeg;
 mod png_source;
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use pdfapp_core::{ErrorCode, InputFile, Options, PdfError, ToolId};
+use pdfapp_core::{ErrorCode, InputFile, Options, PageSize, PdfError, ToolId};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
 
 use crate::open::{self, qpdf_error};
@@ -153,12 +153,36 @@ pub(crate) fn is_image(input: &InputFile) -> bool {
 }
 
 /// The image alone on a page of its size, to look at it.
+const ALONE: Layout = Layout {
+    format: PageFormat::Image,
+    margin: Margin::None,
+    orientation: Orientation::Auto,
+};
+
 pub(crate) fn as_document(input: &InputFile) -> Result<QPdf, PdfError> {
-    let layout = Layout {
-        format: PageFormat::Image,
-        ..Layout::default()
+    image_to_page(input, &ALONE)
+}
+
+/// The size of the page of [`as_document`]. Only the headers are read: unpacking the pixels of
+/// a large PNG takes seconds.
+pub(crate) fn size_as_document(input: &InputFile) -> Result<PageSize, PdfError> {
+    let mut file = BufReader::new(open::file(input)?);
+    let start = file.fill_buf().map_err(|error| PdfError::reading(&error))?;
+    let shape = match Kind::of(start)? {
+        Kind::Png => png_source::shape(file)?,
+        Kind::Jpeg => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(|error| PdfError::reading(&error))?;
+            jpeg::header(&bytes)?.shape()
+        }
     };
-    image_to_page(input, &layout)
+    check_size(shape.width, shape.height)?;
+    let (width, height) = place(&shape, &ALONE).page;
+    Ok(PageSize {
+        width: width as f32,
+        height: height as f32,
+    })
 }
 
 /// Adds at the end of `pdf` a page that shows the image file.
@@ -175,10 +199,10 @@ pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Res
         .map_err(|error| PdfError::reading(&error))?;
     let image = load(pdf, bytes)?;
 
-    let placed = place(&image, layout);
+    let placed = place(&image.shape, layout);
     let [x, y, w, h] = placed.image;
     // Where the unit square of the image goes, for each of the EXIF orientations.
-    let matrix = match image.orientation {
+    let matrix = match image.shape.orientation {
         2 => [-w, 0.0, 0.0, h, x + w, y],
         3 => [-w, 0.0, 0.0, -h, x + w, y + h],
         4 => [w, 0.0, 0.0, -h, x, y + h],
@@ -215,6 +239,11 @@ pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Res
 /// An image ready to be drawn.
 struct Image {
     xobject: QPdfObject,
+    shape: Shape,
+}
+
+/// What decides the size of the page, and is told by the headers alone.
+struct Shape {
     /// As stored, before the orientation.
     width: u32,
     height: u32,
@@ -225,14 +254,29 @@ struct Image {
 }
 
 fn load(pdf: &QPdf, bytes: Vec<u8>) -> Result<Image, PdfError> {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        jpeg::load(pdf, &bytes)
-    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_source::load(pdf, &bytes)
-    } else if bytes.is_empty() {
-        Err(damaged("the file is empty"))
-    } else {
-        Err(unsupported("neither a JPEG nor a PNG file"))
+    match Kind::of(&bytes)? {
+        Kind::Jpeg => jpeg::load(pdf, &bytes),
+        Kind::Png => png_source::load(pdf, &bytes),
+    }
+}
+
+enum Kind {
+    Jpeg,
+    Png,
+}
+
+impl Kind {
+    /// From the first bytes of the file.
+    fn of(start: &[u8]) -> Result<Kind, PdfError> {
+        if start.starts_with(&[0xff, 0xd8, 0xff]) {
+            Ok(Kind::Jpeg)
+        } else if start.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Ok(Kind::Png)
+        } else if start.is_empty() {
+            Err(damaged("the file is empty"))
+        } else {
+            Err(unsupported("neither a JPEG nor a PNG file"))
+        }
     }
 }
 
@@ -264,7 +308,7 @@ struct Placed {
     image: [f64; 4],
 }
 
-fn place(image: &Image, layout: &Layout) -> Placed {
+fn place(image: &Shape, layout: &Layout) -> Placed {
     let sane = image
         .dpi
         .filter(|(x, y)| SANE_DPI.contains(x) && SANE_DPI.contains(y));

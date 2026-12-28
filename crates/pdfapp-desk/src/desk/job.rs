@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, ToolId};
 
-use super::{Desk, Stage};
-use crate::background::Urgency;
+use super::{Desk, Stage, folder_of};
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item, Stamp, State, display_name, guarded};
 use crate::service::{RunningJob, Service};
@@ -133,6 +132,7 @@ impl Desk {
         let beside = first
             .and_then(|(_, item)| item.origin.as_deref()?.parent())
             .map(Path::to_owned);
+        let first_path = self.those(&files).next().map(|(_, item)| item.path.clone());
         let is_stopping = Arc::new(AtomicBool::new(false));
         let order = Order {
             spec: JobSpec {
@@ -185,9 +185,11 @@ impl Desk {
                 outbox.send_soon(message);
             }
         });
-        self.slowly(
-            Urgency::Urgent,
-            move |service| order.start(service, on_event),
+        let service = self.service.clone();
+        let folder = first_path.as_deref().map(folder_of).unwrap_or_default();
+        self.ask_disk(
+            folder,
+            move || order.start(&*service, on_event),
             move |desk, started| desk.job_started(run, started),
         );
     }

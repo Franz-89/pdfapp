@@ -163,3 +163,44 @@ fn thousands_of_pages_change_quickly() {
     let each = start.elapsed() / 100;
     assert!(each < Duration::from_millis(200), "{each:?}");
 }
+
+#[test]
+fn a_picture_that_cannot_be_drawn_is_not_waited_for() {
+    let mut bench = Bench::new();
+    bench.add(&["blank.pdf"]);
+    let request = PreviewRequest {
+        file: bench.id("blank.pdf"),
+        page: 0,
+        pixels: 256,
+    };
+    bench.desk.want_previews(&[request]);
+    assert!(!bench.desk.has_preview_failed(request), "it is on its way");
+    bench.desk.take_changes();
+    bench.settle();
+    assert_eq!(bench.desk.take_changes(), Changes::PREVIEWS);
+    assert_eq!(bench.desk.take_failed_previews(), [request]);
+    assert!(bench.desk.take_drawn().is_empty());
+    assert!(bench.desk.has_preview_failed(request));
+}
+
+/// An app that takes things in as soon as it is woken must not do it inside a command.
+#[test]
+fn a_command_never_wakes_the_app_on_its_own_thread() {
+    let folder = tempfile::tempdir().unwrap();
+    let preferences = Preferences::load(folder.path().join("settings.json"));
+    let (sender, woken) = mpsc::channel();
+    let wake = Arc::new(move || {
+        let _ = sender.send(std::thread::current().id());
+    });
+    let service = Arc::new(FakeService::default());
+    let mut desks = [0, 1].map(|_| {
+        let (service, wake) = (service.clone(), wake.clone());
+        Desk::new(service, preferences.clone(), Lang::En, wake)
+    });
+    desks[0].set_destination(Some(folder.path().to_owned()));
+    let limit = Duration::from_secs(20);
+    let from = [0, 1].map(|_| woken.recv_timeout(limit).unwrap());
+    assert!(!from.contains(&std::thread::current().id()));
+    desks[1].pump();
+    assert!(desks[1].take_changes().contains(Changes::DESTINATION));
+}

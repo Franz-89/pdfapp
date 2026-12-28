@@ -2,6 +2,7 @@
 
 use pdfapp_core::{ErrorCode, ToolId, ToolSpec, texts};
 
+use super::arranging::takes_pages;
 use super::{Desk, Stage};
 use crate::item::{Item, State};
 use crate::words::counted;
@@ -41,6 +42,9 @@ impl Desk {
     /// What is missing to start, or `None`.
     pub fn what_is_missing(&self) -> Option<String> {
         let tool = self.tool?;
+        if self.is_adding_slow() {
+            return Some(self.text("app.adding", &[]));
+        }
         if self.files.is_empty() {
             // Some are on their way.
             return (!self.is_adding()).then(|| self.text("app.needs.files", &[]));
@@ -92,7 +96,10 @@ impl Desk {
     /// The job can start.
     pub fn can_run(&self) -> bool {
         let is_ready = |form: &crate::options::OptionsForm| form.is_ready(self.only_page_count());
+        // The pages of what is on the desk, and not a list made for something else.
+        let has_pages = self.page_editor().is_some();
         self.stage == Stage::Options
+            && (has_pages || !self.tool.is_some_and(takes_pages))
             && self.form.as_ref().is_some_and(is_ready)
             && !self.is_checking()
             && !self.is_adding()

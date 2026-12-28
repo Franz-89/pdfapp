@@ -199,10 +199,9 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    /// Opens the file to know what it is. Blocks.
-    pub fn new(service: &dyn Service, input: &InputFile) -> Opened {
-        // Before reading: a change during the reading must be noticed later.
-        let stamp = Stamp::of(&input.path);
+    /// Opens the file to know what it is. Blocks. The stamp is of before: a change during the
+    /// reading must be noticed later.
+    pub fn new(service: &dyn Service, input: &InputFile, stamp: Option<Stamp>) -> Opened {
         let found = guarded(|| service.inspect(input));
         Opened {
             stamp,

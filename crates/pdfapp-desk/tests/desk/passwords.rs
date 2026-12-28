@@ -99,6 +99,20 @@ fn a_question_goes_away_with_its_file() {
 }
 
 #[test]
+fn a_question_goes_away_with_its_file_also_during_an_attempt() {
+    let service = FakeService::default().lock(&[("a.pdf", "one"), ("b.pdf", "two")]);
+    let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf", "b.pdf"]);
+    let file = bench.id("a.pdf");
+    bench.desk.ask_password(file);
+    bench.desk.unlock(file, Secret::new("one"));
+    bench.desk.remove(&[file].into());
+    bench.settle();
+    assert_eq!(bench.desk.password_asked_for(), None);
+    bench.desk.ask_passwords();
+    assert_eq!(bench.desk.password_asked_for(), Some(bench.id("b.pdf")));
+}
+
+#[test]
 fn a_question_goes_away_with_what_it_was_for() {
     let service = FakeService::default().lock(&[("a.pdf", "one")]);
     let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf"]);
@@ -158,6 +172,43 @@ fn the_password_of_a_removed_file_is_forgotten() {
     bench.desk.redo();
     bench.settle();
     assert_eq!(bench.states(), [FileState::Locked, FileState::Ready]);
+}
+
+/// It is not only hidden: a file that is opened again would use it.
+#[test]
+fn a_forgotten_password_is_not_used_when_the_file_changes() {
+    let service = FakeService::default().lock(&[("a.pdf", "secret")]);
+    let mut bench = Bench::with(service);
+    let path = bench.add_real("a.pdf", "before");
+    bench.unlock("a.pdf", "secret");
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    bench.desk.undo();
+    std::fs::write(path, "after").unwrap();
+    bench.desk.look_again();
+    bench.settle();
+    assert_eq!(bench.states(), [FileState::Locked]);
+}
+
+/// The same for a result, which is opened with the password of its original.
+#[test]
+fn a_result_that_leaves_while_it_is_being_opened_is_locked_again() {
+    let service = FakeService::default().lock(&[("a.pdf", "x"), ("a-rotated.pdf", "x")]);
+    let mut bench = Bench::on(service, ToolId::Rotate, &["a.pdf"]);
+    bench.unlock("a.pdf", "x");
+    bench.start();
+    let on_event = bench.service.says().on_event.clone().unwrap();
+    let made = outcome(&at("a.pdf"), &["a-rotated.pdf"]);
+    on_event(pdfapp_core::JobEvent::File(made));
+    on_event(pdfapp_core::JobEvent::Finished { cancelled: false });
+    bench.desk.pump();
+    assert_eq!(bench.states(), [FileState::Checking]);
+    bench.background.run_all();
+    // The answer is on its way.
+    bench.desk.continue_with_results();
+    bench.desk.remove(&[bench.id("a-rotated.pdf")].into());
+    bench.settle();
+    bench.desk.undo();
+    assert_eq!(bench.states(), [FileState::Locked]);
 }
 
 #[test]

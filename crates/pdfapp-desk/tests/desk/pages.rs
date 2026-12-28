@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::Duration;
 
 use pdfapp_core::{ErrorCode, OptionValue, PageRef, Secret, ToolId};
 use pdfapp_desk::{Cut, DeskEvent, PageCommand, PageId, Stage};
@@ -269,6 +270,81 @@ fn another_tool_sees_the_pages_in_their_own_order() {
         assert_eq!(bench.order(), "a5 a1 a2 a3 a4 a6");
         assert_eq!(pages(&bench)[0], 4);
     }
+}
+
+/// Its disk may be dead: nothing else must wait for it.
+#[test]
+fn an_image_that_never_answers_among_the_pages_can_be_left_behind() {
+    for way in ["given up", "another tool", "back"] {
+        let mut bench = open(ToolId::Organize, &[("a.pdf", 2)]);
+        act(&mut bench, PageCommand::RotateLeft, &[0]);
+        bench.desk.add(vec![at("stuck.png")], None);
+        assert!(bench.background.run_next(), "is it a folder");
+        bench.desk.pump();
+        assert!(bench.desk.is_inserting() && !bench.desk.can_run());
+        bench.background.advance(Duration::from_millis(500));
+        bench.desk.pump();
+        assert_eq!(bench.desk.needs(), Some(text("app.adding", &[])));
+
+        match way {
+            "given up" => bench.desk.stop_adding(),
+            "another tool" => bench.desk.choose(ToolId::Compress),
+            _ => {
+                bench.desk.go_back();
+                bench.desk.choose(ToolId::Rotate);
+            }
+        }
+        assert!(!bench.desk.is_inserting() && bench.desk.can_run(), "{way}");
+        assert_eq!(bench.desk.what_is_missing(), None);
+
+        // What comes late finds nobody.
+        bench.settle();
+        assert_eq!(bench.names(), ["a.pdf"]);
+        bench.choose(ToolId::Organize);
+        assert_eq!(bench.order(), "a1< a2", "{way}");
+        assert!(bench.skipped().is_empty());
+    }
+}
+
+/// The pages of the document of before must not be taken from another, out of sight.
+#[test]
+fn a_locked_file_after_another_document_starts_nothing_unseen() {
+    let service = FakeService::with(&[("a.pdf", document(3)), ("l.pdf", document(10))])
+        .lock(&[("l.pdf", "x")]);
+    let mut bench = Bench::on(service, ToolId::Organize, &["a.pdf"]);
+    act(&mut bench, PageCommand::Delete, &[2]);
+    bench.start();
+    bench.done("a.pdf", &["a-organized.pdf"]);
+    bench.finish(false);
+    bench.service.says().job = None;
+    bench.add(&["l.pdf"]);
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    assert!(!bench.desk.can_run());
+    bench.start();
+    // The note with the button for the password says what to do.
+    bench.desk.ask_passwords();
+    bench.unlock("l.pdf", "x");
+    assert!(bench.service.says().job.is_none());
+    assert_eq!(bench.desk.page_tiles().len(), 10);
+    assert!(!bench.desk.can_run(), "nothing has been done to it");
+}
+
+#[test]
+fn a_file_protected_meanwhile_hides_the_pages_and_stops_the_start() {
+    let service = FakeService::with(&[("a.pdf", document(2)), ("b.pdf", document(3))]);
+    let mut bench = Bench::with(service);
+    bench.add_real("a.pdf", "a");
+    let path = bench.add_real("b.pdf", "b");
+    bench.choose(ToolId::Organize);
+    assert!(bench.desk.can_run());
+    std::fs::write(path, "b, protected").unwrap();
+    let secret = ("b.pdf".to_owned(), "x".to_owned());
+    bench.service.says().passwords.extend([secret]);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(!bench.desk.shows_pages() && !bench.desk.can_run());
+    bench.unlock("b.pdf", "x");
+    assert!(bench.desk.shows_pages() && bench.desk.can_run());
 }
 
 #[test]

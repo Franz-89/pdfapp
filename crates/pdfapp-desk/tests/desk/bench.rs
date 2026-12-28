@@ -78,7 +78,10 @@ pub fn damaged() -> DocInfo {
 }
 
 fn name(path: &Path) -> String {
-    path.file_name().unwrap().to_string_lossy().into_owned()
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl FakeService {
@@ -138,6 +141,9 @@ impl Service for FakeService {
 
     fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
         self.says().drawn.push((name(&file.path), page));
+        if name(&file.path) == "blank.pdf" {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
         Ok(Bitmap {
             width: max_px,
             height: 1,
@@ -296,6 +302,16 @@ impl Bench {
         let paths = names.iter().map(|name| at(name)).collect();
         self.desk.add(paths, position);
         self.settle();
+    }
+
+    /// Adds a file that is really there, with this content.
+    pub fn add_real(&mut self, name: &str, content: &str) -> PathBuf {
+        let path = self.folder.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        self.desk.add(vec![path.clone()], None);
+        self.settle();
+        path
     }
 
     pub fn choose(&mut self, tool: ToolId) {

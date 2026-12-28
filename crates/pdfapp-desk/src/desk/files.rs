@@ -2,11 +2,13 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use pdfapp_core::{Accepts, ToolSpec};
 
 use super::{Desk, Stage};
-use crate::background::Urgency;
 use crate::catalogue::is_known;
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item};
@@ -18,7 +20,22 @@ use crate::words::{counted, number};
 pub(super) struct Adding {
     paths: Vec<PathBuf>,
     place: Place,
+    is_given_up: Arc<AtomicBool>,
+    /// It is taking long enough to say it.
+    is_slow: bool,
 }
+
+/// A wait shorter than this is not worth a word.
+pub(super) const SLOW: Duration = Duration::from_millis(500);
+
+/// The other files that people have. What has none of these endings may be a folder with a dot
+/// in its name, such as that of a company.
+const OTHER_KINDS: [&str; 40] = [
+    "7z", "avi", "bmp", "csv", "dmg", "doc", "docx", "eml", "epub", "exe", "gif", "heic", "heif",
+    "htm", "html", "json", "key", "mov", "mp3", "mp4", "msg", "numbers", "odp", "ods", "odt",
+    "pages", "ppt", "pptx", "psd", "rar", "rtf", "svg", "tif", "tiff", "txt", "webp", "xls",
+    "xlsx", "xml", "zip",
+];
 
 /// Remembered by what follows: other things may move before the new ones are ready.
 #[derive(Clone, Copy)]
@@ -52,9 +69,15 @@ impl Desk {
     }
 
     /// Whether something dragged over the window could be dropped. It does not touch the disk,
-    /// so what has no extension may be a folder.
+    /// so what is not clearly a file of another kind may be a folder.
     pub fn could_drop(&self, paths: &[PathBuf]) -> bool {
-        let may_be_a_folder = |path: &PathBuf| path.extension().is_none();
+        let is_other = |path: &PathBuf| {
+            let extension = path.extension().unwrap_or_default();
+            OTHER_KINDS
+                .iter()
+                .any(|kind| extension.eq_ignore_ascii_case(kind))
+        };
+        let may_be_a_folder = |path: &PathBuf| !is_known(path) && !is_other(path);
         self.can_add_files()
             && paths
                 .iter()
@@ -98,7 +121,12 @@ impl Desk {
             .into_iter()
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .collect();
-        self.adding.push_back(Adding { paths, place });
+        self.adding.push_back(Adding {
+            paths,
+            place,
+            is_given_up: Arc::default(),
+            is_slow: false,
+        });
         // One at a time, or a quick one would overtake those before it.
         if self.adding.len() == 1 {
             self.look_at_next();
@@ -112,10 +140,22 @@ impl Desk {
         };
         let paths = std::mem::take(&mut next.paths);
         let outbox = self.outbox.clone();
-        self.slowly(
-            Urgency::Urgent,
-            move |_| files_in(&paths, &|| outbox.is_closed()),
-            |desk, found| {
+        let (is_given_up, this) = (next.is_given_up.clone(), next.is_given_up.clone());
+        let is_first = move |desk: &Desk| {
+            let first = desk.adding.front();
+            first.is_some_and(|first| Arc::ptr_eq(&first.is_given_up, &this))
+        };
+        let is_still_first = is_first.clone();
+        self.ask_disk(
+            paths.first().cloned().unwrap_or_default(),
+            move || {
+                let is_over = || outbox.is_closed() || is_given_up.load(Ordering::Relaxed);
+                files_in(&paths, &is_over)
+            },
+            move |desk, found| {
+                if !is_first(desk) {
+                    return;
+                }
                 if let Some(added) = desk.adding.pop_front() {
                     desk.insert(found, added.place);
                 }
@@ -123,11 +163,36 @@ impl Desk {
                 desk.changed(Changes::OPTIONS);
             },
         );
+        let tell = move |desk: &mut Desk| {
+            if is_still_first(desk)
+                && let Some(first) = desk.adding.front_mut()
+            {
+                first.is_slow = true;
+                desk.changed(Changes::OPTIONS);
+            }
+        };
+        self.outbox.send_after(SLOW, Box::new(tell));
     }
 
-    /// Some files are being added.
-    pub(super) fn is_adding(&self) -> bool {
+    /// Some files given to [`add`](Self::add) are still to appear: whether they are folders,
+    /// and what is inside, is being looked at. The job cannot start meanwhile, and after a
+    /// moment [`what_is_missing`](Self::what_is_missing) says why.
+    pub fn is_adding(&self) -> bool {
         !self.adding.is_empty()
+    }
+
+    pub(super) fn is_adding_slow(&self) -> bool {
+        self.adding.front().is_some_and(|first| first.is_slow) || self.is_inserting_slow()
+    }
+
+    /// Gives up the files still to appear, also among the pages, such as those on a disk that
+    /// does not answer.
+    pub fn stop_adding(&mut self) {
+        for one in self.adding.drain(..) {
+            one.is_given_up.store(true, Ordering::Relaxed);
+        }
+        self.stop_inserting();
+        self.changed(Changes::OPTIONS);
     }
 
     fn insert(&mut self, paths: Vec<PathBuf>, place: Place) {
