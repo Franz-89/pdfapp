@@ -30,11 +30,18 @@ INTERFACES = """
     <property name="version" type="u" access="read"/>
   </interface>
   <interface name="org.freedesktop.portal.Inhibit">
+    <method name="Inhibit">
+      <arg type="s" direction="in"/><arg type="u" direction="in"/>
+      <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+    </method>
     <method name="CreateMonitor">
       <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/>
       <arg type="o" direction="out"/>
     </method>
     <property name="version" type="u" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.portal.Request">
+    <method name="Close"/>
   </interface>
   <interface name="org.freedesktop.portal.FileChooser">
     <method name="OpenFile">
@@ -114,6 +121,16 @@ def main():
             uris = [known["folder"]] if is_folder else known["files"]
             results = {"uris": GLib.Variant("as", uris)}
             invocation.return_value(request(sender, values[2], results))
+        elif method == "Inhibit":
+            write(method, values[1], values[2]["reason"])
+            # It lasts until its object is closed.
+            path = f"/org/freedesktop/portal/desktop/inhibit/{invocation.get_message().get_serial()}"
+            info = node.lookup_interface("org.freedesktop.portal.Request")
+            bus.register_object(path, info, call, None, None)
+            invocation.return_value(GLib.Variant("(o)", (path,)))
+        elif method == "Close":
+            write(method)
+            invocation.return_value(None)
         elif method == "CreateMonitor":
             invocation.return_value(request(sender, values[1], {}))
         else:

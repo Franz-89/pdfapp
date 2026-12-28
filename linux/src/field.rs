@@ -103,7 +103,10 @@ impl Field {
     }
 
     pub fn take_focus(&self) -> bool {
-        // A list takes it for its first row, a field for where it is written.
+        // A list would keep it for itself, where the arrows and the space bar do nothing.
+        if let Some(list) = self.control.downcast_ref::<gtk::ListBox>() {
+            return chosen(list).is_some_and(|row| row.grab_focus());
+        }
         self.control.grab_focus() || self.control.child_focus(gtk::DirectionType::TabForward)
     }
 
@@ -236,6 +239,16 @@ fn choice(session: &Rc<Session>, option: &OptionView) -> gtk::Widget {
         list.append(&row);
     }
     list.upcast()
+}
+
+/// The row of the choice made now.
+fn chosen(list: &gtk::ListBox) -> Option<adw::ActionRow> {
+    let rows = (0..).map_while(|index| list.row_at_index(index));
+    rows.filter_map(|row| row.downcast::<adw::ActionRow>().ok())
+        .find(|row| {
+            let check = row.activatable_widget().and_downcast::<gtk::CheckButton>();
+            check.is_some_and(|check| check.is_active())
+        })
 }
 
 fn in_a_line(session: &Rc<Session>, option: &OptionView, now: &str) -> adw::ToggleGroup {

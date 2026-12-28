@@ -1,11 +1,16 @@
 """The main window: what it shows, where the keyboard goes, how it closes."""
 
+import re
 import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import pyatspi
 
 from uitest import BINARY, Case, environment, has_state, role, text, wait
+
+HERE = Path(__file__).parent
 
 
 class Window(Case):
@@ -55,7 +60,11 @@ class Window(Case):
         wait("one tool", lambda: len(app.all("list item")) == 1)
         app.key("Return")
         app.find("heading", app.text("tool.compress.name"))
+        app.wait_for_keyboard(app.find("list item", app.text("option.compress.level.recommended")))
         app.find("label", app.text("app.needs.files"))
+        app.key("Down", "space")
+        strong = app.find("radio button", app.text("option.compress.level.strong"))
+        wait("the other choice", lambda: has_state(strong, pyatspi.STATE_CHECKED))
         app.type(app.field("app.search"), "zebra")
         app.find("label", app.text("app.search.nothing"))
         # First it clears the search, then it goes back.
@@ -107,6 +116,21 @@ class Window(Case):
         app.find("heading", app.text("tool.pdf-to-images.name"))
         app.button("tool.pdf-to-images.name", timeout=30)
         self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
+    def test_a_screen_reader_says_how_far_a_long_job_is(self):
+        said = self.folder / ".said"
+        with open(said, "w") as out:
+            listener = subprocess.Popen([sys.executable, HERE / "listener.py"], stdout=out)
+        self.addCleanup(lambda: (listener.kill(), listener.wait()))
+        wait("the listener", lambda: "ready" in said.read_text())
+        app = self.open(self.make("heavy", "a.pdf", 1500))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        wait("the percent", lambda: re.search(r"^\d+%$", said.read_text(), re.M), timeout=30)
+        app.click("app.action.stop")
+        app.button("tool.pdf-to-images.name", timeout=30)
         self.assertQuiet(app)
 
     def test_closing_during_a_job_asks_and_leaves_nothing(self):

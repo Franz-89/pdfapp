@@ -146,7 +146,7 @@ impl OptionsPage {
         let is_ready = can_run && is_whole;
         // During the job the panel itself moves the keyboard.
         let is_waiting = self.session.read(|desk| desk.stage() == Stage::Options);
-        if !is_ready && is_waiting && self.start.has_focus() {
+        if !is_ready && is_waiting && self.start.is_focus() {
             self.lend_the_keyboard();
         }
         self.start.set_sensitive(is_ready);

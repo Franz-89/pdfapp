@@ -5,6 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::{APP_NAME, Lang, texts};
+use pdfapp_linux::APP_ID;
 
 use crate::commands::{COMMANDS, Command, Group, keys_of, tool_keys};
 use crate::session::Session;
@@ -215,6 +216,7 @@ pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
 
 pub fn about(session: &Session) -> adw::AboutDialog {
     let dialog = adw::AboutDialog::builder()
+        .application_icon(APP_ID)
         .application_name(APP_NAME)
         .version(env!("CARGO_PKG_VERSION"))
         .comments(session.text("cli.about"))

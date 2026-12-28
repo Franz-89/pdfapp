@@ -4,13 +4,12 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, glib, graphene, gsk, pango};
+use gtk::{gdk, glib};
 use pdfapp_desk::{PageId, PageSet};
-use pdfapp_linux::style;
 
 use super::PagesView;
 use super::cell::PageCell;
-use crate::drag::Held;
+use crate::drag::{Held, picture};
 
 /// The pages being moved. It means something only in this window.
 #[derive(Clone, Debug, glib::Boxed)]
@@ -61,7 +60,7 @@ impl PagesView {
             let moving = drag.content().value(Moving::static_type());
             let pages = moving.ok().and_then(|value| value.get::<Moving>().ok());
             let pages = pages.map_or(Vec::new(), |moving| moving.pages);
-            let (picture, middle) = picture(&cell, pages.len());
+            let (picture, middle) = picture(&cell.sheet, pages.len());
             source.set_icon(picture.as_ref(), middle.0, middle.1);
             view.lift(pages);
         });
@@ -97,36 +96,4 @@ impl PagesView {
         self.lifted.replace(pages.into_iter().collect());
         self.refresh();
     }
-}
-
-/// How large a page is while it is dragged: the mark of where it would go must be seen around it.
-const DRAGGED: f32 = 0.6;
-
-/// What is under the pointer: the page and, when there are more, how many. Also gives its middle.
-fn picture(cell: &PageCell, count: usize) -> (Option<gdk::Paintable>, (i32, i32)) {
-    let snapshot = gtk::Snapshot::new();
-    let (width, height) = cell.sheet.draw_alone(&snapshot, DRAGGED);
-    let middle = (width as i32 / 2, height as i32 / 2);
-    if count < 2 {
-        return (snapshot.to_paintable(None), middle);
-    }
-    let words = cell.sheet.create_pango_layout(Some(&count.to_string()));
-    let bold = pango::AttrList::new();
-    bold.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
-    words.set_attributes(Some(&bold));
-    let (across, down) = words.pixel_size();
-    let (wide, high) = ((across + 14).max(down + 6) as f32, (down + 6) as f32);
-    let (x, y) = ((width - wide) / 2.0, (height - high) / 2.0);
-    let badge = graphene::Rect::new(x, y, wide, high);
-    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(badge, high / 2.0));
-    let accent = style::accent(adw::StyleManager::default().is_dark()).background;
-    let accent = gdk::RGBA::parse(accent).unwrap_or(gdk::RGBA::BLACK);
-    snapshot.append_color(&accent, &badge);
-    snapshot.pop();
-    snapshot.translate(&graphene::Point::new(
-        x + (wide - across as f32) / 2.0,
-        y + (high - down as f32) / 2.0,
-    ));
-    snapshot.append_layout(&words, &gdk::RGBA::WHITE);
-    (snapshot.to_paintable(None), middle)
 }

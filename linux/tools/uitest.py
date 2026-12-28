@@ -426,6 +426,14 @@ class App(Pages):
         command = ["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"]
         return tuple(subprocess.run(command, capture_output=True, check=True).stdout[:3])
 
+    def has_ink(self, node):
+        """Something can be seen in an element: words of the color behind them cannot."""
+        x, y, width, height = self.place(node)
+        crop = f"{width}x{height}+{x - width // 2}+{y - height // 2}"
+        command = ["import", "-window", "root", "-crop", crop, "-depth", "8", "gray:-"]
+        shades = subprocess.run(command, capture_output=True, check=True).stdout
+        return max(shades) - min(shades) > 100
+
     def resize(self, width, height):
         window = self._window_id()
         subprocess.run(

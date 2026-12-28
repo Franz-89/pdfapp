@@ -50,19 +50,19 @@ pub fn css(dark: bool) -> String {
 .file .unlock {{ margin-top: 6px; padding: 3px 12px; min-height: 0; font-size: smaller; }}
 .documents {{ background: none; }}
 .documents > child {{ padding: 0; margin: 0; border-radius: 12px; }}
-sheet {{ color: transparent; }}
-sheet > image {{ color: rgb(0 0 0 / 45%); -gtk-icon-size: 28px; }}
-sheet > .number {{ background: var(--accent-bg-color); color: var(--accent-fg-color);
+paper {{ color: transparent; }}
+paper > image {{ color: rgb(0 0 0 / 45%); -gtk-icon-size: 28px; }}
+paper > .number {{ background: var(--accent-bg-color); color: var(--accent-fg-color);
   border-radius: 99px; min-width: 12px; min-height: 20px; padding: 1px 5px; font-size: smaller; font-weight: 700;
   font-feature-settings: \"tnum\"; }}
-sheet > .warning, sheet > .signature {{ -gtk-icon-size: 14px; padding: 5px; border-radius: 99px; }}
-sheet > .warning {{ background: var(--warning-bg-color); color: var(--warning-fg-color); }}
-sheet > .signature {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
-sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size: 12px; }}
+paper > .warning, paper > .signature {{ -gtk-icon-size: 14px; padding: 5px; border-radius: 99px; }}
+paper > .warning {{ background: var(--warning-bg-color); color: var(--warning-fg-color); }}
+paper > .signature {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
+paper > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size: 12px; }}
 .mark {{ background: var(--accent-color); border-radius: 99px; }}
 .pages {{ background: none; padding: 12px 10px 12px 0; }}
 .pages > child {{ padding: 0; margin: 0; background: none; outline: none; box-shadow: none; }}
-.pages:not(.splitting) > child:selected sheet {{ color: var(--accent-color); }}
+.pages:not(.splitting) > child:selected paper {{ color: var(--accent-color); }}
 .pages:not(.splitting) > child:selected .pill {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
 .pages .page-cell {{ padding: 8px 0 6px 0; }}
 .pages .body {{ border-radius: 9px; outline: 0 solid transparent; outline-offset: 6px; }}
@@ -77,7 +77,7 @@ sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
 .pages .tint-4 {{ background: var(--accent-slate); }}
 .pages .tint-5 {{ background: var(--accent-yellow); }}
 .pages .lifted .body {{ opacity: 0.35; }}
-.pages .left-out sheet {{ opacity: 0.4; }}
+.pages .left-out paper {{ opacity: 0.4; }}
 .pages .cut {{ background: none; box-shadow: none; padding: 0; margin: 0; min-width: 0; min-height: 0; opacity: 0;
   border-radius: 0; color: color-mix(in srgb, currentColor 65%, transparent); }}
 .pages > child:hover .cut, .pages > child:focus-visible .cut, .pages .cut.made {{ opacity: 1; filter: none; }}
