@@ -417,6 +417,8 @@ final class DeskCollectionView: NSCollectionView {
         NSAccessibility.post(element: view, notification: .focusedUIElementChanged)
     }
     var onSelectAll: (() -> Void)?
+    /// The button of the pointer has gone down (`true`) or up: what is selected meanwhile is one gesture.
+    var onGesture: ((Bool) -> Void)?
     /// Whether arriving with the keyboard selects the first document.
     var selectsOnFocus = true
 
@@ -461,7 +463,13 @@ final class DeskCollectionView: NSCollectionView {
         keys?.menu(for: indexPathForItem(at: convert(event.locationInWindow, from: nil)))
     }
 
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        onGesture?(false)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        onGesture?(true)
         super.mouseDown(with: event)
         guard event.clickCount == 2,
             let path = indexPathForItem(at: convert(event.locationInWindow, from: nil))

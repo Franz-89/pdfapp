@@ -16,7 +16,8 @@ pub struct ToolView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolGroup {
-    pub title: &'static str,
+    /// `None` for what was found by searching: one list, the best first.
+    pub title: Option<&'static str>,
     pub tools: Vec<ToolView>,
 }
 
@@ -46,7 +47,7 @@ pub(crate) fn grouped(lang: Lang, tools: &[&ToolSpec]) -> Vec<ToolGroup> {
     GROUPS
         .iter()
         .map(|&group| ToolGroup {
-            title: texts::get(lang, group),
+            title: Some(texts::get(lang, group)),
             tools: tools
                 .iter()
                 .filter(|tool| group_of(tool.id) == group)
@@ -55,6 +56,45 @@ pub(crate) fn grouped(lang: Lang, tools: &[&ToolSpec]) -> Vec<ToolGroup> {
         })
         .filter(|group| !group.tools.is_empty())
         .collect()
+}
+
+/// The tools in one list, those whose name answers best to the search first. Those that answer
+/// equally well stay in the order of the catalogue.
+pub(crate) fn best_first(lang: Lang, tools: &[&ToolSpec], search: &str) -> Vec<ToolGroup> {
+    let mut found: Vec<ToolView> = tools.iter().map(|tool| view(lang, tool.id)).collect();
+    found.sort_by_key(|tool| rank(tool.name, search));
+    let group = ToolGroup {
+        title: None,
+        tools: found,
+    };
+    Some(group)
+        .filter(|group| !group.tools.is_empty())
+        .into_iter()
+        .collect()
+}
+
+/// How well a name answers to the search, the smaller the better: it is what was typed, it starts
+/// with it, one of its words does, it has it inside, or only the description does.
+fn rank(name: &str, search: &str) -> u8 {
+    let name = plain(name);
+    let search = plain(search);
+    let words: Vec<&str> = search.split_whitespace().collect();
+    let typed = words.join(" ");
+    let starts_a_word = |at: usize| {
+        let before = name[..at].chars().next_back();
+        !before.is_some_and(char::is_alphanumeric)
+    };
+    if name == typed {
+        0
+    } else if name.starts_with(&typed) {
+        1
+    } else if name.match_indices(&typed).any(|(at, _)| starts_a_word(at)) {
+        2
+    } else if words.iter().all(|word| name.contains(word)) {
+        3
+    } else {
+        4
+    }
 }
 
 /// Whether some tool can do something with this file, judging by its name.
@@ -91,6 +131,50 @@ mod tests {
         let count: usize = groups.iter().map(|group| group.tools.len()).sum();
         assert_eq!(count, all.len());
         assert!(grouped(Lang::En, &[]).is_empty());
+    }
+
+    fn found(lang: Lang, search: &str) -> Vec<ToolId> {
+        let matching: Vec<&ToolSpec> = tools()
+            .iter()
+            .filter(|tool| matches(view(lang, tool.id), search))
+            .collect();
+        let groups = best_first(lang, &matching, search);
+        assert!(groups.iter().all(|group| group.title.is_none()));
+        let tools = groups.iter().flat_map(|group| &group.tools);
+        tools.map(|tool| tool.id).collect()
+    }
+
+    #[test]
+    fn a_tool_comes_first_when_its_name_is_typed() {
+        for &lang in &[Lang::En, Lang::It] {
+            for tool in tools() {
+                let name = view(lang, tool.id).name;
+                for typed in [
+                    name.to_owned(),
+                    name.to_uppercase(),
+                    format!("  {} ", plain(name)),
+                ] {
+                    assert_eq!(found(lang, &typed).first(), Some(&tool.id), "{typed}");
+                }
+            }
+        }
+        assert_eq!(found(Lang::En, "rotate")[0], ToolId::Rotate);
+        assert_eq!(found(Lang::En, "pdf to im")[0], ToolId::PdfToImages);
+    }
+
+    #[test]
+    fn the_name_counts_more_than_the_description() {
+        let ranks = |name: &str| rank(name, "unita");
+        let order = [
+            ranks("Unità"),
+            ranks("Unità di misura"),
+            ranks("Le unità"),
+            ranks("Comunità"),
+            ranks("Altro"),
+        ];
+        assert_eq!(order, [0, 1, 2, 3, 4]);
+        assert_eq!(rank("Images to PDF", "pdf images"), 3);
+        assert_eq!(rank("PDF to images", "to  IM"), 2);
     }
 
     #[test]

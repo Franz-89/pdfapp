@@ -395,8 +395,7 @@ fn the_keyboard_is_enough() {
     app.write("rota");
     app.by_id("tool.rotate");
     app.wait_gone("tool.merge");
-    app.press(VK_DOWN);
-    app.wait_for_focus("tool.organize");
+    // The one with the name comes before the others that speak of it.
     app.press(VK_DOWN);
     app.wait_for_focus("tool.rotate");
     app.press(VK_RETURN);

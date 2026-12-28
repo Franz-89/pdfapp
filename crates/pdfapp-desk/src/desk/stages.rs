@@ -3,7 +3,7 @@
 use pdfapp_core::{OptionValue, ToolId, ToolSpec, tools};
 
 use super::Desk;
-use crate::catalogue::{ToolGroup, ToolView, grouped, matches, view};
+use crate::catalogue::{ToolGroup, ToolView, best_first, grouped, matches, view};
 use crate::changes::{Changes, DeskEvent};
 use crate::item::FileId;
 use crate::options::{OptionView, OptionsForm};
@@ -57,7 +57,8 @@ impl Desk {
         self.changed(Changes::TOOLS);
     }
 
-    /// The tools that take all the files on the desk and match the search, in groups.
+    /// The tools that take all the files on the desk and match the search: in their groups, or,
+    /// while searching, in one list without a title, the best first.
     pub fn offered_tools(&self) -> Vec<ToolGroup> {
         let offered: Vec<&ToolSpec> = tools()
             .iter()
@@ -67,7 +68,11 @@ impl Desk {
             })
             .filter(|tool| matches(view(self.lang, tool.id), &self.search))
             .collect();
-        grouped(self.lang, &offered)
+        if self.search.trim().is_empty() {
+            grouped(self.lang, &offered)
+        } else {
+            best_first(self.lang, &offered, &self.search)
+        }
     }
 
     /// Chooses a tool, also instead of another. The files that it does not take are left out,

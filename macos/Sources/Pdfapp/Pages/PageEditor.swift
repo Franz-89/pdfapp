@@ -114,6 +114,25 @@ final class PageChooser {
     private let key: String?
     private(set) var selection: PageSelection
     private var known: String?
+    /// What was chosen before each change. The person sees the pages, and not the document that was added before
+    /// them: while they are being chosen it is these changes that undo takes back.
+    private let history = UndoManager.oneChangeAtATime()
+    private let noHistory = UndoManager()
+    /// The last change is still going on: what comes next may be a part of it.
+    private var ongoing: Ongoing?
+
+    /// A change made of many little ones, which is one for undo.
+    private enum Ongoing: Equatable {
+        case typing
+        /// One click, or one rectangle that selects, told apart by its number.
+        case gesture(Int)
+    }
+
+    /// What was chosen at some moment. The cuts are not all in the text.
+    private struct Choice {
+        let text: String
+        let selection: PageSelection
+    }
 
     /// `nil` when the tool does not choose pages.
     init?(item: DocumentItem, form: OptionsForm) {
@@ -150,6 +169,8 @@ final class PageChooser {
         }
         let typed = form.string(key)
         guard typed != known else { return }
+        // Not what was chosen here: the person is typing.
+        if let known { did("app.pages.choose", .typing, from: Choice(text: known, selection: selection)) }
         known = typed
         // While something wrong is being typed, nothing is chosen: the options say what to correct.
         let groups = try? readPageGroups(language: Texts.language, text: typed, pageCount: UInt32(count))
@@ -158,18 +179,50 @@ final class PageChooser {
         if parts != selection.parts { selection = PageSelection(count: count, parts: parts) }
     }
 
-    func choose(_ pages: IndexSet) { change { $0.choose(pages) } }
-    func toggleCut(before page: Int) { change { $0.toggleCut(before: page) } }
-    func divide(around pages: IndexSet) { change { $0.divide(around: pages) } }
+    /// `gesture` is the same for all that one click or one rectangle chooses.
+    func choose(_ pages: IndexSet, gesture: Int? = nil) {
+        change("app.pages.choose", gesture.map(Ongoing.gesture)) { $0.choose(pages) }
+    }
 
-    private func change(_ edit: (inout PageSelection) -> Void) {
+    func toggleCut(before page: Int) {
+        change(selection.isCut(before: page) ? "app.pages.join" : "app.pages.cut") { $0.toggleCut(before: page) }
+    }
+
+    func divide(around pages: IndexSet) { change("app.pages.divide") { $0.divide(around: pages) } }
+
+    private func change(_ name: String, _ part: Ongoing? = nil, _ edit: (inout PageSelection) -> Void) {
         guard isOpen, let key else { return }
         var next = selection
         edit(&next)
         guard next != selection else { return }
+        did(name, part, from: Choice(text: form.string(key), selection: selection))
         selection = next
         known = next.text
         form.set(key, .text(text: next.text))
+    }
+
+    // MARK: Undo
+
+    /// What undo is about while the pages are chosen. With nothing to choose there is nothing to undo either.
+    var undo: UndoManager { isOpen ? history : noHistory }
+
+    private func did(_ name: String, _ part: Ongoing?, from before: Choice) {
+        if part == nil || part != ongoing { register(name, before) }
+        ongoing = part
+    }
+
+    private func register(_ name: String, _ choice: Choice) {
+        history.register(text(name), on: self) { $0.restore(choice, name) }
+    }
+
+    private func restore(_ choice: Choice, _ name: String) {
+        guard let key else { return }
+        register(name, Choice(text: form.string(key), selection: selection))
+        ongoing = nil
+        selection = choice.selection
+        known = choice.text
+        // Only the cuts may be different, and then the text does not say that something has changed.
+        if form.string(key) == choice.text { form.onChange() } else { form.set(key, .text(text: choice.text)) }
     }
 
     /// How a page will be turned.

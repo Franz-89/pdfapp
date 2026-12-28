@@ -21,6 +21,9 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     /// Where a selection made with Shift starts, and where it has arrived.
     private var anchor = 0
     private var focus = 0
+    /// The click or the rectangle going on, if any, and how many there have been.
+    private var gesture: Int?
+    private var gestures = 0
 
     var onAddFiles: (() -> Void)?
 
@@ -104,6 +107,11 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         bar.onRemove = { [workspace] in workspace.remove(Set(workspace.files.map(\.id))) }
         view = root
 
+        collection.onGesture = { [weak self] begins in
+            guard let self else { return }
+            if begins { self.gestures += 1 }
+            self.gesture = begins ? self.gestures : nil
+        }
         previews.onReady = { [weak self] in self?.drawn($0) }
         workspace.observe { [weak self] in self?.update($0) }
         reload(selecting: nil)
@@ -404,7 +412,7 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
     /// The person has selected something: the tool that takes a range follows.
     private func selectionChanged() {
-        if let chooser, isOpen, chooser.isOpen { chooser.choose(selectedPages) }
+        if let chooser, isOpen, chooser.isOpen { chooser.choose(selectedPages, gesture: gesture) }
         refresh()
     }
 

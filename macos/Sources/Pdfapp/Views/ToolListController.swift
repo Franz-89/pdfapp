@@ -1,7 +1,8 @@
 import AppKit
 import PdfappCore
 
-/// The tools, in groups. Only those that take the documents on the desk, and that match the search.
+/// The tools that take the documents on the desk: in groups, or, while searching, in one list without
+/// headings, the best first.
 @MainActor
 final class ToolListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, PanelPage {
     private enum Row: Equatable {
@@ -62,9 +63,11 @@ final class ToolListController: NSViewController, NSTableViewDataSource, NSTable
 
     private func refresh() {
         guard workspace.stage == .tools else { return }
-        let next = Catalogue.grouped(workspace.offeredTools).flatMap { group in
-            [Row.group(group.title)] + group.tools.map(Row.tool)
-        }
+        let offered = workspace.offeredTools
+        let next =
+            workspace.isSearching
+            ? offered.map(Row.tool)
+            : Catalogue.grouped(offered).flatMap { group in [Row.group(group.title)] + group.tools.map(Row.tool) }
         nothing.isHidden = !next.isEmpty
         guard next != rows else { return }
         let isFirst = rows.isEmpty || next.isEmpty

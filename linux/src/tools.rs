@@ -74,11 +74,11 @@ impl ToolsPage {
     /// The title of a group is over its first tool.
     fn put_headers(&self) {
         let groups = self.shown.borrow().clone();
-        let first_of = move |index: i32| {
+        let first_of = move |index: i32| -> Option<&'static str> {
             let mut first = 0;
             for group in &groups {
                 if first == index {
-                    return Some(group.title);
+                    return group.title;
                 }
                 first += group.tools.len() as i32;
             }
