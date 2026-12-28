@@ -565,3 +565,128 @@ fn a_form_is_cleaned_too() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&data).contains("hidden"));
 }
+
+/// A file without its table, so that repairing has something to do.
+fn without_table(bytes: &[u8]) -> &[u8] {
+    &bytes[..position(bytes, "\nxref\n") + 1]
+}
+
+#[test]
+fn a_page_with_only_an_annotation_is_not_empty() {
+    let mut builder = pdfapp_testkit::PdfBuilder::new();
+    let look = builder.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+        b"10 10 80 80 re f",
+    );
+    let annotation = builder.object(format!(
+        "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N {look} 0 R >> >>"
+    ));
+    let bytes = builder
+        .page(pdfapp_testkit::Page::new("").entry(&format!("/Annots [{annotation} 0 R]")))
+        .build();
+    // Nothing on the page but the annotation.
+    let bytes = replace(&bytes, "() Tj", "     ");
+    let (_bench, ran) = repair(without_table(&bytes));
+    assert_recovered(&ran.unwrap(), 1);
+}
+
+/// The standard says what the codes of a font mean when it has Latin letters, no encoding of
+/// its own and no program in the file.
+#[test]
+fn a_font_that_needs_no_encoding_keeps_its_text() {
+    let font = |subtype: &str, flags: u32| {
+        format!(
+            "<< /Type /Font /Subtype /{subtype} /BaseFont /Verdana \
+             /FontDescriptor << /Type /FontDescriptor /Flags {flags} >> >>"
+        )
+    };
+    let (truetype, type1) = (font("TrueType", 32), font("Type1", 32));
+    let symbolic = font("TrueType", 4);
+    let bytes = with_fonts(&[
+        // The last byte, beyond ASCII, means different things to different programs.
+        (&truetype, "(Hello\\351) Tj"),
+        (&type1, "(Hello) Tj"),
+        (&symbolic, "(wrong) Tj"),
+    ]);
+    let (_bench, ran) = repair(&bytes);
+    let ran = ran.unwrap();
+    assert!(
+        ran.notices.contains(&Notice::PagesRecovered(2)),
+        "{:?}",
+        ran.notices
+    );
+    let contents = contents(&ran);
+    assert!(contents[0].contains("[<48656C6C6F>] TJ"), "{}", contents[0]);
+    assert!(contents[1].contains("(Hello) Tj"), "{}", contents[1]);
+    assert!(!contents[2].contains("wrong"), "{}", contents[2]);
+}
+
+fn sizes(ran: &Ran) -> Vec<(f32, f32)> {
+    let input = InputFile::new(ran.only());
+    let info = pdfapp_engine::inspect(&input).unwrap();
+    info.pages
+        .iter()
+        .map(|page| (page.width, page.height))
+        .collect()
+}
+
+#[test]
+fn a_page_that_lost_its_size_takes_that_of_its_neighbour() {
+    let bytes = pdfapp_testkit::PdfBuilder::new()
+        .page(pdfapp_testkit::Page::new("1").size(400, 300))
+        .page(pdfapp_testkit::Page::new("2").no_size())
+        .build();
+    let (_bench, ran) = repair(without_table(&bytes));
+    assert_eq!(sizes(&ran.unwrap()), [(400.0, 300.0), (400.0, 300.0)]);
+}
+
+#[test]
+fn a_page_that_lost_its_size_is_large_enough_for_what_it_shows() {
+    for (drawing, size) in [
+        ("10 10 100 100 re f", (595.0, 842.0)),
+        ("q 1 0 0 1 700 0 cm 0 0 100 100 re f Q", (842.0, 595.0)),
+        ("0 0 m 1000 1200 l S", (1000.0, 1200.0)),
+        // A path that only cuts is not seen.
+        ("0 0 5000 5000 re W n", (595.0, 842.0)),
+    ] {
+        let bytes = pdfapp_testkit::PdfBuilder::new()
+            .page(pdfapp_testkit::Page::new("1").no_size().draw(drawing))
+            .build();
+        // Both when qpdf reads the file and when the pages have to be looked for.
+        let lost_tree = replace(&bytes, "1 0 obj", "1 0 obx");
+        for damaged in [without_table(&bytes), without_table(&lost_tree)] {
+            let (_bench, ran) = repair(damaged);
+            assert_eq!(sizes(&ran.unwrap()), [size], "{drawing}");
+        }
+    }
+}
+
+#[test]
+fn a_photograph_cut_short_is_not_passed_over() {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90)
+        .encode(&[128; 64 * 64 * 3], 64, 64, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let file = |data: &[u8]| {
+        let mut builder = pdfapp_testkit::PdfBuilder::new();
+        builder.stream(
+            "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceRGB \
+             /BitsPerComponent 8 /Filter /DCTDecode",
+            data,
+        );
+        builder.numbered(1).build()
+    };
+    let (_bench, ran) = repair(&file(&jpeg));
+    assert_eq!(ran.unwrap().notices, []);
+    let mut without_start = jpeg.clone();
+    without_start[..4].fill(0);
+    for broken in [&jpeg[..jpeg.len() - 2], &without_start] {
+        let (_bench, ran) = repair(&file(broken));
+        let notices = ran.unwrap().notices;
+        assert_eq!(
+            notices.first(),
+            Some(&Notice::OriginalDamaged),
+            "{notices:?}"
+        );
+    }
+}
