@@ -115,6 +115,25 @@ fn stopping_before_it_has_really_started() {
 }
 
 #[test]
+fn stopping_while_the_news_of_the_start_is_on_its_way() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &["a.pdf"]);
+    bench.desk.start();
+    bench.background.run_all();
+    bench.desk.stop();
+    bench.settle();
+    assert!(is_cancelled(&bench) && bench.desk.is_stopping());
+
+    // The same when it is the window that goes.
+    let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &["a.pdf"]);
+    bench.desk.start();
+    bench.background.run_all();
+    let service = bench.service.clone();
+    assert!(service.says().job.is_some());
+    drop(bench);
+    assert!(service.is_cancelled.load(Ordering::SeqCst));
+}
+
+#[test]
 fn a_request_that_cannot_start_stays_on_the_options() {
     let service = FakeService::default();
     let refusal = PdfError::new(ErrorCode::WorkerUnavailable, "");

@@ -21,10 +21,20 @@ pub(super) struct Job {
     /// The files it works on: with single pages, only those they come from.
     pub files: Vec<FileId>,
     /// `None` until it has started.
-    running: Option<Box<dyn RunningJob>>,
+    running: Option<Started>,
     outcomes: Vec<FileOutcome>,
     /// Seen also by what is done before starting, away from here.
     is_stopping: Arc<AtomicBool>,
+}
+
+/// A job that somebody follows. It stops when nobody does any more, also when the window goes
+/// while the news of its start is on its way. For a job that is over it makes no difference.
+struct Started(Box<dyn RunningJob>);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 impl Job {
@@ -32,7 +42,7 @@ impl Job {
     pub fn stop(&self) {
         self.is_stopping.store(true, Ordering::SeqCst);
         if let Some(running) = &self.running {
-            running.cancel();
+            running.0.cancel();
         }
     }
 
@@ -71,7 +81,7 @@ impl Order {
         self,
         service: &dyn Service,
         on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
-    ) -> Result<Box<dyn RunningJob>, NotStarted> {
+    ) -> Result<Started, NotStarted> {
         if self.destination.is_some_and(|folder| !folder.is_dir()) {
             return Err(NotStarted::DestinationMissing);
         }
@@ -93,11 +103,7 @@ impl Order {
             return Err(NotStarted::Stopped);
         }
         let job = guarded(|| service.submit(self.spec, on_event)).map_err(NotStarted::Refused)?;
-        // Asked while it was starting, when there was nobody to tell yet.
-        if self.is_stopping.load(Ordering::SeqCst) {
-            job.cancel();
-        }
-        Ok(job)
+        Ok(Started(job))
     }
 }
 
@@ -192,13 +198,17 @@ impl Desk {
         self.job.as_mut().filter(|job| is_running && job.run == run)
     }
 
-    fn job_started(&mut self, run: u64, started: Result<Box<dyn RunningJob>, NotStarted>) {
+    fn job_started(&mut self, run: u64, started: Result<Started, NotStarted>) {
         let Some(job) = self.job_of(run) else {
             return;
         };
         let reason = match started {
             Ok(running) => {
                 job.running = Some(running);
+                // Asked while it was starting, when there was nobody to tell yet.
+                if job.is_stopping() {
+                    job.stop();
+                }
                 return;
             }
             Err(reason) => reason,
