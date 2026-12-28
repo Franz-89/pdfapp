@@ -4,26 +4,24 @@
 use std::ops::RangeInclusive;
 
 /// How the pages are laid out: sheets as wide as the person wants, in as many columns as there is
-/// room for, with the same space on the left and on the right.
+/// room for, with the same space between them and beside them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PageLayout {
     /// The room for a sheet.
     pub width: u32,
     pub height: u32,
     pub columns: u32,
-    /// The space beside the first column, without [`GAP`](Self::GAP).
-    pub left: u32,
+    /// Before each column and after the last. The mark of a cut, and of where dragged pages would
+    /// go, is in the middle of it.
+    pub gap: u32,
 }
 
 impl PageLayout {
     /// How wide the pages can be.
     pub const WIDTHS: RangeInclusive<u32> = 84..=420;
     pub const USUAL_WIDTH: u32 = 122;
-    /// Between two sheets of a row: the mark of a cut, and where dragged pages would go, must be
-    /// seen there.
-    pub const GAP: u32 = 20;
-    /// Around all the pages, at least.
-    const MARGIN: u32 = 14;
+    /// The least space between two sheets, where the marks can still be seen.
+    pub const LEAST_GAP: u32 = 20;
     /// Height of the sheets for their width: from slides to portrait pages. A taller page is
     /// narrower.
     const SHAPES: (f64, f64) = (0.7, 1.25);
@@ -33,16 +31,14 @@ impl PageLayout {
     pub fn new(room: u32, width: u32, tallest: Option<f64>) -> PageLayout {
         let shape = tallest.unwrap_or(Self::SHAPES.1);
         let shape = shape.clamp(Self::SHAPES.0, Self::SHAPES.1);
-        // The space after the last column is not needed.
-        let room_inside = room.saturating_sub(2 * Self::MARGIN);
-        let width = width.min(room_inside).max(1);
-        let columns = ((room_inside + Self::GAP) / (width + Self::GAP)).max(1);
-        let taken = columns * (width + Self::GAP) - Self::GAP;
+        let width = width.min(room.saturating_sub(2 * Self::LEAST_GAP)).max(1);
+        let columns = room.saturating_sub(Self::LEAST_GAP) / (width + Self::LEAST_GAP);
+        let columns = columns.max(1);
         PageLayout {
             width,
             height: (f64::from(width) * shape).round() as u32,
             columns,
-            left: room.saturating_sub(taken) / 2,
+            gap: room.saturating_sub(columns * width) / (columns + 1),
         }
     }
 }
@@ -98,16 +94,18 @@ mod tests {
     fn as_many_columns_as_there_is_room_for() {
         let at = |room, width| {
             let layout = PageLayout::new(room, width, None);
-            let taken = layout.columns * (layout.width + PageLayout::GAP) - PageLayout::GAP;
-            assert!(taken + 2 * layout.left <= room.max(1));
-            assert!(layout.left >= PageLayout::MARGIN || room < 40);
+            let taken = layout.columns * (layout.width + layout.gap) + layout.gap;
+            assert!(taken <= room.max(1));
+            assert!(layout.gap >= PageLayout::LEAST_GAP || room < 41);
             (layout.width, layout.columns)
         };
         assert_eq!(at(660, 122), (122, 4));
         assert_eq!(at(660, 84), (84, 6));
         assert_eq!(at(660, 420), (420, 1));
+        assert_eq!(at(588, 122), (122, 4));
+        assert_eq!(at(587, 122), (122, 3));
         // Never wider than the window, and never nothing.
-        assert_eq!(at(300, 420), (272, 1));
+        assert_eq!(at(300, 420), (260, 1));
         assert_eq!(at(0, 122), (1, 1));
     }
 
