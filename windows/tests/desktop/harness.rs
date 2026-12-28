@@ -433,6 +433,13 @@ impl App<'_> {
         unsafe { SendMessageW(self.window, WM_APP + 1, None, None) };
     }
 
+    /// The colour of the window at a point of the screen.
+    pub fn color_at(&self, mut at: POINT) -> Color {
+        let image = self.settled();
+        unsafe { ScreenToClient(self.window, &mut at) }.unwrap();
+        image.at(at.x, at.y)
+    }
+
     /// The content of the window.
     pub fn client(&self) -> Image {
         let mut place = RECT::default();
@@ -788,6 +795,10 @@ impl Image {
             green: self.pixels[at + 1],
             blue: self.pixels[at + 2],
         }
+    }
+
+    pub fn at(&self, x: i32, y: i32) -> Color {
+        self.near_corner(x, self.height - 1 - y, false)
     }
 
     fn is_plain(&self) -> bool {

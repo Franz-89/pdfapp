@@ -13,6 +13,7 @@ mod screen;
 use pdfapp_core::{Lang, ToolId, texts};
 use pdfapp_windows::ui::palette::{Color, DARK, LIGHT};
 use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_NOERASE, RDW_UPDATENOW, RedrawWindow};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -422,9 +423,25 @@ fn the_app_hears_what_is_typed_and_can_change_it() {
 
 #[test]
 #[ignore = "needs a desktop"]
+fn a_hint_that_is_drawn_again_looks_the_same() {
+    let desktop = Desktop::take();
+    let app = desktop.start(&["--lang", "en"]);
+    let before = app.settled();
+    let field = app.by_id("search").window();
+    for _ in 0..3 {
+        let now = RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW;
+        unsafe { RedrawWindow(Some(field), None, None, now) }.unwrap();
+    }
+    assert!(app.settled() == before, "the hint has become bolder");
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
 fn a_field_that_scrolls_away_is_cut_and_said_to_be_away() {
     let desktop = Desktop::take();
     let _screen = Screen::large();
+    let _theme = Theme::light();
     let app = gallery(&desktop);
     let area = app.by_id("live.pages");
     let field = app.by_id("live.inside");
@@ -450,11 +467,27 @@ fn a_field_that_scrolls_away_is_cut_and_said_to_be_away() {
     };
     app.come_to_front();
     assert_ne!(unsafe { WindowFromPoint(above) }, field.window());
+    assert_eq!(app.color_at(above), LIGHT.panel, "above the area");
     let below = POINT {
         y: edge + 1,
         ..above
     };
     assert_eq!(unsafe { WindowFromPoint(below) }, field.window());
+
+    // The same on the right, where a narrow window cuts the line of the fields.
+    app.resize(960, 1000);
+    let field_on_edge = app.by_id("field.disabled");
+    unsafe { GetWindowRect(field_on_edge.window(), &mut window) }.unwrap();
+    let edge = app.by_id("states").place().right;
+    assert!(window.left < edge && window.right > edge + 4, "{window:?}");
+    let beside = POINT {
+        x: edge + 2,
+        y: (window.top + window.bottom) / 2,
+    };
+    app.shot("field-on-edge");
+    assert_ne!(unsafe { WindowFromPoint(beside) }, field_on_edge.window());
+    assert_eq!(app.color_at(beside), LIGHT.panel, "beside the area");
+    app.fill_screen();
 
     area.scroll_to_percent(50.0);
     assert!(field.is_offscreen());
