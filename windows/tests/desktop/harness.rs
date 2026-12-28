@@ -85,10 +85,15 @@ impl Desktop {
     }
 
     pub fn start(&self, args: &[&str]) -> App<'_> {
-        let mut process = Command::new(PROGRAM).args(args).spawn().unwrap();
+        let written = std::fs::File::create(errors_file()).unwrap();
+        let mut process = Command::new(PROGRAM)
+            .args(args)
+            .stderr(written)
+            .spawn()
+            .unwrap();
         let window = wait("the window", || {
             if let Some(status) = process.try_wait().unwrap() {
-                panic!("the app ended at once: {status}");
+                panic!("the app ended at once: {status}\n{}", errors());
             }
             window_of(process.id(), "PdfappWindow")
         });
@@ -143,6 +148,15 @@ fn window_of(process: u32, class: &str) -> Option<HWND> {
     // It says "error" when the search stops because it has found it.
     let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
     search.found
+}
+
+/// What the app writes on the standard error, such as the place of a panic.
+fn errors_file() -> PathBuf {
+    Path::new(PICTURES).join("app-errors.txt")
+}
+
+fn errors() -> String {
+    std::fs::read_to_string(errors_file()).unwrap_or_default()
 }
 
 fn class_of(window: HWND) -> String {
@@ -471,6 +485,10 @@ impl App<'_> {
 
 impl Drop for App<'_> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let status = self.process.try_wait();
+            println!("the app: {status:x?}\n{}", errors());
+        }
         // Only when the test has failed: after `close` there is nothing to stop.
         let _ = self.process.kill();
         let _ = self.process.wait();
