@@ -199,6 +199,15 @@ impl Window {
         self.settle();
     }
 
+    /// Within a moment of another, but Windows does not call it a double click: the third time,
+    /// or after a hand that has moved.
+    pub fn click_again(&mut self, at: Point) {
+        self.view.pointer_again(at, NONE);
+        self.settle();
+        self.view.pointer_up(at, NONE);
+        self.settle();
+    }
+
     pub fn middle(&self, id: &str) -> Point {
         self.view.item(&id.into()).unwrap().visible().center()
     }

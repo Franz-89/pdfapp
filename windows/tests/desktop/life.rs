@@ -47,8 +47,10 @@ fn a_long_job_stops_and_leaves_nothing_behind() {
     let app = long_job(&desktop, &folder);
     assert!(app.answers(), "the window goes on during a job");
     app.shot("progress-light-en");
-    app.press(VK_ESCAPE);
+    // Held down it only stops: it does not go on to leave the page.
+    app.hold_until(VK_ESCAPE, || app.look("start").is_some());
     // Nothing was made, so there is nothing to show: the person can start again.
+    app.settled();
     app.by_id("start");
     assert_eq!(folder.names(), ["long.pdf"]);
     app.close();
