@@ -58,7 +58,8 @@ flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
 alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'
 ```
 
-The package has a `/tmp` of its own: files in the `/tmp` of the system cannot be reached.
+Its sandbox keeps a few folders to itself, such as `/dev/shm`, `/etc` and `/usr`: the command says
+that it cannot see a file there, and refuses to save there. `/tmp` is that of the system.
 
 **With the archive of the command line alone**, `pdfapp-cli-<version>-<system>-<processor>`
 (`.tar.gz` for macOS and Linux, `.zip` for Windows). There are no releases to download yet: the

@@ -13,6 +13,7 @@ pub mod notice;
 pub mod options;
 pub mod pages;
 pub mod protocol;
+mod sandbox;
 pub mod settings;
 pub mod texts;
 
@@ -24,6 +25,7 @@ pub use naming::Suffix;
 pub use notice::Notice;
 pub use options::{OptionValue, Options};
 pub use pages::PageRef;
+pub use sandbox::{OWN_PREFIX, Sandbox};
 pub use settings::Settings;
 pub use texts::Lang;
 
