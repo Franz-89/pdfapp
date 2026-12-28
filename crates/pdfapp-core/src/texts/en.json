@@ -229,6 +229,7 @@
   "app.pages.hint": "Drag the pages to move them. Hold ⌘ or ⇧ to select more than one.",
   "app.pages.hint@windows": "Drag the pages to move them. Hold Ctrl or Shift to select more than one.",
   "app.pages.hint@linux": "Drag the pages to move them. Hold Ctrl or Shift to select more than one.",
+  "app.pages.choose": "Choose Pages",
   "app.pages.rotate-left": "Rotate Left",
   "app.pages.rotate-right": "Rotate Right",
   "app.pages.duplicate": "Duplicate",
