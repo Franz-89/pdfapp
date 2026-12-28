@@ -83,7 +83,7 @@ class Flatpak(Case):
         """Rotates the document on the desk: the result is beside the original."""
         app.settle(original.name)
         app.choose("rotate")
-        app.find("button", app.text("app.destination.beside"))
+        app.find("label", app.text("app.destination.beside"))
         before = original.read_bytes()
         app.start("rotate")
         app.result()
@@ -177,7 +177,7 @@ class Flatpak(Case):
         app = self.open(self.export(original))
         app.settle("a.pdf")
         app.choose("rotate")
-        app.find("button", app.text("app.destination.choose"))
+        app.find("label", app.text("app.destination.choose"))
         self.assertEqual(app.complaints(), [])
 
     def test_opening_over_d_bus_starts_the_app(self):
