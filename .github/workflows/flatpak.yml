@@ -97,6 +97,7 @@ jobs:
         with:
           cache-workspaces: linux
           cache-key: flatpak-test
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
 
       - uses: actions/download-artifact@v8
         with:

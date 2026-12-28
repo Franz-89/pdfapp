@@ -43,6 +43,16 @@ pub enum Icon {
     Info,
     Signature,
     Question,
+    Cut,
+    Undo,
+    Redo,
+    TurnLeft,
+    TurnRight,
+    Copy,
+    Bin,
+    /// Back to the beginning.
+    Reset,
+    Page,
 }
 
 /// The symbol of a tool: a new one does not compile until it has its own.
@@ -63,7 +73,7 @@ pub const fn of_tool(tool: ToolId) -> Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 27] = [
+    pub const ALL: [Icon; 36] = [
         Icon::Merge,
         Icon::Split,
         Icon::Organize,
@@ -91,6 +101,15 @@ impl Icon {
         Icon::Info,
         Icon::Signature,
         Icon::Question,
+        Icon::Cut,
+        Icon::Undo,
+        Icon::Redo,
+        Icon::TurnLeft,
+        Icon::TurnRight,
+        Icon::Copy,
+        Icon::Bin,
+        Icon::Reset,
+        Icon::Page,
     ];
 
     pub const fn path(self) -> &'static str {
@@ -190,6 +209,32 @@ impl Icon {
             Icon::Question => {
                 "M10 2.7 A7.3 0 1 10 17.3 A7.3 0 1 10 2.7 Z \
                  M7.8 8 C7.8 5.2 12.3 5.4 12.2 8 C12.1 9.7 10 9.8 10 11.6 M10 14.2 L10 14.3"
+            }
+            Icon::Cut => {
+                "M5 3.8 A2.2 0 1 5 8.2 A2.2 0 1 5 3.8 Z M5 11.8 A2.2 0 1 5 16.2 A2.2 0 1 5 11.8 Z \
+                 M6.9 7.2 L17 14 M6.9 12.8 L17 6"
+            }
+            Icon::Undo => {
+                "M7 4.5 L3.5 8 L7 11.5 M3.5 8 L12 8 C14.8 8 16.5 9.8 16.5 12 C16.5 14.2 14.8 16 12 16 L8 16"
+            }
+            Icon::Redo => {
+                "M13 4.5 L16.5 8 L13 11.5 M16.5 8 L8 8 C5.2 8 3.5 9.8 3.5 12 C3.5 14.2 5.2 16 8 16 L12 16"
+            }
+            Icon::TurnLeft => "M4.2 3.8 L4.2 7.8 L8.2 7.8 M4.38 7.68 A6.2 1 1 4.63 13.4",
+            Icon::TurnRight => "M15.8 3.8 L15.8 7.8 L11.8 7.8 M15.62 7.68 A6.2 1 0 15.37 13.4",
+            // Two sheets, one behind the other.
+            Icon::Copy => {
+                "M8.5 3 L15.5 3 A1.5 0 1 17 4.5 L17 11.5 A1.5 0 1 15.5 13 L8.5 13 A1.5 0 1 7 11.5 L7 4.5 A1.5 0 1 8.5 3 Z \
+                 M4.3 7 A1.5 0 0 3 8.5 L3 15.5 A1.5 0 0 4.5 17 L11.5 17 A1.5 0 0 13 15.7"
+            }
+            Icon::Bin => {
+                "M3.5 5.5 L16.5 5.5 M7.5 5.5 L7.5 3 L12.5 3 L12.5 5.5 M5 5.5 L5.9 17 L14.1 17 L15 5.5 \
+                 M8.6 8.5 L8.6 14 M11.4 8.5 L11.4 14"
+            }
+            Icon::Reset => "M3.5 4.5 L3.5 15.5 M10.3 5.7 L6 10 L10.3 14.3 M6 10 L17 10",
+            Icon::Page => {
+                "M6 3 L11.5 3 L15.5 7 L15.5 15.5 A1.5 0 1 14 17 L6 17 A1.5 0 1 4.5 15.5 L4.5 4.5 A1.5 0 1 6 3 Z \
+                 M11.5 3 L11.5 7 L15.5 7"
             }
         }
     }

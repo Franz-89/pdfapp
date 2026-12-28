@@ -7,6 +7,7 @@ use pdfapp_core::{Lang, texts};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::harness::{App, Desktop, wait};
+use crate::page_shots::walk_pages;
 use crate::samples::*;
 use crate::screen::{HighContrast, Screen, TextSize, Theme};
 
@@ -119,6 +120,13 @@ fn walk(desktop: &Desktop, lang: Lang, look: &str, prepare: impl Fn(&App)) {
     app.by_id("start");
     shot(&app, "images");
     app.close();
+
+    let open_as_here = |files: &[PathBuf]| {
+        let app = open(desktop, lang, files);
+        prepare(&app);
+        app
+    };
+    walk_pages(lang, &documents.folder, open_as_here, shot);
 }
 
 #[test]
@@ -216,6 +224,11 @@ fn menus_tips_and_what_is_about_the_app() {
         app.pick(&texts::format(Lang::En, "app.menu.about", &["pdfapp"]));
         app.by_id("about.version");
         app.shot(&format!("about-{name}"));
+        app.press(VK_ESCAPE);
+        app.wait_gone("dialog");
+        app.press(VK_F1);
+        app.by_id("shortcuts").scroll_to_percent(100.0);
+        app.shot(&format!("shortcuts-end-{name}"));
         app.press(VK_ESCAPE);
         app.wait_gone("dialog");
         app.point_at(&app.by_id("desk.add"));

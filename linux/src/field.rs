@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::accessible::{Property, Relation, State};
+use gtk::glib;
 use pdfapp_core::{OptionKind, OptionValue};
 use pdfapp_desk::{ChoiceView, OptionView};
 
@@ -22,8 +23,9 @@ pub struct Field {
     /// The hint, or what to correct.
     note: gtk::Label,
     control: gtk::Widget,
-    /// Where something is typed, for what is not typed there but chosen elsewhere.
-    entry: Option<gtk::Entry>,
+    /// Where something is typed, for what is not typed there but chosen elsewhere, and who hears
+    /// the typing.
+    entry: Option<(gtk::Entry, glib::SignalHandlerId)>,
 }
 
 impl Field {
@@ -79,8 +81,8 @@ impl Field {
                     .placeholder_text(option.placeholder.unwrap_or_default())
                     .text(typed(&option.value))
                     .build();
-                follow_the_typing(session, key, &field);
-                entry = Some(field.clone());
+                let heard = follow_the_typing(session, key, &field);
+                entry = Some((field.clone(), heard));
                 field.upcast()
             }
         };
@@ -112,10 +114,13 @@ impl Field {
 
     /// Says what is wrong now, and follows a value that was not typed here.
     pub fn refresh(&self, option: &OptionView) {
-        if let Some(entry) = &self.entry
+        if let Some((entry, heard)) = &self.entry
             && entry.text() != typed(&option.value)
         {
+            // It empties the field first: heard as typing, it would be something to undo.
+            entry.block_signal(heard);
             entry.set_text(typed(&option.value));
+            entry.unblock_signal(heard);
         }
         let is_wrong = option.problem.is_some();
         let words = option
@@ -159,12 +164,16 @@ fn typed(value: &OptionValue) -> &str {
     }
 }
 
-fn follow_the_typing(session: &Rc<Session>, key: &'static str, field: &impl IsA<gtk::Editable>) {
+fn follow_the_typing(
+    session: &Rc<Session>,
+    key: &'static str,
+    field: &impl IsA<gtk::Editable>,
+) -> glib::SignalHandlerId {
     let session = session.clone();
     field.connect_changed(move |field| {
         let typed = field.text();
         session.run(|desk| desk.type_option(key, &typed));
-    });
+    })
 }
 
 /// Rows are always in a list.

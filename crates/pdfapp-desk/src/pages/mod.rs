@@ -5,6 +5,7 @@ mod editor;
 mod edits;
 mod selection;
 
+pub(crate) use chooser::Ongoing;
 pub use chooser::PageChooser;
 pub use editor::PageEditor;
 pub(crate) use editor::shifted;

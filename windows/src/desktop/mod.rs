@@ -6,10 +6,12 @@
 
 mod automation;
 mod choose;
+mod drawing;
 mod drop;
 pub mod inbox;
 pub mod instance;
 mod keyboard;
+mod measure;
 mod menu;
 mod messages;
 mod native;
@@ -28,12 +30,10 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, InvalidateRect, PAINTSTRUCT,
-    UpdateWindow,
+    CreateSolidBrush, DeleteObject, HBRUSH, InvalidateRect, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, OleUninitialize, RegisterDragDrop};
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -44,8 +44,9 @@ use crate::ui::{
     App, Color, Content, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
 };
 use inbox::Inbox;
+use measure::Measured;
 use native::{Natives, Wants};
-use painter::{Painter, Scene};
+use painter::Painter;
 use system::LaunchTime;
 use taskbar::Taskbar;
 use tips::Tips;
@@ -66,6 +67,8 @@ const WM_WAKE: u32 = WM_APP + 2;
 const WM_PERFORM: u32 = WM_APP + 3;
 /// The size of the texts has changed in the settings.
 const WM_TEXT_SIZE: u32 = WM_APP + 4;
+/// The next frame, while the program measures how smooth it is.
+const WM_NEXT_FRAME: u32 = WM_APP + 5;
 
 const TIMER_PROGRESS: usize = 1;
 const TIMER_PAINT_AGAIN: usize = 2;
@@ -106,6 +109,7 @@ pub struct Shell {
     waiting: RefCell<Vec<Id>>,
     title: RefCell<String>,
     launch: RefCell<Option<LaunchTime>>,
+    measured: RefCell<Option<Measured>>,
     painted: Cell<bool>,
     has_timer: Cell<bool>,
     inbox: Arc<Inbox>,
@@ -171,6 +175,7 @@ impl Shell {
             waiting: RefCell::default(),
             title: RefCell::new(title.clone()),
             launch: RefCell::new(launch),
+            measured: RefCell::new(Measured::if_asked()),
             painted: Cell::new(false),
             has_timer: Cell::new(false),
             inbox: Arc::clone(&inbox),
@@ -319,15 +324,22 @@ impl Shell {
             return;
         }
         for event in events {
-            self.app.borrow_mut().handle(event);
+            self.give(event);
         }
         self.rebuild();
     }
 
     /// Gives something to the app that does not come from the view.
     pub fn tell(&self, event: Event) {
-        self.app.borrow_mut().handle(event);
+        self.give(event);
         self.rebuild();
+    }
+
+    fn give(&self, event: Event) {
+        let focus = self.view.borrow().focus().cloned();
+        let mut app = self.app.borrow_mut();
+        app.keyboard_on(focus);
+        app.handle(event);
     }
 
     fn rebuild(&self) {
@@ -352,11 +364,18 @@ impl Shell {
             let mut app = self.app.borrow_mut();
             app.fit(room);
             let mut painter = self.painter.borrow_mut();
-            painter.start_round();
             let mut view = self.view.borrow_mut();
-            view.show(&**app, room.size, &mut *painter);
-            for (grid, seen, side) in view.in_sight() {
-                app.in_sight(&grid, seen, f64::from(side * self.scale()));
+            let mut show = |app: &dyn App| {
+                painter.start_round();
+                view.show(app, room.size, &mut *painter);
+                view.in_sight(self.scale())
+            };
+            let mut has_news = false;
+            for (grid, sight) in show(&**app) {
+                has_news |= app.in_sight(&grid, &sight);
+            }
+            if has_news {
+                show(&**app);
             }
         }
         let title = self.app.borrow().title();
@@ -534,92 +553,10 @@ impl Shell {
             }
         }
     }
-
-    // Drawing.
-
-    fn paint(&self) {
-        let mut paint = PAINTSTRUCT::default();
-        // SAFETY: BeginPaint has its EndPaint.
-        unsafe { BeginPaint(self.window(), &mut paint) };
-        let drawn = match self.pixels() {
-            Some(pixels) => {
-                let view = self.view.borrow();
-                let scene = Scene {
-                    view: &view,
-                    palette: &self.palette.get(),
-                    scale: self.scale(),
-                    is_active: self.is_active(),
-                    phase: phase(),
-                };
-                self.painter
-                    .borrow_mut()
-                    .paint(self.window(), pixels, &scene)
-            }
-            None => Ok(()),
-        };
-        // SAFETY: as above.
-        unsafe {
-            let _ = EndPaint(self.window(), &paint);
-            if drawn.is_err() {
-                // The graphics card may be starting again: not at once, or it would never end.
-                SetTimer(Some(self.window()), TIMER_PAINT_AGAIN, 500, None);
-                return;
-            }
-        }
-        if !self.painted.replace(true)
-            && let Some(launch) = self.launch.take()
-        {
-            launch.report();
-            // SAFETY: a message to a window of ours.
-            let _ = unsafe { PostMessageW(Some(self.window()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-        }
-    }
-
-    /// The size of the texts, when it has changed in the settings.
-    fn follow_text_size(&self) {
-        let text_scale = text_size::now();
-        let room = self.room.get();
-        if room.text_scale == text_scale {
-            return;
-        }
-        let changed = self.painter.borrow_mut().set_text_scale(text_scale);
-        if changed.is_ok() {
-            self.room.set(Room { text_scale, ..room });
-            self.rebuild();
-        }
-    }
-
-    fn follow_theme(&self) {
-        system::refresh_menus();
-        let palette = system::palette();
-        if self.palette.replace(palette) == palette {
-            return;
-        }
-        self.brushes.replace(Brushes::new(&palette)).delete();
-        system::paint_title_bar(self.window(), &palette);
-        self.arrange_natives();
-        self.natives.borrow().redraw();
-        if let Some(tips) = &*self.tips.borrow() {
-            tips.dress(&palette);
-        }
-        self.redraw();
-    }
 }
 
 impl Drop for Shell {
     fn drop(&mut self) {
         self.brushes.get().delete();
-    }
-}
-
-/// Where the bar of unknown progress is now.
-fn phase() -> f32 {
-    const ROUND: u64 = 1600;
-    // SAFETY: only reads the clock.
-    let now = unsafe { GetTickCount64() };
-    if system::has_animations() {
-        (now % ROUND) as f32 / ROUND as f32
-    } else {
-        0.5
     }
 }

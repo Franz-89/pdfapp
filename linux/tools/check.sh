@@ -16,8 +16,13 @@ place() { # profile
 
 in_linux() { (cd linux && CARGO_TARGET_DIR="$linux_target" "$@"); }
 
+# CI keeps it from one time to the next, and only building xtask would take minutes.
+pdfium() {
+    [ "${PDFIUM_IS_READY:-}" = true ] || CARGO_TARGET_DIR="$root_target" cargo xtask fetch-pdfium
+}
+
 build() {
-    CARGO_TARGET_DIR="$root_target" cargo xtask fetch-pdfium
+    pdfium
     place
     # Makes and reads the PDFs of the UI tests.
     in_linux cargo build --locked --example papers
@@ -33,7 +38,7 @@ test_() { in_linux cargo test --locked; }
 ui() { PDFAPP_BIN="$linux_target/debug/pdfapp" linux/tools/ui.sh; }
 
 release() {
-    CARGO_TARGET_DIR="$root_target" cargo xtask fetch-pdfium
+    pdfium
     place release
     for _ in 1 2 3; do
         PDFAPP_BIN="$linux_target/release/pdfapp" linux/tools/ui.sh launch

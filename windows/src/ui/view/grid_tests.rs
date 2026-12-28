@@ -6,19 +6,21 @@ use std::rc::Rc;
 
 use super::super::element::{ButtonKind, Cell, Sheet};
 use super::super::geometry::{point, size};
-use super::super::grid::{Grid, Keys};
+use super::super::grid::{Dragging, Grid, Keys, Sheets};
 use super::super::icons::Icon;
 use super::super::layout::tests::Typewriter;
 use super::super::node::{Align, Length, Node, Slot};
-use super::super::{MenuPlace, Surface};
+use super::super::{MenuPlace, Moved, Surface, Sweep};
 use super::*;
 
-struct Shelf {
-    keys: Rc<Keys>,
-    selected: Rc<BTreeSet<u32>>,
-    can_move: bool,
-    question: bool,
-    made: Counter<usize>,
+pub struct Shelf {
+    pub keys: Rc<Keys>,
+    pub selected: Rc<BTreeSet<u32>>,
+    pub sheets: Sheets,
+    pub dragging: Dragging,
+    pub plain_selects: bool,
+    pub question: bool,
+    pub made: Counter<usize>,
 }
 
 impl App for Shelf {
@@ -30,9 +32,9 @@ impl App for Shelf {
         let grid = Grid {
             keys: Rc::clone(&self.keys),
             selected: Rc::clone(&self.selected),
-            aspect: 1.25,
-            side: None,
-            can_move: self.can_move,
+            sheets: self.sheets,
+            dragging: self.dragging,
+            plain_selects: self.plain_selects,
         };
         let line = Node::line(vec![
             Node::grid("shelf", "Files", grid),
@@ -60,7 +62,8 @@ impl App for Shelf {
         let key = self.keys.at(index)?;
         let cell = Cell {
             sheet: Sheet {
-                height_for_width: 1.25,
+                // No two of those near each other are the same.
+                height_for_width: 1.2 + (key % 10) as f32 / 1000.0,
                 angle: 0,
                 picture: None,
                 symbol: None,
@@ -80,7 +83,9 @@ impl App for Shelf {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Chosen(_, keys) => self.selected = Rc::new(keys),
+            Event::Chosen(_, keys) | Event::Swept(_, Sweep::Goes(keys) | Sweep::GivenUp(keys)) => {
+                self.selected = Rc::new(keys);
+            }
             Event::Pressed(id) => {
                 let key = id.as_str().strip_prefix("remove.").map(str::parse);
                 if let Some(Ok(key)) = key {
@@ -99,33 +104,35 @@ impl Shelf {
     }
 }
 
-struct Window {
-    app: Shelf,
-    view: View,
+pub struct Window {
+    pub app: Shelf,
+    pub view: View,
 }
 
-const CTRL: Held = Held {
+pub const CTRL: Held = Held {
     ctrl: true,
     shift: false,
     alt: false,
 };
-const SHIFT: Held = Held {
+pub const SHIFT: Held = Held {
     ctrl: false,
     shift: true,
     alt: false,
 };
-const NONE: Held = Held {
+pub const NONE: Held = Held {
     ctrl: false,
     shift: false,
     alt: false,
 };
 
 impl Window {
-    fn new(count: u32) -> Window {
+    pub fn new(count: u32) -> Window {
         let app = Shelf {
             keys: Keys::new((0..count).collect()),
             selected: Rc::default(),
-            can_move: true,
+            sheets: Sheets::Fit { aspect: 1.25 },
+            dragging: Dragging::Moves,
+            plain_selects: true,
             question: false,
             made: Counter::new(0),
         };
@@ -138,13 +145,13 @@ impl Window {
         window
     }
 
-    fn show(&mut self) {
+    pub fn show(&mut self) {
         self.view
             .show(&self.app, size(700.0, 560.0), &mut Typewriter);
     }
 
     /// Gives the events to the app, and what is left of them besides the selections.
-    fn settle(&mut self) -> Vec<Event> {
+    pub fn settle(&mut self) -> Vec<Event> {
         let events = self.view.take_events();
         for event in &events {
             self.app.handle(event.clone());
@@ -152,16 +159,16 @@ impl Window {
         if !events.is_empty() || self.view.is_stale() {
             self.show();
         }
-        let is_other = |event: &Event| !matches!(event, Event::Chosen(..));
+        let is_other = |event: &Event| !matches!(event, Event::Chosen(..) | Event::Swept(..));
         events.into_iter().filter(is_other).collect()
     }
 
-    fn at(&self, key: u32) -> Point {
+    pub fn at(&self, key: u32) -> Point {
         let id = Id::of_cell(&"shelf".into(), key);
         self.view.item(&id).unwrap().rect.center()
     }
 
-    fn click(&mut self, key: u32, held: Held) {
+    pub fn click(&mut self, key: u32, held: Held) {
         let at = self.at(key);
         self.view.pointer_down(at, held);
         self.settle();
@@ -169,13 +176,13 @@ impl Window {
         self.settle();
     }
 
-    fn key(&mut self, key: Key, held: Held) -> Vec<Event> {
+    pub fn key(&mut self, key: Key, held: Held) -> Vec<Event> {
         self.view.key_down(key, held);
         self.view.key_up(key);
         self.settle()
     }
 
-    fn drag(&mut self, from: Point, to: Point, held: Held) -> Vec<Event> {
+    pub fn drag(&mut self, from: Point, to: Point, held: Held) -> Vec<Event> {
         self.view.pointer_down(from, held);
         self.settle();
         self.view.pointer_moved(to, held);
@@ -184,11 +191,11 @@ impl Window {
         self.settle()
     }
 
-    fn selected(&self) -> Vec<u32> {
+    pub fn selected(&self) -> Vec<u32> {
         self.app.selected.iter().copied().collect()
     }
 
-    fn focus(&self) -> &str {
+    pub fn focus(&self) -> &str {
         self.view.focus().map_or("", Id::as_str)
     }
 }
@@ -220,7 +227,7 @@ fn clicks_select_as_in_the_file_manager() {
 }
 
 #[test]
-fn arrows_select_and_scroll() {
+fn plain_selects_and_scroll() {
     let mut window = Window::new(300);
     window.key(Key::Tab, NONE);
     assert_eq!((window.focus(), window.selected()), ("shelf/0", vec![]));
@@ -289,17 +296,31 @@ fn things_are_dragged_together_and_only_when_they_can() {
     let (from, last) = (window.at(1), window.at(4));
     let beyond = point(last.x + 50.0, last.y);
     let events = window.drag(from, beyond, NONE);
-    let [Event::Moved(_, keys, 5)] = events.as_slice() else {
-        panic!("{events:?}");
+    let moved = |is_copy| Moved {
+        keys: [0, 1].into(),
+        to: 5,
+        is_copy,
     };
-    assert_eq!(keys.iter().copied().collect::<Vec<_>>(), [0, 1]);
+    let what = |events: Vec<Event>| match events.as_slice() {
+        [Event::Moved(_, moved)] => moved.clone(),
+        _ => panic!("{events:?}"),
+    };
+    assert_eq!(what(events), moved(false));
     assert_eq!(window.selected(), [0, 1], "still selected");
 
     // A hand that trembles only clicks.
     let near = point(from.x + 2.0, from.y);
     assert!(window.drag(from, near, NONE).is_empty());
 
-    window.app.can_move = false;
+    // Only where there can be two of the same thing Ctrl makes copies.
+    window.click(0, CTRL);
+    assert_eq!(what(window.drag(from, beyond, CTRL)), moved(false));
+    window.app.dragging = Dragging::MovesOrCopies;
+    window.show();
+    assert_eq!(what(window.drag(from, beyond, CTRL)), moved(true));
+    assert_eq!(window.selected(), [0, 1], "nothing was taken away");
+
+    window.app.dragging = Dragging::Nothing;
     window.show();
     assert!(window.drag(from, beyond, NONE).is_empty());
 }
@@ -333,7 +354,7 @@ fn a_rectangle_selects_and_scrolls_at_the_edge() {
     window.settle();
     let before = window.selected().len();
     for _ in 0..30 {
-        window.view.drag_further();
+        window.view.drag_further(NONE);
         window.settle();
     }
     assert!(window.view.scrolled(&"shelf".into()) > 300.0);
@@ -446,8 +467,11 @@ fn all_of_a_grid_is_there_for_who_listens() {
     assert!(window.app.made.get() < 60, "{:?}", window.app.made);
     assert!(window.view.item(&far).is_some());
     assert!(!window.view.take_changes().contains(&Change::Structure));
-    let (_, seen, side) = window.view.in_sight().remove(0);
-    assert!(seen.contains(&3000) && seen.len() < 40 && side > 100.0);
+    let (_, sight) = window.view.in_sight(2.0).remove(0);
+    let Sight { seen, near, .. } = &sight;
+    assert!(seen.contains(&3000) && seen.len() < 40);
+    assert!(near.start < seen.start && near.end > seen.end && near.len() < 60);
+    assert!(sight.pixels > 200.0 && sight.columns > 1 && sight.rows > 1);
 
     window.view.choose_cell(&far, How::Only);
     window.settle();

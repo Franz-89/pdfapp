@@ -1,10 +1,11 @@
 //! How far down each scroll area is, and the bars that show it.
 
-use super::pointer::Drag;
+use super::dragging::Drag;
 use super::{Change, Key, View};
-use crate::ui::element::Id;
+use crate::ui::app::Event;
+use crate::ui::element::{Element, Id};
 use crate::ui::geometry::{Point, Rect, rect};
-use crate::ui::grid::MARGIN;
+use crate::ui::grid::{MARGIN, Sheets};
 use crate::ui::layout::{Item, metrics};
 
 /// The part of a scroll bar that moves, and where it runs.
@@ -69,6 +70,20 @@ impl View {
             self.scroll_by(&id, by);
             self.pointer_moved(at, self.held);
         }
+    }
+
+    /// The wheel with Ctrl. False when what is under the pointer has only one size.
+    pub fn zoom(&mut self, at: Point, steps: f32) -> bool {
+        let Some((grid, _)) = self.grid_at(at) else {
+            return false;
+        };
+        let sheets = self.element(&grid).and_then(Element::as_grid);
+        let is_possible = sheets.is_some_and(|grid| matches!(grid.sheets, Sheets::Pages { .. }));
+        if is_possible {
+            self.pivot = Some(at);
+            self.events.push(Event::Zoomed(grid, steps));
+        }
+        is_possible
     }
 
     pub fn scroll_by(&mut self, id: &Id, by: f32) {
@@ -136,11 +151,46 @@ impl View {
         }
     }
 
-    /// Scrolls to something in a grid. When the grid has the keyboard it goes there too.
+    /// Another thing is in a grid, whose keys say nothing of those of before.
+    pub fn start_again(&mut self, grid: &Id) {
+        self.scroll_to(grid, 0.0);
+        self.last_in.remove(grid);
+        self.anchors.remove(grid);
+        // What was being dragged is no longer there.
+        if self.drag.as_ref().is_some_and(|drag| drag.area() == grid) {
+            self.drag = None;
+            self.redraw = true;
+        }
+        // Assistive programs find other elements too.
+        self.numbers.remove(grid);
+        self.number_elements();
+        self.changes.push(Change::Structure);
+        if self.focus.as_ref().is_some_and(|id| self.is_in(id, grid)) {
+            self.focus = None;
+            let first = self
+                .index(grid)
+                .and_then(|index| self.entrance_of_grid(index));
+            self.move_focus(first, self.by_keyboard);
+        }
+    }
+
+    /// Scrolls to something in a grid that has just been selected, or to what has the keyboard
+    /// when it is selected too. When the grid has the keyboard it goes there. A selection made
+    /// with Shift starts from the other end.
     pub fn show_cell(&mut self, id: &Id) {
         let Some((grid, _)) = self.place_in_grid(id) else {
             return;
         };
+        let last = self.focus.as_ref().filter(|id| self.is_in(id, &grid));
+        let last = last.or(self.last_in.get(&grid)).cloned();
+        let is_kept = |last: &Id| self.is_chosen(id) && self.is_chosen(last);
+        let id = &last.filter(is_kept).unwrap_or_else(|| id.clone());
+        let chosen = self.chosen_ids(&grid);
+        let ends = (chosen.first(), chosen.last());
+        let anchor = if ends.0 == Some(id) { ends.1 } else { ends.0 };
+        if let Some((_, key)) = anchor.or(Some(id)).and_then(Id::as_cell) {
+            self.anchors.insert(grid.clone(), key);
+        }
         if self.focus_in_grid().is_some_and(|(of, _)| of == grid) {
             self.move_focus(Some(id.clone()), self.by_keyboard);
         }

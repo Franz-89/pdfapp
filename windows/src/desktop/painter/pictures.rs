@@ -5,20 +5,22 @@ use std::sync::Arc;
 
 use pdfapp_core::Bitmap;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
+    D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, ID2D1Bitmap,
-    ID2D1HwndRenderTarget,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_BITMAP_PROPERTIES, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, ID2D1Bitmap,
+    ID2D1HwndRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Result;
 use windows_numerics::Matrix3x2;
 
 use super::canvas::Canvas;
-use super::edges;
+use super::{color, edges, rounded};
 use crate::ui::palette::rgb;
-use crate::ui::{Color, Rect, Shared, Sheet, rect};
+use crate::ui::{Palette, Rect, Shared, Sheet, rect};
 
 /// How many bytes the pages can take on the graphics card. A window full of the largest ones
 /// needs less than half.
@@ -117,7 +119,7 @@ impl Canvas<'_> {
     pub(super) fn sheet(&mut self, sheet: &Sheet, place: Rect) -> Result<()> {
         let palette = *self.palette;
         let place = place.snapped(self.scale);
-        self.shadow(place, 1.0);
+        self.sheet_shadow(place)?;
         let blank = match sheet.symbol {
             Some(_) if palette.is_dark => rgb(0xE4E4E4),
             Some(_) => rgb(0xFAFAFA),
@@ -171,19 +173,143 @@ impl Canvas<'_> {
         Ok(())
     }
 
+    /// The same as [`shadow`](Self::shadow), from a picture of it: there can be a hundred sheets,
+    /// and without a graphics card seven large rectangles for each are most of the time of a
+    /// drawing. Only what the sheet does not cover is drawn.
+    fn sheet_shadow(&mut self, place: Rect) -> Result<()> {
+        if self.palette.is_high_contrast {
+            return Ok(());
+        }
+        let device = self.painter.device.as_ref().expect("it is drawing");
+        let key = (self.scale.to_bits(), self.palette.is_dark);
+        let kept = device.shadow.as_ref().filter(|shadow| shadow.key == key);
+        let shadow = match kept {
+            Some(shadow) => shadow.clone(),
+            None => {
+                let shadow = self.shadow_picture(key)?;
+                let device = self.painter.device.as_mut().expect("it is drawing");
+                device.shadow.insert(shadow).clone()
+            }
+        };
+        let Shadow { corner, side, .. } = shadow;
+        let around = place.inset(-(corner - SHADOW_INSIDE));
+        // Three lines and three columns: the corners as they are, the sides as long as needed.
+        let parts = |start: f32, end: f32| {
+            [
+                (start, corner, 0.0, corner),
+                (start + corner, end - start - 2.0 * corner, corner, side),
+                (end - corner, corner, corner + side, corner),
+            ]
+        };
+        let columns = parts(around.x, around.right());
+        let rows = parts(around.y, around.bottom());
+        for (row, (y, height, from_y, from_height)) in rows.into_iter().enumerate() {
+            for (column, (x, width, from_x, from_width)) in columns.into_iter().enumerate() {
+                if (row, column) == (1, 1) || width <= 0.0 || height <= 0.0 {
+                    continue;
+                }
+                let from = rect(from_x, from_y, from_width, from_height);
+                // SAFETY: a call to Direct2D while drawing.
+                unsafe {
+                    self.target.DrawBitmap(
+                        &shadow.picture,
+                        Some(&edges(rect(x, y, width, height))),
+                        1.0,
+                        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                        Some(&edges(from)),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The shadow of a small sheet, whose sides can be made longer.
+    fn shadow_picture(&self, key: (u32, bool)) -> Result<Shadow> {
+        let whole = |length: f32| (length * self.scale).ceil() / self.scale;
+        let corner = whole(SHADOW_INSIDE + 10.0);
+        let side = whole(2.0);
+        let length = 2.0 * corner + side;
+        let size = D2D_SIZE_F {
+            width: length,
+            height: length,
+        };
+        // Not that of a window, where nothing can be seen through.
+        let format = D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        };
+        let sheet = rect(0.0, 0.0, length, length).inset(corner - SHADOW_INSIDE);
+        // SAFETY: calls to Direct2D, on a target of its own between its BeginDraw and EndDraw.
+        let picture = unsafe {
+            let target = self.target.CreateCompatibleRenderTarget(
+                Some(&size),
+                None,
+                Some(&format),
+                D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+            )?;
+            let brush = target.CreateSolidColorBrush(&color(rgb(0x000000)), None)?;
+            target.BeginDraw();
+            target.Clear(None);
+            draw_shadow(&target, &brush, sheet, shadow_opacity(self.palette));
+            target.EndDraw(None, None)?;
+            target.GetBitmap()?
+        };
+        Ok(Shadow {
+            key,
+            picture,
+            corner,
+            side,
+        })
+    }
+
     /// Soft, a little lower than what makes it.
     pub(super) fn shadow(&self, place: Rect, strength: f32) {
         if self.palette.is_high_contrast {
             return;
         }
-        const BLACK: Color = rgb(0x000000);
-        let opacity = if self.palette.is_dark { 0.05 } else { 0.009 };
-        self.with_opacity(opacity * strength, |canvas| {
-            for grow in 1..=7 {
-                let around = place.inset(-(grow as f32));
-                let around = rect(around.x, around.y + 1.5, around.width, around.height);
-                canvas.fill(around, 1.0 + grow as f32, BLACK);
-            }
-        });
+        // SAFETY: calls to Direct2D while drawing; the opacity is put back.
+        unsafe {
+            self.brush.SetColor(&color(rgb(0x000000)));
+            let opacity = shadow_opacity(self.palette) * strength;
+            draw_shadow(&self.target, &self.brush, place, opacity);
+        }
+    }
+}
+
+/// How much of a corner of the shadow is under the sheet, where it is round.
+const SHADOW_INSIDE: f32 = 4.0;
+
+/// The shadow of a sheet as a picture, for one scale and one theme.
+#[derive(Clone)]
+pub struct Shadow {
+    key: (u32, bool),
+    picture: ID2D1Bitmap,
+    corner: f32,
+    /// Between two corners.
+    side: f32,
+}
+
+fn shadow_opacity(palette: &Palette) -> f32 {
+    if palette.is_dark { 0.05 } else { 0.009 }
+}
+
+/// # Safety
+/// The target is between its `BeginDraw` and its `EndDraw`, and the brush is its own.
+unsafe fn draw_shadow(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    place: Rect,
+    opacity: f32,
+) {
+    // SAFETY: as the caller says.
+    unsafe {
+        brush.SetOpacity(opacity);
+        for grow in 1..=7 {
+            let around = place.inset(-(grow as f32));
+            let around = rect(around.x, around.y + 1.5, around.width, around.height);
+            target.FillRoundedRectangle(&rounded(around, 1.0 + grow as f32), brush);
+        }
+        brush.SetOpacity(1.0);
     }
 }

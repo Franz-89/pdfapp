@@ -58,7 +58,7 @@ impl PagesView {
         self.scrolled.add_controller(wheel);
         let this = Rc::downgrade(self);
         crate::beside::when_clicked(&self.scrolled, &self.grid, move || {
-            if let Some(view) = this.upgrade() {
+            if let Some(view) = this.upgrade().filter(|view| !view.splits()) {
                 view.selection.unselect_all();
             }
         });

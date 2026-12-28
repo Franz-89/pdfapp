@@ -84,6 +84,8 @@ pub struct Palette {
     /// What must be corrected.
     pub problem: Color,
     pub warning: Color,
+    /// They tell apart the files that pages come from, or go to.
+    pub tints: [Color; 6],
 }
 
 pub const LIGHT: Palette = Palette {
@@ -137,6 +139,14 @@ pub const LIGHT: Palette = Palette {
     raised: rgb(0xFFFFFF),
     problem: rgb(0xB3261E),
     warning: rgb(0x9D5D00),
+    tints: [
+        rgb(0x1A7F91),
+        rgb(0xC64600),
+        rgb(0x8A3FA6),
+        rgb(0xC2417F),
+        rgb(0x5E7081),
+        rgb(0x946800),
+    ],
 };
 
 pub const DARK: Palette = Palette {
@@ -192,6 +202,14 @@ pub const DARK: Palette = Palette {
     raised: rgb(0x2C2C2C),
     problem: rgb(0xFF99A4),
     warning: rgb(0xFCE100),
+    tints: [
+        rgb(0x4CC2D6),
+        rgb(0xFF8A4C),
+        rgb(0xC88AE0),
+        rgb(0xF08DB8),
+        rgb(0x9DB0C2),
+        rgb(0xE5B93C),
+    ],
 };
 
 /// The colours of a high contrast theme of Windows.
@@ -248,6 +266,7 @@ impl Palette {
             raised: system.window,
             problem: system.window_text,
             warning: system.window_text,
+            tints: [system.window_text; 6],
         }
     }
 
@@ -310,14 +329,15 @@ mod tests {
     fn every_mark_can_be_seen() {
         for (theme, p) in [("light", LIGHT), ("dark", DARK)] {
             for background in [p.desk, p.panel, p.note, p.raised] {
-                for mark in [
+                let marks = [
                     p.warning,
                     p.accent.normal,
                     p.strong_edge,
                     p.focus,
                     p.scroll_bar,
                     p.link,
-                ] {
+                ];
+                for mark in marks.into_iter().chain(p.tints) {
                     let ratio = mark.contrast(background);
                     assert!(ratio >= 3.0, "{theme}: {mark:?} on {background:?} {ratio}");
                 }

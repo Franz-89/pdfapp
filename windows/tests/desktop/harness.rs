@@ -489,14 +489,19 @@ impl App<'_> {
             if !self.is_in_front() {
                 return None;
             }
-            let focused = unsafe { self.desktop.automation.GetFocusedElement() }.ok()?;
-            let now = unsafe { focused.CurrentAutomationId() }.ok()?.to_string();
+            let now = self.focused()?.id();
             let is_there = now == id;
             if !is_there && last.replace(now.clone()) != now {
                 println!("the keyboard is on {now:?}, not on {id:?}");
             }
             is_there.then_some(())
         });
+    }
+
+    /// What has the keyboard, for who listens.
+    pub fn focused(&self) -> Option<Found> {
+        let focused = unsafe { self.desktop.automation.GetFocusedElement() };
+        focused.ok().map(Found)
     }
 
     /// Hears what a screen reader would, from here on.
@@ -508,6 +513,7 @@ impl App<'_> {
         let focus: IUIAutomationFocusChangedEventHandler = handler.to_interface();
         let structure: IUIAutomationStructureChangedEventHandler = handler.to_interface();
         let property: IUIAutomationPropertyChangedEventHandler = handler.to_interface();
+        let said: IUIAutomationNotificationEventHandler = handler.to_interface();
         unsafe {
             automation
                 .AddFocusChangedEventHandler(None, &focus)
@@ -523,6 +529,10 @@ impl App<'_> {
                     &property,
                     &[UIA_ToggleToggleStatePropertyId],
                 )
+                .unwrap();
+            let newer: IUIAutomation5 = automation.cast().unwrap();
+            newer
+                .AddNotificationEventHandler(&self.root(), TreeScope_Subtree, None, &said)
                 .unwrap();
         }
         Ears {
@@ -611,6 +621,21 @@ impl App<'_> {
     pub fn click(&self, on: &Found) {
         self.point_at(on);
         press_and_let_go();
+    }
+
+    /// Clicks on what goes away once it is used. A window of the machine can take the front, and
+    /// the click with it: then it is done again.
+    pub fn click_away(&self, id: &str) {
+        self.click(&self.by_id(id));
+        wait(&format!("{id} to go with a click"), || {
+            let Some(still_there) = self.look(id) else {
+                return Some(());
+            };
+            if !self.is_in_front() {
+                self.click(&still_there);
+            }
+            None
+        });
     }
 
     /// The place is looked for once: the first click can take the element away.
@@ -746,6 +771,13 @@ impl App<'_> {
             printed.at(inside.x, inside.y)
         );
         color
+    }
+
+    /// Where the content of the window is on the screen.
+    pub fn corner(&self) -> (i32, i32) {
+        let mut corner = POINT::default();
+        unsafe { ClientToScreen(self.window, &mut corner) }.unwrap();
+        (corner.x, corner.y)
     }
 
     /// The content of the window.

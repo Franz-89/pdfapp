@@ -14,7 +14,7 @@ fn text(key: &str) -> &'static str {
     texts::get(Lang::En, key)
 }
 
-fn args(files: &[PathBuf]) -> Vec<std::ffi::OsString> {
+pub fn args(files: &[PathBuf]) -> Vec<std::ffi::OsString> {
     let files = files.iter().map(|file| file.clone().into_os_string());
     ["--lang".into(), "en".into()]
         .into_iter()
@@ -23,7 +23,7 @@ fn args(files: &[PathBuf]) -> Vec<std::ffi::OsString> {
 }
 
 /// Opens the app with these files and a tool.
-fn with_tool<'a>(desktop: &'a Desktop, files: &[PathBuf], tool: ToolId) -> App<'a> {
+pub fn with_tool<'a>(desktop: &'a Desktop, files: &[PathBuf], tool: ToolId) -> App<'a> {
     let app = desktop.open(args(files));
     app.wait_files(files.len());
     app.use_it(&format!("tool.{}", tool.as_str()));
@@ -32,7 +32,7 @@ fn with_tool<'a>(desktop: &'a Desktop, files: &[PathBuf], tool: ToolId) -> App<'
 }
 
 /// Starts, waits for the results, and gives the new files.
-fn run(app: &App, folder: &Folder) -> Vec<PathBuf> {
+pub fn run(app: &App, folder: &Folder) -> Vec<PathBuf> {
     let before = folder.names();
     app.use_it("start");
     app.wait_name("page.title", text("app.result.done"));
@@ -101,16 +101,8 @@ fn splitting_by_ranges_and_every_so_many_pages() {
 
 #[test]
 #[ignore = "needs a desktop"]
-fn arranging_pages_says_that_it_is_not_ready() {
+fn every_tool_is_there_without_files() {
     let desktop = Desktop::take();
-    let folder = Folder::new();
-    let app = desktop.open(args(&[folder.numbered("a.pdf", 2)]));
-    app.wait_files(1);
-    let row = app.by_id("tool.organize");
-    assert!(!row.is_enabled());
-    assert_eq!(row.help(), text("app.result.not-ready"));
-    app.close();
-    // All the tools of the catalogue are there when there are no files to choose for.
     let app = desktop.open(args(&[]));
     for tool in tools() {
         app.by_id(&format!("tool.{}", tool.id.as_str()));
@@ -402,6 +394,8 @@ fn the_keyboard_is_enough() {
     app.write("rota");
     app.by_id("tool.rotate");
     app.wait_gone("tool.merge");
+    app.press(VK_DOWN);
+    app.wait_for_focus("tool.organize");
     app.press(VK_DOWN);
     app.wait_for_focus("tool.rotate");
     app.press(VK_RETURN);

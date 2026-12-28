@@ -1,14 +1,16 @@
 //! What a person does in the window.
 
 mod bench;
+mod choosing;
+mod pages;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pdfapp_core::{Accepts, JobEvent, Secret, tools};
+use pdfapp_core::{Accepts, JobEvent, OptionKind, Secret, ToolId, tools};
 
 use super::*;
-use crate::ui::{Content, Element, Held, Key, point};
+use crate::ui::{Content, Element, Held, Key, Moved, point};
 
 use bench::{CTRL, NONE, Window, place};
 
@@ -18,15 +20,6 @@ fn every_tool_is_offered_and_can_be_chosen() {
         let mut window = Window::new(&[]);
         let id = format!("tool.{}", tool.id.as_str());
         assert_eq!(window.name(&id), texts::tool_name(Lang::En, tool.id));
-        if Home::needs_pages(tool.id) {
-            let row = window.element(&id).unwrap();
-            assert!(!row.is_enabled());
-            assert_eq!(
-                row.help(),
-                Some(texts::get(Lang::En, "app.result.not-ready"))
-            );
-            continue;
-        }
         window.press(&id);
         assert_eq!(window.name("page.title"), window.name("start"));
         // Every option that is shown now has its control.
@@ -40,7 +33,7 @@ fn every_tool_is_offered_and_can_be_chosen() {
 
 #[test]
 fn nothing_is_cut_and_everything_can_be_reached() {
-    let states: [&dyn Fn(&mut Window); 6] = [
+    let states: [&dyn Fn(&mut Window); 8] = [
         &|_| {},
         &|window| window.press("tool.split"),
         &|window| {
@@ -48,6 +41,8 @@ fn nothing_is_cut_and_everything_can_be_reached() {
             window.press("start");
         },
         &|window| window.press("tool.compress"),
+        &|window| window.press("tool.organize"),
+        &|window| window.press("tool.extract"),
         &|window| window.pressing(ShortcutKey::Function(1), NONE),
         &|window| {
             window.press("tool.rotate");
@@ -285,7 +280,12 @@ fn the_order_changes_only_when_it_matters() {
     let position = |task: &Task| matches!(task, Task::Say(words) if words == "Position 2 of 3");
     assert!(window.tasks.iter().any(position));
     let first = window.home.keys.at(0).unwrap();
-    window.does(Event::Moved(FILES.into(), [first].into(), 3));
+    let moved = Moved {
+        keys: [first].into(),
+        to: 3,
+        is_copy: false,
+    };
+    window.does(Event::Moved(FILES.into(), moved));
     assert_eq!(window.files(), ["a.pdf", "c.pdf", "b.pdf"]);
 }
 
@@ -469,9 +469,9 @@ fn the_search_finds_and_enter_chooses() {
     assert!(window.has("tools.nothing"));
     window.does(Event::Edited("search".into(), "rota".into()));
     window.does(Event::Stepped("search".into(), false));
-    assert_eq!(window.view.focus(), Some(&"tool.rotate".into()));
+    assert_eq!(window.view.focus(), Some(&"tool.organize".into()));
     window.does(Event::Submitted("search".into()));
-    assert_eq!(window.name("page.title"), "Rotate");
+    assert_eq!(window.name("page.title"), "Organize");
     // Escape goes back, one thing at a time.
     window.pressing(ShortcutKey::Escape, NONE);
     assert!(window.has("tool.rotate"));
@@ -575,7 +575,7 @@ fn a_second_click_is_only_for_what_the_first_was_on() {
     assert!(window.home.desk.is_stopping());
 
     // On a tool, where an option or the button that starts can come.
-    for tool in tools().iter().filter(|tool| !Home::needs_pages(tool.id)) {
+    for tool in tools() {
         for size in [WINDOW, LEAST_WINDOW] {
             let mut window = Window::sized(&["a.pdf"], size, 1.0, Lang::En);
             let id = format!("tool.{}", tool.id.as_str());
@@ -601,13 +601,13 @@ fn enter_twice_on_start_does_not_stop() {
     window.view.set_focus(&"start".into());
     window.key(Key::Enter);
     assert_eq!(window.view.focus(), Some(&"stop".into()));
-    window.key_at_once(Key::Enter);
-    window.key_at_once(Key::Space);
+    window.key_at_once(Key::Enter, NONE);
+    window.key_at_once(Key::Space, NONE);
     assert!(!window.home.desk.is_stopping());
     // When it is over at once the results do not hear it either.
     window.finish_job();
     let tasks = window.tasks.len();
-    window.key_at_once(Key::Enter);
+    window.key_at_once(Key::Enter, NONE);
     assert_eq!(window.tasks.len(), tasks);
     // After a moment they do.
     window.key(Key::Enter);
@@ -666,7 +666,7 @@ fn start_keeps_the_keyboard_while_a_file_is_read() {
     assert!(!window.element("start").unwrap().is_enabled());
     assert_eq!(window.view.focus(), Some(&"start".into()));
     assert!(window.view.stops().contains(&"start".into()));
-    window.key_at_once(Key::Enter);
+    window.key_at_once(Key::Enter, NONE);
     assert!(window.has("start"), "nothing starts");
     window.settle();
     assert!(window.element("start").unwrap().is_enabled());

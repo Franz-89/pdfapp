@@ -6,13 +6,14 @@ use windows::core::Result;
 use super::canvas::{Canvas, RADIUS};
 use super::{color, edges, inside_field, rounded};
 use crate::ui::layout::metrics::{
-    FIELD_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_ICON_GAP, ROW_PADDING,
+    FIELD_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_ICON_GAP, ROW_PADDING, THUMB,
 };
 use crate::ui::layout::{beside_text, side_padding};
 use crate::ui::palette::Fill;
+use crate::ui::view::slider_track;
 use crate::ui::{
-    Align, Button, ButtonKind, Color, Content, Element, Icon, Item, Look, Rect, TextStyle, Tone,
-    rect,
+    Align, Button, ButtonKind, Color, Content, Element, Icon, Item, Look, Rect, Slider, TextStyle,
+    Tone, rect,
 };
 
 pub(super) fn state(colors: Fill, look: Look) -> Color {
@@ -39,20 +40,37 @@ impl Canvas<'_> {
         let ink = |normal| if is_enabled { normal } else { palette.disabled };
         match element.content() {
             Content::Text {
-                style, tone, align, ..
+                style,
+                tone,
+                align,
+                is_one_line,
+                ..
             } => {
                 let tone = match tone {
                     Tone::Normal => palette.text,
                     Tone::Secondary => palette.secondary,
                     Tone::Problem => palette.problem,
                 };
-                self.text(element.written(), *style, place, *align, ink(tone))?;
+                if *is_one_line {
+                    // Snapping can take a part of a pixel away: a text that fits stays whole.
+                    let place = rect(place.x, place.y, place.width + 1.0, place.height);
+                    self.line(element.written(), *style, place, *align, ink(tone))?;
+                } else {
+                    self.text(element.written(), *style, place, *align, ink(tone))?;
+                }
             }
             Content::Button(button) if button.kind == ButtonKind::Badge => {
                 if self.scene.view.is_badge_seen(item) {
                     self.badge(button, place, look)?;
                 }
             }
+            Content::Button(button) if button.kind == ButtonKind::Cut => {
+                let is_made = button.is_on == Some(true);
+                if is_made || !element.is_live() || self.scene.view.is_cut_seen(item) {
+                    self.cut(is_made, place, look)?;
+                }
+            }
+            Content::Slider(slider) => self.slider(slider, item.rect, look, is_enabled),
             Content::Button(button) => self.button(button, name, place, look, is_enabled)?,
             Content::CheckBox { checked } => {
                 let mark = self.mark_place(place);
@@ -127,7 +145,8 @@ impl Canvas<'_> {
                     ink(palette.text),
                 )?;
             }
-            Content::Cell(cell) => self.cell(element.id(), cell, item, look)?,
+            Content::Cell(cell) => self.cell(element, cell, item.rect, look)?,
+            Content::Page(page) => self.page_cell(element, page, item.rect, look)?,
             // Windows draws all of a drop-down list. The others only contain.
             Content::Combo { .. }
             | Content::List
@@ -138,7 +157,7 @@ impl Canvas<'_> {
             | Content::Grid(_) => {}
         }
         // Something in a grid does it by itself, around what it shows.
-        let is_cell = matches!(element.content(), Content::Cell(_));
+        let is_cell = element.as_sheet().is_some();
         if look.focused && !element.is_native() && !is_cell {
             let around = match element.content() {
                 // They touch the edges of the panel, and those above and below.
@@ -165,7 +184,7 @@ impl Canvas<'_> {
             ButtonKind::Secondary => {
                 self.button_back(place, palette.control, true, look, is_enabled)
             }
-            ButtonKind::Quiet | ButtonKind::Link | ButtonKind::Badge => {
+            ButtonKind::Quiet | ButtonKind::Link | ButtonKind::Badge | ButtonKind::Cut => {
                 let is_on = button.is_on == Some(true);
                 if is_enabled && palette.is_high_contrast {
                     if look.hovered || is_on {
@@ -371,6 +390,31 @@ impl Canvas<'_> {
             );
             self.fill(bar, radius, palette.accent.normal);
         }
+    }
+
+    fn slider(&mut self, slider: &Slider, place: Rect, look: Look, is_enabled: bool) {
+        const TRACK: f32 = 4.0;
+        let palette = *self.palette;
+        let (start, length) = slider_track(place);
+        let middle = place.center().y;
+        let at = start + length * slider.share();
+        let (done, ring) = if is_enabled {
+            (state(palette.accent, look), palette.strong_edge)
+        } else {
+            (palette.disabled, palette.disabled)
+        };
+        let part = |from: f32, to: f32| rect(from, middle - TRACK / 2.0, to - from, TRACK);
+        self.fill(part(start, start + length), TRACK / 2.0, palette.track);
+        self.fill(part(start, at), TRACK / 2.0, done);
+        let thumb = |side: f32| rect(at - side / 2.0, middle - side / 2.0, side, side);
+        self.fill(thumb(THUMB), THUMB / 2.0, palette.control.normal);
+        self.outline(thumb(THUMB), THUMB / 2.0, 1.0, ring);
+        let inside = match (look.pressed, look.hovered) {
+            (true, _) => 9.0,
+            (false, true) => 14.0,
+            (false, false) => 12.0,
+        };
+        self.fill(thumb(inside), inside / 2.0, done);
     }
 
     /// Beside the first line of the text.
