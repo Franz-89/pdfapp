@@ -55,7 +55,11 @@ class Window(Case):
         wait("one tool", lambda: len(app.all("list item")) == 1)
         app.key("Return")
         app.find("heading", app.text("tool.compress.name"))
+        app.wait_for_keyboard(app.find("list item", app.text("option.compress.level.recommended")))
         app.find("label", app.text("app.needs.files"))
+        app.key("Down", "space")
+        strong = app.find("radio button", app.text("option.compress.level.strong"))
+        wait("the other choice", lambda: has_state(strong, pyatspi.STATE_CHECKED))
         app.type(app.field("app.search"), "zebra")
         app.find("label", app.text("app.search.nothing"))
         # First it clears the search, then it goes back.
