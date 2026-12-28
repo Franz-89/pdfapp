@@ -93,6 +93,8 @@ pub struct Desk {
     looking: HashSet<PathBuf>,
 
     asking: Option<passwords::Asking>,
+    /// The files whose password is not to be asked for again, in the questions going on now.
+    skipped: Vec<FileId>,
     attempts: Vec<passwords::Attempt>,
     next_attempt: u32,
 
@@ -178,6 +180,7 @@ impl Desk {
             untold: None,
             looking: HashSet::new(),
             asking: None,
+            skipped: Vec::new(),
             attempts: Vec::new(),
             next_attempt: 0,
             arranged: None,

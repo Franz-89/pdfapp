@@ -51,7 +51,7 @@ impl Desk {
 
     /// Asks for the password of a file, with [`DeskEvent::PasswordNeeded`].
     pub fn ask_password(&mut self, file: FileId) {
-        if self.locked_files().contains(&file) {
+        if self.can_edit_files() && self.locked_files().contains(&file) {
             self.ask(file, Purpose::One);
         }
     }
@@ -59,12 +59,23 @@ impl Desk {
     /// Asks for the passwords of all the locked files, one after the other. Giving up on one
     /// stops everything.
     pub fn ask_passwords(&mut self) {
-        self.ask_next(Purpose::All);
+        // Beside the results the originals are out of sight.
+        if self.can_edit_files() {
+            self.ask_first(Purpose::All);
+        }
     }
 
     /// Returns false when there is nothing to ask.
+    pub(super) fn ask_first(&mut self, purpose: Purpose) -> bool {
+        if self.asking.is_none() {
+            self.skipped.clear();
+        }
+        self.ask_next(purpose)
+    }
+
     pub(super) fn ask_next(&mut self, purpose: Purpose) -> bool {
-        let next = self.locked_files().first().copied();
+        let mut locked = self.locked_files().into_iter();
+        let next = locked.find(|file| !self.skipped.contains(file));
         next.inspect(|&file| self.ask(file, purpose)).is_some()
     }
 
@@ -83,7 +94,53 @@ impl Desk {
         self.ask(file, Purpose::Insert);
     }
 
-    /// The person does not give the password that was asked for.
+    /// Goes on without the password that was asked for: the next question comes, if there is
+    /// one. After the last, a job that was to start does, when it can do something without the
+    /// files skipped.
+    pub fn skip_password(&mut self) {
+        let Some(asking) = self.asking else { return };
+        let goes_on = matches!(asking.purpose, Purpose::All | Purpose::Start);
+        if !goes_on {
+            return self.give_up_password();
+        }
+        self.asking = None;
+        self.skipped.push(asking.file);
+        if asking.purpose == Purpose::Start {
+            self.go_on_starting();
+        } else {
+            self.ask_next(Purpose::All);
+        }
+        self.go_on_inserting();
+    }
+
+    /// No more questions: nothing starts, and of the files being added among the pages those
+    /// that need a password are left out.
+    pub fn stop_passwords(&mut self) {
+        if self
+            .asking
+            .is_some_and(|asking| asking.purpose == Purpose::Insert)
+        {
+            self.leave_out_locked();
+        }
+        self.give_up_password();
+    }
+
+    /// How many other files need a password in the questions going on now, as far as it is
+    /// known. When there are none, skipping this one and stopping are the same.
+    pub fn passwords_after_this(&self) -> usize {
+        let Some(asking) = self.asking else { return 0 };
+        let locked = match asking.purpose {
+            Purpose::One => return 0,
+            Purpose::All | Purpose::Start => self.locked_files(),
+            Purpose::Insert => self.locked_to_insert(),
+        };
+        let others = locked.iter().filter(|file| **file != asking.file);
+        others.filter(|file| !self.skipped.contains(file)).count()
+    }
+
+    /// The person does not give the password that was asked for. When files are being added
+    /// among the pages the next is asked for; otherwise there are no more questions. See also
+    /// [`skip_password`](Self::skip_password) and [`stop_passwords`](Self::stop_passwords).
     pub fn give_up_password(&mut self) {
         let Some(asking) = self.asking.take() else {
             return;
@@ -193,7 +250,7 @@ impl Desk {
         match asking.purpose {
             Purpose::One | Purpose::Insert => {}
             Purpose::All => drop(self.ask_next(Purpose::All)),
-            Purpose::Start => self.start(),
+            Purpose::Start => self.go_on_starting(),
         }
         self.go_on_inserting();
     }

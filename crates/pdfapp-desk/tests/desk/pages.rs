@@ -213,6 +213,26 @@ fn a_protected_file_is_asked_for_its_password() {
 }
 
 #[test]
+fn passwords_of_added_files_are_skipped_one_by_one_or_all_together() {
+    let service = FakeService::default().lock(&[("l.pdf", "x"), ("m.pdf", "y"), ("n.pdf", "z")]);
+    let mut bench = Bench::on(service, ToolId::Organize, &["a.pdf"]);
+    let names = ["l.pdf", "m.pdf", "b.pdf", "n.pdf"];
+    bench.add(&names);
+    assert_eq!(bench.desk.passwords_after_this(), 2);
+    let first = bench.desk.password_asked_for();
+    bench.desk.skip_password();
+    assert_ne!(bench.desk.password_asked_for(), first);
+    assert_eq!(bench.desk.passwords_after_this(), 1);
+    bench.desk.stop_passwords();
+    assert_eq!(bench.desk.password_asked_for(), None);
+    assert!(!bench.desk.is_inserting());
+    assert_eq!(bench.order(), "a1 b1");
+    // The next time it asks again.
+    bench.add(&names[..1]);
+    assert!(bench.desk.password_asked_for().is_some());
+}
+
+#[test]
 fn files_added_while_others_are_being_opened_wait() {
     let service = FakeService::with(&[("a.pdf", document(3)), ("b.pdf", document(2))])
         .lock(&[("locked.pdf", "secret")]);
