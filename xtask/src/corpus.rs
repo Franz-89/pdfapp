@@ -39,6 +39,16 @@ pub struct Entry {
     /// say so. No healthy file may be reported that way.
     #[serde(default)]
     pub damaged: bool,
+    /// The error code with which the program says that it does not support this kind of file:
+    /// the right answer from every tool.
+    pub unsupported: Option<String>,
+}
+
+impl Entry {
+    /// Whether this is the answer expected for a file of a kind that is not supported.
+    pub fn declines(&self, error: &pdfapp_core::PdfError) -> bool {
+        self.unsupported.as_deref() == Some(error.code.as_str())
+    }
 }
 
 pub fn manifest() -> Result<Vec<Entry>, String> {
@@ -168,6 +178,7 @@ mod tests {
             "indesign",
             "chrome",
             "forms",
+            "dynamic-form",
             "signed",
             "encrypted",
             "rtl",

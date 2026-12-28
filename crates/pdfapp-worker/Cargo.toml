@@ -12,6 +12,9 @@ publish.workspace = true
 pdfapp-core.workspace = true
 pdfapp-engine.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 pdfapp-testkit.workspace = true
 tempfile.workspace = true

@@ -131,3 +131,48 @@ fn an_abandoned_worker_ends_and_cleans_up() {
     }
     assert!(!staging.exists(), "the temporary files are still there");
 }
+
+fn many_files(folder: &Path) -> Vec<InputFile> {
+    let page = numbered(1);
+    (0..600)
+        .map(|n| write(folder, &format!("{n}.pdf"), &page))
+        .collect()
+}
+
+#[test]
+fn hundreds_of_files_are_merged() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = run(&engine(), ToolId::Merge, many_files(folder.path()));
+    assert_eq!(files[0].error, None);
+    let result = InputFile::new(&files[0].outputs[0]);
+    assert_eq!(engine().inspect(&result).unwrap().page_count(), 600);
+}
+
+/// Runs a merge with a worker that starts with a limit on open files, like the apps of a Mac.
+#[cfg(unix)]
+fn merge_with_limit(limit: &str) -> FileOutcome {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let script = folder.path().join("worker.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\n{limit}\nexec '{WORKER}' \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let engine = Engine::new(EngineConfig::new(&script)).unwrap();
+    run(&engine, ToolId::Merge, many_files(folder.path())).remove(0)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_low_limit_on_open_files_is_raised() {
+    assert_eq!(merge_with_limit("ulimit -Sn 256").error, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_limit_that_cannot_be_raised_is_told() {
+    let error = merge_with_limit("ulimit -n 256").error.unwrap();
+    assert_eq!(error.code, ErrorCode::TooManyOpenFiles);
+}

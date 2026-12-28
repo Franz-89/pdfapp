@@ -824,3 +824,68 @@ fn a_damaged_stream_is_not_rewritten_as_a_whole_one() {
     let width = image.get_dictionary().get("/Width").unwrap();
     assert_eq!(width.to_binary(), "1200");
 }
+
+#[test]
+fn pictures_of_unusual_shapes_are_encoded_right() {
+    // Sides that are not multiples of the blocks of a JPEG, and a very wide strip.
+    for (width, height, channels) in [(1001, 999, 3), (1003, 997, 1), (30_000, 9, 3), (9, 4097, 1)]
+    {
+        let space = if channels == 1 {
+            "/DeviceGray"
+        } else {
+            "/DeviceRGB"
+        };
+        let entries = format!("/ColorSpace {space} /BitsPerComponent 8 /Filter /FlateDecode");
+        let data = compress_to_vec_zlib(&photo(width, height, channels), 6);
+        let mut pdf = PdfBuilder::new();
+        let image = pdf.stream(&image_entries(width, height, &entries), &data);
+        let pdf = pdf.page(page("1", image, FOUR_INCHES)).build();
+        let bench = Bench::new();
+        let input = bench.file("a.pdf", pdf);
+        let ran = compress(&bench, input.clone(), "light");
+        check(ran.only(), None);
+        let after = only_image(ran.only());
+        assert_eq!(after.filter, "/DCTDecode", "{width}x{height}");
+        assert!(
+            difference(&input, ran.only(), 600) < 6.0,
+            "{width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn an_image_too_large_to_reduce_is_still_compressed_without_loss() {
+    // 420 million bytes of pixels of one colour, stored with little effort.
+    let (width, height) = (14_000_u32, 10_000_u32);
+    let row = vec![200_u8; width as usize * 3];
+    let mut weak = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    for _ in 0..height {
+        weak.write_all(&row).unwrap();
+    }
+    let stored = weak.finish().unwrap();
+    let mut pdf = PdfBuilder::new();
+    let image = pdf.stream(&image_entries(width, height, RGB_FLATE), &stored);
+    let pdf = pdf.page(page("1", image, FOUR_INCHES)).build();
+    let bench = Bench::new();
+    let ran = compress(&bench, bench.file("a.pdf", pdf), "strong");
+    assert_eq!(ran.notices, [Notice::ImagesSkipped(1)]);
+    let after = only_image(ran.only());
+    assert_eq!(
+        (after.width, after.filter.as_str()),
+        (14_000, "/FlateDecode")
+    );
+    assert!(after.data.len() < stored.len());
+}
+
+#[test]
+fn a_side_longer_than_a_jpeg_can_be_read_with_keeps_the_image_as_it_is() {
+    // libjpeg, which most readers use, refuses more than 65500 pixels: the image would be blank.
+    for (width, height) in [(65_535, 9), (9, 65_501)] {
+        let data = compress_to_vec_zlib(&photo(width, height, 3), 6);
+        let entries = image_entries(width, height, RGB_FLATE);
+        let (before, after) = beside_a_photo(&entries, &data);
+        assert_eq!(after.filter, "/FlateDecode", "{width}x{height}");
+        assert_eq!((after.width, after.height), (width.into(), height.into()));
+        assert!(after.data.len() <= before.len());
+    }
+}

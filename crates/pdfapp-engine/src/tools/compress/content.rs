@@ -99,7 +99,7 @@ fn number(word: &[u8]) -> Option<f64> {
     std::str::from_utf8(word).ok()?.parse().ok()
 }
 
-fn is_space(byte: u8) -> bool {
+pub(crate) fn is_space(byte: u8) -> bool {
     matches!(byte, 0 | b'\t' | b'\n' | 12 | b'\r' | b' ')
 }
 
@@ -107,7 +107,7 @@ fn is_delimiter(byte: u8) -> bool {
     is_space(byte) || b"()<>[]{}/%".contains(&byte)
 }
 
-fn after_word(content: &[u8], mut at: usize) -> usize {
+pub(crate) fn after_word(content: &[u8], mut at: usize) -> usize {
     while at < content.len() && !is_delimiter(content[at]) {
         at += 1;
     }
@@ -115,7 +115,7 @@ fn after_word(content: &[u8], mut at: usize) -> usize {
 }
 
 /// A literal string can have parentheses inside, balanced or escaped.
-fn after_string(content: &[u8], mut at: usize) -> Option<usize> {
+pub(crate) fn after_string(content: &[u8], mut at: usize) -> Option<usize> {
     let mut depth = 0_usize;
     while at < content.len() {
         match content[at] {
@@ -136,7 +136,7 @@ fn after_string(content: &[u8], mut at: usize) -> Option<usize> {
 
 /// The bytes of an inline image are anything: they end at an `EI` that stands alone. If another
 /// `EI` follows before the next image, the first may have been a part of the bytes.
-fn after_inline_image(content: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn after_inline_image(content: &[u8], from: usize) -> Option<usize> {
     let word = |at: usize, word: &[u8]| {
         content[at..].starts_with(word)
             && content
@@ -152,7 +152,7 @@ fn after_inline_image(content: &[u8], from: usize) -> Option<usize> {
 }
 
 /// A name can have any byte written as `#xx`.
-fn unescape(name: &[u8]) -> String {
+pub(crate) fn unescape(name: &[u8]) -> String {
     let mut out = Vec::with_capacity(name.len());
     let mut at = 0;
     while at < name.len() {

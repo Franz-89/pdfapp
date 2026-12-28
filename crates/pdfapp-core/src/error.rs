@@ -36,6 +36,8 @@ error_codes! {
     DamagedPdf => "damaged-pdf",
     /// A valid PDF that uses something we cannot handle, such as certificate encryption.
     UnsupportedPdf => "unsupported-pdf",
+    /// The pages only say to use Adobe Reader, which makes the real ones from an XFA form.
+    UnsupportedForm => "unsupported-form",
     /// The document has no pages.
     EmptyPdf => "empty-pdf",
     UnsupportedImage => "unsupported-image",
@@ -45,6 +47,10 @@ error_codes! {
     WrongPassword => "wrong-password",
     /// Asked to protect a file that already has a password.
     AlreadyProtected => "already-protected",
+    /// A new password that the encryption would cut.
+    PasswordTooLong => "password-too-long",
+    /// Only the attached files are encrypted, which cannot be handled without the password.
+    AttachmentsEncrypted => "attachments-encrypted",
     /// Asked to remove a protection that is not there.
     NotProtected => "not-protected",
     /// Repair found no page to save.
@@ -55,6 +61,8 @@ error_codes! {
     // The request.
     TooFewFiles => "too-few-files",
     TooManyFiles => "too-many-files",
+    /// The system does not let the worker keep so many files open.
+    TooManyOpenFiles => "too-many-open-files",
     UnknownTool => "unknown-tool",
     UnknownOption => "unknown-option",
     MissingOption => "missing-option",
@@ -140,6 +148,7 @@ impl PdfError {
     /// An error while opening or reading an input file.
     pub fn reading(error: &io::Error) -> Self {
         let code = match error.kind() {
+            _ if too_many_open(error) => ErrorCode::TooManyOpenFiles,
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => ErrorCode::FileNotFound,
             io::ErrorKind::OutOfMemory => ErrorCode::OutOfMemory,
             _ => ErrorCode::FileNotReadable,
@@ -150,6 +159,7 @@ impl PdfError {
     /// An error while writing in the destination folder.
     pub fn writing(error: &io::Error) -> Self {
         let code = match error.kind() {
+            _ if too_many_open(error) => ErrorCode::TooManyOpenFiles,
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
                 ErrorCode::DestinationNotFound
             }
@@ -166,6 +176,20 @@ impl PdfError {
     pub fn message(&self, lang: Lang) -> String {
         texts::error(lang, self)
     }
+}
+
+/// The standard library has no name for this error.
+fn too_many_open(error: &io::Error) -> bool {
+    // Of this process, or of the whole system. The numbers are the same on every Unix we use.
+    const UNIX: [i32; 2] = [24, 23];
+    const WINDOWS: [i32; 1] = [4];
+    error.raw_os_error().is_some_and(|code| {
+        if cfg!(windows) {
+            WINDOWS.contains(&code)
+        } else {
+            UNIX.contains(&code)
+        }
+    })
 }
 
 impl fmt::Display for PdfError {
@@ -198,6 +222,13 @@ mod tests {
         ] {
             assert_eq!(PdfError::writing(&kind.into()).code, code, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn too_many_open_files_are_not_a_missing_permission() {
+        let error = io::Error::from_raw_os_error(if cfg!(windows) { 4 } else { 24 });
+        assert_eq!(PdfError::reading(&error).code, ErrorCode::TooManyOpenFiles);
+        assert_eq!(PdfError::writing(&error).code, ErrorCode::TooManyOpenFiles);
     }
 
     #[test]
