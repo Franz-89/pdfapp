@@ -158,6 +158,9 @@ pub enum Task {
     Focus(Id),
     /// Scrolls to something in a grid, and gives it the keyboard if the grid has it.
     Show(Id),
+    /// What is in a grid is another thing, also when the keys are the same: nothing that the
+    /// window remembers of it is good any more.
+    StartAgain(Id),
     /// For who listens.
     Say(String),
     /// Then [`Event::TimeIsUp`]. Another one takes its place.

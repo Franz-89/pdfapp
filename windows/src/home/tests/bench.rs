@@ -151,6 +151,7 @@ impl Window {
                         self.view.set_focus(id);
                     }
                     Task::Show(id) => self.view.show_cell(id),
+                    Task::StartAgain(grid) => self.view.start_again(grid),
                     _ => {}
                 }
             }

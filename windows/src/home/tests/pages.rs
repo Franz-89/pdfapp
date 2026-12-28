@@ -389,3 +389,25 @@ fn moving_what_is_not_there_does_nothing() {
     ));
     assert_eq!(window.order(), [1, 2, 3]);
 }
+
+#[test]
+fn another_document_has_nothing_of_the_one_before() {
+    let mut window = organize("900 a.pdf");
+    window.key(Key::End);
+    window.pressing(ShortcutKey::Letter('R'), CTRL);
+    assert_eq!(window.chosen(), [900]);
+    // The results take the place of the pages, which are found again as they were.
+    window.press("start");
+    window.finish_job();
+    window.press("back");
+    assert_eq!((window.chosen(), window.order().len()), (vec![900], 900));
+    assert!(window.view.scrolled(&PAGES.into()) > 0.0);
+    window
+        .home
+        .desk
+        .remove(&window.home.desk.shown().iter().copied().collect());
+    let other = place(&window.folder, "901 b.pdf");
+    window.does(Event::Dropped(vec![other], None));
+    assert!(window.chosen().is_empty());
+    assert_eq!(window.view.scrolled(&PAGES.into()), 0.0);
+}

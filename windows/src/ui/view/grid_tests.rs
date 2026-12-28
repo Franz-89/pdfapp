@@ -561,3 +561,18 @@ fn what_was_selected_by_the_app_is_shown() {
     window.view.show_cell(&"shelf/498".into());
     assert_eq!(window.focus(), "shelf/499");
 }
+
+#[test]
+fn another_thing_with_the_same_keys_starts_from_the_top() {
+    let mut window = pages(900, Dragging::Moves);
+    let grid: Id = "shelf".into();
+    window.view.set_focus(&"shelf/500".into());
+    window.settle();
+    let number = window.view.number(&grid);
+    window.view.take_changes();
+    window.view.start_again(&grid);
+    assert_eq!(window.view.scrolled(&grid), 0.0);
+    assert_eq!(window.focus(), "shelf/0");
+    assert_ne!(window.view.number(&grid), number);
+    assert!(window.view.take_changes().contains(&Change::Structure));
+}

@@ -151,6 +151,24 @@ impl View {
         }
     }
 
+    /// Another thing is in a grid, whose keys say nothing of those of before.
+    pub fn start_again(&mut self, grid: &Id) {
+        self.scroll_to(grid, 0.0);
+        self.last_in.remove(grid);
+        self.anchors.remove(grid);
+        // Assistive programs find other elements too.
+        self.numbers.remove(grid);
+        self.number_elements();
+        self.changes.push(Change::Structure);
+        if self.focus.as_ref().is_some_and(|id| self.is_in(id, grid)) {
+            self.focus = None;
+            let first = self
+                .index(grid)
+                .and_then(|index| self.entrance_of_grid(index));
+            self.move_focus(first, self.by_keyboard);
+        }
+    }
+
     /// Scrolls to something in a grid that has just been selected, or to what has the keyboard
     /// when it is selected too. When the grid has the keyboard it goes there. A selection made
     /// with Shift starts from the other end.

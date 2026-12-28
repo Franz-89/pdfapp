@@ -87,6 +87,7 @@ pub struct View {
     anchors: HashMap<Id, u32>,
     /// The numbers by which assistive programs know the elements: they stay the same.
     numbers: HashMap<Id, i32>,
+    last_number: i32,
     events: Vec<Event>,
     changes: Vec<Change>,
     redraw: bool,
@@ -231,8 +232,8 @@ impl View {
         for element in self.items.iter().filter_map(Item::element) {
             let is_cell = element.as_sheet().is_some();
             if !is_cell && !self.numbers.contains_key(element.id()) {
-                let next = self.numbers.len() as i32 + 1;
-                self.numbers.insert(element.id().clone(), next);
+                self.last_number += 1;
+                self.numbers.insert(element.id().clone(), self.last_number);
             }
         }
     }

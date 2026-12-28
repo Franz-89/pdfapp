@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use pdfapp_desk::{
-    Changes, PageChooser, PageCommand, PageId, PageLayout, PageTile, PageView, PreviewRequest,
-    Stage, counted, preview_pixels,
+    Changes, PageChooser, PageCommand, PageId, PageLayout, PageSet, PageTile, PageView,
+    PreviewRequest, Stage, counted, preview_pixels,
 };
 
 use super::Home;
@@ -49,6 +49,7 @@ const ACTIONS: [&[(&str, Command, Icon)]; 4] = [
 /// What the grid of the pages shows now.
 #[derive(Default)]
 pub struct Pages {
+    set: Option<PageSet>,
     tiles: Vec<PageTile>,
     keys: Rc<Keys>,
     selected: Rc<BTreeSet<u32>>,
@@ -108,6 +109,12 @@ impl Home {
             return;
         }
         let tiles = self.desk.page_tiles();
+        let set = self.desk.page_set();
+        if set.is_some() && set != self.pages.set {
+            // The keys start again with another document: they are of other pages.
+            self.pages.set = set;
+            self.tasks.push(Task::StartAgain(PAGES.into()));
+        }
         let before = self.pages.places();
         let list: Vec<u32> = tiles.iter().map(|tile| tile.id.0).collect();
         if self.pages.keys.list() != list {
@@ -115,38 +122,26 @@ impl Home {
         }
         self.pages.tallest = self.desk.tallest_page();
 
-        let chooses = self.desk.page_chooser().is_some();
-        let told = self.desk.pages_to_select();
-        let is_told = chooses || (changes.contains(Changes::PAGES) && !told.is_empty());
-        let selected: BTreeSet<u32> = if is_told {
-            told.into_iter().map(|page| page.0).collect()
-        } else {
-            let selected = self.pages.selected.iter().copied();
-            let keys = &self.pages.keys;
-            selected
-                .filter(|key| keys.position(*key).is_some())
-                .collect()
-        };
-        if *self.pages.selected != selected {
-            self.pages.selected = Rc::new(selected);
-        }
-
-        let first = |tiles: &[PageTile]| tiles.first().map(|tile| tile.file);
-        let is_another =
-            first(&tiles) != first(&self.pages.tiles) && tiles.len() != self.pages.tiles.len();
         self.pages.tiles = tiles;
+        self.follow_the_selection();
+
         let places = self.pages.places();
         // A range that is being typed does not move the view.
-        let to_show = if !chooses && is_told && places != before {
-            places.first().copied()
-        } else {
-            (is_another && places.is_empty()).then_some(0)
-        };
+        let has_moved = self.desk.page_chooser().is_none() && places != before;
+        let to_show = places.first().copied().filter(|_| has_moved);
         if let Some(key) = to_show.and_then(|place| self.pages.keys.at(place)) {
             let id = Id::of_cell(&PAGES.into(), key);
             self.tasks.push(Task::Show(id));
         }
         self.tell_inserted();
+    }
+
+    fn follow_the_selection(&mut self) {
+        let selected = self.desk.pages_to_select().into_iter();
+        let selected: BTreeSet<u32> = selected.map(|page| page.0).collect();
+        if *self.pages.selected != selected {
+            self.pages.selected = Rc::new(selected);
+        }
     }
 
     /// Says that the pages of other files are here: it may take some time, and nothing else says
@@ -379,12 +374,14 @@ impl Home {
 
     /// For the tools that take a range, what is selected is the option.
     pub(super) fn pages_chosen(&mut self, keys: BTreeSet<u32>) {
-        if self.desk.page_chooser().is_none() {
-            self.pages.selected = Rc::new(keys);
-            return;
+        if self.desk.page_chooser().is_some() {
+            // What cannot be chosen now stays as it was.
+            self.desk.choose_pages(|pages| pages.choose(&keys));
+        } else {
+            self.desk
+                .select_pages(keys.into_iter().map(PageId).collect());
         }
-        // What cannot be chosen now stays as it was: the desk says what is.
-        self.desk.choose_pages(|pages| pages.choose(&keys));
+        self.follow_the_selection();
     }
 
     pub(super) fn select_all_pages(&mut self) {
@@ -437,20 +434,17 @@ impl Home {
         self.tasks.extend(told.map(Task::Say));
     }
 
-    /// The page with the keyboard, when the document can be cut or joined before it.
+    /// The page with the keyboard, when the document can be cut.
     pub(super) fn page_to_cut(&self) -> Option<u32> {
-        let place = self.pages.place_of(self.keyboard.as_ref()?)?;
-        let view = self.desk.page(place)?;
-        view.cut
-            .is_some_and(|cut| cut.can_change)
-            .then_some(view.tile.page)
+        let place = self.pages.place_of(self.keyboard.as_ref()?);
+        let place = place.filter(|_| self.desk.can_cut())?;
+        self.pages.tiles.get(place).map(|tile| tile.page)
     }
 
     /// Cuts the document before a page, or joins it again there.
     pub(super) fn toggle_cut(&mut self, page: u32) {
-        self.desk.choose_pages(|pages| pages.toggle_cut(page));
-        let label = self.desk.page(page as usize).map(|page| page.label);
-        self.tasks.extend(label.map(Task::Say));
+        let told = self.desk.toggle_cut(page);
+        self.tasks.extend(told.map(Task::Say));
     }
 
     /// Some steps larger, or smaller when it is negative.
