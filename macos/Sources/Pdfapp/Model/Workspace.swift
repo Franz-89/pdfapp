@@ -83,11 +83,15 @@ final class Workspace {
         didSet { if search != oldValue { changed(.tools) } }
     }
 
-    /// The tools that take all the files on the desk and match the search.
+    /// Whether something is typed to look for a tool.
+    var isSearching: Bool { !search.allSatisfy(\.isWhitespace) }
+
+    /// The tools that take all the files on the desk and match the search, the best first.
     var offeredTools: [Tool] {
         // One file for each kind is enough: there may be thousands, and this is asked at every key pressed.
         let kinds = Dictionary(files.map { ($0.url.pathExtension.lowercased(), $0.url) }) { first, _ in first }
-        return Catalogue.tools.filter { tool in kinds.values.allSatisfy(tool.accepts) && tool.matches(search) }
+        let taking = Catalogue.tools.filter { tool in kinds.values.allSatisfy(tool.accepts) }
+        return Catalogue.found(taking, search: search)
     }
 
     func choose(_ tool: Tool) {

@@ -31,6 +31,37 @@ enum Catalogue {
         }
     }
 
+    /// The tools that match the search, those whose name answers best first. Those that answer equally well
+    /// stay in their order. Without a search they are all there, as they are.
+    static func found(_ tools: [Tool], search: String) -> [Tool] {
+        let words = plain(search).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return tools }
+        return tools.filter { $0.matches(search) }.enumerated()
+            .map { (rank: rank($0.element.name, words), place: $0.offset, tool: $0.element) }
+            .sorted { ($0.rank, $0.place) < ($1.rank, $1.place) }
+            .map(\.tool)
+    }
+
+    /// How well a name answers to the search, the smaller the better: it is what was typed, it starts with it,
+    /// one of its words does, it has it inside, or only the description does.
+    private static func rank(_ name: String, _ words: [String]) -> Int {
+        let name = plain(name)
+        let typed = words.joined(separator: " ")
+        if name == typed { return 0 }
+        if name.hasPrefix(typed) { return 1 }
+        let startsAWord = name.indices.dropFirst().contains { place in
+            let before = name[name.index(before: place)]
+            return !before.isLetter && !before.isNumber && name[place...].hasPrefix(typed)
+        }
+        if startsAWord { return 2 }
+        return words.allSatisfy(name.contains) ? 3 : 4
+    }
+
+    /// Without accents and capitals.
+    static func plain(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
     static func symbol(for id: String) -> String {
         symbols[id] ?? "doc"
     }
@@ -62,9 +93,7 @@ extension Tool {
     /// Whether the tool answers to what was typed in the search field: every word must be in its name or
     /// description, whatever the accents and the capitals.
     func matches(_ search: String) -> Bool {
-        let place = "\(name) \(description)"
-        return search.split(separator: " ").allSatisfy { word in
-            place.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-        }
+        let place = Catalogue.plain("\(name) \(description)")
+        return Catalogue.plain(search).split(whereSeparator: \.isWhitespace).allSatisfy(place.contains)
     }
 }
