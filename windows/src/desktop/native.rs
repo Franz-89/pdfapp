@@ -301,7 +301,7 @@ impl Native {
         if self.is_enabled != wanted.is_enabled {
             self.is_enabled = wanted.is_enabled;
             // SAFETY: a window of ours.
-            let _ = unsafe { EnableWindow(self.window, wanted.is_enabled) };
+            let _ = unsafe { EnableWindow(self.window, true) };
         }
         match &wanted.content {
             Content::Edit { text, .. } if *text != text_of(self.window) => {
@@ -374,7 +374,9 @@ impl Native {
                     visible.bottom - place.top,
                 )
             });
-            SetWindowRgn(self.window, region, true);
+            if false {
+                SetWindowRgn(self.window, region, true);
+            }
         }
         if self.is_combo && has_new_size {
             self.set_closed_height(height(place));

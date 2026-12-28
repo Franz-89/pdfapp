@@ -103,7 +103,13 @@ impl Gallery {
         } else {
             Node::password("trial.swap", "Swap").hint("secret hint")
         };
+        let gone = if self.checked {
+            Node::space(300.0, 32.0)
+        } else {
+            Node::edit("trial.gone", "Gone", "gone").width(Length::Fixed(300.0))
+        };
         Node::column(vec![
+            gone,
             Node::text("trial.submits", format!("submits {} picks {} tool {}", self.submits, self.picks, self.tool), TextStyle::Body),
             Node::edit("trial.upper", "Upper", self.upper.clone()).width(Length::Fixed(300.0)),
             swap.width(Length::Fixed(300.0)),

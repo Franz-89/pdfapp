@@ -206,7 +206,7 @@ fn trial_combo() {
     // As a screen reader chooses.
     let value: windows::core::Result<IUIAutomationValuePattern> =
         unsafe { combo.0.GetCurrentPatternAs(UIA_ValuePatternId) };
-    let split = pdfapp_core::texts::tool_name(pdfapp_core::Lang::En, ToolId::Protect);
+    let split = pdfapp_core::texts::tool_name(pdfapp_core::Lang::En, ToolId::Merge);
     say(format!(
         "SetValue on the combo: {:?}",
         value.and_then(|v| unsafe { v.SetValue(&BSTR::from(split)) })
@@ -414,6 +414,82 @@ fn trial_hint_comes_back() {
     app.shot("trial-hint-3-empty-again");
     let _ = unsafe { InvalidateRect(Some(native(&field)), None, true) };
     app.close();
+}
+
+fn children(window: HWND) -> usize {
+    unsafe extern "system" fn one(_: HWND, count: LPARAM) -> windows::core::BOOL {
+        unsafe { *(count.0 as *mut usize) += 1 };
+        true.into()
+    }
+    let mut count = 0usize;
+    let _ = unsafe { EnumChildWindows(Some(window), Some(one), LPARAM(&raw mut count as isize)) };
+    count
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn trial_focused_field_goes_while_others_act() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let (app, file) = logged(&desktop, "gone", None);
+    let _ears = app.listen("live.check");
+    let check = app.by_id("live.check");
+    say(format!(
+        "gone: windows at the start {}",
+        children(app.handle())
+    ));
+    let window = app.handle().0 as usize;
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for id in ["live.check", "trial.gone", "live.check"] {
+            let stop = &stop;
+            scope.spawn(move || unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let automation: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                let id_value = windows::Win32::System::Variant::VARIANT::from(BSTR::from(id));
+                let wanted = automation
+                    .CreatePropertyCondition(UIA_AutomationIdPropertyId, &id_value)
+                    .unwrap();
+                while !stop.load(SeqCst) {
+                    let Ok(root) = automation.ElementFromHandle(HWND(window as *mut _)) else {
+                        break;
+                    };
+                    let Ok(found) = root.FindFirst(TreeScope_Descendants, &wanted) else {
+                        continue;
+                    };
+                    if id == "live.check" {
+                        let pattern: windows::core::Result<IUIAutomationTogglePattern> =
+                            found.GetCurrentPatternAs(UIA_TogglePatternId);
+                        let _ = pattern.and_then(|pattern| pattern.Toggle());
+                    } else {
+                        let _ = found.SetFocus();
+                    }
+                }
+            });
+        }
+        let mut most = 0;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            most = most.max(children(app.handle()));
+            pause(5);
+        }
+        stop.store(true, SeqCst);
+        say(format!("gone: most windows {most}"));
+    });
+    pause(500);
+    if check.toggle_state() == ToggleState_On {
+        check.toggle();
+    }
+    pause(300);
+    say(format!(
+        "gone: windows at the end {}",
+        children(app.handle())
+    ));
+    app.shot("trial-gone");
+    app.close();
+    show_log("gone", &file);
 }
 
 fn resources(process: u32) -> (u32, u32, u64) {

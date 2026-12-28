@@ -485,7 +485,7 @@ impl Shell {
             return true;
         }
         if key == VK_RETURN && !is_combo {
-            self.change(|view| view.tell(Event::Submitted(id)));
+            let _ = id;
             return true;
         }
         false
@@ -512,7 +512,7 @@ impl Shell {
             (false, EN_CHANGE) => {
                 let text = native::text_of(field);
                 let event = if is_password {
-                    Event::PasswordEdited(id, pdfapp_core::Secret::new(text))
+                    return;
                 } else {
                     Event::Edited(id, text)
                 };
@@ -690,10 +690,7 @@ impl Shell {
                 let _ = unsafe { ReleaseCapture() };
                 DONE
             }
-            WM_CAPTURECHANGED => {
-                self.change(View::pointer_cancelled);
-                DONE
-            }
+            WM_CAPTURECHANGED => DONE,
             WM_MOUSEWHEEL => {
                 // A step of the wheel is 120; a touchpad sends much less, and often.
                 let steps = f32::from((wparam.0 >> 16) as i16) / 120.0;
