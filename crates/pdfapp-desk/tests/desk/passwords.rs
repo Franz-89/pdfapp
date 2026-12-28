@@ -1,0 +1,210 @@
+//! Asking for passwords, trying them and forgetting them.
+
+use pdfapp_core::{Secret, ToolId};
+use pdfapp_desk::{AdviceKind, DeskEvent, FileState, Stage};
+
+use crate::bench::*;
+
+/// The files whose password was asked for, by the title of the question.
+fn asked(bench: &Bench) -> Vec<String> {
+    let events = bench.events.iter();
+    events
+        .filter_map(|event| match event {
+            DeskEvent::PasswordNeeded { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn answers(bench: &Bench) -> Vec<bool> {
+    let events = bench.events.iter();
+    events
+        .filter_map(|event| match event {
+            DeskEvent::PasswordTried { is_right, .. } => Some(*is_right),
+            _ => None,
+        })
+        .collect()
+}
+
+fn title(name: &str) -> String {
+    text("app.password.title", &[name])
+}
+
+#[test]
+fn a_right_password_opens_the_others_with_the_same() {
+    use FileState::{Locked, Ready};
+    let service =
+        FakeService::default().lock(&[("a.pdf", "one"), ("b.pdf", "one"), ("c.pdf", "two")]);
+    let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf", "b.pdf", "c.pdf"]);
+    assert_eq!(bench.states(), [Locked; 3]);
+    assert_eq!(bench.advice(), [AdviceKind::Locked]);
+    bench.unlock("a.pdf", "wrong");
+    assert_eq!(bench.states(), [Locked; 3]);
+    bench.unlock("a.pdf", "one");
+    assert_eq!(answers(&bench), [false, true]);
+    assert_eq!(bench.states(), [Ready, Ready, Locked]);
+}
+
+#[test]
+fn starting_asks_for_the_passwords_one_after_the_other() {
+    let service =
+        FakeService::default().lock(&[("a.pdf", "one"), ("b.pdf", "one"), ("c.pdf", "two")]);
+    let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf", "b.pdf", "c.pdf"]);
+    bench.start();
+    assert_eq!(asked(&bench), [title("a.pdf")]);
+    bench.unlock("a.pdf", "wrong");
+    assert_eq!(asked(&bench).len(), 1, "the question is still open");
+    assert_eq!(bench.desk.password_asked_for(), Some(bench.id("a.pdf")));
+
+    // Giving up leaves everything as it is.
+    bench.desk.give_up_password();
+    bench.settle();
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    bench.start();
+    bench.unlock("a.pdf", "one");
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    // Not `b`, which the first has opened.
+    assert_eq!(asked(&bench)[1..], [title("a.pdf"), title("c.pdf")]);
+    bench.unlock("c.pdf", "two");
+    assert_eq!(bench.desk.stage(), Stage::Running);
+}
+
+#[test]
+fn a_password_can_be_given_without_starting() {
+    let service = FakeService::default().lock(&[("a.pdf", "one"), ("b.pdf", "two")]);
+    let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf", "b.pdf"]);
+    bench.desk.ask_password(bench.id("b.pdf"));
+    // Only one question at a time.
+    bench.desk.ask_passwords();
+    bench.settle();
+    assert_eq!(asked(&bench), [title("b.pdf")]);
+    bench.unlock("b.pdf", "two");
+    assert_eq!(bench.desk.password_asked_for(), None);
+    bench.desk.ask_passwords();
+    bench.settle();
+    assert_eq!(asked(&bench)[1..], [title("a.pdf")]);
+    bench.unlock("a.pdf", "one");
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn a_question_goes_away_with_its_file() {
+    let service = FakeService::default().lock(&[("a.pdf", "one")]);
+    let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf", "b.pdf"]);
+    bench.start();
+    assert!(bench.desk.password_asked_for().is_some());
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    assert_eq!(bench.desk.password_asked_for(), None);
+}
+
+#[test]
+fn a_question_goes_away_with_what_it_was_for() {
+    let service = FakeService::default().lock(&[("a.pdf", "one")]);
+    let mut bench = Bench::on(service, ToolId::Compress, &["a.pdf"]);
+    bench.start();
+    let file = bench.desk.password_asked_for().unwrap();
+    // The answer must not start another job than the one it was asked for.
+    bench.choose(ToolId::Rotate);
+    assert_eq!(bench.desk.password_asked_for(), None);
+    bench.desk.unlock(file, Secret::new("one"));
+    bench.settle();
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    assert_eq!(bench.states(), [FileState::Ready]);
+}
+
+#[test]
+fn a_file_that_changes_during_an_attempt_is_asked_for_again() {
+    let service = FakeService::default().lock(&[("a.pdf", "one")]);
+    let mut bench = Bench::with(service);
+    let path = bench.folder.path().join("a.pdf");
+    std::fs::write(&path, "before").unwrap();
+    bench.desk.add(vec![path.clone()], None);
+    bench.settle();
+    let file = bench.id("a.pdf");
+    bench.desk.ask_password(file);
+    std::fs::write(&path, "changed").unwrap();
+    bench.desk.look_again();
+    bench.background.run_all();
+    // Tried on the file of before, and answered after it was seen to have changed.
+    bench.desk.unlock(file, Secret::new("one"));
+    bench.background.run_all();
+    bench.settle();
+    assert_eq!(bench.states(), [FileState::Locked]);
+    assert_eq!(answers(&bench), [false]);
+    assert_eq!(bench.desk.password_asked_for(), Some(file));
+    bench.unlock("a.pdf", "one");
+    assert_eq!(bench.states(), [FileState::Ready]);
+}
+
+#[test]
+fn the_password_of_a_removed_file_is_forgotten() {
+    let service = FakeService::default().lock(&[("a.pdf", "secret")]);
+    let mut bench = Bench::with(service);
+    bench.add(&["a.pdf", "b.pdf"]);
+    bench.unlock("a.pdf", "secret");
+    assert_eq!(bench.states(), [FileState::Ready; 2]);
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    bench.desk.undo();
+    bench.settle();
+    assert_eq!(bench.names(), ["a.pdf", "b.pdf"]);
+    // It is asked for again.
+    assert_eq!(bench.states(), [FileState::Locked, FileState::Ready]);
+
+    // The same when it is the undo that takes the file away.
+    bench.unlock("a.pdf", "secret");
+    bench.desk.undo();
+    assert!(bench.names().is_empty());
+    bench.desk.redo();
+    bench.settle();
+    assert_eq!(bench.states(), [FileState::Locked, FileState::Ready]);
+}
+
+#[test]
+fn an_answer_that_comes_late_does_not_bring_the_password_back() {
+    let service = FakeService::default().lock(&[("a.pdf", "secret")]);
+    let mut bench = Bench::with(service);
+    bench.add(&["a.pdf"]);
+    let file = bench.id("a.pdf");
+    bench.desk.unlock(file, Secret::new("secret"));
+    bench.background.run_all();
+    // The answer is on its way, and the file leaves.
+    bench.desk.remove(&[file].into());
+    bench.settle();
+    bench.desk.undo();
+    assert_eq!(bench.states(), [FileState::Locked]);
+
+    // It leaves and is back before the answer.
+    bench.desk.unlock(file, Secret::new("secret"));
+    bench.background.run_all();
+    bench.desk.remove(&[file].into());
+    bench.desk.undo();
+    bench.settle();
+    assert_eq!(bench.states(), [FileState::Locked]);
+}
+
+#[test]
+fn files_left_out_by_a_tool_lose_their_password_too() {
+    let service = FakeService::default().lock(&[("a.pdf", "secret")]);
+    let mut bench = Bench::with(service);
+    bench.add(&["a.pdf", "b.png"]);
+    bench.unlock("a.pdf", "secret");
+    bench.choose(ToolId::ImagesToPdf);
+    assert_eq!(bench.names(), ["b.png"]);
+    assert!(bench.service.says().released.contains(&at("a.pdf")));
+    assert!(bench.desk.undo_name().is_none());
+}
+
+#[test]
+fn a_file_taken_away_is_let_go() {
+    let mut bench = Bench::new();
+    bench.add(&["a.pdf", "b.pdf"]);
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    bench.settle();
+    assert_eq!(bench.service.says().released, [at("a.pdf")]);
+    let (service, background) = (bench.service.clone(), bench.background.clone());
+    drop(bench);
+    background.run_all();
+    let released = &service.says().released;
+    assert!(released.contains(&at("b.pdf")));
+}
