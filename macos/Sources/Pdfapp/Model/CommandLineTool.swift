@@ -51,12 +51,19 @@ struct CommandLineTool {
             let target = URL(fileURLWithPath: written, relativeTo: link.deletingLastPathComponent())
             if target.resolvingSymlinksInPath().path == program.resolvingSymlinksInPath().path { return .installed }
             let isOfSomeCopy = target.path.hasSuffix(".app/Contents/Helpers/\(program.lastPathComponent)")
-            return isOfSomeCopy && !files.fileExists(atPath: target.path) ? .stale : .taken(.link(written))
+            return isOfSomeCopy && isGone(target.path) ? .stale : .taken(.link(written))
         case .typeDirectory:
             return .taken(.folder)
         default:
             return .taken(.file)
         }
+    }
+
+    /// Not merely out of reach: a link into the folder of another person, which this one cannot look into,
+    /// points to an app that may well be there.
+    private func isGone(_ path: String) -> Bool {
+        var found = stat()
+        return stat(path, &found) != 0 && (errno == ENOENT || errno == ENOTDIR)
     }
 
     /// Throws when the folder cannot be written, or when the place is not free.

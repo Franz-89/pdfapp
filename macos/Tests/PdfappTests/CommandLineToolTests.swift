@@ -83,6 +83,18 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(new.state, .installed)
     }
 
+    func testAnAppThatCannotBeLookedAtIsNotTakenForGone() throws {
+        let theirs = try tool(in: "Theirs")
+        try theirs.install()
+        let folder = theirs.app.deletingLastPathComponent().path
+        try files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder)
+        defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        let mine = try tool(in: "Mine")
+        XCTAssertEqual(mine.state, .taken(.link(theirs.program.path)))
+        XCTAssertThrowsError(try mine.install())
+        XCTAssertEqual(try target(of: mine.link), theirs.program.path)
+    }
+
     func testAFolderThatCannotBeWrittenGivesTheCommand() throws {
         let tool = try tool()
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
