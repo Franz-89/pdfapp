@@ -300,6 +300,22 @@ unsafe fn environment() {
     }
 }
 
+/// Which window is in front before ours starts: a first-logon screen would swallow the input.
+unsafe fn foreground(label: &str) {
+    let h = GetForegroundWindow();
+    let mut class = [0u16; 128];
+    let n = GetClassNameW(h, &mut class).max(0) as usize;
+    let mut title = [0u16; 128];
+    let m = GetWindowTextW(h, &mut title).max(0) as usize;
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    println!(
+        "foreground {label}: pid={pid} class={} title={}",
+        String::from_utf16_lossy(&class[..n]),
+        String::from_utf16_lossy(&title[..m])
+    );
+}
+
 unsafe fn input_test(app: &App) {
     let _ = SetForegroundWindow(app.window);
     ms(500);
@@ -484,6 +500,7 @@ fn main() -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         environment();
+        foreground("at start");
 
         for run in 0..6 {
             let exe = std::env::current_exe().unwrap().with_file_name("app.exe");
@@ -529,12 +546,13 @@ fn main() -> Result<()> {
             shot_screen(&format!("{name}-combo"));
             let _ = PostMessageW(Some(app.item(113)), CB_SHOWDROPDOWN, WPARAM(0), LPARAM(0));
             ms(300);
-            // Alt+F opens the File menu.
+            let mut item = RECT::default();
+            let _ = GetMenuItemRect(Some(app.window), GetMenu(app.window), 0, &mut item);
+            let (x, y) = ((item.left + item.right) / 2, (item.top + item.bottom) / 2);
             send(&[
-                key(VK_MENU.0, 0, KEYBD_EVENT_FLAGS(0)),
-                key(b'F' as u16, 0, KEYBD_EVENT_FLAGS(0)),
-                key(b'F' as u16, 0, KEYEVENTF_KEYUP),
-                key(VK_MENU.0, 0, KEYEVENTF_KEYUP),
+                mouse(x, y, MOUSEEVENTF_MOVE),
+                mouse(x, y, MOUSEEVENTF_LEFTDOWN),
+                mouse(x, y, MOUSEEVENTF_LEFTUP),
             ]);
             ms(800);
             shot_screen(&format!("{name}-menu"));

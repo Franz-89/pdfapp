@@ -315,7 +315,18 @@ unsafe fn apply_dark(w: HWND) {
         4,
     );
     log(&format!("dwm_dark ok={}", r.is_ok()));
-    for (h, ..) in controls {
+    let mut windows: Vec<HWND> = controls.iter().map(|c| c.0).collect();
+    let list = GetDlgItem(Some(w), 120).unwrap_or_default();
+    windows.push(HWND(
+        SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut _,
+    ));
+    if ordinals {
+        if let Some(f) = ordinal(133) {
+            let allow: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(f);
+            let _ = allow(w, BOOL(1));
+        }
+    }
+    for h in windows {
         if ordinals {
             if let Some(f) = ordinal(133) {
                 let allow: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(f);
@@ -325,7 +336,10 @@ unsafe fn apply_dark(w: HWND) {
         let id = GetDlgCtrlID(h);
         let theme = match id {
             103 | 104 => w!("DarkMode_CFD"),
-            120 => w!("DarkMode_ItemsView"),
+            120 => w!("DarkMode_Explorer"),
+            _ if h == HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut _) => {
+                w!("DarkMode_ItemsView")
+            }
             _ => w!("DarkMode_Explorer"),
         };
         let r = SetWindowTheme(h, theme, PCWSTR::null());
@@ -564,6 +578,9 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(with(|s| s.brush).0 as isize)
         }
         WM_DESTROY => {
+            // Released here: left to the thread-local destructor, the process ended with
+            // 0xC000000D.
+            drop(with(|s| s.target.take()));
             PostQuitMessage(0);
             LRESULT(0)
         }

@@ -29,6 +29,13 @@ jobs:
       - name: Build the spike
         working-directory: spike-windows
         run: cargo build --release
+      - name: Close the first-logon screen
+        shell: pwsh
+        run: |
+          Get-Process | Where-Object MainWindowTitle | Format-Table Name, Id, MainWindowTitle
+          Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim -ErrorAction SilentlyContinue |
+            ForEach-Object { "stopping $($_.Name) $($_.Id)"; Stop-Process -Id $_.Id -Force -ErrorAction Continue }
+          Start-Sleep -Seconds 3
       - name: Drive the window
         working-directory: spike-windows
         timeout-minutes: 5
@@ -45,4 +52,4 @@ jobs:
           cargo xtask fetch-pdfium
           cargo build --release -p pdfapp-worker -p pdfapp-cli
           ls -l target/release/pdfapp* vendor/pdfium
-          target/release/pdfapp-cli --help || echo "cli exit=$?"
+          target/release/pdfapp.exe --help | head -5
