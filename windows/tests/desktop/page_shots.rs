@@ -65,7 +65,7 @@ pub fn walk_pages<'a>(
     let report = folder.add("Quarterly report.pdf", &report_of(14));
     let app = open(std::slice::from_ref(&report));
     app.wait_files(1);
-    app.click(&app.by_id("tool.organize"));
+    app.click_away("tool.organize");
     wait_pages(&app, 14);
     app.click(&page(&app, 1));
     app.press_with_shift(VK_RIGHT);
@@ -81,7 +81,7 @@ pub fn walk_pages<'a>(
     ];
     let app = open(&files);
     app.wait_files(2);
-    app.click(&app.by_id("tool.organize"));
+    app.click_away("tool.organize");
     wait_pages(&app, 11);
     app.click(&page(&app, 7));
     all_drawn(&app);
@@ -90,7 +90,7 @@ pub fn walk_pages<'a>(
 
     let app = open(std::slice::from_ref(&report));
     app.wait_files(1);
-    app.click(&app.by_id("tool.split"));
+    app.click_away("tool.split");
     wait_pages(&app, 14);
     app.by_id("option.ranges").set_value("1-3, 4-8, 11-14");
     let part = texts::format(lang, "app.pages.part", &["3"]);
@@ -101,7 +101,7 @@ pub fn walk_pages<'a>(
     all_drawn(&app);
     shot(&app, "pages-split");
     app.use_it("back");
-    app.click(&app.by_id("tool.extract"));
+    app.click_away("tool.extract");
     wait_pages(&app, 14);
     app.by_id("option.pages").set_value("2-4, 7");
     wait("the pages chosen", || {

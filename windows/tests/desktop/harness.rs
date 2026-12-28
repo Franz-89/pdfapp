@@ -628,6 +628,21 @@ impl App<'_> {
         ]);
     }
 
+    /// Clicks on what goes away once it is used. A window of the machine can take the front, and
+    /// the click with it: then it is done again.
+    pub fn click_away(&self, id: &str) {
+        self.click(&self.by_id(id));
+        wait(&format!("{id} to go with a click"), || {
+            let Some(still_there) = self.look(id) else {
+                return Some(());
+            };
+            if !self.is_in_front() {
+                self.click(&still_there);
+            }
+            None
+        });
+    }
+
     pub fn click_twice(&self, on: &Found) {
         self.click(on);
         self.click(on);

@@ -75,7 +75,7 @@ fn wait_chosen(app: &App, expected: &[usize]) {
 fn organize<'a>(desktop: &'a Desktop, files: &[PathBuf]) -> App<'a> {
     let app = desktop.open(args(files));
     app.wait_files(files.len());
-    app.click(&app.by_id("tool.organize"));
+    app.click_away("tool.organize");
     wait("the pages", || app.look(GRID));
     app
 }
