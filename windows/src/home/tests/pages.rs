@@ -421,3 +421,95 @@ fn another_document_has_nothing_of_the_one_before() {
     assert!(window.chosen().is_empty());
     assert_eq!(window.view.scrolled(&PAGES.into()), 0.0);
 }
+
+#[test]
+fn the_menu_of_a_page_changes_no_choice_and_cuts_there() {
+    let mut window = Window::new(&["6 a.pdf"]);
+    use_button(&mut window, "tool.split");
+    window.does(Event::Edited("option.ranges".into(), "1-2, 3-5".into()));
+    // Not one of those chosen, and then one of them.
+    for (number, range, said) in [
+        // Why nothing happened is said.
+        (6, "1-2, 3-5", "Page 6, not in the result"),
+        (5, "1-2, 3-4, 5", "Page 5, File 3"),
+    ] {
+        let at = window.middle_of(number);
+        window.view.menu_at(at);
+        window.settle();
+        assert_eq!(window.range(), "1-2, 3-5");
+        let cut = window.menu()[0].clone();
+        assert_eq!(cut.1, text("app.pages.cut-key"));
+        window.does(Event::MenuPicked(cut.0));
+        assert_eq!(window.range(), range);
+        assert!(window.is_said(said), "{said}");
+    }
+}
+
+#[test]
+fn the_keyboard_is_on_the_pages_however_the_tool_is_chosen() {
+    let mut window = Window::new(&["6 a.pdf"]);
+    window.view.set_focus(&"search".into());
+    window.does(Event::Edited("search".into(), "organize".into()));
+    window.does(Event::Submitted("search".into()));
+    assert_eq!(window.page_with_keyboard(), Some(1));
+    window.pressing(ShortcutKey::Letter('A'), CTRL);
+    assert_eq!(window.chosen().len(), 6);
+
+    // Also when the file is still being read, unless the person goes elsewhere.
+    for goes in [false, true] {
+        let mut window = Window::new(&[]);
+        let file = place(&window.folder, "6 a.pdf");
+        window.view.set_focus(&"tool.organize".into());
+        window.home.handle(Event::Dropped(vec![file], None));
+        window.home.handle(Event::Pressed("tool.organize".into()));
+        window.show();
+        assert!(!window.has(PAGES));
+        if goes {
+            window.view.set_focus(&"search".into());
+            window
+                .home
+                .handle(Event::Edited("search".into(), "a".into()));
+        }
+        window.settle();
+        assert_eq!(window.page_with_keyboard().is_none(), goes);
+    }
+}
+
+#[test]
+fn the_keyboard_comes_back_with_the_pages() {
+    let mut window = organize("3 a.pdf");
+    window.pressing(ShortcutKey::Letter('A'), CTRL);
+    window.pressing(ShortcutKey::Delete, NONE);
+    assert!(window.has("pages.none"));
+    window.pressing(ShortcutKey::Letter('Z'), CTRL);
+    assert_eq!(window.page_with_keyboard(), Some(1));
+    assert_eq!(window.chosen(), [1, 2, 3]);
+}
+
+#[test]
+fn the_same_keys_do_the_same_from_the_panel() {
+    let mut window = organize("6 a.pdf");
+    window.click_page(2, NONE);
+    use_button(&mut window, "pages.do.rotate-right");
+    window.pressing(ShortcutKey::Right, ALT_SHIFT);
+    assert_eq!(window.order(), [1, 3, 2, 4, 5, 6]);
+    window.pressing(ShortcutKey::Delete, NONE);
+    assert_eq!(window.order(), [1, 3, 4, 5, 6]);
+    assert_eq!(window.home.desk.shown().len(), 1, "the file is still there");
+}
+
+#[test]
+fn every_page_has_its_own_picture() {
+    let mut window = organize("9 a.pdf");
+    let pictures = |window: &Window| {
+        let sheet = |number| window.element_of(number).as_sheet().unwrap().clone();
+        let picture = |number| sheet(number).picture.expect("drawn").0.rgba[0];
+        (1..=4).map(picture).collect::<Vec<u8>>()
+    };
+    assert_eq!(pictures(&window), [0, 1, 2, 3]);
+    window.click_page(1, NONE);
+    window.pressing(ShortcutKey::Right, ALT_SHIFT);
+    assert_eq!(pictures(&window), [1, 0, 2, 3]);
+    window.pressing(ShortcutKey::Delete, NONE);
+    assert_eq!(pictures(&window), [1, 2, 3, 4]);
+}

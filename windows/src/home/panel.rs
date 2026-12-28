@@ -1,5 +1,6 @@
 //! The right of the window: the tools, what goes on, what came out.
 
+use pdfapp_core::ToolId;
 use pdfapp_desk::{Stage, counted, percent};
 
 use super::Home;
@@ -223,7 +224,7 @@ impl Home {
             let tools = pdfapp_core::tools().iter();
             let tool = tools.map(|tool| tool.id).find(|id| id.as_str() == tool);
             if let Some(tool) = tool {
-                self.desk.choose(tool);
+                self.choose(tool);
             }
             return;
         }
@@ -256,7 +257,7 @@ impl Home {
         }
     }
 
-    fn first_tool(&self) -> Option<pdfapp_core::ToolId> {
+    fn first_tool(&self) -> Option<ToolId> {
         let groups = self.desk.offered_tools();
         let tools = groups.iter().flat_map(|group| &group.tools);
         tools.map(|tool| tool.id).next()
@@ -268,8 +269,15 @@ impl Home {
             && !self.desk.search().trim().is_empty()
             && let Some(tool) = self.first_tool()
         {
-            self.desk.choose(tool);
+            self.choose(tool);
+            // The field stays where it is, with nothing more to do in it.
+            self.tasks.push(Task::Enter);
         }
+    }
+
+    fn choose(&mut self, tool: ToolId) {
+        self.desk.choose(tool);
+        self.awaits_pages = true;
     }
 
     /// The arrow down goes from the search to what was found.

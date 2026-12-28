@@ -158,6 +158,9 @@ pub enum Task {
     Menu(Vec<MenuItem>, MenuPlace),
     /// Gives the keyboard to an element, and scrolls to it.
     Focus(Id),
+    /// Gives the keyboard to the first thing to do in what has just appeared: see
+    /// [`Node::entrance`].
+    Enter,
     /// Scrolls to something in a grid, and gives it the keyboard if the grid has it.
     Show(Id),
     /// What is in a grid is another thing, also when the keys are the same: nothing that the

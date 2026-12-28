@@ -65,6 +65,7 @@ impl Service for Engine {
         })
     }
 
+    /// Every page has its colour.
     fn render(&self, _: &InputFile, page: u32, pixels: u32) -> Result<Bitmap, PdfError> {
         self.drawn.lock().unwrap().push((page, pixels));
         if self.cannot_draw.lock().unwrap().contains(&page) {
@@ -73,7 +74,7 @@ impl Service for Engine {
         Ok(Bitmap {
             width: 2,
             height: 3,
-            rgba: vec![255; 24],
+            rgba: vec![page as u8; 24],
         })
     }
 
@@ -151,6 +152,7 @@ impl Window {
                         self.view.set_focus(id);
                     }
                     Task::Show(id) => self.view.show_cell(id),
+                    Task::Enter => self.view.enter(),
                     Task::StartAgain(grid) => self.view.start_again(grid),
                     _ => {}
                 }

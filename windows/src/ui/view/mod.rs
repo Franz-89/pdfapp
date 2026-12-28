@@ -68,6 +68,9 @@ pub struct View {
     /// The keyboard has just gone somewhere by itself: see [`rested`](Self::rested).
     is_sudden: bool,
     has_jumped: bool,
+    /// A grid that has gone while it had the keyboard, such as when all of it is removed, and what
+    /// has the keyboard since then.
+    lost: Option<(Id, Id)>,
     /// What had the keyboard before a dialog took it.
     before_dialog: Option<Id>,
     /// The keyboard was used last, so the focus is drawn.
@@ -176,10 +179,21 @@ impl View {
             }
             return;
         };
+        // Once the person has gone elsewhere, a grid that comes back does not call them.
+        let lost = self.lost.take().filter(|(_, now)| *now == focus);
+        let back = lost.as_ref().and_then(|(grid, _)| {
+            let back = self.entrance_of_grid(self.index(grid)?)?;
+            self.can_focus(&back).then_some(back)
+        });
+        if back.is_some() {
+            self.jump(back);
+            return;
+        }
         if self.can_focus(&focus) || self.waits_with_focus(&focus) {
             if let Some((_, at)) = self.place_in_grid(&focus) {
                 self.focus_at = at;
             }
+            self.lost = lost;
             return;
         }
         let in_grid = focus.as_cell().and_then(|(grid, _)| {
@@ -190,7 +204,25 @@ impl View {
         let next = in_grid
             .filter(|id| self.can_focus(id))
             .or_else(|| self.heir(&focus, old));
+        let is_empty = |grid: &Id| {
+            let grid = self.element(grid).and_then(Element::as_grid);
+            grid.is_none_or(|grid| grid.keys.is_empty())
+        };
+        let gone = focus
+            .as_cell()
+            .map(|(grid, _)| grid)
+            .filter(is_empty)
+            .or(lost.map(|(grid, _)| grid));
         self.jump(next);
+        self.lost = gone.zip(self.focus.clone());
+    }
+
+    /// The keyboard goes where the app wants it, if it is in the window at all.
+    pub fn enter(&mut self) {
+        let to = self.first_place().filter(|_| self.focus.is_some());
+        if to.is_some() {
+            self.jump(to);
+        }
     }
 
     /// The keyboard goes somewhere without the person having said so.

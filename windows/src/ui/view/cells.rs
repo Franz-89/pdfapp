@@ -9,7 +9,7 @@ use std::rc::Rc;
 use super::{Change, Key, View};
 use crate::ui::app::{Event, Held, Sight};
 use crate::ui::element::{Element, Id};
-use crate::ui::grid::{Grid, GridPlan, Keys, Towards};
+use crate::ui::grid::{Dragging, Grid, GridPlan, Keys, Towards};
 use crate::ui::layout::Item;
 
 /// What a person was looking at in a grid, to leave it there when the size of the things or of the
@@ -143,13 +143,16 @@ impl View {
         self.choose(grid, chosen);
     }
 
-    /// The menu is about what is selected, and about this if it is not among them.
+    /// The menu is about what is selected, and about this if it is not among them. Where things
+    /// are only chosen, looking at the menu does not choose others.
     pub(super) fn choose_for_menu(&mut self, id: &Id) {
         if let Some((grid, key)) = id.as_cell()
             && self.place_in_grid(id).is_some()
         {
             self.move_focus(Some(id.clone()), self.by_keyboard);
-            if !self.is_chosen(id) {
+            let grid_of = self.grid(&grid);
+            let only_chooses = grid_of.is_some_and(|grid| grid.dragging == Dragging::Selects);
+            if !self.is_chosen(id) && !only_chooses {
                 self.anchors.insert(grid.clone(), key);
                 self.choose(&grid, [key].into());
             }

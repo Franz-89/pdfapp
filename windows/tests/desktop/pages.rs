@@ -218,6 +218,14 @@ fn pages_are_dragged_with_the_mouse() {
         app.shot("pages-dragging")
     });
     wait_chosen(&app, &[3, 4]);
+    // Escape gives up what is being dragged, and nothing else.
+    app.drag(&page(&app, 1), &page(&app, 8), 0.95, || {
+        app.settled();
+        app.press(VK_ESCAPE);
+    });
+    app.settled();
+    app.by_id("pages.do.insert");
+    wait_chosen(&app, &[3, 4]);
     // With Ctrl copies of them go. One that is not selected goes alone.
     app.drag(&page(&app, 1), &page(&app, 2), 0.95, || {
         send(&[key(VK_CONTROL, 0, false)]);

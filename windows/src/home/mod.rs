@@ -65,6 +65,9 @@ pub struct Home {
     /// How large the previews are.
     pixels: f64,
     pages: Pages,
+    /// The person has chosen a tool and has done nothing since: the pages get the keyboard as
+    /// soon as they are known.
+    awaits_pages: bool,
     /// The element with the keyboard.
     keyboard: Option<Id>,
     dialog: Option<Dialog>,
@@ -121,6 +124,7 @@ impl Home {
             aspect: 1.25,
             pixels: 256.0,
             pages: Pages::default(),
+            awaits_pages: false,
             keyboard: None,
             dialog: None,
             toast: None,
@@ -418,6 +422,7 @@ impl App for Home {
     }
 
     fn handle(&mut self, event: Event) {
+        self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
             Event::Toggled(id) => self.option_toggled(id.as_str()),

@@ -111,6 +111,9 @@ impl Home {
             // The keys start again with another document: they are of other pages.
             self.pages.set = set;
             self.tasks.push(Task::StartAgain(PAGES.into()));
+            if std::mem::take(&mut self.awaits_pages) && self.arranges() {
+                self.tasks.push(Task::Enter);
+            }
         }
         let before = self.pages.places();
         let list: Vec<u32> = tiles.iter().map(|tile| tile.id.0).collect();
