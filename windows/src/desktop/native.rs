@@ -20,12 +20,13 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
-    CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
-    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetParent, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING, LB_SETCURSEL, SWP_NOACTIVATE,
-    SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW,
-    ShowCaret, WINDOW_STYLE, WM_COMMAND, WM_GETFONT, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_PAINT, WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
+    CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CS_PARENTDC, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
+    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GetClassLongPtrW, GetClientRect,
+    GetParent, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING,
+    LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW,
+    SetClassLongPtrW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND,
+    WM_GETFONT, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
+    WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -268,6 +269,17 @@ impl Native {
                 None,
             )?
         };
+        // The windows of these classes are made to draw with the limits of the window around
+        // them. One that is cut by the edge of a scroll area would draw past it.
+        // SAFETY: only changes how this program's own fields get the context to draw.
+        unsafe {
+            let style = GetClassLongPtrW(window, GCL_STYLE);
+            SetClassLongPtrW(
+                window,
+                GCL_STYLE,
+                (style & !(CS_PARENTDC.0 as usize)) as isize,
+            );
+        }
         let over = Box::new(Over {
             hint: RefCell::default(),
             hint_color: Cell::default(),
