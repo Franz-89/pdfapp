@@ -3,13 +3,14 @@
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::{
-    SetWindowTheme, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_POP,
-    TTM_RELAYEVENT, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX,
+    SetWindowTheme, TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_SUBCLASS, TTF_TRACK, TTM_ADDTOOLW,
+    TTM_GETBUBBLESIZE, TTM_NEWTOOLRECTW, TTM_POP, TTM_RELAYEVENT, TTM_SETMAXTIPWIDTH,
+    TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX,
     TTTOOLINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, GetCursorPos, MSG, SendMessageW, WINDOW_STYLE, WM_MOUSEMOVE,
-    WS_EX_TOPMOST, WS_POPUP,
+    CW_USEDEFAULT, CreateWindowExW, DestroyWindow, GetCursorPos, MSG, SendMessageW, WINDOW_STYLE,
+    WM_MOUSEMOVE, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -25,6 +26,13 @@ pub struct Tips {
 
 impl Tips {
     pub fn new(parent: HWND, palette: &Palette) -> Option<Tips> {
+        let tips = Tips::empty(parent)?;
+        tips.send(TTM_ADDTOOLW, &mut tips.tool(RECT::default()));
+        tips.dress(palette);
+        Some(tips)
+    }
+
+    fn empty(parent: HWND) -> Option<Tips> {
         let style = WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX);
         // SAFETY: a class of Windows. The window goes with its owner.
         let window = unsafe {
@@ -43,15 +51,12 @@ impl Tips {
                 None,
             )
         };
-        let tips = Tips {
+        Some(Tips {
             window: window.ok()?,
             parent,
             shown: None,
             text: HSTRING::new(),
-        };
-        tips.send(TTM_ADDTOOLW, &mut tips.tool(RECT::default()));
-        tips.dress(palette);
-        Some(tips)
+        })
     }
 
     pub fn dress(&self, palette: &Palette) {
@@ -77,10 +82,29 @@ impl Tips {
         }
     }
 
-    fn send(&self, message: u32, tool: &mut TTTOOLINFOW) {
+    fn send(&self, message: u32, tool: &mut TTTOOLINFOW) -> isize {
+        self.send_with(message, 0, tool)
+    }
+
+    fn send_with(&self, message: u32, first: usize, tool: &mut TTTOOLINFOW) -> isize {
         let tool = std::ptr::from_mut(tool) as isize;
         // SAFETY: the structure is the one of these messages, and says its size.
-        unsafe { SendMessageW(self.window, message, None, Some(LPARAM(tool))) };
+        unsafe {
+            SendMessageW(
+                self.window,
+                message,
+                Some(WPARAM(first)),
+                Some(LPARAM(tool)),
+            )
+        }
+        .0
+    }
+
+    /// With a width the text can have more lines.
+    fn set_width(&self, scale: f32) {
+        let (none, width) = (WPARAM(0), LPARAM((420.0 * scale) as isize));
+        // SAFETY: a message to a window of ours, with values.
+        unsafe { SendMessageW(self.window, TTM_SETMAXTIPWIDTH, Some(none), Some(width)) };
     }
 
     /// The pointer may stay still from now on: the time that it waits starts here.
@@ -123,22 +147,69 @@ impl Tips {
             }
         };
         self.shown = tip;
-        // SAFETY: messages to a window of ours, with values.
-        unsafe {
-            SendMessageW(self.window, TTM_POP, None, None);
-            // With a width the text can have more lines.
-            let width = LPARAM((420.0 * scale) as isize);
-            SendMessageW(
-                self.window,
-                TTM_SETMAXTIPWIDTH,
-                Some(WPARAM(0)),
-                Some(width),
-            );
-        }
+        // SAFETY: a message to a window of ours, with nothing in it.
+        unsafe { SendMessageW(self.window, TTM_POP, None, None) };
+        self.set_width(scale);
         self.send(TTM_NEWTOOLRECTW, &mut self.tool(place));
         self.send(TTM_UPDATETIPTEXTW, &mut self.tool(place));
         if self.shown.is_some() {
             self.tell_pointer();
         }
+    }
+}
+
+/// The same words for who does not use the mouse. It goes when it is dropped.
+pub struct KeyTip(Tips);
+
+impl KeyTip {
+    /// Over `place`, or under it when there is no room, inside `screen`: all in the pixels of the
+    /// screen.
+    pub fn open(
+        parent: HWND,
+        palette: &Palette,
+        text: &str,
+        place: RECT,
+        screen: RECT,
+        scale: f32,
+    ) -> Option<KeyTip> {
+        const APART: f32 = 6.0;
+        let mut tips = Tips::empty(parent)?;
+        tips.text = HSTRING::from(text);
+        let mut tool = TTTOOLINFOW {
+            uFlags: TTF_TRACK | TTF_ABSOLUTE,
+            ..tips.tool(RECT::default())
+        };
+        tips.send(TTM_ADDTOOLW, &mut tool);
+        tips.dress(palette);
+        tips.set_width(scale);
+        let size = tips.send(TTM_GETBUBBLESIZE, &mut tool) as u32;
+        let (width, height) = ((size & 0xFFFF) as i32, (size >> 16) as i32);
+        let apart = (APART * scale) as i32;
+        let above = place.top - apart - height;
+        let top = if above >= screen.top {
+            above
+        } else {
+            place.bottom + apart
+        };
+        let left = place.left.min(screen.right - width).max(screen.left);
+        let at = (top as u32 & 0xFFFF) << 16 | (left as u32 & 0xFFFF);
+        // SAFETY: a message to a window of ours, with values.
+        unsafe {
+            SendMessageW(
+                tips.window,
+                TTM_TRACKPOSITION,
+                None,
+                Some(LPARAM(at as i32 as isize)),
+            );
+        }
+        tips.send_with(TTM_TRACKACTIVATE, 1, &mut tool);
+        Some(KeyTip(tips))
+    }
+}
+
+impl Drop for KeyTip {
+    fn drop(&mut self) {
+        // SAFETY: a window of ours, on its thread.
+        let _ = unsafe { DestroyWindow(self.0.window) };
     }
 }

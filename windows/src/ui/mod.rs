@@ -21,8 +21,8 @@ pub use app::{
     Sight, Sweep, Task,
 };
 pub use element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Look, Mood, Page, Picture, Role, Shared, Sheet,
-    Slider, Surface, TextStyle, Tone,
+    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Mood, Page, Picture, Role,
+    Shared, Sheet, Slider, Surface, TextStyle, Tone,
 };
 pub use geometry::{Point, Rect, Size, point, rect, size};
 pub use grid::{Dragging, Grid, GridPlan, Keys, Sheets};

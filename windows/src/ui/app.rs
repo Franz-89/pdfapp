@@ -179,8 +179,10 @@ pub enum Task {
     /// What is in a grid is another thing, also when the keys are the same: nothing that the
     /// window remembers of it is good any more.
     StartAgain(Id),
-    /// For who listens.
+    /// For who listens, at once.
     Say(String),
+    /// For who listens, when what is being said has ended.
+    Mention(String),
     /// Then [`Event::TimeIsUp`]. Another one takes its place.
     Wait(Duration),
     /// The window can be destroyed.
@@ -227,6 +229,11 @@ pub trait App {
 
     /// Which element has the keyboard: called before the events that may depend on it.
     fn keyboard_on(&mut self, _id: Option<Id>) {}
+
+    /// What has the keyboard in a new window, before the person does anything.
+    fn first_focus(&self) -> Option<Id> {
+        None
+    }
 
     /// Called before `view` when the window changes.
     fn fit(&mut self, _room: Room) {}

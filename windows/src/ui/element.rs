@@ -70,6 +70,15 @@ pub enum Role {
     Dialog,
 }
 
+/// A part of the window where a screen reader can go at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landmark {
+    /// What the window is about.
+    Main,
+    /// Where one goes from one thing to do to another.
+    Navigation,
+}
+
 /// The sizes of text of Windows 11, with the height of their lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextStyle {
@@ -182,6 +191,8 @@ pub enum Mood {
     /// The green of the app.
     Own,
     Warning,
+    /// Something to correct.
+    Problem,
 }
 
 /// The colour behind a part of the window.
@@ -306,8 +317,6 @@ pub enum Content {
         align: Align,
         /// Ends with dots where there is no more room, instead of going on below.
         is_one_line: bool,
-        /// What is written, when it is not what is said.
-        written: Option<String>,
     },
     Button(Button),
     CheckBox {
@@ -368,6 +377,13 @@ pub struct Element {
     pub(super) name: String,
     pub(super) help: Option<String>,
     pub(super) tip: Option<String>,
+    /// What is written, when it is not what is said.
+    pub(super) written: Option<String>,
+    /// The keys that do the same from anywhere.
+    pub(super) keys: Option<String>,
+    /// Its place among the titles of the window: 1 is the title of a page.
+    pub(super) level: Option<u8>,
+    pub(super) landmark: Option<Landmark>,
     pub(super) enabled: bool,
     pub(super) content: Content,
     /// Tab does not stop here: there is another way with the keyboard.
@@ -376,6 +392,12 @@ pub struct Element {
     pub(super) is_entrance: bool,
     /// Keeps the keyboard while it is disabled, because that is only for a moment.
     pub(super) is_patient: bool,
+    /// Is said together with something else, and would only be heard twice.
+    pub(super) is_silent: bool,
+    /// What is in the field must be corrected.
+    pub(super) is_wrong: bool,
+    /// Is said when it appears or changes, wherever the person is.
+    pub(super) is_told: bool,
     pub(super) shown_as: Option<Look>,
 }
 
@@ -410,13 +432,31 @@ impl Element {
 
     /// The text that is drawn.
     pub fn written(&self) -> &str {
-        match &self.content {
-            Content::Text {
-                written: Some(written),
-                ..
-            } => written,
-            _ => &self.name,
-        }
+        self.written.as_deref().unwrap_or(&self.name)
+    }
+
+    pub fn keys(&self) -> Option<&str> {
+        self.keys.as_deref()
+    }
+
+    pub fn level(&self) -> Option<u8> {
+        self.level
+    }
+
+    pub fn landmark(&self) -> Option<Landmark> {
+        self.landmark
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.is_silent
+    }
+
+    pub fn is_wrong(&self) -> bool {
+        self.is_wrong
+    }
+
+    pub fn is_told(&self) -> bool {
+        self.is_told
     }
 
     pub fn help(&self) -> Option<&str> {
@@ -438,7 +478,7 @@ impl Element {
 
     pub fn role(&self) -> Role {
         match &self.content {
-            Content::Text { style, .. } if *style == TextStyle::Subtitle => Role::Heading,
+            Content::Text { .. } if self.level.is_some() => Role::Heading,
             Content::Text { .. } => Role::Text,
             Content::Button(button) if button.kind == ButtonKind::Link => Role::Link,
             Content::Button(_) => Role::Button,
@@ -526,6 +566,11 @@ impl Element {
             Content::Slider(slider) => Some(slider),
             _ => None,
         }
+    }
+
+    /// A button that opens a menu.
+    pub fn has_menu(&self) -> bool {
+        self.as_button().is_some_and(|button| button.has_menu)
     }
 
     pub fn as_button(&self) -> Option<&Button> {

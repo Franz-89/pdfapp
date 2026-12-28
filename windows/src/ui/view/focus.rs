@@ -4,6 +4,7 @@ use std::mem::take;
 
 use super::View;
 use crate::ui::element::{Element, Id};
+use crate::ui::geometry::Rect;
 use crate::ui::grid::Sheets;
 use crate::ui::layout::Item;
 
@@ -76,6 +77,30 @@ impl View {
             self.jump(next);
         }
         self.lost = gone.zip(self.focus.clone());
+    }
+
+    /// In a new window something must have the keyboard, or who listens hears only the name of the
+    /// window. Returns whether something has it.
+    pub fn begin(&mut self, id: &Id) -> bool {
+        if self.focus.is_none() {
+            let to = self.index(id).and_then(|index| {
+                let grid = self.entrance_of_grid(index);
+                grid.or_else(|| self.can_focus(id).then(|| id.clone()))
+            });
+            if to.is_some() {
+                self.move_focus(to, false);
+            }
+        }
+        self.focus.is_some()
+    }
+
+    /// What says more about the element with the keyboard, and where it is: as near the pointer,
+    /// for who has none.
+    pub fn tip_of_focus(&self) -> Option<(&Id, &str, Rect)> {
+        let id = self.focus.as_ref().filter(|_| self.by_keyboard)?;
+        let item = self.item(id)?;
+        let place = item.visible();
+        (!place.is_empty() && !item.is_covered).then_some((id, item.element()?.tip()?, place))
     }
 
     /// The keyboard goes where the app wants it, if it is in the window at all.

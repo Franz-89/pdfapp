@@ -479,7 +479,26 @@ fn all_of_a_grid_is_there_for_who_listens() {
     window.settle();
     let changes = window.view.take_changes();
     assert!(changes.contains(&Change::Selected(far.clone())));
-    assert!(changes.contains(&Change::Selection(grid.clone())));
+    assert!(changes.contains(&Change::Joined("shelf/7".into(), true)));
+    window.view.choose_cell(&"shelf/7".into(), How::Only);
+    window.settle();
+    let all = Held {
+        ctrl: true,
+        shift: true,
+        ..NONE
+    };
+    window.view.set_focus(&"shelf/7".into());
+    window.view.key_down(Key::End, all);
+    window.settle();
+    let changes = window.view.take_changes();
+    assert!(
+        changes.contains(&Change::Selection(grid.clone())),
+        "{changes:?}"
+    );
+    window.view.choose_cell(&far, How::Only);
+    window.settle();
+    window.view.choose_cell(&"shelf/7".into(), How::Add);
+    window.settle();
     assert_eq!(window.view.chosen_ids(&grid), ["shelf/7".into(), far]);
 }
 

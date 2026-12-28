@@ -3,7 +3,7 @@
 use pdfapp_core::Secret;
 
 use super::element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Look, Page, Picture, Slider, Surface,
+    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Page, Picture, Slider, Surface,
     TextStyle, Tone,
 };
 use super::geometry::{Size, size};
@@ -116,11 +116,18 @@ impl Node {
             name,
             help: None,
             tip: None,
+            written: None,
+            keys: None,
+            level: None,
+            landmark: None,
             enabled: true,
             content,
             is_aside: false,
             is_entrance: false,
             is_patient: false,
+            is_silent: false,
+            is_wrong: false,
+            is_told: false,
             shown_as: None,
         };
         Node::new(kind, Some(element))
@@ -132,9 +139,14 @@ impl Node {
             tone: Tone::Normal,
             align: Align::Start,
             is_one_line: false,
-            written: None,
         };
-        Node::element(id, text, content, Kind::Leaf)
+        let node = Node::element(id, text, content, Kind::Leaf);
+        // What looks like the title of a page is one.
+        if style == TextStyle::Subtitle {
+            node.heading(1)
+        } else {
+            node
+        }
     }
 
     pub fn button(id: impl Into<Id>, name: impl Into<String>, kind: ButtonKind) -> Node {
@@ -400,6 +412,36 @@ impl Node {
         self.with(|element| element.help = Some(help))
     }
 
+    /// The keys that do the same from anywhere, for a screen reader.
+    pub fn keys(self, keys: Option<String>) -> Node {
+        self.with(|element| element.keys = keys)
+    }
+
+    /// A text that is a title: a screen reader goes from one to the next.
+    pub fn heading(self, level: u8) -> Node {
+        self.with(|element| element.level = Some(level))
+    }
+
+    /// One of the parts of the window: see [`Landmark`].
+    pub fn landmark(self, landmark: Landmark) -> Node {
+        self.with(|element| element.landmark = Some(landmark))
+    }
+
+    /// Already said with something else, such as the label of a field with the field.
+    pub fn silent(self) -> Node {
+        self.with(|element| element.is_silent = true)
+    }
+
+    /// The field has something to correct: the help says what.
+    pub fn wrong(self, is_wrong: bool) -> Node {
+        self.with(|element| element.is_wrong = is_wrong)
+    }
+
+    /// Who listens hears it when it appears and when it changes, without going there.
+    pub fn told(self) -> Node {
+        self.with(|element| element.is_told = true)
+    }
+
     /// The grey text of an empty field.
     pub fn hint(mut self, text: impl Into<String>) -> Node {
         if let Some(Content::Edit { hint, .. } | Content::Password { hint, .. }) =
@@ -469,11 +511,9 @@ impl Node {
     }
 
     /// Draws this in the place of the name, such as a sign that is not read well.
-    pub fn written(mut self, text: impl Into<String>) -> Node {
-        if let Some(Content::Text { written, .. }) = self.content_mut() {
-            *written = Some(text.into());
-        }
-        self
+    pub fn written(self, text: impl Into<String>) -> Node {
+        let text = text.into();
+        self.with(|element| element.written = Some(text))
     }
 
     /// A text that ends with dots where there is no more room.

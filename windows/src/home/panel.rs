@@ -6,7 +6,9 @@ use pdfapp_desk::{Stage, counted, percent};
 use super::Home;
 use super::commands::Command;
 use crate::ui::icons::of_tool;
-use crate::ui::{ButtonKind, Icon, Length, Mood, Node, Picture, Surface, Task, TextStyle};
+use crate::ui::{
+    ButtonKind, Icon, Landmark, Length, Mood, Node, Picture, Surface, Task, TextStyle,
+};
 
 const MARGIN: f32 = 16.0;
 
@@ -46,6 +48,7 @@ impl Home {
         Node::group("panel", self.text("app.tools"), children)
             .width(Length::Fixed(self.panel_width()))
             .height(Length::Fill)
+            .landmark(Landmark::Navigation)
             .on(Surface::Panel)
     }
 
@@ -54,12 +57,15 @@ impl Home {
         let groups = self.desk.offered_tools();
         if groups.is_empty() {
             let nothing = self.text("app.search.nothing");
-            let nothing = Node::text("tools.nothing", nothing, TextStyle::Body).secondary();
+            let nothing = Node::text("tools.nothing", nothing, TextStyle::Body)
+                .secondary()
+                .told();
             return vec![page("tools", name, vec![nothing.width(Length::Fill)])];
         }
         let mut rows = Vec::new();
         for (index, group) in groups.into_iter().enumerate() {
-            let title = Node::text(format!("group.{index}"), group.title, TextStyle::Caption);
+            let title =
+                Node::text(format!("group.{index}"), group.title, TextStyle::Caption).heading(2);
             let above = if index == 0 { 4.0 } else { 14.0 };
             let title = Node::column(vec![title.secondary()]).padding([12.0, above, 12.0, 6.0]);
             rows.push(title);
@@ -83,7 +89,9 @@ impl Home {
         // The words of the link start where the others do.
         let back = Node::button("back", back, ButtonKind::Link)
             .icon(Icon::Back)
-            .tip(name);
+            .tip(name)
+            .help(self.text("app.menu.back"))
+            .keys(self.keys_of(Command::Back));
         let back = Node::column(vec![back]).padding([0.0, 0.0, 0.0, 6.0]);
         Node::column(vec![
             back,
@@ -108,7 +116,8 @@ impl Home {
             Node::space(0.0, 12.0),
             Node::text("page.title", name, TextStyle::Subtitle).width(Length::Fill),
             Node::space(0.0, 8.0),
-            Node::text("progress.percent", told, TextStyle::Large),
+            // The progress says it.
+            Node::text("progress.percent", told, TextStyle::Large).silent(),
             Node::space(0.0, 8.0),
             Node::progress("progress", name, Some(done as f32)),
             Node::space(0.0, 12.0),
@@ -122,6 +131,7 @@ impl Home {
         ];
         let stop = Node::button("stop", stop, ButtonKind::Secondary)
             .tip(self.with_keys(self.text("app.action.stop"), Command::Stop))
+            .keys(self.keys_of(Command::Stop))
             .width(Length::Fill)
             .enabled(!is_stopping)
             .patient()
@@ -148,6 +158,7 @@ impl Home {
                 Node::picture(Picture::Icon(Icon::Folder, Mood::Own), side, side),
                 Node::text("result.place", place, TextStyle::Body)
                     .tip(folders.join("\n"))
+                    .help(folders.join("\n"))
                     .width(Length::Fill),
             ]);
             content.push(Node::space(0.0, 10.0));
@@ -173,7 +184,7 @@ impl Home {
                     &format!("problem.{index}"),
                     (Icon::Warning, Mood::Warning),
                     Some(&problem.file),
-                    &problem.message,
+                    (&problem.message, false),
                     None,
                 ));
                 content.push(Node::space(0.0, 8.0));
@@ -190,7 +201,7 @@ impl Home {
                 &format!("notice.{index}"),
                 (Icon::Info, Mood::Quiet),
                 files.as_deref(),
-                &note.message,
+                (&note.message, false),
                 None,
             ));
             content.push(Node::space(0.0, 8.0));

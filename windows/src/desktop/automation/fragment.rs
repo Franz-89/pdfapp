@@ -11,14 +11,15 @@ use windows::core::{BOOL, BSTR, IUnknown, IUnknownImpl, Interface, Ref, Result, 
 
 use super::super::Shell;
 use super::{OPTIONS, Root, Window, gone, nothing, numbers, on_screen, refused, unknowns};
-use crate::ui::view::How;
-use crate::ui::{Content, Element, Event, Id, Item, Role, Slider, View};
+use crate::ui::view::{How, hundredths};
+use crate::ui::{Content, Element, Event, Id, Item, Landmark, Role, Slider, View};
 
 /// One element, known by its id: also something in a grid that cannot be seen.
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
     IInvokeProvider,
+    IExpandCollapseProvider,
     IToggleProvider,
     ISelectionItemProvider,
     ISelectionProvider,
@@ -149,12 +150,16 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
         let is_chosen_from = element.is_selected().is_some();
         match pattern {
             UIA_InvokePatternId
-                if matches!(
-                    content,
-                    Content::Button(_) | Content::Row { selected: None, .. } | Content::Cell(_)
-                ) =>
+                if !element.has_menu()
+                    && matches!(
+                        content,
+                        Content::Button(_) | Content::Row { selected: None, .. } | Content::Cell(_)
+                    ) =>
             {
                 self.to_interface::<IInvokeProvider>().cast()
+            }
+            UIA_ExpandCollapsePatternId if element.has_menu() => {
+                self.to_interface::<IExpandCollapseProvider>().cast()
             }
             UIA_TogglePatternId if matches!(content, Content::CheckBox { .. }) => {
                 self.to_interface::<IToggleProvider>().cast()
@@ -191,13 +196,19 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             let text = |text: &str| VARIANT::from(BSTR::from(text));
             // What every element has, the fields of Windows too.
             match property {
+                // What only scrolls has the name of what is in it: it would be heard twice.
+                UIA_NamePropertyId
+                    if element.role() == Role::ScrollArea && !view.can_focus(&self.id) =>
+                {
+                    return VARIANT::default();
+                }
                 UIA_NamePropertyId => return text(&element.spoken()),
                 UIA_AutomationIdPropertyId => return text(self.id.as_str()),
                 UIA_HelpTextPropertyId => {
-                    // The tip of a button only repeats its name.
-                    let is_cell = element.as_sheet().is_some();
-                    let help = element.help().or(element.tip().filter(|_| is_cell));
-                    return help.map_or_else(VARIANT::default, text);
+                    return element.help().map_or_else(VARIANT::default, text);
+                }
+                UIA_IsDataValidForFormPropertyId if element.is_wrong() => {
+                    return VARIANT::from(false);
                 }
                 // Windows does not know that a field has scrolled away.
                 UIA_IsOffscreenPropertyId => {
@@ -219,9 +230,21 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                     VARIANT::from(active && view.focus() == Some(&self.id))
                 }
                 UIA_IsDialogPropertyId => VARIANT::from(element.role() == Role::Dialog),
-                UIA_HeadingLevelPropertyId if element.role() == Role::Heading => {
-                    VARIANT::from(HeadingLevel1.0)
+                UIA_HeadingLevelPropertyId => {
+                    element.level().map_or_else(VARIANT::default, |level| {
+                        VARIANT::from(HeadingLevel_None.0 + i32::from(level))
+                    })
                 }
+                UIA_LandmarkTypePropertyId => match element.landmark() {
+                    Some(Landmark::Main) => VARIANT::from(UIA_MainLandmarkTypeId.0),
+                    Some(Landmark::Navigation) => VARIANT::from(UIA_NavigationLandmarkTypeId.0),
+                    None => VARIANT::default(),
+                },
+                UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => {
+                    VARIANT::from(!element.is_silent())
+                }
+                UIA_AcceleratorKeyPropertyId => element.keys().map_or_else(VARIANT::default, text),
+                UIA_LiveSettingPropertyId if element.is_told() => VARIANT::from(Polite.0),
                 UIA_PositionInSetPropertyId => {
                     place().map_or_else(VARIANT::default, |(at, _)| VARIANT::from(at as i32 + 1))
                 }
@@ -307,6 +330,32 @@ impl IInvokeProvider_Impl for Fragment_Impl {
         // Who calls must not wait for what the button does, which may open a window.
         self.shell()?.use_later(&self.id);
         Ok(())
+    }
+}
+
+/// A button that opens a menu.
+impl IExpandCollapseProvider_Impl for Fragment_Impl {
+    fn Expand(&self) -> Result<()> {
+        self.if_enabled()?;
+        self.shell()?.use_later(&self.id);
+        Ok(())
+    }
+
+    fn Collapse(&self) -> Result<()> {
+        self.shell()?.close_menu();
+        Ok(())
+    }
+
+    fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+        Ok(menu_state(self.shell()?.is_menu_open(&self.id)))
+    }
+}
+
+pub fn menu_state(is_open: bool) -> ExpandCollapseState {
+    if is_open {
+        ExpandCollapseState_Expanded
+    } else {
+        ExpandCollapseState_Collapsed
     }
 }
 
@@ -473,12 +522,6 @@ impl Fragment {
     fn slider(&self) -> Result<Option<Slider>> {
         self.read(|_, element| element.as_slider().copied())
     }
-
-    fn of_slider(&self, get: impl FnOnce(Slider) -> f32, otherwise: f64) -> Result<f64> {
-        Ok(self
-            .slider()?
-            .map_or(otherwise, |slider| f64::from(get(slider))))
-    }
 }
 
 impl IRangeValueProvider_Impl for Fragment_Impl {
@@ -487,10 +530,10 @@ impl IRangeValueProvider_Impl for Fragment_Impl {
         let Some(slider) = self.slider()? else {
             return refused(UIA_E_INVALIDOPERATION);
         };
-        let value = value as f32;
-        if !(slider.least..=slider.most).contains(&value) {
+        if !(0.0..=100.0).contains(&value) {
             return refused(E_INVALIDARG.0 as u32);
         }
+        let value = slider.at(value as f32 / 100.0);
         let id = self.id.clone();
         self.shell()?
             .change(|view| view.tell(Event::Slid(id, value)));
@@ -506,27 +549,29 @@ impl IRangeValueProvider_Impl for Fragment_Impl {
     }
 
     fn Maximum(&self) -> Result<f64> {
-        self.of_slider(|slider| slider.most, 100.0)
+        Ok(100.0)
     }
 
     fn Minimum(&self) -> Result<f64> {
-        self.of_slider(|slider| slider.least, 0.0)
+        Ok(0.0)
     }
 
     fn LargeChange(&self) -> Result<f64> {
-        self.of_slider(|slider| slider.step() * 5.0, 0.0)
+        Ok(self.SmallChange()? * 5.0)
     }
 
     fn SmallChange(&self) -> Result<f64> {
-        self.of_slider(|slider| slider.step(), 0.0)
+        let step = |slider: Slider| f64::from(slider.step() / (slider.most - slider.least));
+        Ok(self.slider()?.map_or(0.0, |slider| step(slider) * 100.0))
     }
 }
 
-/// How far a progress is, of a hundred, or where a slider is.
+/// How far a progress or a slider is, of a hundred: the numbers of the app mean nothing to who
+/// hears them.
 pub fn value_of(element: &Element) -> f64 {
     match element.content() {
-        Content::Progress { done: Some(done) } => (f64::from(*done) * 100.0).round(),
-        Content::Slider(slider) => f64::from(slider.value),
+        Content::Progress { done: Some(done) } => f64::from(hundredths(*done)),
+        Content::Slider(slider) => (f64::from(slider.share()) * 100.0).round(),
         _ => 0.0,
     }
 }

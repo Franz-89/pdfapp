@@ -3,6 +3,7 @@
 mod bench;
 mod choosing;
 mod pages;
+mod spoken;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use pdfapp_core::{Accepts, JobEvent, OptionKind, Secret, ToolId, tools};
 
 use super::*;
+use crate::ui::layout::metrics::LEAST_TARGET;
 use crate::ui::{Content, Element, Held, Key, Moved, point};
 
 use bench::{CTRL, NONE, Window, place};
@@ -78,6 +80,13 @@ fn check_places(window: &Window, what: &str) {
             continue;
         };
         assert!(!item.rect.is_empty(), "{what}: {element:?}");
+        let least = item.rect.width.min(item.rect.height);
+        assert!(
+            !element.is_control() || least >= LEAST_TARGET,
+            "{what}: {:?} is hard to click: {:?}",
+            element.id(),
+            item.rect
+        );
         let mut up = item.parent;
         let mut scrolls = false;
         while let Some(parent) = up {
@@ -321,7 +330,8 @@ fn menus_do_what_they_say() {
 fn the_results_go_where_the_person_says() {
     let mut window = Window::new(&["a.pdf"]);
     window.press("tool.rotate");
-    let beside = texts::get(Lang::En, "app.destination.beside");
+    let in_folder = |name: &str| format!("{}: {name}", texts::get(Lang::En, "app.destination"));
+    let beside = in_folder(texts::get(Lang::En, "app.destination.beside"));
     assert_eq!(window.name("destination.choose"), beside);
     window.press("destination.choose");
     let menu = window.menu();
@@ -334,7 +344,7 @@ fn the_results_go_where_the_person_says() {
     let folder = window.folder.path().join("out");
     std::fs::create_dir(&folder).unwrap();
     window.does(Event::FolderChosen(folder.clone()));
-    assert_eq!(window.name("destination.choose"), "out");
+    assert_eq!(window.name("destination.choose"), in_folder("out"));
     std::fs::remove_dir(&folder).unwrap();
     window.does(Event::CameToFront);
     window.press("back");

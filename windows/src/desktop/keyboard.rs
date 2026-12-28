@@ -131,6 +131,8 @@ impl Shell {
     pub(super) fn set_active(&self, active: bool) {
         if self.active.replace(active) != active {
             self.redraw();
+            // The tip of the keyboard goes with it.
+            self.show_tip();
         }
     }
 }

@@ -25,11 +25,11 @@ use windows::core::HSTRING;
 use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
-    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_WAIT,
-    WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance,
-    native, system,
+    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_TELL,
+    TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE,
+    automation, gdi, instance, native, system,
 };
-use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
+use crate::ui::{Change, DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
     pub(super) fn message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -93,6 +93,8 @@ impl Shell {
                         self.redraw();
                     }
                     TIMER_PROGRESS => self.redraw(),
+                    TIMER_TELL => self.tell_all(),
+                    TIMER_TIP => self.tip_is_due(),
                     _ => return None,
                 }
                 DONE
@@ -164,10 +166,16 @@ impl Shell {
 
             WM_SETFOCUS => {
                 self.set_active(true);
+                self.begin();
                 // The focus may be in a field: also when the person comes back to the window.
                 self.place_keyboard();
-                let focus = self.view.borrow().focus().cloned();
-                automation::announce(&self.this, &[crate::ui::Change::Focus(focus)]);
+                let mut view = self.view.borrow_mut();
+                let is_other = |change: &Change| !matches!(change, Change::Focus(_));
+                let mut changes: Vec<Change> = view.take_changes();
+                changes.retain(is_other);
+                changes.push(Change::Focus(view.focus().cloned()));
+                drop(view);
+                automation::announce(&self.this, &changes);
                 DONE
             }
             WM_KILLFOCUS => {
@@ -396,6 +404,8 @@ impl Shell {
         for event in events {
             self.give(event);
         }
+        let focus = self.view.borrow().focus().cloned();
+        self.app.borrow_mut().keyboard_on(focus);
         let has_news = self.app.borrow_mut().pump();
         if has_news || has_events {
             self.rebuild();

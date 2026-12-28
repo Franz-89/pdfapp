@@ -53,10 +53,14 @@ pub enum Change {
     Enabled(Id),
     Checked(Id),
     Selected(Id),
-    /// Several things of a list or a grid at once.
+    /// Something of a grid has joined those selected, or has left them.
+    Joined(Id, bool),
+    /// Too many of them at once.
     Selection(Id),
     /// How far a progress is, or where a slider is.
     Value(Id),
+    /// A text to be said wherever the person is: it is new, or says something else.
+    Told(Id),
     Scrolled(Id),
 }
 
@@ -208,10 +212,14 @@ impl View {
             .filter_map(|item| item.element().map(|element| (element.id(), element)))
             .collect();
         for element in self.items.iter().filter_map(Item::element) {
-            let Some(was) = before.get(element.id()) else {
+            let id = || element.id().clone();
+            let was = before.get(element.id());
+            if element.is_told() && was.is_none_or(|was| was.name() != element.name()) {
+                self.changes.push(Change::Told(id()));
+            }
+            let Some(was) = was else {
                 continue;
             };
-            let id = || element.id().clone();
             if was.spoken() != element.spoken() {
                 self.changes.push(Change::Name(id()));
             }
@@ -225,7 +233,10 @@ impl View {
                 (Content::CheckBox { checked: a }, Content::CheckBox { checked: b }) if a != b => {
                     self.changes.push(Change::Checked(id()));
                 }
-                (Content::Progress { done: a }, Content::Progress { done: b }) if a != b => {
+                // At every hundredth: more often it would only be noise.
+                (Content::Progress { done: a }, Content::Progress { done: b })
+                    if a.map(hundredths) != b.map(hundredths) =>
+                {
                     self.changes.push(Change::Value(id()));
                 }
                 (Content::Slider(a), Content::Slider(b)) if a.value != b.value => {
@@ -440,6 +451,12 @@ impl View {
     pub fn tell(&mut self, event: Event) {
         self.events.push(event);
     }
+}
+
+/// Of a part from 0 to 1. Rounded down: a hundred must mean that nothing is left.
+pub fn hundredths(done: f32) -> u8 {
+    // A little more, or 0.29 would be 28.
+    (done * 100.0 + 0.001) as u8
 }
 
 fn repeated(items: &[Item]) -> Option<Id> {

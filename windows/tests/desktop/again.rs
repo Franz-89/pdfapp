@@ -316,7 +316,7 @@ fn a_destination_on_a_network_that_is_gone() {
     app.press_with(&[VK_CONTROL], VK_O);
     opening("the files");
     app.use_it("tool.rotate");
-    app.wait_name("destination.choose", "results");
+    app.wait_name("destination.choose", "Save in: results");
     app.use_it("destination.choose");
     app.pick(text("app.destination.choose"));
     // The answer of the network would take more than twenty seconds.

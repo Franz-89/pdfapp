@@ -147,6 +147,8 @@
   "notice.resolution-reduced": "Pagine salvate a una risoluzione inferiore perché sono molto grandi: {0}.",
 
   "app.tools": "Strumenti",
+  "app.tools.one": "{0} strumento",
+  "app.tools.many": "{0} strumenti",
   "app.desk": "Documenti",
   "app.group.pages": "Pagine",
   "app.group.files": "Dimensioni e formato",
@@ -229,6 +231,7 @@
   "app.pages.hint": "Trascina le pagine per spostarle. Tieni premuto ⌘ o ⇧ per selezionarne più di una.",
   "app.pages.hint@windows": "Trascina le pagine per spostarle. Tieni premuto Ctrl o Maiusc per selezionarne più di una.",
   "app.pages.hint@linux": "Trascina le pagine per spostarle. Tieni premuto Ctrl o Maiusc per selezionarne più di una.",
+  "app.pages.hint.keys": "Con la tastiera: premi Alt, Maiusc e una freccia per spostare le pagine selezionate. Premi Maiusc e una freccia per selezionarne più di una.",
   "app.pages.choose": "Seleziona pagine",
   "app.pages.choose@windows": "Seleziona pagine",
   "app.pages.rotate-left": "Ruota a sinistra",

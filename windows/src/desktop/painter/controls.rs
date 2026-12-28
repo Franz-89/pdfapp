@@ -71,7 +71,9 @@ impl Canvas<'_> {
                 }
             }
             Content::Slider(slider) => self.slider(slider, item.rect, look, is_enabled),
-            Content::Button(button) => self.button(button, name, place, look, is_enabled)?,
+            Content::Button(button) => {
+                self.button(button, element.written(), place, look, is_enabled)?;
+            }
             Content::CheckBox { checked } => {
                 let mark = self.mark_place(place);
                 let sign = self.mark(mark, RADIUS, *checked, look, is_enabled);
@@ -388,7 +390,7 @@ impl Canvas<'_> {
                 (track.width * (to - from)).max(PROGRESS_HEIGHT),
                 PROGRESS_HEIGHT,
             );
-            self.fill(bar, radius, palette.accent.normal);
+            self.fill(bar, radius, palette.gauge);
         }
     }
 
@@ -398,14 +400,18 @@ impl Canvas<'_> {
         let (start, length) = slider_track(place);
         let middle = place.center().y;
         let at = start + length * slider.share();
-        let (done, ring) = if is_enabled {
-            (state(palette.accent, look), palette.strong_edge)
+        let (done, gauge, ring) = if is_enabled {
+            (
+                state(palette.accent, look),
+                palette.gauge,
+                palette.strong_edge,
+            )
         } else {
-            (palette.disabled, palette.disabled)
+            (palette.disabled, palette.disabled, palette.disabled)
         };
         let part = |from: f32, to: f32| rect(from, middle - TRACK / 2.0, to - from, TRACK);
         self.fill(part(start, start + length), TRACK / 2.0, palette.track);
-        self.fill(part(start, at), TRACK / 2.0, done);
+        self.fill(part(start, at), TRACK / 2.0, gauge);
         let thumb = |side: f32| rect(at - side / 2.0, middle - side / 2.0, side, side);
         self.fill(thumb(THUMB), THUMB / 2.0, palette.control.normal);
         self.outline(thumb(THUMB), THUMB / 2.0, 1.0, ring);

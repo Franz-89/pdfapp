@@ -321,6 +321,9 @@ impl Home {
 
     pub(super) fn run(&mut self, command: Command) {
         if !self.can(command) {
+            if command == Command::Start {
+                self.say_what_is_missing();
+            }
             return;
         }
         let on_pages = self.desk.shows_pages();
@@ -399,6 +402,23 @@ impl Home {
                 crate::ui::App::close(self);
             }
         }
+    }
+
+    /// The keys that start a job do nothing: why is near the button, which Tab does not reach.
+    fn say_what_is_missing(&mut self) {
+        if self.desk.stage() != Stage::Options {
+            return;
+        }
+        let options = self.desk.options().into_iter();
+        let wrong = options.filter_map(|option| Some((option.key, option.label, option.problem?)));
+        let why = match wrong.into_iter().next() {
+            Some((key, label, problem)) => {
+                self.tasks.push(Task::Focus(format!("option.{key}").into()));
+                Some(format!("{label}: {problem}"))
+            }
+            None => self.desk.what_is_missing(),
+        };
+        self.tasks.extend(why.map(Task::Say));
     }
 
     /// In the order of the desk.

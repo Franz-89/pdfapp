@@ -109,12 +109,14 @@ fn tab_goes_from_the_desk_to_the_search_and_back() {
     let desktop = Desktop::take();
     let _theme = Theme::light();
     let app = desktop.start(&["--lang", "en"]);
-    for expected in ["desk.menu", "desk.choose", "search", "tool.merge"] {
+    // Before any key: or who listens would hear only the name of the window.
+    app.wait_for_focus("desk.choose");
+    for expected in ["search", "tool.merge", "desk.menu", "desk.choose"] {
         app.press(VK_TAB);
         app.wait_for_focus(expected);
         app.shot(&format!("focus-{expected}"));
     }
-    app.press(VK_TAB);
+    app.press_with_shift(VK_TAB);
     app.wait_for_focus("desk.menu");
     app.press_with_shift(VK_TAB);
     app.wait_for_focus("tool.merge");

@@ -240,7 +240,8 @@ impl Home {
             "app.pages.cut"
         });
         let cut = Node::cut(format!("{CUT}{}", view.tile.page), name, cut.is_made)
-            .tip(name)
+            .tip(self.with_keys(name, Command::CutPages))
+            .keys(self.keys_of(Command::CutPages))
             .enabled(cut.can_change);
         Some((Slot::Before, cut))
     }
@@ -340,13 +341,18 @@ impl Home {
     /// In the panel, in the place of the option with the list of the pages.
     pub(super) fn page_actions(&self) -> Node {
         let hint = self.text("app.pages.hint");
-        let hint = Node::text("pages.hint", hint, TextStyle::Caption).secondary();
+        // Who hears it does not drag.
+        let spoken = self.text("app.pages.hint.keys");
+        let hint = Node::text("pages.hint", spoken, TextStyle::Caption)
+            .written(hint)
+            .secondary();
         let mut rows = vec![hint.width(Length::Fill), Node::space(0.0, 4.0)];
         let buttons = ACTIONS.map(|(id, command, icon)| {
             let name = self.text(command.name_key());
             Node::button(format!("{ACTION}{id}"), name, ButtonKind::Secondary)
                 .icon(icon)
                 .tip(self.with_keys(name, command))
+                .keys(self.keys_of(command))
                 .width(Length::Fill)
                 .enabled(self.can(command))
         });

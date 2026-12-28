@@ -126,6 +126,12 @@ impl Found {
     }
 
     pub fn invoke(&self) {
+        // A button with a menu can only open it.
+        let menu: windows::core::Result<IUIAutomationExpandCollapsePattern> =
+            unsafe { self.0.GetCurrentPatternAs(UIA_ExpandCollapsePatternId) };
+        if menu.is_ok() {
+            return self.expand();
+        }
         let pattern: IUIAutomationInvokePattern = self.pattern(UIA_InvokePatternId);
         unsafe { pattern.Invoke() }.unwrap();
     }

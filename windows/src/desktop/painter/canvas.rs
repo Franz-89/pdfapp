@@ -127,6 +127,7 @@ impl<'a> Canvas<'a> {
             Mood::Quiet => self.palette.secondary,
             Mood::Own => self.palette.link,
             Mood::Warning => self.palette.warning,
+            Mood::Problem => self.palette.problem,
         }
     }
 
@@ -174,7 +175,7 @@ impl<'a> Canvas<'a> {
         }
         let width = (place.width * share).max(place.height);
         let part = rect(place.x, place.y, width, place.height);
-        self.fill(part, radius, self.palette.accent.normal);
+        self.fill(part, radius, self.palette.gauge);
     }
 
     // The tools of the drawing.
