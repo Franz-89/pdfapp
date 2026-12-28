@@ -136,7 +136,8 @@ mod imp {
         type ParentType = gtk::Widget;
 
         fn class_init(class: &mut Self::Class) {
-            class.set_css_name("sheet");
+            // Not "sheet": libadwaita calls so a part of its dialogs, which would take the style.
+            class.set_css_name("paper");
             // What it shows is in the name of the document.
             class.set_accessible_role(gtk::AccessibleRole::Presentation);
         }
