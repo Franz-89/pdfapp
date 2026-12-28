@@ -15,7 +15,10 @@ enum CommandLineSheet {
                 try tool.install()
                 tell("app.cli.installed.title", "app.cli.installed.detail", tool.link.lastPathComponent, over: window)
             } catch {
-                give(tool.installCommand, "app.cli.manual", place: tool.link.deletingLastPathComponent().path, over: window)
+                let folder = tool.link.deletingLastPathComponent().path
+                give(
+                    tool.installCommand, title: text("app.cli.manual.title"),
+                    detail: text("app.cli.manual.detail", folder), over: window)
             }
         case .installed:
             offerToRemove(tool, over: window)
@@ -42,7 +45,7 @@ enum CommandLineSheet {
                 try tool.remove()
                 tell("app.cli.removed.title", nil, "", over: window)
             } catch {
-                give(tool.removeCommand, "app.cli.manual-remove", place: tool.link.deletingLastPathComponent().path, over: window)
+                give(tool.removeCommand, title: text("app.cli.manual-remove.title"), detail: "", over: window)
             }
         }
     }
@@ -61,9 +64,8 @@ enum CommandLineSheet {
     }
 
     /// The command, to be read, selected or copied.
-    private static func give(_ command: String, _ key: String, place: String, over window: NSWindow) {
-        let detail = key == "app.cli.manual" ? text("app.cli.manual.detail", place) : ""
-        let alert = alert(text(key + ".title"), detail)
+    private static func give(_ command: String, title: String, detail: String, over window: NSWindow) {
+        let alert = alert(title, detail)
         let words = NSTextField(wrappingLabelWithString: command)
         words.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         words.isSelectable = true
