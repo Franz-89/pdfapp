@@ -54,6 +54,11 @@ impl Service for Engine {
             .into_iter()
             .next()
             .and_then(|count| count.parse().ok());
+        let inside = std::fs::read_to_string(&file.path).unwrap_or_default();
+        let inside = inside
+            .strip_prefix("count:")
+            .and_then(|t| t.split(' ').next()?.parse().ok());
+        let count = inside.or(count);
         Ok(DocInfo {
             pages: vec![PageSize { width, height }; count.unwrap_or(3)],
             encrypted: name.starts_with("locked"),

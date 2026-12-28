@@ -2,6 +2,7 @@
 
 mod bench;
 mod pages;
+mod review;
 
 use std::path::PathBuf;
 use std::time::Duration;

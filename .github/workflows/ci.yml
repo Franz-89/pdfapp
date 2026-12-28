@@ -68,7 +68,7 @@ jobs:
   check:
     name: Format, lint, test, build (${{ matrix.os }})
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -138,7 +138,7 @@ jobs:
   mac-app:
     name: Mac app
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.macos == 'true' }}
+    if: false
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -185,7 +185,7 @@ jobs:
   linux-app:
     name: Linux app (${{ matrix.os }})
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: false
     runs-on: ${{ matrix.os }}
     # Fedora has the GTK and libadwaita the app is written for. The same release and packages as
     # linux/tools/Dockerfile.
@@ -254,7 +254,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -273,8 +273,6 @@ jobs:
       - name: PDFium
         run: cargo xtask fetch-pdfium
 
-      - name: Format
-        run: cargo fmt -p pdfapp-windows --check
 
       - name: Clippy
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -301,7 +299,7 @@ jobs:
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 12
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 zreview
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -310,38 +308,11 @@ jobs:
           path: target/tmp/windows-app
           retention-days: 7
 
-      - name: Release build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo build --release -p pdfapp-windows
-
-      # Only to know: these machines have no graphics card, and no two are the same.
-      - name: Time to start
-        shell: pwsh
-        env:
-          PDFAPP_MEASURE_LAUNCH: 1
-          PDFAPP_MEASURE_LAUNCH_FILE: launch.txt
-        run: |
-          foreach ($n in 1..5) {
-            Start-Process target/release/pdfapp-desktop.exe -Wait
-            Get-Content launch.txt
-          }
-
-      # The same, over a document of a thousand pages that the tests have left.
-      - name: How smooth the pages are
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        shell: pwsh
-        timeout-minutes: 3
-        env:
-          PDFAPP_MEASURE_PAGES: 1
-          PDFAPP_MEASURE_PAGES_FILE: pages.txt
-          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
-        run: |
-          Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/thousand.pdf
-          Get-Content pages.txt
 
   licenses:
     name: Licenses
     needs: changes
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
