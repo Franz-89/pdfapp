@@ -3,6 +3,7 @@
 //! A tool that works on single pages will have its own view beside this one, in the stack of
 //! the window: see [`crate::window`].
 
+mod adding;
 mod sight;
 
 use std::cell::{Cell as Value, RefCell};
@@ -35,6 +36,7 @@ pub struct DeskView {
     pub(crate) papers: Papers,
     invitation: adw::StatusPage,
     pub(crate) mark: gtk::Box,
+    adding: Rc<adding::Adding>,
     /// What to do again when the selection changes.
     on_selection: RefCell<Vec<Box<dyn Fn()>>>,
 }
@@ -105,6 +107,8 @@ impl DeskView {
             .build();
         root.add_overlay(&documents);
         root.add_overlay(&mark);
+        let adding = adding::Adding::new(session);
+        root.add_overlay(&adding.root);
 
         let desk = Rc::new(DeskView {
             root,
@@ -121,6 +125,7 @@ impl DeskView {
             papers,
             invitation,
             mark,
+            adding,
             on_selection: RefCell::default(),
         });
         let this = Rc::downgrade(&desk);
@@ -192,6 +197,15 @@ impl DeskView {
         cell.set_fit(self.fit.get());
         item.set_child(Some(&cell.root));
         crate::drag::let_go(self, item, &cell);
+        // From a document the pointer drags it; from the desk it selects those it goes over.
+        let pointer = gtk::EventControllerMotion::new();
+        let grid = self.grid.downgrade();
+        pointer.connect_contains_pointer_notify(move |pointer| {
+            if let Some(grid) = grid.upgrade() {
+                grid.set_enable_rubberband(!pointer.contains_pointer());
+            }
+        });
+        cell.root.add_controller(pointer);
         crate::menu::open_with_the_pointer(self, item, &cell.root, menu);
         self.cells.borrow_mut().push((item.clone(), cell));
     }
@@ -253,8 +267,15 @@ impl DeskView {
         {
             self.refresh();
         }
+        if changes.contains(Changes::OPTIONS) {
+            self.adding.refresh();
+        }
         if changes.contains(Changes::PREVIEWS) {
-            let drawn = self.session.run(|desk| desk.take_drawn());
+            let drawn = self.session.run(|desk| {
+                // A page that cannot be drawn stays a plain sheet.
+                desk.take_failed_previews();
+                desk.take_drawn()
+            });
             let drawn: HashSet<FileId> = drawn.into_iter().map(|one| one.file).collect();
             let cells = self.cells.borrow();
             let shown = cells

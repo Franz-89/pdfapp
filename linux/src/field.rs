@@ -45,9 +45,9 @@ impl Field {
         let control: gtk::Widget = match option.kind {
             OptionKind::Choice { .. } => choice(session, option),
             OptionKind::Int { min, max, .. } => {
-                let row = number(session, option, min as f64, max as f64);
+                let (row, field) = number(session, option, min as f64, max as f64);
                 boxed(&root, &row);
-                row.upcast()
+                field.upcast()
             }
             OptionKind::Bool { .. } => {
                 let row = adw::SwitchRow::builder()
@@ -178,18 +178,32 @@ pub fn rows() -> gtk::ListBox {
         .build()
 }
 
-fn number(session: &Rc<Session>, option: &OptionView, min: f64, max: f64) -> adw::SpinRow {
+/// The row of libadwaita for numbers is not told to who listens, in version 1.10: this one is.
+fn number(
+    session: &Rc<Session>,
+    option: &OptionView,
+    min: f64,
+    max: f64,
+) -> (adw::ActionRow, gtk::SpinButton) {
     let now = match option.value {
         OptionValue::Int(number) => number as f64,
         _ => min,
     };
     let range = gtk::Adjustment::new(now, min, max, 1.0, 10.0, 0.0);
-    let row = adw::SpinRow::new(Some(&range), 1.0, 0);
-    row.set_title(option.label);
-    row.set_title_lines(0);
+    let field = gtk::SpinButton::builder()
+        .adjustment(&range)
+        .valign(gtk::Align::Center)
+        .activates_default(true)
+        .build();
     // What is typed, also before it is a good number.
-    follow_the_typing(session, option.key, &row);
-    row
+    follow_the_typing(session, option.key, &field);
+    let row = adw::ActionRow::builder()
+        .title(option.label)
+        .title_lines(0)
+        .activatable_widget(&field)
+        .build();
+    row.add_suffix(&field);
+    (row, field)
 }
 
 /// Side by side when the words fit, otherwise one under the other.

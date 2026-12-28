@@ -46,6 +46,15 @@ impl DestinationRow {
 
         let this = session.clone();
         row.connect_activated(move |row| choose_folder(row, &this, |_| {}));
+        // Otherwise Return would press the button that starts.
+        let keys = gtk::ShortcutController::new();
+        let open = gtk::CallbackAction::new(|row, _| {
+            row.activate();
+            gtk::glib::Propagation::Stop
+        });
+        let trigger = gtk::ShortcutTrigger::parse_string("Return|KP_Enter");
+        keys.add_shortcut(gtk::Shortcut::new(trigger, Some(open)));
+        row.add_controller(keys);
         let this = session.clone();
         beside.connect_clicked(move |_| this.run(|desk| desk.set_destination(None)));
         let root = rows();

@@ -56,11 +56,14 @@ sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
 .mark {{ background: var(--accent-bg-color); border-radius: 99px; }}
 .desk.open {{ background: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
   box-shadow: inset 0 0 0 2px var(--accent-color); }}
+/* The desk says it better than a line around the whole window. */
+overlay-split-view:drop(active) {{ box-shadow: none; }}
 papers {{ color: var(--accent-bg-color); margin-top: 24px; }}
 .invitation statuspage > scrolledwindow > viewport > box {{ margin: 18px 12px 36px 12px; }}
 .tools .group {{ margin: 14px 12px 4px 12px; font-size: smaller; font-weight: 700; opacity: 0.6; }}
 .page {{ padding: 6px 18px 18px 18px; }}
 .footer {{ padding: 6px 18px 18px 18px; }}
+.adding {{ padding: 8px 8px 8px 16px; }}
 .note {{ padding: 10px 12px; }}
 .note .message {{ font-size: smaller; }}
 .percent {{ font-size: 32pt; font-weight: 300; }}
