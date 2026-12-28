@@ -99,10 +99,11 @@ impl Desktop {
     /// With arguments that may not be texts.
     pub fn open(&self, args: Vec<OsString>) -> App<'_> {
         let habits = tempfile::tempdir().unwrap();
-        let mut process = command(&habits).args(args).spawn().unwrap();
+        let written = std::fs::File::create(errors_file()).unwrap();
+        let mut process = command(&habits).args(args).stderr(written).spawn().unwrap();
         let window = wait("the window", || {
             if let Some(status) = process.try_wait().unwrap() {
-                panic!("the app ended at once: {status}");
+                panic!("the app ended at once: {status}\n{}", errors());
             }
             window_of(process.id(), "PdfappWindow")
         });
@@ -130,6 +131,15 @@ impl Desktop {
         let number = line.trim().strip_prefix("launch-ms ").unwrap();
         number.parse().unwrap()
     }
+}
+
+/// What the app writes on the standard error, such as the place of a panic.
+fn errors_file() -> PathBuf {
+    Path::new(PICTURES).join("app-errors.txt")
+}
+
+fn errors() -> String {
+    std::fs::read_to_string(errors_file()).unwrap_or_default()
 }
 
 /// The app as a new person has it: with habits of its own.
@@ -701,6 +711,10 @@ impl Drop for Second {
 
 impl Drop for App<'_> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let status = self.process.try_wait();
+            println!("the app: {status:x?}\n{}", errors());
+        }
         // Only when the test has failed: after `close` there is nothing to stop.
         let _ = self.process.kill();
         let _ = self.process.wait();
