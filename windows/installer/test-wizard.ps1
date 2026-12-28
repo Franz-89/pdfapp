@@ -20,6 +20,13 @@ New-Item -ItemType Directory $work, $Pictures -Force | Out-Null
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 
+# A machine where nothing is installed, whatever an earlier test left.
+if (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uninstallKey") {
+    Start-Process "$installed\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+}
+Start-Sleep -Seconds 3
+if (Test-Path $installed) { Remove-Item $installed -Recurse -Force }
+
 function Check($condition, $what) {
     if (-not $condition) { Take 'failed'; throw "FAILED: $what" }
     Write-Host "ok: $what"

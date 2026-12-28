@@ -51,6 +51,11 @@ Type: files; Name: "{app}\is-*.tmp"
 Type: files; Name: "{app}\bin\is-*.tmp"
 Type: files; Name: "{app}\unins*.*"; Check: IsLeftByAStoppedSetup
 
+; Setup removes only the folders it has made: after a setup stopped half way they are there already.
+[UninstallDelete]
+Type: dirifempty; Name: "{app}\bin"
+Type: dirifempty; Name: "{app}"
+
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 

@@ -240,7 +240,12 @@ function Uninstall($more = '') {
     $run = Invoke-Setup "$installed\unins000.exe" $more
     Check ($run.Code -eq 0) "the uninstaller ends with 0, not $($run.Code)"
     # It goes on in a copy of itself, which removes the last files.
-    Wait-Until 'the folder of the program is gone' { -not (Test-Path $installed) }
+    try {
+        Wait-Until 'the folder of the program is gone' { -not (Test-Path $installed) }
+    } catch {
+        Write-Host "left: $(@(Get-ChildItem $installed -Recurse -Force | ForEach-Object FullName) -join ', ')"
+        throw
+    }
 }
 
 function Get-Files($folder) {
