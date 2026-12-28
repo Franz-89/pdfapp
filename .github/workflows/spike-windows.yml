@@ -1,0 +1,48 @@
+name: Spike Windows desktop
+
+on:
+  push:
+    branches: [initial-development-spike-windows-desktop]
+
+permissions:
+  contents: read
+
+jobs:
+  spike:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ''
+      - name: Machine
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber, OSArchitecture
+          Get-CimInstance Win32_VideoController | Format-List Name, CurrentHorizontalResolution, CurrentVerticalResolution
+      - name: Build the spike
+        working-directory: spike-windows
+        run: cargo build --release
+      - name: Drive the window
+        working-directory: spike-windows
+        timeout-minutes: 5
+        run: target/release/drive.exe
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: spike-${{ matrix.os }}
+          path: spike-windows/out
+      - name: Existing workspace (PDFium, worker, CLI)
+        if: always()
+        shell: bash
+        run: |
+          cargo xtask fetch-pdfium
+          cargo build --release -p pdfapp-worker -p pdfapp-cli
+          ls -l target/release/pdfapp* vendor/pdfium
+          target/release/pdfapp-cli --help || echo "cli exit=$?"
