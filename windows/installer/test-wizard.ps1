@@ -34,6 +34,8 @@ function Check($condition, $what) {
 
 # Nothing of the machine's in the pictures.
 (New-Object -ComObject Shell.Application).MinimizeAll()
+# A new machine may have the Start menu open, over everything.
+Stop-Process -Name StartMenuExperienceHost, SearchHost -Force -ErrorAction SilentlyContinue
 
 $script:number = 0
 function Take($what) {
@@ -70,7 +72,9 @@ function Get-AppElements {
 }
 
 function Find($from, [scriptblock] $which) {
-    @(& $from) | Where-Object { try { & $which $_.Current } catch { $false } } | Select-Object -First 1
+    # A window that goes away while it is read is looked at again the next time.
+    try { $elements = @(& $from) } catch { return $null }
+    $elements | Where-Object { try { & $which $_.Current } catch { $false } } | Select-Object -First 1
 }
 
 function Wait-Element($what, $from, [scriptblock] $which, $seconds = 60) {
@@ -217,9 +221,6 @@ foreach ($language in 'en', 'it') {
     Press { Get-AppElements } $stopWork
     [void] (Wait-Element 'the end' { Get-SetupElements } { param($e) @('Finish', 'Fine') -contains $e.Name.Replace('&', '') } 90)
     Take "done-$language"
-    # Without opening the app.
-    $box = Find { Get-SetupElements } { param($e) $e.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox -or $e.ControlType -eq [System.Windows.Automation.ControlType]::ListItem }
-    if ($null -ne $box) { try { $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() } catch { Write-Host "box: $_" } }
     Press { Get-SetupElements } @('Finish', 'Fine')
     Start-Sleep -Seconds 3
     Get-App | Stop-Process -Force
@@ -239,6 +240,9 @@ Start-Sleep -Seconds 3
 Take 'uninstall-waits-with-the-question'
 Check (Test-Question) 'the app asks'
 Start-Sleep -Seconds 20
+Set-AppWindow 'Minimized'
+Take 'uninstall-waiting'
+Set-AppWindow 'Normal'
 Press { Get-SetupElements } $cancel
 Start-Sleep -Seconds 2
 Take 'uninstall-cancelled'

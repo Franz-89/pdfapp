@@ -368,7 +368,8 @@ $null = Install
 Set-UserPath "$long;$bin;C:\added later" 'ExpandString'
 Uninstall '/DELETESETTINGS'
 Check ((Get-UserPath) -ceq "ExpandString|$long;C:\added later") 'only our folder is taken away'
-Check (-not (Test-Path $settings)) 'the settings are deleted when asked'
+# The uninstaller may still be at it when the folder of the program is already gone.
+Wait-Until 'the settings are deleted when asked' { -not (Test-Path $settings) }
 Test-Nothing-Left
 
 foreach ($case in @(

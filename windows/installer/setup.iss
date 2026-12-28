@@ -393,9 +393,10 @@ end;
 function CloseTheApp(Status: TNewStaticText; IsSilent: Boolean): String;
 var
   Window, Asked: HWND;
-  Tries: Integer;
+  Tries, Height: Integer;
 begin
   Result := '';
+  Height := 0;
   if OurWindow <> 0 then
   begin
     if SuppressibleMsgBox(CustomMessage('AppOpen'), mbInformation, MB_OKCANCEL, IDOK) <> IDOK then
@@ -405,6 +406,11 @@ begin
     end;
     if Status <> nil then
     begin
+      { Room for the whole text, on more lines. }
+      Height := Status.Height;
+      Status.AutoSize := False;
+      Status.WordWrap := True;
+      Status.Height := ScaleY(56);
       Status.Caption := CustomMessage('Waiting');
       Status.Visible := True;
     end;
@@ -433,7 +439,10 @@ begin
     until Result <> '';
     Waiting := False;
     if Status <> nil then
+    begin
       Status.Caption := '';
+      Status.Height := Height;
+    end;
     if Result <> '' then
       exit;
   end;
@@ -549,9 +558,6 @@ begin
   if not UninstallSilent then
   begin
     Status := UninstallProgressForm.StatusLabel;
-    Status.AutoSize := False;
-    Status.WordWrap := True;
-    Status.Height := ScaleY(56);
     UninstallProgressForm.ProgressBar.Visible := False;
     UninstallProgressForm.CancelButton.Enabled := True;
     UninstallProgressForm.CancelButton.ModalResult := mrNone;
