@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Copies the license texts of everything that is inside a program we give out.
 
-Usage: collect-licenses.py <repository> <folder> [--command-line | --linux]
+Usage: collect-licenses.py <repository> <folder> [--command-line | --linux | --windows]
 
 For the Mac app: the worker, the bridge and the command line, on macOS. With --command-line, for
 the command line and the worker on every system. With --linux, for the Linux app, the command line
-and the worker. The Rust packages are those the programs are really made of, not the tools used to
+and the worker; with --windows, the same for Windows. The Rust packages are those the programs are really made of, not the tools used to
 build them. `cargo xtask licenses` runs this, and so do macos/build.sh and the Flatpak manifest.
 """
 
@@ -19,7 +19,8 @@ from pathlib import Path
 NAMES = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)", re.IGNORECASE)
 MAC = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 LINUX = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
-EVERY_SYSTEM = MAC + ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] + LINUX
+WINDOWS = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
+EVERY_SYSTEM = MAC + WINDOWS + LINUX
 MIT = """MIT License
 
 Copyright (c) {authors}
@@ -43,6 +44,12 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 OTHER_TEXTS = {"qpdf-sys": ["jpeg/README"]}
 # Those that must never be left out, by package: a new version that moves them stops here.
 EXPECTED = {"qpdf-sys": ["qpdf/LICENSE.txt", "qpdf/NOTICE.md", "zlib/LICENSE", "jpeg/README"]}
+
+
+def app_name(repository):
+    """The name people see, from the one place where it is written."""
+    core = (repository / "crates/pdfapp-core/src/lib.rs").read_text(encoding="utf-8")
+    return re.search(r'^pub const APP_NAME: &str = "(.*)";$', core, re.MULTILINE).group(1)
 
 
 def packages(manifest, root_name, targets):
@@ -95,7 +102,9 @@ def main():
     repository, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     mode = sys.argv[3:]
     command_line, linux = mode == ["--command-line"], mode == ["--linux"]
-    if mode and not (command_line or linux):
+    # The Windows packages have the app, the command line and the worker.
+    windows = mode == ["--windows"]
+    if mode and not (command_line or linux or windows):
         sys.exit(__doc__)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(repository / "LICENSE", out / "LICENSE.txt")
@@ -112,12 +121,14 @@ def main():
     ).stdout.strip()
     shutil.copy(Path(sysroot) / "share/doc/rust/COPYRIGHT-library.html", out / "Rust-standard-library.html")
 
-    targets = EVERY_SYSTEM if command_line else LINUX if linux else MAC
+    targets = EVERY_SYSTEM if command_line else LINUX if linux else WINDOWS if windows else MAC
     found = packages(repository / "Cargo.toml", "pdfapp-worker", targets)
     # The command line is inside the Mac app and the Flatpak too.
     found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
     if linux:
         found.update(packages(repository / "linux/Cargo.toml", "pdfapp-linux", targets))
+    elif windows:
+        found.update(packages(repository / "Cargo.toml", "pdfapp-windows", targets))
     elif not command_line:
         found.update(packages(repository / "macos/ffi/Cargo.toml", "pdfapp-ffi", targets))
     missing = set(EXPECTED) - {package["name"] for package in found.values()}
@@ -150,7 +161,7 @@ def main():
             sys.exit(f"no package brought {text}")
 
     (out / "README.txt").write_text(
-        "The licenses of the software inside this program. pdfapp itself is under 0BSD: see LICENSE.txt.\n\n"
+        f"The licenses of the software inside this program. {app_name(repository)} itself is under 0BSD: see LICENSE.txt.\n\n"
         "This software is based in part on the work of the Independent JPEG Group.\n\n"
         "The Rust standard library: see Rust-standard-library.html\n"
         "PDFium: https://pdfium.googlesource.com/pdfium/\n\n"

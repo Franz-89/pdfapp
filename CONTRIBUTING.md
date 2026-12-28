@@ -196,6 +196,23 @@ every screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-
   how long the frames took, in `PDFAPP_MEASURE_PAGES_FILE` or to the standard error. CI does it after every
   release build, on a computer without a graphics card.
 
+### The Windows packages
+
+On Windows, with [Inno Setup](https://jrsoftware.org/isdl.php) 6 (name its `ISCC.exe` in `ISCC` when
+it is not in the usual place) and Python 3:
+
+```sh
+cargo xtask windows-package    # the installer and the zip for this processor, in target/dist
+```
+
+The installer is `windows/installer/setup.iss`; names, version and texts are written around it by
+`xtask/src/windows_package.rs`, from `pdfapp_core::APP_NAME`, `windows/src/identity.rs` and the text
+files. The command line is alone in `bin`, the only folder put on the `PATH`; it finds the worker in
+the folder above. Packaging also fails if a program needs a runtime that Windows may not have.
+
+`windows/installer/test-packages.ps1` installs, uses and removes the packages: it changes the `PATH`
+and the registry, so it runs in the "Windows packages" workflow, on machines that are thrown away.
+
 ## Test corpus and speed
 
 ```sh

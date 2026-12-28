@@ -1,0 +1,157 @@
+name: Windows packages
+
+# The installer and the zip for Windows: made for both processors, then installed, used and
+# removed on another machine that has nothing of the repository. It takes a release build and
+# two machines for each, so it does not run on every push: only when a change touches what the
+# packages are made of or how they are used. What the app and the tools do is checked by CI on
+# every push. To make them at any time: "Run workflow".
+on:
+  push:
+    paths: &paths
+      - 'windows/installer/**'
+      - 'windows/src/identity.rs'
+      - 'windows/src/launch.rs'
+      - 'windows/src/desktop/instance.rs'
+      - 'windows/app.*'
+      - 'windows/build.rs'
+      - 'crates/pdfapp-core/src/engine/mod.rs'
+      - 'crates/pdfapp-engine/src/render.rs'
+      - 'xtask/src/windows_package.rs'
+      - 'xtask/src/cli_archive.rs'
+      - 'xtask/src/windows_imports.rs'
+      - 'xtask/src/licenses.rs'
+      - 'xtask/src/pdfium.rs'
+      - 'macos/tools/collect-licenses.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/windows-packages.yml'
+  # For forks. A branch of this repository has already run on push: see the `if` of the jobs.
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: windows-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Packages (${{ matrix.arch }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v7
+
+      # Without flags of its own, or those of .cargo/config.toml would not count.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ''
+          cache-key: windows-packages
+
+      - uses: actions/cache@v6
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      # The version and the hash are fixed here: to change version, change both.
+      - name: Inno Setup
+        shell: pwsh
+        env:
+          VERSION: 6.7.4
+          SHA256: a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          $tag = 'is-' + $env:VERSION.Replace('.', '_')
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$env:VERSION.exe" -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne $env:SHA256) { throw 'Inno Setup is not the expected file' }
+          $to = "$env:RUNNER_TEMP\inno"
+          Start-Process $setup -Wait -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$to`""
+          if (-not (Test-Path "$to\ISCC.exe")) { throw 'Inno Setup was not installed' }
+          "ISCC=$to\ISCC.exe" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Packages
+        run: cargo xtask windows-package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: |
+            target/dist/*-setup.exe
+            target/dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  use:
+    name: Install and use (${{ matrix.arch }})
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, other: arm64, os: windows-latest }
+          - { arch: arm64, other: x64, os: windows-11-arm }
+    steps:
+      # Only the script that uses the packages.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            windows/installer/test-packages.ps1
+            windows/installer/test-wizard.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-${{ matrix.arch }}
+          path: download
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-${{ matrix.other }}
+          path: other
+
+      # A new machine asks about privacy on the whole screen, and says in a console that WSL is
+      # old: both would take the keyboard.
+      - name: Close the windows of the first logon
+        shell: pwsh
+        run: |
+          Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim, wsl -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction Continue
+
+      - name: Install, use, remove
+        shell: powershell
+        timeout-minutes: 20
+        run: |
+          $other = (Get-Item other\*-setup.exe).FullName
+          windows\installer\test-packages.ps1 -Folder (Resolve-Path download) -Other $other
+
+      # The same by clicking, with work running in the app, and a picture of each step.
+      - name: The wizard, by hand
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $other = (Get-Item other\*-setup.exe).FullName
+          windows\installer\test-wizard.ps1 -Folder (Resolve-Path download) -Other $other -Pictures pictures
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: wizard-${{ matrix.arch }}
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 7

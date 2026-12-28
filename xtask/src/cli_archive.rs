@@ -62,7 +62,10 @@ pub fn make() -> Result<(), String> {
             return Err(format!("{program} tells where it was built: {place}"));
         }
     }
-    licenses::collect(Some(&stage.join("licenses")))?;
+    licenses::collect(
+        Some(&stage.join("licenses")),
+        licenses::Programs::CommandLine,
+    )?;
     fs::write(stage.join("README.txt"), readme()).map_err(|e| format!("README.txt: {e}"))?;
 
     let archive = pack(&dist, &name)?;
@@ -110,7 +113,7 @@ fn build(target: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The folders of whoever builds, which must not be in what people download.
-fn private_folders() -> Vec<String> {
+pub fn private_folders() -> Vec<String> {
     let home = std::env::var(if OS == "windows" {
         "USERPROFILE"
     } else {
@@ -126,7 +129,7 @@ fn private_folders() -> Vec<String> {
 }
 
 /// The first of these folders that is written in a program.
-fn tells<'a>(program: &[u8], folders: &'a [String]) -> Option<&'a str> {
+pub fn tells<'a>(program: &[u8], folders: &'a [String]) -> Option<&'a str> {
     folders.iter().map(String::as_str).find(|folder| {
         program
             .windows(folder.len())
@@ -136,7 +139,7 @@ fn tells<'a>(program: &[u8], folders: &'a [String]) -> Option<&'a str> {
 
 /// The compilers write the paths of the sources in the messages of the errors: these flags give
 /// them other names. The last rule that matches wins.
-fn hide_build_paths(cargo: &mut Command) {
+pub fn hide_build_paths(cargo: &mut Command) {
     let windows = OS == "windows";
     let home = std::env::var(if windows { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
     let cargo_home = std::env::var("CARGO_HOME")
