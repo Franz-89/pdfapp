@@ -23,8 +23,8 @@ use windows::core::HSTRING;
 use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
-    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_WAIT, WM_PERFORM,
-    WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
+    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_WAIT,
+    WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
 };
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
@@ -80,6 +80,10 @@ impl Shell {
                         self.set_timer(TIMER_WAIT, None);
                         self.tell(Event::TimeIsUp);
                     }
+                    TIMER_REST => {
+                        self.set_timer(TIMER_REST, None);
+                        self.view.borrow_mut().rested();
+                    }
                     TIMER_DRAG => self.change(View::drag_further),
                     TIMER_PAINT_AGAIN => {
                         self.set_timer(TIMER_PAINT_AGAIN, None);
@@ -105,9 +109,12 @@ impl Shell {
             WM_COPYDATA => {
                 // SAFETY: Windows gives the structure of this message.
                 let files = unsafe { instance::read(&*(lparam.0 as *const COPYDATASTRUCT))? };
+                if !self.app.borrow().takes_files() {
+                    return Some(LRESULT(instance::REFUSED));
+                }
                 self.tell(Event::Handed(files));
                 instance::come_to_front(self.window());
-                Some(LRESULT(1))
+                Some(LRESULT(instance::TAKEN))
             }
 
             WM_CLOSE => {

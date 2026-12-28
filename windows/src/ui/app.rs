@@ -47,6 +47,8 @@ pub enum Event {
     /// The answer of Windows to [`Task::Open`] and [`Task::ShowInFolder`], when it is no.
     CouldNotOpen,
     CouldNotShow,
+    /// There were more folders than can be opened at once.
+    ShownOnly(usize),
     /// Files of a program that was started again.
     Handed(Vec<PathBuf>),
     /// The time asked with [`Task::Wait`] has gone.
@@ -178,6 +180,11 @@ pub trait App {
     /// The work in the background has something to say. Returns whether to draw again.
     fn pump(&mut self) -> bool {
         false
+    }
+
+    /// Files from a program started again can still be taken: not while the window closes.
+    fn takes_files(&self) -> bool {
+        true
     }
 
     /// Whether this key does something: then it comes as [`Event::Pressing`].

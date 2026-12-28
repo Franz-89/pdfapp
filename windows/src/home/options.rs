@@ -24,7 +24,10 @@ impl Home {
                 .width(Length::Fill),
             Node::space(0.0, 20.0),
         ];
-        let mut has_entrance = false;
+        let can_run = self.desk.can_run();
+        // The keyboard was on the button when the job started: it goes back there.
+        let is_back = self.is_back_from_job && can_run;
+        let mut has_entrance = is_back;
         for option in self.desk.options() {
             if option.kind == OptionKind::PageList {
                 continue;
@@ -50,14 +53,15 @@ impl Home {
             content.push(self.note(&id, look, None, &note.message, action));
             content.push(Node::space(0.0, 8.0));
         }
-        let can_run = self.desk.can_run();
         let start = Node::button("start", tool.name, ButtonKind::Primary)
             .width(Length::Fill)
-            .enabled(can_run);
-        let start = if has_entrance {
-            start
-        } else {
+            .enabled(can_run)
+            // Such as while a file that has just come is being read.
+            .patient();
+        let start = if is_back || !has_entrance {
             start.entrance()
+        } else {
+            start
         };
         let mut last = vec![self.destination_view(), Node::space(0.0, 4.0), start];
         last.extend(self.desk.needs().map(|needs| {

@@ -103,6 +103,7 @@ impl View {
 
     pub fn pointer_down(&mut self, at: Point, held: Held) {
         self.pointer_moved(at, held);
+        self.clicked = self.control_at(at).map(|element| element.id().clone());
         if let Some((area, bar)) = self.bar_at(at) {
             if bar.thumb.contains(at) {
                 let grip = at.y - bar.thumb.y;
@@ -133,8 +134,13 @@ impl View {
 
     /// The second time in a moment.
     pub fn pointer_twice(&mut self, at: Point, held: Held) {
-        let cell = self.control_at(at).map(|element| element.id().clone());
-        let cell = cell.filter(|id| held == Held::default() && self.place_in_grid(id).is_some());
+        let id = self.control_at(at).map(|element| element.id().clone());
+        if id != self.clicked {
+            // What was used is gone, and something else has come under the pointer.
+            self.pointer_moved(at, held);
+            return;
+        }
+        let cell = id.filter(|id| held == Held::default() && self.place_in_grid(id).is_some());
         match cell {
             Some(id) => self.events.push(Event::Opened(id)),
             None => self.pointer_down(at, held),

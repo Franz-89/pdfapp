@@ -31,6 +31,9 @@ pub enum Command {
     Exit,
 }
 
+/// How many files can be opened at once.
+const MOST_OPENED: usize = 15;
+
 /// What a line of a menu does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -184,7 +187,9 @@ impl Home {
             Command::Undo => self.desk.undo_name().is_some(),
             Command::Redo => self.desk.redo_name().is_some(),
             Command::SelectAll => !self.keys.is_empty(),
-            Command::Open | Command::ShowInFolder => !selected().is_empty(),
+            // As in the file manager: more windows than these are never what is wanted.
+            Command::Open => (1..=MOST_OPENED).contains(&selected().len()),
+            Command::ShowInFolder => !selected().is_empty(),
             Command::Remove => can_edit && !selected().is_empty(),
             Command::EnterPassword => can_edit && has(FileState::Locked),
             Command::Retry => can_edit && has(FileState::Failed),

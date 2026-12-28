@@ -521,3 +521,288 @@ fn the_list_of_the_keys_has_every_command_with_keys() {
     window.press("dialog.cancel");
     assert!(!window.has("shortcut.0"));
 }
+
+#[test]
+fn a_second_click_is_only_for_what_the_first_was_on() {
+    // On "Start", where "Stop" comes, and then what is under the results.
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    let at = window.middle("start");
+    window.click(at, false);
+    assert_eq!(window.view.element_at(at), Some(&"stop".into()));
+    window.click(at, true);
+    assert!(!window.home.desk.is_stopping());
+    window.finish_job();
+    let title = window.name("page.title").to_owned();
+    let tasks = window.tasks.len();
+    window.click(at, true);
+    assert_eq!(
+        (window.name("page.title"), window.tasks.len()),
+        (&*title, tasks)
+    );
+
+    // On a tool, where an option or the button that starts can come.
+    for tool in tools().iter().filter(|tool| !Home::needs_pages(tool.id)) {
+        for size in [WINDOW, LEAST_WINDOW] {
+            let mut window = Window::sized(&["a.pdf"], size, 1.0, Lang::En);
+            let id = format!("tool.{}", tool.id.as_str());
+            if !window.has(&id) {
+                continue;
+            }
+            window.view.show_element(&id.as_str().into());
+            let at = window.middle(&id);
+            window.click(at, false);
+            let options = format!("{:?}", window.home.desk.options());
+            window.click(at, true);
+            assert_eq!(window.home.desk.stage(), Stage::Options, "{id}");
+            assert_eq!(format!("{:?}", window.home.desk.options()), options, "{id}");
+        }
+    }
+}
+
+#[test]
+fn enter_twice_on_start_does_not_stop() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    window.view.set_focus(&"start".into());
+    window.key(Key::Enter);
+    assert_eq!(window.view.focus(), Some(&"stop".into()));
+    window.key_at_once(Key::Enter);
+    window.key_at_once(Key::Space);
+    assert!(!window.home.desk.is_stopping());
+    // When it is over at once the results do not hear it either.
+    window.finish_job();
+    let tasks = window.tasks.len();
+    window.key_at_once(Key::Enter);
+    assert_eq!(window.tasks.len(), tasks);
+    // After a moment they do.
+    window.key(Key::Enter);
+    assert!(matches!(window.tasks.last(), Some(Task::ShowInFolder(_))));
+}
+
+#[test]
+fn the_keyboard_goes_back_to_start_after_stopping() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    window.view.set_focus(&"start".into());
+    window.key(Key::Enter);
+    window.key(Key::Enter);
+    assert!(window.home.desk.is_stopping());
+    assert_eq!(
+        window.view.focus(),
+        Some(&"stop".into()),
+        "also while it stops"
+    );
+    window.key(Key::Enter);
+    let (_, on_event) = window.engine.job.lock().unwrap().take().unwrap();
+    on_event(JobEvent::Finished { cancelled: true });
+    window.settle();
+    assert_eq!(window.view.focus(), Some(&"start".into()));
+}
+
+#[test]
+fn a_job_that_does_not_start_is_told_and_leaves_the_keyboard() {
+    let mut window = Window::new(&["a.pdf"]);
+    let gone = window.folder.path().join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    window.does(Event::FolderChosen(gone.clone()));
+    window.press("tool.rotate");
+    window.view.set_focus(&"start".into());
+    std::fs::remove_dir(&gone).unwrap();
+    window.tasks.clear();
+    window.key(Key::Enter);
+    let reason = window.name("note.0.text").to_owned();
+    assert!(reason.contains("gone"));
+    let told = window
+        .tasks
+        .iter()
+        .filter(|task| **task == Task::Say(reason.clone()));
+    assert_eq!(told.count(), 1);
+    assert_eq!(window.view.focus(), Some(&"start".into()));
+}
+
+#[test]
+fn start_keeps_the_keyboard_while_a_file_is_read() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    window.view.set_focus(&"start".into());
+    let new = place(&window.folder, "b.pdf");
+    window.home.handle(Event::Handed(vec![new]));
+    window.show();
+    assert!(!window.element("start").unwrap().is_enabled());
+    assert_eq!(window.view.focus(), Some(&"start".into()));
+    assert!(window.view.stops().contains(&"start".into()));
+    window.key_at_once(Key::Enter);
+    assert!(window.has("start"), "nothing starts");
+    window.settle();
+    assert!(window.element("start").unwrap().is_enabled());
+}
+
+#[test]
+fn only_a_change_of_the_list_changes_what_is_selected() {
+    let mut window = Window::new(&["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]);
+    window.press("tool.merge");
+    window.select(&[0]);
+    window.pressing(ShortcutKey::Delete, NONE);
+    window.select(&[2, 3]);
+    let chosen = window.home.selected.clone();
+    window.press("back");
+    assert_eq!(window.home.selected, chosen);
+    // Another program changes a file, and the person comes back.
+    std::fs::write(window.folder.path().join("b.pdf"), "changed a lot").unwrap();
+    window.does(Event::CameToFront);
+    assert_eq!(window.home.selected, chosen);
+    let new = place(&window.folder, "f.pdf");
+    window.does(Event::Dropped(vec![new], None));
+    assert_eq!(window.home.selected, chosen);
+    window.pressing(ShortcutKey::Delete, NONE);
+    assert_eq!(window.files(), ["b.pdf", "c.pdf", "f.pdf"]);
+}
+
+#[test]
+fn enter_twice_in_the_password_only_tries_it() {
+    let mut window = Window::new(&["locked.pdf"]);
+    window.press("tool.compress");
+    window.press("start");
+    let field: Id = "dialog.password".into();
+    let shown = |window: &Window| match window.element("dialog.password").unwrap().content() {
+        Content::Password { is_shown, text, .. } => (*is_shown, text.reveal().to_owned()),
+        other => panic!("{other:?}"),
+    };
+    window
+        .home
+        .handle(Event::PasswordEdited(field.clone(), Secret::new("wrong")));
+    window.home.handle(Event::Submitted(field.clone()));
+    window.show();
+    // The answer has not come yet.
+    assert_eq!(window.view.focus(), Some(&field));
+    assert!(!window.element("dialog.open").unwrap().is_enabled());
+    window.home.handle(Event::Submitted(field.clone()));
+    window.tasks.clear();
+    window.settle();
+    assert_eq!(shown(&window), (false, String::new()));
+    let wrong = texts::get(Lang::En, "error.wrong-password").to_owned();
+    assert!(window.tasks.contains(&Task::Say(wrong)));
+
+    // What is written meanwhile is not lost.
+    window
+        .home
+        .handle(Event::PasswordEdited(field.clone(), Secret::new("wrong")));
+    window.press("dialog.show");
+    window.home.handle(Event::Submitted(field.clone()));
+    window
+        .home
+        .handle(Event::PasswordEdited(field, Secret::new("right")));
+    window.settle();
+    assert_eq!(
+        shown(&window),
+        (false, "right".to_owned()),
+        "and it is covered again"
+    );
+}
+
+#[test]
+fn a_shown_password_is_covered_for_the_next_one() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.protect");
+    let key = window.home.desk.options()[0].key;
+    window.press(&format!("show.{key}"));
+    let is_shown = |window: &Window| {
+        let field = window.element(&format!("option.{key}")).unwrap();
+        matches!(field.content(), Content::Password { is_shown: true, .. })
+    };
+    assert!(is_shown(&window));
+    window.press("back");
+    window.press("tool.protect");
+    assert!(!is_shown(&window));
+}
+
+#[test]
+fn a_window_that_closes_takes_no_files() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    window.press("start");
+    window.home.close();
+    window.settle();
+    assert!(window.home.takes_files(), "it only asks");
+    window.press("dialog.stop");
+    assert!(!window.home.takes_files());
+}
+
+#[test]
+fn when_everything_ends_the_habits_are_written() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    window.press("option.angle.180");
+    window.press("start");
+    let settings = window.folder.path().join("settings.json");
+    assert!(!window.home.stop_now(), "the job is still stopping");
+    window.finish_job();
+    assert!(window.home.stop_now());
+    let written = std::fs::read_to_string(settings).unwrap();
+    assert!(written.contains("180"), "{written}");
+}
+
+#[test]
+fn the_keys_of_a_field_stay_in_the_field() {
+    let window = Window::new(&["a.pdf"]);
+    let takes = |key, held, in_field| {
+        window.home.takes(Shortcut {
+            key,
+            held,
+            in_field,
+        })
+    };
+    for (key, held) in [
+        (ShortcutKey::Delete, NONE),
+        (ShortcutKey::Letter('Z'), CTRL),
+        (ShortcutKey::Letter('Y'), CTRL),
+        (ShortcutKey::Letter('A'), CTRL),
+    ] {
+        assert!(
+            takes(key, held, false) && !takes(key, held, true),
+            "{key:?}"
+        );
+    }
+    assert!(takes(ShortcutKey::Letter('F'), CTRL, true));
+}
+
+#[test]
+fn under_a_dialog_only_escape_answers() {
+    let mut window = Window::new(&["a.pdf", "b.pdf"]);
+    window.select(&[0]);
+    window.pressing(ShortcutKey::Function(1), NONE);
+    window.pressing(ShortcutKey::Delete, NONE);
+    window.pressing(ShortcutKey::Letter('A'), CTRL);
+    assert_eq!((window.files().len(), window.home.selected.len()), (2, 1));
+    window.pressing(ShortcutKey::Escape, NONE);
+    assert!(!window.has("dialog"));
+}
+
+#[test]
+fn only_so_many_files_are_opened_at_once() {
+    let names: Vec<String> = (0..16).map(|number| format!("{number}.pdf")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut window = Window::new(&names);
+    window.pressing(ShortcutKey::Letter('A'), CTRL);
+    let first = Id::of_cell(&FILES.into(), window.home.keys.at(0).unwrap());
+    let can_open = |window: &mut Window| {
+        window.does(Event::MenuAsked(Some(first.clone()), MenuPlace::Pointer));
+        let menu = window.menu();
+        let line = menu.iter().find(|(_, name, _)| name == "Open").unwrap();
+        line.2
+    };
+    assert!(!can_open(&mut window));
+    window.select(&(0..15).collect::<Vec<_>>());
+    assert!(can_open(&mut window));
+}
+
+#[test]
+fn the_search_waits_for_the_end_of_a_job() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    window.press("start");
+    assert!(!window.element("search").unwrap().is_enabled());
+    window.finish_job();
+    assert!(window.element("search").unwrap().is_enabled());
+}

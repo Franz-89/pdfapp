@@ -35,7 +35,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, OleUninitialize, RegisterDragDrop};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
@@ -73,6 +73,8 @@ const TIMER_PAINT_AGAIN: usize = 2;
 const TIMER_WAIT: usize = 3;
 /// While something is dragged near an edge.
 const TIMER_DRAG: usize = 4;
+/// Until the person can have seen where the keyboard is.
+const TIMER_REST: usize = 5;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -374,6 +376,11 @@ impl Shell {
         }
         if self.view.borrow_mut().take_redraw() {
             self.redraw();
+        }
+        if self.view.borrow_mut().take_jump() {
+            // SAFETY: only reads.
+            let moment = unsafe { GetDoubleClickTime() };
+            self.set_timer(TIMER_REST, Some(moment));
         }
         self.keep_progress_moving();
         self.keep_dragging();

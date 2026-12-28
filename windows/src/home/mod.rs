@@ -26,7 +26,8 @@ use std::time::Duration;
 
 use pdfapp_core::{APP_NAME, Lang, OptionKind, OptionSpec, ToolId, texts};
 use pdfapp_desk::{
-    Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service, Stage, Wake,
+    AdviceKind, Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service,
+    Stage, Wake, number,
 };
 
 use crate::ui::{
@@ -68,7 +69,15 @@ pub struct Home {
     /// What the menu that is open does, by number.
     menu: Vec<MenuAction>,
     tasks: Vec<Task>,
+    /// The window is closing: nothing new is taken.
+    is_leaving: bool,
     can_leave: bool,
+    /// The stage that was entered last.
+    stage: Stage,
+    /// A job has just stopped or could not start: the keyboard goes back to where it started.
+    is_back_from_job: bool,
+    /// Why the last job did not start, as it was told.
+    failure: Option<String>,
 }
 
 impl Home {
@@ -110,7 +119,11 @@ impl Home {
             is_dragged_over: false,
             menu: Vec::new(),
             tasks: Vec::new(),
+            is_leaving: false,
             can_leave: false,
+            stage: Stage::Tools,
+            is_back_from_job: false,
+            failure: None,
         };
         home.desk.add(files, None);
         home.look();
@@ -157,6 +170,7 @@ impl Home {
         if changes.contains(Changes::STAGE) {
             self.enter_stage();
         }
+        self.tell_failure();
         has_news
     }
 
@@ -177,10 +191,16 @@ impl Home {
     /// The grid shows the files that are on the desk now.
     fn take_files(&mut self) {
         let shown: Vec<u32> = self.desk.shown().iter().map(|id| id.0).collect();
-        if self.keys.list() != shown {
+        let has_changed = self.keys.list() != shown;
+        if has_changed {
             self.keys = Keys::new(shown);
         }
-        let to_select = self.desk.files_to_select();
+        // It is about the last change of the list: after that the person may have chosen others.
+        let to_select = if has_changed {
+            self.desk.files_to_select()
+        } else {
+            &[]
+        };
         let wanted: BTreeSet<u32> = if to_select.is_empty() {
             self.selected.iter().copied().collect()
         } else {
@@ -207,16 +227,32 @@ impl Home {
         aspects.reduce(f32::max).unwrap_or(1.25)
     }
 
+    /// A job that does not start leaves its reason near the button: who listens hears it.
+    fn tell_failure(&mut self) {
+        let notes = self.desk.notes().into_iter();
+        let failure = notes
+            .filter(|note| note.kind == AdviceKind::NotStarted)
+            .map(|note| note.message)
+            .next();
+        if self.failure != failure {
+            self.tasks.extend(failure.clone().map(Task::Say));
+            self.failure = failure;
+        }
+    }
+
     fn enter_stage(&mut self) {
-        match self.desk.stage() {
+        let before = std::mem::replace(&mut self.stage, self.desk.stage());
+        self.is_back_from_job = before == Stage::Running && self.stage == Stage::Options;
+        // Another password has to be asked for before it is seen.
+        self.in_clear.clear();
+        match self.stage {
             Stage::Results => {
                 if let Some(summary) = self.desk.summary() {
                     let told = format!("{}. {}", summary.title(), summary.detail());
                     self.tasks.push(Task::Say(told));
                 }
             }
-            Stage::Tools => self.in_clear.clear(),
-            Stage::Options | Stage::Running => {}
+            Stage::Tools | Stage::Options | Stage::Running => {}
         }
         // Not beside the results: they would go away before anybody has seen them.
         let is_free = matches!(self.desk.stage(), Stage::Tools | Stage::Options);
@@ -233,6 +269,11 @@ impl Home {
         self.toast = Some(message);
     }
 
+    /// The first window does not answer, so this one has opened beside it.
+    pub fn say_there_is_another(&mut self) {
+        self.say(self.text("app.open.another").to_owned());
+    }
+
     fn add(&mut self, files: Vec<PathBuf>, position: Option<usize>) {
         if files.is_empty() {
             return;
@@ -243,6 +284,11 @@ impl Home {
             self.waiting.extend(files);
             self.say(self.text("app.adding.later").to_owned());
         }
+    }
+
+    fn leave(&mut self) {
+        self.is_leaving = true;
+        self.desk.close();
     }
 
     fn selected_files(&self) -> BTreeSet<FileId> {
@@ -377,10 +423,18 @@ impl App for Home {
             Event::FolderChosen(folder) => self.desk.set_destination(Some(folder)),
             Event::CouldNotOpen => self.say(self.text("app.open.failed").to_owned()),
             Event::CouldNotShow => self.say(self.text("app.reveal.failed").to_owned()),
+            Event::ShownOnly(count) => {
+                let count = number(self.lang, count);
+                self.say(self.format("app.reveal.first", &[&count]));
+            }
             Event::TimeIsUp => self.toast = None,
             Event::CameToFront => self.desk.look_again(),
         }
         self.look();
+    }
+
+    fn takes_files(&self) -> bool {
+        !self.is_leaving
     }
 
     fn takes(&self, shortcut: Shortcut) -> bool {
@@ -414,7 +468,7 @@ impl App for Home {
         if self.desk.must_ask_to_close() {
             self.dialog = Some(Dialog::Stop);
         } else {
-            self.desk.close();
+            self.leave();
             self.look();
         }
         // It is in the tasks as soon as it can.
@@ -431,7 +485,7 @@ impl App for Home {
 
     fn stop_now(&mut self) -> bool {
         if !self.can_leave {
-            self.desk.close();
+            self.leave();
             self.desk.pump();
             self.look();
         }

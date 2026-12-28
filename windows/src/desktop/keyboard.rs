@@ -45,7 +45,8 @@ impl Shell {
         }
         match which {
             VK_RETURN => {
-                if !is_repeated(message.lParam) {
+                let is_sudden = self.view.borrow().is_sudden();
+                if !is_repeated(message.lParam) && !is_sudden {
                     self.change(|view| view.tell(Event::Submitted(id)));
                 }
             }

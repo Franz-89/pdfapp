@@ -12,7 +12,7 @@ use pdfapp_desk::RunningJob;
 
 use super::super::*;
 use crate::ui::layout::tests::Typewriter;
-use crate::ui::{Element, Held, Key, MenuItem, View};
+use crate::ui::{Element, Held, Key, MenuItem, Point, View};
 
 pub type OnEvent = Box<dyn Fn(JobEvent) + Send + Sync>;
 
@@ -175,10 +175,32 @@ impl Window {
         self.settle();
     }
 
+    /// After having seen where the keyboard is.
     pub fn key(&mut self, key: Key) {
+        self.view.rested();
+        self.key_at_once(key);
+    }
+
+    pub fn key_at_once(&mut self, key: Key) {
         self.view.key_down(key, NONE);
         self.view.key_up(key);
         self.settle();
+    }
+
+    /// As the mouse does: `is_second` when it comes within a moment of another.
+    pub fn click(&mut self, at: Point, is_second: bool) {
+        if is_second {
+            self.view.pointer_twice(at, NONE);
+        } else {
+            self.view.pointer_down(at, NONE);
+        }
+        self.settle();
+        self.view.pointer_up(at, NONE);
+        self.settle();
+    }
+
+    pub fn middle(&self, id: &str) -> Point {
+        self.view.item(&id.into()).unwrap().visible().center()
     }
 
     pub fn pressing(&mut self, key: ShortcutKey, held: Held) {

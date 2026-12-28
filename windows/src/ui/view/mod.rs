@@ -62,6 +62,9 @@ pub struct View {
     focus: Option<Id>,
     /// The position of what has the keyboard in its grid, for when it goes.
     focus_at: usize,
+    /// The keyboard has just gone somewhere by itself: see [`rested`](Self::rested).
+    is_sudden: bool,
+    has_jumped: bool,
     /// What had the keyboard before a dialog took it.
     before_dialog: Option<Id>,
     /// The keyboard was used last, so the focus is drawn.
@@ -72,6 +75,8 @@ pub struct View {
     /// What is held down, with the key or with the mouse.
     pressed: Option<(Id, bool)>,
     drag: Option<Drag>,
+    /// What the button of the mouse went down on last.
+    clicked: Option<Id>,
     /// Where the pointer was last.
     pointer: Point,
     held: Held,
@@ -151,16 +156,16 @@ impl View {
             && let Some(before) = self.before_dialog.take()
             && self.can_focus(&before)
         {
-            self.move_focus(Some(before), self.by_keyboard);
+            self.jump(Some(before));
             return;
         }
         let Some(focus) = self.focus.clone() else {
             if has_dialog {
-                self.move_focus(self.first_place(), self.by_keyboard);
+                self.jump(self.first_place());
             }
             return;
         };
-        if self.can_focus(&focus) {
+        if self.can_focus(&focus) || self.waits_with_focus(&focus) {
             if let Some((_, at)) = self.place_in_grid(&focus) {
                 self.focus_at = at;
             }
@@ -174,7 +179,38 @@ impl View {
         let next = in_grid
             .filter(|id| self.can_focus(id))
             .or_else(|| self.heir(&focus, old));
-        self.move_focus(next, self.by_keyboard);
+        self.jump(next);
+    }
+
+    /// The keyboard goes somewhere without the person having said so.
+    fn jump(&mut self, to: Option<Id>) {
+        self.move_focus(to, self.by_keyboard);
+        (self.is_sudden, self.has_jumped) = (true, true);
+    }
+
+    /// Whether the keyboard has gone somewhere by itself since the last call. After a moment
+    /// the window calls [`rested`](Self::rested).
+    pub fn take_jump(&mut self) -> bool {
+        take(&mut self.has_jumped)
+    }
+
+    /// The person has had the time to see where the keyboard is now. Before, Enter and Space
+    /// were for what was there: pressed twice on "Start", they must not reach "Stop".
+    pub fn rested(&mut self) {
+        self.is_sudden = false;
+    }
+
+    /// Enter and Space would do something that the person has not seen yet.
+    pub fn is_sudden(&self) -> bool {
+        self.is_sudden
+    }
+
+    /// It has the keyboard and is disabled for a moment.
+    pub fn waits_with_focus(&self, id: &Id) -> bool {
+        self.focus.as_ref() == Some(id)
+            && self.item(id).is_some_and(|item| {
+                !item.is_covered && item.element().is_some_and(|element| element.is_patient)
+            })
     }
 
     /// Who gets the keyboard from an element that is gone or disabled: the next one in the same
