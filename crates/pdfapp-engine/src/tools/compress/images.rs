@@ -25,6 +25,9 @@ use crate::document;
 
 /// Smaller images are left alone: there is nothing to gain.
 const SMALLEST: usize = 4 * 1024;
+/// The longest side libjpeg reads, and with it most readers. An image with a longer one is
+/// left alone: written as a JPEG, it would be drawn blank.
+const LONGEST_SIDE: f64 = 65_500.0;
 /// An image with more decoded bytes than this is left alone.
 const LARGEST: usize = 400 * 1024 * 1024;
 /// A stream that unpacks into more than this is not compressed again: the time it takes
@@ -164,7 +167,7 @@ fn candidate(pdf: &QPdf, id: Id, drawn: Option<(f64, f64)>, level: Level) -> Opt
         dictionary
             .get(key)
             .and_then(document::number)
-            .filter(|value| value.fract() == 0.0 && (1.0..=65_535.0).contains(value))
+            .filter(|value| value.fract() == 0.0 && (1.0..=LONGEST_SIDE).contains(value))
             .map(|value| value as u32)
     };
     let (width, height) = (integer("/Width")?, integer("/Height")?);

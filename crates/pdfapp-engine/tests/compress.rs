@@ -876,3 +876,16 @@ fn an_image_too_large_to_reduce_is_still_compressed_without_loss() {
     );
     assert!(after.data.len() < stored.len());
 }
+
+#[test]
+fn a_side_longer_than_a_jpeg_can_be_read_with_keeps_the_image_as_it_is() {
+    // libjpeg, which most readers use, refuses more than 65500 pixels: the image would be blank.
+    for (width, height) in [(65_535, 9), (9, 65_501)] {
+        let data = compress_to_vec_zlib(&photo(width, height, 3), 6);
+        let entries = image_entries(width, height, RGB_FLATE);
+        let (before, after) = beside_a_photo(&entries, &data);
+        assert_eq!(after.filter, "/FlateDecode", "{width}x{height}");
+        assert_eq!((after.width, after.height), (width.into(), height.into()));
+        assert!(after.data.len() <= before.len());
+    }
+}
