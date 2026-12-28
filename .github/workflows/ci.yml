@@ -225,6 +225,14 @@ jobs:
           rustflags: ''
           cache-key: windows-app
 
+      - uses: actions/cache@v6
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      - name: PDFium
+        run: cargo xtask fetch-pdfium
+
       - name: Format
         run: cargo fmt -p pdfapp-windows --check
 
@@ -245,10 +253,15 @@ jobs:
           Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim, wsl -ErrorAction SilentlyContinue |
             Stop-Process -Force -ErrorAction Continue
 
+      # The app is used with the real engine.
+      - name: Worker
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo build -p pdfapp-worker
+
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        timeout-minutes: 8
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored
+        timeout-minutes: 12
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}

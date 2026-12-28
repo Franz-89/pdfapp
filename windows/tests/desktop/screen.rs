@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use crate::harness::wait;
 
@@ -197,6 +197,60 @@ impl Drop for HighContrast {
             sleep(Duration::from_millis(15));
         }
         write_theme(old);
+    }
+}
+
+/// "Text size" of the settings.
+pub struct TextSize {
+    old: Option<u32>,
+}
+
+const TEXT_KEY: PCWSTR = w!("Software\\Microsoft\\Accessibility");
+const TEXT_VALUE: PCWSTR = w!("TextScaleFactor");
+
+impl TextSize {
+    pub fn percent(percent: u32) -> TextSize {
+        let (mut old, mut size) = (0u32, size_of::<u32>() as u32);
+        let known = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                TEXT_KEY,
+                TEXT_VALUE,
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut old).cast()),
+                Some(&mut size),
+            )
+        };
+        write_text_size(Some(percent));
+        TextSize {
+            old: known.is_ok().then_some(old),
+        }
+    }
+}
+
+impl Drop for TextSize {
+    fn drop(&mut self) {
+        write_text_size(self.old);
+    }
+}
+
+fn write_text_size(percent: Option<u32>) {
+    unsafe {
+        match percent {
+            // Makes the key too.
+            Some(percent) => RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                TEXT_KEY,
+                TEXT_VALUE,
+                REG_DWORD.0,
+                Some((&raw const percent).cast()),
+                size_of::<u32>() as u32,
+            ),
+            None => RegDeleteKeyValueW(HKEY_CURRENT_USER, TEXT_KEY, TEXT_VALUE),
+        }
+        .ok()
+        .unwrap();
     }
 }
 

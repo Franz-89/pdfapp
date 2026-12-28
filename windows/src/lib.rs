@@ -22,9 +22,16 @@ pub fn start() -> std::process::ExitCode {
     let launch = launch::Launch::new(std::env::args_os());
     let inbox = Inbox::new();
     #[cfg(debug_assertions)]
-    if launch.window == launch::Window::Gallery {
-        let gallery = Box::new(gallery::Gallery::new(launch.lang));
-        return ended(desktop::run(gallery, inbox));
+    match launch.window {
+        launch::Window::Home => {}
+        launch::Window::Gallery => {
+            let gallery = Box::new(gallery::Gallery::new(launch.lang));
+            return ended(desktop::run(gallery, inbox));
+        }
+        launch::Window::GalleryGrid => {
+            let grid = Box::new(gallery::GridGallery::new(launch.lang));
+            return ended(desktop::run(grid, inbox));
+        }
     }
     // It is measured alone, also when there is a window already.
     let is_measured = std::env::var_os("PDFAPP_MEASURE_LAUNCH").is_some();

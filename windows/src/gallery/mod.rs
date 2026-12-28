@@ -2,10 +2,13 @@
 //! `pdfapp-desktop --gallery`, only in debug builds. The words are borrowed from the texts of
 //! the app.
 
+mod grid;
+
+pub use grid::GridGallery;
 use pdfapp_core::{Lang, Secret, ToolId, texts};
 
 use crate::ui::{
-    Align, App, ButtonKind, Event, Icon, Length, Look, Node, Picture, Surface, TextStyle,
+    Align, App, ButtonKind, Event, Icon, Length, Look, Mood, Node, Picture, Surface, TextStyle,
 };
 
 const COLUMN: f32 = 150.0;
@@ -101,6 +104,12 @@ impl Gallery {
             self.states("primary", button(ButtonKind::Primary)),
             self.states("secondary", button(ButtonKind::Secondary)),
             self.states("link", button(ButtonKind::Link)),
+            self.states("quiet", |id| Node::symbol(id, start, Icon::Add)),
+            self.states("menu", |id| {
+                Node::button(id, start, ButtonKind::Secondary)
+                    .icon(Icon::Folder)
+                    .opens_menu()
+            }),
             self.states("unchecked", |id| Node::check_box(id, name, false)),
             self.states("checked", |id| Node::check_box(id, name, true)),
             self.states("radio", |id| {
@@ -114,6 +123,14 @@ impl Gallery {
             self.states("detail", |id| {
                 Node::row(id, name).detail(self.text("app.file.locked"))
             }),
+            self.states("tool", |id| Node::row(id, name).icon(Icon::Rotate)),
+            Node::line(
+                Icon::ALL
+                    .iter()
+                    .map(|icon| Node::picture(Picture::Icon(*icon, Mood::Own), 20.0, 20.0))
+                    .collect(),
+            )
+            .spacing(8.0),
             Node::line(vec![
                 field("field.empty", "").icon(Icon::Search),
                 field("field.text", name),

@@ -11,6 +11,7 @@ use windows::core::{PCWSTR, w};
 use super::WM_TEXT_SIZE;
 
 const KEY: PCWSTR = w!("Software\\Microsoft\\Accessibility");
+const PARENT: PCWSTR = w!("Software\\Microsoft");
 
 /// How much larger than usual the person wants the texts: from 1 to 2.25.
 pub fn now() -> f32 {
@@ -41,22 +42,31 @@ pub fn watch(window: HWND) {
     let window = window.0 as usize;
     std::thread::spawn(move || {
         let window = HWND(window as *mut _);
-        let mut key = HKEY::default();
-        // SAFETY: the key is closed at the end. The program ends without waiting for this
-        // thread. A message to a window that is gone does nothing.
-        unsafe {
-            // Until it is used for the first time the key may be missing; then the size changes
-            // at the next start.
-            if RegOpenKeyExW(HKEY_CURRENT_USER, KEY, None, KEY_NOTIFY, &mut key) != ERROR_SUCCESS {
+        // The program ends without waiting for this thread. A message to a window that is gone
+        // does nothing.
+        // SAFETY: only reads.
+        while unsafe { IsWindow(Some(window)) }.as_bool() {
+            // Until the setting is used for the first time its key may be missing.
+            if !wait_for_change(KEY) && !wait_for_change(PARENT) {
                 return;
             }
-            let what = REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME;
-            while RegNotifyChangeKeyValue(key, false, what, None, false) == ERROR_SUCCESS
-                && IsWindow(Some(window)).as_bool()
-            {
-                let _ = PostMessageW(Some(window), WM_TEXT_SIZE, WPARAM(0), LPARAM(0));
-            }
-            let _ = RegCloseKey(key);
+            // SAFETY: a message with nothing in it.
+            let _ = unsafe { PostMessageW(Some(window), WM_TEXT_SIZE, WPARAM(0), LPARAM(0)) };
         }
     });
+}
+
+/// Returns after something has changed in a key, or at once with false when it is not there.
+fn wait_for_change(name: PCWSTR) -> bool {
+    let mut key = HKEY::default();
+    let what = REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME;
+    // SAFETY: the key is closed at the end.
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, name, None, KEY_NOTIFY, &mut key) != ERROR_SUCCESS {
+            return false;
+        }
+        let has_changed = RegNotifyChangeKeyValue(key, false, what, None, false) == ERROR_SUCCESS;
+        let _ = RegCloseKey(key);
+        has_changed
+    }
 }

@@ -13,6 +13,9 @@ pub enum Window {
     /// Every element in every state, to look at them. Only in debug builds.
     #[cfg(debug_assertions)]
     Gallery,
+    /// A grid with thousands of things. Only in debug builds.
+    #[cfg(debug_assertions)]
+    GalleryGrid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,8 +51,10 @@ impl Launch {
                 }
                 None => {
                     #[cfg(debug_assertions)]
-                    if option == "--gallery" {
-                        window = Window::Gallery;
+                    match option {
+                        "--gallery" => window = Window::Gallery,
+                        "--gallery-grid" => window = Window::GalleryGrid,
+                        _ => {}
                     }
                     continue;
                 }

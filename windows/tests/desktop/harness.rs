@@ -3,14 +3,15 @@
 //! Nothing sleeps for a fixed time: [`wait`] looks again and again until a deadline.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use pdfapp_windows::ui::palette::Color;
+use tempfile::TempDir;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
@@ -20,13 +21,17 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, BSTR, Interface, Ref, Result, implement};
+use windows::core::{BOOL, BSTR};
 
+use crate::ears::{Ears, Handler};
+use crate::found::Found;
+use crate::image::Image;
+use crate::input::{key, mouse, move_to, send};
 use crate::screen::Still;
 
 const DEADLINE: Duration = Duration::from_secs(20);
-const PICTURES: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/windows-app");
-const PROGRAM: &str = env!("CARGO_BIN_EXE_pdfapp-desktop");
+pub const PICTURES: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/windows-app");
+pub const PROGRAM: &str = env!("CARGO_BIN_EXE_pdfapp-desktop");
 
 /// Looks until there is an answer, and fails with the name of what never came.
 pub fn wait<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -81,7 +86,13 @@ impl Desktop {
     }
 
     pub fn start(&self, args: &[&str]) -> App<'_> {
-        let mut process = Command::new(PROGRAM).args(args).spawn().unwrap();
+        self.open(args.iter().map(OsString::from).collect())
+    }
+
+    /// With arguments that may not be texts.
+    pub fn open(&self, args: Vec<OsString>) -> App<'_> {
+        let habits = tempfile::tempdir().unwrap();
+        let mut process = command(&habits).args(args).spawn().unwrap();
         let window = wait("the window", || {
             if let Some(status) = process.try_wait().unwrap() {
                 panic!("the app ended at once: {status}");
@@ -92,6 +103,7 @@ impl Desktop {
             desktop: self,
             process,
             window,
+            habits,
         };
         app.settled();
         app
@@ -113,7 +125,26 @@ impl Desktop {
     }
 }
 
-fn window_of(process: u32, class: &str) -> Option<HWND> {
+/// The app as a new person has it: with habits of its own.
+fn command(habits: &TempDir) -> Command {
+    let mut command = Command::new(PROGRAM);
+    command.env("APPDATA", habits.path());
+    command.env("PDFAPP_WORKER", worker());
+    command
+}
+
+/// Cargo does not say where the worker is. It is beside some folder with this test.
+fn worker() -> PathBuf {
+    let program = std::env::current_exe().unwrap();
+    let mut folders = program.ancestors().skip(1);
+    let worker = folders.find_map(|folder| {
+        let worker = folder.join("pdfapp-worker.exe");
+        worker.is_file().then_some(worker)
+    });
+    worker.expect("the worker is not built: run cargo build -p pdfapp-worker")
+}
+
+pub fn window_of(process: u32, class: &str) -> Option<HWND> {
     struct Search<'a> {
         process: u32,
         class: &'a str,
@@ -158,7 +189,8 @@ fn in_front() -> String {
 pub struct App<'a> {
     desktop: &'a Desktop,
     process: Child,
-    window: HWND,
+    pub window: HWND,
+    habits: TempDir,
 }
 
 impl App<'_> {
@@ -190,6 +222,153 @@ impl App<'_> {
                 .unwrap()
         };
         self.first(&condition, id)
+    }
+
+    /// The element, if it is there now.
+    pub fn look(&self, id: &str) -> Option<Found> {
+        let id = VARIANT::from(BSTR::from(id));
+        unsafe {
+            let automation = &self.desktop.automation;
+            let condition = automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &id);
+            let root = self.root();
+            let found = root.FindFirst(TreeScope_Descendants, &condition.unwrap());
+            found.ok().map(Found)
+        }
+    }
+
+    pub fn wait_gone(&self, id: &str) {
+        wait(&format!("{id} to go"), || {
+            self.look(id).is_none().then_some(())
+        });
+    }
+
+    pub fn wait_name(&self, id: &str, name: &str) {
+        wait(&format!("{id} to be {name:?}"), || {
+            (self.look(id)?.name() == name).then_some(())
+        });
+    }
+
+    /// Uses an element as soon as it can be used.
+    pub fn use_it(&self, id: &str) {
+        let found = self.by_id(id);
+        wait(&format!("{id} enabled"), || {
+            found.is_enabled().then_some(())
+        });
+        found.invoke();
+    }
+
+    /// All the elements of a kind inside another.
+    pub fn inside(&self, id: &str, role: UIA_CONTROLTYPE_ID) -> Vec<Found> {
+        let place = self.by_id(id);
+        unsafe {
+            let automation = &self.desktop.automation;
+            let role = VARIANT::from(role.0);
+            let condition = automation
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &role)
+                .unwrap();
+            let all = place.0.FindAll(TreeScope_Children, &condition).unwrap();
+            (0..all.Length().unwrap())
+                .map(|index| Found(all.GetElement(index).unwrap()))
+                .collect()
+        }
+    }
+
+    /// The files on the desk, in order.
+    pub fn files(&self) -> Vec<Found> {
+        self.inside("desk.files", UIA_ListItemControlTypeId)
+    }
+
+    pub fn wait_files(&self, count: usize) -> Vec<Found> {
+        wait(&format!("{count} files"), || {
+            self.look("desk.files")?;
+            let files = self.files();
+            (files.len() == count).then_some(files)
+        })
+    }
+
+    /// Picks a line of the menu that is open.
+    pub fn pick(&self, name: &str) {
+        let line = wait(&format!("the line {name:?} of a menu"), || {
+            let menu = window_of(self.process.id(), "#32768")?;
+            unsafe {
+                let automation = &self.desktop.automation;
+                let menu = automation.ElementFromHandle(menu).ok()?;
+                let any = automation.CreateTrueCondition().ok()?;
+                let lines = menu.FindAll(TreeScope_Descendants, &any).ok()?;
+                (0..lines.Length().ok()?)
+                    .filter_map(|index| lines.GetElement(index).ok().map(Found))
+                    // Some versions of Windows write the keys in the name.
+                    .find(|line| line.name().split('\t').next() == Some(name))
+            }
+        });
+        line.invoke();
+    }
+
+    /// Writes a path in the dialog of Windows that is open, and accepts it.
+    pub fn answer_dialog(&self, path: &Path) {
+        // The field with the name, when choosing files and when choosing a folder.
+        const FIELDS: [i32; 2] = [1148, 1152];
+        let (dialog, field) = wait("the dialog of Windows", || {
+            let dialog = window_of(self.process.id(), "#32770")?;
+            let field = FIELDS
+                .iter()
+                .find_map(|id| unsafe { GetDlgItem(Some(dialog), *id) }.ok())?;
+            Some((dialog, field))
+        });
+        let text = windows::core::HSTRING::from(path.as_os_str());
+        unsafe {
+            let text = LPARAM(text.as_ptr() as isize);
+            SendMessageW(field, WM_SETTEXT, None, Some(text));
+            let accept = WPARAM(IDOK.0 as usize);
+            PostMessageW(Some(dialog), WM_COMMAND, accept, LPARAM(0)).unwrap();
+        }
+        wait("the dialog to go", || {
+            window_of(self.process.id(), "#32770")
+                .is_none()
+                .then_some(())
+        });
+    }
+
+    /// Starts the program again, as when a file is opened from its folder. It must end by
+    /// itself.
+    pub fn start_again(&self, args: &[&Path]) {
+        let mut second = command(&self.habits).args(args).spawn().unwrap();
+        let status = wait("the end of the second program", || {
+            second.try_wait().unwrap()
+        });
+        assert!(status.success(), "{status}");
+    }
+
+    /// The window answers within a moment: nobody is waiting on its thread.
+    pub fn answers(&self) -> bool {
+        let mut result = 0;
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                self.window,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                500,
+                Some(&mut result),
+            )
+        };
+        sent != LRESULT(0)
+    }
+
+    /// Draws at once what is still to be drawn.
+    pub fn draw_now(&self) {
+        let _ = unsafe { RedrawWindow(Some(self.window), None, None, RDW_UPDATENOW) };
+    }
+
+    pub fn ask_to_close(&self) {
+        unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    }
+
+    /// The app ends by itself, and well.
+    pub fn wait_end(mut self) {
+        let status = wait("the end of the app", || self.process.try_wait().unwrap());
+        assert!(status.success(), "the app ended with {status}");
     }
 
     fn first(&self, condition: &IUIAutomationCondition, what: &str) -> Found {
@@ -317,13 +496,18 @@ impl App<'_> {
     }
 
     pub fn press_with_shift(&self, which: VIRTUAL_KEY) {
+        self.press_with(&[VK_SHIFT], which);
+    }
+
+    pub fn press_with(&self, held: &[VIRTUAL_KEY], which: VIRTUAL_KEY) {
         self.come_to_front();
-        send(&[
-            key(VK_SHIFT, 0, false),
-            key(which, 0, false),
-            key(which, 0, true),
-            key(VK_SHIFT, 0, true),
-        ]);
+        let down = held.iter().chain([&which]);
+        let up = [&which].into_iter().chain(held.iter().rev());
+        let keys: Vec<INPUT> = down
+            .map(|which| key(*which, 0, false))
+            .chain(up.map(|which| key(*which, 0, true)))
+            .collect();
+        send(&keys);
     }
 
     pub fn write(&self, text: &str) {
@@ -344,28 +528,52 @@ impl App<'_> {
         ]);
     }
 
+    pub fn click_twice(&self, on: &Found) {
+        self.click(on);
+        self.click(on);
+    }
+
+    pub fn click_right(&self, on: &Found) {
+        self.point_at(on);
+        send(&[
+            mouse(0, 0, 0, MOUSEEVENTF_RIGHTDOWN),
+            mouse(0, 0, 0, MOUSEEVENTF_RIGHTUP),
+        ]);
+    }
+
+    /// Drags from the middle of an element to a point beside another, in steps as a hand does.
+    /// `at_middle` is called before letting go.
+    pub fn drag(&self, from: &Found, to: &Found, side: f32, at_middle: impl FnOnce()) {
+        self.point_at(from);
+        let (start, end) = (from.place(), to.place());
+        let x = end.left + ((end.right - end.left) as f32 * side) as i32;
+        let y = (end.top + end.bottom) / 2;
+        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]);
+        let from = (
+            (start.left + start.right) / 2,
+            (start.top + start.bottom) / 2,
+        );
+        for step in 1..=10 {
+            let part = |a: i32, b: i32| a + (b - a) * step / 10;
+            move_to(part(from.0, x), part(from.1, y));
+        }
+        at_middle();
+        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTUP)]);
+    }
+
     pub fn wheel(&self, on: &Found, steps: i32) {
         self.point_at(on);
         send(&[mouse(0, 0, steps * 120, MOUSEEVENTF_WHEEL)]);
     }
 
-    fn point_at(&self, on: &Found) {
+    pub fn point_at(&self, on: &Found) {
         self.come_to_front();
         let place = on.place();
         let (x, y) = (
             (place.left + place.right) / 2,
             (place.top + place.bottom) / 2,
         );
-        let (width, height) = unsafe {
-            (
-                GetSystemMetrics(SM_CXSCREEN) - 1,
-                GetSystemMetrics(SM_CYSCREEN) - 1,
-            )
-        };
-        let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-        // The whole screen is 65535 wide.
-        let part = |at: i32, of: i32| (at * 65535 + of / 2) / of;
-        send(&[mouse(part(x, width), part(y, height), 0, flags)]);
+        move_to(x, y);
     }
 
     // The window.
@@ -380,6 +588,13 @@ impl App<'_> {
             let width = width.min(1360 * self.dpi() as i32 / 96);
             SetWindowPos(self.window, None, 0, 0, width, height - 48, SWP_NOZORDER).unwrap();
         }
+        self.settled();
+    }
+
+    /// As small as Windows lets it be.
+    pub fn make_smallest(&self) {
+        unsafe { SetWindowPos(self.window, None, 0, 0, 100, 100, SWP_NOZORDER | SWP_NOMOVE) }
+            .unwrap();
         self.settled();
     }
 
@@ -453,273 +668,6 @@ fn print(window: HWND, place: RECT, only_client: u32) -> Image {
     Image::draw(width, height, |context, _| {
         let _ = unsafe { PrintWindow(window, context, flags) };
     })
-}
-
-fn key(which: VIRTUAL_KEY, unit: u16, is_up: bool) -> INPUT {
-    let mut flags = KEYBD_EVENT_FLAGS(0);
-    if unit != 0 {
-        flags |= KEYEVENTF_UNICODE;
-    }
-    if is_up {
-        flags |= KEYEVENTF_KEYUP;
-    }
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: which,
-                wScan: unit,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    }
-}
-
-fn mouse(x: i32, y: i32, wheel: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
-    INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: x,
-                dy: y,
-                mouseData: wheel as u32,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    }
-}
-
-fn send(inputs: &[INPUT]) {
-    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    assert_eq!(sent as usize, inputs.len(), "the desktop refuses the keys");
-}
-
-/// An element, as a screen reader has it.
-pub struct Found(IUIAutomationElement);
-
-impl Found {
-    fn pattern<T: Interface>(&self, pattern: UIA_PATTERN_ID) -> T {
-        unsafe { self.0.GetCurrentPatternAs(pattern) }
-            .unwrap_or_else(|error| panic!("pattern {}: {error}", pattern.0))
-    }
-
-    fn place(&self) -> RECT {
-        unsafe { self.0.CurrentBoundingRectangle() }.unwrap()
-    }
-
-    pub fn height(&self) -> i32 {
-        let place = self.place();
-        place.bottom - place.top
-    }
-
-    pub fn heading_level(&self) -> i32 {
-        let value = unsafe { self.0.GetCurrentPropertyValue(UIA_HeadingLevelPropertyId) };
-        i32::try_from(&value.unwrap()).unwrap()
-    }
-
-    pub fn invoke(&self) {
-        let pattern: IUIAutomationInvokePattern = self.pattern(UIA_InvokePatternId);
-        unsafe { pattern.Invoke() }.unwrap();
-    }
-
-    pub fn toggle(&self) {
-        let pattern: IUIAutomationTogglePattern = self.pattern(UIA_TogglePatternId);
-        unsafe { pattern.Toggle() }.unwrap();
-    }
-
-    pub fn toggle_state(&self) -> ToggleState {
-        let pattern: IUIAutomationTogglePattern = self.pattern(UIA_TogglePatternId);
-        unsafe { pattern.CurrentToggleState() }.unwrap()
-    }
-
-    pub fn select(&self) {
-        let pattern: IUIAutomationSelectionItemPattern = self.pattern(UIA_SelectionItemPatternId);
-        unsafe { pattern.Select() }.unwrap();
-    }
-
-    pub fn is_selected(&self) -> bool {
-        let pattern: IUIAutomationSelectionItemPattern = self.pattern(UIA_SelectionItemPatternId);
-        unsafe { pattern.CurrentIsSelected() }.unwrap().as_bool()
-    }
-
-    pub fn range_value(&self) -> f64 {
-        let pattern: IUIAutomationRangeValuePattern = self.pattern(UIA_RangeValuePatternId);
-        unsafe { pattern.CurrentValue() }.unwrap()
-    }
-
-    pub fn scroll_into_view(&self) {
-        let pattern: IUIAutomationScrollItemPattern = self.pattern(UIA_ScrollItemPatternId);
-        unsafe { pattern.ScrollIntoView() }.unwrap();
-    }
-
-    pub fn value(&self) -> String {
-        let pattern: IUIAutomationValuePattern = self.pattern(UIA_ValuePatternId);
-        unsafe { pattern.CurrentValue() }.unwrap().to_string()
-    }
-
-    pub fn is_password(&self) -> bool {
-        unsafe { self.0.CurrentIsPassword() }.unwrap().as_bool()
-    }
-
-    pub fn is_offscreen(&self) -> bool {
-        unsafe { self.0.CurrentIsOffscreen() }.unwrap().as_bool()
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Heard {
-    Focus(String),
-    Structure,
-    Toggled(i32),
-}
-
-#[implement(
-    IUIAutomationFocusChangedEventHandler,
-    IUIAutomationStructureChangedEventHandler,
-    IUIAutomationPropertyChangedEventHandler
-)]
-struct Handler {
-    tell: Sender<Heard>,
-}
-
-impl IUIAutomationFocusChangedEventHandler_Impl for Handler_Impl {
-    fn HandleFocusChangedEvent(&self, sender: Ref<IUIAutomationElement>) -> Result<()> {
-        let id = unsafe { sender.ok()?.CurrentAutomationId() }?;
-        let _ = self.tell.send(Heard::Focus(id.to_string()));
-        Ok(())
-    }
-}
-
-impl IUIAutomationStructureChangedEventHandler_Impl for Handler_Impl {
-    fn HandleStructureChangedEvent(
-        &self,
-        _: Ref<IUIAutomationElement>,
-        _: StructureChangeType,
-        _: *const SAFEARRAY,
-    ) -> Result<()> {
-        let _ = self.tell.send(Heard::Structure);
-        Ok(())
-    }
-}
-
-impl IUIAutomationPropertyChangedEventHandler_Impl for Handler_Impl {
-    fn HandlePropertyChangedEvent(
-        &self,
-        _: Ref<IUIAutomationElement>,
-        _: UIA_PROPERTY_ID,
-        value: &VARIANT,
-    ) -> Result<()> {
-        let _ = self.tell.send(Heard::Toggled(i32::try_from(value)?));
-        Ok(())
-    }
-}
-
-pub struct Ears {
-    automation: IUIAutomation,
-    heard: Receiver<Heard>,
-    /// What came while waiting for something else.
-    before: RefCell<Vec<Heard>>,
-}
-
-impl Ears {
-    pub fn wait_for(&self, expected: &Heard) {
-        let mut before = self.before.borrow_mut();
-        wait(&format!("{expected:?}"), || {
-            before.extend(self.heard.try_iter());
-            before.contains(expected).then_some(())
-        });
-    }
-}
-
-impl Drop for Ears {
-    fn drop(&mut self) {
-        let _ = unsafe { self.automation.RemoveAllEventHandlers() };
-    }
-}
-
-#[derive(Clone, PartialEq)]
-pub struct Image {
-    width: i32,
-    height: i32,
-    /// Red, green, blue.
-    pixels: Vec<u8>,
-}
-
-impl Image {
-    fn draw(width: i32, height: i32, draw: impl FnOnce(HDC, HDC)) -> Image {
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        unsafe {
-            let screen = GetDC(None);
-            let context = CreateCompatibleDC(Some(screen));
-            let bitmap = CreateCompatibleBitmap(screen, width, height);
-            let old = SelectObject(context, bitmap.into());
-            draw(context, screen);
-            SelectObject(context, old);
-            let mut info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    // From the top.
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            GetDIBits(
-                context,
-                bitmap,
-                0,
-                height as u32,
-                Some(pixels.as_mut_ptr().cast()),
-                &mut info,
-                DIB_RGB_COLORS,
-            );
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(context);
-            ReleaseDC(None, screen);
-        }
-        let pixels = pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
-            .collect();
-        Image {
-            width,
-            height,
-            pixels,
-        }
-    }
-
-    /// The colour this far from the bottom, on the left or on the right.
-    pub fn near_corner(&self, x: i32, y: i32, on_right: bool) -> Color {
-        let x = if on_right { self.width - 1 - x } else { x };
-        let at = (((self.height - 1 - y) * self.width + x) * 3) as usize;
-        Color {
-            red: self.pixels[at],
-            green: self.pixels[at + 1],
-            blue: self.pixels[at + 2],
-        }
-    }
-
-    fn is_plain(&self) -> bool {
-        let first = &self.pixels[..3];
-        self.pixels.chunks(3).all(|pixel| pixel == first)
-    }
-
-    pub fn save(&self, name: &str) {
-        let path = PathBuf::from(PICTURES).join(format!("{name}.png"));
-        let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-        let mut encoder = png::Encoder::new(file, self.width as u32, self.height as u32);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&self.pixels).unwrap();
-    }
 }
 
 /// All of the screen, to understand what went wrong.
