@@ -275,3 +275,184 @@ fn patterns_are_expanded_by_the_program() {
         desk.names()
     );
 }
+
+/// The command on a terminal of its own, where passwords can be typed.
+#[cfg(unix)]
+mod terminal {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Types each answer when its question has appeared. Returns the exit code and what was on
+    /// the screen.
+    fn typing(desk: &Desk, args: &str, dialogue: &[(&str, &str)]) -> (i32, String) {
+        let (mut ours, mut theirs) = (0, 0);
+        // SAFETY: the two numbers are places for the descriptors; the rest may be null.
+        let opened = unsafe {
+            libc::openpty(
+                &mut ours,
+                &mut theirs,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: both were just opened and belong to nobody else.
+        let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs)) };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pdfapp"));
+        command
+            .args(["--lang", "en"])
+            .args(args.split_whitespace())
+            .current_dir(desk.0.path())
+            .stdin(theirs.try_clone().unwrap())
+            .stdout(theirs.try_clone().unwrap())
+            .stderr(theirs);
+        // SAFETY: only calls that are allowed between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                // The terminal becomes that of the process, which is what `/dev/tty` opens.
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        drop(command);
+
+        let mut keyboard = File::from(ours);
+        let mut reader = keyboard.try_clone().unwrap();
+        let (sender, shown) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = [0; 256];
+            while let Ok(read @ 1..) = reader.read(&mut bytes) {
+                if sender.send(bytes[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut screen = String::new();
+        let mut seen = 0;
+        for (question, answer) in dialogue {
+            while !screen[seen..].contains(question) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let bytes = shown
+                    .recv_timeout(left)
+                    .unwrap_or_else(|_| panic!("no {question:?} in {screen:?}"));
+                screen += &String::from_utf8_lossy(&bytes);
+            }
+            seen = screen.len();
+            // The question is written a moment before the terminal stops showing what is typed.
+            thread::sleep(Duration::from_millis(200));
+            keyboard.write_all(answer.as_bytes()).unwrap();
+        }
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("still running: {screen:?}");
+            }
+            while let Ok(bytes) = shown.try_recv() {
+                screen += &String::from_utf8_lossy(&bytes);
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        while let Ok(bytes) = shown.recv_timeout(Duration::from_millis(200)) {
+            screen += &String::from_utf8_lossy(&bytes);
+        }
+        (status.code().unwrap_or(-1), screen)
+    }
+
+    #[test]
+    fn an_empty_new_password_writes_nothing() {
+        let desk = Desk::new();
+        desk.write("a.pdf", numbered(1));
+        desk.write("b.pdf", numbered(1));
+        let (code, screen) = typing(
+            &desk,
+            "merge a.pdf b.pdf --new-password",
+            &[("New password", "\n"), ("Repeat", "\n")],
+        );
+        assert_eq!(code, 2, "{screen}");
+        assert!(screen.contains("empty"), "{screen}");
+        assert_eq!(desk.names(), ["a.pdf", "b.pdf"]);
+    }
+
+    #[test]
+    fn ctrl_c_at_a_password_question_stops_everything() {
+        let desk = Desk::new();
+        for name in ["a.pdf", "b.pdf"] {
+            desk.write(
+                name,
+                encrypt(&numbered(1), "secret", "secret", Permissions::All),
+            );
+        }
+        let (code, screen) = typing(&desk, "rotate a.pdf b.pdf", &[("Password of", "\x03")]);
+        assert_eq!(code, 130, "{screen}");
+        assert_eq!(screen.matches("Password of").count(), 1, "{screen}");
+        assert_eq!(desk.names(), ["a.pdf", "b.pdf"]);
+
+        let (code, screen) = typing(&desk, "protect a.pdf", &[("New password", "\x03")]);
+        assert_eq!(code, 130, "{screen}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_that_cannot_be_written_is_a_failure() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    for args in [&["rotate", "--json", "a.pdf"][..], &["rotate", "a.pdf"]] {
+        let status = Command::new(env!("CARGO_BIN_EXE_pdfapp"))
+            .args(args)
+            .current_dir(desk.0.path())
+            .stdout(fs::File::options().write(true).open("/dev/full").unwrap())
+            .stderr(Stdio::piped())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[test]
+fn a_file_whose_name_looks_like_an_option_is_never_help() {
+    let desk = Desk::new();
+    desk.write("-hello.pdf", numbered(1));
+    let said = desk.run("rotate -hello.pdf", "");
+    assert_eq!((said.code, said.out.as_str()), (2, ""), "{}", said.err);
+    assert!(said.err.contains("write --"), "{}", said.err);
+    let said = desk.run("rotate --json -hello.pdf", "");
+    let json: Value = serde_json::from_str(&said.out).unwrap();
+    assert_eq!((said.code, &json["error"]["code"]), (2, &"usage".into()));
+    assert_eq!(desk.names(), ["-hello.pdf"]);
+}
+
+#[test]
+fn mistakes_are_json_too_when_json_is_asked() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    for args in [
+        "rotate --json --angle 45 a.pdf",
+        "rotate --json --bogus a.pdf",
+        "rotate --json",
+        "explode --json a.pdf",
+        "merge --json a.pdf",
+        "merge --json a.pdf a.pdf --new-password",
+    ] {
+        let said = desk.run(args, "");
+        assert_eq!(said.code, 2, "{args}: {}", said.err);
+        let json: Value = serde_json::from_str(&said.out)
+            .unwrap_or_else(|error| panic!("{args}: {error}: {}", said.out));
+        assert!(json["error"]["message"].is_string(), "{args}");
+    }
+}

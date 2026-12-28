@@ -116,7 +116,7 @@
   "error.disk-full": "Non c'è abbastanza spazio sul disco.",
   "error.write-failed": "Non è stato possibile salvare il risultato.",
   "error.not-implemented": "Questo strumento non è ancora pronto.",
-  "error.worker-unavailable": "Manca una parte del programma. Installalo di nuovo.",
+  "error.worker-unavailable": "Una parte del programma è mancante o non può essere avviata su questo computer.",
   "error.worker-crashed": "Non è stato possibile elaborare questo file. Potrebbe essere danneggiato: prova con Ripara.",
   "error.timed-out": "L'elaborazione del file è stata interrotta perché richiedeva troppo tempo.",
   "error.page-timed-out": "Il rendering della pagina {0} ha richiesto troppo tempo ed è stato interrotto. Non sono state create immagini da questo file.",
@@ -344,7 +344,7 @@
   "cli.readme.keep": "Tieni insieme i file di questa cartella: {0} ha bisogno degli altri file accanto a sé.",
   "cli.readme.run": "Per vedere gli strumenti, apri un terminale in questa cartella ed esegui:",
   "cli.readme.privacy": "Tutto avviene su questo computer: nessun dato viene inviato altrove.",
-  "cli.readme.system": "macOS blocca i programmi scaricati che non sono stati autenticati da Apple. Se ti fidi della provenienza di questa cartella, rimuovi il contrassegno di download con questo comando, seguito dal percorso della cartella:",
+  "cli.readme.system": "macOS blocca i programmi scaricati che non sono stati autenticati da Apple. Se ritieni attendibile la provenienza di questa cartella, rimuovi il contrassegno di download eseguendo questo comando al suo interno:",
   "cli.readme.system@windows": "Per usare il programma da qualsiasi cartella, aggiungi questa cartella alla variabile Path del tuo utente, quindi apri un nuovo terminale.",
   "cli.readme.system@linux": "Per usare il programma da qualsiasi cartella, esegui questo comando nella cartella. Il comando crea un collegamento al programma in ~/.local/bin, che deve essere nel tuo PATH:",
   "cli.readme.licenses": "Le licenze del software incluso si trovano nella cartella «licenses».",
@@ -366,5 +366,9 @@
   "app.cli.taken.file": "{0} è un file che non è stato creato da questa app. Non è stato modificato.",
   "app.cli.taken.folder": "{0} è una cartella. Non è stata modificata.",
   "app.cli.move.title": "Sposta prima {0} in Applicazioni",
-  "app.cli.move.detail": "L’app è in esecuzione da un’immagine disco o da una posizione temporanea, quindi lo strumento smetterebbe di funzionare. Sposta l’app in Applicazioni, aprila da lì e riprova."
+  "app.cli.move.detail": "L’app è in esecuzione da un’immagine disco o da una posizione temporanea, quindi lo strumento smetterebbe di funzionare. Sposta l’app in Applicazioni, aprila da lì e riprova.",
+  "cli.password-empty": "La nuova password è vuota: nulla è stato protetto.",
+  "cli.hint.merge.new-password": "Protegge il risultato. Senza questa opzione, il file non ha una password.",
+  "cli.looks-like-option": "«{0}» è un file il cui nome sembra un'opzione: scrivi -- prima dei nomi dei file.",
+  "cli.cannot-write": "Impossibile scrivere il file di output: {0}"
 }

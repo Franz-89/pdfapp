@@ -4,82 +4,126 @@
 //! cancelled.
 
 mod args;
+mod interrupt;
 mod passwords;
+mod patterns;
 mod report;
 
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use pdfapp_core::{
-    Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec, Lang,
-    PdfError,
+    Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, PdfError,
 };
 
 use args::{Mistake, Request, Source};
+use interrupt::CANCELLED;
+use passwords::NoPassword;
 use report::Progress;
 
 const FAILED: u8 = 1;
 const MISTAKE: u8 = 2;
-const CANCELLED: u8 = 130;
+
+/// Something that had to be written was not: the exit code must not say that all went well.
+static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
-    let args: Vec<_> = wild::args_os().collect();
-    let lang = args::language(&args);
-    let matches = match args::command(lang).try_get_matches_from(&args) {
+    let args: Vec<OsString> = if cfg!(windows) {
+        patterns::expand(std::env::args_os())
+    } else {
+        std::env::args_os().collect()
+    };
+    let code = command(&args);
+    if WRITE_FAILED.load(Ordering::Relaxed) && code == 0 {
+        ExitCode::from(FAILED)
+    } else {
+        ExitCode::from(code)
+    }
+}
+
+fn command(args: &[OsString]) -> u8 {
+    let lang = args::language(args);
+    let json = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--json");
+    if let Some(file) = args::file_as_option(args) {
+        let name = file.to_string_lossy();
+        let message = pdfapp_core::texts::format(lang, "cli.looks-like-option", &[&name]);
+        return mistake(lang, json, &message, Some(args));
+    }
+    let matches = match args::command(lang).try_get_matches_from(args) {
         Ok(matches) => matches,
-        Err(error) => return refuse(lang, &args, error),
+        Err(error) => match args::complaint(lang, &error) {
+            // The help and the version are printed, and so is the help for a bare command.
+            None => error.exit(),
+            Some(message) => return mistake(lang, json, &message, Some(args)),
+        },
     };
     let request = match args::request(lang, &matches) {
         Ok(request) => request,
-        Err(Mistake(message)) => return stop(lang, &message),
+        Err(Mistake(message)) => return mistake(lang, json, &message, None),
     };
-    let json = request.json;
+    interrupt::listen();
     match run(lang, request) {
-        Ok(code) => ExitCode::from(code),
-        Err(Stop::Mistake(message)) => stop(lang, &message),
+        Ok(code) => code,
+        Err(Stop::Mistake(message)) => mistake(lang, json, &message, None),
+        Err(Stop::Interrupted) => {
+            eprintln!("{}", pdfapp_core::texts::get(lang, "cli.cancelled"));
+            CANCELLED
+        }
         Err(Stop::Error(error)) => {
             if json {
-                print(&report::json_error(lang, &error));
+                print(lang, &report::json_error(lang, &error));
             } else {
                 eprintln!("{}", report::failure(lang, &error));
             }
-            ExitCode::from(match error.code {
+            match error.code {
                 ErrorCode::WorkerUnavailable | ErrorCode::Internal => FAILED,
                 _ => MISTAKE,
-            })
+            }
         }
     }
 }
 
-/// A command line that clap did not accept, or the help it was asked for.
-fn refuse(lang: Lang, args: &[OsString], error: clap::Error) -> ExitCode {
-    match args::complaint(lang, &error) {
-        // The help and the version are printed, and so is the help for a bare command.
-        None => error.exit(),
-        Some(message) => {
-            let code = stop(lang, &message);
-            eprintln!("{}", args::see_help(lang, args));
-            code
+/// A mistake in the command. With `args`, how to get help is said too.
+fn mistake(lang: Lang, json: bool, message: &str, args: Option<&[OsString]>) -> u8 {
+    let help = args.map(|args| args::see_help(lang, args));
+    if json {
+        let help = help.as_deref().unwrap_or_default();
+        print(lang, &report::json_mistake(message, help));
+    } else {
+        eprintln!("{}: {message}", pdfapp_core::texts::get(lang, "cli.error"));
+        if let Some(help) = help {
+            eprintln!("{help}");
         }
     }
-}
-
-fn stop(lang: Lang, message: &str) -> ExitCode {
-    eprintln!("{}: {message}", pdfapp_core::texts::get(lang, "cli.error"));
-    ExitCode::from(MISTAKE)
+    MISTAKE
 }
 
 /// Why nothing was done.
 enum Stop {
     Mistake(String),
     Error(PdfError),
+    /// Ctrl+C at a question.
+    Interrupted,
 }
 
 impl From<PdfError> for Stop {
     fn from(error: PdfError) -> Self {
         Stop::Error(error)
+    }
+}
+
+impl From<NoPassword> for Stop {
+    fn from(none: NoPassword) -> Self {
+        match none {
+            NoPassword::Interrupted => Stop::Interrupted,
+            NoPassword::Refused(message) => Stop::Mistake(message),
+        }
     }
 }
 
@@ -92,12 +136,12 @@ fn run(lang: Lang, request: Request) -> Result<u8, Stop> {
     };
     for (key, source) in request.secrets {
         let secret = match source {
-            Source::Stdin => passwords::from_stdin(lang),
-            Source::Terminal if passwords::can_ask() => passwords::ask_new(lang),
+            Source::Stdin => passwords::from_stdin(lang).map_err(Stop::Mistake)?,
+            Source::Terminal if passwords::can_ask() => passwords::ask_new(lang)?,
             // Going on without it would give a file that is not protected.
-            Source::Terminal => Err(args::no_terminal(lang, key)),
+            Source::Terminal => return Err(Stop::Mistake(args::no_terminal(lang, key))),
         };
-        options.set(key, secret.map_err(Stop::Mistake)?);
+        options.set(key, secret);
     }
 
     let spec = JobSpec {
@@ -130,13 +174,22 @@ fn run(lang: Lang, request: Request) -> Result<u8, Stop> {
         let (locked, done) = outcomes.into_iter().partition(needs_password);
         outcomes = done;
         for outcome in locked {
+            // After a Ctrl+C nothing more is asked or done: the rest is only reported.
+            if cancelled {
+                outcomes.push(outcome);
+                continue;
+            }
             match runner.ask_and_run(&spec, &outcome)? {
-                Some((more, stopped)) => {
+                Answer::Ran(more, stopped) => {
                     outcomes.extend(more);
                     cancelled |= stopped;
                 }
-                None => {
+                Answer::Skipped => {
                     runner.print(&spec, &outcome);
+                    outcomes.push(outcome);
+                }
+                Answer::Interrupted => {
+                    cancelled = true;
                     outcomes.push(outcome);
                 }
             }
@@ -151,7 +204,7 @@ fn run(lang: Lang, request: Request) -> Result<u8, Stop> {
                 .iter()
                 .position(|input| Some(&input.path) == first)
         });
-        print(&report::json(lang, spec.tool, cancelled, &outcomes));
+        print(lang, &report::json(lang, spec.tool, cancelled, &outcomes));
     }
     if cancelled {
         eprintln!("{}", pdfapp_core::texts::get(lang, "cli.cancelled"));
@@ -165,6 +218,15 @@ fn run(lang: Lang, request: Request) -> Result<u8, Stop> {
 
 fn needs_password(outcome: &FileOutcome) -> bool {
     matches!(&outcome.error, Some(error) if error.code == ErrorCode::PasswordRequired)
+}
+
+/// What came of asking for the passwords of a file.
+enum Answer {
+    /// The job ran again: its outcomes, and whether it was cancelled.
+    Ran(Vec<FileOutcome>, bool),
+    /// No right password was given.
+    Skipped,
+    Interrupted,
 }
 
 struct Runner {
@@ -211,19 +273,15 @@ impl Runner {
             })?
         };
         let handle = Arc::new(handle);
-        cancel_with_ctrl_c(handle.clone());
+        interrupt::working(handle.clone());
         handle.wait();
+        interrupt::done();
         let mut seen = lock(&seen);
         Ok((std::mem::take(&mut seen.outcomes), seen.cancelled))
     }
 
-    /// Asks for the passwords of the files of a failed outcome and tries again. `None` when no
-    /// right password was given.
-    fn ask_and_run(
-        &self,
-        spec: &JobSpec,
-        outcome: &FileOutcome,
-    ) -> Result<Option<(Vec<FileOutcome>, bool)>, PdfError> {
+    /// Asks for the passwords of the files of a failed outcome and tries again.
+    fn ask_and_run(&self, spec: &JobSpec, outcome: &FileOutcome) -> Result<Answer, PdfError> {
         const ATTEMPTS: usize = 3;
         let mut inputs = Vec::new();
         for path in &outcome.inputs {
@@ -243,14 +301,16 @@ impl Runner {
                     eprintln!("{}", error.message(self.lang));
                 }
                 let name = path.display().to_string();
-                let Ok(password) = passwords::ask(self.lang, &name) else {
-                    return Ok(None);
+                let password = match passwords::ask(self.lang, &name) {
+                    Ok(password) => password,
+                    Err(NoPassword::Interrupted) => return Ok(Answer::Interrupted),
+                    Err(NoPassword::Refused(_)) => return Ok(Answer::Skipped),
                 };
                 input.password = Some(password);
                 state = self.engine.inspect(&input).map(drop);
             }
             if state.is_err() {
-                return Ok(None);
+                return Ok(Answer::Skipped);
             }
             inputs.push(input);
         }
@@ -258,7 +318,8 @@ impl Runner {
             inputs,
             ..spec.clone()
         };
-        self.run(spec).map(Some)
+        let (outcomes, cancelled) = self.run(spec)?;
+        Ok(Answer::Ran(outcomes, cancelled))
     }
 
     fn print(&self, spec: &JobSpec, outcome: &FileOutcome) {
@@ -271,27 +332,27 @@ impl Runner {
 fn print_outcome(lang: Lang, tool: pdfapp_core::ToolId, outcome: &FileOutcome) {
     let (out, err) = report::text(lang, tool, outcome);
     eprint!("{err}");
-    // `print!` would panic when the output goes to a program that stops reading.
-    let _ = std::io::stdout().write_all(out.as_bytes());
+    write(lang, &out);
 }
 
-fn print(text: &str) {
-    let _ = writeln!(std::io::stdout(), "{text}");
+fn print(lang: Lang, text: &str) {
+    write(lang, &format!("{text}\n"));
 }
 
-/// The first Ctrl+C stops the job and cleans up. The second one does not wait: the workers
-/// clean up by themselves when this program ends.
-fn cancel_with_ctrl_c(handle: Arc<JobHandle>) {
-    static CURRENT: OnceLock<Mutex<Option<Arc<JobHandle>>>> = OnceLock::new();
-    let first_time = CURRENT.get().is_none();
-    let current = CURRENT.get_or_init(Mutex::default);
-    *lock(current) = Some(handle);
-    if first_time {
-        // Without the handler Ctrl+C still ends the program, only less cleanly.
-        let _ = ctrlc::set_handler(move || match lock(current).take() {
-            Some(handle) => handle.cancel(),
-            None => std::process::exit(CANCELLED.into()),
-        });
+/// To the standard output. `print!` would panic when it cannot be written.
+fn write(lang: Lang, text: &str) {
+    let mut out = std::io::stdout().lock();
+    let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) else {
+        return;
+    };
+    // A program that stops reading, such as `head`, has had what it wanted.
+    if error.kind() != std::io::ErrorKind::BrokenPipe && !WRITE_FAILED.swap(true, Ordering::Relaxed)
+    {
+        let error = error.to_string();
+        eprintln!(
+            "{}",
+            pdfapp_core::texts::format(lang, "cli.cannot-write", &[&error])
+        );
     }
 }
 

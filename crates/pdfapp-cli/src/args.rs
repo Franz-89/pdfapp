@@ -1,7 +1,7 @@
 //! The command line, built from the catalogue: a new tool or option appears by itself.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -139,6 +139,8 @@ fn stdin_flag(key: &str) -> String {
 fn option_args(lang: Lang, tool: &ToolSpec, option: &OptionSpec) -> Vec<Arg> {
     let heading = texts::get(lang, "cli.options");
     let mut help = texts::option_label(lang, tool.id, option.key).to_owned();
+    // A hint written for a field of the apps may not fit an option.
+    let own = texts::find(lang, &format!("cli.hint.{}.{}", tool.id, option.key));
     let mut add = |text: &str| {
         if !help.ends_with('.') {
             help.push('.');
@@ -146,7 +148,7 @@ fn option_args(lang: Lang, tool: &ToolSpec, option: &OptionSpec) -> Vec<Arg> {
         help.push(' ');
         help.push_str(text);
     };
-    if let Some(hint) = texts::option_hint(lang, tool.id, option.key) {
+    if let Some(hint) = own.or_else(|| texts::option_hint(lang, tool.id, option.key)) {
         add(hint);
     }
     let mut default = |value: &str| add(&texts::format(lang, "cli.default", &[value]));
@@ -277,6 +279,19 @@ pub fn complaint(lang: Lang, error: &clap::Error) -> Option<String> {
         }
         _ => text("cli.bad-command").to_owned(),
     })
+}
+
+/// An argument that starts with a hyphen and is the name of a file: written by hand or by `*`,
+/// it would be read as options, and `-hello.pdf` as a request for help.
+pub fn file_as_option(args: &[OsString]) -> Option<&OsString> {
+    args.iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .find(|arg| {
+            let bytes = arg.as_encoded_bytes();
+            let known = matches!(arg.to_str(), Some("-h" | "-V" | "-o"));
+            bytes.len() > 1 && bytes[0] == b'-' && !known && Path::new(arg).is_file()
+        })
 }
 
 /// The last line of a mistake: how to ask for help, about the tool when one was named.

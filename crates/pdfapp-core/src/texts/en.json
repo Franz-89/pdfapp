@@ -116,7 +116,7 @@
   "error.disk-full": "There is not enough space on the disk.",
   "error.write-failed": "The result could not be saved.",
   "error.not-implemented": "This tool is not ready yet.",
-  "error.worker-unavailable": "A part of the program is missing. Install it again.",
+  "error.worker-unavailable": "A part of the program is missing or cannot start on this computer.",
   "error.worker-crashed": "This file could not be processed. It may be damaged: try Repair.",
   "error.timed-out": "The file took too long and was stopped.",
   "error.page-timed-out": "Page {0} took too long to draw and was stopped. No images were made of this file.",
@@ -344,7 +344,7 @@
   "cli.readme.keep": "Keep the files of this folder together: {0} needs the others beside it.",
   "cli.readme.run": "To see the tools, open a terminal in this folder and run:",
   "cli.readme.privacy": "Everything happens on this computer: nothing is sent anywhere.",
-  "cli.readme.system": "macOS blocks a downloaded program that Apple has not notarized. If you trust where this folder comes from, remove the mark of the download with this command, followed by the path of this folder:",
+  "cli.readme.system": "macOS blocks a downloaded program that Apple has not notarized. If you trust where this folder comes from, remove the mark of the download by running this command in this folder:",
   "cli.readme.system@windows": "To use the program from any folder, add this folder to the Path variable of your user, then open a new terminal.",
   "cli.readme.system@linux": "To use the program from any folder, run this command in this folder. It links the program into ~/.local/bin, which must be in your PATH:",
   "cli.readme.licenses": "The licenses of the software inside are in the “licenses” folder.",
@@ -366,5 +366,9 @@
   "app.cli.taken.file": "{0} is a file that this app did not make. It was not changed.",
   "app.cli.taken.folder": "{0} is a folder. It was not changed.",
   "app.cli.move.title": "Move {0} to Applications first",
-  "app.cli.move.detail": "The app is running from a disk image or from a temporary place, so the tool would stop working. Move the app to Applications, open it from there and try again."
+  "app.cli.move.detail": "The app is running from a disk image or from a temporary place, so the tool would stop working. Move the app to Applications, open it from there and try again.",
+  "cli.password-empty": "The new password is empty: nothing was protected.",
+  "cli.hint.merge.new-password": "Protects the result. Without this option the file has no password.",
+  "cli.looks-like-option": "“{0}” is a file whose name looks like an option: write -- before the file names.",
+  "cli.cannot-write": "The output could not be written: {0}"
 }
