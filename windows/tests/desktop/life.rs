@@ -64,8 +64,11 @@ fn closing_during_a_job_asks_and_then_stops() {
     app.wait_name("dialog.title", text("app.close.title"));
     app.wait_for_focus("dialog.cancel");
     app.shot("stop-question-light-en");
-    app.press(VK_RETURN);
-    app.wait_gone("dialog");
+    // Not at once: who was writing when it appeared has not read it.
+    wait("the question to go", || {
+        app.press(VK_RETURN);
+        app.look("dialog").is_none().then_some(())
+    });
     app.by_id("progress");
     // Files that come now have to wait, and it is told.
     app.start_again(&[&folder.numbered("later.pdf", 1)]);

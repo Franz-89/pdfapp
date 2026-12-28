@@ -200,12 +200,23 @@ fn a_password_is_set_and_then_removed() {
     app.write(PASSWORD);
     let start = app.by_id("start");
     wait("the button to start", || start.is_enabled().then_some(()));
-    // Nobody can read it from outside, not even while the person looks at it.
+    // Nobody can read it from outside until the person asks to see it.
     assert!(field.is_password());
     assert!(!field.all_that_can_be_read().contains("Perch"));
     app.use_it("show.new-password");
     app.wait_name("show.new-password", text("app.password.hide"));
-    assert!(field.is_password());
+    // Then it is a text like the others, also while it is being written.
+    wait("a plain field", || (!field.is_password()).then_some(()));
+    app.focus(&field);
+    app.wait_for_focus("option.new-password");
+    app.write("!");
+    wait("the password", || {
+        (field.value() == format!("{PASSWORD}!")).then_some(())
+    });
+    app.shot("password-written-light-en");
+    app.press(VK_BACK);
+    app.use_it("show.new-password");
+    wait("a password again", || field.is_password().then_some(()));
     assert!(!field.all_that_can_be_read().contains("Perch"));
     assert!(!app.tree().join("\n").contains("Perch"));
     let made = run(&app, &folder);

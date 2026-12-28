@@ -7,6 +7,7 @@
 //! pictures of the window in `target/tmp/windows-app`.
 #![cfg(windows)]
 
+mod again;
 mod ears;
 mod found;
 mod harness;
