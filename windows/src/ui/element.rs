@@ -344,6 +344,17 @@ impl Element {
         &self.name
     }
 
+    /// All that a sighted person reads here: the name, and the second line of a row.
+    pub fn spoken(&self) -> String {
+        match &self.content {
+            Content::Row {
+                detail: Some(detail),
+                ..
+            } => format!("{}, {detail}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
     /// The text that is drawn.
     pub fn written(&self) -> &str {
         match &self.content {

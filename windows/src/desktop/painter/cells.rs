@@ -71,7 +71,7 @@ impl Canvas<'_> {
         };
         let title = self
             .painter
-            .text_layout(&cell.title, TextStyle::Body, width, lines)?;
+            .drawn_layout(&cell.title, TextStyle::Body, width, lines)?;
         let mut measured = Default::default();
         // SAFETY: a place for the result.
         unsafe { title.GetMetrics(&mut measured)? };
@@ -128,7 +128,7 @@ impl Canvas<'_> {
                 let style = TextStyle::Caption;
                 let layout = self
                     .painter
-                    .text_layout(line, style, place.width, Lines::Two)?;
+                    .drawn_layout(line, style, place.width, Lines::Two)?;
                 self.layout(&layout, place.x, top, Align::Center, quiet)?;
             } else {
                 let at = rect(place.x, top, place.width, caption);

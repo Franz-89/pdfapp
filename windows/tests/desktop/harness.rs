@@ -482,7 +482,7 @@ impl App<'_> {
     // The keyboard and the mouse, as if a person used them.
 
     /// What is typed goes to the window in front: it must be ours.
-    fn come_to_front(&self) {
+    pub fn come_to_front(&self) {
         wait("our window in front", || self.is_in_front().then_some(()));
     }
 
@@ -505,6 +505,15 @@ impl App<'_> {
     pub fn press(&self, which: VIRTUAL_KEY) {
         self.come_to_front();
         send(&[key(which, 0, false), key(which, 0, true)]);
+    }
+
+    /// Holds a key down until it repeats.
+    pub fn hold(&self, which: VIRTUAL_KEY) {
+        self.come_to_front();
+        for _ in 0..5 {
+            send(&[key(which, 0, false)]);
+        }
+        send(&[key(which, 0, true)]);
     }
 
     pub fn press_with_shift(&self, which: VIRTUAL_KEY) {
@@ -572,6 +581,19 @@ impl App<'_> {
         at_middle();
     }
 
+    pub fn hover(&self, on: &Found) {
+        self.point_at(on);
+    }
+
+    /// Presses on an element, but another window takes the pointer before the button goes up.
+    pub fn click_that_is_interrupted(&self, on: &Found) {
+        self.point_at(on);
+        let before = self.settled();
+        let _held = HeldButton::press();
+        wait("a pressed look", || (self.client() != before).then_some(()));
+        unsafe { SendMessageW(self.window, WM_CAPTURECHANGED, None, None) };
+    }
+
     pub fn wheel(&self, on: &Found, steps: i32) {
         self.point_at(on);
         send(&[mouse(0, 0, steps * 120, MOUSEEVENTF_WHEEL)]);
@@ -602,11 +624,14 @@ impl App<'_> {
         self.settled();
     }
 
+    pub fn resize(&self, width: i32, height: i32) {
+        unsafe { SetWindowPos(self.window, None, 0, 0, width, height, SWP_NOZORDER) }.unwrap();
+        self.settled();
+    }
+
     /// As small as Windows lets it be.
     pub fn make_smallest(&self) {
-        unsafe { SetWindowPos(self.window, None, 0, 0, 100, 100, SWP_NOZORDER | SWP_NOMOVE) }
-            .unwrap();
-        self.settled();
+        self.resize(100, 100);
     }
 
     pub fn lose_device(&self) {

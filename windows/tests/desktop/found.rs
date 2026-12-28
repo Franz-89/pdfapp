@@ -1,6 +1,6 @@
 //! What can be asked to an element, and done with it.
 
-use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETTEXT};
@@ -13,6 +13,22 @@ impl Found {
     fn pattern<T: Interface>(&self, pattern: UIA_PATTERN_ID) -> T {
         unsafe { self.0.GetCurrentPatternAs(pattern) }
             .unwrap_or_else(|error| panic!("pattern {}: {error}", pattern.0))
+    }
+
+    /// The window of a field of Windows.
+    pub fn window(&self) -> HWND {
+        unsafe { self.0.CurrentNativeWindowHandle() }.unwrap()
+    }
+
+    pub fn expand(&self) {
+        let pattern: IUIAutomationExpandCollapsePattern = self.pattern(UIA_ExpandCollapsePatternId);
+        unsafe { pattern.Expand() }.unwrap();
+    }
+
+    pub fn scroll_to_percent(&self, percent: f64) {
+        let pattern: IUIAutomationScrollPattern = self.pattern(UIA_ScrollPatternId);
+        // The first is horizontal: leave it.
+        unsafe { pattern.SetScrollPercent(-1.0, percent) }.unwrap();
     }
 
     pub fn name(&self) -> String {

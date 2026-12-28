@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1HwndRenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -244,7 +244,7 @@ impl<'a> Canvas<'a> {
         let place = rect(place.x - 0.5, place.y, place.width + 1.0, place.height);
         let layout = self
             .painter
-            .text_layout(text, style, place.width, Lines::Any)?;
+            .drawn_layout(text, style, place.width, Lines::Any)?;
         let left = if align == Align::Start { 0.5 } else { 0.0 };
         self.layout(&layout, place.x + left, place.y, align, with)
     }
@@ -260,7 +260,7 @@ impl<'a> Canvas<'a> {
     ) -> Result<()> {
         let layout = self
             .painter
-            .text_layout(text, style, place.width, Lines::One)?;
+            .drawn_layout(text, style, place.width, Lines::One)?;
         let y = place.y + (place.height - self.metrics().line(style)) / 2.0;
         self.layout(&layout, place.x, y, align, with)
     }
@@ -287,7 +287,7 @@ impl<'a> Canvas<'a> {
                 Vector2 { X: x, Y: y },
                 layout,
                 &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
         Ok(())

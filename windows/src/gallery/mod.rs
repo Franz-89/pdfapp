@@ -21,6 +21,9 @@ pub struct Gallery {
     typed: String,
     done: f32,
     page: Option<usize>,
+    capitals: String,
+    /// How many things happened, and the last one.
+    heard: (usize, String),
 }
 
 impl Gallery {
@@ -33,6 +36,8 @@ impl Gallery {
             typed: String::new(),
             done: 0.2,
             page: None,
+            capitals: String::new(),
+            heard: (0, String::new()),
         }
     }
 
@@ -147,11 +152,37 @@ impl Gallery {
             Node::progress("progress.some", start, Some(0.4)),
             Node::progress("progress.all", start, Some(1.0)),
             Node::progress("progress.unknown", start, None),
-            Node::picture(Picture::Papers { is_open: false }, 96.0, 96.0),
+            Node::line(vec![
+                Node::picture(Picture::Papers { is_open: false }, 96.0, 96.0),
+                self.changing(),
+            ])
+            .spacing(24.0),
         ])
         .spacing(10.0)
         .padding([24.0; 4])
         .width(Length::Fill)
+    }
+
+    /// Fields that the app changes while a person uses them, and what the app hears.
+    fn changing(&self) -> Node {
+        let name = self.text("app.password");
+        // As when a password is shown.
+        let secret = if self.checked {
+            Node::edit("live.secret", name, self.typed.clone()).hint(self.text("app.search"))
+        } else {
+            Node::password("live.secret", name, Secret::new(self.typed.clone())).hint(name)
+        };
+        let (count, last) = &self.heard;
+        Node::column(vec![
+            Node::line(vec![
+                Node::edit("live.capitals", name, self.capitals.clone())
+                    .width(Length::Fixed(COLUMN)),
+                secret.width(Length::Fixed(COLUMN)),
+            ])
+            .spacing(8.0),
+            Node::text("live.heard", format!("{count} {last}"), TextStyle::Caption),
+        ])
+        .spacing(8.0)
     }
 
     fn live(&self) -> Node {
@@ -208,7 +239,12 @@ impl Gallery {
             Node::scroll(
                 "live.pages",
                 pages_name,
-                Node::list("live.list", pages_name, pages.collect()),
+                Node::column(vec![
+                    Node::edit("live.inside", self.text("app.password"), ""),
+                    Node::list("live.list", pages_name, pages.collect()),
+                ])
+                .spacing(8.0)
+                .width(Length::Fill),
             ),
         ];
         let children = children.into_iter().chain(more).collect();
@@ -238,6 +274,7 @@ impl App for Gallery {
     }
 
     fn handle(&mut self, event: Event) {
+        self.heard = (self.heard.0 + 1, format!("{event:?}"));
         let number = |id: &str| id.rsplit('.').next().and_then(|n| n.parse().ok());
         match event {
             Event::Pressed(id) if id.as_str() == "live.button" => {
@@ -250,7 +287,15 @@ impl App for Gallery {
             Event::Selected(id) if id.as_str().starts_with("live.page") => {
                 self.page = number(id.as_str());
             }
-            Event::Edited(id, text) if id.as_str() == "live.edit" => self.typed = text,
+            Event::Edited(id, text) if ["live.edit", "live.secret"].contains(&id.as_str()) => {
+                self.typed = text;
+            }
+            Event::PasswordEdited(id, text) if id.as_str() == "live.secret" => {
+                self.typed = text.reveal().to_owned();
+            }
+            Event::Edited(id, text) if id.as_str() == "live.capitals" => {
+                self.capitals = text.to_uppercase();
+            }
             Event::Picked(id, index) if id.as_str() == "live.combo" => self.tool = index,
             _ => {}
         }

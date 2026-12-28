@@ -21,7 +21,7 @@ use windows::core::HSTRING;
 
 #[cfg(debug_assertions)]
 use super::WM_LOSE_DEVICE;
-use super::keyboard::{held, key};
+use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_WAIT, WM_PERFORM,
     WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
@@ -169,9 +169,8 @@ impl Shell {
             // Alt alone looks for a menu bar, and without one the next key would be lost.
             WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => DONE,
             WM_KEYDOWN => {
-                let is_repeated = lparam.0 & (1 << 30) != 0;
                 let key = key(VIRTUAL_KEY(wparam.0 as u16))?;
-                if is_repeated && matches!(key, Key::Enter | Key::Space) {
+                if is_repeated(lparam) && matches!(key, Key::Enter | Key::Space) {
                     return DONE;
                 }
                 let is_used = self.view.borrow_mut().key_down(key, held());

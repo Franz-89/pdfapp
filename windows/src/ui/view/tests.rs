@@ -263,6 +263,192 @@ fn changes_are_told_once_and_only_when_there_are() {
     assert!(window.view.take_changes().is_empty());
 }
 
+/// A tree that a test changes as it likes.
+struct Any(Node);
+
+impl App for Any {
+    fn title(&self) -> String {
+        "Any".into()
+    }
+    fn view(&self) -> Node {
+        self.0.clone()
+    }
+    fn handle(&mut self, _: Event) {}
+}
+
+fn show(view: &mut View, node: Node) {
+    view.show(&Any(node), size(200.0, 100.0), &mut Typewriter);
+}
+
+#[test]
+fn every_kind_of_change_is_told() {
+    let tree = |name: &str, detail: &str, done: f32, chosen: bool| {
+        Node::column(vec![
+            Node::text("name", name, TextStyle::Body),
+            Node::row("row", "Row").detail(detail),
+            Node::progress("progress", "Progress", Some(done)),
+            Node::choice("side", "Side", [("left", "Left")], chosen.then_some(0)),
+        ])
+    };
+    let mut view = View::new();
+    let mut told = |node| {
+        show(&mut view, node);
+        view.take_changes()
+    };
+    told(tree("One", "Reading", 0.1, false));
+    assert_eq!(told(tree("One", "Reading", 0.1, false)), []);
+    assert_eq!(
+        told(tree("Two", "Reading", 0.1, false)),
+        [Change::Name("name".into())]
+    );
+    assert_eq!(
+        told(tree("Two", "Damaged", 0.1, false)),
+        [Change::Name("row".into())]
+    );
+    assert_eq!(
+        told(tree("Two", "Damaged", 0.2, false)),
+        [Change::Progress("progress".into())]
+    );
+    assert_eq!(
+        told(tree("Two", "Damaged", 0.2, true)),
+        [Change::Selected("left".into())]
+    );
+}
+
+#[test]
+fn a_row_that_goes_leaves_the_keyboard_to_its_neighbour() {
+    let rows = |ids: &[usize]| {
+        let rows = ids
+            .iter()
+            .map(|n| Node::row(format!("row{n}"), format!("Row {n}")))
+            .collect();
+        Node::column(vec![
+            Node::button("before", "Before", ButtonKind::Primary),
+            Node::scroll("area", "Rows", Node::list("rows", "Rows", rows)),
+            Node::button("after", "After", ButtonKind::Primary),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+    };
+    let mut ids: Vec<usize> = (0..50).collect();
+    let mut view = View::new();
+    show(&mut view, rows(&ids));
+    view.set_focus(&"row30".into());
+    let down = view.scrolled(&"area".into());
+    assert!(down > 0.0);
+    ids.retain(|id| *id != 30);
+    show(&mut view, rows(&ids));
+    assert_eq!(view.focus(), Some(&"row31".into()));
+    assert_eq!(view.scrolled(&"area".into()), down);
+
+    // The last one leaves it to the one before, and the only one to what follows the list.
+    view.set_focus(&"row49".into());
+    ids.retain(|id| *id != 49);
+    show(&mut view, rows(&ids));
+    assert_eq!(view.focus(), Some(&"row48".into()));
+    show(&mut view, rows(&[]));
+    assert_eq!(view.focus(), Some(&"after".into()));
+}
+
+#[test]
+fn nothing_in_a_disabled_area_can_be_used() {
+    let rows = Node::list("rows", "Rows", vec![Node::row("row", "Row")]);
+    let mut view = View::new();
+    show(&mut view, Node::scroll("area", "Rows", rows).enabled(false));
+    let at = view.item(&"row".into()).unwrap().rect.center();
+    view.pointer_down(at, Held::default());
+    view.pointer_up(at, Held::default());
+    assert!(view.take_events().is_empty());
+    assert!(view.stops().is_empty());
+}
+
+#[test]
+fn a_pointer_that_is_taken_away_uses_nothing() {
+    let mut window = Window::new(Form::default());
+    let at = window.view.item(&"check".into()).unwrap().rect.center();
+    window.view.pointer_down(at, Held::default());
+    window.view.pointer_cancelled();
+    assert!(!window.look("check").pressed);
+    window.view.pointer_up(at, Held::default());
+    assert!(window.settle().is_empty());
+
+    let area: Id = "area".into();
+    let bar = window
+        .view
+        .scroll_bar(window.view.item(&area).unwrap())
+        .unwrap();
+    window
+        .view
+        .pointer_down(bar.0.thumb.center(), Held::default());
+    window.view.pointer_cancelled();
+    window
+        .view
+        .pointer_moved(point(0.0, 5000.0), Held::default());
+    assert_eq!(window.view.scrolled(&area), 0.0);
+}
+
+#[test]
+fn what_is_disabled_while_pressed_is_not_used_when_it_comes_back() {
+    let mut window = Window::new(Form::default());
+    let at = window.view.item(&"start".into()).unwrap().rect.center();
+    window.view.pointer_down(at, Held::default());
+    for can_start in [false, true] {
+        window.app.can_start = can_start;
+        window.show();
+    }
+    assert!(!window.look("start").pressed);
+    window.view.pointer_up(at, Held::default());
+    assert!(window.settle().is_empty());
+}
+
+#[test]
+fn tab_with_space_held_down_uses_nothing() {
+    let mut window = Window::new(Form::default());
+    window.view.set_focus(&"check".into());
+    window.view.key_down(Key::Space, Held::default());
+    window.view.key_down(Key::Tab, Held::default());
+    assert!(!window.look("check").pressed);
+    window.view.key_up(Key::Space);
+    assert!(window.settle().is_empty());
+}
+
+/// An area of 100 with, inside, another that begins at 60 and is as tall as asked.
+fn area_in_area(inner: f32) -> View {
+    let long = Node::space(50.0, 1000.0);
+    let inside = Node::column(vec![
+        Node::space(10.0, 60.0),
+        Node::scroll("inner", "Inner", long).height(Length::Fixed(inner)),
+        Node::space(10.0, 60.0),
+    ])
+    .width(Length::Fill);
+    let mut view = View::new();
+    show(&mut view, Node::scroll("outer", "Outer", inside));
+    view
+}
+
+#[test]
+fn a_bar_that_is_out_of_sight_cannot_be_used() {
+    let mut view = area_in_area(80.0);
+    let inner = view.item(&"inner".into()).unwrap();
+    assert_eq!(inner.visible().bottom(), 100.0);
+    let (bar, _) = view.scroll_bar(inner).unwrap();
+    // The end of the bar is at 138, under the edge of the outer area.
+    let at = point(bar.track.center().x, 120.0);
+    assert!(bar.track.contains(at));
+    view.pointer_down(at, Held::default());
+    view.pointer_up(at, Held::default());
+    assert_eq!(view.scrolled(&"inner".into()), 0.0);
+}
+
+#[test]
+fn the_wheel_goes_to_the_area_that_can_move() {
+    let mut view = area_in_area(2000.0);
+    let inner = view.item(&"inner".into()).unwrap();
+    assert_eq!(inner.scroll_range(), 0.0);
+    view.wheel(point(20.0, 80.0), 30.0);
+    assert_eq!(view.scrolled(&"outer".into()), 30.0);
+}
+
 #[test]
 fn the_wheel_moves_what_is_under_it_and_stops_at_the_ends() {
     let mut window = Window::new(Form::default());

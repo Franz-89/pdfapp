@@ -46,7 +46,7 @@ pub fn announce(shell: &Window, changes: &[Change]) {
                 Change::Focus(None) | Change::Scrolled(_) => continue,
                 Change::Name(id) => {
                     let Some(element) = element(id) else { continue };
-                    let name = VARIANT::from(BSTR::from(element.name()));
+                    let name = VARIANT::from(BSTR::from(element.spoken()));
                     changed(id, UIA_NamePropertyId, VARIANT::default(), name)
                 }
                 Change::Enabled(id) => {

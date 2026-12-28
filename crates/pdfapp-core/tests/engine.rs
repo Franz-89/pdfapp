@@ -373,6 +373,63 @@ fn a_shared_document_succeeds_or_fails_as_a_whole() {
     assert_eq!(desk.names().len(), 42);
 }
 
+/// Two workers for jobs, and a short time for each page.
+fn impatient_engine() -> Engine {
+    Engine::new(EngineConfig {
+        max_workers: Some(3),
+        lang: Lang::En,
+        page_timeout: Duration::from_millis(1500),
+        ..EngineConfig::new(fake_worker())
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_page_that_never_ends_fails_only_its_file() {
+    let desk = Desk::new(&["stuck.pdf", "b.pdf"]);
+    let engine = impatient_engine();
+    let started = Instant::now();
+    // Twelve pages, shared by two workers: the second is the one that gets stuck.
+    fs::write(desk.at("stuck.pdf"), "12").unwrap();
+    let spec = desk.job(ToolId::PdfToImages, &["stuck.pdf", "b.pdf"]);
+    let (files, cancelled) = events(&engine, spec);
+    assert!(!cancelled);
+    assert!(started.elapsed() < Duration::from_secs(60));
+
+    let stuck = outcome(&files, &desk.at("stuck.pdf"));
+    let error = stuck.error.as_ref().unwrap();
+    assert_eq!(error.code, ErrorCode::PageTimedOut);
+    assert_eq!(error.args, ["8"]);
+    assert!(error.message(Lang::En).starts_with("Page 8 "));
+    assert_eq!(stuck.outputs, Vec::<PathBuf>::new());
+
+    assert_eq!(outcome(&files, &desk.at("b.pdf")).outputs.len(), 40);
+    // The two originals and the pages of the other: nothing temporary.
+    assert_eq!(desk.names().len(), 42);
+    // The pool still works.
+    let (files, _) = events(&engine, desk.job(ToolId::Rotate, &["b.pdf"]));
+    assert_eq!(files[0].error, None);
+}
+
+#[test]
+fn the_time_is_for_each_page_and_only_for_pages() {
+    let desk = Desk::new(&["steady.pdf", "late.pdf", "silent.pdf"]);
+    let engine = impatient_engine();
+    // In all, much longer than the time of one page.
+    fs::write(desk.at("steady.pdf"), "7").unwrap();
+    fs::write(desk.at("late.pdf"), "3").unwrap();
+    for (tool, file) in [
+        (ToolId::PdfToImages, "steady.pdf"),
+        // Opening a large document comes before the first page.
+        (ToolId::PdfToImages, "late.pdf"),
+        // Draws nothing.
+        (ToolId::Rotate, "silent.pdf"),
+    ] {
+        let (files, _) = events(&engine, desk.job(tool, &[file]));
+        assert_eq!(files[0].error, None, "{file}");
+    }
+}
+
 #[test]
 fn a_wrong_request_is_refused_before_starting() {
     let desk = Desk::new(&["a.pdf"]);

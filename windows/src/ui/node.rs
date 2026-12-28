@@ -311,8 +311,20 @@ impl Node {
     }
 
     fn each_inside(mut self, change: impl Fn(Node) -> Node) -> Node {
-        if let Kind::Stack(_, children) | Kind::Layers(children) = &mut self.kind {
-            *children = std::mem::take(children).into_iter().map(change).collect();
+        match &mut self.kind {
+            Kind::Stack(_, children) | Kind::Layers(children) => {
+                *children = std::mem::take(children).into_iter().map(change).collect();
+            }
+            Kind::Scroll(child) => {
+                let inside = std::mem::replace(&mut **child, Node::column(Vec::new()));
+                **child = change(inside);
+            }
+            Kind::Cell(buttons) => {
+                let all = std::mem::take(buttons).into_iter();
+                *buttons = all.map(|(slot, node)| (slot, change(node))).collect();
+            }
+            // What is in a grid is asked for later.
+            Kind::Leaf | Kind::Picture(..) | Kind::Grid => {}
         }
         self
     }

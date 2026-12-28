@@ -1,5 +1,7 @@
 //! Where the keyboard is, and what the keys do.
 
+use std::collections::HashMap;
+
 use super::{Change, Key, View};
 use crate::ui::app::{Event, Held};
 use crate::ui::element::{Content, Element, Id};
@@ -39,6 +41,8 @@ impl View {
     pub fn stops(&self) -> Vec<Id> {
         let mut stops = Vec::new();
         let mut grid_end = 0;
+        // Looked for once in each list: a list can be long.
+        let mut entrances: HashMap<usize, Option<Id>> = HashMap::new();
         for (index, item) in self.items.iter().enumerate() {
             let Some(element) = item.element() else {
                 continue;
@@ -53,7 +57,12 @@ impl View {
             }
             let group = self.group_of(index);
             let is_stop = match group {
-                Some(group) => self.entrance(group).as_ref() == Some(element.id()),
+                Some(group) => {
+                    let entrance = entrances
+                        .entry(group)
+                        .or_insert_with(|| self.entrance(group));
+                    entrance.as_ref() == Some(element.id())
+                }
                 None => element.is_control() || self.is_scroll_stop(index),
             };
             if is_stop {

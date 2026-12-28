@@ -140,6 +140,10 @@ pub struct ToolSpec {
     /// When this holds, the pages of one file are divided among several workers, and each run
     /// sees only its share (`RunCx::page_span` in the engine).
     pub parallel_pages: Option<When>,
+    /// When this holds, the tool draws pages, which may never end: it reports its progress
+    /// before the first page and after each one (`RunCx::progress` in the engine), and a job
+    /// waits only so long for the next (`EngineConfig::page_timeout`).
+    pub draws_pages: Option<When>,
     pub options: &'static [OptionSpec],
 }
 
@@ -228,6 +232,7 @@ const fn per_file(id: ToolId, options: &'static [OptionSpec]) -> ToolSpec {
         max_files: None,
         grouping: Grouping::PerFile,
         parallel_pages: None,
+        draws_pages: None,
         options,
     }
 }
@@ -308,6 +313,10 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         parallel_pages: Some(When {
+            key: "mode",
+            value: "pages",
+        }),
+        draws_pages: Some(When {
             key: "mode",
             value: "pages",
         }),
@@ -397,7 +406,10 @@ mod tests {
                 }
             }
             let conditions = spec.options.iter().filter_map(|option| option.when);
-            for when in conditions.chain(spec.parallel_pages) {
+            for when in conditions
+                .chain(spec.parallel_pages)
+                .chain(spec.draws_pages)
+            {
                 let Some(OptionKind::Choice { values, .. }) =
                     spec.option(when.key).map(|option| option.kind)
                 else {

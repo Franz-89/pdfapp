@@ -1,7 +1,7 @@
 //! The controls of Windows among the elements drawn here: text fields, password fields and
 //! drop-down lists. Writing, correcting, foreign keyboards and passwords work as everywhere.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -12,19 +12,20 @@ use windows::Win32::Graphics::Gdi::{
     SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETSEL, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS,
-    ODS_SELECTED, SetWindowTheme,
+    COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL,
+    GetComboBoxInfo, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS, ODS_SELECTED, SetWindowTheme,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL,
-    CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW,
-    DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_GETFONT, WM_KILLFOCUS,
-    WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
-    WS_VSCROLL,
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
+    CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
+    CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
+    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetParent, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING, LB_SETCURSEL, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND,
+    WM_GETFONT, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
+    WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -72,7 +73,7 @@ impl Wanted {
 struct Over {
     /// The grey text of an empty field. The one that Windows can write has a grey of its own,
     /// which cannot be read in the dark theme.
-    hint: Vec<u16>,
+    hint: RefCell<Vec<u16>>,
     hint_color: Cell<COLORREF>,
     /// What is in a password field is drawn as it is while the keyboard is elsewhere. For
     /// Windows and for the other programs the field stays one with a password: they never get
@@ -147,7 +148,7 @@ impl Natives {
         font: &HSTRING,
     ) -> Result<()> {
         self.all.retain(|native| {
-            let stays = wanted.all.iter().any(|wanted| wanted.id == native.id);
+            let stays = wanted.all.iter().any(|wanted| native.can_be(wanted));
             if !stays {
                 // SAFETY: a window of ours, on its thread.
                 unsafe {
@@ -182,10 +183,14 @@ impl Natives {
             };
             let native = &mut self.all[index];
             native.color(wanted, palette);
+            native.suggest(wanted);
             if known.is_none() || is_restyled {
                 native.dress(style, self.font);
             }
             native.fill(wanted);
+            if known.is_none() && !native.is_combo {
+                native.go_to_end();
+            }
             native.place(wanted, scale);
         }
         if old_font != self.font && !old_font.is_invalid() {
@@ -263,21 +268,30 @@ impl Native {
                 None,
             )?
         };
-        let hint = match &wanted.content {
-            Content::Edit { hint, .. } | Content::Password { hint, .. } => hint.as_str(),
-            _ => "",
-        };
         let over = Box::new(Over {
-            hint: hint.encode_utf16().collect(),
+            hint: RefCell::default(),
             hint_color: Cell::default(),
             is_shown: Cell::new(false),
             text_color: Cell::default(),
             back_color: Cell::default(),
         });
-        if !is_combo {
-            let over = std::ptr::from_ref::<Over>(&over) as usize;
-            // SAFETY: what is written is in a box that is dropped after the window.
-            let _ = unsafe { SetWindowSubclass(window, Some(field_procedure), 0, over) };
+        // SAFETY: what is written over is in a box that is dropped after the window. The list of
+        // a drop-down goes with it.
+        unsafe {
+            if is_combo {
+                let combo = window.0 as usize;
+                let _ = SetWindowSubclass(window, Some(choice_procedure), 0, combo);
+                let mut parts = COMBOBOXINFO {
+                    cbSize: size_of::<COMBOBOXINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetComboBoxInfo(window, &mut parts).is_ok() {
+                    let _ = SetWindowSubclass(parts.hwndList, Some(choice_procedure), 0, combo);
+                }
+            } else {
+                let over = std::ptr::from_ref::<Over>(&over) as usize;
+                let _ = SetWindowSubclass(window, Some(field_procedure), 0, over);
+            }
         }
         Ok(Native {
             id: wanted.id.clone(),
@@ -289,6 +303,62 @@ impl Native {
             over,
             place: None,
         })
+    }
+
+    /// Whether the window is of the right kind: a password field cannot become a plain one.
+    fn can_be(&self, wanted: &Wanted) -> bool {
+        self.id == wanted.id
+            && self.is_combo == matches!(wanted.content, Content::Combo { .. })
+            && self.is_password == matches!(wanted.content, Content::Password { .. })
+    }
+
+    fn suggest(&self, wanted: &Wanted) {
+        if let Content::Edit { hint, .. } | Content::Password { hint, .. } = &wanted.content {
+            let hint: Vec<u16> = hint.encode_utf16().collect();
+            if *self.over.hint.borrow() != hint {
+                self.over.hint.replace(hint);
+                // SAFETY: a window of ours.
+                let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
+            }
+        }
+    }
+
+    /// Changes the text of a field. Who is writing goes on from the same place, which is
+    /// counted from the end: the app may have added something before it.
+    fn write(&self, text: &str) {
+        // SAFETY: a window of ours, with places for the results. Windows copies the text.
+        unsafe {
+            let (mut start, mut end) = (0u32, 0u32);
+            SendMessageW(
+                self.window,
+                EM_GETSEL,
+                Some(WPARAM(&raw mut start as usize)),
+                Some(LPARAM(&raw mut end as isize)),
+            );
+            let old = GetWindowTextLengthW(self.window) as usize;
+            let _ = SetWindowTextW(self.window, &HSTRING::from(text));
+            if GetFocus() == self.window {
+                let new = GetWindowTextLengthW(self.window) as usize;
+                let moved = |at: u32| (new + at as usize).saturating_sub(old).min(new);
+                SendMessageW(
+                    self.window,
+                    EM_SETSEL,
+                    Some(WPARAM(moved(start))),
+                    Some(LPARAM(moved(end) as isize)),
+                );
+                SendMessageW(self.window, EM_SCROLLCARET, None, None);
+            }
+        }
+    }
+
+    /// Who shows a password while writing it goes on from its end.
+    fn go_to_end(&self) {
+        // SAFETY: a window of ours.
+        unsafe {
+            let end = GetWindowTextLengthW(self.window) as usize;
+            let (from, to) = (WPARAM(end), LPARAM(end as isize));
+            SendMessageW(self.window, EM_SETSEL, Some(from), Some(to));
+        }
     }
 
     fn color(&self, wanted: &Wanted, palette: &Palette) {
@@ -336,9 +406,11 @@ impl Native {
             let _ = unsafe { EnableWindow(self.window, wanted.is_enabled) };
         }
         match &wanted.content {
-            Content::Edit { text, .. } => self.write(text),
+            Content::Edit { text, .. } if *text != text_of(self.window) => self.write(text),
             Content::Password { text, is_shown, .. } => {
-                self.write(text.reveal());
+                if text.reveal() != text_of(self.window) {
+                    self.write(text.reveal());
+                }
                 if self.over.is_shown.replace(*is_shown) != *is_shown {
                     // SAFETY: a window of ours.
                     let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
@@ -373,22 +445,6 @@ impl Native {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn write(&self, text: &str) {
-        if text != text_of(self.window) {
-            // SAFETY: Windows copies the text. The caret goes to the end, as after typing.
-            unsafe {
-                let _ = SetWindowTextW(self.window, &HSTRING::from(text));
-                let end = text.encode_utf16().count();
-                SendMessageW(
-                    self.window,
-                    EM_SETSEL,
-                    Some(WPARAM(end)),
-                    Some(LPARAM(end as isize)),
-                );
-            }
         }
     }
 
@@ -490,8 +546,9 @@ unsafe extern "system" fn field_procedure(
         let result = DefSubclassProc(window, message, wparam, lparam);
         let over = &*(over as *const Over);
         match message {
-            WM_PAINT if GetWindowTextLengthW(window) == 0 && !over.hint.is_empty() => {
-                write_over(window, &mut over.hint.clone(), over.hint_color.get(), None);
+            WM_PAINT if GetWindowTextLengthW(window) == 0 => {
+                let mut hint = over.hint.borrow().clone();
+                write_over(window, &mut hint, over.hint_color.get(), None);
             }
             // With the keyboard in the field the caret would be in the wrong place.
             WM_PAINT if over.is_shown.get() && GetFocus() != window => {
@@ -511,6 +568,10 @@ unsafe extern "system" fn field_procedure(
 /// # Safety
 /// `window` must be a field of ours, on its thread.
 unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: Option<COLORREF>) {
+    // Windows would read a text of no letters all the same.
+    if text.is_empty() {
+        return;
+    }
     // SAFETY: the context, the font and the caret are put back, and the brush is deleted.
     unsafe {
         let _ = HideCaret(Some(window));
@@ -531,6 +592,57 @@ unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: Opti
         SelectObject(context, old);
         ReleaseDC(Some(window), context);
         let _ = ShowCaret(Some(window));
+    }
+}
+
+/// For a drop-down list and for the list that it opens.
+///
+/// The wheel over a closed one is for what is around it: it must not change a choice that
+/// nobody is looking at. And Windows says nothing of a choice made by a program: those are
+/// made by screen readers and by dictation, so the window is told as if a person had chosen.
+///
+/// # Safety
+/// Called by Windows. `combo` is the window of the drop-down list.
+unsafe extern "system" fn choice_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    combo: usize,
+) -> LRESULT {
+    let combo = HWND(combo as *mut _);
+    // SAFETY: messages between windows of ours.
+    unsafe {
+        let parent = GetParent(combo).unwrap_or_default();
+        match message {
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(window, Some(choice_procedure), id);
+            }
+            WM_MOUSEWHEEL
+                if window == combo
+                    && SendMessageW(combo, CB_GETDROPPEDSTATE, None, None).0 == 0 =>
+            {
+                return SendMessageW(parent, message, Some(wparam), Some(lparam));
+            }
+            _ => {}
+        }
+        let result = DefSubclassProc(window, message, wparam, lparam);
+        let is_choice = if window == combo {
+            matches!(message, CB_SETCURSEL | CB_SELECTSTRING)
+        } else {
+            matches!(message, LB_SETCURSEL | LB_SELECTSTRING)
+        };
+        if is_choice {
+            let code = WPARAM((CBN_SELCHANGE as usize) << 16);
+            SendMessageW(
+                parent,
+                WM_COMMAND,
+                Some(code),
+                Some(LPARAM(combo.0 as isize)),
+            );
+        }
+        result
     }
 }
 

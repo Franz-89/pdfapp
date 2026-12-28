@@ -347,6 +347,7 @@ impl Shell {
             let mut app = self.app.borrow_mut();
             app.fit(room);
             let mut painter = self.painter.borrow_mut();
+            painter.start_round();
             let mut view = self.view.borrow_mut();
             view.show(&**app, room.size, &mut *painter);
             for (grid, seen, side) in view.in_sight() {

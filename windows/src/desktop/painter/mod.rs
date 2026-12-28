@@ -27,6 +27,7 @@ use windows_numerics::Matrix3x2;
 
 use crate::ui::layout::metrics::{FIELD_PADDING, ICON_GAP, Metrics};
 use crate::ui::palette::rgb;
+use crate::ui::recent::Recent;
 use crate::ui::{Color, Measure, Palette, Rect, Size, TextStyle, View, rect, size};
 use canvas::Canvas;
 use pictures::Pictures;
@@ -102,13 +103,25 @@ enum Lines {
     Two,
 }
 
+impl LayoutKey {
+    fn new(text: &str, style: TextStyle, room: f32, lines: Lines) -> LayoutKey {
+        LayoutKey {
+            text: text.to_owned(),
+            style,
+            room: room.to_bits(),
+            lines,
+        }
+    }
+}
+
 pub struct Painter {
     factory: ID2D1Factory,
     texts: IDWriteFactory,
     fonts: Fonts,
     metrics: Metrics,
     formats: HashMap<TextStyle, IDWriteTextFormat>,
-    layouts: HashMap<LayoutKey, IDWriteTextLayout>,
+    layouts: Recent<LayoutKey, IDWriteTextLayout>,
+    sizes: Recent<LayoutKey, Size>,
     shapes: Shapes,
     device: Option<Device>,
     /// Pretends that the device was lost at the next drawing.
@@ -144,7 +157,8 @@ impl Painter {
             texts,
             metrics: Metrics::default(),
             formats: HashMap::new(),
-            layouts: HashMap::new(),
+            layouts: Recent::default(),
+            sizes: Recent::default(),
             device: None,
             #[cfg(debug_assertions)]
             lose_device: false,
@@ -156,7 +170,8 @@ impl Painter {
     /// The person wants larger texts, or smaller.
     pub fn set_text_scale(&mut self, text_scale: f32) -> Result<()> {
         self.metrics = Metrics { text_scale };
-        self.layouts.clear();
+        self.layouts = Recent::default();
+        self.sizes = Recent::default();
         for style in TextStyle::ALL {
             let weight = match style {
                 TextStyle::Large => DWRITE_FONT_WEIGHT_SEMI_LIGHT,
@@ -183,41 +198,33 @@ impl Painter {
         Ok(())
     }
 
+    /// The window is laid out again: the texts that the last times did not need are forgotten.
+    pub fn start_round(&mut self) {
+        self.sizes.turn();
+    }
+
     pub fn fonts(&self) -> &Fonts {
         &self.fonts
     }
 
     fn text_layout(
-        &mut self,
+        &self,
         text: &str,
         style: TextStyle,
         room: f32,
         lines: Lines,
     ) -> Result<IDWriteTextLayout> {
-        const MOST: usize = 4000;
         const NO_LIMIT: f32 = 100_000.0;
         let room = room.clamp(0.0, NO_LIMIT);
-        let key = LayoutKey {
-            text: text.to_owned(),
-            style,
-            room: room.to_bits(),
-            lines,
+        let height = match lines {
+            // A little less than a third line needs.
+            Lines::Two => self.metrics.line(style) * 2.5,
+            _ => NO_LIMIT,
         };
-        if let Some(layout) = self.layouts.get(&key) {
-            return Ok(layout.clone());
-        }
-        if self.layouts.len() >= MOST {
-            self.layouts.clear();
-        }
         let units: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: calls to DirectWrite with valid arguments.
-        let layout = unsafe {
+        unsafe {
             let format = &self.formats[&style];
-            let height = match lines {
-                // A little less than a third line needs.
-                Lines::Two => self.metrics.line(style) * 2.5,
-                _ => NO_LIMIT,
-            };
             let layout = self.texts.CreateTextLayout(&units, format, room, height)?;
             if lines == Lines::One {
                 layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -230,9 +237,29 @@ impl Painter {
                 };
                 layout.SetTrimming(&trimming, &sign)?;
             }
-            layout
-        };
-        self.layouts.insert(key, layout.clone());
+            Ok(layout)
+        }
+    }
+
+    /// The same, for drawing: most texts are drawn again and again.
+    fn drawn_layout(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        room: f32,
+        lines: Lines,
+    ) -> Result<IDWriteTextLayout> {
+        /// More than fit in a window.
+        const MANY: usize = 1000;
+        let key = LayoutKey::new(text, style, room, lines);
+        if let Some(layout) = self.layouts.get(&key) {
+            return Ok(layout);
+        }
+        let layout = self.text_layout(text, style, room, lines)?;
+        if self.layouts.used() >= MANY {
+            self.layouts.turn();
+        }
+        self.layouts.put(key, layout.clone());
         Ok(layout)
     }
 
@@ -317,6 +344,10 @@ impl Painter {
 
 impl Measure for Painter {
     fn text(&mut self, text: &str, style: TextStyle, room: f32) -> Size {
+        let key = LayoutKey::new(text, style, room, Lines::Any);
+        if let Some(size) = self.sizes.get(&key) {
+            return size;
+        }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         let measured = self
             .text_layout(text, style, room, Lines::Any)
@@ -326,7 +357,9 @@ impl Measure for Painter {
             return size(0.0, self.metrics.line(style));
         }
         // Rounded up: a hair less than its width would break the line in two.
-        size(metrics.width.ceil(), metrics.height.ceil())
+        let size = size(metrics.width.ceil(), metrics.height.ceil());
+        self.sizes.put(key, size);
+        size
     }
 
     fn metrics(&self) -> Metrics {

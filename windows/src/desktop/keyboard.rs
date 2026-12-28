@@ -1,6 +1,6 @@
 //! The keys, and what happens in the fields of Windows.
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
     VK_F12, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{Shell, native};
-use crate::ui::{Event, Held, Key, Shortcut, ShortcutKey};
+use crate::ui::{Content, Element, Event, Held, Key, Shortcut, ShortcutKey};
 
 impl Shell {
     /// Before Windows gives a message to a window: the keys that do something wherever the
@@ -44,7 +44,11 @@ impl Shell {
             return false;
         }
         match which {
-            VK_RETURN => self.change(|view| view.tell(Event::Submitted(id))),
+            VK_RETURN => {
+                if !is_repeated(message.lParam) {
+                    self.change(|view| view.tell(Event::Submitted(id)));
+                }
+            }
             VK_UP | VK_DOWN => self.change(|view| view.tell(Event::Stepped(id, which == VK_UP))),
             _ => return false,
         }
@@ -99,7 +103,9 @@ impl Shell {
                 self.change(|view| view.tell(event));
             }
             (true, CBN_SELCHANGE) => {
-                if let Some(index) = native::picked(field) {
+                // The same choice can be told twice: by Windows and by `choice_procedure`.
+                let known = self.view.borrow().element(&id).and_then(chosen);
+                if let Some(index) = native::picked(field).filter(|index| known != Some(*index)) {
                     self.change(|view| view.tell(Event::Picked(id, index)));
                 }
             }
@@ -120,6 +126,19 @@ impl Shell {
             self.redraw();
         }
     }
+}
+
+/// The line of a drop-down list that the app has chosen.
+fn chosen(element: &Element) -> Option<usize> {
+    match element.content() {
+        Content::Combo { selected, .. } => *selected,
+        _ => None,
+    }
+}
+
+/// The key is held down, and this is not the first time that it is told.
+pub(super) fn is_repeated(lparam: LPARAM) -> bool {
+    lparam.0 & (1 << 30) != 0
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {

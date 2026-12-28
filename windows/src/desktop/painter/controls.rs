@@ -212,9 +212,10 @@ impl Canvas<'_> {
             self.icon(Icon::Down, at, arrow, ink)?;
         }
         let words = rect(
-            place.x + before,
+            // Snapping can take a part of a pixel away, which must not cut a text that fits.
+            place.x + before - 0.5,
             place.y,
-            (place.width - before - after).max(0.0),
+            (place.width - before - after + 1.0).max(0.0),
             place.height,
         );
         let align = if button.icon.is_some() || button.has_menu {

@@ -141,7 +141,7 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             let can_scroll = element.scrolls();
             (element.clone(), can_scroll, up.is_some())
         })?;
-        if element.is_native() {
+        if element.is_native() && pattern != UIA_ScrollItemPatternId {
             return nothing();
         }
         let content = element.content();
@@ -185,13 +185,18 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             let text = |text: &str| VARIANT::from(BSTR::from(text));
             // What every element has, the fields of Windows too.
             match property {
-                UIA_NamePropertyId => return text(element.name()),
+                UIA_NamePropertyId => return text(&element.spoken()),
                 UIA_AutomationIdPropertyId => return text(self.id.as_str()),
                 UIA_HelpTextPropertyId => {
                     // The tip of a button only repeats its name.
                     let is_cell = matches!(element.content(), Content::Cell(_));
                     let help = element.help().or(element.tip().filter(|_| is_cell));
                     return help.map_or_else(VARIANT::default, text);
+                }
+                // Windows does not know that a field has scrolled away.
+                UIA_IsOffscreenPropertyId => {
+                    let is_hidden = |item: &Item| item.visible().is_empty();
+                    return VARIANT::from(view.item(&self.id).is_none_or(is_hidden));
                 }
                 _ if element.is_native() => return VARIANT::default(),
                 _ => {}
@@ -203,10 +208,6 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                 UIA_IsKeyboardFocusablePropertyId => VARIANT::from(view.can_focus(&self.id)),
                 UIA_HasKeyboardFocusPropertyId => {
                     VARIANT::from(active && view.focus() == Some(&self.id))
-                }
-                UIA_IsOffscreenPropertyId => {
-                    let is_hidden = |item: &Item| item.visible().is_empty();
-                    VARIANT::from(view.item(&self.id).is_none_or(is_hidden))
                 }
                 UIA_IsDialogPropertyId => VARIANT::from(element.role() == Role::Dialog),
                 UIA_HeadingLevelPropertyId if element.role() == Role::Heading => {

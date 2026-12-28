@@ -24,6 +24,18 @@ type Requests = std::process::ChildStdin;
 
 type Answer = io::Result<(Response, Vec<u8>)>;
 
+/// How long to wait for a worker.
+#[derive(Clone, Copy)]
+pub enum Limit {
+    /// For ever: whoever waits can cancel.
+    None,
+    /// For the answer.
+    Answer(Duration),
+    /// For each step of the progress, from the first one that the worker reports to the last.
+    /// What comes before and after has no limit, because it can take long on a large file.
+    Step(Duration),
+}
+
 pub struct Worker {
     process: Process,
     requests: Requests,
@@ -75,18 +87,22 @@ impl Worker {
     pub fn ask(
         &mut self,
         request: &Request,
-        limit: Option<Duration>,
+        limit: Limit,
         mut on_progress: impl FnMut(u32, u32),
     ) -> Result<(Response, Vec<u8>), Broken> {
         protocol::write_frame(&mut self.requests, request, &[]).map_err(|_| self.crashed())?;
+        let mut wait = match limit {
+            Limit::Answer(limit) => Some(limit),
+            Limit::None | Limit::Step(_) => None,
+        };
         loop {
-            let answer = match limit {
+            let answer = match wait {
                 None => self.answers.recv().map_err(|_| self.crashed())?,
                 Some(limit) => self.answers.recv_timeout(limit).map_err(|error| {
                     if error == RecvTimeoutError::Timeout {
                         Broken(PdfError::new(
                             ErrorCode::TimedOut,
-                            format!("no answer in {limit:?}"),
+                            format!("nothing from the worker in {limit:?}"),
                         ))
                     } else {
                         self.crashed()
@@ -94,7 +110,12 @@ impl Worker {
                 })?,
             };
             match answer {
-                Ok((Response::Progress { done, total }, _)) => on_progress(done, total),
+                Ok((Response::Progress { done, total }, _)) => {
+                    if let Limit::Step(step) = limit {
+                        wait = (done < total).then_some(step);
+                    }
+                    on_progress(done, total);
+                }
                 Ok(answer) => return Ok(answer),
                 Err(error) => {
                     return Err(Broken(PdfError::internal(format!(

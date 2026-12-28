@@ -112,7 +112,6 @@ impl View {
         let items = layout(app.view(), window, asks);
         debug_assert_eq!(repeated(&items), None, "two elements with the same id");
 
-        let stops = self.stops();
         let had_dialog = self.has_dialog();
         let old = std::mem::replace(&mut self.items, items);
         self.compare(&old);
@@ -137,12 +136,12 @@ impl View {
         {
             self.drag = None;
         }
-        self.keep_focus(had_dialog, &stops);
+        self.keep_focus(had_dialog, old);
         self.redraw = true;
     }
 
     /// What had the keyboard may be gone, or under a dialog.
-    fn keep_focus(&mut self, had_dialog: bool, stops: &[Id]) {
+    fn keep_focus(&mut self, had_dialog: bool, old: Vec<Item>) {
         let has_dialog = self.has_dialog();
         if has_dialog && !had_dialog {
             self.before_dialog = self.focus.clone();
@@ -167,7 +166,6 @@ impl View {
             }
             return;
         }
-        // To the one that took its place, not back to the beginning.
         let in_grid = focus.as_cell().and_then(|(grid, _)| {
             let keys = &self.element(&grid)?.as_grid()?.keys;
             let last = keys.len().checked_sub(1)?;
@@ -175,13 +173,36 @@ impl View {
         });
         let next = in_grid
             .filter(|id| self.can_focus(id))
-            .or_else(|| self.first_place())
-            .or_else(|| {
-                let place = stops.iter().position(|id| *id == focus).unwrap_or(0);
-                let now = self.stops();
-                now.get(place.min(now.len().saturating_sub(1))).cloned()
-            });
+            .or_else(|| self.heir(&focus, old));
         self.move_focus(next, self.by_keyboard);
+    }
+
+    /// Who gets the keyboard from an element that is gone or disabled: the next one in the same
+    /// list, or the one before; without a list, the one that the app has chosen for this, or
+    /// the one that took its place.
+    fn heir(&mut self, focus: &Id, old: Vec<Item>) -> Option<Id> {
+        let new = std::mem::replace(&mut self.items, old);
+        let index = self.index(focus);
+        let group = index.and_then(|index| self.group_of(index));
+        let near: Vec<Id> = group.map_or_else(Vec::new, |group| {
+            let ids = self.children(self.items[group].element().map(Element::id));
+            let at = ids.iter().position(|id| *id == focus).unwrap_or(0);
+            let (before, after) = ids.split_at(at);
+            let near = after.iter().chain(before.iter().rev());
+            near.map(|id| (*id).clone()).collect()
+        });
+        let stops = self.stops();
+        self.items = new;
+
+        if let Some(id) = near.into_iter().find(|id| self.can_focus(id)) {
+            return Some(id);
+        }
+        if let Some(id) = self.first_place() {
+            return Some(id);
+        }
+        let place = stops.iter().position(|id| id == focus).unwrap_or(0);
+        let now = self.stops();
+        now.get(place.min(now.len().saturating_sub(1))).cloned()
     }
 
     /// Where the app wants the keyboard when what had it is gone.
@@ -246,7 +267,7 @@ impl View {
                 continue;
             };
             let id = || element.id().clone();
-            if was.name() != element.name() {
+            if was.spoken() != element.spoken() {
                 self.changes.push(Change::Name(id()));
             }
             if was.is_enabled() != element.is_enabled() {
