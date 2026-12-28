@@ -139,6 +139,15 @@ fn pages_move_by_a_row_or_where_they_are_dropped() {
 }
 
 #[test]
+fn a_page_says_where_it_was() {
+    let mut bench = open(ToolId::Organize, &[("a.pdf", 1200)]);
+    act(&mut bench, PageCommand::Delete, &[0]);
+    let page = bench.desk.page(1198).unwrap();
+    assert_eq!(page.detail, Some(text("app.pages.was", &["1200"])));
+    assert!(page.label.ends_with(&text("app.pages.was", &["1,200"])));
+}
+
+#[test]
 fn pages_of_another_file_go_where_asked() {
     let mut bench = open(ToolId::Organize, &[("a.pdf", 3)]);
     let new = ("new.pdf".to_owned(), document(2));

@@ -273,8 +273,9 @@ impl Desk {
             let origin = self.text("app.pages.origin", &[&own_number, &name]);
             (Some(format!("{stem} · {}", page.page + 1)), Some(origin))
         } else if page.page as usize != index {
-            let was = self.text("app.pages.was", &[&own_number]);
-            (Some(was.clone()), Some(was))
+            // To read, without separators like the number above it; to hear, with them.
+            let was = |number: &str| Some(self.text("app.pages.was", &[number]));
+            (was(&(page.page + 1).to_string()), was(&own_number))
         } else {
             (None, None)
         };
