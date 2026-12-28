@@ -620,6 +620,7 @@ fn impatient_and_shaky_clicks_on_start() {
         ("three clicks", 120, 3, 0),
         ("four clicks", 150, 4, 0),
         ("two clicks, the hand moves 8 pixels", 150, 2, 8),
+        ("two clicks, the hand moves 3 pixels", 150, 2, 3),
         ("two clicks 600 ms apart", 600, 2, 0),
     ] {
         let folder = Folder::new();
@@ -884,7 +885,7 @@ fn who_types_fast_and_who_uses_a_screen_reader() {
     app.press(VK_RETURN);
     pause(3000);
     println!("REVIEW password typed at once with Enter: {}", panel(&app));
-    let _ = app;
+    drop(app);
 
     // A screen reader uses the button at once.
     let folder = Folder::new();
