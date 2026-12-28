@@ -12,9 +12,8 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS,
-    EM_SETPASSWORDCHAR, EM_SETSEL, GetComboBoxInfo, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS,
-    ODS_SELECTED, SetWindowTheme,
+    COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL,
+    GetComboBoxInfo, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS, ODS_SELECTED, SetWindowTheme,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -22,12 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
     CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CS_PARENTDC, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
-    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GWL_STYLE, GetClassLongPtrW,
-    GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, HideCaret, LB_SELECTSTRING, LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS,
-    SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND, WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
+    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GetClassLongPtrW, GetClientRect,
+    GetParent, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING,
+    LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW,
+    SetClassLongPtrW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND,
+    WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -83,13 +82,15 @@ struct Native {
     id: Id,
     window: HWND,
     is_combo: bool,
+    /// The text is a password: also while it is shown, in a field like the others.
     is_password: bool,
+    /// Windows covers the letters.
+    is_covered: bool,
     is_enabled: bool,
     choices: Vec<String>,
     /// The window looks at it: it must live as long. Not used by drop-down lists.
     hint: Box<Hint>,
-    /// What Windows writes in the place of each letter of a password, while it hides them.
-    cover: Option<WPARAM>,
+
     /// In physical pixels: what was asked last, and what was visible of it.
     place: Option<(RECT, RECT)>,
 }
@@ -239,12 +240,13 @@ impl Native {
     fn new(parent: HWND, wanted: &Wanted) -> Result<Native> {
         let is_combo = matches!(wanted.content, Content::Combo { .. });
         let is_password = matches!(wanted.content, Content::Password { .. });
+        let is_covered = is_covered(&wanted.content);
         let (class, style) = if is_combo {
             // Its lines are drawn by `draw_choice`: Windows would keep them too low for the
             // other controls, and white in the dark theme.
             let style = CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
             (w!("COMBOBOX"), style as u32 | WS_VSCROLL.0)
-        } else if is_password {
+        } else if is_covered {
             (w!("EDIT"), (ES_AUTOHSCROLL | ES_PASSWORD) as u32)
         } else {
             (w!("EDIT"), ES_AUTOHSCROLL as u32)
@@ -305,19 +307,21 @@ impl Native {
             window,
             is_combo,
             is_password,
+            is_covered,
             is_enabled: true,
             choices: Vec::new(),
             hint,
-            cover: None,
             place: None,
         })
     }
 
-    /// Whether the window is of the right kind: a password field cannot become a plain one.
+    /// Whether the window is of the right kind: a field that covers what is written cannot become
+    /// a plain one, not for the programs that read the screen.
     fn can_be(&self, wanted: &Wanted) -> bool {
         self.id == wanted.id
             && self.is_combo == matches!(wanted.content, Content::Combo { .. })
             && self.is_password == matches!(wanted.content, Content::Password { .. })
+            && self.is_covered == is_covered(&wanted.content)
     }
 
     fn suggest(&self, wanted: &Wanted) {
@@ -381,36 +385,6 @@ impl Native {
         self.hint.back.set(COLORREF(color_ref(back)));
     }
 
-    /// Shows a password as it is, or covers it again. While it is shown the field is like any
-    /// other, for the person and for the programs that read the screen to them.
-    fn show_password(&mut self, is_shown: bool) {
-        if self.cover.is_some() == is_shown {
-            return;
-        }
-        // SAFETY: messages to a field of ours.
-        unsafe {
-            let cover = match self.cover.take() {
-                Some(cover) => cover,
-                None => {
-                    let cover = SendMessageW(self.window, EM_GETPASSWORDCHAR, None, None);
-                    self.cover = Some(WPARAM(cover.0 as usize));
-                    WPARAM(0)
-                }
-            };
-            SendMessageW(self.window, EM_SETPASSWORDCHAR, Some(cover), None);
-            // The control does not change this by itself, and it is where the others look.
-            let style = GetWindowLongPtrW(self.window, GWL_STYLE);
-            let password = ES_PASSWORD as isize;
-            let style = if is_shown {
-                style & !password
-            } else {
-                style | password
-            };
-            SetWindowLongPtrW(self.window, GWL_STYLE, style);
-            let _ = InvalidateRect(Some(self.window), None, true);
-        }
-    }
-
     fn dress(&mut self, style: Style, font: HFONT) {
         // The only dark theme in which these controls are right, in Windows 10 and in 11.
         let theme = if style.is_dark {
@@ -445,11 +419,10 @@ impl Native {
         }
         match &wanted.content {
             Content::Edit { text, .. } if *text != text_of(self.window) => self.write(text),
-            Content::Password { text, is_shown, .. } => {
+            Content::Password { text, .. } => {
                 if text.reveal() != text_of(self.window) {
                     self.write(text.reveal());
                 }
-                self.show_password(*is_shown);
             }
             Content::Combo { choices, selected } => {
                 // SAFETY: messages to a list of ours; Windows copies the texts.
@@ -716,6 +689,16 @@ pub unsafe fn draw_choice(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) 
         let how = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
         DrawTextW(item.hDC, &mut name, &mut place, how);
     }
+}
+
+fn is_covered(content: &Content) -> bool {
+    matches!(
+        content,
+        Content::Password {
+            is_shown: false,
+            ..
+        }
+    )
 }
 
 /// The text that is in a field.

@@ -166,6 +166,17 @@ pub fn measure_pages(document: &Path) -> String {
     std::fs::read_to_string(&file).unwrap()
 }
 
+/// The machines of the tests say in a console that WSL is old, whenever they like, and take the
+/// front from the app in the middle of a click.
+fn close_notice_of_the_machine(window: HWND) {
+    let mut title = [0; 128];
+    let length = unsafe { GetWindowTextW(window, &mut title) }.max(0) as usize;
+    let title = String::from_utf16_lossy(&title[..length]);
+    if std::env::var_os("CI").is_some() && title.ends_with("\\wsl.exe") {
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 /// What the app writes on the standard error, such as the place of a panic.
 fn errors_file() -> PathBuf {
     Path::new(PICTURES).join("app-errors.txt")
@@ -559,6 +570,7 @@ impl App<'_> {
         if front == self.window {
             return true;
         }
+        close_notice_of_the_machine(front);
         // The Start menu and the search of Windows stay above everything.
         if class_of(front) == "Windows.UI.Core.CoreWindow" {
             send(&[key(VK_ESCAPE, 0, false), key(VK_ESCAPE, 0, true)]);

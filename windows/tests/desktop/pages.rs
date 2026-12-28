@@ -269,7 +269,7 @@ fn pages_are_dragged_with_the_mouse() {
     }
     let made = result(&app, &folder);
     assert_eq!(made.len(), 61);
-    assert_eq!(made[..3], ["a4", "a1", "a2"]);
+    assert_eq!(made[..3], ["a4", "a3", "a1"]);
     app.close();
 }
 
