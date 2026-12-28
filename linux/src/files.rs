@@ -21,8 +21,8 @@ fn window_of(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Window> {
     widget.root().and_downcast()
 }
 
-/// Asks for the files to add. They go before the others among the pages, when these say where.
-pub fn choose(widget: &impl IsA<gtk::Widget>, session: &Rc<Session>) {
+/// Asks for the files to add, at a position or at the end.
+pub fn choose(widget: &impl IsA<gtk::Widget>, session: &Rc<Session>, position: Option<usize>) {
     let accepted = session.read(|desk| desk.can_add_files().then(|| desk.accepted_kinds()));
     let (Some(accepted), Some(window)) = (accepted, window_of(widget)) else {
         return;
@@ -47,7 +47,7 @@ pub fn choose(widget: &impl IsA<gtk::Widget>, session: &Rc<Session>) {
         // An error is the person changing their mind.
         if let Ok(files) = dialog.open_multiple_future(Some(&window)).await {
             let files = files.iter::<gio::File>().flatten();
-            session.add(files.filter_map(|file| file.path()).collect(), None);
+            session.add(files.filter_map(|file| file.path()).collect(), position);
         }
     });
 }

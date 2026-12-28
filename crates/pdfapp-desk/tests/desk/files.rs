@@ -394,3 +394,38 @@ fn long_and_network_paths_are_kept_exactly() {
         assert_eq!(file.path, path);
     }
 }
+
+#[test]
+fn a_tool_that_takes_none_of_the_files_changes_nothing() {
+    let service = FakeService::with(&[("a.pdf", document(3)), ("b.pdf", document(1))]);
+    let mut bench = Bench::on(service, ToolId::Merge, &["a.pdf", "b.pdf"]);
+    bench.desk.move_to(&[bench.id("b.pdf")].into(), 0);
+    bench.choose(ToolId::ImagesToPdf);
+    assert_eq!(bench.names(), ["b.pdf", "a.pdf"]);
+    assert_eq!(bench.desk.tool().unwrap().id, ToolId::Merge);
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    let name = text("tool.images-to-pdf.name", &[]);
+    assert_eq!(bench.skipped(), [text("app.choose.none", &[&name])]);
+    bench.desk.undo();
+    assert_eq!(bench.names(), ["a.pdf", "b.pdf"]);
+
+    // Some of them are enough, as none at all.
+    bench.desk.go_back();
+    bench.add(&["photo.png"]);
+    bench.choose(ToolId::ImagesToPdf);
+    assert_eq!(bench.names(), ["photo.png"]);
+    bench.desk.remove(&[bench.id("photo.png")].into());
+    bench.choose(ToolId::Split);
+    assert_eq!(bench.desk.tool().unwrap().id, ToolId::Split);
+}
+
+#[test]
+fn choosing_the_tool_already_open_keeps_its_options() {
+    let service = FakeService::with(&[("a.pdf", document(3))]);
+    let mut bench = Bench::on(service, ToolId::Split, &["a.pdf"]);
+    bench.desk.type_option("ranges", "1-2, 3");
+    bench.desk.take_changes();
+    bench.choose(ToolId::Split);
+    assert_eq!(bench.desk.take_changes(), Changes::NONE);
+    assert_eq!(bench.desk.options()[1].value, "1-2, 3".into());
+}

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds and tests the Linux app, in Fedora with the packages of packages.txt.
-#   check.sh [build|lint|test|ui|release]...   without arguments, all of them in this order
+#   check.sh [build|lint|test|ui|release|scroll]...   without arguments, all but the last in this
+#                                                     order
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 cd "$root"
@@ -39,12 +40,19 @@ release() {
     done
 }
 
+# How smooth thousands of pages are, after `release`. Not in CI, whose computers are shared.
+scroll() {
+    for scale in 1 2; do
+        PDFAPP_BIN="$linux_target/release/pdfapp" linux/tools/ui.sh scroll 5000 "$scale"
+    done
+}
+
 [ $# -gt 0 ] || set -- build lint test ui release
 for step in "$@"; do
     echo "== $step"
     case $step in
         test) test_ ;;
-        build | lint | ui | release) "$step" ;;
+        build | lint | ui | release | scroll) "$step" ;;
         *)
             echo "check.sh: unknown step $step" >&2
             exit 2

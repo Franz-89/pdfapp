@@ -28,7 +28,7 @@ use std::sync::{Arc, mpsc};
 use pdfapp_core::{Bitmap, InputFile, Lang, ToolSpec};
 
 pub use advice::{Advice, AdviceKind};
-pub use arranging::PageCommand;
+pub use arranging::{PageCommand, PageSet};
 pub use cells::{Cut, Destination, FileView, PageTile, PageView};
 pub use stages::Stage;
 
@@ -103,7 +103,6 @@ pub struct Desk {
     /// The pages put together are on screen, and not only put aside.
     shows_arranged: bool,
     chooser: Option<(u32, PageChooser)>,
-    pages_to_select: arranging::Selected,
     insertion: Option<inserting::Insertion>,
     to_insert: VecDeque<inserting::ToInsert>,
 
@@ -187,7 +186,6 @@ impl Desk {
             next_arranged: 0,
             shows_arranged: false,
             chooser: None,
-            pages_to_select: arranging::Selected::default(),
             insertion: None,
             to_insert: VecDeque::new(),
             job: None,

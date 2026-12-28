@@ -34,6 +34,8 @@ pub struct Session {
     arrivals: Arrivals,
     /// Some file is known only as the document portal shows it.
     has_portal_files: Cell<bool>,
+    /// What the pointer is dragging.
+    pub held: crate::drag::Held,
 }
 
 thread_local! {
@@ -68,6 +70,7 @@ impl Session {
             events: RefCell::default(),
             arrivals: Arrivals::default(),
             has_portal_files: Cell::new(false),
+            held: crate::drag::Held::default(),
         });
         CURRENT.set(Rc::downgrade(&session));
         session
@@ -128,6 +131,10 @@ impl Session {
     /// Adds files where they really are, at a position or at the end. During a job they wait,
     /// and it is told.
     pub fn add(self: &Rc<Self>, paths: Vec<PathBuf>, position: Option<usize>) {
+        // Such as when another program asked to open only an address of the web.
+        if paths.is_empty() {
+            return;
+        }
         let is_ready = !paths.iter().any(|path| portal::is_document(path));
         let asked = (!is_ready).then(|| paths.clone());
         let number = self.arrivals.push(paths, position, is_ready);

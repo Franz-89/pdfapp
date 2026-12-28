@@ -62,6 +62,8 @@ pub struct PageView {
     pub tint: Option<usize>,
     /// It will not be in any of the files made by splitting.
     pub is_left_out: bool,
+    /// It cannot be drawn: see [`Desk::has_preview_failed`].
+    pub has_no_preview: bool,
     /// What there is between this page and the one before, when splitting.
     pub cut: Option<Cut>,
     /// Everything above for who listens.
@@ -219,6 +221,36 @@ impl Desk {
         self.chosen_page(self.page_chooser()?, index)
     }
 
+    fn has_no_preview(&self, tile: PageTile) -> bool {
+        let version = self.items.get(&tile.file).map(|item| item.version);
+        version.is_some_and(|version| self.previews.has_failed_at(tile.file, tile.page, version))
+    }
+
+    fn no_preview_words(&self, tile: PageTile) -> Option<String> {
+        let has_none = self.has_no_preview(tile);
+        has_none.then(|| self.text("app.pages.no-preview", &[]))
+    }
+
+    /// How wide the person wants the pages in the grid: see [`PageLayout`](crate::PageLayout).
+    pub fn page_width(&self) -> u32 {
+        self.preferences.page_width()
+    }
+
+    /// Chooses how wide the pages are, for the next times too.
+    pub fn set_page_width(&mut self, width: u32) {
+        self.preferences.set_page_width(width);
+    }
+
+    /// The height of the tallest page in the grid for its width, to give the rows their height.
+    /// `None` when no size is known.
+    pub fn tallest_page(&self) -> Option<f64> {
+        let shape = |tile: &PageTile| {
+            let size = self.items.get(&tile.file)?.page_size(tile.page)?;
+            Some(f64::from(size.height / size.width.max(1.0)))
+        };
+        self.page_tiles().iter().filter_map(shape).reduce(f64::max)
+    }
+
     fn page_words(&self, index: usize, angle: u16) -> (String, Option<String>) {
         let number = number(self.lang, index + 1);
         let turned = || self.text("app.pages.turned", &[&angle.to_string()]);
@@ -241,8 +273,9 @@ impl Desk {
             let origin = self.text("app.pages.origin", &[&own_number, &name]);
             (Some(format!("{stem} · {}", page.page + 1)), Some(origin))
         } else if page.page as usize != index {
-            let was = self.text("app.pages.was", &[&own_number]);
-            (Some(was.clone()), Some(was))
+            // To read, without separators like the number above it; to hear, with them.
+            let was = |number: &str| Some(self.text("app.pages.was", &[number]));
+            (was(&(page.page + 1).to_string()), was(&own_number))
         } else {
             (None, None)
         };
@@ -254,8 +287,9 @@ impl Desk {
             detail,
             tint: editor.is_mixed().then_some(page.source as usize),
             is_left_out: false,
+            has_no_preview: self.has_no_preview(tile),
             cut: None,
-            label: join([Some(label), origin, turned]),
+            label: join([Some(label), origin, turned, self.no_preview_words(tile)]),
         })
     }
 
@@ -268,18 +302,20 @@ impl Desk {
         let form = self.form.as_ref()?;
         let angle = chooser.angle_of(page, form);
         let (label, turned) = self.page_words(index, angle);
+        let tile = PageTile {
+            id: PageId(page),
+            file: chooser.file(),
+            page,
+        };
         let mut view = PageView {
-            tile: PageTile {
-                id: PageId(page),
-                file: chooser.file(),
-                page,
-            },
+            tile,
             size: item.page_size(page),
             number: index + 1,
             angle,
             detail: None,
             tint: None,
             is_left_out: false,
+            has_no_preview: self.has_no_preview(tile),
             cut: None,
             label: String::new(),
         };
@@ -307,7 +343,7 @@ impl Desk {
                 can_change,
             });
         }
-        view.label = join([Some(label), turned, place]);
+        view.label = join([Some(label), turned, place, self.no_preview_words(tile)]);
         Some(view)
     }
 

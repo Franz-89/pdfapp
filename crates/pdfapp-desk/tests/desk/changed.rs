@@ -3,7 +3,7 @@
 use std::fs;
 
 use pdfapp_core::{ErrorCode, ToolId};
-use pdfapp_desk::{AdviceKind, FileState, PreviewRequest, Stage, counted};
+use pdfapp_desk::{AdviceKind, FileState, PageCommand, PreviewRequest, Stage, counted};
 
 use crate::bench::*;
 
@@ -57,6 +57,36 @@ fn a_file_that_changes_is_looked_at_again() {
 }
 
 /// The files change while the tools are on screen, where there is no place to say it.
+/// The ids of the pages start again: a page selected before must not select another one, which
+/// Delete would take away.
+#[test]
+fn a_document_made_again_has_no_page_selected() {
+    for way in ["changed on the disk", "another file"] {
+        let service = FakeService::with(&[("a.pdf", document(5)), ("b.pdf", document(5))]);
+        let mut bench = Bench::with(service);
+        let path = bench.add_real("a.pdf", "before");
+        bench.choose(ToolId::Organize);
+        let before = bench.desk.page_set().unwrap();
+        let some = bench.desk.page_tiles()[2].id;
+        bench.desk.select_pages([some].into());
+        bench.desk.do_with_pages(PageCommand::Later, &[some].into());
+        assert_eq!(bench.desk.pages_to_select(), [some].into());
+        if way == "another file" {
+            bench.desk.remove(&[bench.id("a.pdf")].into());
+            bench.add(&["b.pdf"]);
+        } else {
+            fs::write(&path, "after, fewer pages").unwrap();
+            let now = ("a.pdf".to_owned(), document(4));
+            bench.service.says().documents.extend([now]);
+            bench.desk.look_again();
+            bench.settle();
+        }
+        assert!(bench.desk.shows_pages(), "{way}");
+        assert_ne!(bench.desk.page_set(), Some(before), "{way}");
+        assert!(bench.desk.pages_to_select().is_empty(), "{way}");
+    }
+}
+
 #[test]
 fn a_change_is_told_when_a_tool_is_chosen_and_only_once() {
     let one = text("app.changed.one", &["a.pdf"]);

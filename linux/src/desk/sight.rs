@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{glib, graphene};
-use pdfapp_desk::{FileId, PreviewRequest};
-use pdfapp_linux::layout::{self, Place};
+use pdfapp_desk::{FileId, Place, PreviewRequest};
+use pdfapp_linux::layout;
 use pdfapp_linux::style;
 
 use super::DeskView;
@@ -88,6 +88,10 @@ impl DeskView {
         glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
             if let Some(desk) = this.upgrade() {
                 desk.is_looking.set(false);
+                // The pages ask for theirs.
+                if desk.shows_pages() {
+                    return glib::ControlFlow::Break;
+                }
                 let wanted = desk.pictures_wanted();
                 desk.session.run(|desk| desk.want_previews(&wanted));
                 // One that is ready says nothing.

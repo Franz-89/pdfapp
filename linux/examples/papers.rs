@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
-//!                                 locked, locked-too, restricted, damaged, broken
+//!                                 locked, locked-too, restricted, damaged, broken, torn, sizes, colors,
+//!                                 or named, whose pages have the name of the file too
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
 //!
@@ -18,7 +19,11 @@ fn main() {
     match word(0) {
         Some("make") => {
             let pages = word(3).map_or(3, |pages| pages.parse().expect("a number of pages"));
-            let pdf = make(word(1).expect("a kind"), pages);
+            let kind = word(1).expect("a kind");
+            let pdf = match kind {
+                "named" => named(Path::new(&args[2]), pages),
+                _ => make(kind, pages),
+            };
             std::fs::write(&args[2], pdf).expect("the file can be written");
         }
         Some("read") => {
@@ -57,9 +62,33 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             let end = whole.windows(table.len()).rposition(|part| part == table);
             whole[..end.expect("a PDF has a table")].to_vec()
         }
+        "sizes" => document(pages, |page| match page % 5 {
+            1 | 3 => lease(page),
+            2 => report(page),
+            4 => slides(page),
+            _ => lease(page).size(330, 842),
+        }),
+        // Each page is all of a color of its own.
+        "colors" => document(pages, |page| {
+            let part = |of: u32| f64::from(of % 6) / 5.0;
+            let color = format!("{:.1} {:.1} 0.5 rg", part(page), part(page / 6));
+            Page::new(page.to_string()).draw(&format!("{color} 0 0 595 842 re f"))
+        }),
+        // The page in the middle says that it is something else: it cannot be drawn.
+        "torn" => document(pages, |page| match page {
+            2 => lease(page).entry("/Type /Outlines"),
+            _ => lease(page),
+        }),
         "broken" => b"This is not a PDF.".to_vec(),
         _ => panic!("no such kind: {kind}"),
     }
+}
+
+/// Its pages say which file they are from: `a1`, `a2`.
+fn named(path: &Path, pages: u32) -> Vec<u8> {
+    let stem = path.file_stem().expect("a name").to_string_lossy();
+    let page = |pdf: PdfBuilder, page| pdf.page(Page::new(format!("{stem}{page}")));
+    (1..=pages).fold(PdfBuilder::new(), page).build()
 }
 
 fn document(pages: u32, draw: fn(u32) -> Page) -> Vec<u8> {
