@@ -14,6 +14,7 @@ mod image;
 mod input;
 mod life;
 mod outside;
+mod page_shots;
 mod pages;
 mod samples;
 mod screen;
@@ -207,6 +208,8 @@ fn every_element_in_every_state() {
         let theme = Theme::named(name);
         let app = gallery(&desktop);
         app.shot(&format!("gallery-{name}"));
+        app.by_id("states").scroll_to_percent(100.0);
+        app.shot(&format!("gallery-end-{name}"));
         app.close();
         drop(theme);
     }

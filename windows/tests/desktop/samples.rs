@@ -28,6 +28,23 @@ impl Folder {
         self.add(name, &numbered(pages))
     }
 
+    /// Every page has the name of its file and its number: `a1`, `a2`.
+    pub fn named(&self, name: &str, pages: u32) -> PathBuf {
+        let stem = name.trim_end_matches(".pdf");
+        let page = |pdf: PdfBuilder, page| pdf.page(Page::new(format!("{stem}{page}")));
+        let pdf = (1..=pages).fold(PdfBuilder::new(), page);
+        self.add(name, &pdf.build())
+    }
+
+    /// The second page cannot be drawn.
+    pub fn torn(&self, name: &str) -> PathBuf {
+        let pdf = PdfBuilder::new()
+            .page(Page::new("1"))
+            .page(Page::new("2").entry("/Type /Outlines"))
+            .page(Page::new("3"));
+        self.add(name, &pdf.build())
+    }
+
     pub fn locked(&self, name: &str, password: &str) -> PathBuf {
         let open = lease(2);
         self.add(name, &encrypt(&open, password, "owner", Permissions::All))

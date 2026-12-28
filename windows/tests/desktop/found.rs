@@ -155,6 +155,23 @@ impl Found {
         unsafe { pattern.CurrentValue() }.unwrap()
     }
 
+    pub fn set_range_value(&self, value: f64) {
+        let pattern: IUIAutomationRangeValuePattern = self.pattern(UIA_RangeValuePatternId);
+        unsafe { pattern.SetValue(value) }.unwrap();
+    }
+
+    /// Its place among the others, from 1, and how many they are.
+    pub fn place_in_set(&self) -> (i32, i32) {
+        let number = |property| {
+            let value = unsafe { self.0.GetCurrentPropertyValue(property) }.unwrap();
+            i32::try_from(&value).unwrap()
+        };
+        (
+            number(UIA_PositionInSetPropertyId),
+            number(UIA_SizeOfSetPropertyId),
+        )
+    }
+
     pub fn scroll_into_view(&self) {
         let pattern: IUIAutomationScrollItemPattern = self.pattern(UIA_ScrollItemPatternId);
         unsafe { pattern.ScrollIntoView() }.unwrap();

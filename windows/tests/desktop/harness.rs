@@ -463,14 +463,19 @@ impl App<'_> {
             if !self.is_in_front() {
                 return None;
             }
-            let focused = unsafe { self.desktop.automation.GetFocusedElement() }.ok()?;
-            let now = unsafe { focused.CurrentAutomationId() }.ok()?.to_string();
+            let now = self.focused()?.id();
             let is_there = now == id;
             if !is_there && last.replace(now.clone()) != now {
                 println!("the keyboard is on {now:?}, not on {id:?}");
             }
             is_there.then_some(())
         });
+    }
+
+    /// What has the keyboard, for who listens.
+    pub fn focused(&self) -> Option<Found> {
+        let focused = unsafe { self.desktop.automation.GetFocusedElement() };
+        focused.ok().map(Found)
     }
 
     /// Hears what a screen reader would, from here on.
@@ -482,6 +487,7 @@ impl App<'_> {
         let focus: IUIAutomationFocusChangedEventHandler = handler.to_interface();
         let structure: IUIAutomationStructureChangedEventHandler = handler.to_interface();
         let property: IUIAutomationPropertyChangedEventHandler = handler.to_interface();
+        let said: IUIAutomationNotificationEventHandler = handler.to_interface();
         unsafe {
             automation
                 .AddFocusChangedEventHandler(None, &focus)
@@ -497,6 +503,10 @@ impl App<'_> {
                     &property,
                     &[UIA_ToggleToggleStatePropertyId],
                 )
+                .unwrap();
+            let newer: IUIAutomation5 = automation.cast().unwrap();
+            newer
+                .AddNotificationEventHandler(&self.root(), TreeScope_Subtree, None, &said)
                 .unwrap();
         }
         Ears {

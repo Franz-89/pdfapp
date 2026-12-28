@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::core::{Ref, Result, implement};
+use windows::core::{BSTR, Ref, Result, implement};
 
 use crate::harness::wait;
 
@@ -15,12 +15,15 @@ pub enum Heard {
     Focus(String),
     Structure,
     Toggled(i32),
+    /// Said by the app: it is not the name of anything.
+    Said(String),
 }
 
 #[implement(
     IUIAutomationFocusChangedEventHandler,
     IUIAutomationStructureChangedEventHandler,
-    IUIAutomationPropertyChangedEventHandler
+    IUIAutomationPropertyChangedEventHandler,
+    IUIAutomationNotificationEventHandler
 )]
 pub struct Handler {
     pub tell: Sender<Heard>,
@@ -54,6 +57,20 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Handler_Impl {
         value: &VARIANT,
     ) -> Result<()> {
         let _ = self.tell.send(Heard::Toggled(i32::try_from(value)?));
+        Ok(())
+    }
+}
+
+impl IUIAutomationNotificationEventHandler_Impl for Handler_Impl {
+    fn HandleNotificationEvent(
+        &self,
+        _: Ref<IUIAutomationElement>,
+        _: NotificationKind,
+        _: NotificationProcessing,
+        words: &BSTR,
+        _: &BSTR,
+    ) -> Result<()> {
+        let _ = self.tell.send(Heard::Said(words.to_string()));
         Ok(())
     }
 }
