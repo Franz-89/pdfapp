@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::IDataObject;
@@ -53,6 +54,9 @@ static SAID: Mutex<Option<(DROPEFFECT, POINT)>> = Mutex::new(None);
 /// What the window tells when the button goes down on it.
 static PRESSED: Mutex<Option<Sender<()>>> = Mutex::new(None);
 
+/// The button has gone down on it.
+static IS_HELD: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn procedure(
     window: HWND,
     message: u32,
@@ -62,6 +66,7 @@ unsafe extern "system" fn procedure(
     if message == WM_LBUTTONDOWN
         && let Some(tell) = &*PRESSED.lock().unwrap()
     {
+        IS_HELD.store(true, Ordering::SeqCst);
         let _ = tell.send(());
     }
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
@@ -129,15 +134,27 @@ pub fn drop_files(files: &[PathBuf], at: (i32, i32), above: impl FnOnce()) -> bo
     let (tell_pressed, pressed) = channel();
     PRESSED.lock().unwrap().replace(tell_pressed);
     SAID.lock().unwrap().take();
+    IS_HELD.store(false, Ordering::SeqCst);
     let (tell_open, is_open) = channel();
     let files = files.to_vec();
     let thread = std::thread::spawn(move || drag_away(files, tell_open, pressed).0);
     is_open.recv().unwrap();
     move_to(SIDE / 2, SIDE / 2);
-    let held = HeldButton::press();
+    let mut held = Some(HeldButton::press());
+    let mut since = Instant::now();
     // A hand does not go there at once, and is never quite still.
     let mut step = 0;
     let effect = wait("the window under the files", || {
+        // A new window may not be there yet for the mouse of a slow machine.
+        if !IS_HELD.load(Ordering::SeqCst) {
+            if since.elapsed() > Duration::from_secs(1) {
+                held.take();
+                move_to(SIDE / 2 + 1, SIDE / 2);
+                held = Some(HeldButton::press());
+                since = Instant::now();
+            }
+            return None;
+        }
         step += 1;
         let near = step.min(12);
         let part = |from: i32, to: i32| from + (to - from) * near / 12 + step % 2;
