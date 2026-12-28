@@ -4,6 +4,7 @@
 #   ui.sh test_window.py     the tests of one file
 #   ui.sh shot [--size 960x640] [--scale 2] [--scheme dark] [--lang it] [--name x]
 #                            opens the app like this and takes a picture of the window
+#   ui.sh gallery [--only x] a picture of every screen, with the same choices as shot
 #   ui.sh launch             how long the start takes
 # The app is $PDFAPP_BIN, by default the debug build of check.sh. Pictures and logs: $PDFAPP_SHOTS.
 set -euo pipefail
@@ -14,6 +15,7 @@ export PDFAPP_BIN=${PDFAPP_BIN:-$linux_target/debug/pdfapp}
     echo "ui.sh: no app at $PDFAPP_BIN: run check.sh build first" >&2
     exit 1
 }
+export PDFAPP_PAPERS=${PDFAPP_PAPERS:-$linux_target/debug/examples/papers}
 mkdir -p "$PDFAPP_SHOTS"
 
 work=$(mktemp -d)
@@ -25,9 +27,9 @@ cleanup() {
 trap cleanup EXIT
 
 # Larger than any window the tests open, also at twice the size. Xvfb writes the number of the
-# display it chose when it is ready.
+# display it chose when it is ready. It keeps what is told to it when an app ends.
 mkfifo "$work/display"
-Xvfb -displayfd 3 -screen 0 2560x1800x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
+Xvfb -noreset -displayfd 3 -screen 0 2560x1800x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
 xvfb=$!
 read -r -t 20 number <"$work/display" || {
     echo "ui.sh: Xvfb did not start" >&2
@@ -40,7 +42,7 @@ export XDG_RUNTIME_DIR="$work" PYTHONPATH="$tools" PYTHONDONTWRITEBYTECODE=1
 unset WAYLAND_DISPLAY
 
 case ${1:-} in
-    shot | launch)
+    shot | gallery | launch)
         script=$1
         shift
         dbus-run-session -- python3 "$tools/$script.py" "$@"

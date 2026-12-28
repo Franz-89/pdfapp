@@ -1,0 +1,135 @@
+//! For the tests of the interface: makes PDFs, and reads those that the app made.
+//!
+//! ```text
+//! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
+//!                                 locked, restricted, damaged, broken
+//! papers read PATH [PASSWORD]     prints the label and the rotation of each page
+//! ```
+//!
+//! The password of a locked file is `secret`.
+
+use std::path::Path;
+
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, numbered, rotations};
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let word = |place: usize| args.get(place).and_then(|word| word.to_str());
+    match word(0) {
+        Some("make") => {
+            let pages = word(3).map_or(3, |pages| pages.parse().expect("a number of pages"));
+            let pdf = make(word(1).expect("a kind"), pages);
+            std::fs::write(&args[2], pdf).expect("the file can be written");
+        }
+        Some("read") => {
+            let (path, password) = (Path::new(&args[1]), word(2));
+            check(path, password);
+            let pages = labels(path, password)
+                .into_iter()
+                .zip(rotations(path, password));
+            pages.for_each(|(label, rotation)| println!("{label} {}", rotation.rem_euclid(360)));
+        }
+        _ => panic!("papers make KIND PATH [PAGES] | papers read PATH [PASSWORD]"),
+    }
+}
+
+fn make(kind: &str, pages: u32) -> Vec<u8> {
+    match kind {
+        "plain" => numbered(pages),
+        "report" => document(pages, report),
+        "lease" => document(pages, lease),
+        "slides" => document(pages, slides),
+        "heavy" => document(pages, heavy),
+        "loose" => loose(pages),
+        "signed" => signed(pages),
+        "locked" => encrypt(
+            &document(pages, lease),
+            "secret",
+            "secret",
+            Permissions::All,
+        ),
+        "restricted" => encrypt(&document(pages, lease), "", "owner", Permissions::None),
+        "damaged" => {
+            // Without the table at the end that says where everything is.
+            let whole = document(pages, lease);
+            let table = b"xref\n0 ";
+            let end = whole.windows(table.len()).rposition(|part| part == table);
+            whole[..end.expect("a PDF has a table")].to_vec()
+        }
+        "broken" => b"This is not a PDF.".to_vec(),
+        _ => panic!("no such kind: {kind}"),
+    }
+}
+
+fn document(pages: u32, draw: fn(u32) -> Page) -> Vec<u8> {
+    let builder = (1..=pages).fold(PdfBuilder::new(), |pdf, page| pdf.page(draw(page)));
+    builder.build()
+}
+
+fn report(page: u32) -> Page {
+    let circle = |x: i32, y: i32, r: i32, color: &str| {
+        let k = r * 55 / 100;
+        let (left, right, top, bottom) = (x - r, x + r, y + r, y - r);
+        format!(
+            "{color} rg {left} {y} m {left} {} {} {top} {x} {top} c {} {top} {right} {} {right} {y} c \
+             {right} {} {} {bottom} {x} {bottom} c {} {bottom} {left} {} {left} {y} c f",
+            y + k,
+            x - k,
+            x + k,
+            y + k,
+            y - k,
+            x + k,
+            x - k,
+            y - k
+        )
+    };
+    let hue = f64::from(page % 5) / 5.0;
+    Page::new(page.to_string())
+        .draw(&format!(
+            "0.16 0.22 {:.2} rg 0 0 595 842 re f",
+            0.36 + hue / 4.0
+        ))
+        .draw(&circle(390, 470, 230, "0.88 0.68 0.42"))
+        .draw(&circle(170, 270, 130, "0.80 0.45 0.34"))
+        .draw("1 1 1 rg 50 730 260 34 re f 50 680 180 34 re f 50 640 60 10 re f")
+}
+
+fn lease(page: u32) -> Page {
+    let mut lines = "0.15 g 60 740 300 22 re f 0.6 g".to_owned();
+    for line in 0..32 {
+        let width = if line % 8 == 7 { 210 } else { 475 };
+        if line % 8 != 0 {
+            lines += &format!(" 60 {} {width} 5 re f", 690 - line * 19);
+        }
+    }
+    Page::new(page.to_string()).draw(&lines)
+}
+
+fn slides(page: u32) -> Page {
+    Page::new(page.to_string())
+        .size(842, 474)
+        .draw("0.96 0.94 0.89 rg 0 0 842 474 re f 0.1 g 70 250 420 34 re f")
+        .draw("0.55 g 70 215 260 10 re f 0.27 0.42 0.75 rg 70 170 110 8 re f")
+}
+
+/// It takes a while to draw.
+fn heavy(page: u32) -> Page {
+    let mut lines = String::new();
+    for line in 0..6000 {
+        let (x, y) = (line * 37 % 595, line * 53 % 842);
+        lines += &format!("{x} {y} m {} {} l S\n", 595 - x, 842 - y);
+    }
+    Page::new(page.to_string()).draw("0.2 w").draw(&lines)
+}
+
+/// Everything in it is written at full length: it can become much smaller.
+fn loose(pages: u32) -> Vec<u8> {
+    let report = |pdf: PdfBuilder, page| pdf.page(report(page).draw(&"0 0 m\n".repeat(40_000)));
+    (1..=pages).fold(PdfBuilder::new(), report).build()
+}
+
+fn signed(pages: u32) -> Vec<u8> {
+    let pdf = (1..=pages).fold(PdfBuilder::new(), |pdf, page| pdf.page(lease(page)));
+    pdf.catalog("/AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /T (s) /V << >> >>] >>")
+        .build()
+}
