@@ -485,3 +485,48 @@ fn after_a_click_the_keyboard_answers_at_once() {
     window.key_at_once(Key::Space, CTRL);
     assert!(window.chosen().is_empty());
 }
+
+/// A quick hand means every one of its clicks, as long as what is under it stays the same.
+#[test]
+fn quick_clicks_among_the_pages_all_count() {
+    let mut window = organize("9 a.pdf");
+    let quick = |window: &mut Window, at: Point, held: Held| {
+        window.view.pointer_again(at, held);
+        window.view.pointer_up(at, held);
+        window.settle();
+    };
+    window.click_page(1, NONE);
+    for number in [2, 3, 4] {
+        let at = window.middle_of(number);
+        quick(&mut window, at, CTRL);
+    }
+    assert_eq!(window.chosen(), [1, 2, 3, 4]);
+
+    let turn = window.middle("pages.do.rotate-right");
+    window.click(turn, false);
+    for by in [0.0, 3.0, -2.0, 1.0] {
+        quick(&mut window, point(turn.x + by, turn.y), NONE);
+    }
+    assert_eq!(
+        window.page(1),
+        "Page 1, rotated by 90°",
+        "five turns are one"
+    );
+    let delete = window.middle("pages.do.delete");
+    window.click(delete, false);
+    quick(&mut window, delete, NONE);
+    quick(&mut window, delete, NONE);
+    assert_eq!(window.order(), [7, 8, 9]);
+
+    let mut window = Window::new(&["9 a.pdf"]);
+    use_button(&mut window, "tool.split");
+    for page in [1, 2, 3] {
+        let cut = window.middle(&format!("page.cut.{page}"));
+        quick(&mut window, cut, NONE);
+    }
+    let cut = window.middle("page.cut.2");
+    quick(&mut window, cut, NONE);
+    let options = window.home.desk.options();
+    let ranges = options.iter().find(|option| option.key == "ranges");
+    assert_eq!(ranges.unwrap().value, "1, 2-3, 4-9".into());
+}
