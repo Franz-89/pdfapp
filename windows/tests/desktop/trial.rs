@@ -381,7 +381,7 @@ fn trial_fields() {
                 row.0.CurrentItemStatus(),
                 row.0
                     .GetCurrentPropertyValue(UIA_FullDescriptionPropertyId)
-                    .map(|v| format!("{v:?}"))
+                    .map(|v| unsafe { v.Anonymous.Anonymous.Anonymous.bstrVal.to_string() })
             ));
         }
     }
