@@ -91,9 +91,11 @@ fn files_that_take_long_to_appear_are_told_and_can_be_given_up() {
     bench.desk.add(vec![at("b.pdf")], None);
     assert!(bench.desk.is_adding() && !bench.desk.can_run());
     assert_eq!(bench.desk.what_is_missing(), None, "not for a moment");
+    assert!(!bench.desk.is_adding_slow());
     bench.background.advance(Duration::from_millis(500));
     bench.desk.pump();
     assert_eq!(bench.desk.needs(), Some(text("app.adding", &[])));
+    assert!(bench.desk.is_adding_slow());
 
     bench.desk.stop_adding();
     assert!(!bench.desk.is_adding());

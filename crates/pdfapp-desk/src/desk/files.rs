@@ -181,7 +181,9 @@ impl Desk {
         !self.adding.is_empty()
     }
 
-    pub(super) fn is_adding_slow(&self) -> bool {
+    /// Those still to appear are taking a while: it is time to show it. Before, a word that comes
+    /// and goes would only be a flash.
+    pub fn is_adding_slow(&self) -> bool {
         self.adding.front().is_some_and(|first| first.is_slow) || self.is_inserting_slow()
     }
 
