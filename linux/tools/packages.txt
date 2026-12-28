@@ -1,0 +1,33 @@
+# The Fedora packages that build and test the Linux app: the container and CI install this list.
+gcc
+gcc-c++
+cmake
+make
+pkgconf-pkg-config
+curl
+tar
+gzip
+zstd
+git
+findutils
+rustup
+gtk4-devel
+libadwaita-devel
+adwaita-icon-theme
+google-noto-sans-fonts
+glibc-langpack-en
+glibc-langpack-it
+# GTK stops without the GL libraries, even when it draws without the graphics card.
+libglvnd-gles
+libglvnd-egl
+mesa-libEGL
+mesa-libGL
+mesa-dri-drivers
+# The tests: a screen without a monitor, the accessibility bus, the keyboard and the pictures.
+xorg-x11-server-Xvfb
+xdotool
+ImageMagick
+dbus-daemon
+at-spi2-core
+python3-gobject
+python3-pyatspi
