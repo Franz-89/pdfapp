@@ -29,9 +29,46 @@ permissions:
   contents: read
 
 jobs:
+  # Which parts a branch changes, so that a change to one app does not wait for the machines of the
+  # others. What is not in the folder of one app is shared, and is tested with all of them. So is
+  # everything that has been merged, and every pull request from a fork.
+  changes:
+    name: What changed
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shared: ${{ steps.parts.outputs.shared }}
+      macos: ${{ steps.parts.outputs.macos }}
+      linux: ${{ steps.parts.outputs.linux }}
+      windows: ${{ steps.parts.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: parts
+        env:
+          EVERYTHING: ${{ github.event_name != 'push' || contains(fromJSON('["main","master","develop","initial-development"]'), github.ref_name) }}
+        run: |
+          # From where the branch left the one it goes back to: not only the last push.
+          if [ "$EVERYTHING" = true ] || ! files=$(git diff --name-only origin/initial-development...HEAD); then
+            files=everything
+          fi
+          for app in macos linux windows; do
+            if grep -q "^$app/" <<<"$files"; then echo "$app=true"; else echo "$app=false"; fi
+          done >>"$GITHUB_OUTPUT"
+          if grep -v -E '^(macos|linux|windows)/|\.md$' <<<"$files" | grep -q .; then
+            echo shared=true
+          else
+            echo shared=false
+          fi >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   check:
     name: Format, lint, test, build (${{ matrix.os }})
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    needs: changes
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -100,7 +137,8 @@ jobs:
 
   mac-app:
     name: Mac app
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    needs: changes
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.macos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -146,7 +184,8 @@ jobs:
 
   linux-app:
     name: Linux app (${{ matrix.os }})
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    needs: changes
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.linux == 'true' }}
     runs-on: ${{ matrix.os }}
     # Fedora has the GTK and libadwaita the app is written for. The same release and packages as
     # linux/tools/Dockerfile.
@@ -208,7 +247,8 @@ jobs:
 
   windows-app:
     name: Windows app (${{ matrix.os }})
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    needs: changes
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -301,7 +341,7 @@ jobs:
 
   licenses:
     name: Licenses
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
