@@ -46,6 +46,8 @@ pub fn make() -> Result<(), String> {
         &stage.join(&library),
     )?;
     if OS == "macos" {
+        // The library as it is downloaded tells where it was built.
+        run(Command::new("strip").arg("-S").arg(stage.join(&library)))?;
         // Without an identity: Apple Silicon refuses programs with no signature at all.
         for file in [&library, "pdfapp-worker", APP_NAME] {
             run(Command::new("codesign")
