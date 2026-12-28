@@ -8,6 +8,8 @@
 #![cfg(windows)]
 
 mod again;
+// Its tool is a program for x64, too slow where that is only imitated: the app is the same.
+#[cfg(target_arch = "x86_64")]
 mod audit;
 mod ears;
 mod found;

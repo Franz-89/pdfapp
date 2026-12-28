@@ -4,12 +4,14 @@
 use std::path::PathBuf;
 
 use pdfapp_core::{Lang, texts};
+use pdfapp_windows::ui::palette::{Color, LIGHT};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::harness::{App, Desktop, wait};
 use crate::page_shots::walk_pages;
 use crate::samples::*;
-use crate::screen::{HighContrast, Screen, TextSize, Theme};
+use crate::screen::{CONTRAST_THEMES, HighContrast, Screen, TextSize, Theme};
 
 struct Documents {
     folder: Folder,
@@ -180,6 +182,83 @@ fn every_screen_in_high_contrast() {
     drop(contrast);
 }
 
+/// Two of the fullest screens, for the looks that have no walk of their own.
+fn glance(desktop: &Desktop, lang: Lang, look: &str, prepare: impl Fn(&App)) {
+    let documents = documents();
+    let app = open(desktop, lang, &documents.all[..4]);
+    prepare(&app);
+    pages_drawn(&app, 4);
+    app.use_it("tool.split");
+    app.by_id("option.mode.every").select();
+    app.by_id("option.every").set_value("0");
+    app.by_id("option.every.problem");
+    app.shot(&format!("problem-{look}-{}", lang.code()));
+    app.close();
+    let app = open(desktop, lang, &documents.all[..1]);
+    prepare(&app);
+    app.wait_files(1);
+    app.use_it("tool.organize");
+    app.by_id("desk.pages");
+    app.press(VK_RIGHT);
+    app.by_id("pages.do.rotate-left");
+    app.shot(&format!("organize-{look}-{}", lang.code()));
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn two_screens_with_the_largest_texts_and_the_other_scales() {
+    let desktop = Desktop::take();
+    let mut screen = Screen::large();
+    let _theme = Theme::light();
+    for percent in [125, 225] {
+        let larger = TextSize::percent(percent);
+        glance(&desktop, Lang::It, &format!("text{percent}"), |_| {});
+        drop(larger);
+    }
+    let larger = TextSize::percent(225);
+    glance(&desktop, Lang::It, "text225-small", |app| {
+        app.make_smallest()
+    });
+    drop(larger);
+    for percent in [125, 175] {
+        screen.set_scale(percent);
+        glance(&desktop, Lang::En, &format!("scale{percent}"), |_| {});
+    }
+    screen.set_scale(100);
+}
+
+/// The person goes from one contrast theme to another while the app is open.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_contrast_themes_of_windows_while_the_window_is_open() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let documents = documents();
+    let app = open(&desktop, Lang::En, &documents.all[..1]);
+    app.wait_files(1);
+    app.use_it("tool.split");
+    app.by_id("desk.pages");
+    app.by_id("option.ranges").set_value("1-2, 3-5, 99");
+    app.by_id("option.ranges.problem");
+    app.focus(&app.by_id("option.mode.ranges"));
+    let shows = |color: Color| {
+        let is_it = || (app.client().near_corner(4, 4, false) == color).then_some(());
+        wait(&format!("a desk of {color:?}"), is_it);
+    };
+    shows(LIGHT.desk);
+    let contrast = HighContrast::on();
+    for theme in CONTRAST_THEMES {
+        theme.apply();
+        let [red, green, blue, _] = unsafe { GetSysColor(COLOR_WINDOW) }.to_le_bytes();
+        shows(Color { red, green, blue });
+        app.shot(&format!("contrast-{}", theme.name));
+    }
+    drop(contrast);
+    shows(LIGHT.desk);
+    app.close();
+}
+
 #[test]
 #[ignore = "needs a desktop"]
 fn a_password_that_is_shown_and_one_that_is_skipped() {
@@ -231,6 +310,18 @@ fn menus_tips_and_what_is_about_the_app() {
         app.shot(&format!("shortcuts-end-{name}"));
         app.press(VK_ESCAPE);
         app.wait_gone("dialog");
+        // The same words come for who does not use the mouse.
+        app.focus(&app.by_id("desk.add"));
+        app.press(VK_TAB);
+        app.press_with_shift(VK_TAB);
+        app.wait_for_focus("desk.add");
+        app.shot_popup("tooltips_class32", &format!("tip-keyboard-{name}"));
+        app.press(VK_TAB);
+        wait("the words to go", || {
+            app.window_of_class("tooltips_class32")
+                .is_none()
+                .then_some(())
+        });
         app.point_at(&app.by_id("desk.add"));
         app.shot_popup("tooltips_class32", &format!("tip-{name}"));
         app.close();

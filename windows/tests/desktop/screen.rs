@@ -200,6 +200,84 @@ impl Drop for HighContrast {
     }
 }
 
+/// The colours of a contrast theme that comes with Windows, as its file says them.
+pub struct ContrastTheme {
+    pub name: &'static str,
+    file: &'static str,
+}
+
+/// With the names that the settings of Windows 11 show.
+pub const CONTRAST_THEMES: [ContrastTheme; 4] = [
+    ContrastTheme {
+        name: "aquatic",
+        file: "hc1",
+    },
+    ContrastTheme {
+        name: "desert",
+        file: "hcwhite",
+    },
+    ContrastTheme {
+        name: "dusk",
+        file: "hc2",
+    },
+    ContrastTheme {
+        name: "night-sky",
+        file: "hcblack",
+    },
+];
+
+impl ContrastTheme {
+    const NAMES: [(&str, SYS_COLOR_INDEX); 8] = [
+        ("Window", COLOR_WINDOW),
+        ("WindowText", COLOR_WINDOWTEXT),
+        ("ButtonFace", COLOR_BTNFACE),
+        ("ButtonText", COLOR_BTNTEXT),
+        ("Hilight", COLOR_HIGHLIGHT),
+        ("HilightText", COLOR_HIGHLIGHTTEXT),
+        ("GrayText", COLOR_GRAYTEXT),
+        ("HotTrackingColor", COLOR_HOTLIGHT),
+    ];
+
+    /// Changes the colours of Windows, which must be in high contrast already: it tells every
+    /// window, as when a theme is chosen in the settings. They go with the high contrast.
+    pub fn apply(&self) {
+        let folder = std::env::var("SystemRoot").unwrap();
+        let path = format!(
+            "{folder}\\Resources\\Ease of Access Themes\\{}.theme",
+            self.file
+        );
+        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        // Some of these files have two bytes for each letter.
+        let bytes = bytes
+            .into_iter()
+            .filter(|byte| *byte != 0)
+            .collect::<Vec<_>>();
+        let written = String::from_utf8_lossy(&bytes);
+        let of = |name: &str| {
+            let mut lines = written.lines().filter_map(|line| line.split_once('='));
+            let (_, value) = lines
+                .find(|(key, _)| key.trim() == name)
+                .unwrap_or_else(|| panic!("no {name} in {path}"));
+            let parts = value
+                .split_whitespace()
+                .map(|part| part.parse::<u32>().unwrap());
+            // The red is in the lowest byte.
+            COLORREF(parts.enumerate().map(|(at, part)| part << (8 * at)).sum())
+        };
+        let (indexes, colors): (Vec<i32>, Vec<COLORREF>) = ContrastTheme::NAMES
+            .iter()
+            .map(|(name, index)| (index.0, of(name)))
+            .unzip();
+        let count = indexes.len() as i32;
+        unsafe { SetSysColors(count, indexes.as_ptr(), colors.as_ptr()) }.unwrap();
+        let shown = colors.iter().map(|color| {
+            let [red, green, blue, _] = color.0.to_le_bytes();
+            format!("0x{red:02X}{green:02X}{blue:02X}")
+        });
+        println!("{}: {:?}", self.name, shown.collect::<Vec<_>>());
+    }
+}
+
 /// "Text size" of the settings.
 pub struct TextSize {
     old: Option<u32>,

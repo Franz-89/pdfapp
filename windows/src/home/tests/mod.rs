@@ -57,7 +57,12 @@ fn nothing_is_cut_and_everything_can_be_reached() {
     ];
     for files in [&["a.pdf"][..], &["locked.pdf", "signed.pdf", "broken.pdf"]] {
         for lang in Lang::ALL {
-            for (size, scale) in [(LEAST_WINDOW, 1.0), (LEAST_WINDOW, 1.5), (WINDOW, 2.25)] {
+            for (size, scale) in [
+                (LEAST_WINDOW, 1.0),
+                (LEAST_WINDOW, 1.5),
+                (LEAST_WINDOW, 2.25),
+                (WINDOW, 2.25),
+            ] {
                 for (number, state) in states.iter().enumerate() {
                     if number == 2 && files.len() > 1 {
                         continue;

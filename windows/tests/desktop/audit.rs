@@ -184,8 +184,6 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     app.close();
 }
 
-/// The tool is a program for x64, too slow where that is only imitated: the app is the same.
-#[cfg(target_arch = "x86_64")]
 #[test]
 #[ignore = "needs a desktop"]
 fn every_screen_follows_the_rules_of_microsoft() {
