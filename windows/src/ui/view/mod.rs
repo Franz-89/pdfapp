@@ -556,4 +556,6 @@ fn repeated(items: &[Item]) -> Option<Id> {
 #[cfg(test)]
 mod grid_tests;
 #[cfg(test)]
+mod page_tests;
+#[cfg(test)]
 mod tests;
