@@ -106,6 +106,9 @@ final class Workspace {
         }
         self.form = form
         stage = .options
+        let staying = Set(kept.map(\.id))
+        untold?.files.removeAll { !staying.contains($0.id) }
+        tellChanges()
         changed([.stage, .files, .options])
         if left > 0 {
             undo.removeAllActions()
@@ -137,6 +140,7 @@ final class Workspace {
         // Not the originals that failed: they may be beside the results.
         let new = Set(created)
         files = results.filter { new.contains($0.url) }
+        untold = nil
         undo.removeAllActions()
         dropArranged()
         results = []
@@ -358,6 +362,7 @@ final class Workspace {
     /// New files after a job: the old ones have had their turn. The tool stays if it takes them.
     private func startOver(for urls: [URL]) {
         files = []
+        untold = nil
         undo.removeAllActions()
         dropArranged()
         results = []
@@ -394,6 +399,7 @@ final class Workspace {
         let staying = Set(next.map(\.id))
         // The pages put together from a file go away with it.
         if let arranged, !staying.isSuperset(of: arranged.files) { dropArranged() }
+        untold?.files.removeAll { !staying.contains($0.id) && present.contains($0.id) }
         forget(files.filter { !staying.contains($0.id) })
         files = next
         startFailure = nil
@@ -485,6 +491,26 @@ final class Workspace {
         }
     }
 
+    /// Files that changed on the disk, until the person has been told.
+    private struct Changes {
+        var files: [DocumentItem]
+        /// What had been done to the pages was removed.
+        var hasLostPages: Bool
+    }
+
+    private var untold: Changes?
+
+    /// Says it now if there is where to read it, that is beside the options. Otherwise it waits for a tool to be
+    /// chosen, and is said only once.
+    private func tellChanges() {
+        guard stage == .options, !isReopening, let changes = untold else { return }
+        untold = nil
+        guard let first = changes.files.first else { return }
+        let count = changes.files.count
+        let what = count == 1 ? text("app.changed.one", first.name) : text("app.changed.many", count.formatted())
+        startFailure = changes.hasLostPages ? what + " " + text("app.changed.pages") : what
+    }
+
     /// Some files are being opened again, because they have changed.
     private(set) var isReopening = false
 
@@ -492,12 +518,9 @@ final class Workspace {
     private func reopen(_ items: [DocumentItem]) {
         isReopening = true
         // Of a file that could not be seen there is nothing to look at again.
-        let seen = items.filter { $0.pageCount != nil }
-        if let first = seen.first {
-            startFailure =
-                seen.count == 1
-                ? text("app.changed.one", first.name) : text("app.changed.many", seen.count.formatted())
-        }
+        let known = Set((untold?.files ?? []).map(\.id))
+        let seen = items.filter { $0.pageCount != nil && !known.contains($0.id) }
+        if !seen.isEmpty { untold = Changes(files: (untold?.files ?? []) + seen, hasLostPages: untold?.hasLostPages ?? false) }
         let service = service
         let paths = items.map(\.url.path)
         let counts = items.map(\.pageCount)
@@ -547,9 +570,10 @@ final class Workspace {
         isReopening = false
         let isDifferent = zip(items, counts).contains { $0.pageCount != $1 }
         if isDifferent, let editor = arranged?.editor {
-            if editor.edits.isChanged { startFailure = [startFailure, text("app.changed.pages")].compactMap { $0 }.joined(separator: " ") }
+            if editor.edits.isChanged { untold?.hasLostPages = true }
             dropArranged()
         }
+        tellChanges()
         changed([.files, .details, .options, .pages])
     }
 

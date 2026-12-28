@@ -138,6 +138,49 @@ final class WorkspaceTests: XCTestCase {
         }
     }
 
+    /// The files change while the tools are on screen, where there is no place to say it.
+    func testAChangeIsToldWhenAToolIsChosenAndOnlyOnce() throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("a.pdf")
+        let one = text("app.changed.one", "a.pdf")
+        for (count, expected) in [(3, one), (5, one + " " + text("app.changed.pages"))] {
+            try Data("before".utf8).write(to: url)
+            let service = FakeService()
+            service.documents["a.pdf"] = FakeService.document(pages: 3)
+            let workspace = try makeWorkspace(service)
+            workspace.add([url])
+            workspace.choose(try tool("organize"))
+            workspace.pageEditor?.move([2], to: 0)
+            workspace.goBack()
+
+            try Data("after, \(count) pages".utf8).write(to: url)
+            service.documents["a.pdf"] = FakeService.document(pages: count)
+            workspace.lookAgain()
+            // Neither coming back again nor another file makes it forget.
+            workspace.lookAgain()
+            workspace.add(files("b.pdf"))
+            workspace.remove([workspace.files[1].id])
+            workspace.choose(try tool("organize"))
+            XCTAssertEqual(workspace.startFailure, expected)
+            XCTAssertEqual(workspace.pageEditor?.edits.isChanged, count == 3)
+
+            workspace.choose(try tool("rotate"))
+            XCTAssertNil(workspace.startFailure, "it has been read already")
+            workspace.goBack()
+            workspace.choose(try tool("organize"))
+            XCTAssertNil(workspace.startFailure)
+
+            // Of a file that is no longer here there is nothing to say.
+            workspace.goBack()
+            try Data("once more".utf8).write(to: url)
+            workspace.lookAgain()
+            workspace.add(files("c.pdf"))
+            workspace.remove([workspace.files[0].id])
+            workspace.choose(try tool("rotate"))
+            XCTAssertNil(workspace.startFailure)
+        }
+    }
+
     /// The worker may have crashed or taken too long: the same file can open the next time.
     func testAFileThatFailedCanBeTriedAgain() throws {
         let service = FakeService()
