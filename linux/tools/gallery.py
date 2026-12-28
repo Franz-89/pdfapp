@@ -45,6 +45,8 @@ class Gallery:
         except AssertionError as error:
             print(name, "FAILED", error)
         finally:
+            # What was held in the picture would still be held in the next one.
+            pointer("mouseup", 1)
             app.stop()
 
 
