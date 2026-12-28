@@ -219,6 +219,24 @@ fn a_password_is_set_and_then_removed() {
     wait("one letter less", || {
         (field().value() == PASSWORD).then_some(())
     });
+    // What is selected stays selected when the password is covered, and shown again.
+    app.press_with_shift(VK_HOME);
+    app.use_it("show.new-password");
+    wait("a password again", || field().is_password().then_some(()));
+    app.wait_for_focus("option.new-password");
+    app.write("Other");
+    app.press_with_shift(VK_LEFT);
+    app.use_it("show.new-password");
+    wait("the password in one piece", || {
+        (field().value() == "Other").then_some(())
+    });
+    app.wait_for_focus("option.new-password");
+    app.write("rs");
+    wait("the last letter replaced", || {
+        (field().value() == "Others").then_some(())
+    });
+    app.press_with(&[VK_CONTROL], VK_A);
+    app.write(PASSWORD);
     app.use_it("show.new-password");
     wait("a password again", || field().is_password().then_some(()));
     assert!(!field().all_that_can_be_read().contains("Perch"));

@@ -17,6 +17,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::TextServices::{IS_PASSWORD, InputScope};
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
@@ -28,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY,
     WS_VISIBLE, WS_VSCROLL,
 };
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HRESULT, HSTRING, PCWSTR, Result, w};
 
 use super::painter::inside_field;
 use super::system::color_ref;
@@ -77,6 +78,9 @@ struct Hint {
     color: Cell<COLORREF>,
     back: Cell<COLORREF>,
 }
+
+// Missing from the `windows` crate.
+windows_core::link!("msctf.dll" "system" fn SetInputScope(window: HWND, scope: InputScope) -> HRESULT);
 
 struct Native {
     id: Id,
@@ -146,9 +150,14 @@ impl Natives {
         palette: &Palette,
         font: &HSTRING,
     ) -> Result<()> {
+        // A password that is shown or covered again goes on with the same letters selected.
+        let mut selected = Vec::new();
         self.all.retain(|native| {
             let stays = wanted.all.iter().any(|wanted| native.can_be(wanted));
             if !stays {
+                if native.is_password {
+                    selected.push((native.id.clone(), native.selection()));
+                }
                 // SAFETY: a window of ours, on its thread.
                 unsafe {
                     if GetFocus() == native.window {
@@ -188,7 +197,10 @@ impl Natives {
             }
             native.fill(wanted);
             if known.is_none() && !native.is_combo {
-                native.go_to_end();
+                match selected.iter().find(|(id, _)| *id == native.id) {
+                    Some((_, (from, to))) => native.select(*from, *to),
+                    None => native.go_to_end(),
+                }
             }
             native.place(wanted, scale);
         }
@@ -268,6 +280,13 @@ impl Native {
                 None,
             )?
         };
+        if is_password {
+            // Also while it is shown, when it is a field like the others for Windows: what is
+            // written is not to be learned, suggested or corrected.
+            // SAFETY: a window of ours, on its thread.
+            let told = unsafe { SetInputScope(window, IS_PASSWORD) };
+            debug_assert!(told.is_ok(), "{told:?}");
+        }
         // The windows of these classes are made to draw with the limits of the window around
         // them. One that is cut by the edge of a scroll area would draw past it.
         // SAFETY: only changes how this program's own fields get the context to draw.
@@ -338,26 +357,15 @@ impl Native {
     /// Changes the text of a field. Who is writing goes on from the same place, which is
     /// counted from the end: the app may have added something before it.
     fn write(&self, text: &str) {
-        // SAFETY: a window of ours, with places for the results. Windows copies the text.
+        // SAFETY: a window of ours. Windows copies the text.
         unsafe {
-            let (mut start, mut end) = (0u32, 0u32);
-            SendMessageW(
-                self.window,
-                EM_GETSEL,
-                Some(WPARAM(&raw mut start as usize)),
-                Some(LPARAM(&raw mut end as isize)),
-            );
+            let (start, end) = self.selection();
             let old = GetWindowTextLengthW(self.window) as usize;
             let _ = SetWindowTextW(self.window, &HSTRING::from(text));
             if GetFocus() == self.window {
                 let new = GetWindowTextLengthW(self.window) as usize;
-                let moved = |at: u32| (new + at as usize).saturating_sub(old).min(new);
-                SendMessageW(
-                    self.window,
-                    EM_SETSEL,
-                    Some(WPARAM(moved(start))),
-                    Some(LPARAM(moved(end) as isize)),
-                );
+                let moved = |at: usize| (new + at).saturating_sub(old).min(new);
+                self.select(moved(start), moved(end));
                 SendMessageW(self.window, EM_SCROLLCARET, None, None);
             } else {
                 self.go_to_end();
@@ -368,11 +376,29 @@ impl Native {
     /// Who shows a password while writing it goes on from its end.
     fn go_to_end(&self) {
         // SAFETY: a window of ours.
+        let end = unsafe { GetWindowTextLengthW(self.window) } as usize;
+        self.select(end, end);
+    }
+
+    fn select(&self, from: usize, to: usize) {
+        let (from, to) = (WPARAM(from), LPARAM(to as isize));
+        // SAFETY: a window of ours.
+        unsafe { SendMessageW(self.window, EM_SETSEL, Some(from), Some(to)) };
+    }
+
+    /// Where the selection starts and ends.
+    fn selection(&self) -> (usize, usize) {
+        let (mut start, mut end) = (0u32, 0u32);
+        // SAFETY: a window of ours, with places for the results.
         unsafe {
-            let end = GetWindowTextLengthW(self.window) as usize;
-            let (from, to) = (WPARAM(end), LPARAM(end as isize));
-            SendMessageW(self.window, EM_SETSEL, Some(from), Some(to));
+            SendMessageW(
+                self.window,
+                EM_GETSEL,
+                Some(WPARAM(&raw mut start as usize)),
+                Some(LPARAM(&raw mut end as isize)),
+            );
         }
+        (start as usize, end as usize)
     }
 
     fn color(&self, wanted: &Wanted, palette: &Palette) {
