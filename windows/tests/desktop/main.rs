@@ -291,7 +291,12 @@ fn a_graphics_card_that_restarts_is_not_noticed() {
     let app = desktop.start(&["--lang", "en", "--gallery"]);
     let before = app.settled();
     app.lose_device();
-    assert!(app.settled() == before, "the window is not the same");
+    let after = app.settled();
+    if after != before {
+        before.save("device-before");
+        after.save("device-after");
+        panic!("the window is not the same: see device-before and device-after");
+    }
     app.by_id("live.check").toggle();
     wait("a new drawing", || (app.client() != before).then_some(()));
     app.close();

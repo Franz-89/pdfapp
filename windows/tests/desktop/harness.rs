@@ -70,6 +70,9 @@ impl Desktop {
             CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
         };
+        // Away from the window: what is under the pointer looks different, and whatever opens
+        // above for a moment would change it.
+        let _ = unsafe { SetCursorPos(0, 0) };
         Desktop {
             automation,
             _still: Still::new(),
@@ -701,7 +704,7 @@ impl Image {
         self.pixels.chunks(3).all(|pixel| pixel == first)
     }
 
-    fn save(&self, name: &str) {
+    pub fn save(&self, name: &str) {
         let path = PathBuf::from(PICTURES).join(format!("{name}.png"));
         let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
         let mut encoder = png::Encoder::new(file, self.width as u32, self.height as u32);
