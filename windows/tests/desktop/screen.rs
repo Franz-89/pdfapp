@@ -11,6 +11,8 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
+use pdfapp_windows::ui::palette::Color;
+
 use crate::harness::wait;
 
 /// The light or the dark theme of the apps.
@@ -238,9 +240,7 @@ impl ContrastTheme {
         ("HotTrackingColor", COLOR_HOTLIGHT),
     ];
 
-    /// Changes the colours of Windows, which must be in high contrast already: it tells every
-    /// window, as when a theme is chosen in the settings. They go with the high contrast.
-    pub fn apply(&self) {
+    fn colors(&self) -> Vec<COLORREF> {
         let folder = std::env::var("SystemRoot").unwrap();
         let path = format!(
             "{folder}\\Resources\\Ease of Access Themes\\{}.theme",
@@ -248,10 +248,7 @@ impl ContrastTheme {
         );
         let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
         // Some of these files have two bytes for each letter.
-        let bytes = bytes
-            .into_iter()
-            .filter(|byte| *byte != 0)
-            .collect::<Vec<_>>();
+        let bytes: Vec<u8> = bytes.into_iter().filter(|byte| *byte != 0).collect();
         let written = String::from_utf8_lossy(&bytes);
         let of = |name: &str| {
             let mut lines = written.lines().filter_map(|line| line.split_once('='));
@@ -264,17 +261,34 @@ impl ContrastTheme {
             // The red is in the lowest byte.
             COLORREF(parts.enumerate().map(|(at, part)| part << (8 * at)).sum())
         };
-        let (indexes, colors): (Vec<i32>, Vec<COLORREF>) = ContrastTheme::NAMES
+        ContrastTheme::NAMES
             .iter()
-            .map(|(name, index)| (index.0, of(name)))
-            .unzip();
-        let count = indexes.len() as i32;
-        unsafe { SetSysColors(count, indexes.as_ptr(), colors.as_ptr()) }.unwrap();
-        let shown = colors.iter().map(|color| {
-            let [red, green, blue, _] = color.0.to_le_bytes();
-            format!("0x{red:02X}{green:02X}{blue:02X}")
-        });
-        println!("{}: {:?}", self.name, shown.collect::<Vec<_>>());
+            .map(|(name, _)| of(name))
+            .collect()
+    }
+
+    /// What is behind the texts.
+    pub fn window(&self) -> Color {
+        let [red, green, blue, _] = self.colors()[0].0.to_le_bytes();
+        Color { red, green, blue }
+    }
+
+    /// Changes the colours of Windows, which must be in high contrast already, unless they are
+    /// these: it tells every window, as when a theme is chosen in the settings. They go with the
+    /// high contrast. Returns the one of the windows.
+    pub fn apply(&self) -> Color {
+        let colors = self.colors();
+        let indexes = ContrastTheme::NAMES.map(|(_, index)| index);
+        let is_there = |(index, color): (&SYS_COLOR_INDEX, &COLORREF)| {
+            let now = unsafe { GetSysColor(*index) };
+            now == color.0
+        };
+        if !indexes.iter().zip(&colors).all(is_there) {
+            let indexes = indexes.map(|index| index.0);
+            let count = indexes.len() as i32;
+            unsafe { SetSysColors(count, indexes.as_ptr(), colors.as_ptr()) }.unwrap();
+        }
+        self.window()
     }
 }
 

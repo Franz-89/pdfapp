@@ -228,6 +228,11 @@ fn two_screens_with_the_largest_texts_and_the_other_scales() {
     screen.set_scale(100);
 }
 
+fn system_window() -> Color {
+    let [red, green, blue, _] = unsafe { GetSysColor(COLOR_WINDOW) }.to_le_bytes();
+    Color { red, green, blue }
+}
+
 /// The person goes from one contrast theme to another while the app is open.
 #[test]
 #[ignore = "needs a desktop"]
@@ -249,10 +254,18 @@ fn the_contrast_themes_of_windows_while_the_window_is_open() {
     shows(LIGHT.desk);
     let contrast = HighContrast::on();
     for theme in CONTRAST_THEMES {
-        theme.apply();
-        let [red, green, blue, _] = unsafe { GetSysColor(COLOR_WINDOW) }.to_le_bytes();
-        shows(Color { red, green, blue });
-        app.shot(&format!("contrast-{}", theme.name));
+        // Windows is still putting its own theme in place for a while, and takes these colours
+        // away: then once more.
+        wait(&format!("the theme {}", theme.name), || {
+            let color = theme.apply();
+            let is_shown = || {
+                let desk = app.client().near_corner(4, 4, false);
+                (system_window() == color && desk == color).then_some(())
+            };
+            is_shown()?;
+            app.shot(&format!("contrast-{}", theme.name));
+            is_shown()
+        });
     }
     drop(contrast);
     shows(LIGHT.desk);
