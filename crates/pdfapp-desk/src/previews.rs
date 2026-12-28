@@ -56,7 +56,9 @@ pub(crate) struct Previews {
     limit: usize,
     /// Grows at every use.
     clock: Cell<u64>,
+    /// Since the last time somebody asked.
     drawn: Vec<PreviewRequest>,
+    not_drawn: Vec<PreviewRequest>,
 }
 
 struct Ready {
@@ -87,6 +89,7 @@ impl Previews {
             limit,
             clock: Cell::new(0),
             drawn: Vec::new(),
+            not_drawn: Vec::new(),
         }
     }
 
@@ -148,7 +151,10 @@ impl Previews {
                 self.drawn.push(key.request);
                 self.make_room();
             }
-            Some(Err(())) if is_current => drop(self.failed.insert(key)),
+            Some(Err(())) if is_current => {
+                self.failed.insert(key);
+                self.not_drawn.push(key.request);
+            }
             _ => {}
         }
     }
@@ -178,8 +184,16 @@ impl Previews {
         std::mem::take(&mut self.drawn)
     }
 
-    pub fn has_drawn(&self) -> bool {
-        !self.drawn.is_empty()
+    pub fn take_failed(&mut self) -> Vec<PreviewRequest> {
+        std::mem::take(&mut self.not_drawn)
+    }
+
+    pub fn has_failed(&self, request: PreviewRequest, version: u32) -> bool {
+        self.failed.contains(&Key { request, version })
+    }
+
+    pub fn has_news(&self) -> bool {
+        !self.drawn.is_empty() || !self.not_drawn.is_empty()
     }
 
     /// Lets go of the least used, those wanted now last of all, and of these the least urgent
@@ -316,6 +330,8 @@ mod tests {
         previews.want(&wanted);
         let (broken, _) = previews.next(there).unwrap();
         previews.done(broken, Some(Err(())), true);
+        assert!(previews.has_failed(page(0), 0) && !previews.has_failed(page(1), 0));
+        assert_eq!(previews.take_failed(), [page(0)]);
         assert_eq!(draw_all(&mut previews), [1, 2, 3, 4]);
         previews.want(&wanted);
         assert!(draw_all(&mut previews).is_empty());
@@ -377,7 +393,7 @@ mod tests {
         previews.want(&[page(0)]);
         let (key, _) = previews.next(there).unwrap();
         previews.done(key, Some(Ok(bitmap())), false);
-        assert!(previews.get(page(0), 0).is_none() && !previews.has_drawn());
+        assert!(previews.get(page(0), 0).is_none() && !previews.has_news());
         draw_all(&mut previews);
         previews.forget(|key| key.version > 0);
         assert_eq!(previews.bytes, 0);

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pdfapp_core::{ErrorCode, ToolId, tools};
 use pdfapp_desk::{AdviceKind, Changes, FileState, Stage, counted};
@@ -84,6 +85,27 @@ fn a_folder_gives_its_files_in_order() {
 }
 
 #[test]
+fn files_that_take_long_to_appear_are_told_and_can_be_given_up() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &[]);
+    bench.desk.add(vec![at("a.pdf")], None);
+    bench.desk.add(vec![at("b.pdf")], None);
+    assert!(bench.desk.is_adding() && !bench.desk.can_run());
+    assert_eq!(bench.desk.what_is_missing(), None, "not for a moment");
+    bench.background.advance(Duration::from_millis(500));
+    bench.desk.pump();
+    assert_eq!(bench.desk.needs(), Some(text("app.adding", &[])));
+
+    bench.desk.stop_adding();
+    assert!(!bench.desk.is_adding());
+    let empty = Some(text("app.needs.files", &[]));
+    assert_eq!(bench.desk.needs(), empty);
+    // What comes late is not added, not even in the place of what was given after.
+    bench.desk.add(vec![at("c.pdf")], None);
+    bench.settle();
+    assert_eq!(bench.names(), ["c.pdf"]);
+}
+
+#[test]
 fn files_go_where_they_are_dropped_even_if_the_others_move() {
     let mut bench = Bench::on(FakeService::default(), ToolId::Merge, &["a.pdf", "b.pdf"]);
     bench.desk.add(vec![at("new.pdf")], Some(1));
@@ -151,6 +173,9 @@ fn a_file_dragged_over_the_window_is_judged_without_the_disk() {
     let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &["a.pdf"]);
     assert!(bench.desk.could_drop(&[at("x.txt"), at("b.pdf")]));
     assert!(bench.desk.could_drop(&[at("a folder")]));
+    // A folder can have a dot in its name.
+    assert!(bench.desk.could_drop(&[at("Rossi S.r.l")]));
+    assert!(bench.desk.could_drop(&[at("Invoices 2026.12")]));
     assert!(!bench.desk.could_drop(&[at("x.txt"), at("c.png")]));
     bench.start();
     assert!(!bench.desk.could_drop(&[at("b.pdf")]));

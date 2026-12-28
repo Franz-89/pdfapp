@@ -1,16 +1,19 @@
 //! Finding out what the files are, and noticing that another program has changed them.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use super::{Desk, Stage};
+use super::{Desk, Stage, folder_of};
 use crate::background::Urgency;
 use crate::changes::Changes;
 use crate::item::{FileId, Item, Opened, Stamp, State};
 use crate::words::number;
 
 /// Some files are being opened again, because they have changed.
+#[derive(Default)]
 pub(super) struct Reopening {
-    left: usize,
+    /// Those with no answer yet, and the generation the answer will be about.
+    waiting: HashMap<FileId, u32>,
     /// How many pages each had.
     before: Vec<(FileId, Option<u32>)>,
 }
@@ -30,18 +33,15 @@ impl Desk {
     }
 
     fn open(&mut self, id: FileId, done: impl FnOnce(&mut Desk) + Send + 'static) {
+        // It has left for good: who waits for the answer must not wait for ever.
         let Some(item) = self.items.get(&id) else {
-            return;
+            return done(self);
         };
         let (input, generation) = (item.input(), item.generation);
-        self.slowly(
-            Urgency::Patient,
-            move |service| Opened::new(service, &input),
-            move |desk, opened| {
-                desk.opened(id, generation, opened);
-                done(desk);
-            },
-        );
+        self.open_file(Urgency::Patient, input, move |desk, opened| {
+            desk.opened(id, generation, opened);
+            done(desk);
+        });
     }
 
     /// Keeps what was found, unless it is about something that is no longer so.
@@ -67,9 +67,14 @@ impl Desk {
 
     /// The files that can be opened again now: those on the desk and those that gave pages.
     fn open_files(&self) -> Vec<FileId> {
-        if !self.can_edit_files() || self.is_reopening() {
+        if !self.can_edit_files() {
             return Vec::new();
         }
+        let reopening = self.reopening.as_ref();
+        let waiting: HashSet<FileId> = reopening
+            .iter()
+            .flat_map(|one| one.waiting.keys().copied())
+            .collect();
         let sources = self
             .page_editor()
             .map_or(&[][..], |editor| editor.sources());
@@ -77,7 +82,7 @@ impl Desk {
         // The document made from an image is ours: nobody else changes it.
         let others = others.filter(|id| self.items[id].origin.is_none());
         let all = self.files.iter().chain(others).copied();
-        all.filter(|id| self.items[id].state != State::Checking)
+        all.filter(|id| self.items[id].state != State::Checking && !waiting.contains(id))
             .collect()
     }
 
@@ -86,41 +91,40 @@ impl Desk {
     /// when the window comes to the front.
     pub fn look_again(&mut self) {
         self.look_at_destination();
-        let files = self.open_files();
-        // One look is enough: it has not answered yet.
-        if files.is_empty() || self.is_looking {
-            return;
+        // By folder: one that does not answer must not hide what happens in the others.
+        let mut folders: HashMap<PathBuf, Vec<(FileId, u32, PathBuf)>> = HashMap::new();
+        for (id, item) in self.those(&self.open_files()) {
+            let files = folders.entry(folder_of(&item.path)).or_default();
+            files.push((id, item.version, item.path.clone()));
         }
-        self.is_looking = true;
-        let paths: Vec<PathBuf> = self
-            .those(&files)
-            .map(|(_, item)| item.path.clone())
-            .collect();
-        let known: Vec<(FileId, u32)> = self
-            .those(&files)
-            .map(|(id, item)| (id, item.version))
-            .collect();
-        self.slowly(
-            Urgency::Urgent,
-            move |_| -> Vec<Option<Stamp>> { paths.iter().map(|path| Stamp::of(path)).collect() },
-            move |desk, stamps| {
-                desk.is_looking = false;
-                let open = desk.open_files();
-                let is_changed = |&((id, version), stamp): &((FileId, u32), Option<Stamp>)| {
-                    // Opened again meanwhile: the answer is about before.
-                    open.contains(&id)
-                        && desk.items[&id].version == version
-                        && desk.items[&id].stamp != stamp
-                };
-                let changed: Vec<FileId> = known
-                    .into_iter()
-                    .zip(stamps)
-                    .filter(is_changed)
-                    .map(|((id, _), _)| id)
-                    .collect();
-                desk.reopen(changed);
-            },
-        );
+        for (folder, files) in folders {
+            // One look is enough: it has not answered yet.
+            if !self.looking.insert(folder.clone()) {
+                continue;
+            }
+            self.ask_disk(
+                folder.clone(),
+                move || {
+                    let look = |(id, version, path): (FileId, u32, PathBuf)| {
+                        (id, version, Stamp::of(&path))
+                    };
+                    files.into_iter().map(look).collect::<Vec<_>>()
+                },
+                move |desk, stamps| {
+                    desk.looking.remove(&folder);
+                    let open: HashSet<FileId> = desk.open_files().into_iter().collect();
+                    let is_changed = |(id, version, stamp): &(FileId, u32, Option<Stamp>)| {
+                        // Opened again meanwhile: the answer is about before.
+                        open.contains(id)
+                            && desk.items[id].version == *version
+                            && desk.items[id].stamp != *stamp
+                    };
+                    let changed = stamps.into_iter().filter(is_changed);
+                    let changed = changed.map(|(id, ..)| id).collect();
+                    desk.reopen(changed);
+                },
+            );
+        }
     }
 
     /// Opens again the files that could not be opened: the reason may have been of a moment.
@@ -142,8 +146,9 @@ impl Desk {
     }
 
     /// Opens files again: what is on the desk is no longer what they are.
-    pub(super) fn reopen(&mut self, ids: Vec<FileId>) {
-        if ids.is_empty() || self.is_reopening() {
+    pub(super) fn reopen(&mut self, mut ids: Vec<FileId>) {
+        ids.retain(|id| self.items.contains_key(id));
+        if ids.is_empty() {
             return;
         }
         // Of a file that could not be seen there is nothing to look at again.
@@ -156,47 +161,61 @@ impl Desk {
         if !seen.is_empty() {
             self.untold.get_or_insert_default().files.extend(seen);
         }
+        // With those already on their way: it is told once for all of them.
+        let mut reopening = self.reopening.take().unwrap_or_default();
         for id in &ids {
             if let Some(item) = self.items.get_mut(id) {
                 item.generation += 1;
+                reopening.waiting.insert(*id, item.generation);
             }
         }
-        self.reopening = Some(Reopening {
-            left: ids.len(),
-            before: self
-                .those(&ids)
-                .map(|(id, item)| (id, item.page_count()))
-                .collect(),
-        });
+        let counts = self.those(&ids).map(|(id, item)| (id, item.page_count()));
+        reopening.before.extend(counts);
+        self.reopening = Some(reopening);
         let paths: Vec<PathBuf> = self
             .those(&ids)
             .map(|(_, item)| item.path.clone())
+            .collect();
+        let ids: Vec<(FileId, u32)> = self
+            .those(&ids)
+            .map(|(id, item)| (id, item.generation))
             .collect();
         self.slowly(
             Urgency::Urgent,
             // The engine may still have the old one open.
             move |service| paths.iter().for_each(|path| service.release(path)),
             move |desk, ()| {
-                for id in ids {
-                    desk.open(id, move |desk| desk.one_reopened(id));
+                for (id, generation) in ids {
+                    desk.open(id, move |desk| desk.one_reopened(id, generation));
                 }
             },
         );
         self.changed(Changes::OPTIONS);
     }
 
-    fn one_reopened(&mut self, id: FileId) {
+    fn one_reopened(&mut self, id: FileId, generation: u32) {
+        // An answer to an older question.
+        let reopening = self.reopening.as_ref();
+        if reopening.and_then(|one| one.waiting.get(&id)) != Some(&generation) {
+            return;
+        }
         if let Some(item) = self.items.get_mut(&id) {
             item.version += 1;
             let version = item.version;
             self.previews
                 .forget(|key| key.request.file != id || key.version == version);
         }
+        self.stop_waiting_for(&[id]);
+    }
+
+    /// These files have been opened again, or have left: a disk that does not answer must not
+    /// stop those that remain.
+    pub(super) fn stop_waiting_for(&mut self, ids: &[FileId]) {
         let Some(reopening) = &mut self.reopening else {
             return;
         };
-        reopening.left -= 1;
-        if reopening.left > 0 {
+        reopening.waiting.retain(|id, _| !ids.contains(id));
+        if !reopening.waiting.is_empty() {
             return;
         }
         let before = std::mem::take(&mut reopening.before);

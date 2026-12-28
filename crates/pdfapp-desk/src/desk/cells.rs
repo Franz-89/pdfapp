@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use pdfapp_core::{APP_NAME, PageSize, ToolId, pages};
 
 use super::{Desk, Stage};
-use crate::background::Urgency;
 use crate::changes::Changes;
 use crate::item::{FileId, FileState, Item, State, display_name};
 use crate::pages::{GridPage, PageChooser, PageEditor, PageId};
@@ -358,13 +357,20 @@ impl Desk {
             return;
         };
         let revision = self.destination_revision;
-        self.slowly(
-            Urgency::Urgent,
-            move |_| !folder.is_dir(),
+        // One look at each folder is enough: it has not answered yet.
+        if self.destination_looked_at == Some(revision) {
+            return;
+        }
+        self.destination_looked_at = Some(revision);
+        self.ask_disk(
+            folder.clone(),
+            move || !folder.is_dir(),
             move |desk, is_missing| {
-                if desk.destination_revision == revision
-                    && desk.is_destination_missing != is_missing
-                {
+                if desk.destination_revision != revision {
+                    return;
+                }
+                desk.destination_looked_at = None;
+                if desk.is_destination_missing != is_missing {
                     desk.is_destination_missing = is_missing;
                     desk.changed(Changes::DESTINATION);
                 }

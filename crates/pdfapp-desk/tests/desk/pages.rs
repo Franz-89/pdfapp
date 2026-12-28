@@ -271,6 +271,47 @@ fn another_tool_sees_the_pages_in_their_own_order() {
     }
 }
 
+/// The pages of the document of before must not be taken from another, out of sight.
+#[test]
+fn a_locked_file_after_another_document_starts_nothing_unseen() {
+    let service = FakeService::with(&[("a.pdf", document(3)), ("l.pdf", document(10))])
+        .lock(&[("l.pdf", "x")]);
+    let mut bench = Bench::on(service, ToolId::Organize, &["a.pdf"]);
+    act(&mut bench, PageCommand::Delete, &[2]);
+    bench.start();
+    bench.done("a.pdf", &["a-organized.pdf"]);
+    bench.finish(false);
+    bench.service.says().job = None;
+    bench.add(&["l.pdf"]);
+    assert_eq!(bench.desk.stage(), Stage::Options);
+    assert!(!bench.desk.can_run());
+    bench.start();
+    // The note with the button for the password says what to do.
+    bench.desk.ask_passwords();
+    bench.unlock("l.pdf", "x");
+    assert!(bench.service.says().job.is_none());
+    assert_eq!(bench.desk.page_tiles().len(), 10);
+    assert!(!bench.desk.can_run(), "nothing has been done to it");
+}
+
+#[test]
+fn a_file_protected_meanwhile_hides_the_pages_and_stops_the_start() {
+    let service = FakeService::with(&[("a.pdf", document(2)), ("b.pdf", document(3))]);
+    let mut bench = Bench::with(service);
+    bench.add_real("a.pdf", "a");
+    let path = bench.add_real("b.pdf", "b");
+    bench.choose(ToolId::Organize);
+    assert!(bench.desk.can_run());
+    std::fs::write(path, "b, protected").unwrap();
+    let secret = ("b.pdf".to_owned(), "x".to_owned());
+    bench.service.says().passwords.extend([secret]);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(!bench.desk.shows_pages() && !bench.desk.can_run());
+    bench.unlock("b.pdf", "x");
+    assert!(bench.desk.shows_pages() && bench.desk.can_run());
+}
+
 #[test]
 fn the_password_of_an_inserted_file_goes_with_the_document() {
     let service = FakeService::with(&[("a.pdf", document(2))]).lock(&[("b.pdf", "secret")]);

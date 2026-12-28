@@ -7,4 +7,5 @@ mod files;
 mod job;
 mod pages;
 mod passwords;
+mod random;
 mod undo;

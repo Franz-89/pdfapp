@@ -172,3 +172,76 @@ fn a_file_replaced_before_the_start_is_not_used_unseen() {
     assert_eq!(bench.desk.stage(), Stage::Running);
     assert!(bench.service.says().job.is_some());
 }
+
+#[test]
+fn a_file_that_leaves_while_it_is_opened_again_stops_nothing() {
+    for way in ["for good", "with undo"] {
+        let mut bench = Bench::new();
+        let path = bench.add_real("a.pdf", "a");
+        bench.add_real("i.png", "i");
+        fs::write(path, "a, changed").unwrap();
+        bench.desk.look_again();
+        assert!(bench.background.run_next(), "the look");
+        bench.desk.pump();
+        // It is being opened again, and its disk may never answer.
+        if way == "with undo" {
+            bench.desk.remove(&[bench.id("a.pdf")].into());
+        }
+        bench.desk.choose(ToolId::ImagesToPdf);
+        assert!(bench.desk.can_run(), "{way}");
+        bench.settle();
+        assert!(bench.desk.can_run(), "{way}");
+        assert_eq!(bench.failure(), None);
+    }
+}
+
+/// The folders are looked at one by one, and the person is told once.
+#[test]
+fn files_of_several_folders_change_together() {
+    let names = ["x/a.pdf", "y/b.pdf", "z/c.pdf"];
+    let mut bench = Bench::new();
+    let paths = names.map(|name| bench.add_real(name, "before"));
+    bench.choose(ToolId::Rotate);
+    for path in &paths {
+        fs::write(path, "after it").unwrap();
+    }
+    // Coming back twice is one look for each folder.
+    bench.desk.look_again();
+    bench.desk.look_again();
+    let mut looks = 0;
+    while bench.background.run_next() {
+        looks += 1;
+    }
+    assert_eq!(looks, 3);
+    let inspected = bench.service.says().inspected;
+    bench.settle();
+    assert_eq!(bench.service.says().inspected, inspected + 3);
+    let told = text("app.changed.many", &["3"]);
+    assert_eq!(bench.failure(), Some(told));
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn a_picture_of_before_that_comes_late_is_not_given() {
+    let mut bench = Bench::new();
+    let path = bench.add_real("a.pdf", "before");
+    let picture = PreviewRequest {
+        file: bench.id("a.pdf"),
+        page: 0,
+        pixels: 256,
+    };
+    fs::write(path, "after it").unwrap();
+    bench.desk.look_again();
+    for _ in 0..2 {
+        // The look, and then letting the old one go.
+        assert!(bench.background.run_next());
+        bench.desk.pump();
+    }
+    bench.background.run_all();
+    // It has been opened again, but the desk does not know it yet when the picture is asked for.
+    bench.desk.want_previews(&[picture]);
+    bench.settle();
+    assert_eq!(bench.service.says().drawn.len(), 2);
+    assert_eq!(bench.desk.take_drawn(), [picture], "only the new one");
+    assert!(bench.desk.preview(picture).is_some());
+}

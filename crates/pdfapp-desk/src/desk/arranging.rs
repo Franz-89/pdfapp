@@ -100,6 +100,13 @@ impl Desk {
             self.update_arranged(key, &readable);
         }
         self.shows_arranged = list.is_some() && is_settled;
+        if let (Some(key), false, Some(form)) = (list, is_settled, &mut self.form) {
+            // The list of before is of pages that are no longer on screen.
+            form.set(key, Vec::new());
+            if let Some(arranged) = &mut self.arranged {
+                arranged.told = None;
+            }
+        }
 
         let chosen = match (self.files.as_slice(), &self.form) {
             (&[file], Some(form)) if list.is_none() && is_settled => {

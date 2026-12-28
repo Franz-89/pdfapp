@@ -22,10 +22,10 @@ mod passwords;
 mod stages;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
-use pdfapp_core::{Bitmap, Lang, ToolSpec};
+use pdfapp_core::{Bitmap, InputFile, Lang, ToolSpec};
 
 pub use advice::{Advice, AdviceKind};
 pub use arranging::PageCommand;
@@ -35,7 +35,7 @@ pub use stages::Stage;
 use crate::background::{Background, Outbox, Urgency, Wake};
 use crate::changes::{Changes, DeskEvent};
 use crate::history::History;
-use crate::item::{FileId, Item, guarded};
+use crate::item::{FileId, Item, Opened, Stamp, guarded};
 use crate::options::OptionsForm;
 use crate::pages::PageChooser;
 use crate::preferences::Preferences;
@@ -76,6 +76,8 @@ pub struct Desk {
     /// Every file something here refers to.
     items: HashMap<FileId, Item>,
     next_file: u32,
+    /// Something may no longer refer to some of them.
+    may_have_strangers: bool,
     files: Vec<FileId>,
     results: Vec<FileId>,
     undo: History<Vec<FileId>>,
@@ -87,7 +89,8 @@ pub struct Desk {
     has_details: bool,
     reopening: Option<opening::Reopening>,
     untold: Option<opening::Untold>,
-    is_looking: bool,
+    /// The folders whose files are being looked at, to know whether they have changed.
+    looking: HashSet<PathBuf>,
 
     asking: Option<passwords::Asking>,
     attempts: Vec<passwords::Attempt>,
@@ -111,6 +114,8 @@ pub struct Desk {
 
     destination_revision: u64,
     is_destination_missing: bool,
+    /// The one being looked at, by its revision.
+    destination_looked_at: Option<u64>,
 
     previews: Previews,
 }
@@ -118,7 +123,8 @@ pub struct Desk {
 impl Desk {
     /// `wake` is called from any thread when there is something to take in: it must only ask
     /// the app to call [`pump`](Self::pump) on its own thread, such as by posting a message.
-    /// It is called once until then, however much there is.
+    /// It is called once until then, however much there is, and never from inside a command or
+    /// a reading of a desk.
     pub fn new(
         service: Arc<dyn Service>,
         preferences: Preferences,
@@ -141,7 +147,8 @@ impl Desk {
         let window = Arc::downgrade(&outbox);
         preferences.when_destination_changes(move || {
             let window = window.upgrade();
-            window.as_ref().inspect(|outbox| outbox.wake()).is_some()
+            let is_there = window.as_ref();
+            is_there.inspect(|outbox| outbox.wake_from_afar()).is_some()
         });
         let mut desk = Desk {
             lang,
@@ -160,6 +167,7 @@ impl Desk {
             search: String::new(),
             items: HashMap::new(),
             next_file: 0,
+            may_have_strangers: false,
             files: Vec::new(),
             results: Vec::new(),
             undo: History::default(),
@@ -168,7 +176,7 @@ impl Desk {
             has_details: false,
             reopening: None,
             untold: None,
-            is_looking: false,
+            looking: HashSet::new(),
             asking: None,
             attempts: Vec::new(),
             next_attempt: 0,
@@ -186,6 +194,7 @@ impl Desk {
             start_failure: None,
             is_closing: false,
             is_destination_missing: false,
+            destination_looked_at: None,
             previews: Previews::default(),
         };
         desk.look_at_destination();
@@ -204,7 +213,9 @@ impl Desk {
         if std::mem::take(&mut self.has_details) {
             self.changed(Changes::DETAILS | Changes::OPTIONS);
         }
-        self.forget_strangers();
+        if std::mem::take(&mut self.may_have_strangers) {
+            self.forget_strangers();
+        }
         self.draw_previews();
     }
 
@@ -226,6 +237,9 @@ impl Desk {
 
     fn changed(&mut self, changes: Changes) {
         self.changes |= changes;
+        if changes.intersects(Changes::STAGE | Changes::FILES | Changes::PAGES) {
+            self.may_have_strangers = true;
+        }
         let on_pages = Changes::STAGE | Changes::FILES | Changes::DETAILS | Changes::OPTIONS;
         if changes.intersects(on_pages) {
             self.update_pages();
@@ -254,12 +268,47 @@ impl Desk {
                 return;
             }
             let found = work(&*service);
-            let message: Message = Box::new(move |desk| then(desk, found));
-            match urgency {
-                Urgency::Urgent => outbox.send(message),
-                Urgency::Patient => outbox.send_soon(message),
+            answer(&outbox, urgency, found, then);
+        });
+    }
+
+    /// Asks the disk something about what is in a folder. It may take minutes, when the disk is
+    /// no longer there: nothing else waits for it.
+    fn ask_disk<T: Send + 'static>(
+        &self,
+        folder: PathBuf,
+        look: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Desk, T) + Send + 'static,
+    ) {
+        let outbox = self.outbox.clone();
+        self.background.run_on_disk(folder, move || {
+            if !outbox.is_closed() {
+                let found = look();
+                answer(&outbox, Urgency::Urgent, found, then);
             }
         });
+    }
+
+    /// Opens a file to know what it is.
+    fn open_file(
+        &self,
+        urgency: Urgency,
+        input: InputFile,
+        then: impl FnOnce(&mut Desk, Opened) + Send + 'static,
+    ) {
+        let (service, outbox) = (self.service.clone(), self.outbox.clone());
+        let path = input.path.clone();
+        self.background.look(
+            folder_of(&path),
+            move || Stamp::of(&path),
+            urgency,
+            move |stamp| {
+                if !outbox.is_closed() {
+                    let opened = Opened::new(&*service, &input, stamp);
+                    answer(&outbox, urgency, opened, then);
+                }
+            },
+        );
     }
 
     // ------------------------------------------------------------------------- the files known
@@ -306,6 +355,8 @@ impl Desk {
         }
         self.previews.forget(|key| !ids.contains(&key.request.file));
         self.release(ids);
+        self.may_have_strangers = true;
+        self.stop_waiting_for(ids);
     }
 
     /// Lets go of the files, so that they can be moved, deleted or ejected at once.
@@ -377,6 +428,18 @@ impl Desk {
         self.previews.take_drawn()
     }
 
+    /// The previews that could not be drawn since the last call, with [`Changes::PREVIEWS`].
+    pub fn take_failed_previews(&mut self) -> Vec<PreviewRequest> {
+        self.previews.take_failed()
+    }
+
+    /// The page cannot be drawn, so its picture is not on its way: a plain sheet is all there
+    /// is to show. It is tried again only when the file changes.
+    pub fn has_preview_failed(&self, request: PreviewRequest) -> bool {
+        let item = self.items.get(&request.file);
+        item.is_some_and(|item| self.previews.has_failed(request, item.version))
+    }
+
     fn draw_previews(&mut self) {
         loop {
             let items = &self.items;
@@ -403,13 +466,31 @@ impl Desk {
                     let item = desk.items.get(&request.file);
                     let is_current = item.is_some_and(|item| item.version == key.version);
                     desk.previews.done(key, answer, is_current);
-                    if desk.previews.has_drawn() {
+                    if desk.previews.has_news() {
                         desk.changes |= Changes::PREVIEWS;
                     }
                 },
             );
         }
     }
+}
+
+fn answer<T: Send + 'static>(
+    outbox: &Arc<Outbox<Message>>,
+    urgency: Urgency,
+    found: T,
+    then: impl FnOnce(&mut Desk, T) + Send + 'static,
+) {
+    let message: Message = Box::new(move |desk| then(desk, found));
+    match urgency {
+        Urgency::Urgent => outbox.send(message),
+        Urgency::Patient => outbox.send_soon(message),
+    }
+}
+
+/// Files in the same folder are on the same disk.
+fn folder_of(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(path).to_owned()
 }
 
 impl Drop for Desk {

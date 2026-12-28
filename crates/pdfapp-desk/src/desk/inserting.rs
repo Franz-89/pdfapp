@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{Desk, Stage};
+use super::{Desk, Stage, folder_of};
 use crate::background::Urgency;
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item, Opened, State, guarded, is_pdf};
@@ -91,33 +91,31 @@ impl Desk {
     fn open_to_insert(&mut self, id: FileId) {
         let item = &self.items[&id];
         let (input, generation) = (item.input(), item.generation);
-        self.slowly(
-            Urgency::Urgent,
-            move |service| {
-                if is_pdf(&input.path) {
-                    return (Opened::new(service, &input), None);
-                }
-                match guarded(|| page_of_image(service, &input.path)) {
-                    Ok((made, folder)) => {
-                        let page = Item::new(made.clone(), None).input();
-                        (Opened::new(service, &page), Some((made, folder)))
-                    }
-                    Err(error) => (Opened::failed(error), None),
-                }
-            },
-            move |desk, (opened, made)| {
-                if let Some((made, folder)) = made {
-                    match desk.items.get_mut(&id) {
-                        Some(item) => {
-                            item.origin = Some(std::mem::replace(&mut item.path, made));
-                            item.folder = Some(Arc::new(folder));
-                            item.is_image = false;
-                        }
-                        None => desk.remove_in_background(vec![folder]),
-                    }
-                }
-                desk.opened(id, generation, opened);
-                desk.go_on_inserting();
+        let take = move |desk: &mut Desk, opened| {
+            desk.opened(id, generation, opened);
+            desk.go_on_inserting();
+        };
+        if is_pdf(&input.path) {
+            return self.open_file(Urgency::Urgent, input, take);
+        }
+        let service = self.service.clone();
+        // Making the page reads the image, for as long as its disk takes.
+        self.ask_disk(
+            folder_of(&input.path),
+            move || guarded(|| page_of_image(&*service, &input.path)),
+            move |desk, made| {
+                let (made, folder) = match made {
+                    Ok(made) => made,
+                    Err(error) => return take(desk, Opened::failed(error)),
+                };
+                let Some(item) = desk.items.get_mut(&id) else {
+                    return desk.remove_in_background(vec![folder]);
+                };
+                item.origin = Some(std::mem::replace(&mut item.path, made));
+                item.folder = Some(Arc::new(folder));
+                item.is_image = false;
+                let page = item.input();
+                desk.open_file(Urgency::Urgent, page, take);
             },
         );
     }

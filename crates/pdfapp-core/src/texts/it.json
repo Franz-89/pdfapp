@@ -163,6 +163,7 @@
   "app.file.locked": "Password richiesta",
   "app.skipped.one": "{0} file è stato escluso: non può essere usato qui.",
   "app.skipped.many": "{0} file sono stati esclusi: non possono essere usati qui.",
+  "app.adding": "Aggiunta dei file…",
   "app.needs.files": "Aggiungi un file per iniziare.",
   "app.destination": "Salva in",
   "app.destination.beside": "Stessa cartella dell'originale",
