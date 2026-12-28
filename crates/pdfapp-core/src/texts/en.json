@@ -165,6 +165,7 @@
   "app.file.locked": "Password needed",
   "app.skipped.one": "{0} file was left out: it cannot be used here.",
   "app.skipped.many": "{0} files were left out: they cannot be used here.",
+  "app.choose.none": "{0} cannot use any of the files on the desk.",
   "app.adding": "Adding files…",
   "app.added-later": "The files you opened will be added when you leave the results.",
   "app.needs.files": "Add a file to start.",

@@ -100,7 +100,8 @@ pub use background::{Background, Wake};
 pub use catalogue::{ToolGroup, ToolView};
 pub use changes::{Changes, DeskEvent};
 pub use desk::{
-    Advice, AdviceKind, Cut, Desk, Destination, FileView, PageCommand, PageTile, PageView, Stage,
+    Advice, AdviceKind, Cut, Desk, Destination, FileView, PageCommand, PageSet, PageTile, PageView,
+    Stage,
 };
 pub use item::{FileId, FileState};
 pub use layout::{Gap, PageLayout, Place, gap};

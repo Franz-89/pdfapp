@@ -21,6 +21,8 @@ pub(super) struct Arranged {
     pub number: u32,
     /// The change of the editor, and the options, that the option with the pages comes from.
     told: Option<(u64, u32)>,
+    /// The pages selected in the grid.
+    selected: BTreeSet<PageId>,
 }
 
 /// What to do with some pages. For the names see [`Desk::undo_name`].
@@ -40,14 +42,15 @@ pub enum PageCommand {
     Divide,
 }
 
-/// The pages to select after a change.
-#[derive(Default)]
-pub(super) enum Selected {
-    /// Those that the last change moved or made.
-    #[default]
-    Touched,
-    /// The one that took the place of those deleted.
-    One(PageId),
+/// Which pages are in the grid. The ids of the pages start again in every document put together,
+/// also when it is made again because a file has changed: what an interface remembers of the
+/// pages, such as how far they were scrolled, is only good for the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PageSet {
+    /// A document being put together.
+    Arranged(u32),
+    /// The pages of a file, to choose some.
+    Chosen(FileId),
 }
 
 /// The tool works on a list of pages.
@@ -147,6 +150,7 @@ impl Desk {
                 files,
                 number: self.next_arranged,
                 told: None,
+                selected: BTreeSet::new(),
             });
             self.changes |= Changes::PAGES;
         }
@@ -189,7 +193,7 @@ impl Desk {
         let before = arranged.editor.revision();
         edit(&mut arranged.editor);
         if arranged.editor.revision() != before {
-            self.pages_to_select = Selected::Touched;
+            arranged.select_touched();
             self.start_failure = None;
             self.changed(Changes::PAGES | Changes::OPTIONS);
         }
@@ -207,6 +211,26 @@ impl Desk {
             self.start_failure = None;
             self.changed(Changes::OPTIONS);
         }
+    }
+
+    /// Cuts the document before a page, from 0, or joins it again there. Gives what to say to who
+    /// listens: how the page is now, which also tells why nothing changed, such as when it is not
+    /// in the result.
+    pub fn toggle_cut(&mut self, page: u32) -> Option<String> {
+        if !self.can_cut() {
+            return None;
+        }
+        let view = self.page(page as usize)?;
+        if view.cut.is_some_and(|cut| cut.can_change) {
+            self.choose_pages(|pages| pages.toggle_cut(page));
+        }
+        Some(self.page(page as usize)?.label)
+    }
+
+    /// The document can be cut between its pages now.
+    pub fn can_cut(&self) -> bool {
+        let is_open = |one: &PageChooser| one.is_splitting() && one.is_open();
+        self.stage == Stage::Options && self.page_chooser().is_some_and(is_open)
     }
 
     /// Where new pages go, for [`Desk::add`]: after those selected, or at the end.
@@ -231,10 +255,7 @@ impl Desk {
             | PageCommand::Later => editor.is_some() && has_selection,
             PageCommand::Insert => editor.is_some(),
             PageCommand::Reset => editor.is_some_and(PageEditor::is_changed),
-            PageCommand::Divide => {
-                let is_open = |one: &PageChooser| one.is_splitting() && one.is_open();
-                self.page_chooser().is_some_and(is_open) && has_selection
-            }
+            PageCommand::Divide => self.can_cut() && has_selection,
         }
     }
 
@@ -272,7 +293,8 @@ impl Desk {
                 // Going on deleting must not need a new selection.
                 let pages = self.page_editor()?.pages();
                 if let Some(next) = pages.get(first?).or(pages.last()) {
-                    self.pages_to_select = Selected::One(next.id);
+                    let next = [next.id].into();
+                    self.select_pages(next);
                 }
                 Some(named(self, "app.pages.delete"))
             }
@@ -287,7 +309,7 @@ impl Desk {
             PageCommand::Divide => {
                 let chosen = ids.iter().map(|id| id.0).collect();
                 self.choose_pages(|pages| pages.divide_around(&chosen));
-                None
+                Some(named(self, "app.pages.divide"))
             }
             PageCommand::Insert => None,
         }
@@ -316,19 +338,49 @@ impl Desk {
         Some(self.position_in_words(position, pages.len()))
     }
 
-    /// The pages to select in the grid: those chosen for the tool or, when a document is put
-    /// together, those of the last change. When it is empty in the second case the selection
-    /// stays as it is.
+    /// Which pages are in the grid. `None` when it is not on screen.
+    pub fn page_set(&self) -> Option<PageSet> {
+        if let Some(chooser) = self.page_chooser() {
+            return Some(PageSet::Chosen(chooser.file()));
+        }
+        let arranged = self.arranged.as_ref().filter(|_| self.shows_arranged);
+        arranged.map(|arranged| PageSet::Arranged(arranged.number))
+    }
+
+    /// The person has selected these pages of the document being put together, and no others. To
+    /// be called at every change: they are still selected after going to the results and back.
+    /// For the tools that take a range see [`choose_pages`](Self::choose_pages).
+    pub fn select_pages(&mut self, pages: BTreeSet<PageId>) {
+        if self.shows_arranged
+            && let Some(arranged) = &mut self.arranged
+        {
+            arranged.selected = pages;
+        }
+    }
+
+    /// The pages selected in the grid, all of them: those chosen for the tool or, when a document
+    /// is put together, those that the last change moved or made, or that the person has selected
+    /// since then. A new document has none.
     pub fn pages_to_select(&self) -> BTreeSet<PageId> {
         if let Some(chooser) = self.page_chooser() {
             return chooser.pages().into_iter().map(PageId).collect();
         }
-        let Some(editor) = self.page_editor() else {
-            return BTreeSet::new();
-        };
-        match self.pages_to_select {
-            Selected::Touched => editor.touched().clone(),
-            Selected::One(page) => [page].into(),
+        let arranged = self.arranged.as_ref().filter(|_| self.shows_arranged);
+        arranged.map_or_else(BTreeSet::new, |arranged| arranged.selected.clone())
+    }
+}
+
+impl Arranged {
+    /// After a change: selects the pages it moved or made. When there are none, such as after
+    /// taking an insertion back, those selected before that are still there.
+    pub fn select_touched(&mut self) {
+        let touched = self.editor.touched();
+        if touched.is_empty() {
+            let present: BTreeSet<PageId> =
+                self.editor.pages().iter().map(|page| page.id).collect();
+            self.selected.retain(|page| present.contains(page));
+        } else {
+            self.selected = touched.clone();
         }
     }
 }
