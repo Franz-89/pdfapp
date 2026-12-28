@@ -9,11 +9,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use pdfapp_core::Sandbox;
 
 /// The longest wait for the portal, and then for the disks, in milliseconds. The portal is on
 /// this computer, and answers at once.
@@ -48,27 +50,32 @@ pub async fn real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
             (path, real)
         })
         .collect();
-    let reachable = reachable(candidates.iter().filter_map(|(_, real)| real.clone())).await;
+    let pairs = candidates
+        .iter()
+        .filter_map(|(path, real)| Some((path.clone(), real.clone()?)));
+    let reachable = reachable(pairs).await;
     candidates
         .into_iter()
-        .map(|(path, real)| real.filter(|real| reachable.contains(real)).unwrap_or(path))
+        .map(|(path, real)| real.filter(|_| reachable.contains(&path)).unwrap_or(path))
         .collect()
 }
 
-/// Those that the app can see. Looking at a disk may take for ever, so the folders are looked at
-/// together, each on its own, and one that does not answer in time counts as out of reach.
-async fn reachable(paths: impl Iterator<Item = PathBuf>) -> HashSet<PathBuf> {
-    let mut folders: HashMap<Option<PathBuf>, Vec<PathBuf>> = HashMap::new();
-    for path in paths {
-        let folder = path.parent().map(Path::to_owned);
-        folders.entry(folder).or_default().push(path);
+/// Which of the portal's paths, the first of each pair, are the same file as the second, the
+/// real one. Looking at a disk may take for ever, so the folders are looked at together, each on
+/// its own, and one that does not answer in time counts as out of reach.
+async fn reachable(pairs: impl Iterator<Item = (PathBuf, PathBuf)>) -> HashSet<PathBuf> {
+    let mut folders: HashMap<Option<PathBuf>, Vec<(PathBuf, PathBuf)>> = HashMap::new();
+    for (shown, real) in pairs {
+        let folder = real.parent().map(Path::to_owned);
+        folders.entry(folder).or_default().push((shown, real));
     }
     let looks: Vec<_> = folders
         .into_values()
-        .map(|mut paths| {
+        .map(|mut pairs| {
             gio::spawn_blocking(move || {
-                paths.retain(|path| path.exists());
-                paths
+                let sandbox = Sandbox::of_this_program();
+                pairs.retain(|(shown, real)| !sandbox.hides(real) && is_same_file(shown, real));
+                pairs
             })
         })
         .collect();
@@ -76,11 +83,24 @@ async fn reachable(paths: impl Iterator<Item = PathBuf>) -> HashSet<PathBuf> {
     let mut found = HashSet::new();
     for look in looks {
         let left = end.saturating_duration_since(Instant::now());
-        if let Ok(Ok(paths)) = glib::future_with_timeout(left, look).await {
-            found.extend(paths);
+        if let Ok(Ok(pairs)) = glib::future_with_timeout(left, look).await {
+            found.extend(pairs.into_iter().map(|(shown, _)| shown));
         }
     }
     found
+}
+
+/// Whether what the app sees at `real` is what the portal shows: something else may have the
+/// same path. The portal gives the files numbers of its own, so size and time count too.
+fn is_same_file(shown: &Path, real: &Path) -> bool {
+    let (Ok(shown), Ok(real)) = (shown.metadata(), real.metadata()) else {
+        return false;
+    };
+    let is_the_file = shown.dev() == real.dev() && shown.ino() == real.ino();
+    let looks_like_it = shown.len() == real.len()
+        && shown.mtime() == real.mtime()
+        && shown.mtime_nsec() == real.mtime_nsec();
+    shown.is_dir() == real.is_dir() && (is_the_file || looks_like_it)
 }
 
 struct Document {
@@ -204,5 +224,24 @@ mod tests {
         assert_eq!(real.as_os_str().as_bytes(), b"/home/me/caff\xe8.pdf");
         let inside = resolve(Path::new("/home/me/scans"), Path::new("scans/a/b.pdf"));
         assert_eq!(inside, Path::new("/home/me/scans/a/b.pdf"));
+    }
+
+    #[test]
+    fn another_file_at_the_same_path_is_not_the_one_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let [shown, other, linked, copy] =
+            ["shown", "other", "linked", "copy"].map(|name| folder.path().join(name));
+        std::fs::write(&shown, "the file").unwrap();
+        std::fs::write(&other, "an earlier result").unwrap();
+        std::fs::hard_link(&shown, &linked).unwrap();
+        // As the portal shows it: another number, the same size and time.
+        std::fs::write(&copy, "the file").unwrap();
+        let time = std::fs::metadata(&shown).unwrap().modified().unwrap();
+        let file = std::fs::File::options().write(true).open(&copy).unwrap();
+        file.set_modified(time).unwrap();
+        assert!(is_same_file(&shown, &linked));
+        assert!(is_same_file(&shown, &copy));
+        assert!(!is_same_file(&shown, &other));
+        assert!(!is_same_file(&shown, &folder.path().join("nothing")));
     }
 }
