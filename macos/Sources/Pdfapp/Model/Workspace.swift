@@ -32,7 +32,7 @@ final class Workspace {
 
     /// Something to know before starting.
     struct Advice: Equatable {
-        enum Kind { case locked, damaged, signed, passwordLost }
+        enum Kind { case failed, locked, damaged, signed, passwordLost }
         let kind: Kind
         let message: String
     }
@@ -106,11 +106,15 @@ final class Workspace {
         }
         self.form = form
         stage = .options
+        let staying = Set(kept.map(\.id))
+        untold?.files.removeAll { !staying.contains($0.id) }
+        tellChanges()
         changed([.stage, .files, .options])
         if left > 0 {
             undo.removeAllActions()
             onSkipped?(counted("app.skipped", left))
         }
+        lookAgain()
     }
 
     /// One step back: from the results to the options, from the options to the tools.
@@ -136,6 +140,7 @@ final class Workspace {
         // Not the originals that failed: they may be beside the results.
         let new = Set(created)
         files = results.filter { new.contains($0.url) }
+        untold = nil
         undo.removeAllActions()
         dropArranged()
         results = []
@@ -345,12 +350,19 @@ final class Workspace {
             arrange(next, action: text("app.action.add-files"))
         }
         items.forEach(check)
+        // Dropping a file that is already here may mean that it is another one now, or that it can be read at last.
+        if accepted.count + refused < urls.count {
+            let again = Set(urls.map(\.standardizedFileURL))
+            retry { again.contains($0.url.standardizedFileURL) }
+            lookAgain()
+        }
         if refused > 0 { onSkipped?(counted("app.skipped", refused)) }
     }
 
     /// New files after a job: the old ones have had their turn. The tool stays if it takes them.
     private func startOver(for urls: [URL]) {
         files = []
+        untold = nil
         undo.removeAllActions()
         dropArranged()
         results = []
@@ -375,13 +387,19 @@ final class Workspace {
     /// Undoes what is done to the files on the desk: adding, removing, changing the order.
     let undo = UndoManager.oneChangeAtATime()
 
+    /// The files that the last undo has brought back, to select them.
+    private(set) var returned: Set<UUID> = []
+
     /// Every change to the files that can be undone goes through here.
-    private func arrange(_ next: [DocumentItem], action: String) {
+    private func arrange(_ next: [DocumentItem], action: String, isUndo: Bool = false) {
         let previous = files
+        let present = Set(files.map(\.id))
+        returned = isUndo ? Set(next.map(\.id)).subtracting(present) : []
         undo.register(action, on: self) { $0.bringBack(previous, action: action) }
         let staying = Set(next.map(\.id))
         // The pages put together from a file go away with it.
         if let arranged, !staying.isSuperset(of: arranged.files) { dropArranged() }
+        untold?.files.removeAll { !staying.contains($0.id) && present.contains($0.id) }
         forget(files.filter { !staying.contains($0.id) })
         files = next
         startFailure = nil
@@ -409,7 +427,7 @@ final class Workspace {
     private func bringBack(_ previous: [DocumentItem], action: String) {
         guard stage == .tools || stage == .options else { return }
         // The tool may have been chosen after: it cannot get files it does not take.
-        arrange(previous.filter { tool?.accepts($0.url) ?? true }, action: action)
+        arrange(previous.filter { tool?.accepts($0.url) ?? true }, action: action, isUndo: true)
     }
 
     /// Lets go of the files, so that they can be moved, deleted or ejected at once.
@@ -473,15 +491,36 @@ final class Workspace {
         }
     }
 
+    /// Files that changed on the disk, until the person has been told.
+    private struct Changes {
+        var files: [DocumentItem]
+        /// What had been done to the pages was removed.
+        var hasLostPages: Bool
+    }
+
+    private var untold: Changes?
+
+    /// Says it now if there is where to read it, that is beside the options. Otherwise it waits for a tool to be
+    /// chosen, and is said only once.
+    private func tellChanges() {
+        guard stage == .options, !isReopening, let changes = untold else { return }
+        untold = nil
+        guard let first = changes.files.first else { return }
+        let count = changes.files.count
+        let what = count == 1 ? text("app.changed.one", first.name) : text("app.changed.many", count.formatted())
+        startFailure = changes.hasLostPages ? what + " " + text("app.changed.pages") : what
+    }
+
     /// Some files are being opened again, because they have changed.
     private(set) var isReopening = false
 
     /// Opens again files that another program has changed: what is on the desk is no longer what they are.
     private func reopen(_ items: [DocumentItem]) {
         isReopening = true
-        startFailure =
-            items.count == 1
-            ? text("app.changed.one", items[0].name) : text("app.changed.many", items.count.formatted())
+        // Of a file that could not be seen there is nothing to look at again.
+        let known = Set((untold?.files ?? []).map(\.id))
+        let seen = items.filter { $0.pageCount != nil && !known.contains($0.id) }
+        if !seen.isEmpty { untold = Changes(files: (untold?.files ?? []) + seen, hasLostPages: untold?.hasLostPages ?? false) }
         let service = service
         let paths = items.map(\.url.path)
         let counts = items.map(\.pageCount)
@@ -498,13 +537,43 @@ final class Workspace {
         }
     }
 
+    /// The files that can be opened again now: those on the desk and those that gave pages.
+    private var openFiles: [DocumentItem] {
+        guard stage == .tools || stage == .options, !isReopening else { return [] }
+        let here = Set(files.map(\.id))
+        // The document made from an image is ours: nobody else changes it.
+        let others = (pageEditor?.sources ?? []).filter { !here.contains($0.id) && $0.origin == nil }
+        return (files + others).filter { $0.state != .checking }
+    }
+
+    /// Opens again the files that are no longer what they were. What is known of them, such as that they are
+    /// damaged or have no password, would otherwise be believed for ever.
+    func lookAgain() {
+        let items = openFiles
+        guard !items.isEmpty else { return }
+        let urls = items.map(\.url)
+        executor.background({ urls.map { FileStamp($0) } }) { [weak self] result in
+            guard let self, case .success(let stamps) = result else { return }
+            let open = Set(self.openFiles.map(\.id))
+            let changed = zip(items, stamps).filter { item, stamp in open.contains(item.id) && item.stamp != stamp }
+            if !changed.isEmpty { self.reopen(changed.map(\.0)) }
+        }
+    }
+
+    /// Opens again the files that could not be opened: the reason may have been of a moment.
+    func retry(_ isWanted: (DocumentItem) -> Bool = { _ in true }) {
+        let failed = openFiles.filter { $0.isFailed && isWanted($0) }
+        if !failed.isEmpty { reopen(failed) }
+    }
+
     private func reopened(_ items: [DocumentItem], hadPages counts: [Int?]) {
         isReopening = false
         let isDifferent = zip(items, counts).contains { $0.pageCount != $1 }
         if isDifferent, let editor = arranged?.editor {
-            if editor.edits.isChanged { startFailure = [startFailure, text("app.changed.pages")].compactMap { $0 }.joined(separator: " ") }
+            if editor.edits.isChanged { untold?.hasLostPages = true }
             dropArranged()
         }
+        tellChanges()
         changed([.files, .details, .options, .pages])
     }
 
@@ -568,7 +637,20 @@ final class Workspace {
             if !pageEditor.isWorthSaving { return text("app.pages.unchanged") }
         }
         if let max = tool.maxFiles, files.count > max { return text("error.too-many-files", max.formatted()) }
-        return nil
+        return files.count == 1 ? refusal(of: files[0], by: tool) : nil
+    }
+
+    /// Why a tool can do nothing with a file, when what is known of it already says so. With more files the
+    /// results tell it, one by one.
+    private func refusal(of file: DocumentItem, by tool: Tool) -> String? {
+        switch (tool.id, file.state) {
+        case ("repair", _): return nil
+        case (_, .failed(let failure)): return failure.message
+        case ("protect", .locked): return text("error.already-protected")
+        case ("protect", .pdf(let document)) where document.encrypted: return text("error.already-protected")
+        case ("unlock", .pdf(let document)) where !document.encrypted: return text("error.not-protected")
+        default: return nil
+        }
     }
 
     var canRun: Bool {
@@ -579,8 +661,15 @@ final class Workspace {
     var advice: [Advice] {
         guard stage == .options, let tool, let form else { return [] }
         var advice: [Advice] = []
+        let failed = files.filter(\.isFailed)
+        // To repair a file it does not have to open.
+        if !failed.isEmpty, tool.id != "repair" {
+            let message = files.count == 1 ? refusal(of: files[0], by: tool) : nil
+            advice.append(Advice(kind: .failed, message: message ?? counted("app.advice.failed", failed.count)))
+        }
         let locked = lockedFiles.count
-        if locked > 0 {
+        // Asking for a password that would be of no use is only a waste of time.
+        if locked > 0, files.count > 1 || refusal(of: files[0], by: tool) == nil {
             advice.append(Advice(kind: .locked, message: counted("app.advice.locked", locked)))
         }
         let documents = jobFiles.compactMap(\.document)

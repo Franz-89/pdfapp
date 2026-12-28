@@ -105,7 +105,10 @@ final class OptionsController: PanelPageController {
         showNotes()
 
         start.isEnabled = workspace.canRun && workspace.stage == .options
-        let needs = workspace.whatIsMissing
+        // Not twice, when a note already says it.
+        let needs = workspace.whatIsMissing.flatMap { needs in
+            workspace.advice.contains { $0.message == needs } ? nil : needs
+        }
         missing.stringValue = needs ?? ""
         missing.isHidden = needs == nil
     }
@@ -138,8 +141,10 @@ final class OptionsController: PanelPageController {
             let note = NoteView(
                 symbol: isLocked ? "lock.fill" : "exclamationmark.triangle.fill",
                 color: isLocked ? .secondaryLabelColor : .systemOrange, message: one.message)
-            if isLocked {
-                note.addButton(text("app.action.enter-password")) { [weak self] in self?.onUnlock() }
+            switch one.kind {
+            case .locked: note.addButton(text("app.action.enter-password")) { [weak self] in self?.onUnlock() }
+            case .failed: note.addButton(text("app.action.retry")) { [workspace] in workspace.retry() }
+            default: break
             }
             notes.addFullWidth(note)
         }

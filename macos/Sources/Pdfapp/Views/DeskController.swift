@@ -125,10 +125,13 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         empty.accepts = workspace.tool.map { ($0.acceptsPdf, $0.acceptsImages) } ?? (true, true)
         guard self.ids != ids else { return }
         // Loading again forgets the selection.
-        let selected = selection
+        let selected = workspace.returned.isEmpty ? selection : workspace.returned
+        let spoken = collection.spoken.flatMap { self.ids.indices.contains($0) ? ($0, self.ids[$0]) : nil }
         self.ids = ids
         collection.reloadSoftly(animated)
         restore(selected)
+        let first = ids.firstIndex { selected.contains($0) }
+        collection.speakAgain(first, instead: spoken.map { ids.firstIndex(of: $1) ?? $0 })
     }
 
     func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { ids.count }
@@ -183,12 +186,16 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
 
     private func actions(for item: DocumentItem, at index: Int) -> [NSAccessibilityCustomAction] {
         func action(_ key: String, _ run: @escaping () -> Void) -> NSAccessibilityCustomAction {
-            NSAccessibilityCustomAction(name: text(key)) {
+            NSAccessibilityCustomAction(name: text(key)) { [weak self] in
+                guard let self else { return false }
+                // The keyboard goes where VoiceOver is.
+                self.collection.window?.makeFirstResponder(self.collection)
                 run()
                 return true
             }
         }
-        var actions = [action("app.action.remove") { [workspace] in workspace.remove([item.id]) }]
+        var actions = [action("app.action.remove") { [weak self] in self?.remove([item.id]) }]
+        if item.isFailed { actions.append(action("app.action.retry") { [workspace] in workspace.retry { $0 === item } }) }
         if isOrdered {
             actions.append(action("app.action.earlier") { [weak self] in self?.shift([item.id], by: -1) })
             actions.append(action("app.action.later") { [weak self] in self?.shift([item.id], by: 1) })
@@ -220,9 +227,13 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
     var canRemove: Bool { canEdit && !selection.isEmpty }
 
     func removeSelection() {
-        guard canRemove else { return }
-        let first = collection.selectionIndexPaths.map(\.item).min() ?? 0
-        workspace.remove(selection)
+        if canRemove { remove(selection) }
+    }
+
+    /// Removes some files and goes on from the one that takes their place.
+    private func remove(_ ids: Set<UUID>) {
+        let first = self.ids.firstIndex { ids.contains($0) } ?? 0
+        workspace.remove(ids)
         select(min(first, workspace.shown.count - 1))
     }
 
@@ -235,6 +246,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         guard let first = places.first, let last = places.last else { return }
         workspace.move(ids, to: offset < 0 ? max(0, first - 1) : min(workspace.files.count, last + 2))
         if let index = workspace.files.firstIndex(where: { ids.contains($0.id) }) {
+            collection.speak(index)
             announce(text("app.announce.position", (index + 1).formatted(), workspace.files.count.formatted()))
         }
     }
@@ -244,6 +256,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         let path = IndexPath(item: index, section: 0)
         collection.selectionIndexPaths = [path]
         collection.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+        collection.speak(index)
     }
 
     func openTarget() { target.forEach { NSWorkspace.shared.open($0.url) } }
@@ -343,6 +356,9 @@ extension DeskController: DeskKeys {
         menu.addItem(withTitle: text("app.menu.reveal"), action: #selector(MainWindowController.revealDocuments), keyEquivalent: "")
         if canEdit {
             menu.addItem(.separator())
+            if target.contains(where: \.isFailed) {
+                menu.addItem(withTitle: text("app.action.retry"), action: #selector(MainWindowController.retryFiles), keyEquivalent: "")
+            }
             if isOrdered {
                 menu.addItem(withTitle: text("app.action.earlier"), action: #selector(MainWindowController.moveEarlier), keyEquivalent: "")
                 menu.addItem(withTitle: text("app.action.later"), action: #selector(MainWindowController.moveLater), keyEquivalent: "")
@@ -369,6 +385,37 @@ final class DeskCollectionView: NSCollectionView {
     /// What was being dragged has left, or has been let go.
     var onDragLeft: (() -> Void)?
     var onMagnify: ((CGFloat) -> Void)?
+
+    /// The place of the item VoiceOver is on. Not its view: loading or scrolling the items gives their views to
+    /// others, and the cursor would be found on another item.
+    private(set) var spoken: Int?
+
+    override var accessibilityFocusedUIElement: Any? {
+        if window?.firstResponder === self, let spoken, spoken < numberOfItems(inSection: 0),
+            let view = item(at: IndexPath(item: spoken, section: 0))?.view
+        {
+            return view
+        }
+        return super.accessibilityFocusedUIElement
+    }
+
+    /// After loading the items again: goes to what is selected, or to the nearest to where it was.
+    func speakAgain(_ selected: Int?, instead nearest: Int?) {
+        let wasSpeaking = spoken != nil
+        spoken = nil
+        let last = numberOfItems(inSection: 0) - 1
+        guard last >= 0, wasSpeaking || selected != nil, let next = selected ?? nearest else { return }
+        speak(min(next, last))
+    }
+
+    /// Takes VoiceOver to an item. Only if the person was among the items: not away from a button, for example.
+    func speak(_ index: Int) {
+        guard window?.firstResponder === self else { return }
+        layoutSubtreeIfNeeded()
+        guard let view = item(at: IndexPath(item: index, section: 0))?.view else { return }
+        spoken = index
+        NSAccessibility.post(element: view, notification: .focusedUIElementChanged)
+    }
     var onSelectAll: (() -> Void)?
     /// Whether arriving with the keyboard selects the first document.
     var selectsOnFocus = true

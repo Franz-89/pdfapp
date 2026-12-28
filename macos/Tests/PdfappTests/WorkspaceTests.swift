@@ -92,6 +92,143 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(workspace.canRun)
     }
 
+    /// What is known of a file is of when it was opened: it must not close the door for ever.
+    func testAFileThatChangesIsLookedAtAgain() throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("a.pdf")
+        let service = FakeService()
+        for way in ["back in the app", "another tool", "dropped again"] {
+            try Data("half".utf8).write(to: url)
+            service.broken = ["a.pdf"]
+            service.documents["a.pdf"] = nil
+            let workspace = try makeWorkspace(service)
+            func again() throws {
+                switch way {
+                case "back in the app": workspace.lookAgain()
+                case "another tool":
+                    let current = try XCTUnwrap(workspace.tool)
+                    workspace.choose(try tool("rotate"))
+                    workspace.choose(current)
+                default: workspace.add([url])
+                }
+            }
+            workspace.add([url])
+            workspace.choose(try tool("unlock"))
+            XCTAssertEqual(workspace.whatIsMissing, "damaged-pdf", way)
+
+            // The download ends: it can be read, and has no password.
+            try Data("the whole of it".utf8).write(to: url)
+            service.broken = []
+            try again()
+            XCTAssertEqual(workspace.whatIsMissing, text("error.not-protected"), way)
+            XCTAssertNil(workspace.startFailure, "nothing had been seen of it")
+
+            // Another program protects it.
+            try Data("the whole of it, encrypted".utf8).write(to: url)
+            service.documents["a.pdf"] = FakeService.document(encrypted: true)
+            try again()
+            XCTAssertNil(workspace.whatIsMissing, way)
+            XCTAssertTrue(workspace.canRun, way)
+            XCTAssertEqual(workspace.files.count, 1, way)
+
+            // Nothing has changed: it is not opened once more.
+            let version = workspace.files[0].version
+            try again()
+            XCTAssertEqual(workspace.files[0].version, version, way)
+        }
+    }
+
+    /// The files change while the tools are on screen, where there is no place to say it.
+    func testAChangeIsToldWhenAToolIsChosenAndOnlyOnce() throws {
+        let folder = try temporaryFolder()
+        let url = folder.appendingPathComponent("a.pdf")
+        let one = text("app.changed.one", "a.pdf")
+        for (count, expected) in [(3, one), (5, one + " " + text("app.changed.pages"))] {
+            try Data("before".utf8).write(to: url)
+            let service = FakeService()
+            service.documents["a.pdf"] = FakeService.document(pages: 3)
+            let workspace = try makeWorkspace(service)
+            workspace.add([url])
+            workspace.choose(try tool("organize"))
+            workspace.pageEditor?.move([2], to: 0)
+            workspace.goBack()
+
+            try Data("after, \(count) pages".utf8).write(to: url)
+            service.documents["a.pdf"] = FakeService.document(pages: count)
+            workspace.lookAgain()
+            // Neither coming back again nor another file makes it forget.
+            workspace.lookAgain()
+            workspace.add(files("b.pdf"))
+            workspace.remove([workspace.files[1].id])
+            workspace.choose(try tool("organize"))
+            XCTAssertEqual(workspace.startFailure, expected)
+            XCTAssertEqual(workspace.pageEditor?.edits.isChanged, count == 3)
+
+            workspace.choose(try tool("rotate"))
+            XCTAssertNil(workspace.startFailure, "it has been read already")
+            workspace.goBack()
+            workspace.choose(try tool("organize"))
+            XCTAssertNil(workspace.startFailure)
+
+            // Of a file that is no longer here there is nothing to say.
+            workspace.goBack()
+            try Data("once more".utf8).write(to: url)
+            workspace.lookAgain()
+            workspace.add(files("c.pdf"))
+            workspace.remove([workspace.files[0].id])
+            workspace.choose(try tool("rotate"))
+            XCTAssertNil(workspace.startFailure)
+        }
+    }
+
+    /// The worker may have crashed or taken too long: the same file can open the next time.
+    func testAFileThatFailedCanBeTriedAgain() throws {
+        let service = FakeService()
+        service.broken = ["a.pdf", "b.pdf"]
+        let workspace = try makeWorkspace(service)
+        workspace.add(files("a.pdf"))
+        workspace.choose(try tool("rotate"))
+        XCTAssertEqual(workspace.advice.map(\.kind), [.failed])
+        XCTAssertEqual(workspace.advice.map(\.message), ["damaged-pdf"])
+        workspace.retry()
+        XCTAssertFalse(workspace.canRun)
+        service.broken = ["b.pdf"]
+        workspace.retry()
+        XCTAssertTrue(workspace.canRun)
+        XCTAssertEqual(workspace.advice, [])
+
+        workspace.add(files("b.pdf"))
+        XCTAssertEqual(workspace.advice.map(\.message), [counted("app.advice.failed", 1)])
+        service.broken = []
+        workspace.add(files("b.pdf"))
+        XCTAssertEqual(workspace.files.compactMap(\.document).count, 2, "dropping it again is trying again")
+        XCTAssertEqual(workspace.files.count, 2)
+    }
+
+    func testWhatIsUselessIsToldBeforeStarting() throws {
+        let service = FakeService()
+        service.documents["secret.pdf"] = FakeService.document(encrypted: true)
+        service.passwords["locked.pdf"] = "x"
+        service.broken = ["broken.pdf"]
+        func missing(_ id: String, _ names: String...) throws -> String? {
+            let workspace = try makeWorkspace(service)
+            workspace.add(names.map { URL(fileURLWithPath: "/files/\($0)") })
+            workspace.choose(try tool(id))
+            workspace.form?.set("new-password", .password(password: "new"))
+            XCTAssertEqual(workspace.canRun, workspace.whatIsMissing == nil)
+            return workspace.whatIsMissing
+        }
+        XCTAssertEqual(try missing("unlock", "plain.pdf"), text("error.not-protected"))
+        XCTAssertNil(try missing("unlock", "secret.pdf"))
+        XCTAssertNil(try missing("unlock", "locked.pdf"), "the password will be asked for")
+        XCTAssertEqual(try missing("protect", "secret.pdf"), text("error.already-protected"))
+        XCTAssertEqual(try missing("protect", "locked.pdf"), text("error.already-protected"))
+        XCTAssertNil(try missing("protect", "plain.pdf"))
+        XCTAssertNotNil(try missing("rotate", "broken.pdf"))
+        XCTAssertNil(try missing("repair", "broken.pdf"))
+        XCTAssertNil(try missing("unlock", "plain.pdf", "secret.pdf"), "one of them can be done")
+    }
+
     func testASignedFileIsToldBeforeTouchingIt() throws {
         let service = FakeService()
         service.documents["a.pdf"] = FakeService.document(signed: true)

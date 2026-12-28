@@ -189,6 +189,33 @@ final class WindowTests: XCTestCase {
         }
     }
 
+    func testVoiceOverStaysOnTheDocument() throws {
+        let controller = try window()
+        let workspace = controller.workspace
+        workspace.choose(try tool("merge"))
+        workspace.add(files("a.pdf", "b.pdf", "c.pdf", "d.pdf"))
+        controller.window?.layoutIfNeeded()
+        let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
+        func act(_ index: Int, _ name: String) throws {
+            let cell = try XCTUnwrap(desk.item(at: index)?.view)
+            let action = try XCTUnwrap(cell.accessibilityCustomActions()?.first { $0.name == text(name) })
+            XCTAssertTrue(action.handler?() ?? false)
+        }
+        func spoken() -> String { (desk.accessibilityFocusedUIElement as? NSView)?.accessibilityLabel() ?? "" }
+        try act(0, "app.action.later")
+        XCTAssertTrue(spoken().hasPrefix("2. a.pdf"), spoken())
+        try act(1, "app.action.remove")
+        XCTAssertTrue(spoken().hasPrefix("2. c.pdf"), spoken())
+
+        // What undo brings back is selected, and VoiceOver goes there.
+        let undo = try XCTUnwrap(controller.window?.undoManager)
+        undo.undo()
+        XCTAssertEqual(desk.selectionIndexPaths, [IndexPath(item: 1, section: 0)])
+        XCTAssertTrue(spoken().hasPrefix("2. a.pdf"), spoken())
+        undo.redo()
+        XCTAssertTrue(spoken().hasPrefix("2. c.pdf"), spoken())
+    }
+
     func testADocumentDraggedAmongTheOthersChangesPlace() throws {
         let controller = try window()
         let workspace = controller.workspace
