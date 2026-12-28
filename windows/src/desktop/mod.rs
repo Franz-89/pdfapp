@@ -156,6 +156,8 @@ pub struct Shell {
     is_drag_timed: Cell<bool>,
     /// When the button of the mouse was last pressed, on the clock of the messages.
     pressed_at: Cell<Option<u32>>,
+    /// Where the mouse was last, on the screen.
+    mouse_at: Cell<POINT>,
     /// Windows shows why it cannot end the program.
     is_blocking_end: Cell<bool>,
 }
@@ -228,6 +230,7 @@ impl Shell {
             is_rebuilding: Cell::default(),
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
+            mouse_at: Cell::default(),
             is_blocking_end: Cell::new(false),
         });
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;

@@ -5,7 +5,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{HDC, ScreenToClient, SetBkColor, SetTextColor};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, HDC, ScreenToClient, SetBkColor, SetTextColor,
+};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
@@ -260,7 +262,17 @@ impl Shell {
                 };
                 // SAFETY: the structure says its size.
                 let _ = unsafe { TrackMouseEvent(&mut leave) };
-                self.change(|view| view.pointer_moved(self.pointer(lparam), held()));
+                let at = self.pointer(lparam);
+                let mut on_screen = client_point(lparam);
+                // SAFETY: a window of ours and a point.
+                let _ = unsafe { ClientToScreen(self.window(), &mut on_screen) };
+                let is_still = self.mouse_at.replace(on_screen) == on_screen;
+                self.change(|view| {
+                    if is_still {
+                        view.moved_under_pointer(at);
+                    }
+                    view.pointer_moved(at, held());
+                });
                 DONE
             }
             WM_MOUSELEAVE => {

@@ -68,6 +68,11 @@ impl View {
         self.before = None;
     }
 
+    /// The window has moved under a mouse that lies still: nobody is using it.
+    pub fn moved_under_pointer(&mut self, at: Point) {
+        self.pointer = at;
+    }
+
     pub fn pointer_moved(&mut self, at: Point, held: Held) {
         // Windows says it also when something has appeared under a pointer that is still.
         self.is_pointing |= at != self.pointer;

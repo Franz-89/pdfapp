@@ -363,6 +363,10 @@ fn the_tip_is_of_the_last_thing_used() {
     // Windows says where the pointer is also when it has not moved.
     view.pointer_moved(point(5.0, 5.0), Held::default());
     assert!(view.tip_of_focus().is_some());
+    // Nor when it is the window that moves.
+    view.moved_under_pointer(point(9.0, 5.0));
+    view.pointer_moved(point(9.0, 5.0), Held::default());
+    assert!(view.tip_of_focus().is_some());
     view.pointer_moved(point(6.0, 5.0), Held::default());
     assert_eq!(view.hovered(), Some(&"one".into()));
     assert!(view.tip_of_focus().is_none());
