@@ -40,18 +40,28 @@ pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
     if !has_pdf_header(file(input)?)? {
         return Err(PdfError::new(ErrorCode::NotAPdf, "no %PDF- header"));
     }
-    // An empty password is what qpdf tries by itself.
     let Some(path) = paths::for_qpdf(&input.path) else {
         return from_memory(input, &bytes(input)?);
     };
-    with_password(input, wrong_for_qpdf, |password| match password {
+    // An empty password is what qpdf tries by itself.
+    let opened = with_password(input, wrong_for_qpdf, |password| match password {
         Some(password) => QPdf::read_encrypted(&path, password),
         None => QPdf::read(&path),
-    })
-    .map_err(|error| opening_error(input, &error))
+    });
+    match opened {
+        Err(error) if is_refused(&error) => from_memory(input, &bytes(input)?),
+        opened => opened.map_err(|error| opening_error(input, &error)),
+    }
 }
 
-fn bytes(input: &InputFile) -> Result<Vec<u8>, PdfError> {
+/// On Windows qpdf wants a file that nobody else is writing, also when who writes it lets the
+/// others read. The standard library does not, so the bytes can come from there.
+fn is_refused(error: &QPdfError) -> bool {
+    cfg!(windows) && error.error_code() == QPdfErrorCode::SystemError
+}
+
+/// The whole file, for when qpdf cannot read it by itself.
+pub(crate) fn bytes(input: &InputFile) -> Result<Vec<u8>, PdfError> {
     std::fs::read(&input.path).map_err(|error| PdfError::reading(&error))
 }
 
@@ -66,9 +76,10 @@ pub fn from_memory(input: &InputFile, bytes: &[u8]) -> Result<QPdf, PdfError> {
 
 /// Whether a document that opens with the password of the person would not open without it.
 pub fn needs_password(input: &InputFile) -> bool {
-    let opened = match paths::for_qpdf(&input.path) {
-        Some(path) => QPdf::read(path),
-        None => match bytes(input) {
+    let opened = paths::for_qpdf(&input.path).map(QPdf::read);
+    let opened = match opened {
+        Some(opened) if !opened.as_ref().is_err_and(is_refused) => opened,
+        _ => match bytes(input) {
             Ok(bytes) => QPdf::read_from_memory(bytes),
             Err(_) => return false,
         },

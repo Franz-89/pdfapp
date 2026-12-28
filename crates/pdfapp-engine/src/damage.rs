@@ -105,39 +105,75 @@ impl Drop for Handle {
     }
 }
 
-struct WrongPassword;
+/// Where qpdf reads the document from.
+enum Source {
+    Path(CString),
+    Bytes(Vec<u8>),
+}
+
+/// Why there are no warnings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    WrongPassword,
+    /// The file cannot be read by qpdf: see [`open::bytes`].
+    Refused,
+}
 
 /// The warnings of qpdf while opening the file and reading it.
 fn warnings(input: &InputFile, depth: Depth) -> Vec<String> {
-    let Some(path) = c_path(&input.path) else {
-        return Vec::new();
+    let read = |source: &Source| {
+        let is_wrong = |failure: &Failure| *failure == Failure::WrongPassword;
+        open::with_password(input, is_wrong, |password| {
+            let password = password.map(CString::new).transpose();
+            read_warnings(source, password.unwrap_or_default().as_deref(), depth)
+        })
     };
-    let read = |password: Option<&str>| {
-        let password = password.map(CString::new).transpose();
-        read_warnings(&path, password.unwrap_or_default().as_deref(), depth)
-    };
-    open::with_password(input, |WrongPassword| true, read).unwrap_or_default()
+    let by_path = c_path(&input.path).map(|path| read(&Source::Path(path)));
+    match by_path {
+        Some(result) if result != Err(Failure::Refused) => result.unwrap_or_default(),
+        _ => {
+            let bytes = open::bytes(input).map(Source::Bytes);
+            bytes.map_or_else(|_| Vec::new(), |bytes| read(&bytes).unwrap_or_default())
+        }
+    }
 }
 
 fn read_warnings(
-    path: &CStr,
+    source: &Source,
     password: Option<&CStr>,
     depth: Depth,
-) -> Result<Vec<String>, WrongPassword> {
+) -> Result<Vec<String>, Failure> {
     let password = password.map_or(ptr::null(), CStr::as_ptr);
     // SAFETY: the handle lives until the end of the function, the strings are valid C strings
-    // for the whole call, and the texts are copied before the next call that replaces them.
+    // and the bytes stay where they are for the whole call, and the texts are copied before the
+    // next call that replaces them.
     unsafe {
         let handle = Handle(qpdf_sys::qpdf_init());
         let qpdf = handle.0;
         qpdf_sys::qpdf_set_suppress_warnings(qpdf, 1);
         qpdf_sys::qpdf_silence_errors(qpdf);
-        qpdf_sys::qpdf_read(qpdf, path.as_ptr(), password);
+        match source {
+            Source::Path(path) => {
+                qpdf_sys::qpdf_read(qpdf, path.as_ptr(), password);
+            }
+            Source::Bytes(bytes) => {
+                qpdf_sys::qpdf_read_memory(
+                    qpdf,
+                    c"memory".as_ptr(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as _,
+                    password,
+                );
+            }
+        }
         if qpdf_sys::qpdf_has_error(qpdf) != 0 {
             let error = qpdf_sys::qpdf_get_error(qpdf);
             let code = qpdf_sys::qpdf_get_error_code(qpdf, error);
             if code == qpdf_sys::qpdf_error_code_e_qpdf_e_password {
-                return Err(WrongPassword);
+                return Err(Failure::WrongPassword);
+            }
+            if code == qpdf_sys::qpdf_error_code_e_qpdf_e_system {
+                return Err(Failure::Refused);
             }
         }
         match depth {
