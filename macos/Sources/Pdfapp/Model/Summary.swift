@@ -53,6 +53,23 @@ struct Summary: Equatable {
         bytesAfter = written.reduce(0) { $0 + $1.bytesAfter }
     }
 
+    /// The problems to tell. The same one for many files, such as a password that is too long, is told once: the
+    /// files are marked on the desk.
+    var told: [Problem] {
+        var groups: [(message: String, files: [String])] = []
+        for problem in problems {
+            if let index = groups.firstIndex(where: { $0.message == problem.message }) {
+                groups[index].files.append(problem.file)
+            } else {
+                groups.append((problem.message, [problem.file]))
+            }
+        }
+        return groups.map { group in
+            let title = group.files.count == 1 ? group.files[0] : counted("app.files", group.files.count)
+            return Problem(file: title, message: group.message)
+        }
+    }
+
     /// The folders where the results are, in order.
     var folders: [URL] {
         var seen: Set<String> = []

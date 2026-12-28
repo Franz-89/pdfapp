@@ -486,6 +486,20 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(nothing.title, text("app.result.nothing"))
     }
 
+    func testTheSameProblemIsToldOnce() throws {
+        let long = Failure(kind: .other, code: "password-too-long", message: "too long")
+        let outcomes = [
+            outcome("/a.pdf", failure: long), outcome("/b.pdf", failure: someFailure), outcome("/c.pdf", failure: long),
+        ]
+        let summary = Summary(tool: try tool("protect"), outcomes: outcomes, cancelled: false)
+        XCTAssertEqual(
+            summary.told,
+            [
+                Summary.Problem(file: counted("app.files", 2), message: "too long"),
+                Summary.Problem(file: "b.pdf", message: "damaged"),
+            ])
+    }
+
     func testTheFoldersOfTheResultsAreToldOnce() throws {
         let outputs = ["/x/1.jpg", "/x/2.jpg", "/y/3.jpg", "/x/4.jpg"]
         let summary = Summary(tool: try tool("pdf-to-images"), outcomes: [outcome("/a.pdf", outputs)], cancelled: false)

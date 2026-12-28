@@ -1,5 +1,6 @@
 import AppKit
 import PdfappCore
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import Pdfapp
@@ -108,6 +109,211 @@ final class EngineTests: XCTestCase {
             XCTAssertEqual(error.failure.code, "not-a-pdf")
             XCTAssertFalse(error.failure.message.isEmpty)
         }
+    }
+}
+
+/// The tools that work on single pages, with the real worker: what is seen in the grid is what is in the file.
+/// Every page has a colour and a size of its own, so it can be recognised wherever it ends up.
+@MainActor
+final class PagesEngineTests: XCTestCase {
+    private var service: EngineService!
+    private var folder: URL!
+    private var workspace: Workspace!
+
+    override func setUp() async throws {
+        guard let worker = ProcessInfo.processInfo.environment["PDFAPP_WORKER"] else {
+            throw XCTSkip("PDFAPP_WORKER is not set")
+        }
+        service = EngineService(worker: worker)
+        folder = try temporaryFolder()
+        workspace = try makeWorkspace(service, executor: QueueExecutor())
+    }
+
+    /// The test would keep the window, and with it the temporary folders of the photos.
+    override func tearDown() async throws { workspace = nil }
+
+    private struct Sheet: Equatable, CustomStringConvertible {
+        var width: Int
+        var height: Int
+        /// In steps of 51, from 0 to 5: a compressed image does not give back the exact colour.
+        var color: [Int]
+        var description: String { "\(width)x\(height) \(color)" }
+
+        func turned(_ angle: Int) -> Sheet {
+            angle % 180 == 0 ? self : Sheet(width: height, height: width, color: color)
+        }
+    }
+
+    private static let sizes = [(200, 300), (300, 200), (150, 400), (320, 180)]
+
+    /// The pages of a file made by `makePdf`.
+    private func sheets(_ seed: Int, _ count: Int) -> [Sheet] {
+        (0..<count).map { page in
+            let (width, height) = Self.sizes[(page + seed) % Self.sizes.count]
+            return Sheet(width: width, height: height, color: [seed, page % 6, 5 - page / 6])
+        }
+    }
+
+    @discardableResult
+    private func makePdf(_ name: String, seed: Int, pages: Int, password: String? = nil) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 200, height: 300)
+        var info: [CFString: Any] = [:]
+        if let password {
+            info[kCGPDFContextUserPassword] = password
+            info[kCGPDFContextOwnerPassword] = password
+        }
+        let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, info as CFDictionary))
+        for sheet in sheets(seed, pages) {
+            var box = CGRect(x: 0, y: 0, width: sheet.width, height: sheet.height)
+            let data = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+            context.beginPDFPage([kCGPDFContextMediaBox: data] as CFDictionary)
+            let parts = sheet.color.map { CGFloat($0) / 5 }
+            context.setFillColor(CGColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1))
+            context.fill(box)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return url
+    }
+
+    private func makeImage(_ name: String, color: [Int], type: UTType) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let parts = color.map { CGFloat($0) / 5 }
+        context.setFillColor(CGColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        guard CGImageDestinationFinalize(destination) else { throw XCTSkip("this computer cannot write \(type)") }
+        return url
+    }
+
+    /// What is really on the pages of a file: drawn, not read from its structure.
+    private func read(_ url: URL, password: String? = nil) throws -> [Sheet] {
+        let file = SourceFile(path: url.path, password: password)
+        return try service.inspect(file).pages.enumerated().map { index, size in
+            let image = try service.render(file, page: UInt32(index), maxPixels: 64)
+            let middle = (Int(image.height) / 2 * Int(image.width) + Int(image.width) / 2) * 4
+            let color = image.rgba[middle..<middle + 3].map { Int((Double($0) / 51).rounded()) }
+            return Sheet(width: Int(size.width.rounded()), height: Int(size.height.rounded()), color: color)
+        }
+    }
+
+    /// What the grid shows, page by page.
+    private func shown(_ sources: [[Sheet]]) throws -> [Sheet] {
+        try XCTUnwrap(workspace.pageEditor).pages.map { sources[$0.source][$0.page].turned($0.rotation) }
+    }
+
+    private func wait(_ seconds: TimeInterval = 30, line: UInt = #line, until isDone: () -> Bool) {
+        let limit = Date().addingTimeInterval(seconds)
+        while !isDone(), Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(isDone(), "it takes too long", line: line)
+    }
+
+    private func open(_ id: String, _ urls: [URL], passwords: [String: String] = [:]) throws {
+        workspace.add(urls)
+        wait { !workspace.isChecking }
+        for file in workspace.lockedFiles {
+            var isOpen = false
+            workspace.unlock(file, with: passwords[file.name] ?? "") { isOpen = $0 }
+            wait { isOpen }
+        }
+        workspace.choose(try tool(id))
+    }
+
+    private func results(line: UInt = #line) throws -> [URL] {
+        XCTAssertTrue(workspace.canRun, workspace.whatIsMissing ?? "", line: line)
+        workspace.start()
+        wait(line: line) { workspace.stage == .results }
+        let summary = try XCTUnwrap(workspace.summary)
+        XCTAssertEqual(summary.problems, [], line: line)
+        return summary.created
+    }
+
+    func testOrganizeWritesThePagesOfTheGrid() throws {
+        let a = try makePdf("a.pdf", seed: 1, pages: 9)
+        let secret = try makePdf("secret.pdf", seed: 2, pages: 3, password: "sesame")
+        let b = try makePdf("b.pdf", seed: 3, pages: 4)
+        let photo = try makeImage("photo.heic", color: [4, 5, 0], type: .heic)
+        let originals = try [a, secret, b, photo].map { try Data(contentsOf: $0) }
+        try open("organize", [a, secret], passwords: ["secret.pdf": "sesame"])
+        let editor = try XCTUnwrap(workspace.pageEditor)
+        func ids(_ positions: Int...) -> Set<Int> { Set(positions.map { editor.pages[$0].id }) }
+
+        editor.move(ids(0, 5, 10), to: 7)
+        editor.rotate(ids(1, 3), by: 90)
+        editor.rotate(ids(3, 4), by: 180)
+        editor.duplicate(ids(2, 8))
+        editor.remove(ids(0, 6))
+        workspace.add([b, photo], at: 3)
+        wait { !workspace.isInserting }
+        editor.rotate(ids(4), by: -90)
+        editor.undo.undo()
+        editor.undo.redo()
+
+        let paper = Sheet(width: 842, height: 595, color: [4, 5, 0])
+        let expected = try shown([sheets(1, 9), sheets(2, 3), sheets(3, 4), [paper]])
+        XCTAssertEqual(expected.count, 17)
+        let made = try results()
+        XCTAssertEqual(made.map(\.lastPathComponent).count, 1)
+        // The protection is that of the first file.
+        XCTAssertEqual(try read(made[0]), expected)
+        XCTAssertEqual(try [a, secret, b, photo].map { try Data(contentsOf: $0) }, originals)
+    }
+
+    func testExtractTakesThePagesSelected() throws {
+        let a = try makePdf("a.pdf", seed: 1, pages: 8, password: "sesame")
+        try open("extract", [a], passwords: ["a.pdf": "sesame"])
+        try XCTUnwrap(workspace.pageChooser).choose([1, 2, 3, 6])
+        let made = try results()
+        XCTAssertEqual(made.count, 1)
+        let all = sheets(1, 8)
+        XCTAssertEqual(try read(made[0], password: "sesame"), [all[1], all[2], all[3], all[6]])
+        XCTAssertThrowsError(try read(made[0]), "the result keeps the password")
+    }
+
+    func testSplitMakesTheFilesShown() throws {
+        let a = try makePdf("a.pdf", seed: 1, pages: 10)
+        try open("split", [a])
+        let chooser = try XCTUnwrap(workspace.pageChooser)
+        chooser.toggleCut(before: 3)
+        chooser.toggleCut(before: 7)
+        let shown = (0..<10).map { chooser.selection.part(of: $0) }
+        let made = try results()
+        XCTAssertEqual(made.count, 3)
+        for (part, url) in made.enumerated() {
+            let expected = zip(sheets(1, 10), shown).filter { $0.1 == part }.map(\.0)
+            XCTAssertEqual(try read(url), expected, "file \(part + 1)")
+        }
+
+        // Every four pages, in the same document.
+        workspace.goBack()
+        workspace.form?.set("mode", .text(text: "every"))
+        workspace.form?.set("every", .number(number: 4))
+        let parts = try XCTUnwrap(workspace.pageChooser).selection.parts
+        let more = try results()
+        XCTAssertEqual(try more.map { try read($0).count }, parts.map(\.count))
+    }
+
+    func testMergePutsImagesAndProtectedFilesInOrder() throws {
+        let a = try makePdf("a.pdf", seed: 1, pages: 3)
+        let secret = try makePdf("secret.pdf", seed: 2, pages: 2, password: "sesame")
+        let png = try makeImage("drawing.png", color: [5, 0, 5], type: .png)
+        let photo = try makeImage("photo.heic", color: [4, 5, 0], type: .heic)
+        try open("merge", [a, png, secret, photo], passwords: ["secret.pdf": "sesame"])
+        XCTAssertEqual(workspace.advice.map(\.kind), [.passwordLost])
+        workspace.move([workspace.files[3].id], to: 0)
+        let made = try results()
+        XCTAssertEqual(made.map { $0.deletingLastPathComponent().path }, [folder.path])
+        let expected = [Sheet(width: 842, height: 595, color: [4, 5, 0])] + sheets(1, 3)
+            + [Sheet(width: 842, height: 595, color: [5, 0, 5])] + sheets(2, 2)
+        XCTAssertEqual(try read(made[0]), expected)
+        XCTAssertEqual(workspace.summary?.notes.map(\.message), [text("notice.password-removed")])
     }
 }
 
