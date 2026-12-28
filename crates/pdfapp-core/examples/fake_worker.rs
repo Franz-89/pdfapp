@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::{fs, process, thread};
 
+use pdfapp_core::ToolId;
 use pdfapp_core::error::{ErrorCode, PdfError};
 use pdfapp_core::job::{DocInfo, PageSize};
 use pdfapp_core::naming::Suffix;
@@ -79,7 +80,52 @@ fn info(path: &Path) -> DocInfo {
     }
 }
 
+/// Draws pages as PDF to images does, when the name of the file asks for it: `stuck` never
+/// ends page 8, `steady` takes a while for each one, `late` a long time before the first.
+fn draw_pages(run: &RunRequest) -> Option<Response> {
+    let path = &run.inputs[0].path;
+    let pause = |millis| thread::sleep(Duration::from_millis(millis));
+    let name = stem(path);
+    if run.tool != ToolId::PdfToImages || !["stuck", "steady", "late"].contains(&name) {
+        return None;
+    }
+    if name == "late" {
+        pause(2500);
+    }
+    let pages = run
+        .pages
+        .clone()
+        .unwrap_or(0..info(path).pages.len() as u32);
+    let total = pages.len() as u32;
+    let progress = |done| answer(&Response::Progress { done, total }, &[]);
+    progress(0);
+    let mut files = Vec::new();
+    for (done, page) in (1..).zip(pages) {
+        if name == "stuck" && page == 7 {
+            pause(600_000);
+        }
+        if name == "steady" {
+            pause(300);
+        }
+        let temp_name = format!("{}{}.pdf", run.temp_prefix, files.len());
+        fs::write(run.temp_dir.join(&temp_name), "drawn").unwrap();
+        files.push(ProducedFile {
+            temp_name,
+            suffix: Suffix::Page(page + 1),
+            ext: "pdf".into(),
+        });
+        progress(done);
+    }
+    Some(Response::Done {
+        files,
+        notices: Vec::new(),
+    })
+}
+
 fn run_tool(run: &RunRequest) -> Response {
+    if let Some(response) = draw_pages(run) {
+        return response;
+    }
     let mut files = Vec::new();
     let mut write = |suffix, content: String| {
         let temp_name = format!("{}{}.pdf", run.temp_prefix, files.len());
@@ -106,6 +152,9 @@ fn run_tool(run: &RunRequest) -> Response {
     answer(&Response::Progress { done: 1, total: 2 }, &[]);
     if stem(path).starts_with("slow") {
         thread::sleep(Duration::from_millis(100));
+    }
+    if stem(path) == "silent" {
+        thread::sleep(Duration::from_millis(2500));
     }
     misbehave(path);
     if stem(path) == "refused" {
