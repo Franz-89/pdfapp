@@ -146,6 +146,7 @@ impl View {
 
     /// Returns whether the key did something.
     pub fn key_down(&mut self, key: Key, held: Held) -> bool {
+        self.is_pointing = false;
         if matches!(key, Key::Enter | Key::Space) && self.is_sudden {
             return true;
         }

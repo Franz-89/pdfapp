@@ -199,6 +199,8 @@
   "app.advice.signed.many": "{0} files are signed. The signatures will not be valid in the new files; the originals keep them.",
   "app.advice.password-lost": "A file here has a password, but the result will have none. To protect it, type a new password above.",
   "app.announce.position": "Position {0} of {1}",
+  "app.announce.cut": "Cut made. {0}",
+  "app.announce.join": "Cut removed. {0}",
   "app.action.choose-files": "Choose Files…",
   "app.action.choose-files@windows": "Choose files…",
   "app.action.add-files": "Add files",

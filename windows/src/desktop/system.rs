@@ -21,9 +21,8 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SPI_GETMESSAGEDURATION, SPI_GETSCREENREADER, SPI_GETWHEELSCROLLLINES,
-    SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW,
+    SPI_GETHIGHCONTRAST, SPI_GETMESSAGEDURATION, SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX,
+    SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
 
@@ -91,14 +90,6 @@ pub fn wheel_lines() -> Option<u32> {
     // SAFETY: the setting is a number of 32 bits.
     unsafe { ask(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast()) };
     (lines != u32::MAX).then_some(lines)
-}
-
-/// Somebody hears the window instead of seeing it.
-pub fn has_screen_reader() -> bool {
-    let mut on = BOOL(0);
-    // SAFETY: the setting is a BOOL.
-    unsafe { ask(SPI_GETSCREENREADER, 0, (&raw mut on).cast()) };
-    on.as_bool()
 }
 
 /// How long the person wants what passes to stay on the screen.

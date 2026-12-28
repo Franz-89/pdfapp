@@ -70,11 +70,7 @@ impl Home {
             };
             // The part of the window around it is already called "Documents".
             let grid = Node::grid(FILES, self.desk.title().0, grid);
-            children.push(if self.calls_to_files {
-                grid.entrance()
-            } else {
-                grid
-            });
+            children.push(self.if_called(FILES, grid));
         }
         let body = Node::column(children)
             .width(Length::Fill)
@@ -198,6 +194,13 @@ impl Home {
                 ),
             ]);
         } else {
+            let choose = Node::button(
+                "desk.choose",
+                self.text("app.action.choose-files"),
+                ButtonKind::Secondary,
+            )
+            .tip(self.with_keys(self.text("app.action.choose-files"), Command::AddFiles))
+            .keys(self.keys_of(Command::AddFiles));
             children.extend([
                 Node::space(0.0, 4.0),
                 Node::text("desk.detail", detail, TextStyle::Body)
@@ -205,13 +208,7 @@ impl Home {
                     .max_width(360.0)
                     .text_align(Align::Center),
                 Node::space(0.0, 20.0),
-                Node::button(
-                    "desk.choose",
-                    self.text("app.action.choose-files"),
-                    ButtonKind::Secondary,
-                )
-                .tip(self.with_keys(self.text("app.action.choose-files"), Command::AddFiles))
-                .keys(self.keys_of(Command::AddFiles)),
+                self.if_called("desk.choose", choose),
             ]);
         }
         Node::column(children)

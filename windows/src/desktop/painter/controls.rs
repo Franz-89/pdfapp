@@ -410,7 +410,14 @@ impl Canvas<'_> {
             (palette.disabled, palette.disabled, palette.disabled)
         };
         let part = |from: f32, to: f32| rect(from, middle - TRACK / 2.0, to - from, TRACK);
-        self.fill(part(start, start + length), TRACK / 2.0, palette.track);
+        if palette.is_high_contrast {
+            // The colours of a theme can be too near for one to be seen on the other: what is left
+            // is a thin line.
+            let rest = rect(at, middle - 0.5, start + length - at, 1.0);
+            self.fill(rest, 0.0, palette.track);
+        } else {
+            self.fill(part(start, start + length), TRACK / 2.0, palette.track);
+        }
         self.fill(part(start, at), TRACK / 2.0, gauge);
         let thumb = |side: f32| rect(at - side / 2.0, middle - side / 2.0, side, side);
         self.fill(thumb(THUMB), THUMB / 2.0, palette.control.normal);

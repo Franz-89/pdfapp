@@ -8,7 +8,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CBN_KILLFOCUS, CBN_SELCHANGE, CBN_SETFOCUS, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, IsChild, MSG,
-    WM_KEYDOWN, WM_SYSKEYDOWN,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN,
+    WM_NCRBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
 use super::{Shell, native};
@@ -18,6 +19,10 @@ impl Shell {
     /// Before Windows gives a message to a window: the keys that do something wherever the
     /// keyboard is, and those that leave a field or that a field would answer with a beep.
     pub(super) fn takes(&self, message: &MSG) -> bool {
+        if is_press(message.message) {
+            // Wherever it is, also in a field.
+            self.hide_tip();
+        }
         if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             return false;
         }
@@ -67,6 +72,9 @@ impl Shell {
         };
         if key == ShortcutKey::Escape && is_repeated {
             // Held down to stop a job, it would then leave the page.
+            return true;
+        }
+        if key == ShortcutKey::Escape && self.hide_tip() {
             return true;
         }
         if key == ShortcutKey::Escape && self.view.borrow_mut().pointer_cancelled() {
@@ -135,6 +143,19 @@ impl Shell {
             self.show_tip();
         }
     }
+}
+
+/// A button of the mouse goes down.
+fn is_press(message: u32) -> bool {
+    matches!(
+        message,
+        WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_NCLBUTTONDOWN
+            | WM_NCRBUTTONDOWN
+            | WM_NCMBUTTONDOWN
+    )
 }
 
 /// The line of a drop-down list that the app has chosen.

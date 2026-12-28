@@ -14,6 +14,7 @@ pub mod layout;
 pub mod node;
 pub mod palette;
 pub mod recent;
+pub mod tip;
 pub mod view;
 
 pub use app::{

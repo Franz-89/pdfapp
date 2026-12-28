@@ -296,6 +296,76 @@ fn who_listens_is_not_told_too_much() {
     show(&mut view, tree(0.11, Some("Wrong"), "Two"));
     assert!(view.set_focus(&"button".into()));
     assert_eq!(view.take_changes(), [Change::Focus(Some("button".into()))]);
+
+    // Of two places in a moment only the last is told.
+    let two = || {
+        let buttons = ["one", "two"].map(|id| Node::button(id, id, ButtonKind::Secondary));
+        Node::column(buttons.into())
+    };
+    show(&mut view, two());
+    view.take_changes();
+    view.set_focus(&"one".into());
+    view.set_focus(&"two".into());
+    assert_eq!(view.take_changes(), [Change::Focus(Some("two".into()))]);
+}
+
+/// Pressed twice on what goes, the second time is for nothing. But who goes quickly from one thing
+/// to another, near it and new, wants it.
+#[test]
+fn a_quick_press_is_lost_only_on_what_has_taken_the_place() {
+    let small = |id: &str| {
+        Node::button(id, id, ButtonKind::Secondary)
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(24.0))
+    };
+    let line = |ids: [&str; 2]| Node::line(ids.map(small).into());
+    let mut view = View::new();
+    let pressed = |view: &mut View| -> Vec<String> {
+        let events = view.take_events().into_iter();
+        let of = |event| match event {
+            Event::Pressed(id) => Some(id.as_str().to_owned()),
+            _ => None,
+        };
+        events.filter_map(of).collect()
+    };
+    let mut press = |after: [&str; 2], x: f32, scrolls: bool| {
+        show(&mut view, line(["a", "b"]));
+        view.take_events();
+        view.pointer_down(point(25.0, 10.0), Held::default());
+        view.pointer_up(point(25.0, 10.0), Held::default());
+        assert_eq!(pressed(&mut view), ["a"]);
+        show(&mut view, line(after));
+        if scrolls {
+            view.forget_press();
+        }
+        view.pointer_again(point(x, 10.0), Held::default());
+        view.pointer_up(point(x, 10.0), Held::default());
+        pressed(&mut view)
+    };
+    assert_eq!(press(["c", "d"], 22.0, false), [""; 0]);
+    assert_eq!(press(["c", "d"], 35.0, false), ["d"]);
+    assert_eq!(press(["a", "d"], 22.0, false), ["a"]);
+    assert_eq!(press(["c", "d"], 22.0, true), ["c"]);
+}
+
+/// The words that say more go to who is using the window: with the keyboard, or with the mouse.
+#[test]
+fn the_tip_is_of_the_last_thing_used() {
+    let button = |id: &str| Node::button(id, id, ButtonKind::Secondary).tip("More");
+    let mut view = View::new();
+    show(&mut view, Node::column(vec![button("one"), button("two")]));
+    view.pointer_moved(point(5.0, 5.0), Held::default());
+    assert_eq!(view.hovered(), Some(&"one".into()));
+    view.key_down(Key::Tab, Held::default());
+    view.key_down(Key::Tab, Held::default());
+    assert_eq!(view.hovered(), None, "the pointer only lies there");
+    assert_eq!(view.tip_of_focus().map(|tip| tip.0), Some(&"two".into()));
+    // Windows says where the pointer is also when it has not moved.
+    view.pointer_moved(point(5.0, 5.0), Held::default());
+    assert!(view.tip_of_focus().is_some());
+    view.pointer_moved(point(6.0, 5.0), Held::default());
+    assert_eq!(view.hovered(), Some(&"one".into()));
+    assert!(view.tip_of_focus().is_none());
 }
 
 /// A tree that a test changes as it likes.

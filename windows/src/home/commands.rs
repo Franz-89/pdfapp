@@ -7,7 +7,7 @@ use pdfapp_desk::{FileId, FileState, PageChooser, PageCommand, Stage};
 
 use super::Home;
 use super::dialogs::Dialog;
-use crate::ui::{Held, Shortcut, ShortcutKey, Task};
+use crate::ui::{Held, Id, Shortcut, ShortcutKey, Task};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -413,8 +413,14 @@ impl Home {
         let wrong = options.filter_map(|option| Some((option.key, option.label, option.problem?)));
         let why = match wrong.into_iter().next() {
             Some((key, label, problem)) => {
-                self.tasks.push(Task::Focus(format!("option.{key}").into()));
-                Some(format!("{label}: {problem}"))
+                let field = Id::from(format!("option.{key}"));
+                if self.keyboard.as_ref() == Some(&field) {
+                    Some(format!("{label}: {problem}"))
+                } else {
+                    // The field says the same, when the keyboard comes to it.
+                    self.tasks.push(Task::Focus(field));
+                    None
+                }
             }
             None => self.desk.what_is_missing(),
         };

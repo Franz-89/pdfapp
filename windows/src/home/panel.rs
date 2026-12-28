@@ -72,15 +72,12 @@ impl Home {
                 rows.push(title);
             }
             for tool in group.tools {
-                let row = Node::row(format!("tool.{}", tool.id.as_str()), tool.name)
+                let id = format!("tool.{}", tool.id.as_str());
+                let row = Node::row(id.clone(), tool.name)
                     .icon(of_tool(tool.id))
                     .tip(tool.description)
                     .help(tool.description);
-                rows.push(if self.last_tool == Some(tool.id) {
-                    row.entrance()
-                } else {
-                    row
-                });
+                rows.push(self.if_called(&id, row));
             }
         }
         let list = Node::list("tools.list", name, rows);
@@ -271,15 +268,13 @@ impl Home {
                 self.tasks.push(Task::Open(files));
             }
             "result.continue" => {
-                // For another tool: from the first one.
-                self.last_tool = None;
                 self.desk.continue_with_results();
             }
             _ => {}
         }
     }
 
-    fn first_tool(&self) -> Option<ToolId> {
+    pub(super) fn first_tool(&self) -> Option<ToolId> {
         let groups = self.desk.offered_tools();
         let tools = groups.iter().flat_map(|group| &group.tools);
         tools.map(|tool| tool.id).next()

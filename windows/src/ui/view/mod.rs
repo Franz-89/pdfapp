@@ -90,6 +90,8 @@ pub struct View {
     drag: Option<Drag>,
     /// When the button of the mouse was last pressed.
     before: Option<Before>,
+    /// The mouse was used last, and not the keyboard: the words that say more go to one of them.
+    is_pointing: bool,
     /// Where the pointer was last.
     pointer: Point,
     held: Held,

@@ -89,10 +89,9 @@ pub struct Home {
     is_back_from_job: bool,
     /// Why the last job did not start, as it was told.
     failure: Option<String>,
-    /// The first files have just come, and the button that brought them is gone with the keyboard:
-    /// it goes to them.
-    calls_to_files: bool,
-    /// The keyboard goes back to it in the list, when the person leaves it.
+    /// What gets the keyboard when the thing that had it is gone now: the first files after the button
+    /// that brought them, that button after the last file, the tool that was left in the list.
+    calls_to: Option<Id>,
     last_tool: Option<ToolId>,
     /// What the search has found, as it was told.
     found: Option<String>,
@@ -147,7 +146,7 @@ impl Home {
             stage: Stage::Tools,
             is_back_from_job: false,
             failure: None,
-            calls_to_files: false,
+            calls_to: None,
             last_tool: None,
             found: None,
             is_adding: false,
@@ -228,13 +227,18 @@ impl Home {
         let has_changed = self.keys.list() != shown;
         if has_changed {
             let was_empty = self.keys.is_empty();
-            let has_keyboard =
-                |id: &str| self.keyboard.as_ref().is_some_and(|on| on.as_str() == id);
-            self.calls_to_files =
-                was_empty && (has_keyboard("desk.choose") || has_keyboard("desk.stop-adding"));
+            let is_on_file = |on: &Id| on.as_cell().is_some_and(|(grid, _)| grid.as_str() == FILES);
+            self.calls_to = match &self.keyboard {
+                Some(on) if was_empty => {
+                    let has_brought = matches!(on.as_str(), "desk.choose" | "desk.stop-adding");
+                    has_brought.then(|| FILES.into())
+                }
+                Some(on) if shown.is_empty() && is_on_file(on) => Some("desk.choose".into()),
+                _ => None,
+            };
             // The results are said in another way, and so is what has the keyboard.
             let is_same_stage = self.stage == self.desk.stage() && self.stage != Stage::Results;
-            if shown.len() > self.keys.len() && is_same_stage && !self.calls_to_files {
+            if shown.len() > self.keys.len() && is_same_stage && self.calls_to.is_none() {
                 self.tasks.push(Task::Mention(self.desk.title().0));
             }
             self.keys = Keys::new(shown);
@@ -299,9 +303,19 @@ impl Home {
         self.is_adding = is_adding;
     }
 
+    fn forget_found(&mut self) {
+        if self.found.take().is_some() {
+            self.tasks.push(Task::Unmention);
+        }
+    }
+
     /// The tool that Enter would choose, and how many the search has found: who writes in it does
     /// not see them change.
     fn tell_found(&mut self) {
+        if self.desk.search().trim().is_empty() {
+            // That is not a search: all the tools are there.
+            return self.forget_found();
+        }
         let groups = self.desk.offered_tools();
         let tools: Vec<&str> = groups
             .iter()
@@ -321,6 +335,16 @@ impl Home {
 
     fn enter_stage(&mut self) {
         let before = std::mem::replace(&mut self.stage, self.desk.stage());
+        if self.stage == Stage::Tools {
+            let tool = match before {
+                Stage::Options => self.last_tool,
+                // Another tool: from the first one.
+                _ => self.first_tool(),
+            };
+            self.calls_to = tool.map(|tool| format!("tool.{}", tool.as_str()).into());
+        }
+        // Every search is a new one.
+        self.forget_found();
         self.is_back_from_job = before == Stage::Running && self.stage == Stage::Options;
         // Another password has to be asked for before it is seen.
         self.in_clear.clear();
@@ -379,6 +403,19 @@ impl Home {
         self.selected.iter().map(|key| FileId(*key)).collect()
     }
 
+    /// The keyboard goes there, when it is this that is called: see `calls_to`.
+    fn if_called(&self, id: &str, node: Node) -> Node {
+        if self
+            .calls_to
+            .as_ref()
+            .is_some_and(|called| called.as_str() == id)
+        {
+            node.entrance()
+        } else {
+            node
+        }
+    }
+
     fn panel_width(&self) -> f32 {
         // Larger words need more room, as long as the desk keeps its own.
         let wanted = 320.0 * (1.0 + (self.room.text_scale - 1.0) * 0.45);
@@ -426,6 +463,7 @@ impl Home {
             self.run(Command::Stop);
         } else if !self.desk.search().is_empty() {
             self.desk.search_for("");
+            self.forget_found();
         } else {
             self.desk.go_back();
         }
@@ -496,7 +534,7 @@ impl App for Home {
 
     fn handle(&mut self, event: Event) {
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
-        self.calls_to_files = false;
+        self.calls_to = None;
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
             Event::Toggled(id) => self.option_toggled(id.as_str()),

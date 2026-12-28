@@ -105,6 +105,7 @@ impl Shell {
             _ => None,
         };
         self.set_menu(button);
+        self.hide_tip();
         let picked = menu::open(self.window(), items, anchor, self.scale());
         self.set_menu(None);
         match picked {

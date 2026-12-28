@@ -35,11 +35,23 @@ fn who_searches_hears_what_there_is() {
     window.does(Event::Edited("search".into(), "rot".into()));
     assert_eq!(window.said(), [""; 0]);
     window.does(Event::Edited("search".into(), "zzz".into()));
+    assert!(window.element("tools.nothing").unwrap().is_told());
     // What is waiting to be said about the letters before is not true any more.
     let is_taken_back = |task: &Task| matches!(task, Task::Unmention);
     assert!(window.tasks.iter().any(is_taken_back));
     assert_eq!(window.said(), [""; 0]);
-    assert!(window.element("tools.nothing").unwrap().is_told());
+
+    // The same search again, after the last one was given up or has served.
+    for leave in [
+        Event::Edited("search".into(), String::new()),
+        Event::Submitted("search".into()),
+    ] {
+        window.does(Event::Edited("search".into(), "rot".into()));
+        assert_eq!(window.said(), std::slice::from_ref(count));
+        window.does(leave);
+        window.pressing(ShortcutKey::Escape, NONE);
+        window.said();
+    }
 }
 
 #[test]
@@ -68,13 +80,16 @@ fn the_keys_that_cannot_start_say_why() {
     let mut window = Window::new(&[]);
     window.press("tool.compress");
     assert_eq!(start(&mut window), ["Add a file to start."]);
+    assert!(window.element("needs").unwrap().is_told());
 
     let mut window = Window::new(&["a.pdf"]);
     window.press("tool.split");
     window.does(Event::Edited("option.ranges".into(), "1-9".into()));
     let problem = window.name("option.ranges.problem").to_owned();
-    assert_eq!(start(&mut window), [format!("Pages: {problem}")]);
+    // The field says it when the keyboard comes, and there it has to be said again.
+    assert_eq!(start(&mut window), [""; 0]);
     assert_eq!(window.view.focus(), Some(&"option.ranges".into()));
+    assert_eq!(start(&mut window), [format!("Pages: {problem}")]);
     let field = window.element("option.ranges").unwrap();
     assert!(field.is_wrong());
     assert_eq!(field.help(), Some(problem.as_str()));
@@ -137,6 +152,54 @@ fn who_leaves_a_tool_is_back_on_it_in_the_list() {
     assert_ne!(window.view.focus(), Some(&"tool.compress".into()));
     window.pressing(ShortcutKey::Escape, NONE);
     assert_eq!(window.view.focus(), Some(&"tool.compress".into()));
+
+    // Only then: what goes later leaves the keyboard elsewhere.
+    window
+        .view
+        .set_focus(&Id::of_cell(&FILES.into(), window.home.keys.at(0).unwrap()));
+    window.select(&[0]);
+    window.pressing(ShortcutKey::Delete, NONE);
+    assert!(window.files().is_empty());
+    assert_eq!(window.view.focus(), Some(&"desk.choose".into()));
+
+    // The results are for another tool.
+    let mut window = Window::new(&["a.pdf"]);
+    window.view.set_focus(&"tool.compress".into());
+    window.press("tool.compress");
+    window.press("start");
+    window.finish_job();
+    window.view.set_focus(&"result.continue".into());
+    window.press("result.continue");
+    assert!(window.has("tool.compress"));
+    assert_ne!(window.view.focus(), Some(&"tool.compress".into()));
+}
+
+/// The largest texts in the smallest window: the words over the documents have a line of their own,
+/// where they are saved scrolls with the options, and the numbers of the pages are not cut.
+#[test]
+fn large_texts_have_room() {
+    for (scale, is_large) in [(1.0, false), (2.25, true)] {
+        for lang in Lang::ALL {
+            let mut window = Window::sized(&["a.pdf"], LEAST_WINDOW, scale, *lang);
+            window.press("tool.organize");
+            window.pressing(ShortcutKey::Letter('A'), CTRL);
+            let place = |id: &str| window.view.item(&id.into()).unwrap().rect;
+            let (title, menu) = (place("desk.detail"), place("desk.menu"));
+            assert_eq!(title.bottom() <= menu.y, is_large, "{title:?} {menu:?}");
+            let options = window.view.item(&"options".into()).unwrap();
+            let mut up = window.view.parent(&"destination.choose".into());
+            while up.as_ref().is_some_and(|id| id.as_str() != "options") {
+                up = window.view.parent(&up.unwrap());
+            }
+            assert_eq!(up.is_some(), is_large);
+            assert!(options.rect.height > 150.0, "{:?}", options.rect);
+            let count = window.element("pages.count").unwrap();
+            let Content::Text { is_one_line, .. } = count.content() else {
+                panic!("not a text");
+            };
+            assert_eq!(*is_one_line, !is_large);
+        }
+    }
 }
 
 /// Every screen can be gone through by its titles, its parts and its lists, and nothing on it is

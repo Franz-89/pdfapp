@@ -199,6 +199,8 @@
   "app.advice.signed.many": "{0} file sono firmati. Le firme non saranno valide nei nuovi file; resteranno valide negli originali.",
   "app.advice.password-lost": "Un file ha una password, ma il file ottenuto non ne avrà una. Per proteggerlo, inserisci una nuova password qui sopra.",
   "app.announce.position": "Posizione {0} di {1}",
+  "app.announce.cut": "Divisione effettuata. {0}",
+  "app.announce.join": "Divisione rimossa. {0}",
   "app.action.choose-files": "Scegli file…",
   "app.action.choose-files@windows": "Scegli file…",
   "app.action.add-files": "Aggiungi file",

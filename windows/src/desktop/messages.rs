@@ -45,6 +45,16 @@ impl Shell {
                 self.rebuild();
                 DONE
             }
+            WM_MOVE => {
+                self.hide_tip();
+                DONE
+            }
+            WM_ENABLE => {
+                if wparam.0 != 0 {
+                    self.inbox.dialog_has_gone();
+                }
+                None
+            }
             WM_GETMINMAXINFO => {
                 let (width, height) = self.outer_size(LEAST_WINDOW);
                 let free = self.free_screen();
@@ -57,6 +67,8 @@ impl Shell {
             }
             WM_DPICHANGED => {
                 self.scale.set((wparam.0 & 0xFFFF) as f32 / 96.0);
+                // The places of before are of another size.
+                self.view.borrow_mut().forget_press();
                 // SAFETY: Windows gives the new place of the window.
                 unsafe {
                     let place = *(lparam.0 as *const RECT);
@@ -476,7 +488,10 @@ pub(super) unsafe extern "system" fn procedure(
         }
         Rc::increment_strong_count(pointer);
         let shell = Rc::from_raw(pointer);
-        match shell.message(message, wparam, lparam) {
+        let answer = shell.message(message, wparam, lparam);
+        #[cfg(debug_assertions)]
+        super::trace::message(&shell, message, wparam, lparam);
+        match answer {
             Some(result) => result,
             None => DefWindowProcW(window, message, wparam, lparam),
         }

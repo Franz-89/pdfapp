@@ -97,10 +97,25 @@ impl View {
     /// What says more about the element with the keyboard, and where it is: as near the pointer,
     /// for who has none.
     pub fn tip_of_focus(&self) -> Option<(&Id, &str, Rect)> {
-        let id = self.focus.as_ref().filter(|_| self.by_keyboard)?;
+        let is_used = self.by_keyboard && !self.is_pointing;
+        let id = self.focus.as_ref().filter(|_| is_used)?;
         let item = self.item(id)?;
         let place = item.visible();
         (!place.is_empty() && !item.is_covered).then_some((id, item.element()?.tip()?, place))
+    }
+
+    /// What can be used around what has the keyboard.
+    pub fn around_focus(&self) -> Vec<Rect> {
+        let is_other = |item: &&Item| {
+            let element = item.element().filter(|element| element.is_control());
+            !item.is_covered
+                && element.is_some_and(|element| self.focus.as_ref() != Some(element.id()))
+        };
+        self.items
+            .iter()
+            .filter(is_other)
+            .map(Item::visible)
+            .collect()
     }
 
     /// The keyboard goes where the app wants it, if it is in the window at all.

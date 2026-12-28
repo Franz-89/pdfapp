@@ -480,6 +480,19 @@ fn all_of_a_grid_is_there_for_who_listens() {
     let changes = window.view.take_changes();
     assert!(changes.contains(&Change::Selected(far.clone())));
     assert!(changes.contains(&Change::Joined("shelf/7".into(), true)));
+    // With the keyboard on it this is part of what is said of it.
+    window.view.set_focus(&far);
+    window.settle();
+    window.view.take_changes();
+    window.view.key_down(Key::Right, SHIFT);
+    window.settle();
+    let changes = window.view.take_changes();
+    let next: Id = "shelf/3001".into();
+    assert!(changes.contains(&Change::Focus(Some(next.clone()))));
+    assert!(
+        !changes.contains(&Change::Joined(next, true)),
+        "{changes:?}"
+    );
     window.view.choose_cell(&"shelf/7".into(), How::Only);
     window.settle();
     let all = Held {

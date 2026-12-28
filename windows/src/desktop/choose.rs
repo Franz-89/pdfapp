@@ -79,27 +79,27 @@ fn ask(
     inbox: Arc<Inbox>,
     question: impl FnOnce(HWND) -> Result<Event> + Send + 'static,
 ) {
-    if !inbox.begin_asking() {
+    let Some(first) = inbox.begin_asking(Box::new(question)) else {
         return;
-    }
+    };
     let owner = Owner(owner);
     std::thread::spawn(move || {
         let owner = owner;
-        // SAFETY: COM is closed on the same thread, after the dialog has gone.
-        let answer = unsafe {
+        // SAFETY: COM is closed on the same thread, after the dialogs have gone.
+        unsafe {
             let is_ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-            let answer = question(owner.0);
-            // The dialog has gone, and the person may want the next one. What follows can take
-            // seconds on a slow computer.
-            inbox.end_asking();
+            let mut next = Some(first);
+            while let Some(question) = next {
+                // When the person gives up there is an error, which is not one. The answer does not
+                // wait for the rest, which can take seconds on a slow computer.
+                if let Ok(event) = question(owner.0) {
+                    inbox.send(event);
+                }
+                next = inbox.next_question();
+            }
             if is_ready {
                 CoUninitialize();
             }
-            answer
-        };
-        // When the person gives up there is an error, which is not one.
-        if let Ok(event) = answer {
-            inbox.send(event);
         }
     });
 }

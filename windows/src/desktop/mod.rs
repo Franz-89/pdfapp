@@ -24,6 +24,8 @@ mod tasks;
 mod text_size;
 mod tips;
 mod told;
+#[cfg(debug_assertions)]
+mod trace;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::VecDeque;
@@ -489,7 +491,7 @@ impl Shell {
             Some((id.clone(), tip.to_owned(), item.visible()))
         });
         drop(view);
-        self.follow_with_tip(tip.is_some());
+        self.follow_with_tip();
         // Windows may call back: it is out of the shell meanwhile.
         if let Some(mut tips) = self.tips.take() {
             tips.show(tip, self.scale());

@@ -67,6 +67,7 @@ impl View {
             scrolls && item.element().is_some() && item.is_at(at)
         });
         if let Some(id) = area.and_then(Item::element).map(|e| e.id().clone()) {
+            self.forget_press();
             self.scroll_by(&id, by);
             self.pointer_moved(at, self.held);
         }
