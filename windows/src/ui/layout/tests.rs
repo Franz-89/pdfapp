@@ -332,19 +332,25 @@ fn a_cut_is_between_a_page_and_the_one_before() {
 }
 
 #[test]
-fn a_line_becomes_a_column_when_its_words_do_not_fit() {
-    let names = ["Rotate left", "Delete pages"];
-    let line = |room| {
-        let buttons = names.map(|name| button(name, name).width(Length::Fill));
-        let line = Node::line(buttons.into()).spacing(8.0).folds();
-        let items = place(line.width(Length::Fill), room, 200.0);
-        (of(&items, names[0]).rect, of(&items, names[1]).rect)
+fn buttons_are_in_pairs_when_all_of_them_fit() {
+    let names = ["Turn", "Copy", "Delete pages"];
+    let pairs = |room| {
+        let pairs = Node::pairs(names.map(|name| button(name, name)).into()).spacing(8.0);
+        let items = place(
+            Node::column(vec![pairs, button("next", "Next")]),
+            room,
+            400.0,
+        );
+        ["Turn", "Copy", "Delete pages", "next"].map(|name| of(&items, name).rect)
     };
-    let (first, second) = line(300.0);
+    let [first, second, last, next] = pairs(300.0);
     assert_eq!((first.y, first.width), (second.y, 146.0));
-    let (first, second) = line(220.0);
-    assert_eq!((first.x, first.width), (second.x, 220.0));
+    assert_eq!((last.x, last.width), (0.0, 300.0));
+    assert_eq!((last.y, next.y), (first.bottom() + 8.0, last.bottom()));
+    let [first, second, last, next] = pairs(220.0);
+    assert_eq!((second.x, second.width), (0.0, 220.0));
     assert_eq!(second.y, first.bottom() + 8.0);
+    assert_eq!(next.y, last.bottom());
 }
 
 #[test]

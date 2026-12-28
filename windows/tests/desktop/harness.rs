@@ -699,6 +699,13 @@ impl App<'_> {
         color
     }
 
+    /// Where the content of the window is on the screen.
+    pub fn corner(&self) -> (i32, i32) {
+        let mut corner = POINT::default();
+        unsafe { ClientToScreen(self.window, &mut corner) }.unwrap();
+        (corner.x, corner.y)
+    }
+
     /// The content of the window.
     pub fn client(&self) -> Image {
         let mut place = RECT::default();

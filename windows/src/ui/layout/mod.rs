@@ -225,7 +225,15 @@ impl Placer<'_> {
             (place.width - left - right).max(0.0),
             (place.height - top - bottom).max(0.0),
         );
-        let stack = unfolded(stack, &children, self.measure, &self.metrics, inner.width);
+        if stack.is_paired {
+            let pairs = Pairs::new(&stack, &children, self.measure, &self.metrics, inner.width);
+            for (index, child) in children.into_iter().enumerate() {
+                let at = pairs.place(index);
+                let at = rect(at.x + inner.x, at.y + inner.y, at.width, at.height);
+                self.place(child, at, clip, parent);
+            }
+            return;
+        }
         let mut sizes = sizes(&stack, &children, self.measure, &self.metrics, inner.width);
         let gaps = stack.spacing * children.len().saturating_sub(1) as f32;
         let (room, used): (f32, f32) = match stack.axis {
@@ -298,7 +306,10 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
         Kind::Layers(_) | Kind::Grid | Kind::Cell(_) => Size::default(),
         Kind::Stack(stack, children) => {
             let [left, top, right, bottom] = stack.padding;
-            let stack = &unfolded(*stack, children, texts, metrics, room - left - right);
+            if stack.is_paired {
+                let pairs = Pairs::new(stack, children, texts, metrics, room - left - right);
+                return size(room, pairs.height() + top + bottom);
+            }
             let sizes = sizes(stack, children, texts, metrics, room - left - right);
             let gaps = stack.spacing * children.len().saturating_sub(1) as f32;
             let sum = |of: fn(&Size) -> f32| sizes.iter().map(of).sum::<f32>() + gaps;
@@ -322,29 +333,60 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
     size(width, height)
 }
 
-/// The stack as it is with this room: see [`Node::folds`].
-fn unfolded(
-    stack: Stack,
-    children: &[Node],
-    texts: &mut dyn Measure,
-    metrics: &Metrics,
+/// Where the children of [`Node::pairs`] are.
+struct Pairs {
+    count: usize,
+    columns: usize,
     room: f32,
-) -> Stack {
-    if !stack.folds || stack.axis == Axis::Vertical {
-        return stack;
+    spacing: f32,
+    /// Of a line.
+    height: f32,
+}
+
+impl Pairs {
+    fn new(
+        stack: &Stack,
+        children: &[Node],
+        texts: &mut dyn Measure,
+        metrics: &Metrics,
+        room: f32,
+    ) -> Pairs {
+        let natural = children.iter().map(|child| match &child.element {
+            Some(element) => leaf(element, texts, metrics, f32::INFINITY),
+            None => Size::default(),
+        });
+        let widest = natural.fold(Size::default(), |widest, one| {
+            size(widest.width.max(one.width), widest.height.max(one.height))
+        });
+        let fit = 2.0 * widest.width + stack.spacing <= room;
+        Pairs {
+            count: children.len(),
+            columns: if fit { 2 } else { 1 },
+            room,
+            spacing: stack.spacing,
+            height: widest.height,
+        }
     }
-    let natural = |child: &Node| match &child.element {
-        Some(element) => leaf(element, texts, metrics, f32::INFINITY).width,
-        None => 0.0,
-    };
-    let widest = children.iter().map(natural).fold(0.0, f32::max);
-    let gaps = stack.spacing * children.len().saturating_sub(1) as f32;
-    if widest * children.len() as f32 + gaps <= room {
-        return stack;
+
+    fn height(&self) -> f32 {
+        let lines = self.count.div_ceil(self.columns) as f32;
+        (lines * (self.height + self.spacing) - self.spacing).max(0.0)
     }
-    Stack {
-        axis: Axis::Vertical,
-        ..stack
+
+    fn place(&self, index: usize) -> Rect {
+        let (line, column) = (index / self.columns, index % self.columns);
+        let is_alone = column == 0 && index + 1 == self.count;
+        let width = if self.columns == 1 || is_alone {
+            self.room
+        } else {
+            (self.room - self.spacing) / 2.0
+        };
+        rect(
+            column as f32 * (width + self.spacing),
+            line as f32 * (self.height + self.spacing),
+            width,
+            self.height,
+        )
     }
 }
 

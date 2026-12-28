@@ -198,8 +198,7 @@ impl Home {
         let (of_pages, others): (Vec<Command>, _) =
             shown.into_iter().partition(|command| command.is_of_pages());
         let mut of_pages: Vec<_> = of_pages.into_iter().map(line).collect();
-        let arrows = [ShortcutKey::Left, ShortcutKey::Down].map(|key| self.written(ALT_SHIFT, key));
-        let arrows = format!("{} … {}", arrows[0], self.written(NONE, ShortcutKey::Down));
+        let arrows = format!("{} ↑ ↓ →", self.written(ALT_SHIFT, ShortcutKey::Left));
         of_pages.insert(0, (self.text("app.pages.move").to_owned(), arrows));
         [others.into_iter().map(line).collect(), of_pages]
     }

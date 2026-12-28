@@ -45,8 +45,8 @@ pub(super) struct Stack {
     /// Across the axis. A child that fills takes all the room instead.
     pub across: Align,
     pub surface: Option<Surface>,
-    /// A line becomes a column when its children, all as wide as the widest, do not fit in it.
-    pub folds: bool,
+    /// The children are in pairs: see [`Node::pairs`].
+    pub is_paired: bool,
 }
 
 impl Stack {
@@ -58,7 +58,7 @@ impl Stack {
             along: Align::Start,
             across: Align::Start,
             surface: None,
-            folds: false,
+            is_paired: false,
         }
     }
 }
@@ -293,6 +293,16 @@ impl Node {
         Node::new(Kind::Stack(Stack::new(Axis::Vertical), children), None)
     }
 
+    /// Two in every line, all as wide, or one under the other when some do not fit, as with larger
+    /// texts. An odd one at the end has a line of its own.
+    pub fn pairs(children: Vec<Node>) -> Node {
+        let mut node = Node::column(children).width(Length::Fill);
+        if let Some(stack) = node.stack_mut() {
+            stack.is_paired = true;
+        }
+        node
+    }
+
     pub fn line(children: Vec<Node>) -> Node {
         Node::new(Kind::Stack(Stack::new(Axis::Horizontal), children), None)
     }
@@ -514,15 +524,6 @@ impl Node {
     pub fn align(mut self, along: Align, across: Align) -> Node {
         if let Some(stack) = self.stack_mut() {
             (stack.along, stack.across) = (along, across);
-        }
-        self
-    }
-
-    /// The children of a line go one under the other when they do not fit beside each other, as
-    /// with larger texts.
-    pub fn folds(mut self) -> Node {
-        if let Some(stack) = self.stack_mut() {
-            stack.folds = true;
         }
         self
     }

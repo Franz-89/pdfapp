@@ -504,6 +504,21 @@ fn where_pages_are_only_chosen_a_rectangle_starts_on_them_too() {
 }
 
 #[test]
+fn the_second_click_on_a_page_can_move_it() {
+    let mut window = pages(9, Dragging::Moves);
+    window.click(1, NONE);
+    let (from, to) = (window.at(1), window.at(3));
+    window.view.pointer_twice(from, NONE);
+    window.view.pointer_moved(to, NONE);
+    window.view.pointer_up(to, NONE);
+    let events = window.settle();
+    assert!(
+        matches!(events.as_slice(), [Event::Moved(..)]),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn where_something_else_says_what_is_chosen_the_arrows_only_move() {
     let mut window = pages(9, Dragging::Selects);
     window.app.arrows_select = false;

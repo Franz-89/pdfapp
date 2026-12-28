@@ -98,16 +98,43 @@ impl Canvas<'_> {
         );
         // The colours of Windows with high contrast do not tell more than two things apart.
         let Some(tint) = page.tint.filter(|_| !palette.is_high_contrast) else {
-            return self.line(detail, caption, below, Align::Center, palette.secondary);
+            let detail = self.shortened(detail, caption, place.width);
+            return self.line(&detail, caption, below, Align::Center, palette.secondary);
         };
         let before = DOT + DOT_GAP;
+        let detail = &self.shortened(detail, caption, place.width - before);
         let width = self.painter.text(detail, caption, f32::INFINITY).width;
-        let width = width.min(place.width - before);
         let start = place.x + (place.width - before - width) / 2.0;
         let dot = rect(start, below.center().y - DOT / 2.0, DOT, DOT);
         self.fill(dot, DOT / 2.0, palette.tints[tint % palette.tints.len()]);
         let words = rect(start + before, below.y, width + 1.0, below.height);
         self.line(detail, caption, words, Align::Start, palette.secondary)
+    }
+
+    /// A text without what is in the middle of it, when it is too long: the end of a name often
+    /// says more, and after it there is the number of the page.
+    fn shortened(&mut self, text: &str, style: TextStyle, room: f32) -> String {
+        let mut fits = |text: &str| self.painter.text(text, style, f32::INFINITY).width <= room;
+        if fits(text) {
+            return text.to_owned();
+        }
+        let letters: Vec<char> = text.chars().collect();
+        let with = |count: usize| {
+            let (start, end) = (count / 2, letters.len() - count.div_ceil(2));
+            let start: String = letters[..start].iter().collect();
+            let end: String = letters[end..].iter().collect();
+            format!("{}…{}", start.trim_end(), end.trim_start())
+        };
+        let (mut least, mut most) = (0, letters.len());
+        while most - least > 1 {
+            let middle = (least + most) / 2;
+            if fits(&with(middle)) {
+                least = middle;
+            } else {
+                most = middle;
+            }
+        }
+        with(least)
     }
 
     /// A dashed line with the scissors in the middle.

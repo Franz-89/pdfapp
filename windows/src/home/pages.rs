@@ -32,18 +32,15 @@ const ACTION: &str = "pages.do.";
 const BY_KEY: f64 = 1.25;
 const BY_WHEEL: f64 = 1.1;
 
-/// The buttons of the panel: those of a line are beside each other when they fit.
-const ACTIONS: [&[(&str, Command, Icon)]; 4] = [
-    &[
-        ("rotate-left", Command::RotateLeft, Icon::TurnLeft),
-        ("rotate-right", Command::RotateRight, Icon::TurnRight),
-    ],
-    &[
-        ("duplicate", Command::Duplicate, Icon::Copy),
-        ("delete", Command::DeletePages, Icon::Bin),
-    ],
-    &[("insert", Command::InsertPages, Icon::Add)],
-    &[("reset", Command::ResetPages, Icon::Reset)],
+/// The buttons of the panel: those that go in pairs, and those with a line for each.
+const PAIRED: usize = 4;
+const ACTIONS: [(&str, Command, Icon); 6] = [
+    ("rotate-left", Command::RotateLeft, Icon::TurnLeft),
+    ("rotate-right", Command::RotateRight, Icon::TurnRight),
+    ("duplicate", Command::Duplicate, Icon::Copy),
+    ("delete", Command::DeletePages, Icon::Bin),
+    ("insert", Command::InsertPages, Icon::Add),
+    ("reset", Command::ResetPages, Icon::Reset),
 ];
 
 /// What the grid of the pages shows now.
@@ -290,16 +287,24 @@ impl Home {
             words = format!("{words} · {}", file.name);
         }
         let desk = self.room.size.width - self.panel_width();
+        // Where there is little room the numbers count more than the slider.
+        let is_narrow = desk < 480.0 * self.room.text_scale;
+        let (size, pages) = if is_narrow {
+            (90.0, 0.0)
+        } else {
+            (130.0, 42.0)
+        };
         let button = if can_remove {
             20.0 * self.room.text_scale + 18.0
         } else {
             0.0
         };
+        let room = desk - 48.0 - size - pages - button;
         let mut children = vec![
             Node::text("pages.count", words.clone(), TextStyle::Caption)
                 .secondary()
                 .one_line()
-                .max_width((desk - 240.0 - button).max(60.0))
+                .max_width(room.max(60.0))
                 .tip(words),
         ];
         if can_remove {
@@ -315,12 +320,11 @@ impl Home {
         };
         let page = |side| Node::picture(Picture::Icon(Icon::Page, Mood::Quiet), side, side);
         let name = self.text("app.pages.zoom");
-        children.extend([
-            Node::space(0.0, 0.0).width(Length::Fill),
-            page(12.0),
-            Node::slider("pages.size", name, slider).tip(name),
-            page(18.0),
-        ]);
+        children.push(Node::space(0.0, 0.0).width(Length::Fill));
+        children.extend((!is_narrow).then(|| page(12.0)));
+        let slider = Node::slider("pages.size", name, slider).tip(name);
+        children.push(slider.width(Length::Fixed(size)));
+        children.extend((!is_narrow).then(|| page(18.0)));
         let bar = Node::line(children)
             .spacing(6.0)
             .align(Align::Start, Align::Center)
@@ -334,18 +338,17 @@ impl Home {
         let hint = self.text("app.pages.hint");
         let hint = Node::text("pages.hint", hint, TextStyle::Caption).secondary();
         let mut rows = vec![hint.width(Length::Fill), Node::space(0.0, 4.0)];
-        for line in ACTIONS {
-            let buttons = line.iter().map(|&(id, command, icon)| {
-                let name = self.text(command.name_key());
-                Node::button(format!("{ACTION}{id}"), name, ButtonKind::Secondary)
-                    .icon(icon)
-                    .tip(self.with_keys(name, command))
-                    .width(Length::Fill)
-                    .enabled(self.can(command))
-            });
-            let line = Node::line(buttons.collect()).spacing(8.0).folds();
-            rows.push(line.width(Length::Fill));
-        }
+        let buttons = ACTIONS.map(|(id, command, icon)| {
+            let name = self.text(command.name_key());
+            Node::button(format!("{ACTION}{id}"), name, ButtonKind::Secondary)
+                .icon(icon)
+                .tip(self.with_keys(name, command))
+                .width(Length::Fill)
+                .enabled(self.can(command))
+        });
+        let (paired, others) = buttons.split_at(PAIRED);
+        rows.push(Node::pairs(paired.to_vec()).spacing(8.0));
+        rows.extend(others.iter().cloned());
         Node::column(rows).spacing(8.0).width(Length::Fill)
     }
 
@@ -358,9 +361,8 @@ impl Home {
                 self.toggle_cut(page);
             }
         } else if let Some(name) = id.strip_prefix(ACTION) {
-            let actions = ACTIONS.iter().copied().flatten();
-            let found = actions.into_iter().find(|(id, ..)| *id == name);
-            if let Some(&(_, command, _)) = found {
+            let found = ACTIONS.into_iter().find(|(id, ..)| *id == name);
+            if let Some((_, command, _)) = found {
                 self.run(command);
             }
         } else if id == "pages.remove-file" {

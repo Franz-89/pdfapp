@@ -6,7 +6,7 @@ use super::{ScrollBar, View};
 use crate::ui::app::{Event, Held, MenuPlace, Moved};
 use crate::ui::element::{Element, Id, Role};
 use crate::ui::geometry::{Point, Rect, point, rect};
-use crate::ui::grid::{Dragging, Gap};
+use crate::ui::grid::{Dragging, Gap, Sheets};
 
 /// What goes on while the button is down.
 pub(super) enum Drag {
@@ -152,7 +152,15 @@ impl View {
     /// The second time in a moment.
     pub fn pointer_twice(&mut self, at: Point, held: Held) {
         let cell = self.control_at(at).map(|element| element.id().clone());
-        let cell = cell.filter(|id| held == Held::default() && self.place_in_grid(id).is_some());
+        // A page has nothing to open: the second click may be the start of moving it.
+        let opens = |id: &Id| {
+            let grid = self
+                .place_in_grid(id)
+                .and_then(|(grid, _)| self.item(&grid));
+            let grid = grid.and_then(|item| item.element()?.as_grid());
+            grid.is_some_and(|grid| matches!(grid.sheets, Sheets::Fit { .. }))
+        };
+        let cell = cell.filter(|id| held == Held::default() && opens(id));
         match cell {
             Some(id) => self.events.push(Event::Opened(id)),
             None => self.pointer_down(at, held),

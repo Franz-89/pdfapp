@@ -1,28 +1,46 @@
 //! Pictures of the pages one by one, for people to look at.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use pdfapp_core::{Lang, texts};
 use windows::Win32::UI::Accessibility::UIA_ListItemControlTypeId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+use crate::found::Found;
 use crate::harness::{App, wait};
 use crate::samples::{Folder, lease, report_of, slides};
 
 const GRID: &str = "desk.pages";
 
-/// The pictures of the pages come one after the other, and nobody says which is the last.
+/// Every page that can be seen has something on it: they are drawn one after the other, and nobody
+/// says which is the last.
 fn all_drawn(app: &App) {
-    const LONG: Duration = Duration::from_millis(500);
-    let (mut last, mut since) = (app.client(), Instant::now());
     wait("the pictures of the pages", || {
-        let now = app.client();
-        if now != last {
-            (last, since) = (now, Instant::now());
-        }
-        (since.elapsed() > LONG).then_some(())
+        let window = app.client();
+        let corner = app.corner();
+        let mut pages = app.inside(GRID, UIA_ListItemControlTypeId);
+        pages.retain(|page| !page.is_offscreen());
+        let is_drawn = |page: &Found| {
+            let place = page.place();
+            // Where the sheet is, without its edges: the words under it do not count.
+            let (width, height) = (place.right - place.left, place.bottom - place.top);
+            let inside = |share: i32, of: i32| of * share / 100;
+            let mut seen = (30..68).step_by(2).flat_map(|y| {
+                (16..84)
+                    .step_by(2)
+                    .map(move |x| (inside(x, width), inside(y, height)))
+            });
+            let color = |(x, y): (i32, i32)| {
+                let (x, y) = (place.left - corner.0 + x, place.top - corner.1 + y);
+                (x < window.width && y < window.height).then(|| window.at(x, y))
+            };
+            let first = seen.next().and_then(color);
+            // One of which only a little can be seen says nothing.
+            height < width || seen.any(|at| color(at).is_some_and(|now| Some(now) != first))
+        };
+        pages.iter().all(is_drawn).then_some(())
     });
+    app.settled();
 }
 
 fn wait_pages(app: &App, count: usize) {
