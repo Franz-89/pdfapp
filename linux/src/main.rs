@@ -1,11 +1,49 @@
 //! The Linux app: one window with the desk of the documents and the panel of the tools.
+//!
+//! - `session`: the desk of `pdfapp-desk`, and how the window hears of its changes;
+//! - `arriving`: the files that the desk cannot have yet;
+//! - `window`: the frame, the title, the closing;
+//! - `desk`, `cell`, `sheet`, `papers`, `drag`: the documents;
+//! - `panel`: the pages on the right, `tools`, `options`, `progress` and `results`, with their
+//!   parts, `field`, `destination` and `notes`;
+//! - `commands` and `menu`: the actions with their keys, the menus;
+//! - `password`: the question about a file;
+//! - `files`: choosing files, and handing them to the other programs.
 
+mod arriving;
+mod beside;
+mod cell;
+mod commands;
+mod desk;
+mod destination;
+mod drag;
+mod field;
+mod files;
+mod menu;
+mod notes;
+mod options;
+mod panel;
+mod papers;
+mod password;
+mod progress;
+mod results;
+mod session;
+mod sheet;
+mod tools;
 mod window;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 use pdfapp_core::{Engine, Lang};
-use pdfapp_linux::{APP_ID, launch, style, worker};
+use pdfapp_desk::{Preferences, remove_temporary_files};
+use pdfapp_linux::{APP_ID, icons, launch, style, worker};
+
+use crate::session::Session;
+use crate::window::Window;
 
 fn main() -> glib::ExitCode {
     let measure = launch::asked();
@@ -15,25 +53,60 @@ fn main() -> glib::ExitCode {
         .flags(if measure {
             gio::ApplicationFlags::NON_UNIQUE
         } else {
-            gio::ApplicationFlags::empty()
+            gio::ApplicationFlags::HANDLES_OPEN
         })
         .build();
     application.connect_startup(|_| {
+        if let Err(error) = gio::resources_register_include!("app.gresource") {
+            eprintln!("pdfapp: {error}");
+        }
         follow_the_appearance();
         check_the_worker();
     });
-    application.connect_activate(move |application| {
-        // Starting the app again shows the window that is already there.
-        if let Some(window) = application.active_window() {
-            window.present();
-            return;
+
+    let preferences: Rc<RefCell<Option<Preferences>>> = Rc::default();
+    let opened: Rc<RefCell<Option<Rc<Window>>>> = Rc::default();
+    let show = {
+        let (preferences, opened) = (preferences.clone(), opened.clone());
+        move |application: &adw::Application| -> Rc<Window> {
+            // Starting the app again shows the window that is already there.
+            if let Some(window) = &*opened.borrow() {
+                window.root.present();
+                return window.clone();
+            }
+            let habits = Preferences::load(settings_file());
+            preferences.replace(Some(habits.clone()));
+            let session = Session::new(Lang::system(), habits);
+            let window = Window::open(application, &session);
+            opened.replace(Some(window.clone()));
+            window
         }
-        let window = window::open(application, Lang::system());
+    };
+    let show_again = show.clone();
+    application.connect_activate(move |application| {
+        let window = show_again(application);
         if measure {
-            measure_the_start(application, &window);
+            measure_the_start(application, &window.root);
         }
     });
-    application.run()
+    // From the file manager, or named on the command line, also of a second start.
+    application.connect_open(move |application, files, _| {
+        let window = show(application);
+        let paths = files.iter().filter_map(|file| file.path()).collect();
+        window.session.add(paths, None);
+    });
+    let code = application.run();
+
+    opened.take();
+    if let Some(preferences) = preferences.take() {
+        preferences.flush();
+        remove_temporary_files();
+    }
+    code
+}
+
+fn settings_file() -> PathBuf {
+    glib::user_config_dir().join(APP_ID).join("settings.json")
 }
 
 /// Puts the green of the app over the theme, again every time the system goes light or dark.
@@ -41,6 +114,7 @@ fn follow_the_appearance() {
     let Some(display) = gtk::gdk::Display::default() else {
         return;
     };
+    gtk::IconTheme::for_display(&display).add_resource_path(icons::RESOURCES);
     let provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(
         &display,

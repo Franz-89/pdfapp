@@ -18,6 +18,8 @@ in_linux() { (cd linux && CARGO_TARGET_DIR="$linux_target" "$@"); }
 build() {
     CARGO_TARGET_DIR="$root_target" cargo xtask fetch-pdfium
     place
+    # Makes and reads the PDFs of the UI tests.
+    in_linux cargo build --locked --example papers
 }
 
 lint() {

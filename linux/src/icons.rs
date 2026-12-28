@@ -1,0 +1,29 @@
+//! The icons of the tools: those of the platform where there is one, otherwise ours, in `data`.
+
+use pdfapp_core::ToolId;
+
+/// Where the icons built into the program are.
+pub const RESOURCES: &str = "/app/icons";
+
+/// A tool without an icon does not compile.
+pub fn of(tool: ToolId) -> &'static str {
+    match tool {
+        ToolId::Merge => "tool-merge-symbolic",
+        ToolId::Split => "view-dual-symbolic",
+        ToolId::Organize => "view-grid-symbolic",
+        ToolId::Extract => "tool-extract-symbolic",
+        ToolId::Rotate => "object-rotate-right-symbolic",
+        ToolId::Compress => "tool-compress-symbolic",
+        ToolId::ImagesToPdf => "tool-images-to-pdf-symbolic",
+        ToolId::PdfToImages => "image-x-generic-symbolic",
+        ToolId::Protect => LOCKED,
+        ToolId::Unlock => "changes-allow-symbolic",
+        ToolId::Repair => "tool-repair-symbolic",
+    }
+}
+
+pub const LOCKED: &str = "changes-prevent-symbolic";
+pub const UNREADABLE: &str = "dialog-question-symbolic";
+pub const WARNING: &str = "dialog-warning-symbolic";
+pub const INFORMATION: &str = "dialog-information-symbolic";
+pub const SIGNED: &str = "signature-symbolic";
