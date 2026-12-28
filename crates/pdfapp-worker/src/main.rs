@@ -21,6 +21,9 @@ fn main() -> ExitCode {
 
     allow_many_open_files();
 
+    // Before any request: what a file does to this process cannot be taken for a failure to start.
+    let _ = send(&Response::Ready, &[]);
+
     let (sender, requests) = mpsc::channel();
     thread::spawn(move || {
         // The app has closed, or crashed: nobody else would remove these files.

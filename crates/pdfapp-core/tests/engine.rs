@@ -599,3 +599,16 @@ fn a_result_is_as_private_as_its_originals() {
     );
     assert_eq!(mode("c-merged.pdf"), new & 0o640 & 0o444 | 0o600);
 }
+
+#[test]
+fn a_worker_that_cannot_start_does_not_blame_the_files() {
+    let desk = Desk::new(&["a.pdf", "b.pdf"]);
+    let name = format!("cannot-start{}", std::env::consts::EXE_SUFFIX);
+    let worker = desk.at(&name);
+    fs::copy(fake_worker(), &worker).unwrap();
+    let engine = Engine::new(EngineConfig::new(worker)).unwrap();
+    let error = engine
+        .inspect(&InputFile::new(desk.at("a.pdf")))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::WorkerUnavailable, "{}", error.detail);
+}
