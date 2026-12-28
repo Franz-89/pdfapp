@@ -27,7 +27,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         area = WorkAreaController(workspace: workspace, desk: desk, grid: grid)
         panel = PanelController(workspace: workspace, drop: drop, grid: grid)
 
-        let window = NSWindow(
+        let window = SteadyWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: true)

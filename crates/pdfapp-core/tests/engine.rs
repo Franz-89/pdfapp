@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::{
     Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec, Lang,
-    Notice, Options, Secret, ToolId,
+    Notice, Options, Sandbox, Secret, ToolId,
 };
 use tempfile::TempDir;
 
@@ -598,4 +598,56 @@ fn a_result_is_as_private_as_its_originals() {
         desk.job(ToolId::Merge, &["c.pdf", "d.pdf", "b.pdf"]),
     );
     assert_eq!(mode("c-merged.pdf"), new & 0o640 & 0o444 | 0o600);
+}
+
+#[test]
+fn what_a_sandbox_keeps_to_itself_is_neither_written_nor_taken_for_missing() {
+    let desk = Desk::new(&["a.pdf"]);
+    // Without links in the way, such as that of the temporary folder of macOS.
+    let hidden = tempfile::tempdir().unwrap();
+    let private = hidden.path().canonicalize().unwrap();
+    let engine = Engine::new(EngineConfig {
+        lang: Lang::En,
+        sandbox: Sandbox::new(vec![private.clone()], Vec::new()),
+        ..EngineConfig::new(fake_worker())
+    })
+    .unwrap();
+    let error = |spec: JobSpec| {
+        let (mut files, _) = events(&engine, spec);
+        files.remove(0).error.expect("refused").code
+    };
+
+    let mut spec = desk.job(ToolId::Rotate, &["a.pdf"]);
+    spec.dest = Some(private.clone());
+    assert_eq!(error(spec), ErrorCode::DestinationNotVisible);
+    assert_eq!(names(&private), set(&[]));
+
+    // Beside the original follows the same rule.
+    fs::write(private.join("b.pdf"), "40").unwrap();
+    let mut spec = desk.job(ToolId::Rotate, &[]);
+    spec.inputs = vec![InputFile::new(private.join("b.pdf"))];
+    assert_eq!(error(spec), ErrorCode::DestinationNotVisible);
+    assert_eq!(names(&private), set(&["b.pdf"]));
+
+    let missing = InputFile::new(private.join("c.pdf"));
+    let mut spec = desk.job(ToolId::Rotate, &[]);
+    spec.inputs = vec![missing.clone()];
+    assert_eq!(error(spec), ErrorCode::FileNotVisible);
+    assert_eq!(
+        engine.inspect(&missing).unwrap_err().code,
+        ErrorCode::FileNotVisible
+    );
+}
+
+#[test]
+fn a_worker_that_cannot_start_does_not_blame_the_files() {
+    let desk = Desk::new(&["a.pdf", "b.pdf"]);
+    let name = format!("cannot-start{}", std::env::consts::EXE_SUFFIX);
+    let worker = desk.at(&name);
+    fs::copy(fake_worker(), &worker).unwrap();
+    let engine = Engine::new(EngineConfig::new(worker)).unwrap();
+    let error = engine
+        .inspect(&InputFile::new(desk.at("a.pdf")))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::WorkerUnavailable, "{}", error.detail);
 }

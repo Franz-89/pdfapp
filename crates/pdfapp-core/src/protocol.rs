@@ -64,6 +64,9 @@ pub struct RunRequest {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Response {
+    /// Sent once, before any request is read: the worker has started. One that ends without it
+    /// could not run at all, whatever it was asked to open.
+    Ready,
     Progress {
         done: u32,
         total: u32,

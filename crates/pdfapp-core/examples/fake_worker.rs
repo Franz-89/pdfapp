@@ -14,6 +14,11 @@ use pdfapp_core::notice::Notice;
 use pdfapp_core::protocol::{ProducedFile, Request, Response, RunRequest, read_frame, write_frame};
 
 fn main() {
+    // A copy with this name stands for a worker that the system cannot run.
+    if std::env::current_exe().is_ok_and(|program| stem(&program).starts_with("cannot-start")) {
+        process::exit(127);
+    }
+    answer(&Response::Ready, &[]);
     while let Some((request, _)) = read_frame::<Request>(&mut stdin().lock()).unwrap() {
         match request {
             Request::Run(run) => answer(&run_tool(&run), &[]),

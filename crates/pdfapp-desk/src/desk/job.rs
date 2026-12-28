@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, ToolId};
+use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, Sandbox, ToolId};
 
 use super::{Desk, Stage, folder_of};
 use crate::changes::{Changes, DeskEvent};
@@ -81,7 +81,9 @@ impl Order {
         service: &dyn Service,
         on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
     ) -> Result<Started, NotStarted> {
-        if self.destination.is_some_and(|folder| !folder.is_dir()) {
+        // One that the sandbox hides is left to the engine, which says why it refuses it.
+        let gone = |folder: PathBuf| !folder.is_dir() && !Sandbox::of_this_program().hides(&folder);
+        if self.destination.is_some_and(gone) {
             return Err(NotStarted::DestinationMissing);
         }
         let inputs = self.spec.inputs.iter().zip(&self.opened).enumerate();

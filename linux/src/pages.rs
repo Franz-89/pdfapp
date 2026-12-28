@@ -190,6 +190,9 @@ impl PagesView {
         let cell = PageCell::new(self);
         cell.set_layout(self.layout.get());
         item.set_child(Some(&cell.root));
+        // Two clicks do nothing on a page, and waiting for the second one would keep the pointer
+        // from dragging a page that has just been clicked.
+        item.set_activatable(false);
         self.let_go(item, &cell);
         crate::menu::open_with_the_pointer(self, item, &cell.root, menu);
         self.cells.borrow_mut().push((item.clone(), cell));
@@ -244,6 +247,9 @@ impl PagesView {
             self.remember_the_view();
         }
         self.set.set(set);
+        if is_another {
+            self.lifted.take();
+        }
 
         if self.grid.has_css_class("splitting") != is_splitting {
             // There the files say it all: a selection would be one more thing.
