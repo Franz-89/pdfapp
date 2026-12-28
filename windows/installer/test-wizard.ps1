@@ -246,9 +246,7 @@ Set-AppWindow 'Normal'
 Press { Get-SetupElements } $cancel
 Start-Sleep -Seconds 2
 Take 'uninstall-cancelled'
-Press { Get-SetupElements } $ok
-Start-Sleep -Seconds 3
-Take 'uninstall-cancelled-after'
+Check ($null -eq (Find { Get-SetupElements } { param($e) $e.Name -eq 'OK' })) 'no message covers the question'
 Check (Test-Path "$installed\$name-desktop.exe") 'nothing was removed'
 Check (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uninstallKey") 'it is still installed'
 

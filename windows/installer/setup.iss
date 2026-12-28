@@ -397,6 +397,7 @@ var
 begin
   Result := '';
   Height := 0;
+  GivenUp := False;
   if OurWindow <> 0 then
   begin
     if SuppressibleMsgBox(CustomMessage('AppOpen'), mbInformation, MB_OKCANCEL, IDOK) <> IDOK then
@@ -414,7 +415,6 @@ begin
       Status.Caption := CustomMessage('Waiting');
       Status.Visible := True;
     end;
-    GivenUp := False;
     Waiting := True;
     Asked := 0;
     Tries := 0;
@@ -566,8 +566,9 @@ begin
   Problem := CloseTheApp(Status, UninstallSilent);
   if Problem <> '' then
   begin
-    SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
-    { The question of the app may still be open, under the message. }
+    { Who pressed Cancel knows: a message would only cover the question of the app. }
+    if not GivenUp then
+      SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
     Window := OurWindow;
     if Window <> 0 then
       SetForegroundWindow(Window);
