@@ -149,27 +149,38 @@ fn a_first_program_that_hangs() {
         std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(address)
     };
     let desktop = Desktop::take();
-    let folder = Folder::new();
-    let app = desktop.open(args(&[]));
-    let file = folder.numbered("new.pdf", 1);
-    let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, app.process()) }.unwrap();
-    unsafe { call(s!("NtSuspendProcess"))(process) };
-    let start = Instant::now();
-    let mut second = app.start_beside(&[&file]);
-    let has_window = wait("the second program", || second.has_window());
-    let time = start.elapsed();
-    // Before anything can fail, or the first could not even be stopped well.
-    unsafe {
-        call(s!("NtResumeProcess"))(process);
-        CloseHandle(process).unwrap();
+    for is_killed in [false, true] {
+        let folder = Folder::new();
+        let app = desktop.open(args(&[]));
+        let [file, later] = ["new.pdf", "later.pdf"].map(|name| folder.numbered(name, 1));
+        let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, app.process()) }.unwrap();
+        unsafe { call(s!("NtSuspendProcess"))(process) };
+        let start = Instant::now();
+        let mut second = app.start_beside(&[&file]);
+        let has_window = wait("the second program", || second.has_window());
+        let time = start.elapsed();
+        // Before anything can fail, or the first could not even be stopped well.
+        unsafe {
+            if !is_killed {
+                call(s!("NtResumeProcess"))(process);
+            }
+            CloseHandle(process).unwrap();
+        }
+        println!("beside one that hangs: a window {has_window} after {time:?}");
+        assert!(has_window && time < Duration::from_secs(5), "{time:?}");
+        let second = second.into_app(&desktop);
+        second.wait_name("desk.toast", text("app.open.another"));
+        second.wait_files(1);
+        if is_killed {
+            drop(app);
+        } else {
+            app.close();
+        }
+        // Now the second is the one that takes the files.
+        second.start_again(&[&later]);
+        second.wait_files(2);
+        second.close();
     }
-    println!("beside one that hangs: a window {has_window} after {time:?}");
-    assert!(has_window && time < Duration::from_secs(5), "{time:?}");
-    let second = second.into_app(&desktop);
-    second.wait_name("desk.toast", text("app.open.another"));
-    second.wait_files(1);
-    second.close();
-    app.close();
 }
 
 #[test]
