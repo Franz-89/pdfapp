@@ -40,7 +40,7 @@ impl PagesView {
         let (this, taken, from) = (Rc::downgrade(self), Rc::downgrade(cell), item.clone());
         source.connect_prepare(move |_, _, _| {
             let (view, page) = (this.upgrade()?, taken.upgrade()?.tile()?);
-            if !view.can_arrange() {
+            if !view.can_arrange() || view.session.held.is_refused() {
                 return None;
             }
             // One that is not among those selected goes alone.

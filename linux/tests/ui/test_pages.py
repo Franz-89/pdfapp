@@ -331,6 +331,24 @@ class Pages(Case):
         app.find("list", app.text("app.tools"))
         self.assertQuiet(app)
 
+    def test_escape_before_a_drag_begins_does_not_leave_the_tool(self):
+        app = self.organize(self.make("named", "a.pdf", 8))
+        x, y, _, _ = app.place(app.page(2))
+        end_x, end_y, _, _ = app.place(app.page(7))
+        app.give_keyboard()
+        # The button is down, and nothing has moved yet.
+        pointer("mousemove", x, y - 20, "mousedown", 1, "key", "Escape")
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, *range(1, 9)))
+        self.assertTrue(app.is_shown("heading", app.text("tool.organize.name")))
+        self.assertFalse(app.can_press("app.pages.reset"))
+        # Pressing again takes the page as usual.
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, 1, 3, 4, 5, 6, 2, 7, 8))
+        self.assertQuiet(app)
+
     def test_pages_dragged_from_a_document_that_has_changed_stay(self):
         app = self.organize(self.make("named", "a.pdf", 10))
         x, y, _, _ = app.place(app.page(5))
