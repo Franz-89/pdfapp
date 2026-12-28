@@ -528,8 +528,11 @@ unsafe extern "system" fn field_procedure(
             let _ = RemoveWindowSubclass(window, Some(field_procedure), id);
         }
         let result = DefSubclassProc(window, message, wparam, lparam);
-        if message == WM_PAINT && GetWindowTextLengthW(window) == 0 {
-            let hint = &*(hint as *const Hint);
+        let hint = &*(hint as *const Hint);
+        // GDI follows the pointer of a text also when it is empty, and an empty one of ours
+        // points nowhere.
+        let has_hint = !hint.text.borrow().is_empty();
+        if message == WM_PAINT && has_hint && GetWindowTextLengthW(window) == 0 {
             let _ = HideCaret(Some(window));
             let context = GetDC(Some(window));
             let font = SendMessageW(window, WM_GETFONT, None, None);
