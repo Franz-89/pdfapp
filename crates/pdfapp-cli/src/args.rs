@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use pdfapp_core::texts;
 use pdfapp_core::{
@@ -63,6 +64,7 @@ pub fn command(lang: Lang) -> Command {
         .about(text("cli.about"))
         .help_template(format!("{{about}}\n\n{usage} {{usage}}\n\n{{all-args}}"))
         .subcommand_help_heading(text("cli.commands"))
+        .subcommand_value_name(text("cli.tool-name"))
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
@@ -206,6 +208,98 @@ fn option_args(lang: Lang, tool: &ToolSpec, option: &OptionSpec) -> Vec<Arg> {
             ]
         }
     }
+}
+
+/// What clap refused, in the language of the person: it writes only in English. `None` for the
+/// help and the version, which it prints by itself.
+pub fn complaint(lang: Lang, error: &clap::Error) -> Option<String> {
+    let text = |key| texts::get(lang, key);
+    let say = |key, values: &[&str]| texts::format(lang, key, values);
+    let all = |kind| match error.get(kind) {
+        Some(ContextValue::String(value)) => vec![value.clone()],
+        Some(ContextValue::Strings(values)) => values.clone(),
+        _ => Vec::new(),
+    };
+    let one = |kind| all(kind).into_iter().next().unwrap_or_default();
+    // Clap names an option with its values: `--level <light|strong>`.
+    let option = |kind| {
+        one(kind)
+            .split([' ', '='])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Some(match error.kind() {
+        ErrorKind::DisplayHelp
+        | ErrorKind::DisplayVersion
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => return None,
+        ErrorKind::InvalidSubcommand => {
+            let mut message = say("cli.unknown-tool", &[&one(ContextKind::InvalidSubcommand)]);
+            // The closest one is the last.
+            if let Some(close) = all(ContextKind::SuggestedSubcommand).pop() {
+                message = format!("{message} {}", say("cli.did-you-mean", &[&close]));
+            }
+            message
+        }
+        ErrorKind::UnknownArgument => {
+            let unknown = one(ContextKind::InvalidArg);
+            let mut message = say("cli.unknown-option", &[&unknown]);
+            // `-draft.pdf` is read as the option `-d`.
+            if unknown.len() == 2 && unknown.starts_with('-') {
+                message = format!("{message} {}", text("cli.dash-file"));
+            }
+            message
+        }
+        // The only arguments that are required are the files.
+        ErrorKind::MissingRequiredArgument => text("cli.no-files").to_owned(),
+        ErrorKind::MissingSubcommand => text("cli.bad-command").to_owned(),
+        ErrorKind::InvalidValue if one(ContextKind::InvalidValue).is_empty() => {
+            say("cli.no-value", &[&option(ContextKind::InvalidArg)])
+        }
+        ErrorKind::InvalidValue => say(
+            "cli.bad-value",
+            &[
+                &option(ContextKind::InvalidArg),
+                &one(ContextKind::InvalidValue),
+                &all(ContextKind::ValidValue).join(", "),
+            ],
+        ),
+        ErrorKind::ArgumentConflict => {
+            let (first, other) = (
+                option(ContextKind::InvalidArg),
+                option(ContextKind::PriorArg),
+            );
+            if first == other {
+                say("cli.twice", &[&first])
+            } else {
+                say("cli.together", &[&first, &other])
+            }
+        }
+        _ => text("cli.bad-command").to_owned(),
+    })
+}
+
+/// The last line of a mistake: how to ask for help, about the tool when one was named.
+pub fn see_help(lang: Lang, args: &[OsString]) -> String {
+    let tool = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str()?.parse::<ToolId>().ok())
+        .next();
+    let command = match tool {
+        Some(tool) => format!("{APP_NAME} {tool} --help"),
+        None => format!("{APP_NAME} --help"),
+    };
+    texts::format(lang, "cli.see-help", &[&command])
+}
+
+/// A password asked for with an option, and nobody to type it.
+pub fn no_terminal(lang: Lang, key: &str) -> String {
+    texts::format(
+        lang,
+        "cli.no-terminal",
+        &[&format!("--{}", stdin_flag(key))],
+    )
 }
 
 /// A mistake in the command line, already in the language of the person.
@@ -397,6 +491,42 @@ mod tests {
         assert_eq!(lang("pdfapp --lang it rotate"), Lang::It);
         assert_eq!(lang("pdfapp rotate --lang=it a.pdf"), Lang::It);
         assert_eq!(lang("pdfapp rotate --lang en a.pdf"), Lang::En);
+    }
+
+    #[test]
+    fn what_clap_refuses_is_said_in_the_language_of_the_person() {
+        let complaint_of = |lang, line: &str| {
+            let args = ["pdfapp"].into_iter().chain(line.split(' '));
+            let error = command(lang).try_get_matches_from(args).unwrap_err();
+            complaint(lang, &error).expect("a mistake")
+        };
+        let english = |line| complaint_of(Lang::En, line);
+        assert_eq!(
+            english("mrge a.pdf"),
+            "There is no tool called “mrge”. Did you mean “merge”?"
+        );
+        assert!(english("rotate --bogus a.pdf").contains("“--bogus”"));
+        assert!(english("rotate -draft.pdf").contains("write --"));
+        assert_eq!(english("rotate"), "Name at least one file to work on.");
+        assert_eq!(
+            english("compress a.pdf --level"),
+            "“--level” needs a value."
+        );
+        assert!(english("rotate --lang fr a.pdf").contains("en, it"));
+        assert_eq!(
+            english("rotate --json --json a.pdf"),
+            "“--json” can be written only once."
+        );
+        assert!(english("protect --new-password --new-password-stdin a.pdf").contains("together"));
+        assert!(complaint_of(Lang::It, "mrge a.pdf").starts_with("Non esiste"));
+
+        for line in ["--help", "--version", "rotate --help", ""] {
+            let args = ["pdfapp"].into_iter().chain(line.split_whitespace());
+            let error = command(Lang::En).try_get_matches_from(args).unwrap_err();
+            assert_eq!(complaint(Lang::En, &error), None, "{line}");
+        }
+        let args = ["pdfapp", "rotate", "-x"].map(OsString::from);
+        assert!(see_help(Lang::En, &args).ends_with("pdfapp rotate --help"));
     }
 
     #[test]

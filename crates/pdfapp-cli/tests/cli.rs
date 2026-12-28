@@ -155,7 +155,7 @@ fn mistakes_have_their_own_exit_code() {
         ("explode a.pdf", "explode"),
         ("merge a.pdf", "at least 2"),
         ("protect a.pdf", "new-password"),
-        ("rotate", "FILE"),
+        ("rotate", "at least one file"),
     ] {
         let said = desk.run(args, "");
         assert_eq!(said.code, 2, "{args}: {}", said.err);
@@ -227,4 +227,51 @@ fn a_damaged_original_is_told_once_for_all_its_pages() {
     assert_eq!(said.code, 0, "{}", said.err);
     let both = format!("{}{}", said.out, said.err);
     assert_eq!(both.matches("original is damaged").count(), 1, "{both}");
+}
+
+#[test]
+fn a_name_that_starts_with_a_hyphen_follows_two_hyphens() {
+    let desk = Desk::new();
+    desk.write("-draft.pdf", numbered(1));
+    let said = desk.run("rotate -- -draft.pdf", "");
+    assert_eq!(said.code, 0, "{}", said.err);
+    assert!(
+        desk.at("-draft-rotated.pdf").is_file(),
+        "{:?}",
+        desk.names()
+    );
+
+    let said = desk.run("rotate -draft.pdf", "");
+    assert_eq!(said.code, 2, "{}", said.err);
+    assert!(said.err.contains("write --"), "{}", said.err);
+    assert!(said.err.contains("pdfapp rotate --help"), "{}", said.err);
+}
+
+#[test]
+fn a_password_that_nobody_can_type_is_not_left_out() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    desk.write("b.pdf", numbered(1));
+    let said = desk.run("merge a.pdf b.pdf --new-password", "");
+    assert_eq!(said.code, 2, "{}", said.out);
+    assert!(said.err.contains("--new-password-stdin"), "{}", said.err);
+    assert_eq!(desk.names(), ["a.pdf", "b.pdf"]);
+}
+
+/// The shell of Windows passes `*.pdf` as it is written: the program expands it.
+#[cfg(windows)]
+#[test]
+fn patterns_are_expanded_by_the_program() {
+    let desk = Desk::new();
+    desk.write("one.pdf", numbered(1));
+    desk.write("two words.pdf", numbered(1));
+    desk.write("notes.txt", "not for us");
+    let said = desk.run("rotate *.pdf", "");
+    assert_eq!(said.code, 0, "{}", said.err);
+    assert!(desk.at("one-rotated.pdf").is_file(), "{:?}", desk.names());
+    assert!(
+        desk.at("two words-rotated.pdf").is_file(),
+        "{:?}",
+        desk.names()
+    );
 }

@@ -7,6 +7,7 @@ mod args;
 mod passwords;
 mod report;
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -26,8 +27,10 @@ const CANCELLED: u8 = 130;
 fn main() -> ExitCode {
     let args: Vec<_> = wild::args_os().collect();
     let lang = args::language(&args);
-    // Prints the help or its own error and exits, with code 2 for an error.
-    let matches = args::command(lang).get_matches_from(args);
+    let matches = match args::command(lang).try_get_matches_from(&args) {
+        Ok(matches) => matches,
+        Err(error) => return refuse(lang, &args, error),
+    };
     let request = match args::request(lang, &matches) {
         Ok(request) => request,
         Err(Mistake(message)) => return stop(lang, &message),
@@ -46,6 +49,19 @@ fn main() -> ExitCode {
                 ErrorCode::WorkerUnavailable | ErrorCode::Internal => FAILED,
                 _ => MISTAKE,
             })
+        }
+    }
+}
+
+/// A command line that clap did not accept, or the help it was asked for.
+fn refuse(lang: Lang, args: &[OsString], error: clap::Error) -> ExitCode {
+    match args::complaint(lang, &error) {
+        // The help and the version are printed, and so is the help for a bare command.
+        None => error.exit(),
+        Some(message) => {
+            let code = stop(lang, &message);
+            eprintln!("{}", args::see_help(lang, args));
+            code
         }
     }
 }
@@ -78,8 +94,8 @@ fn run(lang: Lang, request: Request) -> Result<u8, Stop> {
         let secret = match source {
             Source::Stdin => passwords::from_stdin(lang),
             Source::Terminal if passwords::can_ask() => passwords::ask_new(lang),
-            // The core says which option is missing.
-            Source::Terminal => continue,
+            // Going on without it would give a file that is not protected.
+            Source::Terminal => Err(args::no_terminal(lang, key)),
         };
         options.set(key, secret.map_err(Stop::Mistake)?);
     }
