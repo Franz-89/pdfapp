@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::geometry::{Point, Rect, Size, point, rect, size};
+use super::layout::metrics::Metrics;
 
 /// What is in a grid, in order. Shared, because it is made once and read at every drawing.
 #[derive(Debug, Default)]
@@ -92,7 +93,11 @@ pub struct GridPlan {
 }
 
 impl GridPlan {
-    pub fn new(count: usize, room: Size, grid: &Grid, caption: f32) -> GridPlan {
+    pub fn new(count: usize, room: Size, grid: &Grid, metrics: &Metrics) -> GridPlan {
+        let caption = metrics.caption();
+        // Larger words need more room to be read.
+        let smallest = SMALLEST * (1.0 + (metrics.text_scale - 1.0) * 0.6);
+        let smallest = (smallest / 4.0).round() * 4.0;
         let aspect = grid.aspect.clamp(ASPECTS.0, ASPECTS.1);
         let width = (room.width - 2.0 * MARGIN).max(1.0);
         let height = (room.height - 2.0 * MARGIN).max(1.0);
@@ -105,7 +110,7 @@ impl GridPlan {
         let columns = |cell: Size| ((width / cell.width) as usize).max(1);
         let rows = |columns: usize| count.div_ceil(columns);
         let mut side = grid.side.unwrap_or(LARGEST);
-        while grid.side.is_none() && side > SMALLEST {
+        while grid.side.is_none() && side > smallest {
             let cell = cell(side);
             if cell.width <= width && rows(columns(cell)) as f32 * cell.height <= height {
                 break;
@@ -249,7 +254,7 @@ mod tests {
     }
 
     fn plan(count: usize, width: f32, height: f32) -> GridPlan {
-        GridPlan::new(count, size(width, height), &grid(None), 80.0)
+        GridPlan::new(count, size(width, height), &grid(None), &Metrics::default())
     }
 
     #[test]

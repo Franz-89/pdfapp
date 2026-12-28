@@ -53,6 +53,22 @@ pub fn move_to(x: i32, y: i32) {
     send(&[mouse(part(x, width), part(y, height), 0, flags)]);
 }
 
+/// The button of the mouse is down while it lives: also when a test fails in the middle.
+pub struct HeldButton;
+
+impl HeldButton {
+    pub fn press() -> HeldButton {
+        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]);
+        HeldButton
+    }
+}
+
+impl Drop for HeldButton {
+    fn drop(&mut self) {
+        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTUP)]);
+    }
+}
+
 pub fn send(inputs: &[INPUT]) {
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     assert_eq!(sent as usize, inputs.len(), "the desktop refuses the keys");

@@ -1,5 +1,6 @@
 //! What is in a grid, and what is drawn while something is being dragged.
 
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
 
 use super::Lines;
@@ -7,13 +8,18 @@ use super::canvas::{Canvas, RADIUS};
 use super::controls::state;
 use crate::ui::layout::CellParts;
 use crate::ui::{
-    Align, Cell, Content, Icon, Id, Item, Look, Mood, Rect, Sheet, TextStyle, point, rect,
+    Align, Cell, Content, Icon, Id, Item, Look, Measure, Mood, Rect, Sheet, TextStyle, point, rect,
 };
 
 impl Canvas<'_> {
     pub(super) fn cell(&mut self, id: &Id, cell: &Cell, item: &Item, look: Look) -> Result<()> {
         let palette = *self.palette;
-        let place = item.rect.snapped(self.scale).inset(2.0);
+        let parts = CellParts::new(item.rect, cell, &self.metrics());
+        let words = self.words_height(cell, parts.words)?;
+        let whole = item.rect.inset(2.0);
+        // Down to the last word: a taller tile would look empty.
+        let bottom = (parts.words.y + words + 8.0).min(whole.bottom());
+        let place = rect(whole.x, whole.y, whole.width, bottom - whole.y).snapped(self.scale);
         let colors = if cell.is_selected {
             palette.chosen
         } else {
@@ -25,7 +31,6 @@ impl Canvas<'_> {
         if palette.is_high_contrast && look.hovered && !cell.is_selected {
             self.outline(place, RADIUS + 2.0, 1.0, palette.accent.normal);
         }
-        let parts = CellParts::new(item.rect, cell, &self.metrics());
         self.sheet(&cell.sheet, parts.sheet)?;
         if cell.is_selected {
             let edge = if palette.is_high_contrast {
@@ -48,6 +53,9 @@ impl Canvas<'_> {
             .carried()
             .zip(id.as_cell())
             .is_some_and(|((grid, keys, _), (of, key))| *grid == of && keys.contains(&key));
+        if look.focused {
+            self.outline(place, RADIUS + 2.0, 2.0, palette.focus);
+        }
         if is_carried {
             // It is on its way.
             self.with_opacity(0.6, |canvas| canvas.fill(item.rect, 0.0, palette.desk));
@@ -55,11 +63,7 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    fn words(&mut self, cell: &Cell, place: Rect, ink: crate::ui::Color) -> Result<()> {
-        let palette = *self.palette;
-        let metrics = self.metrics();
-        let body = metrics.line(TextStyle::Body);
-        let caption = metrics.line(TextStyle::Caption);
+    fn title(&mut self, cell: &Cell, width: f32) -> Result<(IDWriteTextLayout, f32)> {
         let lines = if cell.has_button {
             Lines::One
         } else {
@@ -67,29 +71,64 @@ impl Canvas<'_> {
         };
         let title = self
             .painter
-            .text_layout(&cell.title, TextStyle::Body, place.width, lines)?;
-        self.layout(&title, place.x, place.y, Align::Center, ink)?;
+            .text_layout(&cell.title, TextStyle::Body, width, lines)?;
         let mut measured = Default::default();
         // SAFETY: a place for the result.
         unsafe { title.GetMetrics(&mut measured)? };
-        let used = (measured.lineCount.clamp(1, 2)) as f32 * body;
+        let height = measured.lineCount.clamp(1, 2) as f32 * self.metrics().line(TextStyle::Body);
+        Ok((title, height))
+    }
+
+    /// A line alone, such as why a file cannot be opened, takes two when there is room.
+    fn is_long(&mut self, cell: &Cell, width: f32, left: f32) -> bool {
+        let caption = self.metrics().line(TextStyle::Caption);
+        cell.lines.len() == 1
+            && !cell.has_button
+            && left >= 2.0 * caption - 1.0
+            && self
+                .painter
+                .text(&cell.lines[0], TextStyle::Caption, width)
+                .height
+                > caption + 1.0
+    }
+
+    /// How much of the room for the words is used, with the button under them.
+    fn words_height(&mut self, cell: &Cell, place: Rect) -> Result<f32> {
+        if cell.has_button {
+            return Ok(place.height);
+        }
+        let (_, title) = self.title(cell, place.width)?;
+        let lines = if self.is_long(cell, place.width, place.height - title) {
+            2
+        } else {
+            cell.lines.len()
+        };
+        let caption = self.metrics().line(TextStyle::Caption);
+        Ok((title + lines as f32 * caption).min(place.height))
+    }
+
+    fn words(&mut self, cell: &Cell, place: Rect, ink: crate::ui::Color) -> Result<()> {
+        let palette = *self.palette;
+        let metrics = self.metrics();
+        let caption = metrics.line(TextStyle::Caption);
+        let (title, used) = self.title(cell, place.width)?;
+        self.layout(&title, place.x, place.y, Align::Center, ink)?;
         let quiet = if palette.is_high_contrast && cell.is_selected {
             ink
         } else {
             palette.secondary
         };
         let mut top = place.y + used;
-        // One long line, such as why a file cannot be opened, takes two when there is room.
+        let is_long = self.is_long(cell, place.width, place.height - used);
         for (index, line) in cell.lines.iter().enumerate() {
-            let left = place.bottom() - top;
-            if left < caption - 1.0 || (cell.has_button && index > 0) {
+            if place.bottom() - top < caption - 1.0 || (cell.has_button && index > 0) {
                 break;
             }
-            let is_alone = cell.lines.len() == 1 && !cell.has_button;
-            if is_alone && left >= 2.0 * caption - 1.0 {
-                let layout =
-                    self.painter
-                        .text_layout(line, TextStyle::Caption, place.width, Lines::Two)?;
+            if is_long {
+                let style = TextStyle::Caption;
+                let layout = self
+                    .painter
+                    .text_layout(line, style, place.width, Lines::Two)?;
                 self.layout(&layout, place.x, top, Align::Center, quiet)?;
             } else {
                 let at = rect(place.x, top, place.width, caption);

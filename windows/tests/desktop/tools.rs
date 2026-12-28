@@ -106,7 +106,9 @@ fn arranging_pages_says_that_it_is_not_ready() {
     let row = app.by_id("tool.organize");
     assert!(!row.is_enabled());
     assert_eq!(row.help(), text("app.result.not-ready"));
-    // All the tools of the catalogue are there.
+    app.close();
+    // All the tools of the catalogue are there when there are no files to choose for.
+    let app = desktop.open(args(&[]));
     for tool in tools() {
         app.by_id(&format!("tool.{}", tool.id.as_str()));
     }

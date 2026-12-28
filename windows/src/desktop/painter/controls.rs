@@ -5,11 +5,10 @@ use windows::core::Result;
 
 use super::canvas::{Canvas, RADIUS};
 use super::{color, edges, inside_field, rounded};
-use crate::ui::layout::beside_text;
 use crate::ui::layout::metrics::{
-    ARROW, BUTTON_ICON, BUTTON_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_ICON, ROW_ICON_GAP,
-    ROW_PADDING,
+    FIELD_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_ICON_GAP, ROW_PADDING,
 };
+use crate::ui::layout::{beside_text, side_padding};
 use crate::ui::palette::Fill;
 use crate::ui::{
     Align, Button, ButtonKind, Color, Content, Element, Icon, Item, Look, Rect, TextStyle, Tone,
@@ -49,6 +48,11 @@ impl Canvas<'_> {
                 };
                 self.text(element.written(), *style, place, *align, ink(tone))?;
             }
+            Content::Button(button) if button.kind == ButtonKind::Badge => {
+                if self.scene.view.is_badge_seen(item) {
+                    self.badge(button, place, look)?;
+                }
+            }
             Content::Button(button) => self.button(button, name, place, look, is_enabled)?,
             Content::CheckBox { checked } => {
                 let mark = self.mark_place(place);
@@ -82,8 +86,9 @@ impl Canvas<'_> {
             } => {
                 self.field(place, look, is_enabled);
                 if let Some(icon) = icon {
-                    let left = rect(place.x + 9.0, place.y, 18.0, place.height);
-                    self.icon(*icon, left, 16.0, ink(palette.secondary))?;
+                    let side = self.metrics().small_icon();
+                    let left = rect(place.x + FIELD_PADDING, place.y, side, place.height);
+                    self.icon(*icon, left, side, ink(palette.secondary))?;
                 }
                 if item.is_covered {
                     let (words, color) = if text.is_empty() {
@@ -132,11 +137,13 @@ impl Canvas<'_> {
             | Content::Dialog
             | Content::Grid(_) => {}
         }
-        if look.focused && !element.is_native() {
+        // Something in a grid does it by itself, around what it shows.
+        let is_cell = matches!(element.content(), Content::Cell(_));
+        if look.focused && !element.is_native() && !is_cell {
             let around = match element.content() {
                 // They touch the edges of the panel, and those above and below.
-                Content::Row { .. } | Content::Scroll | Content::Cell(_) => place.inset(1.0),
-                Content::Button(button) if button.kind == ButtonKind::Link => place,
+                Content::Row { .. } | Content::Scroll => place.inset(1.0),
+                Content::Button(button) if button.kind == ButtonKind::Badge => place.inset(-2.0),
                 _ => place.inset(-3.0),
             };
             self.outline(around, RADIUS + 2.0, 2.0, palette.focus);
@@ -158,7 +165,7 @@ impl Canvas<'_> {
             ButtonKind::Secondary => {
                 self.button_back(place, palette.control, true, look, is_enabled)
             }
-            ButtonKind::Quiet | ButtonKind::Link => {
+            ButtonKind::Quiet | ButtonKind::Link | ButtonKind::Badge => {
                 let is_on = button.is_on == Some(true);
                 if is_enabled && palette.is_high_contrast {
                     if look.hovered || is_on {
@@ -188,19 +195,21 @@ impl Canvas<'_> {
                 None => Ok(()),
             };
         }
-        let (before, after) = beside_text(button);
+        let metrics = self.metrics();
+        let (padding, small, arrow) = (side_padding(button), metrics.small_icon(), metrics.arrow());
+        let (before, after) = beside_text(button, &metrics);
         if let Some(icon) = button.icon {
-            let at = rect(place.x + BUTTON_PADDING, place.y, BUTTON_ICON, place.height);
-            self.icon(icon, at, BUTTON_ICON, ink)?;
+            let at = rect(place.x + padding, place.y, small, place.height);
+            self.icon(icon, at, small, ink)?;
         }
         if button.has_menu {
             let at = rect(
-                place.right() - BUTTON_PADDING - ARROW,
+                place.right() - padding - arrow,
                 place.y,
-                ARROW,
+                arrow,
                 place.height,
             );
-            self.icon(Icon::Down, at, ARROW, ink)?;
+            self.icon(Icon::Down, at, arrow, ink)?;
         }
         let words = rect(
             place.x + before,
@@ -214,6 +223,25 @@ impl Canvas<'_> {
             Align::Center
         };
         self.line(name, TextStyle::Body, words, align, ink)
+    }
+
+    /// It is seen on any page: with its own background and edge.
+    fn badge(&mut self, button: &Button, place: Rect, look: Look) -> Result<()> {
+        let palette = *self.palette;
+        let radius = place.width / 2.0;
+        self.shadow(place, 1.0);
+        let is_used = look.hovered || look.pressed;
+        let colors = if is_used {
+            palette.accent
+        } else {
+            palette.control
+        };
+        self.fill(place, radius, state(colors, look));
+        self.outline(place, radius, 1.0, palette.strong_edge);
+        match button.icon {
+            Some(icon) => self.icon(icon, place, 13.0, colors.text),
+            None => Ok(()),
+        }
     }
 
     /// Returns the colour of the text.
@@ -283,13 +311,14 @@ impl Canvas<'_> {
         };
         let mut before = ROW_PADDING;
         if let Some(icon) = icon {
-            let at = rect(place.x + ROW_PADDING, place.y, ROW_ICON, place.height);
+            let side = self.metrics().icon();
+            let at = rect(place.x + ROW_PADDING, place.y, side, place.height);
             let color = match is_enabled {
                 true if !palette.is_high_contrast => palette.link,
                 _ => ink,
             };
-            self.icon(icon, at, ROW_ICON, color)?;
-            before += ROW_ICON + ROW_ICON_GAP;
+            self.icon(icon, at, side, color)?;
+            before += side + ROW_ICON_GAP;
         }
         let inner = rect(
             place.x + before,

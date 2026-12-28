@@ -25,7 +25,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{BOOL, HSTRING, Result, w};
 use windows_numerics::Matrix3x2;
 
-use crate::ui::layout::metrics::{FIELD_ICON, FIELD_PADDING, Metrics};
+use crate::ui::layout::metrics::{FIELD_PADDING, ICON_GAP, Metrics};
 use crate::ui::palette::rgb;
 use crate::ui::{Color, Measure, Palette, Rect, Size, TextStyle, View, rect, size};
 use canvas::Canvas;
@@ -363,7 +363,12 @@ fn rounded(rect: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
 
 /// Where the text of a field goes inside its frame.
 pub fn inside_field(place: Rect, has_icon: bool, metrics: &Metrics) -> Rect {
-    let before = FIELD_PADDING + if has_icon { FIELD_ICON } else { 0.0 };
+    let before = FIELD_PADDING
+        + if has_icon {
+            metrics.small_icon() + ICON_GAP
+        } else {
+            0.0
+        };
     let height = metrics.line(TextStyle::Body);
     rect(
         place.x + before,

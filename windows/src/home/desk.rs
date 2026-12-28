@@ -26,7 +26,8 @@ pub fn sheet(file: &FileView, picture: Option<Shared>) -> Sheet {
         .unwrap_or(UPRIGHT);
     Sheet {
         height_for_width: height_for_width.clamp(0.1, 10.0),
-        angle: file.angle,
+        // One that cannot be seen has no way up.
+        angle: known.map_or(0, |_| file.angle),
         symbol: match file.state {
             _ if picture.is_some() => None,
             FileState::Locked => Some(Icon::Lock),
@@ -54,7 +55,7 @@ impl Home {
         let body = Node::column(vec![self.header(), content])
             .width(Length::Fill)
             .height(Length::Fill);
-        let layers = [Some(body), self.drop_frame(), self.toast_view()];
+        let layers = [self.drop_frame(), Some(body), self.toast_view()];
         let layers = Node::layers(layers.into_iter().flatten().collect());
         Node::group("desk", self.text("app.desk"), vec![layers])
             .width(Length::Fill)
@@ -213,9 +214,8 @@ impl Home {
             let remove = self.text("app.action.remove");
             buttons.push((
                 Slot::Corner,
-                Node::symbol(format!("file.remove.{key}"), remove, Icon::Close)
-                    .tip(self.with_keys(remove, Command::Remove))
-                    .aside(),
+                Node::badge(format!("file.remove.{key}"), remove, Icon::Close)
+                    .tip(self.with_keys(remove, Command::Remove)),
             ));
             if is_locked {
                 let unlock = self.text("app.action.enter-password");

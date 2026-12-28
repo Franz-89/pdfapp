@@ -11,15 +11,8 @@ pub const PROGRESS_HEIGHT: f32 = 4.0;
 /// Where the pointer finds a scroll bar.
 pub const SCROLL_BAR: f32 = 12.0;
 pub const FIELD_PADDING: f32 = 10.0;
-/// The symbol at the start of a field, with its distance from the text.
-pub const FIELD_ICON: f32 = 24.0;
-/// The symbol of a button, and that of a row.
-pub const BUTTON_ICON: f32 = 16.0;
-pub const ROW_ICON: f32 = 20.0;
 pub const ICON_GAP: f32 = 8.0;
 pub const ROW_ICON_GAP: f32 = 12.0;
-/// The arrow of a button that opens a menu.
-pub const ARROW: f32 = 12.0;
 /// Between a sheet and the words under it.
 pub const UNDER_SHEET: f32 = 8.0;
 
@@ -60,6 +53,23 @@ impl Metrics {
 
     pub fn row(&self) -> f32 {
         self.line(TextStyle::Body) + 16.0
+    }
+
+    // The symbols grow with the texts beside them.
+
+    /// In a button or in a field.
+    pub fn small_icon(&self) -> f32 {
+        (16.0 * self.text_scale).round()
+    }
+
+    /// In a row.
+    pub fn icon(&self) -> f32 {
+        (20.0 * self.text_scale).round()
+    }
+
+    /// The arrow of a button that opens a menu.
+    pub fn arrow(&self) -> f32 {
+        (12.0 * self.text_scale).round()
     }
 
     /// The words under a sheet: a title of two lines, and two more.

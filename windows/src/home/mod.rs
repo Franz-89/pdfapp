@@ -410,13 +410,15 @@ impl App for Home {
         (self.desk.stage() == Stage::Running).then(|| self.desk.progress())
     }
 
-    fn close(&mut self) {
+    fn close(&mut self) -> bool {
         if self.desk.must_ask_to_close() {
             self.dialog = Some(Dialog::Stop);
         } else {
             self.desk.close();
             self.look();
         }
+        // It is in the tasks as soon as it can.
+        false
     }
 
     fn ending(&mut self) -> Ending {

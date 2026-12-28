@@ -198,8 +198,11 @@ pub trait App {
         None
     }
 
-    /// The person closes the window. The app answers with [`Task::Leave`], at once or later.
-    fn close(&mut self) {}
+    /// The person closes the window. Returns whether it can go at once; otherwise the app says
+    /// it later, with [`Task::Leave`], or never.
+    fn close(&mut self) -> bool {
+        true
+    }
 
     /// Windows wants to close every program.
     fn ending(&mut self) -> Ending {

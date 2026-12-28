@@ -4,7 +4,7 @@ pub mod metrics;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use super::element::{Button, Cell, Content, Element, Id, Picture, Surface, TextStyle};
+use super::element::{Button, ButtonKind, Cell, Content, Element, Id, Picture, Surface, TextStyle};
 use super::geometry::{Point, Rect, Size, rect, size};
 use super::grid::{GridPlan, PADDING};
 use super::node::{Align, Axis, Kind, Length, Node, Slot, Stack};
@@ -185,11 +185,11 @@ impl Placer<'_> {
     fn grid(&mut self, own: usize, id: &Id, place: Rect, clip: Rect) {
         let element = self.items[own].element().expect("a grid is an element");
         let grid = element.as_grid().expect("made by Node::grid");
-        let (count, caption) = (grid.keys.len(), self.metrics.caption());
-        let mut plan = GridPlan::new(count, place.size(), grid, caption);
+        let count = grid.keys.len();
+        let mut plan = GridPlan::new(count, place.size(), grid, &self.metrics);
         if plan.height > place.height {
             let room = size(place.width - SCROLL_BAR, place.height);
-            plan = GridPlan::new(count, room, grid, caption);
+            plan = GridPlan::new(count, room, grid, &self.metrics);
         }
         let range = (plan.height - place.height).max(0.0);
         let down = (self.offset)(id, range);
@@ -358,7 +358,7 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
         Content::Button(button) if !button.is_named => size(control, control),
         Content::Button(button) => {
             let text = texts.text(name, TextStyle::Body, f32::INFINITY);
-            let (before, after) = beside_text(button);
+            let (before, after) = beside_text(button, metrics);
             size(text.width + before + after, control)
         }
         Content::CheckBox { .. } | Content::Radio { .. } => {
@@ -373,7 +373,7 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
                 let text = texts.text(detail, TextStyle::Caption, f32::INFINITY);
                 size(text.width, metrics.line(TextStyle::Caption))
             });
-            let before = icon.map_or(0.0, |_| ROW_ICON + ROW_ICON_GAP);
+            let before = icon.map_or(0.0, |_| metrics.icon() + ROW_ICON_GAP);
             size(
                 before + text.width.max(more.width) + 2.0 * ROW_PADDING,
                 metrics.row() + more.height,
@@ -387,15 +387,25 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
     }
 }
 
+/// A link with a symbol starts where the other texts do.
+pub fn side_padding(button: &Button) -> f32 {
+    if button.kind == ButtonKind::Link && button.icon.is_some() {
+        0.0
+    } else {
+        BUTTON_PADDING
+    }
+}
+
 /// The room that a button has before and after its text, on the outside of its symbols too.
-pub fn beside_text(button: &Button) -> (f32, f32) {
-    let before = button.icon.map_or(0.0, |_| BUTTON_ICON + ICON_GAP);
+pub fn beside_text(button: &Button, metrics: &Metrics) -> (f32, f32) {
+    let before = button.icon.map_or(0.0, |_| metrics.small_icon() + ICON_GAP);
     let after = if button.has_menu {
-        ARROW + ICON_GAP
+        metrics.arrow() + ICON_GAP
     } else {
         0.0
     };
-    (BUTTON_PADDING + before, BUTTON_PADDING + after)
+    let padding = side_padding(button);
+    (padding + before, padding + after)
 }
 
 fn has_dialog(node: &Node) -> bool {

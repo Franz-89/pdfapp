@@ -490,7 +490,7 @@ unsafe extern "system" fn field_procedure(
         let result = DefSubclassProc(window, message, wparam, lparam);
         let over = &*(over as *const Over);
         match message {
-            WM_PAINT if GetWindowTextLengthW(window) == 0 => {
+            WM_PAINT if GetWindowTextLengthW(window) == 0 && !over.hint.is_empty() => {
                 write_over(window, &mut over.hint.clone(), over.hint_color.get(), None);
             }
             // With the keyboard in the field the caret would be in the wrong place.

@@ -252,7 +252,9 @@ impl Home {
             Command::MainMenu => self.main_menu(),
             Command::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Command::About => self.dialog = Some(Dialog::About),
-            Command::Exit => crate::ui::App::close(self),
+            Command::Exit => {
+                crate::ui::App::close(self);
+            }
         }
     }
 

@@ -14,7 +14,8 @@ use crate::ui::Event;
 pub struct Inbox {
     /// Null while there is no window.
     window: AtomicPtr<c_void>,
-    was_woken: AtomicBool,
+    /// The window has a message to come and look: one is enough, however much there is.
+    is_called: AtomicBool,
     events: Mutex<Vec<Event>>,
     /// A dialog of Windows is open, or about to be.
     is_asking: AtomicBool,
@@ -27,17 +28,23 @@ impl Inbox {
 
     /// From any thread: the window will call [`App::pump`](crate::ui::App::pump) on its own.
     pub fn wake(&self) {
-        let window = self.window.load(Ordering::SeqCst);
-        if window.is_null() {
-            self.was_woken.store(true, Ordering::SeqCst);
-            // The window may have come in the meantime.
-            if self.window.load(Ordering::SeqCst).is_null() {
-                return;
-            }
+        if !self.is_called.swap(true, Ordering::SeqCst) {
+            self.call();
         }
+    }
+
+    fn call(&self) {
         let window = HWND(self.window.load(Ordering::SeqCst));
-        // SAFETY: a message with nothing in it. The window may be gone: then nobody gets it.
-        let _ = unsafe { PostMessageW(Some(window), WM_WAKE, WPARAM(0), LPARAM(0)) };
+        // Before there is a window `open` calls it.
+        if !window.is_invalid() {
+            // SAFETY: a message with nothing in it. The window may be gone: then nobody gets it.
+            let _ = unsafe { PostMessageW(Some(window), WM_WAKE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// The window has come to look: what happens from now on calls it again.
+    pub fn has_come(&self) {
+        self.is_called.store(false, Ordering::SeqCst);
     }
 
     pub fn send(&self, event: Event) {
@@ -52,8 +59,8 @@ impl Inbox {
     /// The window is there. What came before is told now.
     pub fn open(&self, window: HWND) {
         self.window.store(window.0, Ordering::SeqCst);
-        if self.was_woken.swap(false, Ordering::SeqCst) || !self.events().is_empty() {
-            self.wake();
+        if self.is_called.load(Ordering::SeqCst) {
+            self.call();
         }
     }
 

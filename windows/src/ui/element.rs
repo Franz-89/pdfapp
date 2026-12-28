@@ -129,6 +129,9 @@ pub enum ButtonKind {
     Secondary,
     /// Has no edge until the pointer is on it: for the symbols of a bar.
     Quiet,
+    /// Round and small, on the corner of something in a grid. It is seen when that has the
+    /// pointer or the keyboard.
+    Badge,
     Link,
 }
 

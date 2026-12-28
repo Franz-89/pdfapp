@@ -30,18 +30,22 @@ impl Shell {
                 Task::ChooseFolder { start, button } => {
                     choose::folder(self.window(), start, button, self.inbox.clone());
                 }
-                Task::Menu(..) | Task::Leave => {
-                    self.pending.borrow_mut().push_back(task);
-                    // SAFETY: a message to a window of ours.
-                    let _ = unsafe {
-                        PostMessageW(Some(self.window()), WM_PERFORM, WPARAM(0), LPARAM(0))
-                    };
-                }
+                Task::Menu(..) | Task::Leave => self.perform_later(task),
             }
         }
         if let Some(words) = said {
             automation::say(&self.this, &words);
         }
+    }
+
+    fn perform_later(&self, task: Task) {
+        self.pending.borrow_mut().push_back(task);
+        // SAFETY: a message to a window of ours.
+        let _ = unsafe { PostMessageW(Some(self.window()), WM_PERFORM, WPARAM(0), LPARAM(0)) };
+    }
+
+    pub(super) fn leave(&self) {
+        self.perform_later(Task::Leave);
     }
 
     fn change_only(&self, how: impl FnOnce(&mut crate::ui::View)) {

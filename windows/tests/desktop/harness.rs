@@ -21,12 +21,12 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, BSTR};
+use windows::core::{BOOL, BSTR, Interface};
 
 use crate::ears::{Ears, Handler};
 use crate::found::Found;
 use crate::image::Image;
-use crate::input::{key, mouse, move_to, send};
+use crate::input::{HeldButton, key, mouse, move_to, send};
 use crate::screen::Still;
 
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -41,7 +41,9 @@ pub fn wait<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
             return found;
         }
         if start.elapsed() > DEADLINE {
-            screen_shot("failed");
+            let test = std::thread::current();
+            let test = test.name().unwrap_or("test").replace("::", "-");
+            screen_shot(&format!("failed-{test}"));
             panic!(
                 "waited in vain for {what}; in front there is {}",
                 in_front()
@@ -73,7 +75,12 @@ impl Desktop {
         });
         let automation = unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
+            let automation: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+            // Or what is used would get the keyboard by itself, and hide that the app does not
+            // give it.
+            automation.SetAutoSetFocus(false).unwrap();
+            automation.cast().unwrap()
         };
         // Away from the window: what is under the pointer looks different, and whatever opens
         // above for a moment would change it.
@@ -243,8 +250,13 @@ impl App<'_> {
     }
 
     pub fn wait_name(&self, id: &str, name: &str) {
+        let last = RefCell::new(String::new());
         wait(&format!("{id} to be {name:?}"), || {
-            (self.look(id)?.name() == name).then_some(())
+            let now = self.look(id)?.name();
+            if last.replace(now.clone()) != now {
+                println!("{id} is {now:?}, not {name:?} yet");
+            }
+            (now == name).then_some(())
         });
     }
 
@@ -319,8 +331,8 @@ impl App<'_> {
         unsafe {
             let text = LPARAM(text.as_ptr() as isize);
             SendMessageW(field, WM_SETTEXT, None, Some(text));
-            let accept = WPARAM(IDOK.0 as usize);
-            PostMessageW(Some(dialog), WM_COMMAND, accept, LPARAM(0)).unwrap();
+            let accept = GetDlgItem(Some(dialog), IDOK.0).unwrap();
+            PostMessageW(Some(accept), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap();
         }
         wait("the dialog to go", || {
             window_of(self.process.id(), "#32770")
@@ -332,9 +344,9 @@ impl App<'_> {
     /// Starts the program again, as when a file is opened from its folder. It must end by
     /// itself.
     pub fn start_again(&self, args: &[&Path]) {
-        let mut second = command(&self.habits).args(args).spawn().unwrap();
+        let mut second = Second(command(&self.habits).args(args).spawn().unwrap());
         let status = wait("the end of the second program", || {
-            second.try_wait().unwrap()
+            second.0.try_wait().unwrap()
         });
         assert!(status.success(), "{status}");
     }
@@ -548,7 +560,7 @@ impl App<'_> {
         let (start, end) = (from.place(), to.place());
         let x = end.left + ((end.right - end.left) as f32 * side) as i32;
         let y = (end.top + end.bottom) / 2;
-        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]);
+        let _held = HeldButton::press();
         let from = (
             (start.left + start.right) / 2,
             (start.top + start.bottom) / 2,
@@ -558,7 +570,6 @@ impl App<'_> {
             move_to(part(from.0, x), part(from.1, y));
         }
         at_middle();
-        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTUP)]);
     }
 
     pub fn wheel(&self, on: &Found, steps: i32) {
@@ -631,9 +642,10 @@ impl App<'_> {
 
     /// Leaves a picture of a menu or a list that has just opened.
     pub fn shot_popup(&self, class: &str, name: &str) {
-        let popup = wait(class, || window_of(self.process.id(), class));
         let mut last = None;
-        let image = wait("a list that is drawn", || {
+        let image = wait(&format!("{class} drawn for {name}"), || {
+            // The one of before may still be closing.
+            let popup = window_of(self.process.id(), class)?;
             let mut place = RECT::default();
             unsafe { GetWindowRect(popup, &mut place) }.ok()?;
             let now = print(popup, place, 0);
@@ -649,6 +661,16 @@ impl App<'_> {
         unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
         let status = wait("the end of the app", || self.process.try_wait().unwrap());
         assert!(status.success(), "the app ended with {status}");
+    }
+}
+
+/// Stopped if it does not end by itself: no test leaves a program behind.
+struct Second(Child);
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

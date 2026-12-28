@@ -111,8 +111,11 @@ impl Shell {
             }
 
             WM_CLOSE => {
-                self.app.borrow_mut().close();
-                self.rebuild();
+                if self.app.borrow_mut().close() {
+                    self.leave();
+                } else {
+                    self.rebuild();
+                }
                 DONE
             }
             WM_QUERYENDSESSION => {
@@ -338,6 +341,7 @@ impl Shell {
 
     /// The background has news, or somebody has left something in the inbox.
     fn wake(&self) {
+        self.inbox.has_come();
         let events = self.inbox.take();
         let has_events = !events.is_empty();
         for event in events {

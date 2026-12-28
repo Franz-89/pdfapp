@@ -144,6 +144,15 @@ impl Node {
         Node::element(id, name.clone(), Content::Button(button), Kind::Leaf).tip(name)
     }
 
+    /// A small round button for [`Slot::Corner`].
+    pub fn badge(id: impl Into<Id>, name: impl Into<String>, icon: Icon) -> Node {
+        let mut node = Node::symbol(id, name, icon).aside();
+        if let Some(Content::Button(button)) = node.content_mut() {
+            button.kind = ButtonKind::Badge;
+        }
+        node.width(Length::Fixed(24.0)).height(Length::Fixed(24.0))
+    }
+
     pub fn check_box(id: impl Into<Id>, name: impl Into<String>, checked: bool) -> Node {
         Node::element(id, name, Content::CheckBox { checked }, Kind::Leaf)
     }

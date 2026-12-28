@@ -51,6 +51,18 @@ impl View {
         })
     }
 
+    /// The button on the corner of something in a grid is seen only when it may be wanted.
+    pub fn is_badge_seen(&self, item: &Item) -> bool {
+        let Some(cell) = item.parent.and_then(|parent| self.items[parent].element()) else {
+            return false;
+        };
+        let own = item.element().map(Element::id);
+        let is_wanted = |id: Option<&Id>| id.is_some() && (id == own || id == Some(cell.id()));
+        is_wanted(self.hover.as_ref())
+            || (self.by_keyboard && is_wanted(self.focus()))
+            || self.is_chosen(cell.id())
+    }
+
     /// What is selected in a grid, in order.
     pub fn chosen_ids(&self, grid: &Id) -> Vec<Id> {
         let Some(content) = self.grid(grid) else {

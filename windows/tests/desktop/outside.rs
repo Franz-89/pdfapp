@@ -12,7 +12,6 @@ use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists,
@@ -21,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HRESULT, HSTRING, implement, w};
 
 use crate::harness::wait;
-use crate::input::{mouse, move_to, send};
+use crate::input::{HeldButton, move_to};
 
 /// The side of the window that is dragged from, in the corner of the screen.
 const SIDE: i32 = 40;
@@ -135,7 +134,7 @@ pub fn drop_files(files: &[PathBuf], at: (i32, i32), above: impl FnOnce()) -> bo
     let thread = std::thread::spawn(move || drag_away(files, tell_open, pressed).0);
     is_open.recv().unwrap();
     move_to(SIDE / 2, SIDE / 2);
-    send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]);
+    let held = HeldButton::press();
     // A hand does not go there at once, and is never quite still.
     let mut step = 0;
     let effect = wait("the window under the files", || {
@@ -148,7 +147,7 @@ pub fn drop_files(files: &[PathBuf], at: (i32, i32), above: impl FnOnce()) -> bo
         (near == 12 && step > 16 && is_there).then_some(effect)
     });
     above();
-    send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTUP)]);
+    drop(held);
     let done = thread.join().unwrap();
     assert_eq!(done, effect.0, "what was promised is what is done");
     done == DROPEFFECT_COPY.0
