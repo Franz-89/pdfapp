@@ -206,18 +206,22 @@ fn a_password_is_set_and_then_removed() {
     app.use_it("show.new-password");
     app.wait_name("show.new-password", text("app.password.hide"));
     // Then it is a text like the others, also while it is being written.
-    wait("a plain field", || (!field.is_password()).then_some(()));
-    app.focus(&field);
+    let field = || app.by_id("option.new-password");
+    wait("a plain field", || (!field().is_password()).then_some(()));
+    app.focus(&field());
     app.wait_for_focus("option.new-password");
     app.write("!");
     wait("the password", || {
-        (field.value() == format!("{PASSWORD}!")).then_some(())
+        (field().value() == format!("{PASSWORD}!")).then_some(())
     });
     app.shot("password-written-light-en");
     app.press(VK_BACK);
+    wait("one letter less", || {
+        (field().value() == PASSWORD).then_some(())
+    });
     app.use_it("show.new-password");
-    wait("a password again", || field.is_password().then_some(()));
-    assert!(!field.all_that_can_be_read().contains("Perch"));
+    wait("a password again", || field().is_password().then_some(()));
+    assert!(!field().all_that_can_be_read().contains("Perch"));
     assert!(!app.tree().join("\n").contains("Perch"));
     let made = run(&app, &folder);
     check(&made[0], Some(PASSWORD));
