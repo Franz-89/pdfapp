@@ -110,3 +110,20 @@ Non c'è un PC Windows né un PC Linux. Quindi:
 ## Lasciato a chi costruisce
 
 Grafica di dettaglio, struttura interna delle app, strumento per creare l'installatore, scorciatoie secondo le abitudini di ogni sistema.
+
+## Com'è andata
+
+Solo ciò che, costruendo, è risultato diverso da quanto scritto sopra.
+
+- **L'app Mac non è rimasta del tutto com'era.** Ha avuto la voce di menu per la riga di comando e tre correzioni nate dalle altre app: il doppio clic su Avvia fermava il lavoro; cercando uno strumento Invio apriva il primo del catalogo e non il più adatto; annullare mentre si sceglievano le pagine toglieva il file. La logica resta in Swift.
+- **L'annullamento vale anche per la scelta delle pagine** (Estrai, Ruota, Dividi), in `pdfapp-desk` e nel Mac: un clic di troppo cancellava l'intervallo scritto, e Annulla toglieva il documento.
+- **Una pagina ha 60 secondi per essere disegnata.** Non era previsto: certe pagine non finiscono mai, e PDF in immagini restava in esecuzione per sempre.
+- **Elenchi a discesa di Windows:** il controllo resta di Windows, ma le righe e il suggerimento dei campi li scrive l'app, perché quelli di Windows nel tema scuro non si leggevano.
+- **Verde in Linux:** nel tema scuro è un po' diverso da quello del Mac, perché testo bianco sul verde e testo verde sul fondo scuro si leggano entrambi.
+- **Trascinare i risultati fuori dalla finestra** si può su Mac e Linux, non su Windows.
+- **Permessi del Flatpak:** non bastava l'accesso ai file dell'utente. Servono anche `/tmp` e `/var/tmp`, che quel permesso lascia fuori, e il dialogo con il gestore di file per "Mostra". Le cartelle che restano private alla sandbox (`/dev/shm`, `/etc`, `/usr`…) vengono rifiutate con il motivo: prima un risultato salvato lì risultava salvato e andava perso.
+- **Il comando nel Flatpak si chiama `pdfapp-cli`**, perché `pdfapp` è il nome dell'app; chi vuole il nome solito usa un alias.
+- **Nel PATH di Windows va solo la cartella `bin`,** con la sola riga di comando: con tutta la cartella del programma si esporrebbero anche l'app, il worker, il disinstallatore e `pdfium.dll`.
+- **"Apri con" in Windows** vale per PDF, JPG e PNG, non solo per i PDF.
+- **Nessun file nelle Releases:** i pacchetti sono per ora solo artefatti della CI, o si compilano.
+- **L'obiettivo di scorrimento non è raggiunto ovunque:** in Linux, senza scheda grafica, su uno schermo 4K al 200% con la finestra a tutto schermo un fotogramma richiede circa 100 ms (le misure sono in [bench.md](../../bench.md)).

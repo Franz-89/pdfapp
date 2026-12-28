@@ -3,7 +3,24 @@
 By contributing you agree to release your work under the [0BSD](LICENSE) license, like the rest
 of the project.
 
+## Where things are
+
+| To change | Look in | Read below |
+|---|---|---|
+| What a tool does | `crates/pdfapp-engine/src/tools` | [Adding or changing a tool](#adding-or-changing-a-tool) |
+| Its options, its texts | `crates/pdfapp-core` | the same |
+| The command line | `crates/pdfapp-cli` | |
+| What the Windows and Linux apps do | `crates/pdfapp-desk` | [What the Windows and Linux apps share](#what-the-windows-and-linux-apps-share) |
+| The Mac app | `macos` | [The Mac app](#the-mac-app) |
+| The Linux app | `linux` | [The Linux app](#the-linux-app) |
+| The Windows app | `windows` | [The Windows app](#the-windows-app) |
+
+The [README](README.md#how-it-is-made) shows how these fit together.
+
 ## Setup
+
+You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`), a C++
+compiler and Python 3. The license check also needs `cargo install cargo-deny --locked`.
 
 ```sh
 git config core.hooksPath .githooks   # once per clone: refuses commits with unformatted Rust
@@ -14,7 +31,7 @@ To use a PDFium that is somewhere else, set `PDFAPP_PDFIUM_DIR` to its folder.
 
 ## Checks
 
-CI runs these on macOS, Windows and Linux. A pull request needs all of them.
+A pull request needs these to pass. They run from the root of the repository.
 
 ```sh
 cargo fmt --all --check
@@ -25,18 +42,75 @@ cargo deny check licenses
 
 Run the tests of the whole workspace: those of the command line need the worker, which is another
 package, and an old one gives confusing results. To see what the workers print, set
-`PDFAPP_WORKER_STDERR=1`. With `CARGO_TARGET_DIR` out of the repository, as in the container of the Linux
-app, set `PDFAPP_PDFIUM_DIR` to `vendor/pdfium` too: the worker looks for it beside `target`.
+`PDFAPP_WORKER_STDERR=1`. With `CARGO_TARGET_DIR` out of the repository, as in the container of
+the Linux app, set `PDFAPP_PDFIUM_DIR` to `vendor/pdfium` too: the worker looks for it beside
+`target`.
 
-### The Mac app
+CI (`.github/workflows/ci.yml`) runs the checks on macOS, Windows and Linux, and those of each app
+on its own system. On a branch, a change inside `macos/`, `linux/` or `windows/` starts only the
+jobs of that app (`windows/` also the general ones, as it is in the workspace). A change to anything
+else, Markdown aside, starts them all, and so does a merge into the main branches.
 
-It has its own Rust workspace, `macos/ffi`, and a Swift package, `macos`.
+## Rules
+
+- **Originals are never touched.** Results are written to a temporary folder in the destination and
+  then moved into place without overwriting anything. The core does it: a tool only writes to the
+  paths given by `RunCx::temp_out`.
+- **PDFs are opened only by the worker,** through `pdfapp-engine/src/open.rs`. `pdfapp-core` must not
+  depend on the engine, qpdf or PDFium.
+- **No network** in the app, and **no passwords** in arguments, logs, settings or error messages. A
+  password is a `Secret`, which cannot be printed or serialized by accident.
+- **Every text people see** is in `crates/pdfapp-core/src/texts/`, in all the languages.
+- **Dependencies** need a permissive license. No GPL, LGPL or AGPL.
+- The visible name of the app is only in `pdfapp_core::APP_NAME`.
+
+## Adding or changing a tool
+
+1. The catalogue, `pdfapp-core/src/catalog.rs`, says which files and options the tool takes. The
+   command line and the apps follow it. Texts go in `texts/en.json` and `texts/it.json`; a test
+   lists what is missing.
+2. Write the tests in `pdfapp-engine/tests/<tool>.rs`. `common::Bench` runs a tool the way a worker
+   does, and checks that the originals do not change. `pdfapp_testkit` makes the PDFs and reads the
+   results. No binary files in the repository.
+3. Implement `Tool` in `pdfapp-engine/src/tools/<tool>.rs`. `rotate.rs` is a complete example:
+   - `cx.open(0)` opens an input, with its password, and tells the person if it is damaged. Do not
+     use `open::pdf` for that. `cx.file(0)` is for what is not a PDF. Their errors say which input
+     they are about; add `.at_input(0)` to those you find later;
+   - `cx.options().text("angle")` reads an option, already checked and with its default;
+   - `save::save(&pdf, &cx.temp_out("pdf"))` writes a result and keeps its protection;
+   - `cx.notice(...)` tells the person something, `cx.progress(done, total)` how far it is;
+   - a tool that draws pages sets `draws_pages` in the catalogue and reports its progress before
+     the first page and after each one: a page that never ends is then given up;
+   - an error is a `PdfError` with an `ErrorCode`, which has a message in every language.
+
+A tool may panic or crash on a hostile file: only that file fails. It must not loop for ever.
+
+## What the Windows and Linux apps share
+
+`crates/pdfapp-desk` is what a window does, without the window, for the apps in Rust. The Mac app
+has this logic in Swift. The documentation of the crate says how an app uses it:
+`cargo doc -p pdfapp-desk --open`.
+
+- It knows no interface: no GTK and no Windows. A rule that both apps need goes there, as a reading they
+  can draw.
+- It never waits on the thread of the interface, not even to ask whether a file is there. Work for the
+  engine goes through `Desk::slowly`, and questions to the disk through `Desk::ask_disk`, which has threads
+  of its own: a network share that no longer answers can take minutes. The answer may be about something
+  that has changed meanwhile.
+- Its tests are in `tests/desk`, with a false engine and the background run by hand: no waiting.
+  `random.rs` does things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker.
+- A text that names something of one system has a variant with `@windows` or `@linux` after its key.
+
+## The Mac app
+
+It has its own Rust workspace, `macos/ffi`, and a Swift package, `macos`. You need macOS 14 or
+later and Xcode.
 
 ```sh
+macos/build.sh debug        # first: it builds the app and makes the Swift code of the bridge
+(cd macos && PDFAPP_WORKER="$PWD/build/pdfapp.app/Contents/MacOS/pdfapp-worker" swift test)
 (cd macos/ffi && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd macos/ffi && cargo deny check licenses)
-macos/build.sh debug        # makes the Swift code of the bridge too: run it once before anything else
-(cd macos && PDFAPP_WORKER="$PWD/build/pdfapp.app/Contents/MacOS/pdfapp-worker" swift test)
 ```
 
 - The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
@@ -52,22 +126,7 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
 
-### What the other apps share
-
-`crates/pdfapp-desk` is what a window does, without the window, for the apps in Rust. Its documentation
-says how an app uses it: `cargo doc -p pdfapp-desk --open`.
-
-- It knows no interface: no GTK and no Windows. A rule that both apps need goes there, as a reading they
-  can draw.
-- It never waits on the thread of the interface, not even to ask whether a file is there. Work for the
-  engine goes through `Desk::slowly`, and questions to the disk through `Desk::ask_disk`, which has threads
-  of its own: a network share that no longer answers can take minutes. The answer may be about something
-  that has changed meanwhile.
-- Its tests are in `tests/desk`, with a false engine and the background run by hand: no waiting.
-  `random.rs` does things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker.
-- A text that names something of one system has a variant with `@windows` or `@linux` after its key.
-
-### The Linux app
+## The Linux app
 
 It is in `linux`, with its own Rust workspace, so that only those who work on it need GTK. It is built
 and tested on Fedora 45, which has the GTK and libadwaita it is written for. On another system, a Mac
@@ -108,38 +167,17 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
   document scrolls page by page, and how long it takes to move a thousand of its pages.
 - GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
 
-#### The Flatpak
+### The Flatpak
 
 `linux/flatpak` has the manifest of the package, for x86_64 and ARM64 on the GNOME runtime. CI builds
 it (`.github/workflows/flatpak.yml`), installs it and tests it; the bundles are the artifacts
-`flatpak-x86_64` and `flatpak-aarch64` of the run. To try one:
+`flatpak-x86_64` and `flatpak-aarch64` of the run. The [README](README.md#linux) says how to
+install a bundle, how to build the package on your own Linux, and what the sandbox keeps to itself.
+To try the installed package on a file, and to remove it:
 
 ```sh
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user pdfapp-x86_64.flatpak     # brings the GNOME runtime from Flathub
 flatpak run --file-forwarding io.github.franz_89.Pdfapp @@ some.pdf @@
 flatpak uninstall --user io.github.franz_89.Pdfapp
-```
-
-The package has the command line too, as `pdfapp-cli`, because `pdfapp` is the app. It takes paths
-from the folder it is started in and writes the results beside the originals:
-
-```sh
-flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
-alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'   # in ~/.bashrc
-```
-
-The sandbox keeps a few folders to itself, such as `/dev/shm`, `/etc` and `/usr`: the app and the
-command line say that they cannot see a file there, and refuse to save there. `/tmp` and `/var/tmp`
-are those of the computer. One thing they cannot tell: when the command line is started in such a
-folder and the sandbox has no folder of that name, such as `/var/log`, Flatpak starts it in the home
-instead, and relative paths are taken from there.
-
-To build it on a Linux with `flatpak` and `flatpak-builder`, from the root of the repository:
-
-```sh
-flatpak-builder --user --install --install-deps-from=flathub --force-clean \
-    .flatpak-builder/app linux/flatpak/io.github.franz_89.Pdfapp.yml
 ```
 
 - The build has no network. After a change to either `Cargo.lock`, run
@@ -152,12 +190,10 @@ flatpak-builder --user --install --install-deps-from=flathub --force-clean \
   needs a document portal that can tell where a file really is (xdg-desktop-portal 1.19 or later);
   with an older one the app asks where to save the results of a file the portal hands over.
 
-### The Windows app
+## The Windows app
 
-`windows/` is part of the workspace. On the other systems it builds an empty program, and the tests of
-its layout run there too. From a Mac or Linux, `cargo clippy -p pdfapp-windows --all-targets --target
-x86_64-pc-windows-msvc` checks the part that is only for Windows; if a dependency asks for a C compiler,
-an empty script in `CC_x86_64_pc_windows_msvc` and `AR_x86_64_pc_windows_msvc` is enough.
+`windows/` is part of the workspace. On the other systems it builds an empty program, and the tests
+of its layout run there too.
 
 ```sh
 cargo test -p pdfapp-windows                                # everywhere
@@ -168,6 +204,34 @@ cargo test -p pdfapp-windows --test desktop -- --ignored    # on Windows: uses t
 The last command needs a desktop that nobody is using: it types, moves the mouse, and changes the
 theme, the size of the texts and the scale of the screen, then puts them back. It leaves pictures of
 every screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-app-*`. Look at them.
+
+### Checking the Windows code from a Mac
+
+The part that is only for Windows can be checked, not run, from another system. Some dependencies
+compile C++ while they are checked, so give them a script that stands in for the compiler and the
+archiver:
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+mkdir -p target
+cat > target/fake-cc.sh <<'EOF'
+#!/bin/sh
+# Stands in for the C compiler and the archiver: it only creates the file it is asked for.
+prev=
+for a in "$@"; do
+  case $a in -Fo*) : > "${a#-Fo}" ;; -out:*) : > "${a#-out:}" ;; esac
+  [ "$prev" = -o ] && : > "$a"
+  prev=$a
+done
+exit 0
+EOF
+chmod +x target/fake-cc.sh
+fake="$PWD/target/fake-cc.sh"
+CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_pc_windows_msvc="$fake" \
+    cargo clippy -p pdfapp-windows --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+```
+
+### How it is written
 
 - What a window shows is a tree of `Node`s that the app builds again after every event. Everything that
   can be read or used has a name and an id, which is also how the tests find it. Texts and passwords are
@@ -213,11 +277,29 @@ the folder above. Packaging also fails if a program needs a runtime that Windows
 `windows/installer/test-packages.ps1` installs, uses and removes the packages: it changes the `PATH`
 and the registry, so it runs in the "Windows packages" workflow, on machines that are thrown away.
 
+## Packages and licenses
+
+| Package | Made by | Workflow |
+|---|---|---|
+| Mac `.dmg` | `macos/build.sh` | CI |
+| Flatpak | `flatpak-builder`, see [The Flatpak](#the-flatpak) | Flatpak |
+| Windows installer and zip | `cargo xtask windows-package` | Windows packages |
+| Command line alone | `cargo xtask cli-archive` | Command line archives |
+
+The last three workflows run only when a change touches what goes into their package, and on demand
+with "Run workflow".
+
+After adding or updating a dependency, run `cargo xtask licenses` (it needs Python 3): it collects
+the license texts to give out with the command line, and stops when one is missing.
+
+To try a command line archive, `python3 xtask/cli_smoke.py <unpacked folder>` uses it. Its
+workflow makes and tries one for every system.
+
 ## Test corpus and speed
 
 ```sh
 cargo xtask corpus       # downloads about 30 MB of public test PDFs into corpus/
-cargo xtask corpus-test  # every tool over every file; fails on a crash, a hang or a wrong result
+cargo xtask corpus-test  # every tool over every file, for some minutes; fails on a crash, a hang or a wrong result
 cargo xtask bench        # the speed targets, see docs/bench.md
 ```
 
@@ -228,44 +310,3 @@ from `cargo xtask corpus-test --pages`. Treat them as hostile: open them only th
 Something the program cannot do yet with a file is written in its entry as a `known_limit`, with
 the error codes it shows as: the file is still tried, and the test fails when it starts working or
 fails in another way.
-
-After adding or updating a dependency, run `cargo xtask licenses` (it needs Python 3): it collects
-the license texts to give out with the command line, and stops when one is missing.
-
-`cargo xtask cli-archive` makes the archive with the command line for the system it runs on, and
-`python3 xtask/cli_smoke.py <unpacked folder>` uses it. The "Command line archives" workflow does
-both for every system, on pull requests that touch the packaging and on the branches they go into.
-
-## Rules
-
-- **Originals are never touched.** Results are written to a temporary folder in the destination and
-  then moved into place without overwriting anything. The core does it: a tool only writes to the
-  paths given by `RunCx::temp_out`.
-- **PDFs are opened only by the worker,** through `pdfapp-engine/src/open.rs`. `pdfapp-core` must not
-  depend on the engine, qpdf or PDFium.
-- **No network** in the app, and **no passwords** in arguments, logs, settings or error messages. A
-  password is a `Secret`, which cannot be printed or serialized by accident.
-- **Every text people see** is in `crates/pdfapp-core/src/texts/`, in all the languages.
-- **Dependencies** need a permissive license. No GPL, LGPL or AGPL.
-- The visible name of the app is only in `pdfapp_core::APP_NAME`.
-
-## Adding or finishing a tool
-
-1. The catalogue, `pdfapp-core/src/catalog.rs`, says which files and options the tool takes. The
-   command line and the apps follow it. Texts go in `texts/en.json` and `texts/it.json`; a test
-   lists what is missing.
-2. Write the tests in `pdfapp-engine/tests/<tool>.rs`. `common::Bench` runs a tool the way a worker
-   does, and checks that the originals do not change. `pdfapp_testkit` makes the PDFs and reads the
-   results. No binary files in the repository.
-3. Implement `Tool` in `pdfapp-engine/src/tools/<tool>.rs`. `rotate.rs` is a complete example:
-   - `cx.open(0)` opens an input, with its password, and tells the person if it is damaged. Do not
-     use `open::pdf` for that. `cx.file(0)` is for what is not a PDF. Their errors say which input
-     they are about; add `.at_input(0)` to those you find later;
-   - `cx.options().text("angle")` reads an option, already checked and with its default;
-   - `save::save(&pdf, &cx.temp_out("pdf"))` writes a result and keeps its protection;
-   - `cx.notice(...)` tells the person something, `cx.progress(done, total)` how far it is;
-   - a tool that draws pages sets `draws_pages` in the catalogue and reports its progress before
-     the first page and after each one: a page that never ends is then given up;
-   - an error is a `PdfError` with an `ErrorCode`, which has a message in every language.
-
-A tool may panic or crash on a hostile file: only that file fails. It must not loop for ever.
