@@ -74,6 +74,10 @@ impl Image {
         }
     }
 
+    pub fn at(&self, x: i32, y: i32) -> Color {
+        self.near_corner(x, self.height - 1 - y, false)
+    }
+
     pub fn is_plain(&self) -> bool {
         let first = &self.pixels[..3];
         self.pixels.chunks(3).all(|pixel| pixel == first)

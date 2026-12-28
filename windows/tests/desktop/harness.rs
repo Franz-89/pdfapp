@@ -11,8 +11,10 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use pdfapp_windows::ui::palette::Color;
 use tempfile::TempDir;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::*;
@@ -646,6 +648,30 @@ impl App<'_> {
 
     pub fn lose_device(&self) {
         unsafe { SendMessageW(self.window, WM_APP + 1, None, None) };
+    }
+
+    /// The colour that a person sees at a point of the screen. The other pictures are drawn by
+    /// the window on request, and there a field that is cut can appear whole.
+    pub fn color_on_screen(&self, at: POINT) -> Color {
+        self.settled();
+        self.come_to_front();
+        let _ = unsafe { SetCursorPos(0, 0) };
+        let (printed, mut inside) = (self.client(), at);
+        unsafe { ScreenToClient(self.window, &mut inside) }.unwrap();
+        let color = unsafe {
+            let _ = DwmFlush();
+            let screen = GetDC(None);
+            let color = GetPixel(screen, at.x, at.y);
+            ReleaseDC(None, screen);
+            color
+        };
+        let [red, green, blue, _] = color.0.to_le_bytes();
+        let color = Color { red, green, blue };
+        println!(
+            "on the screen {color:?}, printed {:?}",
+            printed.at(inside.x, inside.y)
+        );
+        color
     }
 
     /// The content of the window.

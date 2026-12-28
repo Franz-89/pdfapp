@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, CreateSolidBrush,
     DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER,
     DeleteObject, DrawTextW, FONT_QUALITY, FW_NORMAL, FillRect, GetDC, HFONT, HGDIOBJ,
-    InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    SetWindowRgn, TRANSPARENT,
+    InvalidateRect, OUT_DEFAULT_PRECIS, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL,
@@ -23,9 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
     EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetParent, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING, LB_SETCURSEL, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND,
-    WM_GETFONT, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
-    WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
+    SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW,
+    ShowCaret, WINDOW_STYLE, WM_COMMAND, WM_GETFONT, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -465,6 +465,8 @@ impl Native {
         } else {
             height(place)
         };
+        // Nothing is drawn until the end: in its new place but not yet cut, the field would
+        // leave its colour on what is around the scroll area.
         // SAFETY: a window of ours; Windows takes the region.
         unsafe {
             let _ = SetWindowPos(
@@ -474,7 +476,7 @@ impl Native {
                 place.top,
                 width(place),
                 tall,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS,
             );
             let region = (visible != place).then(|| {
                 CreateRectRgn(
@@ -484,10 +486,18 @@ impl Native {
                     visible.bottom - place.top,
                 )
             });
-            SetWindowRgn(self.window, region, true);
+            SetWindowRgn(self.window, region, false);
         }
         if self.is_combo && has_new_size {
             self.set_closed_height(height(place));
+        }
+        // SAFETY: windows of ours.
+        unsafe {
+            let all = RDW_INVALIDATE | RDW_ERASE | RDW_FRAME;
+            let _ = RedrawWindow(Some(self.window), None, None, all);
+            if let Ok(parent) = GetParent(self.window) {
+                let _ = InvalidateRect(Some(parent), None, false);
+            }
         }
     }
 
@@ -550,13 +560,22 @@ unsafe extern "system" fn field_procedure(
         match message {
             WM_PAINT if GetWindowTextLengthW(window) == 0 => {
                 let mut hint = over.hint.borrow().clone();
-                write_over(window, &mut hint, over.hint_color.get(), None);
+                write_over(
+                    window,
+                    &mut hint,
+                    over.hint_color.get(),
+                    over.back_color.get(),
+                );
             }
             // With the keyboard in the field the caret would be in the wrong place.
             WM_PAINT if over.is_shown.get() && GetFocus() != window => {
                 let mut text: Vec<u16> = text_of(window).encode_utf16().collect();
-                let back = Some(over.back_color.get());
-                write_over(window, &mut text, over.text_color.get(), back);
+                write_over(
+                    window,
+                    &mut text,
+                    over.text_color.get(),
+                    over.back_color.get(),
+                );
             }
             WM_SETFOCUS | WM_KILLFOCUS if over.is_shown.get() => {
                 let _ = InvalidateRect(Some(window), None, true);
@@ -569,7 +588,7 @@ unsafe extern "system" fn field_procedure(
 
 /// # Safety
 /// `window` must be a field of ours, on its thread.
-unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: Option<COLORREF>) {
+unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: COLORREF) {
     // Windows would read a text of no letters all the same.
     if text.is_empty() {
         return;
@@ -580,11 +599,10 @@ unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: Opti
         let context = GetDC(Some(window));
         let mut place = RECT::default();
         let _ = GetClientRect(window, &mut place);
-        if let Some(back) = back {
-            let brush = CreateSolidBrush(back);
-            FillRect(context, &place, brush);
-            let _ = DeleteObject(brush.into());
-        }
+        // Written over itself, a text becomes bolder every time.
+        let brush = CreateSolidBrush(back);
+        FillRect(context, &place, brush);
+        let _ = DeleteObject(brush.into());
         let font = SendMessageW(window, WM_GETFONT, None, None);
         let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
         SetBkMode(context, TRANSPARENT);
