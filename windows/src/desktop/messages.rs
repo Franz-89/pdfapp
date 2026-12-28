@@ -312,7 +312,14 @@ impl Shell {
                     let _ = GetCursorPos(&mut at);
                     let _ = ScreenToClient(self.window(), &mut at);
                     let is_link = self.view.borrow().is_link_at(self.logical(at));
-                    let shape = if is_link { IDC_HAND } else { IDC_ARROW };
+                    // Until a dialog of Windows appears, which can take a while: then the window
+                    // is disabled and does not hear of the pointer.
+                    let is_opening = self.inbox.is_asking();
+                    let shape = match (is_opening, is_link) {
+                        (true, _) => IDC_APPSTARTING,
+                        (false, true) => IDC_HAND,
+                        (false, false) => IDC_ARROW,
+                    };
                     SetCursor(LoadCursorW(None, shape).ok());
                 }
                 Some(LRESULT(1))

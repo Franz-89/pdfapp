@@ -73,6 +73,10 @@ impl Inbox {
         !self.is_asking.swap(true, Ordering::SeqCst)
     }
 
+    pub fn is_asking(&self) -> bool {
+        self.is_asking.load(Ordering::SeqCst)
+    }
+
     pub fn end_asking(&self) {
         self.is_asking.store(false, Ordering::SeqCst);
     }
