@@ -88,6 +88,8 @@ error_codes! {
     /// The worker died while it was working on the file.
     WorkerCrashed => "worker-crashed",
     TimedOut => "timed-out",
+    /// A page that was not drawn in the time a job gives to each one.
+    PageTimedOut => "page-timed-out",
     /// The PDFium library is missing or cannot be loaded.
     RendererUnavailable => "renderer-unavailable",
     RenderFailed => "render-failed",

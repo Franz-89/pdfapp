@@ -137,6 +137,8 @@ the license texts to give out with the command line, and stops when one is missi
    - `cx.options().text("angle")` reads an option, already checked and with its default;
    - `save::save(&pdf, &cx.temp_out("pdf"))` writes a result and keeps its protection;
    - `cx.notice(...)` tells the person something, `cx.progress(done, total)` how far it is;
+   - a tool that draws pages sets `draws_pages` in the catalogue and reports its progress before
+     the first page and after each one: a page that never ends is then given up;
    - an error is a `PdfError` with an `ErrorCode`, which has a message in every language.
 
 A tool may panic or crash on a hostile file: only that file fails. It must not loop for ever.
