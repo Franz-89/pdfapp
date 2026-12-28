@@ -796,6 +796,7 @@ dependencies = [
 name = "pdfapp-worker"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pdfapp-core",
  "pdfapp-engine",
  "pdfapp-testkit",

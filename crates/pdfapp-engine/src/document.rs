@@ -194,22 +194,27 @@ fn is_pdfa(root: &QPdfDictionary) -> bool {
 
 /// Whether something is forbidden to whoever has only the user password.
 pub fn is_restricted(pdf: &QPdf) -> bool {
+    forbidden(pdf) != 0
+}
+
+/// What is forbidden to whoever has only the user password, as the bits of `/P`.
+pub fn forbidden(pdf: &QPdf) -> i64 {
     let Some(encrypt) = pdf
         .get_trailer()
         .and_then(|trailer| trailer.get("/Encrypt"))
         .and_then(dict)
     else {
-        return false;
+        return 0;
     };
     let entry = |key| encrypt.get(key).and_then(number).map(|value| value as i64);
     // Printing, changing, copying and commenting; since revision 3 also filling in forms,
     // assembling and printing well.
     const OLD: i64 = 0b11_1100;
     const NEW: i64 = OLD | 1 << 8 | 1 << 10 | 1 << 11;
-    let needed = if entry("/R").unwrap_or(0) < 3 {
+    let all = if entry("/R").unwrap_or(0) < 3 {
         OLD
     } else {
         NEW
     };
-    entry("/P").is_some_and(|allowed| allowed & needed != needed)
+    entry("/P").map_or(0, |allowed| all & !allowed)
 }

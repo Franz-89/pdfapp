@@ -33,11 +33,15 @@ const DRAWN: u32 = 800;
 /// The tag of the files whose images compression must make clearly smaller.
 const COMPRESSIBLE: &str = "compressible";
 
+/// The tag of the forms whose pages only say to use Adobe Reader.
+const DYNAMIC_FORM: &str = "dynamic-form";
+
 /// What a tool may say about a damaged file.
 const CLEAN: &[ErrorCode] = &[
     ErrorCode::NotAPdf,
     ErrorCode::DamagedPdf,
     ErrorCode::UnsupportedPdf,
+    ErrorCode::UnsupportedForm,
     ErrorCode::EmptyPdf,
     ErrorCode::PasswordRequired,
     ErrorCode::WrongPassword,
@@ -556,6 +560,15 @@ impl<'a> Subject<'a> {
         Ok(())
     }
 
+    /// What the tools that take pages to a new document should do.
+    fn when_rebuilt(&self) -> Expect {
+        if self.entry.tags.iter().any(|tag| tag == DYNAMIC_FORM) {
+            Expect::Refusal(ErrorCode::UnsupportedForm)
+        } else {
+            Expect::Output
+        }
+    }
+
     /// Files with images that can be made smaller must come out smaller.
     fn verify_compressed(
         &mut self,
@@ -629,7 +642,7 @@ impl<'a> Subject<'a> {
             ToolId::Merge,
             vec![self.input(), companion],
             Options::new(),
-            Expect::Output,
+            self.when_rebuilt(),
             |this, outcome| this.verify(&outcome.outputs, None, count.map(|n| n + 1), &looks),
         );
 
@@ -646,7 +659,7 @@ impl<'a> Subject<'a> {
             ToolId::Split,
             vec![self.input()],
             options,
-            Expect::Output,
+            self.when_rebuilt(),
             |this, outcome| {
                 if let Some(parts) = parts
                     && parts != outcome.outputs.len()
@@ -676,7 +689,7 @@ impl<'a> Subject<'a> {
                     ToolId::Organize,
                     vec![self.input()],
                     Options::new().with("pages", list),
-                    Expect::Output,
+                    self.when_rebuilt(),
                     |this, outcome| this.verify(&outcome.outputs, password, count, &looks),
                 );
             }
@@ -701,7 +714,7 @@ impl<'a> Subject<'a> {
             ToolId::Extract,
             vec![self.input()],
             Options::new().with("pages", range),
-            Expect::Output,
+            self.when_rebuilt(),
             |this, outcome| this.verify(&outcome.outputs, password, count.map(|_| pages), &looks),
         );
 
