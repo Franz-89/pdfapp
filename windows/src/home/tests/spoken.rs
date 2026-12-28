@@ -126,6 +126,16 @@ fn the_first_files_get_the_keyboard_and_the_others_are_told() {
     assert_eq!(window.home.first_focus(), Some(FILES.into()));
 }
 
+#[test]
+fn who_leaves_a_tool_is_back_on_it_in_the_list() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.view.set_focus(&"tool.compress".into());
+    window.press("tool.compress");
+    assert_ne!(window.view.focus(), Some(&"tool.compress".into()));
+    window.pressing(ShortcutKey::Escape, NONE);
+    assert_eq!(window.view.focus(), Some(&"tool.compress".into()));
+}
+
 /// Every screen can be gone through by its titles, its parts and its lists, and nothing on it is
 /// said by a name that does not say it.
 #[test]

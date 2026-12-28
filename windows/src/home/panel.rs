@@ -74,8 +74,13 @@ impl Home {
             for tool in group.tools {
                 let row = Node::row(format!("tool.{}", tool.id.as_str()), tool.name)
                     .icon(of_tool(tool.id))
-                    .tip(tool.description);
-                rows.push(row.help(tool.description));
+                    .tip(tool.description)
+                    .help(tool.description);
+                rows.push(if self.last_tool == Some(tool.id) {
+                    row.entrance()
+                } else {
+                    row
+                });
             }
         }
         let list = Node::list("tools.list", name, rows);
@@ -265,7 +270,11 @@ impl Home {
                 let files = created();
                 self.tasks.push(Task::Open(files));
             }
-            "result.continue" => self.desk.continue_with_results(),
+            "result.continue" => {
+                // For another tool: from the first one.
+                self.last_tool = None;
+                self.desk.continue_with_results();
+            }
             _ => {}
         }
     }
@@ -290,6 +299,7 @@ impl Home {
 
     fn choose(&mut self, tool: ToolId) {
         self.desk.choose(tool);
+        self.last_tool = Some(tool);
         self.awaits_pages = true;
     }
 

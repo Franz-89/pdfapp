@@ -231,7 +231,9 @@ fn the_whole_way(lang: Lang) {
     narrator.press(VK_RIGHT);
     narrator.press(VK_RIGHT);
     narrator.press_with(&CTRL, VK_X);
+    narrator.wait_said(text("app.pages.cut"));
     narrator.press_with(&CTRL, VK_X);
+    narrator.wait_said(text("app.pages.join"));
     narrator.read_all("the pages to cut");
     narrator.press_with(&CTRL, VK_RETURN);
     wait_done(&narrator, lang);
@@ -299,6 +301,8 @@ fn the_whole_way_without_the_mouse_in_english() {
     the_whole_way(Lang::En);
 }
 
+/// Only the words are others: once is enough.
+#[cfg(target_arch = "x86_64")]
 #[test]
 #[ignore = "needs a desktop"]
 fn the_whole_way_without_the_mouse_in_italian() {

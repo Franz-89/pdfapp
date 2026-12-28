@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pdfapp_core::{APP_NAME, Lang, texts};
+use pdfapp_core::{APP_NAME, Lang, ToolId, texts};
 use pdfapp_desk::{
     AdviceKind, Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service,
     Stage, Wake, counted, number, preview_pixels,
@@ -92,6 +92,8 @@ pub struct Home {
     /// The first files have just come, and the button that brought them is gone with the keyboard:
     /// it goes to them.
     calls_to_files: bool,
+    /// The keyboard goes back to it in the list, when the person leaves it.
+    last_tool: Option<ToolId>,
     /// What the search has found, as it was told.
     found: Option<String>,
     /// It takes long to add some files, and it was told.
@@ -146,6 +148,7 @@ impl Home {
             is_back_from_job: false,
             failure: None,
             calls_to_files: false,
+            last_tool: None,
             found: None,
             is_adding: false,
         };

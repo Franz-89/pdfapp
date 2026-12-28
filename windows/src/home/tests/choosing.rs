@@ -64,7 +64,7 @@ fn a_document_is_cut_between_two_pages() {
     assert_eq!(window.range(), "1-3, 4-6");
     window.pressing(ShortcutKey::Letter('X'), CTRL);
     assert_eq!(window.range(), "1-3, 4, 5-6");
-    assert!(window.is_said("Page 5, File 3"));
+    assert!(window.is_said("Cut here: Page 5, File 3"));
     window.pressing(ShortcutKey::Letter('X'), CTRL);
     assert_eq!(window.range(), "1-3, 4-6");
     window.key(Key::Space);
@@ -107,7 +107,7 @@ fn the_menu_of_a_page_changes_no_choice_and_cuts_there() {
     for (number, range, said) in [
         // Why nothing happened is said.
         (6, "1-2, 3-5", "Page 6, not in the result"),
-        (5, "1-2, 3-4, 5", "Page 5, File 3"),
+        (5, "1-2, 3-4, 5", "Cut here: Page 5, File 3"),
     ] {
         let at = window.middle_of(number);
         window.view.menu_at(at);

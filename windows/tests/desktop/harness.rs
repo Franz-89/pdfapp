@@ -588,7 +588,7 @@ impl App<'_> {
     }
 
     /// Asks for the front when another window has it: Windows answers later.
-    fn is_in_front(&self) -> bool {
+    pub fn is_in_front(&self) -> bool {
         let front = unsafe { GetForegroundWindow() };
         if front == self.window {
             return true;

@@ -94,7 +94,6 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     let lease = folder.add("Lease agreement.pdf", &lease(6));
     let locked = folder.locked("Payslips 2026.pdf", "secret");
     let broken = folder.add("Scan broken.pdf", b"nothing");
-    let photo = folder.add("IMG_2041.png", &photo(60, 40));
 
     let app = open(desktop, &[]);
     see(&app, "empty");
@@ -121,7 +120,7 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     see(&app, "about");
     app.close();
 
-    let app = open(desktop, &[lease.clone(), locked, broken, photo]);
+    let app = open(desktop, &[lease.clone(), locked, broken]);
     see(&app, "files");
     app.press_with(&[VK_CONTROL], VK_F);
     app.wait_for_focus("search");

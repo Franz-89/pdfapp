@@ -466,7 +466,22 @@ impl Home {
 
     /// Cuts the document before a page, or joins it again there.
     pub(super) fn toggle_cut(&mut self, page: u32) {
+        let is_made = |home: &Home| home.desk.page(page as usize)?.cut.map(|cut| cut.is_made);
+        let before = is_made(self);
         let told = self.desk.toggle_cut(page);
+        let now = is_made(self);
+        // What was done, and in which file the page is now. Where nothing can be cut, only that.
+        let done = (now != before).then(|| {
+            self.text(if now == Some(true) {
+                "app.pages.cut"
+            } else {
+                "app.pages.join"
+            })
+        });
+        let told = told.map(|told| match done {
+            Some(done) => format!("{done}: {told}"),
+            None => told,
+        });
         self.tasks.extend(told.map(Task::Say));
     }
 

@@ -7,6 +7,7 @@
 // The names of Windows, in patterns.
 #![expect(non_upper_case_globals)]
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -199,6 +200,10 @@ impl IUIAutomationFocusChangedEventHandler_Impl for Listener_Impl {
             return Ok(());
         }
         let (around, said) = (around(&self.walker, element), describe(element));
+        // It has gone while it was being asked.
+        if said == "[]" {
+            return Ok(());
+        }
         self.notes.change(|notes| {
             if notes.focus == said && notes.around == around {
                 return;
@@ -295,6 +300,8 @@ pub struct Narrator<'a> {
     automation: IUIAutomation,
     notes: Shared,
     file: String,
+    /// Since the last key.
+    is_quiet: Cell<bool>,
 }
 
 impl<'a> Narrator<'a> {
@@ -344,6 +351,7 @@ impl<'a> Narrator<'a> {
             automation,
             notes,
             file: file.to_owned(),
+            is_quiet: Cell::new(false),
         };
         if let Some(focused) = app.focused() {
             narrator.notes.hear(describe(&focused.0));
@@ -353,6 +361,9 @@ impl<'a> Narrator<'a> {
 
     /// Until nothing more is said.
     fn listen(&self) {
+        if self.is_quiet.replace(true) {
+            return;
+        }
         let start = Instant::now();
         loop {
             let last = self.notes.change(|notes| notes.last).unwrap_or(start);
@@ -382,6 +393,7 @@ impl<'a> Narrator<'a> {
         let names: Vec<String> = held.iter().chain([&which]).map(|key| name(*key)).collect();
         self.title(format!("{{{}}}", names.join("+")));
         self.app.press_with(held, which);
+        self.is_quiet.set(false);
         self.listen();
     }
 
@@ -389,12 +401,14 @@ impl<'a> Narrator<'a> {
     pub fn press_menu(&self, which: VIRTUAL_KEY) {
         self.title(format!("{{{}}}", name(which)));
         send(&[key(which, 0, false), key(which, 0, true)]);
+        self.is_quiet.set(false);
         self.listen();
     }
 
     pub fn write(&self, text: &str) {
         self.title(format!("{{writes {text:?}}}"));
         self.app.write(text);
+        self.is_quiet.set(false);
         self.listen();
     }
 
@@ -409,8 +423,21 @@ impl<'a> Narrator<'a> {
             }
             let held: &[VIRTUAL_KEY] = if is_back { &[VK_SHIFT] } else { &[] };
             self.press_with(held, VK_TAB);
+            let mut was_away = false;
             let now = wait(&format!("the next stop after {before:?}"), || {
-                self.focus().filter(|now| Some(now) != before.as_ref())
+                // A window of the machine can take the front, and the key with it.
+                if !self.app.is_in_front() {
+                    was_away = true;
+                    return None;
+                }
+                let now = self.focus()?;
+                if before.as_ref() != Some(&now) {
+                    return Some(now);
+                }
+                if std::mem::take(&mut was_away) {
+                    self.app.press_with(held, VK_TAB);
+                }
+                None
             });
             self.is_in_sight();
             assert!(!stops.contains(&now), "{now} again, before {id}: {stops:?}");
@@ -428,6 +455,7 @@ impl<'a> Narrator<'a> {
     pub fn wait_for_focus(&self, id: &str) {
         self.app.wait_for_focus(id);
         self.is_in_sight();
+        self.is_quiet.set(false);
         self.listen();
     }
 
