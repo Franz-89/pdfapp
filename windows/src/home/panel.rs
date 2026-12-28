@@ -145,8 +145,9 @@ impl Home {
         if let Some(place) = summary.place() {
             let folders = summary.folders().into_iter().take(20);
             let folders: Vec<String> = folders.map(|folder| folder.display().to_string()).collect();
+            let side = self.icon_side();
             let line = Node::line(vec![
-                Node::picture(Picture::Icon(Icon::Folder, Mood::Own), 20.0, 20.0),
+                Node::picture(Picture::Icon(Icon::Folder, Mood::Own), side, side),
                 Node::text("result.place", place, TextStyle::Body)
                     .tip(folders.join("\n"))
                     .width(Length::Fill),

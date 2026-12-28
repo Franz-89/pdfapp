@@ -69,7 +69,23 @@ impl<'a> Canvas<'a> {
         self.dragged()
     }
 
+    /// Its bar, and a line where the content goes on beyond an edge.
     fn scroll_bar(&self, area: &Item) {
+        let element = area.element();
+        if let Some(element) = element.filter(|element| element.as_grid().is_none()) {
+            let place = area.rect;
+            let down = self.scene.view.scrolled(element.id());
+            let line = |y: f32| {
+                let line = rect(place.x, y, place.width, 1.0).snapped(self.scale);
+                self.fill(line, 0.0, self.palette.separator);
+            };
+            if down > 0.5 {
+                line(place.y);
+            }
+            if down < area.scroll_range() - 0.5 {
+                line(place.bottom() - 1.0);
+            }
+        }
         if let Some((bar, active)) = self.scene.view.scroll_bar(area) {
             let width = if active { 6.0 } else { 3.0 };
             let thumb = rect(

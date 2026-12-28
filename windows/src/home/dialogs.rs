@@ -289,6 +289,11 @@ impl Home {
         self.tasks.push(Task::Focus("dialog.password".into()));
     }
 
+    /// Of a symbol beside a line of text.
+    pub(super) fn icon_side(&self) -> f32 {
+        (20.0 * self.room.text_scale).round()
+    }
+
     /// A symbol and some words in a quiet box, with a button when something can be done.
     pub(super) fn note(
         &self,
@@ -308,8 +313,9 @@ impl Home {
             Node::column(vec![Node::space(0.0, 8.0), button])
         });
         let words = title.into_iter().chain([message]).chain(button).collect();
+        let side = self.icon_side();
         Node::line(vec![
-            Node::picture(Picture::Icon(icon, mood), 20.0, 20.0),
+            Node::picture(Picture::Icon(icon, mood), side, side),
             Node::column(words).width(Length::Fill),
         ])
         .spacing(10.0)

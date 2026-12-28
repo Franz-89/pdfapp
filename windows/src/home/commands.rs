@@ -62,6 +62,7 @@ const KEYS: [(Command, Held, ShortcutKey); 18] = [
     (Command::Redo, CTRL, ShortcutKey::Letter('Y')),
     (Command::Redo, CTRL_SHIFT, ShortcutKey::Letter('Z')),
     (Command::SelectAll, CTRL, ShortcutKey::Letter('A')),
+    (Command::Open, NONE, ShortcutKey::Enter),
     (Command::Remove, NONE, ShortcutKey::Delete),
     // As in the lists of Windows that can be put in order.
     (Command::Earlier, ALT_SHIFT, ShortcutKey::Left),
@@ -75,7 +76,6 @@ const KEYS: [(Command, Held, ShortcutKey); 18] = [
     (Command::MainMenu, NONE, ShortcutKey::Function(10)),
     (Command::Shortcuts, NONE, ShortcutKey::Function(1)),
     (Command::Exit, ALT, ShortcutKey::Function(4)),
-    (Command::Open, NONE, ShortcutKey::Enter),
 ];
 
 impl Command {

@@ -94,7 +94,7 @@ fn walk(desktop: &Desktop, lang: Lang, look: &str, prepare: impl Fn(&App)) {
     app.use_it("start");
     app.by_id("result.detail");
     app.by_id("problem.0.title");
-    pages_drawn(&app, 5);
+    pages_drawn(&app, 4);
     shot(&app, "result");
     app.close();
 
