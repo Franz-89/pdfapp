@@ -1,0 +1,297 @@
+//! Starts the real app and uses it as a person and as a screen reader would. Only on Windows,
+//! with a desktop that nobody is using:
+//!
+//! `cargo test -p pdfapp-windows --test desktop -- --ignored`
+//!
+//! The tests change the theme and the scale of the screen, and put them back. They leave
+//! pictures of the window in `target/tmp/windows-app`.
+#![cfg(windows)]
+
+mod harness;
+mod screen;
+
+use pdfapp_core::{Lang, texts};
+use pdfapp_windows::ui::palette::{Color, DARK, LIGHT};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+use harness::{App, Desktop, Heard, wait};
+use screen::{HighContrast, Screen, Theme};
+
+fn text(lang: Lang, key: &str) -> &'static str {
+    texts::get(lang, key)
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_empty_window_in_every_language() {
+    let desktop = Desktop::take();
+    for (theme, name) in [(Theme::light(), "light"), (Theme::dark(), "dark")] {
+        for lang in Lang::ALL {
+            let app = desktop.start(&["--lang", lang.code()]);
+            let title = app.find(UIA_TextControlTypeId, text(*lang, "app.empty.any"));
+            assert_eq!(title.heading_level(), HeadingLevel1.0);
+            app.find(UIA_TextControlTypeId, text(*lang, "app.empty.detail"));
+            app.find(
+                UIA_ButtonControlTypeId,
+                text(*lang, "app.action.choose-files"),
+            );
+            app.find(UIA_EditControlTypeId, text(*lang, "app.search"));
+            app.find(UIA_ListControlTypeId, text(*lang, "app.tools"));
+            app.shot(&format!("home-{name}-{}", lang.code()));
+            app.close();
+        }
+        drop(theme);
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_screen_reader_finds_everything_once_and_in_order() {
+    let desktop = Desktop::take();
+    let app = desktop.start(&["--lang", "en"]);
+    app.find(UIA_EditControlTypeId, text(Lang::En, "app.search"));
+    let tree = app.tree();
+    let of_ours: Vec<&str> = tree
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.starts_with('-'))
+        .collect();
+    assert_eq!(
+        of_ours,
+        [
+            "desk",
+            "desk.title",
+            "desk.detail",
+            "desk.choose",
+            "search",
+            "tools"
+        ],
+        "{tree:#?}"
+    );
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn tab_goes_from_the_desk_to_the_search_and_back() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let app = desktop.start(&["--lang", "en"]);
+    for expected in ["desk.choose", "search", "desk.choose"] {
+        app.press(VK_TAB);
+        app.wait_for_focus(expected);
+    }
+    app.shot("focus-button");
+    app.press_with_shift(VK_TAB);
+    app.wait_for_focus("search");
+    app.shot("focus-field");
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_search_field_takes_accents() {
+    const TYPED: &str = "Perché così? àèìòù ÀÈ ñ ç €";
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let app = desktop.start(&["--lang", "it"]);
+    let field = app.find(UIA_EditControlTypeId, text(Lang::It, "app.search"));
+    field.focus();
+    app.wait_for_focus("search");
+    app.write(TYPED);
+    wait("the typed text", || (field.value() == TYPED).then_some(()));
+    app.shot("typed");
+    app.press(VK_BACK);
+    let shorter = TYPED.trim_end_matches('€');
+    wait("one letter less", || {
+        (field.value() == shorter).then_some(())
+    });
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_colours_follow_the_theme_while_the_window_is_open() {
+    let desktop = Desktop::take();
+    let theme = Theme::light();
+    let app = desktop.start(&["--lang", "en"]);
+    let shows = |desk: Color, panel: Color| {
+        let image = app.client();
+        // Far from everything: the corners of the desk and of the panel.
+        (image.near_corner(4, 4, false) == desk && image.near_corner(4, 4, true) == panel)
+            .then_some(())
+    };
+    wait("the light window", || shows(LIGHT.desk, LIGHT.panel));
+    drop(theme);
+    let theme = Theme::dark();
+    wait("the dark window", || shows(DARK.desk, DARK.panel));
+    app.shot("changed-to-dark");
+    drop(theme);
+    let _theme = Theme::light();
+    wait("the light window again", || shows(LIGHT.desk, LIGHT.panel));
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_window_follows_the_scale_of_the_screen() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let mut screen = Screen::large();
+    let app = desktop.start(&["--lang", "en"]);
+    let button = app.find(
+        UIA_ButtonControlTypeId,
+        text(Lang::En, "app.action.choose-files"),
+    );
+    let field = app.find(UIA_EditControlTypeId, text(Lang::En, "app.search"));
+    assert_eq!(app.dpi(), 96);
+    assert_eq!(button.height(), 32);
+    for percent in [150, 175] {
+        screen.set_scale(percent);
+        let (dpi, height) = (96 * percent / 100, 32 * percent as i32 / 100);
+        wait("the new scale", || (app.dpi() == dpi).then_some(()));
+        wait("a larger button", || {
+            (button.height() == height).then_some(())
+        });
+        assert_eq!(field.height(), 20 * percent as i32 / 100);
+        app.shot(&format!("home-light-en-{percent}"));
+    }
+    app.close();
+
+    // Also when it starts there.
+    let gallery = desktop.start(&["--lang", "en", "--gallery"]);
+    gallery.fill_screen();
+    gallery.find(UIA_ComboBoxControlTypeId, text(Lang::En, "app.tools"));
+    gallery.shot("gallery-light-175");
+    gallery.close();
+    screen.set_scale(100);
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn every_element_in_every_state() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    for (theme, name) in [(Theme::light(), "light"), (Theme::dark(), "dark")] {
+        let app = gallery(&desktop);
+        app.shot(&format!("gallery-{name}"));
+        app.close();
+        drop(theme);
+    }
+    let app = gallery(&desktop);
+    let before = app.client();
+    let contrast = HighContrast::on();
+    wait("other colours", || (app.client() != before).then_some(()));
+    app.settled();
+    app.shot("gallery-contrast");
+    app.close();
+    let app = desktop.start(&["--lang", "en"]);
+    app.shot("home-contrast");
+    app.close();
+    drop(contrast);
+}
+
+fn gallery(desktop: &Desktop) -> App<'_> {
+    let app = desktop.start(&["--lang", "en", "--gallery"]);
+    app.fill_screen();
+    app
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_screen_reader_can_use_every_element() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let app = gallery(&desktop);
+
+    let progress = app.by_id("live.progress");
+    assert_eq!(progress.range_value(), 20.0);
+    app.by_id("live.button").invoke();
+    wait("the bar moves", || {
+        (progress.range_value() == 30.0).then_some(())
+    });
+
+    let events = app.listen("live.check");
+    let check = app.by_id("live.check");
+    assert_eq!(check.toggle_state(), ToggleState_Off);
+    check.toggle();
+    assert_eq!(check.toggle_state(), ToggleState_On);
+    app.by_id("live.more");
+    events.wait_for(&Heard::Toggled(ToggleState_On.0));
+    events.wait_for(&Heard::Structure);
+
+    let second = app.by_id("live.turn.1");
+    assert!(!second.is_selected());
+    second.select();
+    assert!(second.is_selected());
+    assert!(!app.by_id("live.turn.0").is_selected());
+    second.focus();
+    app.wait_for_focus("live.turn.1");
+    events.wait_for(&Heard::Focus("live.turn.1".into()));
+    app.press(VK_UP);
+    app.wait_for_focus("live.turn.0");
+    assert!(app.by_id("live.turn.0").is_selected());
+
+    let last = app.by_id("live.page.39");
+    assert!(last.is_offscreen());
+    last.scroll_into_view();
+    assert!(!last.is_offscreen());
+    assert!(app.by_id("live.page.0").is_offscreen());
+
+    let combo = app.by_id("live.combo");
+    combo.focus();
+    app.wait_for_focus("live.combo");
+    app.press(VK_DOWN);
+    let split = texts::tool_name(Lang::En, pdfapp_core::ToolId::Split);
+    wait("the next tool", || (combo.value() == split).then_some(()));
+
+    let secret = app.by_id("live.password");
+    secret.focus();
+    app.wait_for_focus("live.password");
+    app.write("abc");
+    assert!(secret.is_password());
+    app.press(VK_TAB);
+    app.wait_for_focus("live.page.0");
+    app.shot("gallery-used");
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_mouse_and_the_wheel() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let app = gallery(&desktop);
+    let check = app.by_id("live.check");
+    app.click(&check);
+    wait("the check", || {
+        (check.toggle_state() == ToggleState_On).then_some(())
+    });
+    let first = app.by_id("live.page.0");
+    app.wheel(&first, -3);
+    wait("the pages move", || first.is_offscreen().then_some(()));
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_graphics_card_that_restarts_is_not_noticed() {
+    let desktop = Desktop::take();
+    let app = desktop.start(&["--lang", "en", "--gallery"]);
+    let before = app.settled();
+    app.lose_device();
+    assert!(app.settled() == before, "the window is not the same");
+    app.by_id("live.check").toggle();
+    wait("a new drawing", || (app.client() != before).then_some(()));
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_time_to_start_is_written() {
+    let desktop = Desktop::take();
+    let milliseconds = desktop.measure_launch();
+    assert!(milliseconds > 0.0, "{milliseconds}");
+    println!("debug build: {milliseconds} ms");
+}

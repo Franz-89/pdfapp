@@ -6,6 +6,7 @@ on:
       - 'crates/**'
       - 'xtask/**'
       - 'macos/**'
+      - 'windows/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -37,6 +38,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          # Checked there by the job of the Windows app.
+          - os: windows-latest
+            exclude: --exclude pdfapp-windows
     permissions:
       contents: read
       checks: write
@@ -68,16 +73,16 @@ jobs:
 
       - name: Clippy
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo clippy --workspace --all-targets --quiet -- -D warnings
+        run: cargo clippy --workspace ${{ matrix.exclude }} --all-targets --quiet -- -D warnings
 
       - name: Tests
         if: ${{ !cancelled() && steps.pdfium.outcome == 'success' }}
-        run: cargo nextest run --workspace --profile ci
+        run: cargo nextest run --workspace ${{ matrix.exclude }} --profile ci
 
       # nextest does not run the examples in the documentation.
       - name: Documentation tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo test --workspace --doc --quiet
+        run: cargo test --workspace ${{ matrix.exclude }} --doc --quiet
 
       - name: Test annotations
         if: ${{ !cancelled() && steps.pdfium.outcome == 'success' }}
@@ -90,7 +95,7 @@ jobs:
 
       - name: Release build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo build --release --workspace --quiet
+        run: cargo build --release --workspace ${{ matrix.exclude }} --quiet
 
   mac-app:
     name: Mac app
@@ -137,6 +142,72 @@ jobs:
           name: mac-app
           path: macos/build/*.dmg
           retention-days: 7
+
+  windows-app:
+    name: Windows app (${{ matrix.os }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Without flags of its own, or those of .cargo/config.toml would not count.
+      - id: install
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ''
+          cache-key: windows-app
+
+      - name: Format
+        run: cargo fmt -p pdfapp-windows --check
+
+      - name: Clippy
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo clippy -p pdfapp-windows --all-targets --quiet -- -D warnings
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo test -p pdfapp-windows --quiet
+
+      # A new machine asks about privacy on the whole screen, and would take the keyboard.
+      - name: Close the first-logon screen
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction Continue
+
+      - name: Use the app
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 8
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-app-${{ matrix.os }}
+          path: target/tmp/windows-app
+          retention-days: 7
+
+      - name: Release build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo build --release -p pdfapp-windows
+
+      # Only to know: these machines have no graphics card, and no two are the same.
+      - name: Time to start
+        shell: pwsh
+        env:
+          PDFAPP_MEASURE_LAUNCH: 1
+          PDFAPP_MEASURE_LAUNCH_FILE: launch.txt
+        run: |
+          foreach ($n in 1..5) {
+            Start-Process target/release/pdfapp-desktop.exe -Wait
+            Get-Content launch.txt
+          }
 
   licenses:
     name: Licenses
