@@ -406,6 +406,12 @@ class App(Pages):
         y = int(side["Y"]) + inside.y * scale + height // 2
         return x, y, width, height
 
+    def color(self, node):
+        """What is on the screen in the middle of an element."""
+        x, y, _, _ = self.place(node)
+        command = ["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"]
+        return tuple(subprocess.run(command, capture_output=True, check=True).stdout[:3])
+
     def resize(self, width, height):
         window = self._window_id()
         subprocess.run(

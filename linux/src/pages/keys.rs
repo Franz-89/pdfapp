@@ -1,31 +1,17 @@
-//! The keyboard among the pages. The grid itself has the arrows, with Shift and Ctrl, the space
-//! that selects, and the keys for the first page, the last and the next screen.
+//! The keys that move the selected pages. The grid itself has the arrows, with Shift and Ctrl, the
+//! space that selects, and the keys for the first page, the last and the next screen.
 
-use std::rc::Rc;
-
-use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use super::PagesView;
 
 impl PagesView {
-    pub(super) fn follow_the_keys(self: &Rc<Self>) {
-        let keys = gtk::EventControllerKey::new();
-        let this = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            let modifiers = state & gtk::accelerator_get_default_mod_mask();
-            let view = this.upgrade();
-            match view.filter(|_| modifiers == gdk::ModifierType::ALT_MASK) {
-                Some(view) => view.move_with(key),
-                None => glib::Propagation::Proceed,
-            }
-        });
-        self.grid.add_controller(keys);
-    }
-
     /// Alt with an arrow moves the selected pages, where the arrow alone would move the keyboard.
-    fn move_with(&self, key: gdk::Key) -> glib::Propagation {
-        if !self.can_arrange() {
+    /// It is the same wherever the keyboard is in the window: after a click on a button of the
+    /// panel, these keys must not do something else.
+    pub fn move_with(&self, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+        let modifiers = state & gtk::accelerator_get_default_mod_mask();
+        if modifiers != gdk::ModifierType::ALT_MASK || !self.can_arrange() {
             return glib::Propagation::Proceed;
         }
         let (row, rows) = self.rows();

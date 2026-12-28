@@ -77,6 +77,100 @@ class Pages(Case):
         self.assertTrue(app.is_shown("label", app.text("app.pages.chosen.many", 5, 5)))
         self.assertQuiet(app)
 
+    def test_the_first_keys_after_choosing_the_tool(self):
+        app = self.organize(self.make("named", "a.pdf", 4))
+        app.page(4)
+        # Without going to the pages.
+        app.key("ctrl+a")
+        app.select_settles(1, 2, 3, 4)
+        app.to_the_pages()
+        app.key("End", "ctrl+a", "Delete")
+        app.find("label", app.text("app.pages.none"))
+        app.key("ctrl+z")
+        app.settle_pages(*was(app, 1, 2, 3, 4))
+        wait("the keyboard on a page", lambda: app.page_with_keyboard() is not None)
+        app.key("End", "alt+Left")
+        app.settle_pages(*was(app, 1, 2, 4, 3))
+        self.assertQuiet(app)
+
+    def test_the_same_keys_after_a_button_of_the_panel(self):
+        app = self.organize(self.make("named", "a.pdf", 9))
+        app.click_page(2)
+        x, y, _, _ = app.place(app.button("app.pages.rotate-right"))
+        pointer("mousemove", x, y, "click", 1)
+        wait("it is turned", lambda: "90°" in app.pages()[1])
+        self.assertEqual(app.page_with_keyboard(), 2)
+        # Also when the keyboard is really there.
+        app.reach(app.button("app.pages.rotate-right"))
+        app.key("alt+Left")
+        app.select_settles(1)
+        app.key("alt+Down")
+        app.select_settles(5)
+        app.key("alt+Right")
+        app.select_settles(6)
+        self.assertTrue(app.is_shown("heading", app.text("tool.organize.name")))
+        self.assertQuiet(app)
+
+    def test_a_screen_at_a_time_and_shift_after_a_move(self):
+        app = self.organize(self.make("named", "a.pdf", 40))
+        app.to_the_pages()
+        app.key("Home", "alt+Next")
+        wait("some rows below", lambda: app.selected_pages() and app.selected_pages()[0] > 5)
+        [place] = app.selected_pages()
+        self.assertEqual(place % 4, 1, "whole rows")
+        app.key("alt+Prior")
+        app.select_settles(1)
+        app.key("alt+Right", "alt+Right")
+        app.select_settles(3)
+        # It starts from where the page is now.
+        app.key("shift+Right")
+        app.select_settles(3, 4)
+        self.assertQuiet(app)
+
+    def test_going_back_finds_the_pages_as_they_were(self):
+        app = self.organize(self.make("named", "a.pdf", 60))
+        app.to_the_pages()
+        app.key("End", "shift+Left", "ctrl+r")
+        wait("two turned", lambda: sum("90°" in name for name in app.pages()) == 2)
+        app.key("ctrl+Home")
+        for _ in range(7):
+            app.key("ctrl+Down")
+        wait("the middle in sight", lambda: app.page_with_keyboard() == 29)
+        x, y, _, _ = app.place(app.page(29))
+        app.start("organize")
+        app.result()
+        app.key("alt+Left")
+        wait("the pages", lambda: 29 in app.page_cells())
+        wait("the same place", lambda: app.place(app.page(29))[:2] == (x, y))
+        self.assertTrue(app.is_shown("label", app.text("app.pages.chosen.many", 2, 60)))
+        self.assertQuiet(app)
+
+    def test_each_place_shows_its_own_page(self):
+        app = self.organize(self.make("colors", "a.pdf", 36))
+        app.to_the_pages()
+        app.key("Home", "shift+Down", "shift+Down", "alt+End", "ctrl+Home")
+        pointer("mousemove", 2, 2)
+        order = [*range(10, 37), *range(1, 10)]
+
+        def differences():
+            wrong = {}
+            for place, node in app.page_cells().items():
+                if not app.is_in_sight(place) or app.place(node)[1] < 60:
+                    continue
+                page = order[place - 1]
+                color = tuple(round(255 * (of % 6) / 5) for of in (page, page // 6))
+                now = app.color(node)
+                if any(abs(a - b) > 6 for a, b in zip(color, now)):
+                    wrong[place] = (page, color, now)
+            return wrong
+
+        for keys in (["ctrl+Home"], ["ctrl+End"], ["ctrl+Home"]):
+            app.key(*keys)
+            place = 1 if keys == ["ctrl+Home"] else 36
+            wait("the view", lambda: app.is_in_sight(place) and app.page_with_keyboard() == place)
+            wait("each its own picture", lambda: not differences())
+        self.assertQuiet(app)
+
     def test_undo_and_redo(self):
         app = self.organize(self.make("named", "a.pdf", 6))
         app.to_the_pages()
@@ -162,6 +256,24 @@ class Pages(Case):
         app.select_settles(4)
         self.assertQuiet(app)
 
+    def test_escape_only_lets_go_of_what_is_dragged(self):
+        app = self.organize(self.make("named", "a.pdf", 8))
+        app.click_page(2)
+        x, y, _, _ = app.place(app.page(2))
+        end_x, end_y, _, _ = app.place(app.page(7))
+        drag((x, y - 20), (end_x, end_y))
+        app.key("Escape")
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, *range(1, 9)))
+        self.assertTrue(app.is_shown("heading", app.text("tool.organize.name")))
+        # The next one goes on as usual.
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, 1, 3, 4, 5, 6, 2, 7, 8))
+        app.key("Escape")
+        app.find("list", app.text("app.tools"))
+        self.assertQuiet(app)
+
     def test_dragging_near_the_edge_scrolls(self):
         app = self.organize(self.make("named", "a.pdf", 80))
         x, y, _, _ = app.place(app.page(1))
@@ -221,6 +333,12 @@ class Pages(Case):
         item = app.find("menu item", app.text("app.pages.duplicate"))
         app.press(item)
         app.settle_pages(*was(app, 1, 2, 2, 3))
+        # The keyboard is on the page of the menu, or on what the command has made.
+        wait("the keyboard on the copy", lambda: app.page_with_keyboard() == 3)
+        app.key("Left", "shift+F10")
+        app.find("menu item", app.text("app.pages.duplicate"))
+        app.key("Escape")
+        wait("the keyboard on the page", lambda: app.page_with_keyboard() == 2)
         self.assertQuiet(app)
 
     def test_a_page_that_cannot_be_drawn_is_told(self):
@@ -253,7 +371,12 @@ class Pages(Case):
         app.settle_pages(*was(app, 2, 3, 4, 5))
         self.make("named", "a.pdf", 3)
         app.leave_and_come_back()
-        # The pages of before are no longer there: it starts again from those there are.
+        # The pages of before are no longer there: it starts again from those there are, and
+        # none of them is selected.
+        app.settle_pages(*was(app, 1, 2, 3))
+        app.select_settles()
+        app.key("Delete")
+        self.assertFalse(app.can_press("app.pages.delete"))
         app.settle_pages(*was(app, 1, 2, 3))
         self.make("locked", "a.pdf", 2)
         app.leave_and_come_back()

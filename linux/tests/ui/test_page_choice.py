@@ -131,6 +131,19 @@ class Choice(Case):
             [["a1"], ["a2", "a3"], ["a4", "a5", "a6", "a7", "a8"]],
         )
 
+    def test_cutting_from_the_menu_of_a_page(self):
+        app = self.choose("split")
+        app.to_the_pages()
+        app.key("ctrl+Home", "ctrl+Right", "ctrl+Right", "ctrl+Right", "shift+F10")
+        app.press(app.find("menu item", app.text("app.pages.cut-key")))
+        self.range_is(app, "option.split.ranges", "1-3, 4-8")
+        wait("the keyboard on the page", lambda: app.page_with_keyboard() == 4)
+        x, y, _, _ = app.place(app.page(6))
+        pointer("mousemove", x, y, "click", 3)
+        app.press(app.find("menu item", app.text("app.pages.cut-key")))
+        self.range_is(app, "option.split.ranges", "1-3, 4-5, 6-8")
+        self.assertQuiet(app)
+
     def test_every_so_many_pages(self):
         app = self.choose("split", pages=5)
         # The second way of splitting.

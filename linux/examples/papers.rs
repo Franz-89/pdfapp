@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
-//!                                 locked, locked-too, restricted, damaged, broken, torn, sizes,
+//!                                 locked, locked-too, restricted, damaged, broken, torn, sizes, colors,
 //!                                 or named, whose pages have the name of the file too
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
@@ -67,6 +67,12 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             2 => report(page),
             4 => slides(page),
             _ => lease(page).size(330, 842),
+        }),
+        // Each page is all of a color of its own.
+        "colors" => document(pages, |page| {
+            let part = |of: u32| f64::from(of % 6) / 5.0;
+            let color = format!("{:.1} {:.1} 0.5 rg", part(page), part(page / 6));
+            Page::new(page.to_string()).draw(&format!("{color} 0 0 595 842 re f"))
         }),
         // The page in the middle says that it is something else: it cannot be drawn.
         "torn" => document(pages, |page| match page {

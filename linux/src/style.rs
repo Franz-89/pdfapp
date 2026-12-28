@@ -87,6 +87,8 @@ sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
 .pages .cut:hover, .pages .cut.made {{ color: var(--accent-color); }}
 .pages .cut.made image {{ background: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }}
 .actions button {{ padding: 5px 7px; font-weight: 500; }}
+.no-pages {{ padding: 8px 14px; border-radius: 9px; }}
+.no-pages:focus-visible {{ outline: 2px solid color-mix(in srgb, var(--accent-color) 55%, transparent); }}
 .pages-bar {{ padding: 4px 14px 4px 18px; min-height: 30px; }}
 .pages-bar .remove {{ min-width: 24px; min-height: 24px; padding: 0; margin-left: 4px; -gtk-icon-size: 12px; }}
 .pages-bar scale {{ padding: 4px 8px; }}

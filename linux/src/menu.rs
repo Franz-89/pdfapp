@@ -62,7 +62,7 @@ pub fn pages(lang: Lang) -> gio::Menu {
     let menu = gio::Menu::new();
     for names in [
         &["rotate-left", "rotate-right"][..],
-        &["earlier", "later", "duplicate", "insert-pages"],
+        &["pages-earlier", "pages-later", "duplicate", "insert-pages"],
         &["cut-pages", "divide-pages"],
         &["delete-pages"],
     ] {
@@ -201,8 +201,8 @@ pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
             section.add(adw::ShortcutsItem::new(title, &keys.join(" ")));
         }
         if group == Group::Pages {
-            // The grid has them: by a place, or by a row.
-            let keys = "<Alt>Left <Alt>Right <Alt>Up <Alt>Down";
+            // By a row.
+            let keys = "<Alt>Up <Alt>Down";
             section.add(adw::ShortcutsItem::new(
                 session.text("app.pages.move"),
                 keys,

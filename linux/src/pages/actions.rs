@@ -68,6 +68,8 @@ fn button(session: &Session, command: &str, icon: &str) -> gtk::Button {
     let button = gtk::Button::builder()
         .child(&content)
         .action_name(format!("win.{command}"))
+        // After a click the keyboard is still on the pages.
+        .focus_on_click(false)
         .tooltip_text(commands::tooltip(session, command))
         .build();
     button.update_property(&[Property::Label(label)]);
