@@ -17,8 +17,9 @@ use qpdf::{
 
 use crate::damage::{self, Harm};
 use crate::run::{Produced, RunCx, Tool};
-use crate::{document, open, save};
+use crate::{document, images, open, save};
 
+mod boxes;
 mod fonts;
 
 /// Object numbers above this are not looked at: a damaged file can claim any number.
@@ -107,41 +108,60 @@ fn as_it_is(cx: &RunCx, bytes: &[u8]) -> Result<Option<(QPdf, u32, bool)>, PdfEr
         Err(error) if is_about_password(&error) => return Err(error),
         Err(_) => return Ok(None),
     };
-    let missing = lists_missing_pages(&pdf);
+    let (missing, listed) = read_tree(&pdf);
     let Ok(pages @ 1..) = pdf.get_num_pages() else {
         return Ok(None);
     };
+    if pdf.more_warnings() {
+        // qpdf makes up a size for the pages that have none: a better one is chosen here.
+        let made_up = damage::pages_without_box(cx.input());
+        for page in &listed {
+            if made_up.contains(&(page.get_id(), page.get_generation())) {
+                QPdfDictionary::from(page.clone()).remove("/MediaBox");
+            }
+        }
+        boxes::restore(&pdf, &listed);
+    }
     // Reads every object, so that the damage in them is noticed too. What it cannot read does
     // not stop the rest from being saved.
     let failed = missing || pdf.check_pdf().is_err();
     Ok(Some((pdf, pages, failed)))
 }
 
-/// Whether the page tree lists something that is not there: qpdf drops such a page without a
-/// word. Call it before reading the pages, which tidies the tree.
-fn lists_missing_pages(pdf: &QPdf) -> bool {
-    let mut nodes: Vec<QPdfDictionary> = pdf
+/// Whether the page tree lists something that is not there, and its pages in order. qpdf
+/// drops a missing page without a word. Call it before reading the pages, which tidies the
+/// tree.
+fn read_tree(pdf: &QPdf) -> (bool, Vec<QPdfObject>) {
+    let mut left: Vec<QPdfObject> = pdf
         .get_root()
         .and_then(|root| root.get("/Pages"))
-        .and_then(document::dict)
         .into_iter()
         .collect();
+    let mut missing = false;
+    let mut pages = Vec::new();
     let mut seen = BTreeSet::new();
-    while let Some(node) = nodes.pop() {
-        let kids = node.get("/Kids").and_then(document::array);
-        for kid in kids.iter().flat_map(QPdfArray::iter) {
-            let id = (kid.get_id(), kid.get_generation());
-            match document::dict(kid) {
-                Some(kid) if id.0 == 0 || seen.insert(id) => nodes.push(kid),
-                Some(_) => {}
-                None => return true,
+    while let Some(node) = left.pop() {
+        let id = (node.get_id(), node.get_generation());
+        let Some(dictionary) = document::dict(node.clone()) else {
+            missing = true;
+            continue;
+        };
+        if id.0 != 0 && !seen.insert(id) {
+            continue;
+        }
+        match dictionary.get("/Kids").and_then(document::array) {
+            Some(kids) => {
+                let kids: Vec<_> = kids.iter().collect();
+                left.extend(kids.into_iter().rev());
             }
+            None if kind(&dictionary).as_deref() != Some("/Pages") => pages.push(node),
+            None => {}
         }
         if seen.len() > MAX_OBJECT as usize {
             break;
         }
     }
-    false
+    (missing, pages)
 }
 
 /// qpdf copies compressed streams without decompressing them, so a damaged one goes unnoticed
@@ -151,10 +171,27 @@ fn has_unreadable_streams(pdf: &QPdf, last_object: u32) -> bool {
         .filter_map(|number| pdf.get_object_by_id(number, 0))
         .filter(|object| object.get_type() == QPdfObjectType::Stream)
         .any(|object| {
-            QPdfStream::from(object)
-                .get_data(StreamDecodeLevel::Generalized)
-                .is_err()
+            let stream = QPdfStream::from(object);
+            is_cut_jpeg(&stream) || stream.get_data(StreamDecodeLevel::Generalized).is_err()
         })
+}
+
+/// A photograph whose headers or end are gone. Damage in the middle of its pixels cannot be
+/// told apart from a picture.
+fn is_cut_jpeg(stream: &QPdfStream) -> bool {
+    let filter = stream.get_dictionary().get("/Filter");
+    let filter = match filter {
+        Some(list) if list.get_type() == QPdfObjectType::Array => {
+            let list = QPdfArray::from(list);
+            list.get(0).filter(|_| list.len() == 1)
+        }
+        name => name,
+    };
+    filter.is_some_and(|name| {
+        name.get_type() == QPdfObjectType::Name && name.as_name() == "/DCTDecode"
+    }) && stream
+        .get_data(StreamDecodeLevel::None)
+        .is_ok_and(|data| images::jpeg_is_cut(&data))
 }
 
 /// Takes away the text that can no longer be shown as it was, then counts the pages that
@@ -208,9 +245,12 @@ fn salvage(cx: &RunCx, bytes: Vec<u8>) -> Result<(QPdf, u32), PdfError> {
     if found.is_empty() {
         return Err(nothing());
     }
+    for page in &found {
+        keep_inherited(page);
+    }
+    boxes::restore(&pdf, &found);
     let mut count = 0;
     for page in found {
-        keep_inherited(&pdf, &page);
         if pdf.add_page(&page, false).is_ok() {
             count += 1;
         }
@@ -520,7 +560,7 @@ fn walk(
 }
 
 /// Copies into the page what it took from its parents, before it gets new ones.
-fn keep_inherited(pdf: &QPdf, page: &QPdfObject) {
+fn keep_inherited(page: &QPdfObject) {
     let page: QPdfDictionary = page.clone().into();
     for key in ["/Resources", "/MediaBox", "/CropBox", "/Rotate"] {
         if page.get(key).is_none()
@@ -528,11 +568,6 @@ fn keep_inherited(pdf: &QPdf, page: &QPdfObject) {
         {
             page.set(key, value);
         }
-    }
-    if page.get("/MediaBox").is_none()
-        && let Ok(a4) = pdf.parse_object("[0 0 595 842]")
-    {
-        page.set("/MediaBox", a4);
     }
 }
 

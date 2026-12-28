@@ -70,29 +70,35 @@ impl<'a> Cleaner<'a> {
         if let Some(content) = cleaned.0.changed {
             page.set("/Contents", self.pdf.new_stream(content));
         }
+        let mut annotated = false;
         let annotations = page.get("/Annots").and_then(document::array);
         for annotation in annotations.iter().flat_map(QPdfArray::iter) {
-            let normal = document::dict(annotation)
-                .and_then(|a| a.get("/AP").and_then(document::dict))
+            let Some(annotation) = document::dict(annotation) else {
+                continue;
+            };
+            // Hidden, or only for printing.
+            let flags = annotation.get("/F").and_then(document::number);
+            let shown = flags.unwrap_or(0.0) as i64 & (2 | 32) == 0;
+            let normal = annotation
+                .get("/AP")
+                .and_then(document::dict)
                 .and_then(|appearance| appearance.get("/N"));
-            match normal {
+            let forms = match normal {
                 // One appearance for each state of a button.
                 Some(states) if states.get_type() == QPdfObjectType::Dictionary => {
                     let states = QPdfDictionary::from(states);
-                    for state in states.keys() {
-                        if let Some(form) = states.get(&state) {
-                            self.form(form, None, 1);
-                        }
-                    }
+                    let keys = states.keys();
+                    keys.iter().filter_map(|key| states.get(key)).collect()
                 }
-                Some(form) => {
-                    self.form(form, None, 1);
-                }
-                None => {}
+                form => form.into_iter().collect::<Vec<_>>(),
+            };
+            for form in forms {
+                let (_, visible) = self.form(form, None, 1);
+                annotated |= visible && shown;
             }
         }
         // A stream that is damaged half way is still drawn up to there.
-        cleaned.0.visible || (!changed && (cleaned.0.painted || damaged))
+        cleaned.0.visible || annotated || (!changed && (cleaned.0.painted || damaged))
     }
 
     /// Cleans a form in place. Tells whether something was taken from it and whether there is
@@ -316,6 +322,7 @@ impl<'a> Cleaner<'a> {
                 }
             }
             Some("/Type1" | "/MMType1" | "/TrueType") => {
+                let embedded = names_a_program(&font);
                 if has_program(&font) {
                     return Usable::Whole;
                 }
@@ -325,7 +332,23 @@ impl<'a> Cleaner<'a> {
                 if matches!(plain, "/Symbol" | "/ZapfDingbats") {
                     return Usable::Whole;
                 }
-                let usable = codes(font.get("/Encoding"), is_standard_font(plain));
+                let encoding = font.get("/Encoding");
+                // Not in the file to begin with, with no encoding of its own and made of
+                // Latin letters: the standard says what its codes are.
+                if encoding.is_none()
+                    && !subset
+                    && !embedded
+                    && !is_standard_font(plain)
+                    && is_nonsymbolic(&font)
+                {
+                    return if name_of("/Subtype").as_deref() == Some("/TrueType") {
+                        // Programs differ on what is beyond ASCII.
+                        ascii_only()
+                    } else {
+                        Usable::Whole
+                    };
+                }
+                let usable = codes(encoding, is_standard_font(plain));
                 self.lost |= !matches!(usable, Usable::Whole);
                 usable
             }
@@ -335,6 +358,33 @@ impl<'a> Cleaner<'a> {
             }
         }
     }
+}
+
+fn names_a_program(font: &QPdfDictionary) -> bool {
+    font.get("/FontDescriptor")
+        .and_then(document::dict)
+        .is_some_and(|descriptor| {
+            ["/FontFile", "/FontFile2", "/FontFile3"]
+                .iter()
+                .any(|key| descriptor.has(key))
+        })
+}
+
+/// The flags of the font say that it has the usual Latin characters and nothing else.
+fn is_nonsymbolic(font: &QPdfDictionary) -> bool {
+    const SYMBOLIC: i64 = 1 << 2;
+    const NONSYMBOLIC: i64 = 1 << 5;
+    font.get("/FontDescriptor")
+        .and_then(document::dict)
+        .and_then(|descriptor| descriptor.get("/Flags"))
+        .and_then(document::number)
+        .is_some_and(|flags| flags as i64 & (SYMBOLIC | NONSYMBOLIC) == NONSYMBOLIC)
+}
+
+fn ascii_only() -> Usable {
+    Usable::Codes(Box::new(std::array::from_fn(|code| {
+        (32..127).contains(&code).then(|| vec![code as u8])
+    })))
 }
 
 /// What the codes of a simple font without its program mean.
@@ -489,7 +539,7 @@ fn is_form(object: &QPdfObject) -> bool {
 
 /// The decoded content streams of a page, one after the other, and whether one of them
 /// cannot be decoded.
-fn content_of(page: &QPdfDictionary) -> (Vec<u8>, bool) {
+pub(super) fn content_of(page: &QPdfDictionary) -> (Vec<u8>, bool) {
     let streams = match page.get("/Contents") {
         Some(contents) if contents.get_type() == QPdfObjectType::Array => {
             QPdfArray::from(contents).iter().collect()
@@ -514,14 +564,14 @@ fn content_of(page: &QPdfDictionary) -> (Vec<u8>, bool) {
 }
 
 /// An operator with its operands, as places in the content.
-struct Command {
-    whole: Range<usize>,
-    operator: Range<usize>,
-    operands: Vec<Range<usize>>,
+pub(super) struct Command {
+    pub(super) whole: Range<usize>,
+    pub(super) operator: Range<usize>,
+    pub(super) operands: Vec<Range<usize>>,
 }
 
 /// The commands, and up to where the content could be read.
-fn commands(content: &[u8]) -> (Vec<Command>, usize) {
+pub(super) fn commands(content: &[u8]) -> (Vec<Command>, usize) {
     let mut found = Vec::new();
     let mut operands: Vec<Range<usize>> = Vec::new();
     // Where each open array or dictionary started.

@@ -67,6 +67,20 @@ pub(crate) fn examine(input: &InputFile, pdf: &QPdf) -> Harm {
     }
 }
 
+/// The pages to which qpdf gave a Letter size because they had none, by object number and
+/// generation.
+pub(crate) fn pages_without_box(input: &InputFile) -> Vec<(u32, u32)> {
+    warnings(input, Depth::Pages)
+        .iter()
+        .filter(|warning| warning.contains("MediaBox is undefined"))
+        .filter_map(|warning| {
+            let (_, object) = warning.rsplit_once(", object ")?;
+            let mut words = object.split_ascii_whitespace();
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
 fn is_serious(warnings: &[String]) -> bool {
     let any = |text: &str| warnings.iter().any(|warning| warning.contains(text));
     let reconstructed = SERIOUS[0];
