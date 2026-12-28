@@ -54,6 +54,10 @@ impl Service for Engine {
             .into_iter()
             .next()
             .and_then(|count| count.parse().ok());
+        // Another program can write it again with other pages: "count:7".
+        let written = std::fs::read_to_string(&file.path).unwrap_or_default();
+        let written = written.strip_prefix("count:");
+        let count = written.and_then(|count| count.parse().ok()).or(count);
         Ok(DocInfo {
             pages: vec![PageSize { width, height }; count.unwrap_or(3)],
             encrypted: name.starts_with("locked"),

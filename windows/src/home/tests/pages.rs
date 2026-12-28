@@ -8,46 +8,46 @@ use crate::ui::{Moved, Point, point};
 
 impl Window {
     /// The numbers that the pages had in their files, in the order of now.
-    fn order(&self) -> Vec<u32> {
+    pub fn order(&self) -> Vec<u32> {
         let tiles = self.home.desk.page_tiles().into_iter();
         tiles.map(|tile| tile.page + 1).collect()
     }
 
     /// Where the selected pages are, from 1.
-    fn chosen(&self) -> Vec<usize> {
+    pub fn chosen(&self) -> Vec<usize> {
         let selected = self.view.chosen_ids(&PAGES.into());
         let places = selected.iter().map(|id| self.view.place_in_grid(id));
         places.map(|place| place.unwrap().1 + 1).collect()
     }
 
     /// Where the page with the keyboard is, from 1.
-    fn page_with_keyboard(&self) -> Option<usize> {
+    pub fn page_with_keyboard(&self) -> Option<usize> {
         let (grid, at) = self.view.place_in_grid(self.view.focus()?)?;
         (grid.as_str() == PAGES).then_some(at + 1)
     }
 
-    fn page(&self, number: usize) -> &str {
+    pub fn page(&self, number: usize) -> &str {
         self.element_of(number).name()
     }
 
-    fn element_of(&self, number: usize) -> &Element {
+    pub fn element_of(&self, number: usize) -> &Element {
         let id = self.home.pages_key(number - 1);
         self.element(id.as_str()).expect("a page in sight")
     }
 
-    fn middle_of(&self, number: usize) -> Point {
+    pub fn middle_of(&self, number: usize) -> Point {
         let id = self.home.pages_key(number - 1);
         self.view.item(&id).unwrap().rect.center()
     }
 
-    fn click_page(&mut self, number: usize, held: Held) {
+    pub fn click_page(&mut self, number: usize, held: Held) {
         let at = self.middle_of(number);
         self.view.pointer_down(at, held);
         self.view.pointer_up(at, held);
         self.settle();
     }
 
-    fn range(&self) -> String {
+    pub fn range(&self) -> String {
         let options = self.home.desk.options();
         let range = options
             .iter()
@@ -58,31 +58,31 @@ impl Window {
         }
     }
 
-    fn is_said(&self, words: &str) -> bool {
+    pub fn is_said(&self, words: &str) -> bool {
         let is_it = |task: &Task| matches!(task, Task::Say(said) if said == words);
         self.tasks.iter().any(is_it)
     }
 }
 
 impl Home {
-    fn pages_key(&self, place: usize) -> Id {
+    pub fn pages_key(&self, place: usize) -> Id {
         let tile = self.desk.page_tiles()[place];
         Id::of_cell(&PAGES.into(), tile.id.0)
     }
 }
 
 /// Some texts are not the same on every system.
-fn text(key: &str) -> &'static str {
+pub fn text(key: &str) -> &'static str {
     texts::get(Lang::En, key)
 }
 
 /// With the keyboard on the button, as after a click.
-fn use_button(window: &mut Window, id: &str) {
+pub fn use_button(window: &mut Window, id: &str) {
     window.view.set_focus(&id.into());
     window.press(id);
 }
 
-fn organize(name: &str) -> Window {
+pub fn organize(name: &str) -> Window {
     let mut window = Window::new(&[name]);
     use_button(&mut window, "tool.organize");
     window
@@ -242,99 +242,6 @@ fn without_pages_there_is_nothing_to_save() {
 }
 
 #[test]
-fn the_range_and_the_pages_are_the_same_thing() {
-    let mut window = Window::new(&["9 a.pdf"]);
-    window.press("tool.extract");
-    window.does(Event::Edited("option.pages".into(), "2-3, 5".into()));
-    assert_eq!(window.chosen(), [2, 3, 5]);
-    assert_eq!(
-        window.name("pages.count"),
-        "3 of 9 pages selected · 9 a.pdf"
-    );
-    window.click_page(4, CTRL);
-    assert_eq!(window.range(), "2-5");
-    window.click_page(7, NONE);
-    window.click_page(9, SHIFT);
-    assert_eq!(window.range(), "7-9");
-    // What is wrong chooses nothing, and stays to be corrected.
-    window.does(Event::Edited("option.pages".into(), "4, 99".into()));
-    assert_eq!((window.chosen(), window.range()), (vec![], "4, 99".into()));
-    window.pressing(ShortcutKey::Letter('A'), CTRL);
-    assert_eq!(window.range(), "1-9");
-    // They cannot be moved.
-    window.pressing(ShortcutKey::Right, ALT_SHIFT);
-    assert_eq!(window.order(), (1..=9).collect::<Vec<_>>());
-    window.press("pages.remove-file");
-    assert!(window.files().is_empty());
-}
-
-#[test]
-fn the_pages_turn_as_they_will_be() {
-    let mut window = Window::new(&["3 a.pdf"]);
-    window.press("tool.rotate");
-    let angles = |window: &Window| {
-        [1, 2, 3].map(|number| match window.element_of(number).content() {
-            Content::Page(page) => page.sheet.angle,
-            _ => panic!("a page"),
-        })
-    };
-    assert_eq!(angles(&window), [90, 90, 90]);
-    window.click_page(2, NONE);
-    window.press("option.angle.180");
-    assert_eq!(angles(&window), [0, 180, 0]);
-    assert_eq!(window.page(2), "Page 2, rotated by 180°");
-}
-
-#[test]
-fn a_document_is_cut_between_two_pages() {
-    let mut window = Window::new(&["6 a.pdf"]);
-    window.press("tool.split");
-    assert_eq!(window.name("page.cut.3"), "Cut here");
-    window.press("page.cut.3");
-    assert_eq!(window.range(), "1-3, 4-6");
-    assert_eq!(window.name("page.cut.3"), "Join here");
-    assert_eq!(window.page(4), "Page 4, File 2");
-    // With the keyboard: the arrows only move it, or they would change the files.
-    window.view.set_focus(&window.home.pages_key(3));
-    window.key(Key::Right);
-    assert_eq!(window.range(), "1-3, 4-6");
-    window.pressing(ShortcutKey::Letter('X'), CTRL);
-    assert_eq!(window.range(), "1-3, 4, 5-6");
-    assert!(window.is_said("Page 5, File 3"));
-    window.pressing(ShortcutKey::Letter('X'), CTRL);
-    assert_eq!(window.range(), "1-3, 4-6");
-    window.key(Key::Space);
-    assert_eq!(window.range(), "1-3, 4, 6");
-    assert_eq!(window.page(5), "Page 5, not in the result");
-    // Every so many pages: the parts are seen, and nothing can be cut.
-    window.press("option.mode.every");
-    window.does(Event::Edited("option.every".into(), "4".into()));
-    assert_eq!(window.page(5), "Page 5, File 2");
-    let cut = window.element("page.cut.4").unwrap();
-    assert!(!cut.is_enabled());
-    assert!(!window.has("page.cut.3"));
-    assert_eq!(window.name("pages.count"), "6 pages · 6 a.pdf");
-}
-
-#[test]
-fn a_file_is_made_of_the_selected_pages() {
-    let mut window = Window::new(&["6 a.pdf"]);
-    window.press("tool.split");
-    window.click_page(3, NONE);
-    window.click_page(4, SHIFT);
-    window.does(Event::MenuAsked(
-        Some(window.home.pages_key(3)),
-        MenuPlace::Pointer,
-    ));
-    let menu = window.menu();
-    let names: Vec<&str> = menu.iter().map(|(_, name, _)| name.as_str()).collect();
-    let expected = ["app.pages.cut-key", "app.pages.divide"].map(text);
-    assert_eq!(names, expected);
-    window.does(Event::MenuPicked(menu[1].0));
-    assert_eq!(window.range(), "1-2, 3-4, 5-6");
-}
-
-#[test]
 fn the_menu_of_the_pages_does_what_it_says() {
     let mut window = organize("3 a.pdf");
     let at = window.middle_of(2);
@@ -423,29 +330,6 @@ fn another_document_has_nothing_of_the_one_before() {
 }
 
 #[test]
-fn the_menu_of_a_page_changes_no_choice_and_cuts_there() {
-    let mut window = Window::new(&["6 a.pdf"]);
-    use_button(&mut window, "tool.split");
-    window.does(Event::Edited("option.ranges".into(), "1-2, 3-5".into()));
-    // Not one of those chosen, and then one of them.
-    for (number, range, said) in [
-        // Why nothing happened is said.
-        (6, "1-2, 3-5", "Page 6, not in the result"),
-        (5, "1-2, 3-4, 5", "Page 5, File 3"),
-    ] {
-        let at = window.middle_of(number);
-        window.view.menu_at(at);
-        window.settle();
-        assert_eq!(window.range(), "1-2, 3-5");
-        let cut = window.menu()[0].clone();
-        assert_eq!(cut.1, text("app.pages.cut-key"));
-        window.does(Event::MenuPicked(cut.0));
-        assert_eq!(window.range(), range);
-        assert!(window.is_said(said), "{said}");
-    }
-}
-
-#[test]
 fn the_keyboard_is_on_the_pages_however_the_tool_is_chosen() {
     let mut window = Window::new(&["6 a.pdf"]);
     window.view.set_focus(&"search".into());
@@ -528,4 +412,76 @@ fn space_on_a_page_right_after_a_change() {
     window.pressing(ShortcutKey::Letter('Z'), CTRL);
     window.key_at_once(Key::Space, NONE);
     assert_eq!(window.chosen(), [1]);
+}
+
+#[test]
+fn a_page_has_nothing_to_open() {
+    for tool in ["organize", "extract", "rotate", "split"] {
+        let mut window = Window::new(&["6 a.pdf"]);
+        use_button(&mut window, &format!("tool.{tool}"));
+        window.tasks.clear();
+        for number in 1..=4 {
+            let id = window.home.pages_key(number - 1);
+            window.view.set_focus(&id);
+            window.key(Key::Enter);
+            window.does(Event::Opened(id));
+        }
+        let opens = |task: &Task| matches!(task, Task::Open(_));
+        assert!(!window.tasks.iter().any(opens), "{tool}");
+    }
+}
+
+#[test]
+fn the_keys_move_the_pages_by_a_page_a_row_and_a_screen() {
+    let mut window = organize("90 a.pdf");
+    let step = |window: &Window, key| window.home.step_of(key).unwrap() as usize;
+    let row = step(&window, ShortcutKey::Down);
+    let screen = step(&window, ShortcutKey::PageDown);
+    assert!(row > 1 && screen > row);
+    window.click_page(1, NONE);
+    let mut place = 1;
+    for (key, to) in [
+        (ShortcutKey::Down, 1 + row),
+        (ShortcutKey::Right, 2 + row),
+        (ShortcutKey::Up, 2),
+        (ShortcutKey::PageDown, 2 + screen),
+        (ShortcutKey::Left, 1 + screen),
+        (ShortcutKey::PageUp, 1),
+        (ShortcutKey::End, 90),
+        (ShortcutKey::Up, 90 - row),
+        (ShortcutKey::Home, 1),
+    ] {
+        window.pressing(key, ALT_SHIFT);
+        assert_eq!(window.chosen(), [to], "{key:?} from {place}");
+        assert_eq!(window.order()[to - 1], 1);
+        place = to;
+    }
+}
+
+#[test]
+fn a_document_that_changes_ends_what_was_being_dragged() {
+    let mut window = organize("8 a.pdf");
+    window.click_page(1, NONE);
+    window.pressing(ShortcutKey::Delete, NONE);
+    let (from, to) = (window.middle_of(1), window.middle_of(4));
+    window.view.pointer_down(from, NONE);
+    window.settle();
+    window.view.pointer_moved(point(to.x + 30.0, to.y), NONE);
+    window.settle();
+    assert!(window.view.is_dragging());
+    std::fs::write(window.folder.path().join("8 a.pdf"), "count:7").unwrap();
+    window.does(Event::CameToFront);
+    assert!(!window.view.is_dragging());
+    window.view.pointer_up(to, NONE);
+    window.settle();
+    assert_eq!(window.order(), [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn after_a_click_the_keyboard_answers_at_once() {
+    let mut window = organize("6 a.pdf");
+    assert!(window.view.is_sudden(), "it has just come here by itself");
+    window.click_page(3, NONE);
+    window.key_at_once(Key::Space, CTRL);
+    assert!(window.chosen().is_empty());
 }

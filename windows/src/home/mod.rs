@@ -35,7 +35,7 @@ use pdfapp_desk::{
 
 use crate::ui::{
     App, DropKind, Ending, Event, Id, Keys, Length, MenuPlace, Node, Room, Shortcut, ShortcutKey,
-    Sight, Size, Surface, Task, size,
+    Sight, Size, Surface, Sweep, Task, size,
 };
 use commands::Command;
 use dialogs::Dialog;
@@ -434,6 +434,11 @@ impl App for Home {
             Event::Picked(..) => {}
             Event::Chosen(grid, keys) if grid.as_str() == PAGES => self.pages_chosen(keys),
             Event::Chosen(_, keys) => self.selected = Rc::new(keys),
+            Event::Swept(grid, sweep) if grid.as_str() == PAGES => self.pages_swept(sweep),
+            Event::Swept(_, Sweep::Goes(keys) | Sweep::GivenUp(keys)) => {
+                self.selected = Rc::new(keys);
+            }
+            Event::Swept(_, Sweep::Ends) => {}
             Event::Opened(id) => self.opened(&id),
             Event::Moved(grid, moved) if grid.as_str() == PAGES => self.pages_moved(&moved),
             Event::Moved(_, moved) => {

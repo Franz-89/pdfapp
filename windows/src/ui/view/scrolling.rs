@@ -1,6 +1,6 @@
 //! How far down each scroll area is, and the bars that show it.
 
-use super::pointer::Drag;
+use super::dragging::Drag;
 use super::{Change, Key, View};
 use crate::ui::app::Event;
 use crate::ui::element::{Element, Id};
@@ -156,6 +156,11 @@ impl View {
         self.scroll_to(grid, 0.0);
         self.last_in.remove(grid);
         self.anchors.remove(grid);
+        // What was being dragged is no longer there.
+        if self.drag.as_ref().is_some_and(|drag| drag.area() == grid) {
+            self.drag = None;
+            self.redraw = true;
+        }
         // Assistive programs find other elements too.
         self.numbers.remove(grid);
         self.number_elements();

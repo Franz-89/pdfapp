@@ -66,7 +66,7 @@ impl Home {
                 } else {
                     Dragging::Nothing
                 },
-                arrows_select: true,
+                plain_selects: true,
             };
             children.push(Node::grid(FILES, self.text("app.desk"), grid));
         }
@@ -302,7 +302,9 @@ impl Home {
     }
 
     pub(super) fn opened(&mut self, id: &Id) {
-        let Some((_, key)) = id.as_cell() else {
+        // The key of a page is not that of a file, and a page has nothing to open.
+        let cell = id.as_cell().filter(|(grid, _)| grid.as_str() == FILES);
+        let Some((_, key)) = cell else {
             return;
         };
         let Some(file) = self.desk.file(FileId(key)) else {

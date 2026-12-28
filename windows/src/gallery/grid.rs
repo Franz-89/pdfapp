@@ -10,7 +10,7 @@ use pdfapp_desk::PageLayout;
 
 use crate::ui::{
     App, Dragging, Event, Grid, Id, Keys, Length, Moved, Node, Page, Shared, Sheet, Sheets,
-    Surface, TextStyle,
+    Surface, Sweep, TextStyle,
 };
 
 const COUNT: u32 = 5000;
@@ -73,7 +73,7 @@ impl App for GridGallery {
                 has_details: true,
             },
             dragging: Dragging::Moves,
-            arrows_select: true,
+            plain_selects: true,
         };
         let count = self.selected.len().to_string();
         Node::column(vec![
@@ -108,7 +108,9 @@ impl App for GridGallery {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Chosen(_, keys) => self.selected = Rc::new(keys),
+            Event::Chosen(_, keys) | Event::Swept(_, Sweep::Goes(keys) | Sweep::GivenUp(keys)) => {
+                self.selected = Rc::new(keys);
+            }
             Event::Zoomed(_, steps) => {
                 let widths = PageLayout::WIDTHS;
                 let width = self.width.saturating_add_signed((steps * 12.0) as i32);

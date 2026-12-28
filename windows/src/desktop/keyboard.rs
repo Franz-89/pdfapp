@@ -66,7 +66,7 @@ impl Shell {
             in_field,
         };
         if key == ShortcutKey::Escape && self.view.borrow_mut().pointer_cancelled() {
-            self.apply();
+            self.settle();
             return true;
         }
         let takes = self.app.borrow().takes(shortcut);

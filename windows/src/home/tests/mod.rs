@@ -1,6 +1,7 @@
 //! What a person does in the window.
 
 mod bench;
+mod choosing;
 mod pages;
 
 use std::path::PathBuf;

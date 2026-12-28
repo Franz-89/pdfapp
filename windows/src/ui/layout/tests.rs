@@ -216,7 +216,7 @@ fn a_grid_makes_only_what_can_be_seen() {
         selected: Default::default(),
         sheets: Sheets::Fit { aspect: 1.25 },
         dragging: Dragging::Nothing,
-        arrows_select: true,
+        plain_selects: true,
     };
     let root = || Node::grid("g", "Files", grid.clone());
     let items = place(root(), 640.0, 560.0);
@@ -315,7 +315,7 @@ fn a_cut_is_between_a_page_and_the_one_before() {
             has_details: true,
         },
         dragging: Dragging::Selects,
-        arrows_select: false,
+        plain_selects: false,
     };
     let asks = Asks {
         measure: &mut Typewriter,

@@ -54,9 +54,9 @@ pub struct Grid {
     pub selected: Rc<BTreeSet<u32>>,
     pub sheets: Sheets,
     pub dragging: Dragging,
-    /// An arrow alone selects where it goes. Otherwise it only moves the keyboard, and the space
-    /// bar adds and takes away.
-    pub arrows_select: bool,
+    /// A click and an arrow, without other keys, select where they go. Otherwise they only move the
+    /// keyboard, a click beside changes nothing, and the space bar adds and takes away.
+    pub plain_selects: bool,
 }
 
 /// How large the sheets are.
@@ -100,7 +100,7 @@ impl PartialEq for Grid {
             && self.selected == other.selected
             && self.sheets == other.sheets
             && self.dragging == other.dragging
-            && self.arrows_select == other.arrows_select
+            && self.plain_selects == other.plain_selects
     }
 }
 
@@ -348,7 +348,7 @@ mod tests {
             selected: Rc::default(),
             sheets,
             dragging: Dragging::Moves,
-            arrows_select: true,
+            plain_selects: true,
         }
     }
 

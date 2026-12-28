@@ -1,6 +1,6 @@
 //! The sliders: where the pointer and the keys take them. The app decides whether they stay there.
 
-use super::pointer::Drag;
+use super::dragging::Drag;
 use super::{Key, View};
 use crate::ui::app::Event;
 use crate::ui::element::{Element, Id, Slider};

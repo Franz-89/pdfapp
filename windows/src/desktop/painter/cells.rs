@@ -230,12 +230,7 @@ impl Canvas<'_> {
     fn carried(&mut self, carried: &Carried) -> Result<()> {
         const SIDE: f32 = 76.0;
         let &Carried { keys, at, .. } = carried;
-        let view = self.scene.view;
-        let sheets = keys.iter().filter_map(|key| {
-            let element = view.element(&Id::of_cell(carried.grid, *key))?;
-            element.as_sheet().cloned()
-        });
-        let sheet = sheets.into_iter().next().unwrap_or(Sheet {
+        let sheet = carried.sheet.cloned().unwrap_or(Sheet {
             height_for_width: 1.4,
             angle: 0,
             picture: None,

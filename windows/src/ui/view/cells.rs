@@ -53,7 +53,7 @@ impl View {
         self.place_in_grid(id).is_some_and(|(of, _)| of == *grid)
     }
 
-    fn grid(&self, id: &Id) -> Option<&Grid> {
+    pub(super) fn grid(&self, id: &Id) -> Option<&Grid> {
         self.element(id)?.as_grid()
     }
 
@@ -234,7 +234,7 @@ impl View {
             self.choose_until(&grid, key, held.ctrl);
         } else if !held.ctrl {
             self.anchors.insert(grid.clone(), key);
-            if self.grid(&grid).is_some_and(|grid| grid.arrows_select) {
+            if self.grid(&grid).is_some_and(|grid| grid.plain_selects) {
                 self.choose(&grid, [key].into());
             }
         }
@@ -249,7 +249,7 @@ impl View {
         self.redraw = true;
         let grid = self.focus_in_grid();
         let adds = held.ctrl
-            || grid.is_some_and(|(id, _)| self.grid(&id).is_some_and(|grid| !grid.arrows_select));
+            || grid.is_some_and(|(id, _)| self.grid(&id).is_some_and(|grid| !grid.plain_selects));
         if key == Key::Enter {
             self.events.push(Event::Opened(id));
         } else if held.shift {

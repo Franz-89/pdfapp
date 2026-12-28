@@ -18,7 +18,7 @@ pub mod view;
 
 pub use app::{
     App, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Room, Shortcut, ShortcutKey,
-    Sight, Task,
+    Sight, Sweep, Task,
 };
 pub use element::{
     Button, ButtonKind, Cell, Content, Element, Id, Look, Mood, Page, Picture, Role, Shared, Sheet,

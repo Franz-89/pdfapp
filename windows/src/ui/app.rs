@@ -30,6 +30,8 @@ pub enum Event {
     Picked(Id, usize),
     /// These, by their keys, are now the ones selected in a grid.
     Chosen(Id, BTreeSet<u32>),
+    /// The same while a rectangle goes over them, as one thing done by the person.
+    Swept(Id, Sweep),
     /// Enter or a double click on something in a grid.
     Opened(Id),
     /// Some things of a grid were dragged.
@@ -60,6 +62,17 @@ pub enum Event {
     TimeIsUp,
     /// The window came to the front.
     CameToFront,
+}
+
+/// What a rectangle that selects does, from when the button of the mouse goes down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sweep {
+    /// These are now the ones selected.
+    Goes(BTreeSet<u32>),
+    /// The button went up: they stay selected.
+    Ends,
+    /// The person gave up: these were selected before.
+    GivenUp(BTreeSet<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

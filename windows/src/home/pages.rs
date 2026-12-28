@@ -18,7 +18,7 @@ use super::commands::Command;
 use super::desk::paper;
 use crate::ui::{
     Align, ButtonKind, Dragging, Grid, Icon, Id, Keys, Length, Mood, Moved, Node, Page, Picture,
-    Shared, Sheets, ShortcutKey, Sight, Slider, Slot, Surface, Task, TextStyle,
+    Shared, Sheets, ShortcutKey, Sight, Slider, Slot, Surface, Sweep, Task, TextStyle,
 };
 
 /// The grid with the pages.
@@ -186,7 +186,7 @@ impl Home {
             },
             // The pages of each file are seen, and not which are selected: an arrow would change
             // them in secret.
-            arrows_select: !splits,
+            plain_selects: !splits,
         };
         let grid = Node::grid(PAGES, self.text("app.group.pages"), grid);
         // After a job the keyboard goes back to the button that started it.
@@ -386,6 +386,17 @@ impl Home {
         } else {
             self.desk
                 .select_pages(keys.into_iter().map(PageId).collect());
+        }
+        self.follow_the_selection();
+    }
+
+    pub(super) fn pages_swept(&mut self, sweep: Sweep) {
+        let chooses = self.desk.page_chooser().is_some();
+        match sweep {
+            Sweep::Goes(keys) if chooses => self.desk.sweep_pages(|pages| pages.choose(&keys)),
+            Sweep::GivenUp(_) if chooses => self.desk.give_up_sweep(),
+            Sweep::Goes(keys) | Sweep::GivenUp(keys) => return self.pages_chosen(keys),
+            Sweep::Ends => self.desk.end_sweep(),
         }
         self.follow_the_selection();
     }

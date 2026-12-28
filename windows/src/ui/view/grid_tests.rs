@@ -10,7 +10,7 @@ use super::super::grid::{Dragging, Grid, Keys, Sheets};
 use super::super::icons::Icon;
 use super::super::layout::tests::Typewriter;
 use super::super::node::{Align, Length, Node, Slot};
-use super::super::{MenuPlace, Moved, Surface};
+use super::super::{MenuPlace, Moved, Surface, Sweep};
 use super::*;
 
 pub struct Shelf {
@@ -18,7 +18,7 @@ pub struct Shelf {
     pub selected: Rc<BTreeSet<u32>>,
     pub sheets: Sheets,
     pub dragging: Dragging,
-    pub arrows_select: bool,
+    pub plain_selects: bool,
     pub question: bool,
     pub made: Counter<usize>,
 }
@@ -34,7 +34,7 @@ impl App for Shelf {
             selected: Rc::clone(&self.selected),
             sheets: self.sheets,
             dragging: self.dragging,
-            arrows_select: self.arrows_select,
+            plain_selects: self.plain_selects,
         };
         let line = Node::line(vec![
             Node::grid("shelf", "Files", grid),
@@ -62,7 +62,8 @@ impl App for Shelf {
         let key = self.keys.at(index)?;
         let cell = Cell {
             sheet: Sheet {
-                height_for_width: 1.25,
+                // No two of those near each other are the same.
+                height_for_width: 1.2 + (key % 10) as f32 / 1000.0,
                 angle: 0,
                 picture: None,
                 symbol: None,
@@ -82,7 +83,9 @@ impl App for Shelf {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Chosen(_, keys) => self.selected = Rc::new(keys),
+            Event::Chosen(_, keys) | Event::Swept(_, Sweep::Goes(keys) | Sweep::GivenUp(keys)) => {
+                self.selected = Rc::new(keys);
+            }
             Event::Pressed(id) => {
                 let key = id.as_str().strip_prefix("remove.").map(str::parse);
                 if let Some(Ok(key)) = key {
@@ -129,7 +132,7 @@ impl Window {
             selected: Rc::default(),
             sheets: Sheets::Fit { aspect: 1.25 },
             dragging: Dragging::Moves,
-            arrows_select: true,
+            plain_selects: true,
             question: false,
             made: Counter::new(0),
         };
@@ -156,7 +159,7 @@ impl Window {
         if !events.is_empty() || self.view.is_stale() {
             self.show();
         }
-        let is_other = |event: &Event| !matches!(event, Event::Chosen(..));
+        let is_other = |event: &Event| !matches!(event, Event::Chosen(..) | Event::Swept(..));
         events.into_iter().filter(is_other).collect()
     }
 
@@ -224,7 +227,7 @@ fn clicks_select_as_in_the_file_manager() {
 }
 
 #[test]
-fn arrows_select_and_scroll() {
+fn plain_selects_and_scroll() {
     let mut window = Window::new(300);
     window.key(Key::Tab, NONE);
     assert_eq!((window.focus(), window.selected()), ("shelf/0", vec![]));

@@ -174,8 +174,13 @@ impl Shell {
                 // back, so nothing else follows.
                 let to = HWND(wparam.0 as *mut _);
                 // SAFETY: only reads.
-                self.set_active(unsafe { IsChild(self.window(), to) }.as_bool());
-                self.view.borrow_mut().pointer_cancelled();
+                let is_ours = unsafe { IsChild(self.window(), to) }.as_bool();
+                self.set_active(is_ours);
+                let has_given_up = self.view.borrow_mut().pointer_cancelled();
+                if has_given_up && !is_ours {
+                    // What a rectangle had selected is as before.
+                    self.settle();
+                }
                 self.redraw();
                 DONE
             }
