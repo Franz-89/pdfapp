@@ -71,9 +71,18 @@ impl Desk {
     }
 
     /// Chooses a tool, also instead of another. The files that it does not take are left out,
-    /// and it is told.
+    /// and it is told. When it takes none of them nothing changes, and that is told; choosing the
+    /// tool whose options are already on screen keeps what was chosen in them.
     pub fn choose(&mut self, tool: ToolId) {
-        if self.stage == Stage::Running {
+        let is_open = self.stage == Stage::Options && self.tool.is_some_and(|now| now.id == tool);
+        if self.stage == Stage::Running || is_open {
+            return;
+        }
+        let is_taken = |id: &FileId| self.items[id].path_is_taken_by(tool.spec());
+        if !self.files.is_empty() && !self.files.iter().any(is_taken) {
+            let name = view(self.lang, tool).name;
+            let message = self.text("app.choose.none", &[name]);
+            self.events.push(DeskEvent::Skipped { message });
             return;
         }
         if self.stage == Stage::Results {

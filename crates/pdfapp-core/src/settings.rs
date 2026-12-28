@@ -1,5 +1,5 @@
-//! What the apps remember from one use to the next: the folder for the results and the options
-//! last used with each tool.
+//! What the apps remember from one use to the next: the folder for the results, the options last
+//! used with each tool and how large the pages are shown.
 //!
 //! Only habits are kept. Passwords never are, and neither are the pages chosen: they belong to
 //! one document, and would be a trap with the next.
@@ -20,6 +20,9 @@ use crate::protocol::wire;
 pub struct Settings {
     /// The folder for the results. `None` puts them next to each original.
     pub destination: Option<PathBuf>,
+    /// How wide the pages are shown in the grid, in the points of the screen. `None` until it is
+    /// chosen.
+    pub page_width: Option<u32>,
     options: BTreeMap<ToolId, Options>,
     /// What the file has and this version does not know, written by a newer one: it is saved again
     /// as it was.
@@ -42,6 +45,9 @@ impl Settings {
                 .remove(DESTINATION)
                 .and_then(|folder| serde_json::from_value(folder).ok())
                 .map(|Folder(folder)| folder),
+            page_width: content
+                .remove(PAGE_WIDTH)
+                .and_then(|width| serde_json::from_value(width).ok()),
             ..Settings::default()
         };
         if let Some(Value::Object(mut tools)) = content.remove(OPTIONS) {
@@ -70,6 +76,9 @@ impl Settings {
             DESTINATION.to_owned(),
             serde_json::to_value(self.destination.clone().map(Folder))?,
         );
+        if let Some(width) = self.page_width {
+            content.insert(PAGE_WIDTH.to_owned(), width.into());
+        }
         let mut tools = match content.remove(OPTIONS) {
             Some(Value::Object(tools)) => tools,
             _ => Map::new(),
@@ -113,6 +122,7 @@ impl Settings {
 
 const DESTINATION: &str = "destination";
 const OPTIONS: &str = "options";
+const PAGE_WIDTH: &str = "page-width";
 
 /// As text, or as numbers when the name is not valid Unicode: the results must not go to another
 /// place because the folder has an old name.
@@ -199,6 +209,7 @@ mod tests {
     fn habits_come_back() {
         let mut settings = Settings {
             destination: Some("/tmp/Risultati è 結果".into()),
+            page_width: Some(180),
             ..Settings::default()
         };
         settings.remember(ToolId::Rotate, &Options::new().with("angle", "180"));
@@ -257,7 +268,15 @@ mod tests {
             Settings::load(Path::new("/no/such/settings.json")),
             Settings::default()
         );
-        for content in ["", "{", "[]", "null", "\u{0}", r#"{"options": 3}"#] {
+        for content in [
+            "",
+            "{",
+            "[]",
+            "null",
+            "\u{0}",
+            r#"{"options": 3}"#,
+            r#"{"page-width": -1}"#,
+        ] {
             assert_eq!(loaded_from(content), Settings::default(), "{content:?}");
         }
     }

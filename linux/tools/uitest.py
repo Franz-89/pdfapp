@@ -17,9 +17,11 @@ import zlib
 from pathlib import Path
 
 import pyatspi
-from gi.repository import GLib
 
-ROOT = Path(__file__).resolve().parents[2]
+# The first ones are for the tests, which take everything from here.
+from uibasics import ROOT, OtherProgram, drag, has_state, pointer, role, wait, walk  # noqa: F401
+from uipages import Pages
+
 SHOTS = Path(os.environ["PDFAPP_SHOTS"])
 BINARY = os.environ["PDFAPP_BIN"]
 PAPERS = os.environ["PDFAPP_PAPERS"]
@@ -103,22 +105,6 @@ def environment(lang="en", scheme="light", scale=1, text_scale=1, contrast=False
     return env
 
 
-def wait(what, probe, timeout=20.0):
-    """The first true value of `probe`, asked until the deadline."""
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            value = probe()
-        except GLib.GError:
-            # An element has gone while it was being looked at.
-            value = None
-        if value:
-            return value
-        if time.monotonic() > deadline:
-            raise AssertionError(f"timed out waiting for {what}")
-        time.sleep(0.05)
-
-
 class Case(unittest.TestCase):
     """A test with a folder of its own, which is checked at the end."""
 
@@ -153,31 +139,7 @@ class Case(unittest.TestCase):
         self.assertEqual(app.complaints(), [])
 
 
-def walk(node):
-    # What was read before may have changed, and nobody tells it without a main loop.
-    node.clear_cache_single()
-    yield node
-    for index in range(node.childCount):
-        child = node.getChildAtIndex(index)
-        if child is not None:
-            yield from walk(child)
-
-
-def has_state(node, state):
-    node.clearCache()
-    return node.getState().contains(state)
-
-
-def role(node):
-    return node.getRoleName()
-
-
-def pointer(*orders):
-    """Moves and presses with the pointer, as xdotool says it."""
-    subprocess.run(["xdotool", *map(str, orders)], check=True)
-
-
-class App:
+class App(Pages):
     """One run of the app."""
 
     # A program that only asks for the app to be started ends with this, and the app stays.
@@ -452,9 +414,17 @@ class App:
         shell = ["xdotool", "getwindowgeometry", "--shell", self._window_id()]
         shell = subprocess.run(shell, capture_output=True, text=True, check=True).stdout
         side = dict(line.split("=") for line in shell.splitlines())
-        x = int(side["X"]) + inside.x + inside.width // 2
-        y = int(side["Y"]) + inside.y + inside.height // 2
-        return x, y, inside.width, inside.height
+        scale = int(self.env["GDK_SCALE"])
+        width, height = inside.width * scale, inside.height * scale
+        x = int(side["X"]) + inside.x * scale + width // 2
+        y = int(side["Y"]) + inside.y * scale + height // 2
+        return x, y, width, height
+
+    def color(self, node):
+        """What is on the screen in the middle of an element."""
+        x, y, _, _ = self.place(node)
+        command = ["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"]
+        return tuple(subprocess.run(command, capture_output=True, check=True).stdout[:3])
 
     def resize(self, width, height):
         window = self._window_id()

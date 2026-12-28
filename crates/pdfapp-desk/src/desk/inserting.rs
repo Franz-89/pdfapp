@@ -232,8 +232,8 @@ impl Desk {
                 let next = insertion.next;
                 let position = next.and_then(|page| arranged.editor.position(page));
                 arranged.editor.insert(&files, position);
+                arranged.select_touched();
             }
-            self.pages_to_select = super::arranging::Selected::Touched;
             self.start_failure = None;
         } else {
             self.forget(&insertion.ready);

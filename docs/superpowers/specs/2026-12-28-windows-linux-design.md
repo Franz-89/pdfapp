@@ -76,6 +76,17 @@ Le tre app hanno le stesse schermate: a sinistra la scrivania con i fogli, a des
 - Senza firma digitale, SmartScreen avvisa al primo avvio: si dichiara nel README.
 - Una sola finestra, come sopra.
 
+## Riga di comando
+
+Chiesto da Francesco il 2026-12-28. Gli strumenti da riga di comando esistono dalla fase 1, ma nessun pacchetto li contiene. Chi installa l'app deve poter scrivere `pdfapp compress documento.pdf` nel terminale:
+
+- **Mac:** il comando sta dentro l'app; una voce di menu lo collega a una cartella del PATH.
+- **Windows:** l'installatore lo aggiunge al PATH dell'utente, senza amministratore, e lo toglie disinstallando.
+- **Linux:** è nel Flatpak; chi lo vuole senza Flatpak usa l'archivio.
+- **Server e script:** un archivio con la sola riga di comando per ogni sistema e architettura.
+
+Il nome del comando segue quello dell'app: cambierà con il nome definitivo. **[mia]**
+
 ## Velocità
 
 | Azione | Obiettivo |
