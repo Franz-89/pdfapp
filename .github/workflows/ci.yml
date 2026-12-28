@@ -159,6 +159,15 @@ jobs:
             macos/ffi
           cache-key: mac-app
 
+      # The cache keeps it, because it comes from the other workspace: see the job of the Linux app.
+      - name: Our crates are always built
+        working-directory: macos/ffi
+        run: |
+          for target in '' '--target aarch64-apple-darwin' '--target x86_64-apple-darwin'; do
+            cargo clean $target -p pdfapp-core
+            cargo clean $target --release -p pdfapp-core
+          done
+
       - id: pdfium-cache
         uses: actions/cache@v6
         with:
@@ -221,6 +230,15 @@ jobs:
             .
             linux
           cache-key: linux-app
+
+      # The cache leaves out the crates of each workspace, but not these, which come from the other
+      # one. It once gave the app an old pdfapp-desk, taken for good: the tests failed on code that
+      # was no longer there, and could as well have passed.
+      - name: Our crates are always built
+        working-directory: linux
+        run: |
+          cargo clean -p pdfapp-core -p pdfapp-desk -p pdfapp-testkit
+          cargo clean --release -p pdfapp-core -p pdfapp-desk -p pdfapp-testkit
 
       - id: pdfium-cache
         uses: actions/cache@v6
