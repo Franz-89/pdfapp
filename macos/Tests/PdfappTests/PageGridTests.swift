@@ -519,6 +519,130 @@ final class PageGridTests: XCTestCase {
         XCTAssertEqual(try selected(), [1, 2, 3, 4, 5, 6])
     }
 
+    private func type(_ typed: String) throws {
+        let field = try field()
+        field.stringValue = typed
+        try row().controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+    }
+
+    func testUndoTakesBackTheChoiceAndNeverTheFile() throws {
+        for id in ["rotate", "extract", "split"] {
+            try open(id, ["a.pdf": 8])
+            let undo = try XCTUnwrap(controller.window?.undoManager)
+            undo.undo()
+            XCTAssertEqual(workspace.files.count, 1, "nothing is chosen yet: \(id)")
+            try type("5, 1")
+            try type("5, 1-2")
+            try select([7])
+            XCTAssertEqual(try field().stringValue, "7", id)
+            workspace.currentUndo.undo()
+            // As it was written, and not in order.
+            XCTAssertEqual(try field().stringValue, "5, 1-2", id)
+            XCTAssertEqual(try selected(), [1, 2, 5], id)
+            workspace.currentUndo.undo()
+            XCTAssertEqual(try field().stringValue, "", "typing is one change: \(id)")
+            workspace.currentUndo.undo()
+            XCTAssertEqual(workspace.files.count, 1, id)
+            workspace.currentUndo.redo()
+            workspace.currentUndo.redo()
+            XCTAssertEqual(try field().stringValue, "7", id)
+            // Typing again after undo is a change of its own.
+            try type("3")
+            workspace.currentUndo.undo()
+            try type("4")
+            workspace.currentUndo.undo()
+            XCTAssertEqual(try field().stringValue, "7", id)
+        }
+    }
+
+    func testCutsComeBackWithUndo() throws {
+        try open("split", ["a.pdf": 9])
+        let chooser = try XCTUnwrap(workspace.pageChooser)
+        try type("1-2, 3-9")
+        chooser.toggleCut(before: 5)
+        XCTAssertEqual(workspace.currentUndo.undoActionName, text("app.pages.cut"))
+        chooser.toggleCut(before: 2)
+        XCTAssertEqual(workspace.currentUndo.undoActionName, text("app.pages.join"))
+        try select([7])
+        controller.dividePages(nil)
+        let after = ["", "1-2, 3-9", "1-2, 3-5, 6-9", "1-5, 6-9", "7", try field().stringValue]
+        for before in after.dropLast().reversed() {
+            workspace.currentUndo.undo()
+            XCTAssertEqual(try field().stringValue, before)
+        }
+        for next in after.dropFirst() {
+            workspace.currentUndo.redo()
+            XCTAssertEqual(try field().stringValue, next)
+        }
+    }
+
+    func testTheUndoOfTheChoiceLastsAsLongAsTheChoice() throws {
+        try open("split", ["a.pdf": 8])
+        try select([1, 2])
+        // With "every so many pages" there is nothing to choose, nor to undo.
+        workspace.form?.set("mode", .text(text: "every"))
+        XCTAssertFalse(workspace.currentUndo.canUndo)
+        workspace.currentUndo.undo()
+        XCTAssertEqual(workspace.files.count, 1)
+        workspace.form?.set("mode", .text(text: "ranges"))
+        XCTAssertTrue(workspace.currentUndo.canUndo)
+
+        // The results take the place of the pages, and going back finds them again.
+        workspace.start()
+        XCTAssertFalse(workspace.currentUndo.canUndo, "not after the job")
+        service.listener?.fileDone(outcome: outcome("/files/a.pdf", ["/files/a 1.pdf"]))
+        service.listener?.finished(cancelled: false)
+        XCTAssertEqual(workspace.stage, .results)
+        workspace.goBack()
+        workspace.currentUndo.undo()
+        XCTAssertEqual(try field().stringValue, "")
+
+        // Another tool has nothing of the one before.
+        try select([3])
+        workspace.goBack()
+        workspace.choose(try tool("extract"))
+        XCTAssertFalse(workspace.currentUndo.canUndo)
+    }
+
+    /// One click or one rectangle: the button goes down at the first place and up at the last.
+    private func pointer(_ places: [NSPoint]) throws {
+        let grid = try grid()
+        let window = try XCTUnwrap(controller.window)
+        let points = places.map { grid.convert($0, to: nil) }
+        func event(_ type: NSEvent.EventType, _ place: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: place, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let target = try XCTUnwrap(window.contentView?.superview?.hitTest(points[0]))
+        target.mouseDown(with: try event(.leftMouseDown, points[0]))
+        for place in points.dropFirst() { target.mouseDragged(with: try event(.leftMouseDragged, place)) }
+        target.mouseUp(with: try event(.leftMouseUp, points[points.count - 1]))
+    }
+
+    private func middle(_ position: Int) throws -> NSPoint {
+        let path = IndexPath(item: position - 1, section: 0)
+        let frame = try XCTUnwrap(try grid().layoutAttributesForItem(at: path)).frame
+        return NSPoint(x: frame.midX, y: frame.midY)
+    }
+
+    func testOneClickAndOneRectangleAreOneChangeEach() throws {
+        try open("extract", ["a.pdf": 8])
+        try type("5, 1-2")
+        // A click takes away what was selected and then selects: two tellings of one change.
+        try pointer([try middle(4)])
+        XCTAssertEqual(try field().stringValue, "4")
+        // A rectangle from beside the first page, growing over the next ones.
+        let beside = NSPoint(x: 8, y: try middle(1).y - 90)
+        try pointer([beside, try middle(1), try middle(2), try middle(3)])
+        XCTAssertEqual(try field().stringValue, "1-3")
+        workspace.currentUndo.undo()
+        XCTAssertEqual(try field().stringValue, "4")
+        workspace.currentUndo.undo()
+        XCTAssertEqual(try field().stringValue, "5, 1-2")
+    }
+
     func testMoreThanOneFileIsShownOnTheDesk() throws {
         try open("rotate", ["a.pdf": 3])
         XCTAssertNotNil(workspace.pageChooser)

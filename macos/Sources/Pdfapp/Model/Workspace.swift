@@ -83,11 +83,15 @@ final class Workspace {
         didSet { if search != oldValue { changed(.tools) } }
     }
 
-    /// The tools that take all the files on the desk and match the search.
+    /// Whether something is typed to look for a tool.
+    var isSearching: Bool { !search.allSatisfy(\.isWhitespace) }
+
+    /// The tools that take all the files on the desk and match the search, the best first.
     var offeredTools: [Tool] {
         // One file for each kind is enough: there may be thousands, and this is asked at every key pressed.
         let kinds = Dictionary(files.map { ($0.url.pathExtension.lowercased(), $0.url) }) { first, _ in first }
-        return Catalogue.tools.filter { tool in kinds.values.allSatisfy(tool.accepts) && tool.matches(search) }
+        let taking = Catalogue.tools.filter { tool in kinds.values.allSatisfy(tool.accepts) }
+        return Catalogue.found(taking, search: search)
     }
 
     func choose(_ tool: Tool) {
@@ -170,6 +174,13 @@ final class Workspace {
 
     /// The pages of the only document there is, while a tool that takes a range of pages is chosen.
     private(set) var pageChooser: PageChooser?
+    /// The choice that is not on screen, to find it again with its undo, as when coming back from the results.
+    private var restingChooser: PageChooser?
+
+    private func restChooser() {
+        restingChooser = pageChooser ?? restingChooser
+        pageChooser = nil
+    }
 
     /// Files are being opened, to take their pages.
     private(set) var isInserting = false
@@ -181,7 +192,7 @@ final class Workspace {
         guard stage != .running, !isReopening else { return }
         guard stage == .options, let tool, let form else {
             pageEditor = nil
-            pageChooser = nil
+            restChooser()
             return
         }
         let readable = files.filter { $0.pageCount != nil }
@@ -208,13 +219,16 @@ final class Workspace {
         }
 
         if list == nil, isSettled, files.count == 1 {
-            if pageChooser?.item !== files[0] || pageChooser?.form !== form || pageChooser?.count != files[0].pageCount {
-                pageChooser = PageChooser(item: files[0], form: form)
+            let known = pageChooser ?? restingChooser
+            restingChooser = nil
+            if let known, known.item === files[0], known.form === form, known.count == files[0].pageCount {
+                pageChooser = known
+                known.refresh()
             } else {
-                pageChooser?.refresh()
+                pageChooser = PageChooser(item: files[0], form: form)
             }
         } else {
-            pageChooser = nil
+            restChooser()
         }
     }
 
@@ -386,6 +400,12 @@ final class Workspace {
 
     /// Undoes what is done to the files on the desk: adding, removing, changing the order.
     let undo = UndoManager.oneChangeAtATime()
+
+    /// What undo is about now. The pages on screen have their own: it never reaches the files under them.
+    var currentUndo: UndoManager {
+        guard stage == .options else { return undo }
+        return pageEditor?.undo ?? pageChooser?.undo ?? undo
+    }
 
     /// The files that the last undo has brought back, to select them.
     private(set) var returned: Set<UUID> = []

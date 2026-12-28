@@ -469,9 +469,10 @@ fn the_search_finds_and_enter_chooses() {
     assert!(window.has("tools.nothing"));
     window.does(Event::Edited("search".into(), "rota".into()));
     window.does(Event::Stepped("search".into(), false));
-    assert_eq!(window.view.focus(), Some(&"tool.organize".into()));
+    // Organize also speaks of rotating, but this is the one with the name.
+    assert_eq!(window.view.focus(), Some(&"tool.rotate".into()));
     window.does(Event::Submitted("search".into()));
-    assert_eq!(window.name("page.title"), "Organize");
+    assert_eq!(window.name("page.title"), "Rotate");
     // Escape goes back, one thing at a time.
     window.pressing(ShortcutKey::Escape, NONE);
     assert!(window.has("tool.rotate"));

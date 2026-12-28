@@ -35,6 +35,34 @@ final class CatalogueTests: XCTestCase {
         XCTAssertFalse(rotate.matches("unita password"))
     }
 
+    func testAToolComesFirstWhenItsNameIsTyped() {
+        for language in [Language.english, .italian] {
+            let tools = PdfappCore.tools(language: language)
+            for tool in tools {
+                let name = tool.name
+                for typed in [name, name.uppercased(), "  \(Catalogue.plain(name)) "] {
+                    XCTAssertEqual(Catalogue.found(tools, search: typed).first?.id, tool.id, typed)
+                }
+            }
+        }
+        let english = PdfappCore.tools(language: .english)
+        XCTAssertEqual(Catalogue.found(english, search: "rotate").first?.id, "rotate")
+        XCTAssertEqual(Catalogue.found(english, search: "pdf to im").first?.id, "pdf-to-images")
+        XCTAssertEqual(Catalogue.found(english, search: "  ").map(\.id), english.map(\.id))
+    }
+
+    func testTheNameCountsMoreThanTheDescription() {
+        let names = ["Altro", "Comunità", "Le unità", "Unità di misura", "Unità", "Altro ancora"]
+        let tools = names.map { name in
+            Tool(
+                id: name, name: name, description: "unita", acceptsPdf: true, acceptsImages: false, minFiles: 1,
+                maxFiles: nil, together: false, options: [])
+        }
+        XCTAssertEqual(
+            Catalogue.found(tools, search: "UNITA").map(\.id),
+            ["Unità", "Unità di misura", "Le unità", "Comunità", "Altro", "Altro ancora"])
+    }
+
     /// Reads the sources: a text asked for but not written would show as "?".
     func testEveryTextOfTheAppExistsInEveryLanguage() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

@@ -59,10 +59,12 @@ impl Home {
         }
         let mut rows = Vec::new();
         for (index, group) in groups.into_iter().enumerate() {
-            let title = Node::text(format!("group.{index}"), group.title, TextStyle::Caption);
-            let above = if index == 0 { 4.0 } else { 14.0 };
-            let title = Node::column(vec![title.secondary()]).padding([12.0, above, 12.0, 6.0]);
-            rows.push(title);
+            if let Some(title) = group.title {
+                let title = Node::text(format!("group.{index}"), title, TextStyle::Caption);
+                let above = if index == 0 { 4.0 } else { 14.0 };
+                let title = Node::column(vec![title.secondary()]).padding([12.0, above, 12.0, 6.0]);
+                rows.push(title);
+            }
             for tool in group.tools {
                 let row = Node::row(format!("tool.{}", tool.id.as_str()), tool.name)
                     .icon(of_tool(tool.id))

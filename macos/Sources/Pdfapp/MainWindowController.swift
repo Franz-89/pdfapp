@@ -303,7 +303,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
         // What is typed has its own: a text field registers its changes in its own way.
         if window.firstResponder is NSText { return typing }
-        return workspace.stage == .options ? workspace.pageEditor?.undo ?? workspace.undo : workspace.undo
+        return workspace.currentUndo
     }
 
     func windowWillClose(_ notification: Notification) {
