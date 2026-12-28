@@ -502,9 +502,20 @@ impl Node {
         self
     }
 
+    /// What is disabled cannot be used, and neither can anything inside it.
     pub fn enabled(mut self, enabled: bool) -> Node {
         if let Some(element) = &mut self.element {
             element.enabled = enabled;
+        }
+        if !enabled {
+            let inside = match &mut self.kind {
+                Kind::Stack(_, children) => std::mem::take(children),
+                _ => Vec::new(),
+            };
+            let inside = inside.into_iter().map(|child| child.enabled(false));
+            if let Kind::Stack(_, children) = &mut self.kind {
+                children.extend(inside);
+            }
         }
         self
     }
@@ -629,8 +640,28 @@ pub enum Event {
 }
 
 /// What a window shows and how it answers. The window calls `view` after every event.
+///
+/// Both run on the thread that draws. They must not wait for anything, nor open a window that
+/// waits, such as a dialog: Windows would call back while they are running.
 pub trait App {
     fn title(&self) -> String;
     fn view(&self) -> Node;
     fn handle(&mut self, event: Event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_inside_something_disabled_is_too() {
+        let choice = Node::choice("side", "Side", [("left", "Left")], None).enabled(false);
+        let Kind::Stack(_, radios) = &Node::column(vec![choice]).kind else {
+            panic!("a column is a stack");
+        };
+        let Kind::Stack(_, radios) = &radios[0].kind else {
+            panic!("a choice is a stack");
+        };
+        assert!(!radios[0].element.as_ref().unwrap().is_enabled());
+    }
 }

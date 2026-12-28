@@ -597,8 +597,13 @@ impl Shell {
                 DONE
             }
             WM_KILLFOCUS => {
-                self.change(View::pointer_cancelled);
-                self.set_active(self.has_keyboard());
+                // The keyboard goes to a field, or to another program: it is not ours to take
+                // back, so nothing else follows.
+                let to = HWND(wparam.0 as *mut _);
+                // SAFETY: only reads.
+                self.set_active(unsafe { IsChild(self.window(), to) }.as_bool());
+                self.view.borrow_mut().pointer_cancelled();
+                self.redraw();
                 DONE
             }
             WM_KEYDOWN => {

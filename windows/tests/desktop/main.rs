@@ -26,7 +26,8 @@ fn text(lang: Lang, key: &str) -> &'static str {
 #[ignore = "needs a desktop"]
 fn the_empty_window_in_every_language() {
     let desktop = Desktop::take();
-    for (theme, name) in [(Theme::light(), "light"), (Theme::dark(), "dark")] {
+    for name in ["light", "dark"] {
+        let theme = Theme::named(name);
         for lang in Lang::ALL {
             let app = desktop.start(&["--lang", lang.code()]);
             let title = app.find(UIA_TextControlTypeId, text(*lang, "app.empty.any"));
@@ -94,7 +95,7 @@ fn tab_goes_from_the_desk_to_the_search_and_back() {
 fn the_search_field_takes_accents() {
     const TYPED: &str = "Perché così? àèìòù ÀÈ ñ ç €";
     let desktop = Desktop::take();
-    let _theme = Theme::light();
+    let _theme = Theme::dark();
     let app = desktop.start(&["--lang", "it"]);
     let field = app.find(UIA_EditControlTypeId, text(Lang::It, "app.search"));
     field.focus();
@@ -102,6 +103,9 @@ fn the_search_field_takes_accents() {
     app.write(TYPED);
     wait("the typed text", || (field.value() == TYPED).then_some(()));
     app.shot("typed");
+    app.press(VK_APPS);
+    app.shot_popup("#32768", "field-menu");
+    app.press(VK_ESCAPE);
     app.press(VK_BACK);
     let shorter = TYPED.trim_end_matches('€');
     wait("one letter less", || {
@@ -154,7 +158,7 @@ fn the_window_follows_the_scale_of_the_screen() {
         wait("a larger button", || {
             (button.height() == height).then_some(())
         });
-        assert_eq!(field.height(), 20 * percent as i32 / 100);
+        assert_eq!(field.height(), height);
         app.shot(&format!("home-light-en-{percent}"));
     }
     app.close();
@@ -173,7 +177,8 @@ fn the_window_follows_the_scale_of_the_screen() {
 fn every_element_in_every_state() {
     let desktop = Desktop::take();
     let _screen = Screen::large();
-    for (theme, name) in [(Theme::light(), "light"), (Theme::dark(), "dark")] {
+    for name in ["light", "dark"] {
+        let theme = Theme::named(name);
         let app = gallery(&desktop);
         app.shot(&format!("gallery-{name}"));
         app.close();
@@ -203,6 +208,7 @@ fn gallery(desktop: &Desktop) -> App<'_> {
 fn a_screen_reader_can_use_every_element() {
     let desktop = Desktop::take();
     let _screen = Screen::large();
+    let _theme = Theme::dark();
     let app = gallery(&desktop);
 
     let progress = app.by_id("live.progress");
@@ -242,6 +248,9 @@ fn a_screen_reader_can_use_every_element() {
     let combo = app.by_id("live.combo");
     combo.focus();
     app.wait_for_focus("live.combo");
+    app.press(VK_F4);
+    app.shot_popup("ComboLBox", "combo-open");
+    app.press(VK_ESCAPE);
     app.press(VK_DOWN);
     let split = texts::tool_name(Lang::En, pdfapp_core::ToolId::Split);
     wait("the next tool", || (combo.value() == split).then_some(()));

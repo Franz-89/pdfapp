@@ -2,6 +2,7 @@
 //!
 //! Nothing sleeps for a fixed time: [`wait`] looks again and again until a deadline.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -82,7 +83,7 @@ impl Desktop {
             if let Some(status) = process.try_wait().unwrap() {
                 panic!("the app ended at once: {status}");
             }
-            window_of(process.id())
+            window_of(process.id(), "PdfappWindow")
         });
         let app = App {
             desktop: self,
@@ -109,9 +110,10 @@ impl Desktop {
     }
 }
 
-fn window_of(process: u32) -> Option<HWND> {
-    struct Search {
+fn window_of(process: u32, class: &str) -> Option<HWND> {
+    struct Search<'a> {
         process: u32,
+        class: &'a str,
         found: Option<HWND>,
     }
     unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
@@ -120,7 +122,7 @@ fn window_of(process: u32) -> Option<HWND> {
         unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
         let is_ours = owner == search.process
             && unsafe { IsWindowVisible(window) }.as_bool()
-            && class_of(window) == "PdfappWindow";
+            && class_of(window) == search.class;
         if is_ours {
             search.found = Some(window);
         }
@@ -128,6 +130,7 @@ fn window_of(process: u32) -> Option<HWND> {
     }
     let mut search = Search {
         process,
+        class,
         found: None,
     };
     // It says "error" when the search stops because it has found it.
@@ -226,10 +229,15 @@ impl App<'_> {
     }
 
     pub fn wait_for_focus(&self, id: &str) {
+        let last = RefCell::new(String::new());
         wait(&format!("the keyboard on {id}"), || {
             let focused = unsafe { self.desktop.automation.GetFocusedElement() }.ok()?;
-            let now = unsafe { focused.CurrentAutomationId() }.ok()?;
-            (now == id).then_some(())
+            let now = unsafe { focused.CurrentAutomationId() }.ok()?.to_string();
+            let is_there = now == id;
+            if !is_there && last.replace(now.clone()) != now {
+                println!("the keyboard is on {now:?}, not on {id:?}");
+            }
+            is_there.then_some(())
         });
     }
 
@@ -259,7 +267,11 @@ impl App<'_> {
                 )
                 .unwrap();
         }
-        Ears { automation, heard }
+        Ears {
+            automation,
+            heard,
+            before: RefCell::default(),
+        }
     }
 
     // The keyboard and the mouse, as if a person used them.
@@ -269,6 +281,10 @@ impl App<'_> {
         wait("our window in front", || {
             if unsafe { GetForegroundWindow() } == self.window {
                 return Some(());
+            }
+            // The Start menu and the search of Windows stay above everything.
+            if class_of(unsafe { GetForegroundWindow() }) == "Windows.UI.Core.CoreWindow" {
+                send(&[key(VK_ESCAPE, 0, false), key(VK_ESCAPE, 0, true)]);
             }
             unsafe {
                 // Windows gives the front only to who has just received a key.
@@ -359,7 +375,7 @@ impl App<'_> {
     pub fn client(&self) -> Image {
         let mut place = RECT::default();
         unsafe { GetClientRect(self.window, &mut place) }.unwrap();
-        self.print(place, 1)
+        print(self.window, place, 1)
     }
 
     /// The content when it no longer changes: two pictures that are the same, not all of one
@@ -379,17 +395,22 @@ impl App<'_> {
         self.settled();
         let mut place = RECT::default();
         unsafe { GetWindowRect(self.window, &mut place) }.unwrap();
-        self.print(place, 0).save(name);
+        print(self.window, place, 0).save(name);
     }
 
-    /// Asks the window to draw itself, so another one above it does not matter.
-    fn print(&self, place: RECT, only_client: u32) -> Image {
-        const RENDER_FULL_CONTENT: u32 = 2;
-        let flags = PRINT_WINDOW_FLAGS(only_client | RENDER_FULL_CONTENT);
-        let (width, height) = (place.right - place.left, place.bottom - place.top);
-        Image::draw(width, height, |context, _| {
-            let _ = unsafe { PrintWindow(self.window, context, flags) };
-        })
+    /// Leaves a picture of a menu or a list that has just opened.
+    pub fn shot_popup(&self, class: &str, name: &str) {
+        let popup = wait(class, || window_of(self.process.id(), class));
+        let mut last = None;
+        let image = wait("a list that is drawn", || {
+            let mut place = RECT::default();
+            unsafe { GetWindowRect(popup, &mut place) }.ok()?;
+            let now = print(popup, place, 0);
+            let is_still = !now.is_plain() && last.as_ref() == Some(&now);
+            last = Some(now);
+            is_still.then(|| last.take()).flatten()
+        });
+        image.save(name);
     }
 
     /// Closes the window as a person does: the program must end well.
@@ -406,6 +427,16 @@ impl Drop for App<'_> {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+/// Asks a window to draw itself, so another one above it does not matter.
+fn print(window: HWND, place: RECT, only_client: u32) -> Image {
+    const RENDER_FULL_CONTENT: u32 = 2;
+    let flags = PRINT_WINDOW_FLAGS(only_client | RENDER_FULL_CONTENT);
+    let (width, height) = (place.right - place.left, place.bottom - place.top);
+    Image::draw(width, height, |context, _| {
+        let _ = unsafe { PrintWindow(window, context, flags) };
+    })
 }
 
 fn key(which: VIRTUAL_KEY, unit: u16, is_up: bool) -> INPUT {
@@ -576,18 +607,16 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Handler_Impl {
 pub struct Ears {
     automation: IUIAutomation,
     heard: Receiver<Heard>,
+    /// What came while waiting for something else.
+    before: RefCell<Vec<Heard>>,
 }
 
 impl Ears {
     pub fn wait_for(&self, expected: &Heard) {
-        let mut others = Vec::new();
+        let mut before = self.before.borrow_mut();
         wait(&format!("{expected:?}"), || {
-            let heard = self.heard.try_recv().ok()?;
-            if heard == *expected {
-                return Some(());
-            }
-            others.push(heard);
-            None
+            before.extend(self.heard.try_iter());
+            before.contains(expected).then_some(())
         });
     }
 }

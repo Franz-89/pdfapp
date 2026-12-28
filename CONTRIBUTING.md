@@ -49,6 +49,35 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
 
+### The Windows app
+
+`windows/` is part of the workspace. On the other systems it builds an empty program, and the tests of
+its layout run there too. From a Mac or Linux, `cargo clippy -p pdfapp-windows --all-targets --target
+x86_64-pc-windows-msvc` checks the part that is only for Windows; if a dependency asks for a C compiler,
+an empty script in `CC_x86_64_pc_windows_msvc` and `AR_x86_64_pc_windows_msvc` is enough.
+
+```sh
+cargo test -p pdfapp-windows                                # everywhere
+cargo test -p pdfapp-windows --test desktop -- --ignored    # on Windows: uses the real app
+```
+
+The second command needs a desktop that nobody is using: it types, moves the mouse, and changes the
+theme and the scale of the screen, then puts them back. It leaves pictures of the window in
+`target/tmp/windows-app`; in CI they are the artifacts `windows-app-*`. Look at them.
+
+- What a window shows is a tree of `Node`s that the app builds again after every event
+  (`src/home.rs`). Everything that can be read or used has a name and an id, which is also how the
+  tests find it. Texts and passwords are typed in fields of Windows, the rest is drawn by us.
+- `src/ui/` arranges the tree, moves the focus and scrolls, without Windows: put the logic there, with
+  its tests. `src/desktop/` draws, talks to Windows and to UI Automation. Nothing there may stay
+  borrowed during a call that sends messages.
+- `App::view` and `App::handle` run on the thread that draws: they never wait, and never open a window
+  that waits.
+- `pdfapp-desktop --gallery`, in a debug build, shows every element in every state. Add new ones there.
+- `--lang it` chooses the language, `PDFAPP_WORKER` another worker than the one beside the program.
+- `PDFAPP_MEASURE_LAUNCH=1` measures the time to the first drawing and quits. It writes to the file in
+  `PDFAPP_MEASURE_LAUNCH_FILE`, or to the standard error.
+
 ## Test corpus and speed
 
 ```sh

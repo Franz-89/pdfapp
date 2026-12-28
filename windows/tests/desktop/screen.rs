@@ -28,6 +28,10 @@ impl Theme {
         Theme::set(0)
     }
 
+    pub fn named(name: &str) -> Theme {
+        Theme::set(u32::from(name == "light"))
+    }
+
     fn set(light: u32) -> Theme {
         let mut old = 0u32;
         let mut size = 4;

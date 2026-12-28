@@ -1,23 +1,29 @@
 //! The controls of Windows among the elements drawn here: text fields, password fields and
 //! drop-down lists. Writing, correcting, foreign keyboards and passwords work as everywhere.
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use std::cell::Cell;
+
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, DEFAULT_CHARSET,
-    DeleteObject, FONT_QUALITY, FW_NORMAL, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, SetWindowRgn,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DeleteObject, DrawTextW,
+    FONT_QUALITY, FW_NORMAL, GetDC, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{EM_SETCUEBANNER, SetWindowTheme};
+use windows::Win32::UI::Controls::{EM_SETMARGINS, SetWindowTheme};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST,
-    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_PASSWORD, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos,
-    SetWindowTextW, WINDOW_STYLE, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
-    WS_VSCROLL,
+    CreateWindowExW, DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD,
+    GetClientRect, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_GETFONT,
+    WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use super::painter::inside_field;
+use super::system::color_ref;
 use crate::ui::{Content, Id, Item, Palette, Rect, TextStyle, View};
 
 /// The room for the list of a drop-down when it is open, in logical pixels.
@@ -51,6 +57,13 @@ impl Wanted {
     }
 }
 
+/// The grey text of an empty field. The one that Windows can write has a grey of its own,
+/// which cannot be read in the dark theme.
+struct Hint {
+    text: Vec<u16>,
+    color: Cell<COLORREF>,
+}
+
 struct Native {
     id: Id,
     window: HWND,
@@ -58,6 +71,8 @@ struct Native {
     is_password: bool,
     is_enabled: bool,
     choices: Vec<String>,
+    /// The window looks at it: it must live as long.
+    hint: Option<Box<Hint>>,
     /// In physical pixels: what was asked last, and what was visible of it.
     place: Option<(RECT, RECT)>,
 }
@@ -145,6 +160,14 @@ impl Natives {
                 }
             };
             let native = &mut self.all[index];
+            if let Some(hint) = &native.hint {
+                let color = if wanted.is_enabled {
+                    palette.secondary
+                } else {
+                    palette.disabled
+                };
+                hint.color.set(COLORREF(color_ref(color)));
+            }
             if known.is_none() || is_restyled {
                 native.dress(style, self.font);
             }
@@ -213,20 +236,19 @@ impl Native {
                 None,
             )?
         };
-        if let Content::Edit { hint, .. } | Content::Password { hint } = &wanted.content
-            && !hint.is_empty()
-        {
-            let hint = HSTRING::from(hint);
-            // Visible until something is typed, also with the keyboard in the field.
-            // SAFETY: Windows copies the text.
-            unsafe {
-                SendMessageW(
-                    window,
-                    EM_SETCUEBANNER,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(hint.as_ptr() as isize)),
-                )
-            };
+        let hint = match &wanted.content {
+            Content::Edit { hint, .. } | Content::Password { hint } if !hint.is_empty() => {
+                Some(Box::new(Hint {
+                    text: hint.encode_utf16().collect(),
+                    color: Cell::default(),
+                }))
+            }
+            _ => None,
+        };
+        if let Some(hint) = &hint {
+            let hint = std::ptr::from_ref::<Hint>(hint) as usize;
+            // SAFETY: the hint is in a box that is dropped after the window.
+            let _ = unsafe { SetWindowSubclass(window, Some(field_procedure), 0, hint) };
         }
         Ok(Native {
             id: wanted.id.clone(),
@@ -235,6 +257,7 @@ impl Native {
             is_password,
             is_enabled: true,
             choices: Vec::new(),
+            hint,
             place: None,
         })
     }
@@ -255,6 +278,11 @@ impl Native {
                 Some(WPARAM(font.0 as usize)),
                 Some(LPARAM(1)),
             );
+            if !self.is_combo {
+                // The frame around has the room already.
+                let sides = (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize;
+                SendMessageW(self.window, EM_SETMARGINS, Some(WPARAM(sides)), None);
+            }
         }
         // The new font changes the height of a drop-down list.
         self.place = None;
@@ -309,17 +337,15 @@ impl Native {
         if self.place == Some((place, visible)) {
             return;
         }
-        let is_moved_only = self
+        let has_new_size = self
             .place
-            .is_some_and(|(old, _)| width(old) == width(place) && height(old) == height(place));
+            .is_none_or(|(old, _)| width(old) != width(place) || height(old) != height(place));
         self.place = Some((place, visible));
-        let mut tall = height(place);
-        if self.is_combo {
-            if !is_moved_only {
-                self.set_closed_height(tall);
-            }
-            tall += (OPEN_LIST * scale) as i32;
-        }
+        let tall = if self.is_combo {
+            height(place) + (OPEN_LIST * scale) as i32
+        } else {
+            height(place)
+        };
         // SAFETY: a window of ours; Windows takes the region.
         unsafe {
             let _ = SetWindowPos(
@@ -341,30 +367,74 @@ impl Native {
             });
             SetWindowRgn(self.window, region, true);
         }
+        if self.is_combo && has_new_size {
+            self.set_closed_height(height(place));
+        }
     }
 
     /// A drop-down list decides its own height from that of its text, with edges that depend
-    /// on the theme: they are measured.
+    /// on the theme: what comes out is measured and corrected.
     fn set_closed_height(&self, wanted: i32) {
         const CLOSED: WPARAM = WPARAM(usize::MAX);
-        let set = |text: i32| {
-            // SAFETY: a message to a list of ours.
+        let mut text = wanted;
+        for _ in 0..3 {
+            let mut now = RECT::default();
+            // SAFETY: a message to a list of ours, and a place for the result.
             unsafe {
                 SendMessageW(
                     self.window,
                     CB_SETITEMHEIGHT,
                     Some(CLOSED),
                     Some(LPARAM(text as isize)),
-                )
-            };
-        };
-        set(wanted);
-        let mut now = RECT::default();
-        // SAFETY: a place for the result.
-        if unsafe { GetWindowRect(self.window, &mut now) }.is_ok() {
-            let edges = height(now) - wanted;
-            set((wanted - edges).max(1));
+                );
+                let _ = GetWindowRect(self.window, &mut now);
+            }
+            let missing = wanted - height(now);
+            if missing == 0 {
+                break;
+            }
+            text = (text + missing).max(1);
         }
+    }
+}
+
+/// Writes the hint in a field that is empty, after Windows has drawn the rest.
+///
+/// # Safety
+/// Called by Windows. `hint` is the pointer given to `SetWindowSubclass`.
+unsafe extern "system" fn field_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    hint: usize,
+) -> LRESULT {
+    // SAFETY: the box of the hint lives longer than the window. The context, the font and the
+    // caret are put back.
+    unsafe {
+        if message == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(window, Some(field_procedure), id);
+        }
+        let result = DefSubclassProc(window, message, wparam, lparam);
+        if message == WM_PAINT && GetWindowTextLengthW(window) == 0 {
+            let hint = &*(hint as *const Hint);
+            let _ = HideCaret(Some(window));
+            let context = GetDC(Some(window));
+            let font = SendMessageW(window, WM_GETFONT, None, None);
+            let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
+            SetBkMode(context, TRANSPARENT);
+            SetTextColor(context, hint.color.get());
+            let mut place = RECT::default();
+            let _ = GetClientRect(window, &mut place);
+            let mut text = hint.text.clone();
+            let how = DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX;
+            DrawTextW(context, &mut text, &mut place, how);
+            SelectObject(context, old);
+            ReleaseDC(Some(window), context);
+            let _ = ShowCaret(Some(window));
+        }
+        result
     }
 }
 

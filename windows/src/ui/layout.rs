@@ -18,7 +18,7 @@ pub mod metrics {
     pub const SCROLL_BAR: f32 = 12.0;
     pub const FIELD_PADDING: f32 = 10.0;
     /// The symbol at the start of a field, with its distance from the text.
-    pub const FIELD_ICON: f32 = 26.0;
+    pub const FIELD_ICON: f32 = 24.0;
 }
 
 use metrics::*;
