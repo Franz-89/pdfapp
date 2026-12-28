@@ -164,6 +164,13 @@ impl Panel {
                 .session
                 .read(|desk| (desk.can_go_back(), desk.stage() == Stage::Running));
             self.back.set_visible(can_go_back);
+            if is_running && self.search.focus_child().is_some() {
+                // GTK does not tell a field that it has lost the keyboard in this way.
+                let window = self.root.root().and_downcast::<gtk::Window>();
+                if let Some(window) = window {
+                    gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+                }
+            }
             self.search.set_sensitive(!is_running);
         }
         let on_options = Changes::OPTIONS
