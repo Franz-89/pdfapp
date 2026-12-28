@@ -73,26 +73,6 @@ fn worker_beside(program: &Path) -> PathBuf {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_worker_of_the_command_line_inside_a_mac_app_is_that_of_the_app() {
-        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
-        let of = |program: &str| worker_beside(Path::new(program));
-        assert_eq!(
-            of("/x/a.app/Contents/Helpers/cli"),
-            Path::new("/x/a.app/Contents/MacOS").join(&worker)
-        );
-        assert_eq!(
-            of("/x/a.app/Contents/MacOS/app"),
-            Path::new("/x/a.app/Contents/MacOS").join(&worker)
-        );
-        assert_eq!(of("/x/Helpers/cli"), Path::new("/x/Helpers").join(&worker));
-    }
-}
-
 /// Starts workers and gives them things to do. It can be shared among threads.
 ///
 /// Dropping it does not stop the jobs already submitted.
@@ -216,4 +196,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worker_of_the_command_line_inside_a_mac_app_is_that_of_the_app() {
+        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+        let of = |program: &str| worker_beside(Path::new(program));
+        assert_eq!(
+            of("/x/a.app/Contents/Helpers/cli"),
+            Path::new("/x/a.app/Contents/MacOS").join(&worker)
+        );
+        assert_eq!(
+            of("/x/a.app/Contents/MacOS/app"),
+            Path::new("/x/a.app/Contents/MacOS").join(&worker)
+        );
+        assert_eq!(of("/x/Helpers/cli"), Path::new("/x/Helpers").join(&worker));
+    }
 }
