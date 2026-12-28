@@ -123,6 +123,14 @@ class Case(unittest.TestCase):
     def make(self, kind, name, pages=3):
         return make(kind, self.folder / name, pages)
 
+    def preloaded(self, source):
+        """The environment that loads a C file of the tests before the libraries."""
+        library = self.folder.with_suffix(".so")
+        self.addCleanup(library.unlink)
+        command = ["gcc", "-shared", "-fPIC", "-o", library, ROOT / "linux/tests/ui" / source]
+        subprocess.run(command, check=True)
+        return {"LD_PRELOAD": str(library)}
+
     def files(self):
         """What is in the folder, also what is hidden."""
         return sorted(path.name for path in self.folder.rglob("*"))
@@ -277,19 +285,43 @@ class App(Pages):
     def reach(self, wanted, key="Tab"):
         """Takes the keyboard to an element, or inside it, one step after the other."""
 
-        def is_there():
-            node = self.focused()
-            while node is not None and node != wanted:
-                node = node.parent if role(node) != "frame" else None
-            return node is not None
-
         for _ in range(20):
-            if is_there():
+            if self.is_in(wanted):
                 return
             before = self.focused()
             self.key(key)
             wait("the keyboard to move", lambda: self.focused() not in (None, before))
         raise AssertionError(f"the keyboard does not reach {wanted.name!r}\n{self.tree()}")
+
+    def is_in(self, wanted):
+        """The keyboard is on an element or inside it."""
+        node = self.focused()
+        while node is not None and node != wanted:
+            node = node.parent if role(node) != "frame" else None
+        return node is not None
+
+    def wait_for_keyboard(self, wanted):
+        try:
+            wait(f"the keyboard on {wanted.name!r}", lambda: self.is_in(wanted), 10.0)
+        except AssertionError as error:
+            focus = self.focused()
+            now = focus and (role(focus), focus.name)
+            raise AssertionError(f"{error}: it is on {now}\n{self.tree()}") from None
+
+    def click_on(self, node, *held):
+        """A real click, with some keys held down."""
+        x, y, _, _ = self.place(node)
+        self.give_keyboard()
+        pointer("mousemove", x, y)
+        for key in held:
+            pointer("keydown", key)
+        pointer("click", 1)
+        for key in held:
+            pointer("keyup", key)
+
+    def selected(self):
+        cells = self.cells()
+        return [has_state(cell, pyatspi.STATE_SELECTED) for cell in cells]
 
     def to_the_desk(self):
         """Takes the keyboard to the documents, going back from the search."""
@@ -353,9 +385,12 @@ class App(Pages):
 
         return wait("the window on the screen", probe)[0]
 
-    def key(self, *keys):
-        # There is no window manager to give the window the keyboard.
+    def give_keyboard(self):
+        # There is no window manager to do it.
         subprocess.run(["xdotool", "windowfocus", "--sync", self._window_id()], check=True)
+
+    def key(self, *keys):
+        self.give_keyboard()
         subprocess.run(["xdotool", "key", *keys], check=True)
 
     def place(self, node):

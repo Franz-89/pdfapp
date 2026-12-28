@@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -21,6 +22,7 @@ use crate::protocol::{ProducedFile, Request, Response, RunRequest};
 use crate::texts::Lang;
 
 use super::pool::{CancelToken, Lane, Lease, Pool};
+use super::worker::Limit;
 use super::{lock, unexpected};
 
 /// A job in progress. Dropping it does not stop the job.
@@ -66,6 +68,7 @@ type OnEvent = Box<dyn Fn(JobEvent) + Send + Sync>;
 pub fn start(
     pool: Arc<Pool>,
     lang: Lang,
+    page_timeout: Duration,
     spec: JobSpec,
     on_event: OnEvent,
 ) -> Result<JobHandle, PdfError> {
@@ -101,6 +104,7 @@ pub fn start(
     });
     let job = Job {
         lang,
+        page_timeout,
         tool,
         options,
         dest: spec.dest,
@@ -127,6 +131,7 @@ const MIN_PAGES_PER_SPAN: u32 = 4;
 struct Job {
     pool: Arc<Pool>,
     lang: Lang,
+    page_timeout: Duration,
     tool: &'static ToolSpec,
     options: Options,
     dest: Option<PathBuf>,
@@ -327,12 +332,13 @@ impl Job {
         let request = Request::Inspect {
             input: self.units[unit].inputs[0].clone(),
         };
-        let count = match lease.ask_unless(&self.shared.units[unit], &request, |_, _| {}) {
-            None => return Err(Stop::Cancelled),
-            Some(Err(error)) => return Err(error.into()),
-            Some(Ok((Response::Info(info), _))) => info.page_count(),
-            Some(Ok(_)) => return Err(unexpected().into()),
-        };
+        let count =
+            match lease.ask_unless(&self.shared.units[unit], &request, Limit::None, |_, _| {}) {
+                None => return Err(Stop::Cancelled),
+                Some(Err(error)) => return Err(error.into()),
+                Some(Ok((Response::Info(info), _))) => info.page_count(),
+                Some(Ok(_)) => return Err(unexpected().into()),
+            };
         Ok(divide_pages(count, workers))
     }
 
@@ -362,6 +368,16 @@ impl Job {
             Some(staging) => staging.path().to_owned(),
             None => return Err(PdfError::internal("the temporary folder is gone").into()),
         };
+        let first_page = pages.as_ref().map_or(0, |pages| pages.start);
+        let draws = self
+            .tool
+            .draws_pages
+            .is_some_and(|when| self.options.holds(when));
+        let limit = if draws {
+            Limit::Step(self.page_timeout)
+        } else {
+            Limit::None
+        };
         let request = Request::Run(RunRequest {
             tool: self.tool.id,
             inputs: self.units[unit].inputs.clone(),
@@ -370,7 +386,10 @@ impl Job {
             temp_dir: staging,
             temp_prefix: format!("{index}-"),
         });
+        // Pages finished by this worker: the next one is that on which it may get stuck.
+        let mut drawn = 0;
         let on_progress = |done: u32, total: u32| {
+            drawn = done;
             let progress = u64::from(done.min(total)) * u64::from(SCALE) / u64::from(total.max(1));
             let mut state = lock(&self.units[unit].state);
             state.parts[index].progress = progress as u32;
@@ -378,8 +397,14 @@ impl Job {
             drop(state);
             self.reporter.progress(unit, average);
         };
-        match lease.ask_unless(&self.shared.units[unit], &request, on_progress) {
+        match lease.ask_unless(&self.shared.units[unit], &request, limit, on_progress) {
             None => Err(Stop::Cancelled),
+            Some(Err(error)) if draws && error.code == ErrorCode::TimedOut => {
+                let page = first_page + drawn + 1;
+                Err(PdfError::new(ErrorCode::PageTimedOut, error.detail)
+                    .arg(page)
+                    .into())
+            }
             Some(Err(error)) => Err(error.into()),
             Some(Ok((Response::Done { files, notices }, _))) => Ok(Part {
                 files,

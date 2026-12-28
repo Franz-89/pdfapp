@@ -128,6 +128,65 @@ class Window(Case):
         self.assertEqual(self.files(), ["a.pdf"])
         self.assertQuiet(app)
 
+    def test_the_keyboard_follows_the_job(self):
+        app = self.open(self.make("heavy", "a.pdf", 60))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.reach(app.button("tool.pdf-to-images.name"))
+        app.key("Return")
+        app.wait_for_keyboard(app.button("app.action.stop"))
+        app.result()
+        app.wait_for_keyboard(app.button("app.menu.reveal"))
+        app.key("alt+Left")
+        app.wait_for_keyboard(app.find("list", app.text("option.pdf-to-images.mode")))
+        app.key("alt+Left")
+        app.wait_for_keyboard(app.find("list", app.text("app.tools")))
+        self.assertQuiet(app)
+
+    def test_escape_twice_stops_and_does_not_go_back(self):
+        app = self.open(self.make("heavy", "a.pdf", 400))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        start = app.button("tool.pdf-to-images.name")
+        app.reach(start)
+        app.key("Return")
+        app.wait_for_keyboard(app.button("app.action.stop"))
+        app.key("Escape")
+        # Where it was, as soon as the job has stopped.
+        start = app.button("tool.pdf-to-images.name", timeout=30)
+        app.key("Escape")
+        app.wait_for_keyboard(start)
+        self.assertFalse(app.is_shown("list", app.text("app.tools")))
+        # Going back is still possible.
+        app.key("alt+Left")
+        app.find("list", app.text("app.tools"))
+        self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
+    def test_files_opened_during_a_job_wait_for_the_results_to_be_left(self):
+        app = self.open(self.make("heavy", "a.pdf", 60))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        app.button("app.action.stop")
+        second = [BINARY, self.make("plain", "b.pdf")]
+        subprocess.run(second, env=app.env, check=True, timeout=20)
+        app.find("label", app.text("app.added-later"))
+        app.screenshot("added-later", is_still=False)
+        app.result()
+        app.find("label", app.text("app.files.many", 60))
+        app.key("alt+Left")
+        app.settle("a.pdf", "b.pdf")
+        self.assertQuiet(app)
+
+    def test_a_tool_has_its_keys(self):
+        app = self.open()
+        app.key("alt+5")
+        app.find("heading", app.text("tool.rotate.name"))
+        app.key("alt+0")
+        app.find("heading", app.text("tool.unlock.name"))
+        self.assertQuiet(app)
+
     def test_the_question_goes_away_with_the_job(self):
         app = self.open(self.make("heavy", "a.pdf", 60))
         app.settle("a.pdf")

@@ -133,10 +133,20 @@ fn act(bench: &mut Bench, random: &mut Random) -> String {
             format!("{name} changes")
         }
         9 => match desk.password_asked_for() {
-            Some(_) if random.below(4) == 0 => {
-                desk.give_up_password();
-                "give up".to_owned()
-            }
+            Some(_) if random.below(3) == 0 => match random.below(3) {
+                0 => {
+                    desk.give_up_password();
+                    "give up".to_owned()
+                }
+                1 => {
+                    desk.skip_password();
+                    "skip".to_owned()
+                }
+                _ => {
+                    desk.stop_passwords();
+                    "stop asking".to_owned()
+                }
+            },
             Some(file) => {
                 let password = random.one(&["x", "y", "z"]);
                 desk.unlock(file, Secret::new(password));

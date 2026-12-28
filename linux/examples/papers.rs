@@ -2,12 +2,12 @@
 //!
 //! ```text
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
-//!                                 locked, restricted, damaged, broken, torn, sizes, or named, whose pages
-//!                                 have the name of the file too
+//!                                 locked, locked-too, restricted, damaged, broken, torn, sizes,
+//!                                 or named, whose pages have the name of the file too
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
 //!
-//! The password of a locked file is `secret`.
+//! The password of a locked file is `secret`, and `other` for the kind `locked-too`.
 
 use std::path::Path;
 
@@ -53,6 +53,7 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             "secret",
             Permissions::All,
         ),
+        "locked-too" => encrypt(&document(pages, lease), "other", "other", Permissions::All),
         "restricted" => encrypt(&document(pages, lease), "", "owner", Permissions::None),
         "damaged" => {
             // Without the table at the end that says where everything is.

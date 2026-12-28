@@ -32,6 +32,43 @@ class Passwords(Case):
         app.settle("a-rotated.pdf, 3", "b-rotated.pdf, 3")
         self.assertEqual(read(self.folder / "b-rotated.pdf", "secret")[0], "1 90")
 
+    def test_skipping_a_file_goes_on_with_the_others(self):
+        names = ("a.pdf", "b.pdf")
+        kinds = ("locked-too", "locked", "plain")
+        app = self.open(*map(self.make, kinds, (*names, "c.pdf")))
+        app.settle(*names, "c.pdf")
+        app.choose("rotate")
+        app.start("rotate")
+        app.find("label", app.text("app.password.title", "a.pdf"))
+        app.screenshot("skip-password")
+        app.click("app.password.skip")
+        app.find("label", app.text("app.password.title", "b.pdf"))
+        wait("no more to skip", lambda: not app.is_shown("button", app.text("app.password.skip")))
+        app.answer("secret")
+        app.result("partly")
+        self.assertTrue((self.folder / "b-rotated.pdf").exists())
+        self.assertFalse((self.folder / "a-rotated.pdf").exists())
+        self.assertQuiet(app)
+
+    def test_the_question_can_be_asked_again_and_what_was_typed_is_forgotten(self):
+        app = self.open(self.make("locked", "a.pdf"), extra=self.preloaded("forgotten.c"))
+        app.settle("a.pdf")
+        app.choose("unlock")
+        for times, leave in enumerate(("click", "Escape"), 1):
+            app.click("app.action.enter-password")
+            app.type(app.field("app.password"), "guess")
+            if leave == "click":
+                app.click("app.action.cancel")
+            else:
+                app.key(leave)
+            wait("the dialog to be forgotten", lambda: app.log().count("dialog gone") == times)
+        app.click("app.action.enter-password")
+        app.answer("secret")
+        wait("the right one too", lambda: app.log().count("dialog gone") == 3)
+        app.start("unlock")
+        app.result()
+        self.assertQuiet(app)
+
     def test_giving_up_leaves_everything_as_it_was(self):
         app = self.open(self.make("locked", "a.pdf"))
         app.settle("a.pdf")

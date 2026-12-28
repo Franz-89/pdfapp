@@ -3,13 +3,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 use crate::error::PdfError;
 use crate::protocol::{Request, Response};
 
 use super::lock;
-use super::worker::{Broken, Process, Worker};
+use super::worker::{Broken, Limit, Process, Worker};
 
 /// Workers kept ready when nothing is happening. Each takes some memory.
 const KEPT_IDLE: usize = 4;
@@ -173,7 +172,7 @@ impl Lease {
     pub fn ask(
         &mut self,
         request: &Request,
-        limit: Option<Duration>,
+        limit: Limit,
         on_progress: impl FnMut(u32, u32),
     ) -> Result<(Response, Vec<u8>), PdfError> {
         let worker = self.worker.as_mut().expect("a lease has a worker");
@@ -198,6 +197,7 @@ impl Lease {
         &mut self,
         cancel: &CancelToken,
         request: &Request,
+        limit: Limit,
         on_progress: impl FnMut(u32, u32),
     ) -> Option<Result<(Response, Vec<u8>), PdfError>> {
         let process = self
@@ -206,7 +206,7 @@ impl Lease {
             .expect("a lease has a worker")
             .process();
         let id = cancel.register(process)?;
-        let answer = self.ask(request, None, on_progress);
+        let answer = self.ask(request, limit, on_progress);
         if cancel.unregister(id) {
             Some(answer)
         } else {

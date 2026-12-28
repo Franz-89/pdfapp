@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::{APP_NAME, Lang, texts};
 
-use crate::commands::{COMMANDS, Command, Group, keys_of};
+use crate::commands::{COMMANDS, Command, Group, keys_of, tool_keys};
 use crate::session::Session;
 
 fn item(lang: Lang, name: &str) -> gio::MenuItem {
@@ -82,17 +82,33 @@ pub trait WithMenu {
     fn take(&self, place: u32);
     /// The menu will be about the element with the keyboard, if there is one.
     fn take_focused(&self) -> bool;
+    /// The place of the element with the keyboard.
+    fn focused(&self) -> Option<u32>;
+    /// The menu has gone: the keyboard is again on the element at a place, if it is still the
+    /// one the menu was about.
+    fn focus_again(&self, place: Option<u32>);
 }
 
-fn popover(over: &impl IsA<gtk::Widget>, menu: &gio::Menu) -> gtk::PopoverMenu {
+/// For the element at `place`, which has the keyboard again when the menu goes.
+fn popover<V: WithMenu + 'static>(
+    view: &Rc<V>,
+    menu: &gio::Menu,
+    place: Option<u32>,
+) -> gtk::PopoverMenu {
     let popover = gtk::PopoverMenu::from_model(Some(menu));
-    popover.set_parent(over);
+    popover.set_parent(&view.over());
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
     // It goes after its command has run, which needs it to find the window.
-    popover.connect_closed(|popover| {
-        let popover = popover.clone();
-        glib::idle_add_local_once(move || popover.unparent());
+    let view = Rc::downgrade(view);
+    popover.connect_closed(move |popover| {
+        let (popover, view) = (popover.clone(), view.clone());
+        glib::idle_add_local_once(move || {
+            popover.unparent();
+            if let Some(view) = view.upgrade() {
+                view.focus_again(place);
+            }
+        });
     });
     popover
 }
@@ -121,7 +137,7 @@ pub fn open_with_the_pointer<V: WithMenu + 'static>(
         let Some(point) = cell.compute_point(&over, &point) else {
             return;
         };
-        let popover = popover(&over, &menu);
+        let popover = popover(&view, &menu, Some(item.position()));
         let point = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
         popover.set_pointing_to(Some(&point));
         popover.popup();
@@ -142,8 +158,8 @@ pub fn open_with_the_keyboard<V: WithMenu + 'static>(view: &Rc<V>, menu: &gio::M
             if !view.has_menu() || !view.take_focused() {
                 return glib::Propagation::Proceed;
             }
+            let popover = popover(&view, &menu, view.focused());
             let over = view.over();
-            let popover = popover(&over, &menu);
             let focus = view.grid().focus_child();
             let place = focus.and_then(|child| child.compute_bounds(&over));
             if let Some(place) = place {
@@ -170,6 +186,12 @@ pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
     ] {
         let section = adw::ShortcutsSection::new(Some(session.text(title)));
         let told = |command: &&Command| command.group == group && !command.keys.is_empty();
+        if group == Group::Tools {
+            for (tool, keys) in tool_keys() {
+                let name = texts::tool_name(session.lang, tool);
+                section.add(adw::ShortcutsItem::new(name, &keys));
+            }
+        }
         for command in COMMANDS.iter().filter(told) {
             let title = texts::format(session.lang, command.text, &[APP_NAME]);
             // Several keys are apart with a space.

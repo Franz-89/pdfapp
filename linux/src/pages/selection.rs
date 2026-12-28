@@ -123,4 +123,27 @@ impl PagesView {
         };
         self.grid.scroll_to(place, flags, None);
     }
+
+    /// Gives the keyboard back to the pages: to the one at a place, or to those the last command
+    /// was about when they are elsewhere.
+    pub(super) fn focus_again(&self, place: Option<u32>) {
+        let count = self.places.n_items();
+        if count == 0 {
+            return;
+        }
+        let chosen = self.selection.selection();
+        // Where pages are chosen, the menu is not about those chosen.
+        let is_same =
+            |place: &u32| *place < count && (chosen.contains(*place) || !self.can_arrange());
+        let first = || (!chosen.is_empty()).then(|| chosen.minimum());
+        let place = place.filter(is_same).or_else(first).unwrap_or(0);
+        self.grid
+            .scroll_to(place, gtk::ListScrollFlags::FOCUS, None);
+        // From outside, the grid gives it to its first page whatever it is told.
+        let cells = self.cells.borrow().clone();
+        let cell = cells.iter().find(|(item, _)| item.position() == place);
+        if let Some(item) = cell.and_then(|(_, cell)| cell.root.parent()) {
+            item.grab_focus();
+        }
+    }
 }

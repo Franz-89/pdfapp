@@ -64,7 +64,13 @@ impl Desk {
         if let Some(max) = tool.max_files.filter(|&max| self.files.len() > max) {
             return Some(self.text("error.too-many-files", &[&max.to_string()]));
         }
-        self.refusal_of_only_file(tool)
+        // An option filled in badly says it by itself, beside its field.
+        let empty = || {
+            let option = self.form.as_ref()?.missing()?;
+            let label = texts::option_label(self.lang, tool.id, option.key);
+            Some(self.text("app.needs.option", &[label]))
+        };
+        self.refusal_of_only_file(tool).or_else(empty)
     }
 
     /// With more files the results tell it, one by one.

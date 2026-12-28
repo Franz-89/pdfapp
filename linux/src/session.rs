@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use gtk::glib;
 use pdfapp_core::{Lang, texts};
-use pdfapp_desk::{Changes, Desk, DeskEvent, EngineService, Preferences};
+use pdfapp_desk::{Changes, Desk, DeskEvent, EngineService, Preferences, Stage};
 use pdfapp_linux::{portal, worker};
+
+use crate::arriving::Arrivals;
 
 /// What the window does with what comes out of the desk.
 pub trait Views {
@@ -26,6 +28,10 @@ pub struct Session {
     desk: RefCell<Option<Desk>>,
     views: OnceCell<Weak<dyn Views>>,
     is_telling: Cell<bool>,
+    /// What changed that the desk does not know, still to be told.
+    changes: Cell<Changes>,
+    events: RefCell<Vec<DeskEvent>>,
+    arrivals: Arrivals,
     /// Some file is known only as the document portal shows it.
     has_portal_files: Cell<bool>,
 }
@@ -58,6 +64,9 @@ impl Session {
             desk: RefCell::new(Some(desk)),
             views: OnceCell::new(),
             is_telling: Cell::new(false),
+            changes: Cell::default(),
+            events: RefCell::default(),
+            arrivals: Arrivals::default(),
             has_portal_files: Cell::new(false),
         });
         CURRENT.set(Rc::downgrade(&session));
@@ -97,30 +106,92 @@ impl Session {
         loop {
             let take = |desk: &mut Desk| (desk.take_changes(), desk.take_events());
             let news = self.desk.borrow_mut().as_mut().map(take);
-            let Some((changes, events)) = news else { break };
+            let Some((changes, mut events)) = news else {
+                break;
+            };
+            let changes = changes | self.changes.take();
+            events.append(&mut self.events.borrow_mut());
             if changes.is_empty() && events.is_empty() {
                 break;
             }
             views.update(changes);
             events.into_iter().for_each(|event| views.event(event));
+            if changes.contains(Changes::STAGE) {
+                self.let_in();
+            }
         }
         self.is_telling.set(false);
     }
 
-    /// Adds files where they really are, at a position or at the end.
+    // --------------------------------------------------------------------- the files that come
+
+    /// Adds files where they really are, at a position or at the end. During a job they wait,
+    /// and it is told.
     pub fn add(self: &Rc<Self>, paths: Vec<PathBuf>, position: Option<usize>) {
-        if paths.iter().any(|path| portal::is_document(path)) {
+        let is_ready = !paths.iter().any(|path| portal::is_document(path));
+        let asked = (!is_ready).then(|| paths.clone());
+        let number = self.arrivals.push(paths, position, is_ready);
+        if let Some(paths) = asked {
             let session = self.clone();
             glib::spawn_future_local(async move {
                 let paths = portal::real_paths(paths).await;
                 if paths.iter().any(|path| portal::is_document(path)) {
                     session.has_portal_files.set(true);
                 }
-                session.run(|desk| desk.add(paths, position));
+                session.arrivals.found(number, paths);
+                session.let_in();
             });
-        } else {
+        }
+        if self.stage() == Some(Stage::Results) {
+            // New files are a way to leave the results: those that were waiting come too.
+            self.arrivals.release();
+        }
+        self.let_in();
+    }
+
+    /// Gives the desk the files it can have now.
+    fn let_in(&self) {
+        match self.stage() {
+            Some(Stage::Running) => {
+                if self.arrivals.hold() {
+                    self.changed(
+                        Changes::NONE,
+                        vec![DeskEvent::Skipped {
+                            message: self.text("app.added-later").to_owned(),
+                        }],
+                    );
+                }
+            }
+            Some(Stage::Tools | Stage::Options) => self.arrivals.release(),
+            _ => {}
+        }
+        while let Some((paths, position)) = self.stage().and_then(|stage| self.arrivals.next(stage))
+        {
             self.run(|desk| desk.add(paths, position));
         }
+        // Whether some are on their way is not known to the desk.
+        self.changed(Changes::OPTIONS, Vec::new());
+    }
+
+    fn stage(&self) -> Option<Stage> {
+        self.read(|desk| Some(desk.stage()))
+    }
+
+    /// Some files are on their way to the desk: a job would start without them.
+    pub fn is_expecting_files(&self) -> bool {
+        self.arrivals.is_expecting()
+    }
+
+    pub fn stop_adding(&self) {
+        self.arrivals.give_up();
+        self.run(|desk| desk.stop_adding());
+    }
+
+    /// Tells something that the desk does not know.
+    pub fn changed(&self, changes: Changes, events: Vec<DeskEvent>) {
+        self.changes.set(self.changes.get() | changes);
+        self.events.borrow_mut().extend(events);
+        self.tell_changes();
     }
 
     /// Whether the results have no folder where they can go: some file is known only through

@@ -4,7 +4,8 @@ their choosers. It runs as a program of its own, on the bus of the tests.
     false_desktop.py LOG ANSWERS
 
 ANSWERS is a JSON file: `files` and `folder` are what a person would choose, as URIs, `documents`
-the real path of each document of the portal. Each line of LOG is a call, in JSON.
+the real path of each document of the portal, `delay` how long the portal takes to say it, in
+milliseconds. Each line of LOG is a call, in JSON.
 """
 
 import json
@@ -105,7 +106,8 @@ def main():
             write(method, values[0])
             paths = {one: known["documents"][one] for one in values[0] if one in known["documents"]}
             paths = {one: path.encode() + b"\0" for one, path in paths.items()}
-            invocation.return_value(GLib.Variant("(a{say})", (paths,)))
+            answer = GLib.Variant("(a{say})", (paths,))
+            GLib.timeout_add(known["delay"], lambda: invocation.return_value(answer))
         elif interface.endswith("FileChooser"):
             is_folder = values[2].get("directory", False)
             write("ChooseFolder" if is_folder else "ChooseFiles", values[1])

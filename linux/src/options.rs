@@ -102,12 +102,20 @@ impl OptionsPage {
         }
     }
 
+    /// The keyboard goes back to the button that starts, when nothing came of it.
+    pub fn focus_start(&self) {
+        if !self.start.grab_focus() {
+            self.take_focus();
+        }
+    }
+
     pub fn refresh(&self) {
         self.show_fields();
         self.show_notes();
         self.destination.refresh();
         let (can_run, needs) = self.session.read(|desk| (desk.can_run(), desk.needs()));
-        self.start.set_sensitive(can_run);
+        let is_whole = !self.session.is_expecting_files();
+        self.start.set_sensitive(can_run && is_whole);
         let needs = match needs {
             None if self.session.needs_destination() => {
                 Some(self.session.text("app.destination.unreachable").to_owned())

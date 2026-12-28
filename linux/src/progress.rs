@@ -49,6 +49,10 @@ impl ProgressPage {
         self.page.root.clone().upcast()
     }
 
+    pub fn take_focus(&self) {
+        self.stop.grab_focus();
+    }
+
     pub fn refresh(&self) {
         let (progress, is_stopping) = self
             .session

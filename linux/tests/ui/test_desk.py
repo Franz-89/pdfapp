@@ -6,11 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from pyatspi import STATE_SELECTED
-
-from uitest import BINARY, Case, OtherProgram, drag, has_state, make, picture, pointer, read, wait
-
-HERE = Path(__file__).parent
+from uitest import BINARY, Case, OtherProgram, drag, make, picture, pointer, read, wait
 
 
 class Desk(Case):
@@ -62,6 +58,72 @@ class Desk(Case):
         app.key("shift+F10")
         app.press(app.find("menu item", app.text("app.action.remove")))
         app.settle("a.pdf", "b.pdf")
+        self.assertQuiet(app)
+
+    def test_the_menu_gives_the_keyboard_back(self):
+        app = self.open(*self.three())
+        app.settle("a.pdf", "b.pdf", "c.pdf")
+        app.choose("merge")
+        app.settle("1. a.pdf", "2. b.pdf", "3. c.pdf")
+        app.to_the_desk()
+        app.key("End")
+        app.key("shift+F10")
+        app.find("menu item", app.text("app.action.remove"))
+        app.key("Escape")
+        app.wait_for_keyboard(app.cells()[2])
+        app.key("shift+F10")
+        app.press(app.find("menu item", app.text("app.action.earlier")))
+        app.settle("1. a.pdf", "2. c.pdf", "3. b.pdf")
+        app.wait_for_keyboard(app.cells()[1])
+        app.key("shift+F10")
+        app.press(app.find("menu item", app.text("app.action.remove")))
+        app.settle("1. a.pdf", "2. b.pdf")
+        app.wait_for_keyboard(app.cells()[1])
+        self.assertQuiet(app)
+
+    def test_removing_the_last_one_leaves_the_keyboard_on_the_desk(self):
+        app = self.open(self.make("plain", "a.pdf"))
+        app.settle("a.pdf")
+        app.to_the_desk()
+        app.key("Home")
+        app.key("Delete")
+        app.wait_for_keyboard(app.button("app.action.choose-files"))
+        app.key("ctrl+z")
+        app.settle("a.pdf")
+        app.wait_for_keyboard(app.cells()[0])
+        self.assertQuiet(app)
+
+    def test_the_keys_of_what_is_typed_leave_the_documents_alone(self):
+        app = self.open(*self.three())
+        app.settle("a.pdf", "b.pdf", "c.pdf")
+        app.to_the_desk()
+        app.key("ctrl+a")
+        app.key("ctrl+f")
+        search = app.field("app.search")
+        app.wait_for_keyboard(search)
+        # In an empty field, where they have nothing to do.
+        app.key("Delete", "ctrl+z", "ctrl+shift+z", "ctrl+y", "ctrl+a", "Delete", "z")
+        wait("the letter", lambda: app.read(search) == "z")
+        self.assertEqual(len(app.documents()), 3)
+        self.assertEqual(app.selected(), [True, True, True])
+        # A password has no undo of its own.
+        app.key("BackSpace")
+        app.choose("merge")
+        field = app.field("option.merge.new-password")
+        app.wait_for_keyboard(field)
+        app.key("Delete", "ctrl+z", "x", "ctrl+z", "ctrl+z", "ctrl+shift+z", "Delete", "y")
+        wait("the letters", lambda: len(app.read(field)) == 2)
+        self.assertEqual(len(app.documents()), 3)
+        self.assertQuiet(app)
+
+    def test_a_file_changed_by_another_program_is_seen_on_coming_back(self):
+        path = self.make("plain", "a.pdf", 2)
+        app = self.open(path)
+        app.settle("a.pdf, 2")
+        with OtherProgram():
+            self.make("plain", "a.pdf", 5)
+        app.give_keyboard()
+        app.settle("a.pdf, 5")
         self.assertQuiet(app)
 
     def test_a_file_that_fails_among_good_ones(self):
@@ -140,12 +202,9 @@ class Desk(Case):
 
     def test_files_that_take_long_can_be_given_up(self):
         # A disk that does not answer: opening one of its folders never ends.
-        slow = self.folder / "slow.so"
-        command = ["gcc", "-shared", "-fPIC", "-o", slow, HERE / "slow_disk.c"]
-        subprocess.run(command, check=True)
         there = self.folder / "slow-disk"
         there.mkdir()
-        app = self.open(there, extra={"LD_PRELOAD": str(slow)})
+        app = self.open(there, extra=self.preloaded("slow_disk.c"))
         app.find("label", app.text("app.adding"))
         app.screenshot("adding", is_still=False)
         app.click("app.action.cancel")
@@ -157,6 +216,32 @@ class Desk(Case):
         self.assertEqual(app.close(), 0)
 
     # ------------------------------------------------------------------------- the pointer
+
+    def test_clicks_select(self):
+        app = self.open(*self.three())
+        app.settle("a.pdf", "b.pdf", "c.pdf")
+        [first, second, third] = app.cells()
+
+        def is_selected(*wanted):
+            wait(f"{wanted}", lambda: app.selected() == list(wanted))
+
+        app.click_on(second)
+        is_selected(False, True, False)
+        app.click_on(third, "ctrl")
+        is_selected(False, True, True)
+        app.click_on(first)
+        is_selected(True, False, False)
+        app.click_on(third, "shift")
+        is_selected(True, True, True)
+        # On the desk, beside them.
+        x, y, _, height = app.place(first)
+        pointer("mousemove", x, y + height // 2 + 40, "click", 1)
+        is_selected(False, False, False)
+        app.click_on(second)
+        is_selected(False, True, False)
+        app.key("Delete")
+        app.settle("a.pdf", "c.pdf")
+        self.assertQuiet(app)
 
     def test_dropping_files_from_another_program(self):
         app = self.open(*self.three()[:2])
@@ -184,26 +269,6 @@ class Desk(Case):
         pointer("mouseup", 1)
         app.key("Delete")
         app.settle("c.pdf")
-        self.assertQuiet(app)
-
-    def test_a_click_selects_and_one_beside_does_not(self):
-        app = self.open(*self.three())
-        app.settle("a.pdf", "b.pdf", "c.pdf")
-        [first, second, _] = app.cells()
-        x, y, _, height = app.place(first)
-        end_x, end_y, _, _ = app.place(second)
-
-        def selected():
-            return [cell.name.split(",")[0] for cell in app.cells() if has_state(cell, STATE_SELECTED)]
-
-        pointer("mousemove", end_x, end_y, "click", 1)
-        wait("the second selected", lambda: selected() == ["b.pdf"])
-        pointer("mousemove", x, y + height // 2 + 30, "click", 1)
-        wait("none selected", lambda: selected() == [])
-        pointer("mousemove", x, y, "click", 1)
-        wait("the first selected", lambda: selected() == ["a.pdf"])
-        app.key("Delete")
-        app.settle("b.pdf", "c.pdf")
         self.assertQuiet(app)
 
     def test_putting_in_order_with_the_pointer(self):

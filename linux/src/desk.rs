@@ -4,6 +4,7 @@
 //! [`crate::pages`].
 
 mod adding;
+mod focus;
 mod selection;
 mod sight;
 
@@ -358,7 +359,9 @@ impl DeskView {
         }
         let has_focus = self.documents.focus_child().is_some();
         self.documents.set_visible_child_name(next);
-        if has_focus {
+        if has_focus && next == "empty" {
+            self.focus_invitation();
+        } else if has_focus {
             self.take_focus();
         }
     }

@@ -375,9 +375,17 @@ impl crate::menu::WithMenu for PagesView {
     }
 
     fn take_focused(&self) -> bool {
-        let place = self.focused();
+        let place = PagesView::focused(self);
         place
             .inspect(|&place| self.select_for_menu(place))
             .is_some()
+    }
+
+    fn focused(&self) -> Option<u32> {
+        PagesView::focused(self)
+    }
+
+    fn focus_again(&self, place: Option<u32>) {
+        PagesView::focus_again(self, place);
     }
 }

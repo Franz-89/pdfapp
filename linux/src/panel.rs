@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -19,6 +19,9 @@ use crate::tools::ToolsPage;
 /// Most jobs end before anyone could read how far they are: that appears only for the others.
 const UNNOTICED: Duration = Duration::from_millis(250);
 
+/// Escape pressed again within this time is about the job that has just been stopped.
+const TWICE: Duration = Duration::from_secs(2);
+
 pub struct Panel {
     pub root: adw::ToolbarView,
     session: Rc<Session>,
@@ -32,6 +35,15 @@ pub struct Panel {
     /// The last stage of the desk, which may not have been shown.
     stage: Cell<Option<Stage>>,
     waiting: RefCell<Option<glib::SourceId>>,
+    /// The keyboard was here before a button that had it stopped working or went away.
+    has_keyboard: Cell<bool>,
+    /// The page has changed: the keyboard goes there, once all of it is as it must be.
+    wants_keyboard: Cell<bool>,
+    /// It is the page of before the job, as it was.
+    is_same_page: Cell<bool>,
+    /// The person has asked the job of now to stop.
+    is_stopping: Cell<bool>,
+    stopped: Cell<Option<Instant>>,
 }
 
 impl Panel {
@@ -74,6 +86,11 @@ impl Panel {
             shown: Cell::new(Some(Stage::Tools)),
             stage: Cell::new(Some(Stage::Tools)),
             waiting: RefCell::default(),
+            has_keyboard: Cell::new(false),
+            wants_keyboard: Cell::new(false),
+            is_same_page: Cell::new(false),
+            is_stopping: Cell::new(false),
+            stopped: Cell::new(None),
         });
         panel.follow_the_search();
         panel
@@ -130,6 +147,7 @@ impl Panel {
     // --------------------------------------------------------------------------- the pages
 
     pub fn update(self: &Rc<Self>, changes: Changes) {
+        self.follow_the_keyboard();
         if changes.contains(Changes::TOOLS) {
             self.tools.refresh();
             let search = self.session.read(|desk| desk.search().to_owned());
@@ -160,6 +178,51 @@ impl Panel {
         {
             progress.refresh();
         }
+        if changes.contains(Changes::PROGRESS) && self.session.read(|desk| desk.is_stopping()) {
+            self.is_stopping.set(true);
+        }
+        self.give_the_keyboard();
+    }
+
+    /// Remembers whether the keyboard is on this side. When nobody has it, it is because the
+    /// element that had it can no longer be used: it is where it was before.
+    fn follow_the_keyboard(&self) {
+        let window = self.root.root().and_downcast::<gtk::Window>();
+        let focus = window.and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+        if let Some(focus) = focus {
+            let is_here = focus.is_ancestor(&self.pages) || focus == self.back;
+            self.has_keyboard.set(is_here);
+        }
+    }
+
+    /// Nobody else has taken it meanwhile.
+    fn give_the_keyboard(&self) {
+        if !self.wants_keyboard.take() || !self.has_keyboard.get() {
+            return;
+        }
+        let options = self.options.borrow().clone();
+        match (options, self.shown.get()) {
+            (Some(options), Some(Stage::Options)) if self.is_same_page.take() => {
+                options.focus_start();
+            }
+            (Some(options), Some(Stage::Options)) => options.take_focus(),
+            (_, Some(Stage::Running)) => {
+                if let Some(progress) = &*self.progress.borrow() {
+                    progress.take_focus();
+                }
+            }
+            _ => {
+                if let Some(page) = self.pages.visible_child() {
+                    page.child_focus(gtk::DirectionType::TabForward);
+                }
+            }
+        }
+    }
+
+    /// A job has been stopped a moment ago.
+    pub fn has_just_stopped(&self) -> bool {
+        let stopped = self.stopped.get();
+        stopped.is_some_and(|stopped| stopped.elapsed() < TWICE)
     }
 
     fn show_stage(self: &Rc<Self>) {
@@ -170,6 +233,9 @@ impl Panel {
             return;
         };
         let before = self.stage.replace(Some(stage));
+        if before == Some(Stage::Running) && self.is_stopping.take() {
+            self.stopped.set(Some(Instant::now()));
+        }
         if stage != Stage::Running {
             // The job did not start, or was stopped at once: the options are where they were.
             let has_options = self.options.borrow().is_some();
@@ -180,7 +246,9 @@ impl Panel {
         let show = glib::timeout_add_local_once(UNNOTICED, move || {
             if let Some(panel) = panel.upgrade() {
                 panel.waiting.take();
+                panel.follow_the_keyboard();
                 panel.show(Stage::Running, false);
+                panel.give_the_keyboard();
             }
         });
         self.waiting.replace(Some(show));
@@ -188,10 +256,11 @@ impl Panel {
 
     fn show(self: &Rc<Self>, stage: Stage, is_back: bool) {
         let before = self.shown.replace(Some(stage));
+        self.wants_keyboard.set(true);
+        self.is_same_page.set(is_back);
         if before == Some(stage) && (stage != Stage::Options || is_back) {
             return;
         }
-        let had_focus = self.pages.focus_child().is_some();
         let next: gtk::Widget = match stage {
             Stage::Tools => {
                 self.options.take();
@@ -215,13 +284,6 @@ impl Panel {
         self.turn_to(&next, before.map(order) <= Some(order(stage)));
         if stage != Stage::Running {
             self.progress.take();
-        }
-        if had_focus {
-            let options = self.options.borrow().clone();
-            match options.filter(|_| stage == Stage::Options) {
-                Some(options) => options.take_focus(),
-                None => drop(next.child_focus(gtk::DirectionType::TabForward)),
-            }
         }
     }
 
@@ -322,8 +384,17 @@ pub fn words(text: &str, classes: &[&str]) -> gtk::Label {
         .xalign(0.0)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .attributes(&without_hyphens())
         .css_classes(classes.to_vec())
         .build()
+}
+
+/// The name of a file is not a word: a hyphen where it goes to another line would seem a part
+/// of it.
+pub fn without_hyphens() -> gtk::pango::AttrList {
+    let attributes = gtk::pango::AttrList::new();
+    attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+    attributes
 }
 
 /// A button as wide as the panel.

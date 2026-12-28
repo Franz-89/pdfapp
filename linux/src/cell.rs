@@ -33,6 +33,7 @@ fn words(class: &str) -> gtk::Label {
         .justify(gtk::Justification::Center)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
+        .attributes(&crate::panel::without_hyphens())
         .lines(2)
         .ellipsize(pango::EllipsizeMode::End)
         .css_classes([class])

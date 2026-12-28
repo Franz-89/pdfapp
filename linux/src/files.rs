@@ -12,10 +12,7 @@ use crate::session::Session;
 pub fn tell(widget: &impl IsA<gtk::Widget>, message: &str) {
     let overlay = widget.ancestor(adw::ToastOverlay::static_type());
     if let Some(overlay) = overlay.and_downcast::<adw::ToastOverlay>() {
-        let toast = adw::Toast::builder()
-            .title(glib::markup_escape_text(message))
-            .timeout(5)
-            .build();
+        let toast = adw::Toast::builder().title(message).timeout(5).build();
         overlay.add_toast(toast);
     }
 }

@@ -82,4 +82,12 @@ impl crate::menu::WithMenu for DeskView {
         self.select_focused();
         !self.target().is_empty()
     }
+
+    fn focused(&self) -> Option<u32> {
+        DeskView::focused(self)
+    }
+
+    fn focus_again(&self, place: Option<u32>) {
+        DeskView::focus_again(self, place);
+    }
 }
