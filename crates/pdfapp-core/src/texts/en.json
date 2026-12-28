@@ -291,6 +291,8 @@
   "app.menu.minimize@linux": "Minimize",
   "app.menu.zoom": "Zoom",
   "app.menu.full-screen": "Enter Full Screen",
+  "app.needs.option": "Fill in “{0}” to start.",
+  "app.password.skip": "Skip This File",
 
   "cli.about": "PDF tools that work on your computer, without sending your files anywhere.",
   "cli.usage": "Usage:",

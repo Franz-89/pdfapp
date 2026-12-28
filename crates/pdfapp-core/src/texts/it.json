@@ -291,6 +291,8 @@
   "app.menu.minimize@linux": "Minimizza",
   "app.menu.zoom": "Ridimensiona",
   "app.menu.full-screen": "Entra a tutto schermo",
+  "app.needs.option": "Compila “{0}” per iniziare.",
+  "app.password.skip": "Salta questo file",
 
   "cli.about": "Strumenti PDF che funzionano sul tuo computer, senza inviare i tuoi file altrove.",
   "cli.usage": "Uso:",
