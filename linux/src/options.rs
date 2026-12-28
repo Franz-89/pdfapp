@@ -82,6 +82,11 @@ impl OptionsPage {
                 window.set_default_widget(Some(&button));
             }
         });
+        options.page.root.connect_unmap(|page| {
+            if let Some(window) = page.root().and_downcast::<gtk::Window>() {
+                window.set_default_widget(gtk::Widget::NONE);
+            }
+        });
         options.refresh();
         options
     }

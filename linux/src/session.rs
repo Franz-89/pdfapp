@@ -26,6 +26,8 @@ pub struct Session {
     desk: RefCell<Option<Desk>>,
     views: OnceCell<Weak<dyn Views>>,
     is_telling: Cell<bool>,
+    /// Some file is known only as the document portal shows it.
+    has_portal_files: Cell<bool>,
 }
 
 thread_local! {
@@ -56,6 +58,7 @@ impl Session {
             desk: RefCell::new(Some(desk)),
             views: OnceCell::new(),
             is_telling: Cell::new(false),
+            has_portal_files: Cell::new(false),
         });
         CURRENT.set(Rc::downgrade(&session));
         session
@@ -110,6 +113,9 @@ impl Session {
             let session = self.clone();
             glib::spawn_future_local(async move {
                 let paths = portal::real_paths(paths).await;
+                if paths.iter().any(|path| portal::is_document(path)) {
+                    session.has_portal_files.set(true);
+                }
                 session.run(|desk| desk.add(paths, position));
             });
         } else {
@@ -120,6 +126,10 @@ impl Session {
     /// Whether the results have no folder where they can go: some file is known only through
     /// the portal, and nobody has said where to save.
     pub fn needs_destination(&self) -> bool {
+        // Nearly always: there is no need to look at every file.
+        if !self.has_portal_files.get() {
+            return false;
+        }
         self.read(|desk| {
             let mut files = desk.shown().iter().filter_map(|&id| desk.file(id));
             desk.destination().is_none() && files.any(|file| portal::is_document(&file.path))
