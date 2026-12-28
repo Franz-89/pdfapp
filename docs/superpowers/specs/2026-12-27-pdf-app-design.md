@@ -74,7 +74,7 @@ Ogni PDF viene aperto solo in processi separati, mai dentro l'app. Motivi: PDFiu
 |---|---|
 | struttura: unire, dividere, ruotare, password, riparare | qpdf |
 | disegnare pagine, estrarre testo | PDFium |
-| creare PDF da immagini | krilla |
+| creare PDF da immagini | codice nostro sopra qpdf: i JPG restano identici |
 | ricomprimere immagini | codice nostro + `jpeg-encoder` (Leggera e Consigliata) o `mozjpeg-rs` (Forte) per scrivere, `zune-jpeg` per leggere |
 
 **Due scrittori di JPEG.** La velocità viene prima: Leggera e Consigliata usano `jpeg-encoder`. Forte, dove si chiede esplicitamente il file più piccolo, usa `mozjpeg-rs`, una riscrittura in Rust di mozjpeg: a parità di qualità (SSIM e SSIMULACRA2) fa file in media del 12-15% più piccoli, ma scrive più lentamente, usa più memoria e le pagine si disegnano più lentamente. La sua qualità 67 corrisponde alla 55 della tabella dei livelli. La libreria C di mozjpeg non si può usare: definisce le stesse funzioni della libjpeg che qpdf compila nello stesso programma, ne resta una copia sola e qpdf non legge più i JPEG (provato su macOS).
