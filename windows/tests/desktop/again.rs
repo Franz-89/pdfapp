@@ -27,9 +27,7 @@ fn args(files: &[PathBuf]) -> Vec<std::ffi::OsString> {
         .collect()
 }
 
-fn with_pages(desktop: &Desktop, folder: &Folder, pages: u32) -> App<'static> {
-    // The desktop lives as long as the test, which is longer than the app.
-    let desktop: &'static Desktop = unsafe { &*std::ptr::from_ref(desktop) };
+fn with_pages<'a>(desktop: &'a Desktop, folder: &Folder, pages: u32) -> App<'a> {
     let app = desktop.open(args(&[folder.numbered("a.pdf", pages)]));
     app.wait_files(1);
     app.use_it("tool.pdf-to-images");
