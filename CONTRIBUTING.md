@@ -59,6 +59,13 @@ The files are listed in `xtask/corpus.json`, each pinned by commit and SHA-256; 
 their authors and are not part of the repository. To add one, add its entry and take the page count
 from `cargo xtask corpus-test --pages`. Treat them as hostile: open them only through the engine.
 
+Something the program cannot do yet with a file is written in its entry as a `known_limit`, with
+the error codes it shows as: the file is still tried, and the test fails when it starts working or
+fails in another way.
+
+After adding or updating a dependency, run `cargo xtask licenses` (it needs Python 3): it collects
+the license texts to give out with the command line, and stops when one is missing.
+
 ## Rules
 
 - **Originals are never touched.** Results are written to a temporary folder in the destination and
