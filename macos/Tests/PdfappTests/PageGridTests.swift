@@ -194,6 +194,66 @@ final class PageGridTests: XCTestCase {
         XCTAssertFalse(workspace.isInserting)
     }
 
+    func testAnotherToolSeesThePagesInTheirOwnOrder() throws {
+        for id in ["extract", "rotate", "split"] {
+            try open("organize", ["a.pdf": 6])
+            workspace.pageEditor?.move([4], to: 0)
+            XCTAssertEqual(order(), "a5 a1 a2 a3 a4 a6")
+            workspace.choose(try tool(id))
+            let grid = try grid()
+            for place in 0..<6 {
+                let shown = (grid.item(at: place) as? PageCell)?.pageView.content
+                XCTAssertEqual(shown?.key.page, place, "\(id): what is seen at place \(place + 1)")
+            }
+            try select([1])
+            XCTAssertEqual(try field().stringValue, "1", id)
+
+            // And back: the document is still as it was left.
+            workspace.choose(try tool("organize"))
+            XCTAssertEqual(order(), "a5 a1 a2 a3 a4 a6")
+            XCTAssertEqual((try self.grid().item(at: 0) as? PageCell)?.pageView.content?.key.page, 4)
+        }
+    }
+
+    func testFilesAddedWhileOthersAreBeingOpenedWait() throws {
+        try open("organize", ["a.pdf": 3])
+        service.passwords["locked.pdf"] = "secret"
+        service.documents["b.pdf"] = FakeService.document(pages: 2)
+        var answer: (@MainActor (Bool) -> Void)?
+        workspace.onLocked = { answer = $1 }
+        workspace.add(files("locked.pdf"), at: 1)
+        XCTAssertTrue(workspace.isInserting)
+        // Meanwhile: more files, before the third page, which then moves.
+        workspace.add(files("b.pdf"), at: 2)
+        workspace.add(files("c.pdf"))
+        workspace.pageEditor?.move([2], to: 0)
+        XCTAssertEqual(order(), "a3 a1 a2")
+        let item = try XCTUnwrap(answer)
+        item(false)
+        XCTAssertEqual(order(), "b1 b2 a3 a1 a2 c1")
+        XCTAssertFalse(workspace.isInserting)
+    }
+
+    func testThePasswordOfAnInsertedFileGoesWithTheDocument() throws {
+        try open("organize", ["a.pdf": 2])
+        service.passwords["b.pdf"] = "secret"
+        workspace.onLocked = { [workspace] item, done in workspace.unlock(item, with: "secret", then: done) }
+        workspace.add(files("b.pdf"))
+        weak var editor: PageEditor?
+        let inserted = try autoreleasepool {
+            editor = workspace.pageEditor
+            return try XCTUnwrap(editor?.sources.last)
+        }
+        XCTAssertEqual(inserted.password, "secret")
+        workspace.goBack()
+        XCTAssertNotNil(inserted.password, "the document is only put aside")
+        autoreleasepool { workspace.remove(Set(workspace.files.map(\.id))) }
+        XCTAssertNil(inserted.password)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(editor, "nothing keeps the document")
+        XCTAssertTrue(service.released.contains("/files/b.pdf"))
+    }
+
     // MARK: Dragging
 
     private func drag(_ positions: [Int], source: Any?) throws -> FakeDrag {
@@ -412,14 +472,14 @@ final class PageGridTests: XCTestCase {
         let service = FakeService()
         let previews = PagePreviews(service: service, executor: ImmediateExecutor())
         let item = DocumentItem(url: files("a.pdf")[0])
-        let keys = (0..<5).map { PagePreviews.Key(file: item.id, page: $0, pixels: 256) }
+        let keys = (0..<5).map { PagePreviews.Key(file: item.id, version: 0, page: $0, pixels: 256) }
         var ready: [Int] = []
         previews.onReady = { ready.append($0.page) }
         previews.want(keys.map { ($0, item) })
         XCTAssertEqual(ready.sorted(), [0, 1, 2, 3, 4])
         previews.want(keys.map { ($0, item) })
         XCTAssertEqual(service.renders, 5, "what is there is not drawn again")
-        XCTAssertNotNil(previews.image(PagePreviews.Key(file: item.id, page: 2, pixels: 1024)))
+        XCTAssertNotNil(previews.image(PagePreviews.Key(file: item.id, version: 0, page: 2, pixels: 1024)))
     }
 }
 

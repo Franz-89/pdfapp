@@ -102,6 +102,7 @@ final class PageCellView: NSView {
 
     func show(_ next: Content, image: CGImage?) {
         let isSame = content?.key.file == next.key.file && content?.key.page == next.key.page
+            && content?.key.version == next.key.version
         content = next
         sheet.pageSize = next.size
         if sheet.image !== image { sheet.image = image }

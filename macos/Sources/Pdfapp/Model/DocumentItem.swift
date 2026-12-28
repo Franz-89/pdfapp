@@ -25,6 +25,10 @@ final class DocumentItem {
     private let folder: PrivateFolder?
     var password: String?
     var state: State = .checking
+    /// How the file was when it was opened.
+    var stamp: FileStamp?
+    /// Grows when the file has changed on the disk: the pictures drawn before are of another document.
+    var version = 0
     /// Why the last job failed on this file.
     var jobFailure: String?
 

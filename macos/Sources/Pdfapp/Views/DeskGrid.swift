@@ -134,6 +134,24 @@ final class DeskLayout: NSCollectionViewLayout {
     }
 }
 
+extension NSCollectionView {
+    /// Shows other items, all at once.
+    ///
+    /// The usual way, a data source that applies the differences with an animation, aborts the program when
+    /// another change arrives while the first is still moving and the view was scrolled meanwhile: AppKit then
+    /// calls a method that it does not have (`set_hasStaleVisibleCells:`, macOS 27.3). Loading everything again
+    /// never goes there, and costs only the cells in sight. The change is softened by the layer, which knows
+    /// nothing of the items.
+    func reloadSoftly(_ isSoft: Bool) {
+        reloadData()
+        guard isSoft, window != nil, !Motion.isReduced else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.15
+        layer?.add(fade, forKey: "change")
+    }
+}
+
 /// The line that shows where what is being dragged will go.
 final class InsertionMark: NSView {
     private let line = CALayer()

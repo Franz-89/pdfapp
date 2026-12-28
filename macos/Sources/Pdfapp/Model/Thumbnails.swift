@@ -29,7 +29,7 @@ final class Thumbnails {
         of item: DocumentItem, length: CGFloat, done: @escaping @MainActor (CGImage) -> Void
     ) -> Operation? {
         let pixels = Self.pixels(for: length)
-        let key = "\(item.id) \(pixels)" as NSString
+        let key = "\(item.id) \(item.version) \(pixels)" as NSString
         if let ready = cache.object(forKey: key) {
             done(ready)
             return nil

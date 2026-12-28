@@ -266,6 +266,60 @@ final class PagesEngineTests: XCTestCase {
         XCTAssertEqual(try [a, secret, b, photo].map { try Data(contentsOf: $0) }, originals)
     }
 
+    /// Another program saves a different document with the same name while the pages are being arranged.
+    func testAFileReplacedMeanwhileIsNotUsedUnseen() throws {
+        let a = try makePdf("a.pdf", seed: 1, pages: 4)
+        try open("organize", [a])
+        let editor = try XCTUnwrap(workspace.pageEditor)
+        editor.move([3], to: 0)
+        let before = workspace.files[0].version
+
+        try FileManager.default.removeItem(at: a)
+        try makePdf("a.pdf", seed: 3, pages: 4)
+        workspace.start()
+        wait { workspace.stage == .options && !workspace.isReopening }
+        XCTAssertEqual(workspace.startFailure, text("app.changed.one", "a.pdf"))
+        XCTAssertGreaterThan(workspace.files[0].version, before, "the pages are drawn again")
+        XCTAssertTrue(workspace.pageEditor === editor, "with the same number of pages the changes stay")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("a-organized.pdf").path))
+
+        // Having seen it, starting again uses what is there now.
+        let made = try results()
+        let all = sheets(3, 4)
+        XCTAssertEqual(try read(made[0]), [all[3], all[0], all[1], all[2]])
+    }
+
+    func testAFileReplacedWithOneOfAnotherLengthStartsOver() throws {
+        let a = try makePdf("a.pdf", seed: 1, pages: 4)
+        try open("organize", [a])
+        workspace.pageEditor?.remove([0])
+        try makePdf("a.pdf", seed: 3, pages: 2)
+        workspace.start()
+        wait { workspace.stage == .options && !workspace.isReopening }
+        XCTAssertTrue(workspace.startFailure?.contains(text("app.changed.pages")) ?? false)
+        XCTAssertEqual(workspace.pageEditor?.pages.count, 2)
+        XCTAssertFalse(workspace.canRun, "nothing has been done to the new one")
+    }
+
+    func testEveryToolNoticesAFileThatChanged() throws {
+        for tool in Catalogue.tools where tool.acceptsPdf && tool.id != "organize" {
+            workspace = try makeWorkspace(service, executor: QueueExecutor())
+            let a = try makePdf("\(tool.id) a.pdf", seed: 1, pages: 3)
+            let b = try makePdf("\(tool.id) b.pdf", seed: 2, pages: 3)
+            try open(tool.id, [a, b])
+            if tool.id == "extract" { workspace.form?.set("pages", .text(text: "1")) }
+            if tool.id == "split" { workspace.form?.set("ranges", .text(text: "1")) }
+            if tool.id == "protect" { workspace.form?.set("new-password", .password(password: "x")) }
+            XCTAssertTrue(workspace.canRun, tool.id)
+            // The same length and size, and the same file: only the date says it.
+            let later = Date().addingTimeInterval(5)
+            try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: b.path)
+            workspace.start()
+            wait { workspace.stage == .options && !workspace.isReopening }
+            XCTAssertEqual(workspace.startFailure, text("app.changed.one", b.lastPathComponent), tool.id)
+        }
+    }
+
     func testExtractTakesThePagesSelected() throws {
         let a = try makePdf("a.pdf", seed: 1, pages: 8, password: "sesame")
         try open("extract", [a], passwords: ["a.pdf": "sesame"])

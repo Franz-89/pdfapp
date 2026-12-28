@@ -3,7 +3,7 @@ import PdfappCore
 
 /// The pages, one by one: to put a document together, or to choose some for a tool that takes a range.
 @MainActor
-final class PageGridController: NSViewController, NSCollectionViewDelegate {
+final class PageGridController: NSViewController, NSCollectionViewDataSource, NSCollectionViewDelegate {
     private let workspace: Workspace
     private let drop: DropHandler
     private let previews: PagePreviews
@@ -13,7 +13,8 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
     private let mark = InsertionMark()
     private let bar = PageGridBar()
     private let roof = RoofView()
-    private var source: NSCollectionViewDiffableDataSource<Int, Int>!
+    /// What is in the collection view.
+    private var tiles: [Tile] = []
 
     /// The pages shown now, in order.
     private var pages: [GridPage] = []
@@ -68,11 +69,7 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
         collection.onMagnify = { [weak self] in self?.zoom(by: 1 + $0) }
         collection.addSubview(mark)
 
-        source = NSCollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, id in
-            let cell = view.makeItem(withIdentifier: PageCell.identifier, for: path) as? PageCell
-            self?.fill(cell, at: path.item)
-            return cell
-        }
+        collection.dataSource = self
 
         scroll.documentView = collection
         scroll.drawsBackground = false
@@ -138,25 +135,21 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
 
     private func reload(selecting chosen: Set<Int>?) {
         let kept = chosen ?? selectedIDs
-        let old = pages
+        // Always made again: the same file can have its pages in another order, or in another number.
         if let editor {
             pages = editor.pages
-        } else if let chooser, pages.count != chooser.count || shownItem !== chooser.item || old.isEmpty {
+        } else if let chooser {
             pages = (0..<chooser.count).map { GridPage(id: $0, source: 0, page: $0) }
         }
-        let isAnother = shownItem !== (chooser?.item ?? editor?.sources.first)
-        shownItem = chooser?.item ?? editor?.sources.first
-        if isAnother { fitRows() }
+        let shown = chooser?.item ?? editor?.sources.first
+        let isAnother = shownItem !== shown
+        shownItem = shown
 
-        let ids = pages.map(\.id)
-        if source.snapshot().itemIdentifiers != ids {
-            var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(ids)
-            // Thousands of pages changing place at once would only be a blur.
-            let isAnimated = !isAnother && view.window != nil && !Motion.isReduced && ids.count < 1000
-            fitRows()
-            source.apply(snapshot, animatingDifferences: isAnimated) { [weak self] in self?.wantPreviews() }
+        let tiles = pages.compactMap { page in item(page).map { Tile(id: page.id, file: $0.id, page: page.page) } }
+        fitRows()
+        if tiles != self.tiles {
+            self.tiles = tiles
+            collection.reloadSoftly(!isAnother)
         }
         if let chooser {
             select(IndexSet(chooser.selection.pages))
@@ -170,6 +163,24 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
         }
         refresh()
         wantPreviews()
+    }
+
+    func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { tiles.count }
+
+    func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
+        let cell = view.makeItem(withIdentifier: PageCell.identifier, for: path)
+        fill(cell as? PageCell, at: path.item)
+        return cell
+    }
+
+    private func tile(at path: IndexPath) -> Tile? { tiles.indices.contains(path.item) ? tiles[path.item] : nil }
+
+    /// What a place in the grid stands for. It carries the page itself, and not only a number: what is chosen is
+    /// always what is seen.
+    private struct Tile: Hashable {
+        let id: Int
+        let file: UUID
+        let page: Int
     }
 
     /// The document whose pages are shown, to tell when it is another one.
@@ -214,7 +225,7 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
         guard let item = item(page) else { return nil }
         let side = max(layout.grid.cell.width, layout.grid.cell.height - layout.caption)
         let pixels = Thumbnails.pixels(for: side * (view.window?.backingScaleFactor ?? 2))
-        return PagePreviews.Key(file: item.id, page: page.page, pixels: pixels)
+        return PagePreviews.Key(file: item.id, version: item.version, page: page.page, pixels: pixels)
     }
 
     private func fill(_ cell: PageCell?, at index: Int) {
@@ -248,6 +259,7 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
         content.label = words.joined(separator: ", ")
 
         guard isOpen else { return }
+        // Weak: a cell may stay, out of sight, longer than the document.
         func action(_ key: String, _ run: @escaping () -> Void) -> NSAccessibilityCustomAction {
             NSAccessibilityCustomAction(name: text(key)) {
                 run()
@@ -255,12 +267,12 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
             }
         }
         content.actions = [
-            action("app.pages.rotate-left") { editor.rotate([page.id], by: -90) },
-            action("app.pages.rotate-right") { editor.rotate([page.id], by: 90) },
+            action("app.pages.rotate-left") { [weak editor] in editor?.rotate([page.id], by: -90) },
+            action("app.pages.rotate-right") { [weak editor] in editor?.rotate([page.id], by: 90) },
             action("app.action.earlier") { [weak self] in self?.shift([page.id], by: -1) },
             action("app.action.later") { [weak self] in self?.shift([page.id], by: 1) },
-            action("app.pages.duplicate") { editor.duplicate([page.id]) },
-            action("app.pages.delete") { editor.remove([page.id]) },
+            action("app.pages.duplicate") { [weak editor] in editor?.duplicate([page.id]) },
+            action("app.pages.delete") { [weak editor] in editor?.remove([page.id]) },
         ]
     }
 
@@ -282,10 +294,10 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
             let isInside = selection.parts.isEmpty
                 || (selection.part(of: index) != nil && selection.part(of: index - 1) != nil)
             if chooser.isOpen, isOpen, index > 0, isInside {
-                content.cut = (isCut, { chooser.toggleCut(before: index) })
+                content.cut = (isCut, { [weak chooser] in chooser?.toggleCut(before: index) })
                 content.actions = [
-                    NSAccessibilityCustomAction(name: text(isCut ? "app.pages.join" : "app.pages.cut")) {
-                        chooser.toggleCut(before: index)
+                    NSAccessibilityCustomAction(name: text(isCut ? "app.pages.join" : "app.pages.cut")) { [weak chooser] in
+                        chooser?.toggleCut(before: index)
                         return true
                     }
                 ]
@@ -365,9 +377,14 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
 
     // MARK: Selection
 
-    private var selectedIDs: Set<Int> {
-        Set(collection.selectionIndexPaths.compactMap { source.itemIdentifier(for: $0) })
+    private var selectedTiles: [Tile] {
+        collection.selectionIndexPaths.compactMap(tile)
     }
+
+    private var selectedIDs: Set<Int> { Set(selectedTiles.map(\.id)) }
+
+    /// The pages of the document, for the tools that take a range.
+    private var selectedPages: IndexSet { IndexSet(selectedTiles.map(\.page)) }
 
     private var selectedPositions: [Int] { collection.selectionIndexPaths.map(\.item).sorted() }
 
@@ -378,7 +395,7 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
 
     /// The person has selected something: the tool that takes a range follows.
     private func selectionChanged() {
-        if let chooser, isOpen, chooser.isOpen { chooser.choose(IndexSet(selectedPositions)) }
+        if let chooser, isOpen, chooser.isOpen { chooser.choose(selectedPages) }
         refresh()
     }
 
@@ -457,7 +474,7 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
         case .reset: editor?.reset()
         case .earlier: shift(ids, by: -1)
         case .later: shift(ids, by: 1)
-        case .divide: chooser?.divide(around: IndexSet(selectedPositions))
+        case .divide: chooser?.divide(around: selectedPages)
         case .insert: onAddFiles?()
         }
     }
@@ -483,7 +500,7 @@ final class PageGridController: NSViewController, NSCollectionViewDelegate {
     func collectionView(_ view: NSCollectionView, pasteboardWriterForItemAt path: IndexPath)
         -> NSPasteboardWriting?
     {
-        guard editor != nil, isOpen, let id = source.itemIdentifier(for: path) else { return nil }
+        guard editor != nil, isOpen, let id = tile(at: path)?.id else { return nil }
         let writer = NSPasteboardItem()
         writer.setString(String(id), forType: .gridPage)
         return writer

@@ -5,7 +5,7 @@ import PdfappCore
 ///
 /// A tool that works on single pages will have its own view in this place: see `MainWindowController`.
 @MainActor
-final class DeskController: NSViewController, NSCollectionViewDelegate {
+final class DeskController: NSViewController, NSCollectionViewDataSource, NSCollectionViewDelegate {
     private let workspace: Workspace
     private let thumbnails: Thumbnails
     private let drop: DropHandler
@@ -16,7 +16,8 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     private let toast = ToastView()
     private let mark = InsertionMark()
     private let roof = RoofView()
-    private var source: NSCollectionViewDiffableDataSource<Int, UUID>!
+    /// The documents in the collection view.
+    private var ids: [UUID] = []
 
     /// Asks for the password of a file.
     var onUnlock: ((DocumentItem) -> Void)?
@@ -51,11 +52,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         collection.setAccessibilityLabel(text("app.desk"))
         collection.keys = self
 
-        source = NSCollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, id in
-            let cell = view.makeItem(withIdentifier: DocumentCell.identifier, for: path)
-            self?.fill(cell as? DocumentCell, id: id)
-            return cell
-        }
+        collection.dataSource = self
 
         collection.addSubview(mark)
         collection.onDragLeft = { [weak self] in self?.mark.isHidden = true }
@@ -126,21 +123,26 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         empty.isHidden = !ids.isEmpty
         scroll.isHidden = ids.isEmpty
         empty.accepts = workspace.tool.map { ($0.acceptsPdf, $0.acceptsImages) } ?? (true, true)
-        guard source.snapshot().itemIdentifiers != ids else { return }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(ids)
-        // Some versions of macOS forget the selection when the documents change place.
+        guard self.ids != ids else { return }
+        // Loading again forgets the selection.
         let selected = selection
-        source.apply(snapshot, animatingDifferences: animated && !Motion.isReduced) { [weak self] in
-            guard let self, self.collection.selectionIndexPaths.isEmpty else { return }
-            self.restore(selected)
-        }
+        self.ids = ids
+        collection.reloadSoftly(animated)
         restore(selected)
     }
 
-    private func restore(_ ids: Set<UUID>) {
-        let paths = Set(ids.compactMap { source.indexPath(for: $0) })
+    func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { ids.count }
+
+    func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
+        let cell = view.makeItem(withIdentifier: DocumentCell.identifier, for: path)
+        fill(cell as? DocumentCell, id: ids[path.item])
+        return cell
+    }
+
+    private func id(at path: IndexPath) -> UUID? { ids.indices.contains(path.item) ? ids[path.item] : nil }
+
+    private func restore(_ selected: Set<UUID>) {
+        let paths = Set(ids.indices.filter { selected.contains(ids[$0]) }.map { IndexPath(item: $0, section: 0) })
         if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
     }
 
@@ -158,7 +160,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
 
     private func refresh() {
         for path in collection.indexPathsForVisibleItems() {
-            guard let id = source.itemIdentifier(for: path) else { continue }
+            guard let id = id(at: path) else { continue }
             fill(collection.item(at: path) as? DocumentCell, id: id)
         }
     }
@@ -202,7 +204,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     // MARK: Selection
 
     var selection: Set<UUID> {
-        Set(collection.selectionIndexPaths.compactMap { source.itemIdentifier(for: $0) })
+        Set(collection.selectionIndexPaths.compactMap(id))
     }
 
     private var selectedItems: [DocumentItem] {
@@ -256,7 +258,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     func collectionView(_ view: NSCollectionView, pasteboardWriterForItemAt path: IndexPath)
         -> NSPasteboardWriting?
     {
-        guard let id = source.itemIdentifier(for: path),
+        guard let id = id(at: path),
             let item = workspace.shown.first(where: { $0.id == id })
         else { return nil }
         if workspace.stage == .results { return item.url as NSURL }
@@ -351,7 +353,7 @@ extension DeskController: DeskKeys {
     }
 
     func doubleClicked(_ path: IndexPath) {
-        guard let id = source.itemIdentifier(for: path),
+        guard let id = id(at: path),
             let item = workspace.shown.first(where: { $0.id == id })
         else { return }
         if item.state == .locked, canEdit { onUnlock?(item) } else { NSWorkspace.shared.open(item.url) }

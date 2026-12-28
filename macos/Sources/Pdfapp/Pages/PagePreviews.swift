@@ -8,6 +8,8 @@ import PdfappCore
 final class PagePreviews {
     struct Key: Hashable {
         let file: UUID
+        /// See `DocumentItem.version`.
+        let version: Int
         let page: Int
         let pixels: UInt32
     }
@@ -30,13 +32,13 @@ final class PagePreviews {
         cache.totalCostLimit = 96 << 20
     }
 
-    private func name(_ key: Key) -> NSString { "\(key.file) \(key.page) \(key.pixels)" as NSString }
+    private func name(_ key: Key) -> NSString { "\(key.file) \(key.version) \(key.page) \(key.pixels)" as NSString }
 
     /// The page in this size, or in another while this one is not ready.
     func image(_ key: Key) -> CGImage? {
         if let exact = cache.object(forKey: name(key)) { return exact }
         for pixels in Thumbnails.sizes.reversed() where pixels != key.pixels {
-            let other = Key(file: key.file, page: key.page, pixels: pixels)
+            let other = Key(file: key.file, version: key.version, page: key.page, pixels: pixels)
             if let image = cache.object(forKey: name(other)) { return image }
         }
         return nil
