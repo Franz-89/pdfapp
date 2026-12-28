@@ -298,7 +298,7 @@ fn a_destination_on_a_network_that_is_gone() {
     let habits = r#"{"destination":"\\\\10.255.255.1\\share\\results"}"#;
     let app = desktop.open_with_habits(args(&[file]), Some(habits));
     app.wait_files(1);
-    // How long this machine takes for a dialog.
+    // How long this machine takes for the first dialog, which has nothing to do with the network.
     let opening = |what: &str| {
         let start = Instant::now();
         let dialog = wait("the dialog", || {
@@ -311,26 +311,21 @@ fn a_destination_on_a_network_that_is_gone() {
         wait("the dialog to go", || {
             app.window_of_class("#32770").is_none().then_some(())
         });
+        time
     };
     app.press_with(&[VK_CONTROL], VK_O);
     opening("the files");
+    // Asked for at once, while Windows still puts the first one away. And only one of them.
+    app.press_with(&[VK_CONTROL], VK_O);
+    app.press_with(&[VK_CONTROL], VK_O);
+    opening("the files again");
     app.use_it("tool.rotate");
     app.wait_name("destination.choose", "Save in: results");
-    // The first dialog can still be putting its things away, on a slow machine: until then there is
-    // no other. The answer of the network would take more than twenty seconds.
-    wait("the dialog for the folder", || {
-        app.use_it("destination.choose");
-        app.pick(text("app.destination.choose"));
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
-            if app.window_of_class("#32770").is_some() {
-                return Some(());
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        None
-    });
-    opening("the folder");
+    app.use_it("destination.choose");
+    app.pick(text("app.destination.choose"));
+    // The answer of the network would take more than twenty seconds; a slow machine, some.
+    let time = opening("the folder");
+    assert!(time < Duration::from_secs(10), "{time:?}");
     app.close();
     assert_eq!(names_in(folder.path()), ["a.pdf"]);
 }

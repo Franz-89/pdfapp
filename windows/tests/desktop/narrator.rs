@@ -229,6 +229,9 @@ impl IUIAutomationEventHandler_Impl for Listener_Impl {
         let element = sender.ok()?;
         let name = unsafe { element.CurrentName() }?;
         match event {
+            UIA_ToolTipOpenedEventId if unsafe { element.CurrentProcessId() }? == self.process => {
+                self.notes.hear(format!("{name}  (tip)"));
+            }
             UIA_LiveRegionChangedEventId => self.notes.hear(format!("{name}  (live)")),
             // Of the others a person hears only what they are on.
             UIA_SelectionItem_ElementAddedToSelectionEventId
@@ -332,6 +335,11 @@ impl<'a> Narrator<'a> {
                     .AddAutomationEventHandler(which, &root, all, None, &event)
                     .unwrap();
             }
+            // The tips are windows of their own.
+            let desktop = automation.GetRootElement().unwrap();
+            automation
+                .AddAutomationEventHandler(UIA_ToolTipOpenedEventId, &desktop, all, None, &event)
+                .unwrap();
             let properties = [
                 UIA_NamePropertyId,
                 UIA_ToggleToggleStatePropertyId,
@@ -521,6 +529,11 @@ impl<'a> Narrator<'a> {
             told.len()
         ));
         told
+    }
+
+    /// All that was said, since the beginning.
+    pub fn lines(&self) -> Vec<String> {
+        self.notes.change(|notes| notes.lines.clone())
     }
 
     /// Something was said, since the beginning.

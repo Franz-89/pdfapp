@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread::sleep;
@@ -176,6 +177,7 @@ fn command(habits: &TempDir) -> Command {
     let mut command = Command::new(PROGRAM);
     command.env("APPDATA", habits.path());
     command.env("PDFAPP_WORKER", worker());
+    command.env("PDFAPP_TRACE_MOUSE", "1");
     command
 }
 
@@ -660,12 +662,35 @@ impl App<'_> {
 
     pub fn click(&self, on: &Found) {
         self.point_at(on);
+        self.wait_under_pointer();
         press_and_let_go();
     }
 
+    /// The window has the front as soon as it opens, but the mouse finds it only when Windows has
+    /// put it on the screen: before, a click would go to what is behind.
+    fn wait_under_pointer(&self) {
+        let start = Instant::now();
+        let mut others = Vec::new();
+        while start.elapsed() < Duration::from_secs(5) {
+            let (window, owner) = under_pointer();
+            if owner == self.process.id() {
+                break;
+            }
+            let class = class_of(window);
+            if others.last() != Some(&class) {
+                others.push(class);
+            }
+            sleep(Duration::from_millis(5));
+        }
+        if !others.is_empty() {
+            let time = start.elapsed();
+            println!("for {time:?} under the pointer there was {others:?}, and not the app");
+        }
+    }
+
     /// Clicks on what goes away once it is used. A window of the machine can take the front, and
-    /// the click with it: then it is done again. Also when nobody has seen it, after a while, and
-    /// then it is written.
+    /// the click with it: then it is done again. Once in a run also when nobody has seen it, with
+    /// all that is known: the second time it is a fault.
     pub fn click_away(&self, id: &str) {
         const PATIENCE: Duration = Duration::from_secs(5);
         self.click(&self.by_id(id));
@@ -676,7 +701,18 @@ impl App<'_> {
             };
             let is_lost = last.elapsed() > PATIENCE;
             if is_lost {
-                println!("a click on {id} has done nothing");
+                static LOST: AtomicUsize = AtomicUsize::new(0);
+                let (window, owner) = under_pointer();
+                println!(
+                    "a click on {id} at {:?} has done nothing; under the pointer there is {:?} of \
+                     {owner}, and the app is {}; it says:\n{}",
+                    still_there.place(),
+                    class_of(window),
+                    self.process.id(),
+                    errors()
+                );
+                let count = LOST.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(count < 2, "{count} clicks have been lost");
             }
             if is_lost || !self.is_in_front() {
                 self.click(&still_there);
@@ -918,6 +954,17 @@ impl Drop for App<'_> {
     }
 }
 
+/// The window that would get a click now, and its process.
+fn under_pointer() -> (HWND, u32) {
+    let (mut at, mut owner) = (POINT::default(), 0);
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        let window = GetAncestor(WindowFromPoint(at), GA_ROOT);
+        GetWindowThreadProcessId(window, Some(&mut owner));
+        (window, owner)
+    }
+}
+
 fn letters(text: &str) -> Vec<INPUT> {
     let none = VIRTUAL_KEY(0);
     text.encode_utf16()
@@ -943,7 +990,7 @@ fn print(window: HWND, place: RECT, only_client: u32) -> Image {
 }
 
 /// All of the screen, to understand what went wrong.
-fn screen_shot(name: &str) {
+pub fn screen_shot(name: &str) {
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let image = Image::draw(width, height, |context, screen| {
         let _ = unsafe { BitBlt(context, 0, 0, width, height, Some(screen), 0, 0, SRCCOPY) };

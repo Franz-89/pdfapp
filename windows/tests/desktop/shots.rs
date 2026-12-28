@@ -1,14 +1,20 @@
 //! Pictures of every screen, for people to look at. They also fail when a screen cannot be
 //! reached.
 
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdfapp_core::{Lang, texts};
 use pdfapp_windows::ui::palette::{Color, LIGHT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor};
+use windows::Win32::UI::Accessibility::UIA_ListItemControlTypeId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::harness::{App, Desktop, wait};
+use crate::harness::{App, Desktop, screen_shot, wait};
+use crate::narrator::Narrator;
 use crate::page_shots::walk_pages;
 use crate::samples::*;
 use crate::screen::{CONTRAST_THEMES, HighContrast, Screen, TextSize, Theme};
@@ -323,21 +329,137 @@ fn menus_tips_and_what_is_about_the_app() {
         app.shot(&format!("shortcuts-end-{name}"));
         app.press(VK_ESCAPE);
         app.wait_gone("dialog");
-        // The same words come for who does not use the mouse.
-        app.focus(&app.by_id("desk.add"));
-        app.press(VK_TAB);
-        app.press_with_shift(VK_TAB);
-        app.wait_for_focus("desk.add");
-        app.shot_popup("tooltips_class32", &format!("tip-keyboard-{name}"));
-        app.press(VK_TAB);
-        wait("the words to go", || {
-            app.window_of_class("tooltips_class32")
-                .is_none()
-                .then_some(())
-        });
         app.point_at(&app.by_id("desk.add"));
         app.shot_popup("tooltips_class32", &format!("tip-{name}"));
         app.close();
         drop(theme);
     }
+}
+
+const TIP: &str = "tooltips_class32";
+
+fn place(window: HWND) -> RECT {
+    let mut place = RECT::default();
+    unsafe { GetWindowRect(window, &mut place) }.unwrap();
+    place
+}
+
+fn meet(a: RECT, b: RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Who does not use the mouse has the same words, beside what has the keyboard and over nothing that
+/// can be used.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_words_beside_the_keyboard() {
+    let desktop = Desktop::take();
+    let documents = documents();
+    for name in ["light", "dark"] {
+        let theme = Theme::named(name);
+        let app = open(&desktop, Lang::En, &documents.all[..1]);
+        pages_drawn(&app, 1);
+        let narrator = Narrator::of(&app, "spoken-tip");
+        // The pointer lies on something with words of its own, and is not being used.
+        app.point_at(&app.by_id("desk.add"));
+        narrator.press_with(&[VK_CONTROL], VK_F);
+        narrator.write("p");
+        app.wait_gone("group.0");
+        let rows = app.inside("tools.list", UIA_ListItemControlTypeId);
+        let rows: Vec<RECT> = rows.iter().map(|row| row.place()).collect();
+        assert!(rows.len() > 2);
+        narrator.press(VK_DOWN);
+        narrator.press(VK_DOWN);
+        let focused = app.focused().unwrap();
+        let on_it = |tip: HWND| (text_of(tip) == focused.help()).then_some(tip);
+        let tip = wait("the words of the tool", || {
+            app.window_of_class(TIP).and_then(on_it)
+        });
+        app.shot_popup(TIP, &format!("tip-keyboard-{name}"));
+        screen_shot(&format!("tip-keyboard-on-screen-{name}"));
+        let at = place(tip);
+        for row in &rows {
+            assert!(!meet(*row, at), "{row:?} is under {at:?}");
+        }
+        let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        assert!(at.left >= 0 && at.right <= screen, "{at:?}");
+        // The mouse goes through it.
+        let middle = POINT {
+            x: (at.left + at.right) / 2,
+            y: (at.top + at.bottom) / 2,
+        };
+        assert_eq!(unsafe { WindowFromPoint(middle) }, app.window);
+
+        // Escape is only for the words, and then for the search.
+        let gone = || app.window_of_class(TIP).is_none().then_some(());
+        app.press(VK_ESCAPE);
+        wait("the words to go", gone);
+        assert_eq!(app.by_id("search").value(), "p");
+        app.press(VK_ESCAPE);
+        app.by_id("group.0");
+
+        // They do not stay behind when the window moves, or when a button of the mouse goes down.
+        for moves in [true, false] {
+            app.press_with(&[VK_CONTROL], VK_F);
+            app.press(VK_DOWN);
+            wait("the words again", || app.window_of_class(TIP));
+            if moves {
+                let now = place(app.window);
+                let how = SWP_NOSIZE | SWP_NOZORDER;
+                unsafe { SetWindowPos(app.window, None, now.left + 9, now.top + 9, 0, 0, how) }
+                    .unwrap();
+            } else {
+                app.click(&app.by_id("desk.title"));
+            }
+            wait("the words to go", gone);
+        }
+        let said = narrator.lines();
+        assert!(
+            !said.iter().any(|line| line.ends_with("(tip)")),
+            "{said:#?}"
+        );
+        drop(narrator);
+        app.close();
+        drop(theme);
+    }
+}
+
+fn text_of(window: HWND) -> String {
+    let mut letters = [0u16; 512];
+    let place = LPARAM(letters.as_mut_ptr() as isize);
+    let size = WPARAM(letters.len());
+    let length = unsafe { SendMessageW(window, WM_GETTEXT, Some(size), Some(place)) }.0;
+    String::from_utf16_lossy(&letters[..length as usize])
+}
+
+/// The window has just opened, on a machine that has too much to do: the first click is not lost.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_first_click_on_a_new_window() {
+    let desktop = Desktop::take();
+    let mut screen = Screen::large();
+    screen.set_scale(150);
+    let folder = Folder::new();
+    let report = folder.add("Quarterly report.pdf", &report(14));
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let cores = std::thread::available_parallelism().map_or(4, |cores| cores.get());
+        for _ in 0..cores * 2 {
+            scope.spawn(|| {
+                while !is_over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            for _ in 0..12 {
+                let app = open(&desktop, Lang::En, std::slice::from_ref(&report));
+                app.click_away("tool.organize");
+                app.close();
+            }
+        }));
+        is_over.store(true, Ordering::Relaxed);
+        result.unwrap();
+    });
+    screen.set_scale(100);
 }
