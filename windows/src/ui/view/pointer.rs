@@ -283,6 +283,11 @@ impl View {
     pub fn pointer_up(&mut self, at: Point, held: Held) {
         (self.pointer, self.held) = (at, held);
         let is_copy = self.carried().is_some_and(|carried| carried.is_copy);
+        if self.is_dragging() {
+            // Who has dragged something knows that another is there now: taking it at once is on
+            // purpose, and not a click too many.
+            self.before = None;
+        }
         match self.drag.take() {
             Some(Drag::Cells {
                 grid,

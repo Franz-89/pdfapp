@@ -502,6 +502,24 @@ fn quick_clicks_among_the_pages_all_count() {
     }
     assert_eq!(window.chosen(), [1, 2, 3, 4]);
 
+    // One page after the other from the same place, which another takes each time.
+    let mut window = organize("9 a.pdf");
+    let (from, to) = (window.middle_of(1), window.middle_of(6));
+    for _ in 0..3 {
+        window.view.pointer_again(from, NONE);
+        window.settle();
+        window.view.pointer_moved(point(to.x + 30.0, to.y), NONE);
+        window.settle();
+        window.view.pointer_up(point(to.x + 30.0, to.y), NONE);
+        window.settle();
+    }
+    assert_eq!(window.order(), [4, 5, 6, 1, 2, 3, 7, 8, 9]);
+
+    let mut window = organize("9 a.pdf");
+    window.click_page(1, NONE);
+    for number in [2, 3, 4] {
+        window.click_page(number, CTRL);
+    }
     let turn = window.middle("pages.do.rotate-right");
     window.click(turn, false);
     for by in [0.0, 3.0, -2.0, 1.0] {
