@@ -240,6 +240,11 @@ impl App<'_> {
     pub fn wait_for_focus(&self, id: &str) {
         let last = RefCell::new(String::new());
         wait(&format!("the keyboard on {id}"), || {
+            // Another program can take the front at any moment: the app remembers who had the
+            // keyboard, and gives it back when it returns.
+            if !self.is_in_front() {
+                return None;
+            }
             let focused = unsafe { self.desktop.automation.GetFocusedElement() }.ok()?;
             let now = unsafe { focused.CurrentAutomationId() }.ok()?.to_string();
             let is_there = now == id;
@@ -287,21 +292,23 @@ impl App<'_> {
 
     /// What is typed goes to the window in front: it must be ours.
     fn come_to_front(&self) {
-        wait("our window in front", || {
-            if unsafe { GetForegroundWindow() } == self.window {
-                return Some(());
-            }
-            // The Start menu and the search of Windows stay above everything.
-            if class_of(unsafe { GetForegroundWindow() }) == "Windows.UI.Core.CoreWindow" {
-                send(&[key(VK_ESCAPE, 0, false), key(VK_ESCAPE, 0, true)]);
-            }
-            unsafe {
-                // Windows gives the front only to who has just received a key.
-                send(&[key(VK_MENU, 0, false), key(VK_MENU, 0, true)]);
-                let _ = SetForegroundWindow(self.window);
-            }
-            None
-        });
+        wait("our window in front", || self.is_in_front().then_some(()));
+    }
+
+    /// Asks for the front when another window has it: Windows answers later.
+    fn is_in_front(&self) -> bool {
+        let front = unsafe { GetForegroundWindow() };
+        if front == self.window {
+            return true;
+        }
+        // The Start menu and the search of Windows stay above everything.
+        if class_of(front) == "Windows.UI.Core.CoreWindow" {
+            send(&[key(VK_ESCAPE, 0, false), key(VK_ESCAPE, 0, true)]);
+        }
+        // Windows gives the front only to who has just received a key.
+        send(&[key(VK_MENU, 0, false), key(VK_MENU, 0, true)]);
+        let _ = unsafe { SetForegroundWindow(self.window) };
+        false
     }
 
     pub fn press(&self, which: VIRTUAL_KEY) {

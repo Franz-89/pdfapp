@@ -236,12 +236,13 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: cargo test -p pdfapp-windows --quiet
 
-      # A new machine asks about privacy on the whole screen, and would take the keyboard.
-      - name: Close the first-logon screen
+      # A new machine asks about privacy on the whole screen, and says in a console that WSL is
+      # old: both would take the keyboard.
+      - name: Close the windows of the first logon
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: pwsh
         run: |
-          Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim -ErrorAction SilentlyContinue |
+          Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim, wsl -ErrorAction SilentlyContinue |
             Stop-Process -Force -ErrorAction Continue
 
       - name: Use the app
