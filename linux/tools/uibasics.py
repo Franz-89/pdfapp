@@ -1,8 +1,10 @@
 """What the driver of the app is made of: waiting, the elements of the accessibility tree, the
 pointer."""
 
+import itertools
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -65,15 +67,17 @@ def drag(start, end):
 
 
 class OtherProgram:
-    """A window beside the one of the app, from which some files can be dragged. It gives the point
-    where to take them, and has the keyboard while it is there."""
+    """A window beside the one of the app, from which some files can be dragged. It has the keyboard
+    while it is there."""
 
     def __init__(self, *files):
         self.files = files
 
     def __enter__(self):
         program = ROOT / "linux/tests/ui/drag_source.py"
-        self.process = subprocess.Popen([sys.executable, program, *self.files])
+        self.said = tempfile.TemporaryFile("w+")
+        command = [sys.executable, program, *self.files]
+        self.process = subprocess.Popen(command, stdout=self.said)
 
         def window():
             command = ["xdotool", "search", "--onlyvisible", "--name", "Other program"]
@@ -82,8 +86,29 @@ class OtherProgram:
         [window] = wait("the other program", window)
         pointer("windowmove", "--sync", window, 1200, 300)
         pointer("windowfocus", "--sync", window)
-        return 1300, 400
+        return self
+
+    def has_said(self, word):
+        self.said.seek(0)
+        return word in self.said.read().split()
+
+    def hold_over(self, x, y):
+        """Drags the files to a point and holds them there, once the app would take them:
+        `mouseup` lets them go."""
+        pointer("mousemove", 1300, 400, "mousedown", 1)
+        steps = itertools.count(1)
+
+        def move(to, word):
+            # A little further each time, until it is noticed.
+            pointer("mousemove", to[0] + next(steps) % 4, to[1])
+            return self.has_said(word)
+
+        for step in range(1, 5):
+            pointer("mousemove", 1300 + step * 6, 400)
+        wait("the drag", lambda: move((1330, 400), "begun"))
+        wait("the app to take the files", lambda: move((x, y), "accepted"))
 
     def __exit__(self, *_):
         self.process.kill()
         self.process.wait()
+        self.said.close()

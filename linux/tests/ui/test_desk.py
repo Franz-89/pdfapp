@@ -251,8 +251,8 @@ class Desk(Case):
         [_, second] = app.cells()
         x, y, width, _ = app.place(second)
         # Between the two that are there.
-        with OtherProgram(self.folder / "c.pdf") as start:
-            drag(start, (x - width // 2 + 8, y))
+        with OtherProgram(self.folder / "c.pdf") as other:
+            other.hold_over(x - width // 2 + 8, y)
             app.screenshot("dropping")
             pointer("mouseup", 1)
             app.settle("1. a.pdf", "2. c.pdf", "3. b.pdf")

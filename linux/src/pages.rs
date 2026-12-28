@@ -31,7 +31,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::accessible::Property;
 use gtk::{gio, glib};
-use pdfapp_desk::{Changes, FileId, PageCommand, PageId, PageLayout, PageTile, Stage};
+use pdfapp_desk::{Changes, FileId, PageCommand, PageId, PageLayout, PageSet, PageTile, Stage};
 
 pub use drag::Moving;
 
@@ -45,7 +45,7 @@ pub struct PagesView {
     pub(crate) session: Rc<Session>,
     pub(crate) scrolled: gtk::ScrolledWindow,
     bar: Bar,
-    empty: gtk::Label,
+    empty: gtk::Box,
     /// As many as the pages, all alike.
     places: gio::ListStore,
     selection: gtk::MultiSelection,
@@ -55,6 +55,13 @@ pub struct PagesView {
     /// Being dragged.
     lifted: RefCell<BTreeSet<PageId>>,
     layout: Value<PageLayout>,
+    set: Value<Option<PageSet>>,
+    /// How far the pages were scrolled when they went out of sight.
+    view_before: Value<Option<(PageSet, f64)>>,
+    /// How far to scroll once the pages have their places.
+    view_to_find: Value<Option<f64>>,
+    /// The page whose menu is open.
+    in_menu: Value<Option<u32>>,
     is_looking: Value<bool>,
     is_fitting: Value<bool>,
     /// The selection is following the desk, and not the person.
@@ -78,12 +85,24 @@ impl PagesView {
             .vexpand(true)
             .child(&grid)
             .build();
-        let empty = gtk::Label::builder()
-            .label(session.text("app.pages.none"))
-            .css_classes(["title-4", "dim-label"])
+        // It can have the keyboard, when no page is left to have it: a label cannot.
+        let words = session.text("app.pages.none");
+        let empty = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .focusable(true)
             .can_target(false)
             .visible(false)
+            .css_classes(["no-pages"])
+            .accessible_role(gtk::AccessibleRole::Group)
             .build();
+        empty.append(
+            &gtk::Label::builder()
+                .label(words)
+                .css_classes(["title-4", "dim-label"])
+                .build(),
+        );
+        empty.update_property(&[Property::Label(words)]);
         let sheets = gtk::Overlay::builder().child(&scrolled).build();
         sheets.add_overlay(&empty);
         let bar = Bar::new(session);
@@ -107,6 +126,10 @@ impl PagesView {
             tiles: RefCell::default(),
             lifted: RefCell::default(),
             layout: Value::default(),
+            set: Value::default(),
+            view_before: Value::default(),
+            view_to_find: Value::default(),
+            in_menu: Value::default(),
             is_looking: Value::default(),
             is_fitting: Value::default(),
             is_following: Value::default(),
@@ -114,7 +137,6 @@ impl PagesView {
         });
         view.fill_the_grid(menu);
         view.follow_the_view();
-        view.follow_the_keys();
         let this = Rc::downgrade(&view);
         view.selection.connect_selection_changed(move |_, _, _| {
             if let Some(view) = this.upgrade().filter(|view| !view.is_following.get()) {
@@ -206,27 +228,22 @@ impl PagesView {
     }
 
     fn reload(self: &Rc<Self>, changes: Changes) {
-        let (tiles, wanted, chooses, is_splitting) = self.session.read(|desk| {
+        let (tiles, wanted, set, is_splitting) = self.session.read(|desk| {
             let chooser = desk.page_chooser();
             (
                 desk.page_tiles(),
                 desk.pages_to_select(),
-                chooser.is_some(),
+                desk.page_set(),
                 chooser.is_some_and(|chooser| chooser.is_splitting()),
             )
         });
         let before = self.tiles.replace(tiles.clone());
-        let selected = self.selection.selection();
-        // The pages themselves, wherever they are now.
-        let is_told = chooses || (changes.contains(Changes::PAGES) && !wanted.is_empty());
-        let kept: HashSet<PageId> = if is_told {
-            wanted.into_iter().collect()
-        } else {
-            let id = |(place, tile): (usize, &PageTile)| {
-                selected.contains(place as u32).then_some(tile.id)
-            };
-            before.iter().enumerate().filter_map(id).collect()
-        };
+        // Another document has its own places, and its pages have the same ids.
+        let is_another = self.set.get() != set;
+        if tiles.is_empty() && !before.is_empty() {
+            self.remember_the_view();
+        }
+        self.set.set(set);
 
         if self.grid.has_css_class("splitting") != is_splitting {
             // There the files say it all: a selection would be one more thing.
@@ -241,19 +258,22 @@ impl PagesView {
             self.fit_later();
         }
         let focused = self.focused();
-        let keyboard = focused.and_then(|place| Some(before.get(place as usize)?.id));
-        let is_another = before.first().map(|tile| tile.file)
-            != tiles.first().map(|tile| tile.file)
-            && before.len() != tiles.len();
+        let has_keyboard = focused.is_some() || self.empty.has_focus();
+        let keyboard = focused.filter(|_| !is_another);
+        let keyboard = keyboard.and_then(|place| Some(before.get(place as usize)?.id));
+        self.empty.set_visible(tiles.is_empty() && set.is_some());
+        if tiles.is_empty() && has_keyboard {
+            // It must not end on whatever is left under the pages.
+            self.empty.grab_focus();
+        }
         self.is_following.set(true);
         self.set_count(tiles.len());
         self.refresh();
-        self.select(&kept, keyboard, focused.is_some());
+        self.select(&wanted, keyboard, has_keyboard);
         self.is_following.set(false);
-        if is_another && kept.is_empty() && !tiles.is_empty() {
-            self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        if is_another && !tiles.is_empty() {
+            self.start_from_the_view_of_before();
         }
-        self.empty.set_visible(tiles.is_empty());
         if before.is_empty() && !tiles.is_empty() {
             self.measure_if_asked();
         }
@@ -326,23 +346,13 @@ impl PagesView {
 
     /// Cuts the document before a page, or joins it again there.
     pub fn toggle_cut(&self, page: u32) {
-        let view = |desk: &pdfapp_desk::Desk| desk.page(page as usize);
-        let can_change = |view: &pdfapp_desk::PageView| view.cut.is_some_and(|cut| cut.can_change);
-        if !self
-            .session
-            .read(view)
-            .is_some_and(|page| can_change(&page))
-        {
-            return;
-        }
-        self.session
-            .run(|desk| desk.choose_pages(|pages| pages.toggle_cut(page)));
-        self.announce(self.session.read(view).map(|page| page.label));
+        let said = self.session.run(|desk| desk.toggle_cut(page));
+        self.announce(said);
     }
 
-    /// The same, before the page with the keyboard.
+    /// The same, before the page whose menu is open, or with the keyboard.
     pub fn cut_here(&self) {
-        if let Some(place) = self.focused() {
+        if let Some(place) = self.in_menu.get().or_else(|| self.focused()) {
             self.toggle_cut(place);
         }
     }
@@ -371,14 +381,14 @@ impl crate::menu::WithMenu for PagesView {
     }
 
     fn take(&self, place: u32) {
+        // The menu will have the keyboard, and no page of the grid.
+        self.in_menu.set(Some(place));
         self.select_for_menu(place);
     }
 
     fn take_focused(&self) -> bool {
         let place = PagesView::focused(self);
-        place
-            .inspect(|&place| self.select_for_menu(place))
-            .is_some()
+        place.inspect(|&place| self.take(place)).is_some()
     }
 
     fn focused(&self) -> Option<u32> {
@@ -386,6 +396,7 @@ impl crate::menu::WithMenu for PagesView {
     }
 
     fn focus_again(&self, place: Option<u32>) {
+        self.in_menu.set(None);
         PagesView::focus_again(self, place);
     }
 }

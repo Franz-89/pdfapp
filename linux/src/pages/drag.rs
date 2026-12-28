@@ -10,6 +10,7 @@ use pdfapp_linux::style;
 
 use super::PagesView;
 use super::cell::PageCell;
+use crate::drag::Held;
 
 /// The pages being moved. It means something only in this window.
 #[derive(Clone, Debug, glib::Boxed)]
@@ -45,6 +46,7 @@ impl PagesView {
             };
             Some(gdk::ContentProvider::for_value(&Moving(pages).to_value()))
         });
+        Held::follow(&self.session, &source);
         let (this, taken) = (Rc::downgrade(self), Rc::downgrade(cell));
         source.connect_drag_begin(move |source, drag| {
             let (Some(view), Some(cell)) = (this.upgrade(), taken.upgrade()) else {

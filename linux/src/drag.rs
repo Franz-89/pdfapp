@@ -1,7 +1,7 @@
 //! Dragging: files from outside onto the window, the documents to put them in order, and the
 //! results out of it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -12,11 +12,43 @@ use pdfapp_desk::{FileId, Gap, Stage, counted, gap};
 use crate::cell::Cell as FileCell;
 use crate::desk::DeskView;
 use crate::pages;
+use crate::session::Session;
 
 /// The documents being moved. It means something only in this program.
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "DeskMoving")]
 struct Moving(Vec<FileId>);
+
+/// What the pointer is dragging from this window.
+#[derive(Default)]
+pub struct Held(RefCell<Option<gtk::DragSource>>);
+
+impl Held {
+    /// Follows a source of the window from when it is taken to when it is let go.
+    pub fn follow(session: &Rc<Session>, source: &gtk::DragSource) {
+        let this = Rc::downgrade(session);
+        source.connect_drag_begin(move |source, _| {
+            if let Some(session) = this.upgrade() {
+                session.held.0.replace(Some(source.clone()));
+            }
+        });
+        let this = Rc::downgrade(session);
+        source.connect_drag_end(move |_, _, _| {
+            if let Some(session) = this.upgrade() {
+                session.held.0.take();
+            }
+        });
+    }
+
+    /// Lets it go where it was. False when nothing is held.
+    pub fn cancel(&self) -> bool {
+        let drag = self.0.borrow().as_ref().and_then(|source| source.drag());
+        // Not `DragSource::drag_cancel`, which on X11 forgets it while the pointer still holds it.
+        let reason = gdk::DragCancelReason::UserCancelled;
+        drag.inspect(|drag| drag.emit_by_name::<()>("cancel", &[&reason]))
+            .is_some()
+    }
+}
 
 /// How thick the line that shows where they will go is.
 const MARK: f32 = 4.0;
@@ -49,6 +81,7 @@ pub fn let_go(desk: &Rc<DeskView>, item: &gtk::ListItem, cell: &Rc<FileCell>) {
         };
         Some(gdk::ContentProvider::for_value(&content))
     });
+    Held::follow(&desk.session, &source);
     let taken = Rc::downgrade(cell);
     source.connect_drag_begin(move |source, _| {
         if let Some(cell) = taken.upgrade() {

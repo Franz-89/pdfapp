@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use pdfapp_core::OptionKind;
-use pdfapp_desk::{Advice, AdviceKind};
+use pdfapp_desk::{Advice, AdviceKind, Stage};
 
 use crate::destination::DestinationRow;
 use crate::field::Field;
@@ -24,6 +24,10 @@ pub struct OptionsPage {
     destination: DestinationRow,
     start: gtk::Button,
     needs: gtk::Label,
+    /// What has the keyboard in the place of the button that starts.
+    lent_to: RefCell<Option<gtk::Widget>>,
+    /// What can be done to the pages, for the tool that puts them together.
+    actions: Option<gtk::Box>,
 }
 
 impl OptionsPage {
@@ -42,8 +46,11 @@ impl OptionsPage {
         notes.set_valign(gtk::Align::End);
         notes.set_vexpand(true);
         let is_list = |option: &pdfapp_core::OptionSpec| option.kind == OptionKind::PageList;
+        let mut actions = None;
         if tool.is_some_and(|tool| tool.id.spec().options.iter().any(is_list)) {
-            page.body.append(&crate::pages::actions::new(session));
+            let buttons = crate::pages::actions::new(session);
+            page.body.append(&buttons);
+            actions = Some(buttons);
         }
         page.body.append(&fields);
         page.body.append(&notes);
@@ -67,6 +74,8 @@ impl OptionsPage {
             destination,
             start,
             needs,
+            lent_to: RefCell::default(),
+            actions,
         });
         let this = Rc::downgrade(&options);
         options.start.connect_clicked(move |_| {
@@ -96,8 +105,10 @@ impl OptionsPage {
 
     /// The keyboard goes to the first thing to fill in, or to the button that starts.
     pub fn take_focus(&self) {
-        let shown = self.shown.borrow();
-        if !shown.first().is_some_and(Field::take_focus) {
+        let is_first = |actions: &gtk::Box| actions.child_focus(gtk::DirectionType::TabForward);
+        let has_field = self.actions.as_ref().is_some_and(is_first)
+            || self.shown.borrow().first().is_some_and(Field::take_focus);
+        if !has_field {
             self.page.footer.child_focus(gtk::DirectionType::TabForward);
         }
     }
@@ -105,8 +116,25 @@ impl OptionsPage {
     /// The keyboard goes back to the button that starts, when nothing came of it.
     pub fn focus_start(&self) {
         if !self.start.grab_focus() {
-            self.take_focus();
+            self.lend_the_keyboard();
         }
+    }
+
+    /// The button that starts cannot have the keyboard now. It is often for a moment, such as
+    /// while a file is looked at: then it has it again, if the person has not taken it elsewhere.
+    fn lend_the_keyboard(&self) {
+        let has_field = self.shown.borrow().first().is_some_and(Field::take_focus);
+        if !has_field {
+            let row = &self.destination.root;
+            row.child_focus(gtk::DirectionType::TabForward);
+        }
+        self.lent_to.replace(self.keyboard());
+    }
+
+    /// What has the keyboard in the window.
+    fn keyboard(&self) -> Option<gtk::Widget> {
+        let window = self.start.root().and_downcast::<gtk::Window>()?;
+        gtk::prelude::GtkWindowExt::focus(&window)
     }
 
     pub fn refresh(&self) {
@@ -115,7 +143,19 @@ impl OptionsPage {
         self.destination.refresh();
         let (can_run, needs) = self.session.read(|desk| (desk.can_run(), desk.needs()));
         let is_whole = !self.session.is_expecting_files();
-        self.start.set_sensitive(can_run && is_whole);
+        let is_ready = can_run && is_whole;
+        // During the job the panel itself moves the keyboard.
+        let is_waiting = self.session.read(|desk| desk.stage() == Stage::Options);
+        if !is_ready && is_waiting && self.start.has_focus() {
+            self.lend_the_keyboard();
+        }
+        self.start.set_sensitive(is_ready);
+        if is_ready {
+            let lent_to = self.lent_to.take();
+            if lent_to.is_some() && lent_to == self.keyboard() {
+                self.start.grab_focus();
+            }
+        }
         let needs = match needs {
             None if self.session.needs_destination() => {
                 Some(self.session.text("app.destination.unreachable").to_owned())

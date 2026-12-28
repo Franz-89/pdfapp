@@ -95,6 +95,21 @@ class Desktop(Case):
         wait("the other program", lambda: self.calls("OpenFile"))
         self.assertQuiet(app)
 
+    def test_inserted_pages_go_after_those_selected(self):
+        new = self.make("named", "b.pdf", 2)
+        self.answer(files=[new])
+        app = self.open_with_portals(self.make("named", "a.pdf", 4))
+        app.settle("a.pdf")
+        app.choose("organize")
+        app.click_page(2)
+        app.click("app.pages.insert")
+        app.select_settles(3, 4)
+        app.start("organize")
+        app.result()
+        order = [line.split()[0] for line in read(self.folder / "a-organized.pdf")]
+        self.assertEqual(order, ["a1", "a2", "b1", "b2", "a3", "a4"])
+        self.assertQuiet(app)
+
     def test_without_the_real_folder_it_asks_where_to_save(self):
         there = self.folder / "elsewhere"
         there.mkdir()

@@ -31,6 +31,8 @@ pub struct Panel {
     tools: Rc<ToolsPage>,
     options: RefCell<Option<Rc<OptionsPage>>>,
     progress: RefCell<Option<ProgressPage>>,
+    /// The first button of the results, when there are some.
+    first_to_do: RefCell<Option<gtk::Button>>,
     shown: Cell<Option<Stage>>,
     /// The last stage of the desk, which may not have been shown.
     stage: Cell<Option<Stage>>,
@@ -83,6 +85,7 @@ impl Panel {
             tools,
             options: RefCell::default(),
             progress: RefCell::default(),
+            first_to_do: RefCell::default(),
             shown: Cell::new(Some(Stage::Tools)),
             stage: Cell::new(Some(Stage::Tools)),
             waiting: RefCell::default(),
@@ -211,6 +214,11 @@ impl Panel {
                     progress.take_focus();
                 }
             }
+            (_, Some(Stage::Results)) if self.first_to_do.borrow().is_some() => {
+                if let Some(first) = self.first_to_do.borrow().clone() {
+                    first.grab_focus();
+                }
+            }
             _ => {
                 if let Some(page) = self.pages.visible_child() {
                     page.child_focus(gtk::DirectionType::TabForward);
@@ -279,7 +287,11 @@ impl Panel {
                 self.progress.replace(Some(page));
                 root
             }
-            Stage::Results => results::page(&self.session),
+            Stage::Results => {
+                let (page, first) = results::page(&self.session);
+                self.first_to_do.replace(first);
+                page
+            }
         };
         self.turn_to(&next, before.map(order) <= Some(order(stage)));
         if stage != Stage::Running {

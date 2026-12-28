@@ -102,8 +102,8 @@ def insert(*files):
 
     def walk(app):
         x, y, width, _ = app.place(app.page(3))
-        with OtherProgram(*files) as start:
-            drag(start, (x + width // 2, y))
+        with OtherProgram(*files) as other:
+            other.hold_over(x + width // 2, y)
             pointer("mouseup", 1)
             app.select_settles(4, 5)
         app.key("shift")

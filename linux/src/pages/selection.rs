@@ -1,6 +1,6 @@
 //! Which pages are selected, and which has the keyboard.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -14,7 +14,7 @@ impl PagesView {
     /// same page as before, or else to the first.
     pub(super) fn select(
         &self,
-        pages: &HashSet<PageId>,
+        pages: &BTreeSet<PageId>,
         keyboard: Option<PageId>,
         has_keyboard: bool,
     ) {
@@ -35,9 +35,17 @@ impl PagesView {
             let (first, last) = (chosen.minimum(), chosen.maximum());
             let to = same.unwrap_or(first);
             self.go_to(to, if to == first { last } else { first }, has_keyboard);
+            self.selection.set_selection(&chosen, &self.all());
+            if has_keyboard && self.focused() != Some(to) {
+                self.focus_again(Some(to));
+            }
+            return;
         }
-        let all = gtk::Bitset::new_range(0, self.places.n_items());
-        self.selection.set_selection(&chosen, &all);
+        self.selection.set_selection(&chosen, &self.all());
+    }
+
+    fn all(&self) -> gtk::Bitset {
+        gtk::Bitset::new_range(0, self.places.n_items())
     }
 
     /// Takes the view to a page, and the keyboard if it was among the pages. A selection made
@@ -84,14 +92,12 @@ impl PagesView {
             self.session
                 .run(|desk| desk.choose_pages(|chosen| chosen.choose(&pages)));
             // When they cannot be chosen now, they stay as they were.
-            let chosen: HashSet<PageId> = self
-                .session
-                .read(|desk| desk.pages_to_select())
-                .into_iter()
-                .collect();
+            let chosen = self.session.read(|desk| desk.pages_to_select());
             self.is_following.set(true);
             self.select(&chosen, None, false);
             self.is_following.set(false);
+        } else {
+            self.session.run(|desk| desk.select_pages(selected));
         }
         self.tell_selection();
     }
