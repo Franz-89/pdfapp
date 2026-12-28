@@ -12,6 +12,7 @@
 //! - `commands` and `menu`: the actions with their keys, the menus;
 //! - `keyboard`: what has the keyboard;
 //! - `password`: the question about a file;
+//! - `measure`: how soon a document is seen, and the memory;
 //! - `files`: choosing files, and handing them to the other programs.
 
 mod arriving;
@@ -24,6 +25,7 @@ mod drag;
 mod field;
 mod files;
 mod keyboard;
+mod measure;
 mod menu;
 mod notes;
 mod options;
@@ -54,10 +56,11 @@ use crate::window::Window;
 
 fn main() -> glib::ExitCode {
     let measure = launch::asked();
+    let folder_to_measure = measure::folder();
     let application = adw::Application::builder()
         .application_id(APP_ID)
         // To measure a start, an app already open must not take its place.
-        .flags(if measure {
+        .flags(if measure || folder_to_measure.is_some() {
             gio::ApplicationFlags::NON_UNIQUE
         } else {
             gio::ApplicationFlags::HANDLES_OPEN
@@ -94,6 +97,9 @@ fn main() -> glib::ExitCode {
         let window = show_again(application);
         if measure {
             measure_the_start(application, &window.root);
+        }
+        if let Some(folder) = &folder_to_measure {
+            measure::start(window, folder.clone());
         }
     });
     // From the file manager, or named on the command line, also of a second start.

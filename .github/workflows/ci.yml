@@ -159,6 +159,15 @@ jobs:
             macos/ffi
           cache-key: mac-app
 
+      # The cache keeps it, because it comes from the other workspace: see the job of the Linux app.
+      - name: Our crates are always built
+        working-directory: macos/ffi
+        run: |
+          for target in '' '--target aarch64-apple-darwin' '--target x86_64-apple-darwin'; do
+            cargo clean $target -p pdfapp-core
+            cargo clean $target --release -p pdfapp-core
+          done
+
       - id: pdfium-cache
         uses: actions/cache@v6
         with:
@@ -222,6 +231,15 @@ jobs:
             linux
           cache-key: linux-app
 
+      # The cache leaves out the crates of each workspace, but not these, which come from the other
+      # one. It once gave the app an old pdfapp-desk, taken for good: the tests failed on code that
+      # was no longer there, and could as well have passed.
+      - name: Our crates are always built
+        working-directory: linux
+        run: |
+          cargo clean -p pdfapp-core -p pdfapp-desk -p pdfapp-testkit
+          cargo clean --release -p pdfapp-core -p pdfapp-desk -p pdfapp-testkit
+
       - id: pdfium-cache
         uses: actions/cache@v6
         with:
@@ -246,7 +264,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: linux/tools/check.sh ui
 
-      # Also prints how long the app takes to start, three times.
+      # Also prints how long the app takes to start, and to show a document, and its memory.
       - name: Release build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
@@ -331,7 +349,7 @@ jobs:
 
       - name: Release build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo build --release -p pdfapp-windows
+        run: cargo build --release -p pdfapp-windows -p pdfapp-worker
 
       # Only to know: these machines have no graphics card, and no two are the same.
       - name: Time to start
@@ -357,6 +375,20 @@ jobs:
         run: |
           Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/thousand.pdf
           Get-Content pages.txt
+
+      # From the file given to an open window until its first page is on the screen, and the memory.
+      - name: The first page and the memory
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PDFAPP_MEASURE_FIRST_PAGE: target/tmp/measure
+          PDFAPP_MEASURE_FIRST_PAGE_FILE: first-page.txt
+        run: |
+          foreach ($n in 1..2) {
+            Start-Process target/release/pdfapp-desktop.exe -Wait
+            Get-Content first-page.txt
+          }
 
   licenses:
     name: Licenses

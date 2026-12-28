@@ -104,6 +104,9 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
 - The build puts `pdfapp-worker` and PDFium beside the app, where a package has them.
   `PDFAPP_WORKER` names another worker.
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to the first frame, and quits.
+- `linux/tools/container.sh check.sh release` prints it, and `check.sh first_page` how long until the
+  first page of a document given to the window is on the screen, five times, with the memory of the app
+  and its workers with 0, 1 and 300 files (`PDFAPP_MEASURE_FIRST_PAGE`).
 - `linux/tools/container.sh check.sh release scroll` prints how long the frames take while a long
   document scrolls page by page, and how long it takes to move a thousand of its pages.
 - GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
@@ -192,6 +195,9 @@ every screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-
 - `--lang it` chooses the language, `PDFAPP_WORKER` another worker than the one beside the program.
 - `PDFAPP_MEASURE_LAUNCH=1` measures the time to the first drawing and quits. It writes to the file in
   `PDFAPP_MEASURE_LAUNCH_FILE`, or to the standard error.
+- `PDFAPP_MEASURE_FIRST_PAGE=folder` tells how long until the first page of `first.pdf` is on the screen,
+  and the memory with 0, 1 and 300 files, in `PDFAPP_MEASURE_FIRST_PAGE_FILE` or on the standard error.
+  The test `a_thousand_pages_to_measure` leaves the folder in `target/tmp/measure`.
 - `PDFAPP_MEASURE_PAGES=1` puts together the document it is given, scrolls over a thousand pages, and writes
   how long the frames took, in `PDFAPP_MEASURE_PAGES_FILE` or to the standard error. CI does it after every
   release build, on a computer without a graphics card.

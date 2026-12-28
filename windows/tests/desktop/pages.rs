@@ -528,4 +528,7 @@ fn organize_later(desktop: &Desktop, file: PathBuf) -> App<'_> {
 #[ignore = "leaves a document"]
 fn a_thousand_pages_to_measure() {
     std::fs::write(THOUSAND, report_of(1000)).unwrap();
+    // Those for the first page and the memory.
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/measure");
+    pdfapp_testkit::to_measure(std::path::Path::new(folder));
 }

@@ -4,6 +4,7 @@
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
 //!                                 locked, locked-too, restricted, damaged, broken, torn, sizes, colors,
 //!                                 or named, whose pages have the name of the file too
+//! papers measure FOLDER            the documents that the app measures itself with
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
 //!
@@ -11,7 +12,9 @@
 
 use std::path::Path;
 
-use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, numbered, rotations};
+use pdfapp_testkit::{
+    Page, PdfBuilder, Permissions, check, encrypt, labels, numbered, rotations, to_measure,
+};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -34,6 +37,8 @@ fn main() {
                 .zip(rotations(path, password));
             pages.for_each(|(label, rotation)| println!("{label} {}", rotation.rem_euclid(360)));
         }
+        // What `linux/tools/first_page.py` measures with.
+        Some("measure") => to_measure(Path::new(&args[1])),
         _ => panic!("papers make KIND PATH [PAGES] | papers read PATH [PASSWORD]"),
     }
 }
