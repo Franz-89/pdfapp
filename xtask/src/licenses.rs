@@ -8,7 +8,15 @@ use crate::{corpus, worker};
 /// The one list of what goes where: the Mac app is built with it too.
 const COLLECTOR: &str = "macos/tools/collect-licenses.py";
 
-pub fn collect(folder: Option<&Path>) -> Result<(), String> {
+/// Which programs the texts travel with.
+#[derive(Clone, Copy)]
+pub enum Programs {
+    CommandLine,
+    /// The app, the command line and the worker.
+    Windows,
+}
+
+pub fn collect(folder: Option<&Path>, programs: Programs) -> Result<(), String> {
     let folder = match folder {
         Some(folder) => folder.to_owned(),
         None => worker::target()?.join("licenses"),
@@ -19,7 +27,10 @@ pub fn collect(folder: Option<&Path>) -> Result<(), String> {
         .arg(corpus::root().join(COLLECTOR))
         .arg(corpus::root())
         .arg(&folder)
-        .arg("--command-line")
+        .arg(match programs {
+            Programs::CommandLine => "--command-line",
+            Programs::Windows => "--windows",
+        })
         .status()
         .map_err(|e| format!("cannot run {python}, which this needs: {e}"))?;
     if status.success() {

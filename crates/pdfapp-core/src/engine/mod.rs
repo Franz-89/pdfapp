@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::APP_NAME;
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
 use crate::protocol::{Request, Response};
@@ -52,28 +53,47 @@ impl EngineConfig {
         }
     }
 
-    /// With the worker that is in the same folder as this program, or, for a program in the
-    /// `Helpers` folder of a Mac app, with the one of the app.
+    /// With the worker that is in the same folder as this program, or in that where the app
+    /// keeps it when the command line has a folder of its own.
     pub fn beside_this_program() -> Result<EngineConfig, PdfError> {
         let unavailable = |detail: String| PdfError::new(ErrorCode::WorkerUnavailable, detail);
         let program = std::env::current_exe().map_err(|e| unavailable(e.to_string()))?;
         // The program may have been started through a link in another folder.
         let program = program.canonicalize().unwrap_or(program);
-        Ok(EngineConfig::new(worker_beside(&program)))
+        Ok(EngineConfig::new(worker_beside(
+            &program,
+            std::env::consts::OS,
+        )))
     }
 }
 
-/// Where the worker of a program is. In a Mac app the command line cannot be beside the
-/// window, whose name differs from its own only in the case: it has a folder of its own.
-fn worker_beside(program: &Path) -> PathBuf {
+/// Where the worker of a program is: beside it, except where an app keeps its command line alone.
+/// In a Mac app it cannot be beside the window, whose name differs from its own only in the case.
+/// On Windows the installer puts it in `bin`, the only folder it adds to the PATH, so that the
+/// other programs and libraries are not exposed.
+///
+/// A worker elsewhere is taken only when the app is really there: a `bin` folder can be
+/// anywhere, and whoever may write above it must not choose what this program runs.
+fn worker_beside(program: &Path, system: &str) -> PathBuf {
     let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
     let beside = program.with_file_name(&name);
-    let contents = program
-        .parent()
-        .filter(|folder| folder.ends_with("Contents/Helpers"))
-        .and_then(Path::parent);
-    match contents {
-        Some(contents) if !beside.is_file() => contents.join("MacOS").join(name),
+    let folder = program.parent();
+    let above = folder.and_then(Path::parent);
+    // Where the app is, and its program.
+    let app = match (folder, above) {
+        (Some(folder), Some(above))
+            if system == "macos" && folder.ends_with("Contents/Helpers") =>
+        {
+            Some((above.join("MacOS"), APP_NAME.to_owned()))
+        }
+        (Some(folder), Some(above)) if system == "windows" && folder.ends_with("bin") => {
+            let program = format!("{APP_NAME}-desktop{}", std::env::consts::EXE_SUFFIX);
+            Some((above.to_owned(), program))
+        }
+        _ => None,
+    };
+    match app {
+        Some((app, program)) if !beside.is_file() && app.join(&program).is_file() => app.join(name),
         _ => beside,
     }
 }
@@ -218,18 +238,50 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// A folder with these files, and where the program `x` in `program` finds its worker.
+    fn found(files: &[&str], program: &str, system: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        for file in files.iter().chain([&program]) {
+            let file = folder.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, []).unwrap();
+        }
+        let worker = worker_beside(&folder.path().join(program), system);
+        let worker = worker
+            .strip_prefix(folder.path())
+            .unwrap()
+            .with_extension("");
+        worker.to_str().unwrap().replace('\\', "/")
+    }
+
+    fn exe(name: &str) -> String {
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    }
+
     #[test]
-    fn the_worker_of_the_command_line_inside_a_mac_app_is_that_of_the_app() {
-        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
-        let of = |program: &str| worker_beside(Path::new(program));
-        assert_eq!(
-            of("/x/a.app/Contents/Helpers/cli"),
-            Path::new("/x/a.app/Contents/MacOS").join(&worker)
-        );
-        assert_eq!(
-            of("/x/a.app/Contents/MacOS/app"),
-            Path::new("/x/a.app/Contents/MacOS").join(&worker)
-        );
-        assert_eq!(of("/x/Helpers/cli"), Path::new("/x/Helpers").join(&worker));
+    fn the_command_line_alone_in_bin_uses_the_worker_of_the_app_on_windows_only() {
+        let app = exe(&format!("{APP_NAME}-desktop"));
+        let installed = [app.as_str()];
+        let of = |files: &[&str], system| found(files, "a/bin/x", system);
+        let in_a = installed.map(|file| format!("a/{file}"));
+        let in_a = [in_a[0].as_str()];
+        assert_eq!(of(&in_a, "windows"), "a/pdfapp-worker");
+        // A `bin` folder of the person, with a worker that someone left above it.
+        let planted = exe("a/pdfapp-worker");
+        assert_eq!(of(&[&planted], "windows"), "a/bin/pdfapp-worker");
+        assert_eq!(of(&in_a, "linux"), "a/bin/pdfapp-worker");
+        assert_eq!(of(&in_a, "macos"), "a/bin/pdfapp-worker");
+        // Beside comes first.
+        let beside = exe("a/bin/pdfapp-worker");
+        assert_eq!(of(&[in_a[0], &beside], "windows"), "a/bin/pdfapp-worker");
+    }
+
+    #[test]
+    fn the_command_line_inside_a_mac_app_uses_the_worker_of_the_app() {
+        let app = format!("a.app/Contents/MacOS/{APP_NAME}");
+        let of = |files: &[&str], system| found(files, "a.app/Contents/Helpers/x", system);
+        assert_eq!(of(&[&app], "macos"), "a.app/Contents/MacOS/pdfapp-worker");
+        assert_eq!(of(&[], "macos"), "a.app/Contents/Helpers/pdfapp-worker");
+        assert_eq!(of(&[&app], "linux"), "a.app/Contents/Helpers/pdfapp-worker");
     }
 }
