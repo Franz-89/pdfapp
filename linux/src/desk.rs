@@ -8,13 +8,13 @@ mod selection;
 mod sight;
 
 use std::cell::{Cell as Value, RefCell};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
 use gtk::{gio, glib};
-use pdfapp_desk::{Changes, FileId, FileState, FileView, Stage};
+use pdfapp_desk::{Changes, FileId, FileState, Stage};
 use pdfapp_linux::layout::Fit;
 
 use crate::cell::Cell;
