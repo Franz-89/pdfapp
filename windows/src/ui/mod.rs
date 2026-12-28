@@ -9,6 +9,7 @@ pub mod element;
 pub mod geometry;
 pub mod layout;
 pub mod palette;
+pub mod recent;
 pub mod view;
 
 pub use element::{

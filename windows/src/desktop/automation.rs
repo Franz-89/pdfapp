@@ -269,7 +269,7 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             let can_scroll = matches!(element.content(), Content::Scroll);
             (element.clone(), can_scroll, up.is_some())
         })?;
-        if element.is_native() {
+        if element.is_native() && pattern != UIA_ScrollItemPatternId {
             return nothing();
         }
         let content = element.content();
@@ -310,10 +310,15 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             let text = |text: &str| VARIANT::from(BSTR::from(text));
             // What every element has, the fields of Windows too.
             match property {
-                UIA_NamePropertyId => return text(element.name()),
+                UIA_NamePropertyId => return text(&element.spoken()),
                 UIA_AutomationIdPropertyId => return text(self.id.as_str()),
                 UIA_HelpTextPropertyId => {
                     return element.help().map_or_else(VARIANT::default, text);
+                }
+                // Windows does not know that a field has scrolled away.
+                UIA_IsOffscreenPropertyId => {
+                    let item = view.item(&self.id).expect("just found");
+                    return VARIANT::from(item.visible().is_empty());
                 }
                 _ if element.is_native() => return VARIANT::default(),
                 _ => {}
@@ -325,10 +330,6 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                 UIA_IsKeyboardFocusablePropertyId => VARIANT::from(view.can_focus(&self.id)),
                 UIA_HasKeyboardFocusPropertyId => {
                     VARIANT::from(active && view.focus() == Some(&self.id))
-                }
-                UIA_IsOffscreenPropertyId => {
-                    let item = view.item(&self.id).expect("just found");
-                    VARIANT::from(item.visible().is_empty())
                 }
                 UIA_HeadingLevelPropertyId if element.role() == Role::Heading => {
                     VARIANT::from(HeadingLevel1.0)
@@ -654,7 +655,7 @@ pub fn announce(shell: &Window, changes: &[Change]) {
                 Change::Focus(None) | Change::Scrolled(_) => continue,
                 Change::Name(id) => {
                     let Some(element) = element(id) else { continue };
-                    let name = VARIANT::from(BSTR::from(element.name()));
+                    let name = VARIANT::from(BSTR::from(element.spoken()));
                     changed(id, UIA_NamePropertyId, VARIANT::default(), name)
                 }
                 Change::Enabled(id) => {

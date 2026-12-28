@@ -480,6 +480,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_area_in_another_is_cut_by_both() {
+        let row = Node::list("l", "Rows", vec![Node::row("r", "Row")]);
+        let inner = Node::scroll("inner", "Inner", row).height(Length::Fixed(90.0));
+        let inside = Node::column(vec![Node::space(10.0, 80.0), inner]).width(Length::Fill);
+        let items = place(Node::scroll("outer", "Outer", inside), 100.0, 100.0);
+        assert_eq!(of(&items, "r").rect, rect(0.0, 80.0, 88.0, 36.0));
+        assert_eq!(of(&items, "r").clip, rect(0.0, 80.0, 88.0, 20.0));
+    }
+
+    #[test]
     fn items_know_what_they_are_in() {
         let root = Node::group(
             "g",

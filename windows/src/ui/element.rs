@@ -213,6 +213,17 @@ impl Element {
         &self.name
     }
 
+    /// All that a sighted person reads here: the name, and the second line of a row.
+    pub fn spoken(&self) -> String {
+        match &self.content {
+            Content::Row {
+                detail: Some(detail),
+                ..
+            } => format!("{}, {detail}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
     pub fn help(&self) -> Option<&str> {
         self.help.as_deref()
     }
@@ -516,8 +527,15 @@ impl Node {
     }
 
     fn each_inside(mut self, change: impl Fn(Node) -> Node) -> Node {
-        if let Kind::Stack(_, children) = &mut self.kind {
-            *children = std::mem::take(children).into_iter().map(change).collect();
+        match &mut self.kind {
+            Kind::Stack(_, children) => {
+                *children = std::mem::take(children).into_iter().map(change).collect();
+            }
+            Kind::Scroll(child) => {
+                let inside = std::mem::replace(&mut **child, Node::column(Vec::new()));
+                **child = change(inside);
+            }
+            Kind::Leaf | Kind::Picture(..) => {}
         }
         self
     }

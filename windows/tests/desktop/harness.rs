@@ -66,9 +66,13 @@ impl Desktop {
                 SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).unwrap()
             };
         });
-        let automation = unsafe {
+        let automation: IUIAutomation = unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
+            let automation: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+            // Or every use of an element would give it the keyboard too, and hide a mistake.
+            automation.SetAutoSetFocus(false).unwrap();
+            automation.cast().unwrap()
         };
         // Away from the window: what is under the pointer looks different, and whatever opens
         // above for a moment would change it.
@@ -291,7 +295,7 @@ impl App<'_> {
     // The keyboard and the mouse, as if a person used them.
 
     /// What is typed goes to the window in front: it must be ours.
-    fn come_to_front(&self) {
+    pub fn come_to_front(&self) {
         wait("our window in front", || self.is_in_front().then_some(()));
     }
 
@@ -314,6 +318,15 @@ impl App<'_> {
     pub fn press(&self, which: VIRTUAL_KEY) {
         self.come_to_front();
         send(&[key(which, 0, false), key(which, 0, true)]);
+    }
+
+    /// Holds a key down until it repeats.
+    pub fn hold(&self, which: VIRTUAL_KEY) {
+        self.come_to_front();
+        for _ in 0..5 {
+            send(&[key(which, 0, false)]);
+        }
+        send(&[key(which, 0, true)]);
     }
 
     pub fn press_with_shift(&self, which: VIRTUAL_KEY) {
@@ -342,6 +355,20 @@ impl App<'_> {
             mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN),
             mouse(0, 0, 0, MOUSEEVENTF_LEFTUP),
         ]);
+    }
+
+    pub fn hover(&self, on: &Found) {
+        self.point_at(on);
+    }
+
+    /// Presses on an element, but another window takes the pointer before the button goes up.
+    pub fn click_that_is_interrupted(&self, on: &Found) {
+        self.point_at(on);
+        let before = self.settled();
+        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]);
+        wait("a pressed look", || (self.client() != before).then_some(()));
+        unsafe { SendMessageW(self.window, WM_CAPTURECHANGED, None, None) };
+        send(&[mouse(0, 0, 0, MOUSEEVENTF_LEFTUP)]);
     }
 
     pub fn wheel(&self, on: &Found, steps: i32) {
@@ -380,6 +407,11 @@ impl App<'_> {
             let width = width.min(1360 * self.dpi() as i32 / 96);
             SetWindowPos(self.window, None, 0, 0, width, height - 48, SWP_NOZORDER).unwrap();
         }
+        self.settled();
+    }
+
+    pub fn resize(&self, width: i32, height: i32) {
+        unsafe { SetWindowPos(self.window, None, 0, 0, width, height, SWP_NOZORDER) }.unwrap();
         self.settled();
     }
 
@@ -505,7 +537,36 @@ impl Found {
             .unwrap_or_else(|error| panic!("pattern {}: {error}", pattern.0))
     }
 
-    fn place(&self) -> RECT {
+    /// The window of a field of Windows.
+    pub fn window(&self) -> HWND {
+        unsafe { self.0.CurrentNativeWindowHandle() }.unwrap()
+    }
+
+    pub fn name(&self) -> String {
+        unsafe { self.0.CurrentName() }.unwrap().to_string()
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        unsafe { self.0.CurrentIsEnabled() }.unwrap().as_bool()
+    }
+
+    pub fn expand(&self) {
+        let pattern: IUIAutomationExpandCollapsePattern = self.pattern(UIA_ExpandCollapsePatternId);
+        unsafe { pattern.Expand() }.unwrap();
+    }
+
+    pub fn set_value(&self, value: &str) {
+        let pattern: IUIAutomationValuePattern = self.pattern(UIA_ValuePatternId);
+        unsafe { pattern.SetValue(&BSTR::from(value)) }.unwrap();
+    }
+
+    pub fn scroll_to_percent(&self, percent: f64) {
+        let pattern: IUIAutomationScrollPattern = self.pattern(UIA_ScrollPatternId);
+        // The first is horizontal: leave it.
+        unsafe { pattern.SetScrollPercent(-1.0, percent) }.unwrap();
+    }
+
+    pub fn place(&self) -> RECT {
         unsafe { self.0.CurrentBoundingRectangle() }.unwrap()
     }
 

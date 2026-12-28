@@ -9,11 +9,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry,
-    ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
+    ID2D1PathGeometry, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -27,9 +27,10 @@ use windows::core::{BOOL, HSTRING, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::ui::layout::metrics::{
-    FIELD_ICON, FIELD_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_PADDING,
+    BUTTON_PADDING, FIELD_ICON, FIELD_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_PADDING,
 };
 use crate::ui::palette::{Fill, rgb};
+use crate::ui::recent::Recent;
 use crate::ui::{
     Align, ButtonKind, Color, Content, Drawn, Element, Icon, Item, Look, Measure, Palette, Picture,
     Rect, Size, TextStyle, Tone, View, point, rect, size,
@@ -102,13 +103,25 @@ struct LayoutKey {
     one_line: bool,
 }
 
+impl LayoutKey {
+    fn new(text: &str, style: TextStyle, room: f32, one_line: bool) -> LayoutKey {
+        LayoutKey {
+            text: text.to_owned(),
+            style,
+            room: room.to_bits(),
+            one_line,
+        }
+    }
+}
+
 pub struct Painter {
     factory: ID2D1Factory,
     texts: IDWriteFactory,
     fonts: Fonts,
     formats: HashMap<TextStyle, IDWriteTextFormat>,
     icon_format: IDWriteTextFormat,
-    layouts: HashMap<LayoutKey, IDWriteTextLayout>,
+    layouts: Recent<LayoutKey, IDWriteTextLayout>,
+    sizes: Recent<LayoutKey, Size>,
     papers: Papers,
     device: Option<Device>,
     /// Pretends that the device was lost at the next drawing.
@@ -169,7 +182,8 @@ impl Painter {
                 fonts,
                 formats,
                 icon_format,
-                layouts: HashMap::new(),
+                layouts: Recent::default(),
+                sizes: Recent::default(),
                 device: None,
                 #[cfg(debug_assertions)]
                 lose_device: false,
@@ -177,35 +191,27 @@ impl Painter {
         }
     }
 
+    /// The window is laid out again: the texts that the last times did not need are forgotten.
+    pub fn start_round(&mut self) {
+        self.sizes.turn();
+    }
+
     pub fn fonts(&self) -> &Fonts {
         &self.fonts
     }
 
     fn text_layout(
-        &mut self,
+        &self,
         text: &str,
         style: TextStyle,
         room: f32,
         one_line: bool,
     ) -> Result<IDWriteTextLayout> {
-        const MOST: usize = 4000;
         const NO_LIMIT: f32 = 100_000.0;
         let room = room.clamp(0.0, NO_LIMIT);
-        let key = LayoutKey {
-            text: text.to_owned(),
-            style,
-            room: room.to_bits(),
-            one_line,
-        };
-        if let Some(layout) = self.layouts.get(&key) {
-            return Ok(layout.clone());
-        }
-        if self.layouts.len() >= MOST {
-            self.layouts.clear();
-        }
         let units: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: calls to DirectWrite with valid arguments.
-        let layout = unsafe {
+        unsafe {
             let format = &self.formats[&style];
             let layout = self
                 .texts
@@ -219,9 +225,29 @@ impl Painter {
                 };
                 layout.SetTrimming(&trimming, &sign)?;
             }
-            layout
-        };
-        self.layouts.insert(key, layout.clone());
+            Ok(layout)
+        }
+    }
+
+    /// The same, for drawing: most texts are drawn again and again.
+    fn drawn_layout(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        room: f32,
+        one_line: bool,
+    ) -> Result<IDWriteTextLayout> {
+        /// More than fit in a window.
+        const MANY: usize = 1000;
+        let key = LayoutKey::new(text, style, room, one_line);
+        if let Some(layout) = self.layouts.get(&key) {
+            return Ok(layout);
+        }
+        let layout = self.text_layout(text, style, room, one_line)?;
+        if self.layouts.used() >= MANY {
+            self.layouts.turn();
+        }
+        self.layouts.put(key, layout.clone());
         Ok(layout)
     }
 
@@ -305,6 +331,10 @@ impl Painter {
 
 impl Measure for Painter {
     fn text(&mut self, text: &str, style: TextStyle, room: f32) -> Size {
+        let key = LayoutKey::new(text, style, room, false);
+        if let Some(size) = self.sizes.get(&key) {
+            return size;
+        }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         let measured = self
             .text_layout(text, style, room, false)
@@ -314,7 +344,9 @@ impl Measure for Painter {
             return size(0.0, style.line_height());
         }
         // Rounded up: a hair less than its width would break the line in two.
-        size(metrics.width.ceil(), metrics.height.ceil())
+        let size = size(metrics.width.ceil(), metrics.height.ceil());
+        self.sizes.put(key, size);
+        size
     }
 }
 
@@ -443,7 +475,15 @@ impl Canvas<'_> {
                         ink(palette.link)
                     }
                 };
-                self.line(name, TextStyle::Body, place, Align::Center, text)?;
+                // Snapping can take a part of a pixel away, which must not cut a text that fits.
+                let before = BUTTON_PADDING - 0.5;
+                let inner = rect(
+                    place.x + before,
+                    place.y,
+                    (place.width - 2.0 * before).max(0.0),
+                    place.height,
+                );
+                self.line(name, TextStyle::Body, inner, Align::Center, text)?;
             }
             Content::CheckBox { checked } => {
                 let mark = rect(place.x, place.y + 6.0, MARK, MARK).snapped(self.scale);
@@ -709,7 +749,7 @@ impl Canvas<'_> {
     ) -> Result<()> {
         // Snapping can take a part of a pixel away: without this the last word would fall.
         let place = rect(place.x - 0.5, place.y, place.width + 1.0, place.height);
-        let layout = self.painter.text_layout(text, style, place.width, false)?;
+        let layout = self.painter.drawn_layout(text, style, place.width, false)?;
         let left = if align == Align::Start { 0.5 } else { 0.0 };
         self.layout(&layout, place.x + left, place.y, align, with)
     }
@@ -723,7 +763,7 @@ impl Canvas<'_> {
         align: Align,
         with: Color,
     ) -> Result<()> {
-        let layout = self.painter.text_layout(text, style, place.width, true)?;
+        let layout = self.painter.drawn_layout(text, style, place.width, true)?;
         let y = place.y + (place.height - style.line_height()) / 2.0;
         self.layout(&layout, place.x, y, align, with)
     }
@@ -750,7 +790,7 @@ impl Canvas<'_> {
                 Vector2 { X: x, Y: y },
                 layout,
                 &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
         Ok(())

@@ -90,7 +90,6 @@ impl View {
         });
         debug_assert_eq!(repeated(&items), None, "two elements with the same id");
 
-        let stops = self.stops();
         let old = std::mem::replace(&mut self.items, items);
         self.compare(&old);
         self.window = window;
@@ -112,13 +111,34 @@ impl View {
         if let Some(focus) = self.focus.clone()
             && !self.can_focus(&focus)
         {
-            // To the one that took its place, not back to the beginning.
-            let place = stops.iter().position(|id| *id == focus).unwrap_or(0);
-            let now = self.stops();
-            let next = now.get(place.min(now.len().saturating_sub(1))).cloned();
+            let next = self.heir(&focus, old);
             self.move_focus(next, self.by_keyboard);
         }
         self.redraw = true;
+    }
+
+    /// Who gets the keyboard from an element that is gone or disabled: the next one in the same
+    /// list, or the one before; without a list, the one that took its place.
+    fn heir(&mut self, focus: &Id, old: Vec<Item>) -> Option<Id> {
+        let new = std::mem::replace(&mut self.items, old);
+        let index = self.index(focus);
+        let group = index.and_then(|index| self.group_of(index));
+        let near: Vec<Id> = group.map_or_else(Vec::new, |group| {
+            let ids = self.children(self.items[group].element().map(Element::id));
+            let at = ids.iter().position(|id| *id == focus).unwrap_or(0);
+            let (before, after) = ids.split_at(at);
+            let near = after.iter().chain(before.iter().rev());
+            near.map(|id| (*id).clone()).collect()
+        });
+        let stops = self.stops();
+        self.items = new;
+
+        if let Some(id) = near.into_iter().find(|id| self.can_focus(id)) {
+            return Some(id);
+        }
+        let place = stops.iter().position(|id| id == focus).unwrap_or(0);
+        let now = self.stops();
+        now.get(place.min(now.len().saturating_sub(1))).cloned()
     }
 
     fn compare(&mut self, old: &[Item]) {
@@ -144,7 +164,7 @@ impl View {
                 continue;
             };
             let id = || element.id().clone();
-            if was.name() != element.name() {
+            if was.spoken() != element.spoken() {
                 self.changes.push(Change::Name(id()));
             }
             if was.is_enabled() != element.is_enabled() {
@@ -325,6 +345,8 @@ impl View {
     /// Where Tab stops, in order. A list or a choice counts as one.
     pub fn stops(&self) -> Vec<Id> {
         let mut stops = Vec::new();
+        // Looked for once in each list: a list can be long.
+        let mut entrances: HashMap<usize, Option<&Id>> = HashMap::new();
         for (index, item) in self.items.iter().enumerate() {
             let Some(element) = item.element() else {
                 continue;
@@ -334,7 +356,12 @@ impl View {
             }
             let group = self.group_of(index);
             let is_stop = match group {
-                Some(group) => self.entrance(group) == Some(element.id()),
+                Some(group) => {
+                    let entrance = entrances
+                        .entry(group)
+                        .or_insert_with(|| self.entrance(group));
+                    *entrance == Some(element.id())
+                }
                 None => element.is_control() || self.is_scroll_stop(index),
             };
             if is_stop {

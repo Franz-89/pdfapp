@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
 use crate::home::{LEAST_WINDOW, WINDOW};
-use crate::ui::{App, Color, Content, Event, Id, Key, Palette, Point, View, point, size};
+use crate::ui::{App, Color, Content, Element, Event, Id, Key, Palette, Point, View, point, size};
 use native::{Natives, Wants};
 use painter::{Painter, Scene};
 use system::LaunchTime;
@@ -266,6 +266,7 @@ impl Shell {
         {
             let app = self.app.borrow();
             let mut painter = self.painter.borrow_mut();
+            painter.start_round();
             self.view.borrow_mut().show(&**app, room, &mut *painter);
         }
         let title = self.app.borrow().title();
@@ -476,7 +477,10 @@ impl Shell {
             return true;
         }
         if key == VK_RETURN && !is_combo {
-            self.change(|view| view.tell(Event::Submitted(id)));
+            let is_repeated = message.lParam.0 & (1 << 30) != 0;
+            if !is_repeated {
+                self.change(|view| view.tell(Event::Submitted(id)));
+            }
             return true;
         }
         false
@@ -510,7 +514,9 @@ impl Shell {
                 self.change(|view| view.tell(event));
             }
             (true, CBN_SELCHANGE) => {
-                if let Some(index) = native::picked(field) {
+                // The same choice can be told twice: by Windows and by `choice_procedure`.
+                let known = self.view.borrow().element(&id).and_then(chosen);
+                if let Some(index) = native::picked(field).filter(|index| known != Some(*index)) {
                     self.change(|view| view.tell(Event::Picked(id, index)));
                 }
             }
@@ -754,6 +760,14 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         self.brushes.get().delete();
+    }
+}
+
+/// The line of a drop-down list that the app has chosen.
+fn chosen(element: &Element) -> Option<usize> {
+    match element.content() {
+        Content::Combo { selected, .. } => *selected,
+        _ => None,
     }
 }
 
