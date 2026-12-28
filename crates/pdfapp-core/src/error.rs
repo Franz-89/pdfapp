@@ -47,6 +47,10 @@ error_codes! {
     WrongPassword => "wrong-password",
     /// Asked to protect a file that already has a password.
     AlreadyProtected => "already-protected",
+    /// A new password that the encryption would cut.
+    PasswordTooLong => "password-too-long",
+    /// Only the attached files are encrypted, which cannot be handled without the password.
+    AttachmentsEncrypted => "attachments-encrypted",
     /// Asked to remove a protection that is not there.
     NotProtected => "not-protected",
     /// Repair found no page to save.

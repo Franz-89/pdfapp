@@ -466,6 +466,24 @@ fn drawings_inside_themselves_do_not_loop() {
 }
 
 #[test]
+fn a_false_number_of_objects_does_not_take_minutes() {
+    let bench = Bench::new();
+    let mut pdf = PdfBuilder::new();
+    let times = pdf.object("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>");
+    let page = Page::new("1").entry(&format!("/Resources << /Font << /F#E9 {times} 0 R >> >>"));
+    let pdf = pdf.page(page).page(Page::new("2"));
+    let bytes = pdf.trailer("/Size 2000000000").build();
+    let input = bench.file("a.pdf", bytes);
+    let size = open(&input.path, None).get_trailer().unwrap().get("/Size");
+    assert_eq!(size.unwrap().to_string(), "2000000000");
+    let start = std::time::Instant::now();
+    let ran = extract(&bench, input, "1");
+    assert_eq!(labels(ran.only(), None), ["1"]);
+    let time = start.elapsed();
+    assert!(time < std::time::Duration::from_secs(10), "{time:?}");
+}
+
+#[test]
 fn nothing_of_the_pages_left_out_can_be_found() {
     let bench = Bench::new();
     let mut pdf = PdfBuilder::new();

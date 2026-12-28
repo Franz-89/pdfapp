@@ -96,6 +96,8 @@
   "error.password-required": "The file is protected: its password is needed.",
   "error.wrong-password": "The password is wrong.",
   "error.already-protected": "The file already has a password. Remove it first, then set the new one.",
+  "error.password-too-long": "The new password is too long. Use at most 127 characters; accented letters and symbols count for two or more.",
+  "error.attachments-encrypted": "Only the attached files of this PDF are encrypted, and this is not supported.",
   "error.not-protected": "The file has no password and no restrictions.",
   "error.nothing-to-recover": "Nothing could be recovered from this file.",
   "error.no-images": "The document has no images to extract.",
@@ -124,6 +126,7 @@
 
   "notice.already-small": "The file is already as small as it can be: no new file was created.",
   "notice.original-damaged": "The original is damaged: pages or content may be missing. Compare the new file with it.",
+  "notice.fonts-lost": "Some fonts of the original were lost: text may be missing or look different.",
   "notice.signature-invalidated": "The document was signed: the signature is no longer valid in the new file.",
   "notice.pdfa-lost": "The document was PDF/A: the new file may not be.",
   "notice.tags-lost": "The accessibility tags were lost.",

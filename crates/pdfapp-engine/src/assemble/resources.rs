@@ -149,13 +149,14 @@ impl Look<'_> {
 
     fn has_drawn_letters(&self) -> bool {
         *self.known.has_drawn_letters.get_or_init(|| {
-            let size = self
-                .pdf
-                .get_trailer()
-                .and_then(|trailer| trailer.get("/Size"));
-            let size = size.and_then(|size| super::object::integer(&size));
-            let last = size.and_then(|size| u32::try_from(size).ok()).unwrap_or(0);
-            (1..last)
+            // The file can say that it has any number of objects. A new one takes the number after
+            // the last that is really there. That can be large too, when numbers are skipped.
+            const MANY: u32 = 1_000_000;
+            let end = self.pdf.new_null().into_indirect().get_id();
+            if end > MANY {
+                return true;
+            }
+            (1..end)
                 .filter_map(|number| self.pdf.get_object_by_id(number, 0))
                 .filter_map(dict)
                 .any(|object| is_name(&object, "/Subtype", "/Type3"))

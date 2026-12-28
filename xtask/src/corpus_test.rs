@@ -329,6 +329,7 @@ impl<'a> Subject<'a> {
                     _ => Status::Passed,
                 }
             }
+            Err(e) if self.entry.declines(&e) => Status::Refused,
             Err(e) if self.entry.corrupt && CLEAN.contains(&e.code) => Status::Refused,
             Err(e) => Status::Failed(symptom(&e)),
         };
@@ -407,7 +408,16 @@ impl<'a> Subject<'a> {
             Ok(outcome) => {
                 outputs.clone_from(&outcome.outputs);
                 let corrupt = self.entry.corrupt;
-                match judge(tool, NOT_YET, outcome.error.as_ref(), expect, corrupt) {
+                let declined = outcome
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| self.entry.declines(error));
+                let judged = if declined {
+                    Some(Status::Refused)
+                } else {
+                    judge(tool, NOT_YET, outcome.error.as_ref(), expect, corrupt)
+                };
+                match judged {
                     Some(status) => status,
                     None => match inspect(self, &outcome).and_then(|()| {
                         if from_original {
@@ -930,6 +940,7 @@ fn made_samples(shared: &Shared, program: &Path) -> Result<(), String> {
         password: None,
         corrupt: false,
         damaged: false,
+        unsupported: None,
     };
     let mut subject = Subject::new(shared, &engine, &entry, scan);
     subject.open();
@@ -1301,6 +1312,7 @@ mod tests {
                 password: None,
                 corrupt: false,
                 damaged: false,
+                unsupported: None,
             };
             let shared = Shared {
                 records: Mutex::new(Vec::new()),

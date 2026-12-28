@@ -16,4 +16,4 @@ mod build;
 mod check;
 
 pub use build::{Page, PdfBuilder, RawPdf, numbered};
-pub use check::{Permissions, check, encrypt, labels, open, rotations};
+pub use check::{Legacy, Permissions, check, encrypt, encrypt_legacy, labels, open, rotations};

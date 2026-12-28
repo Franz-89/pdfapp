@@ -927,6 +927,23 @@ fn the_result_can_have_a_new_password() {
 }
 
 #[test]
+fn the_new_password_is_prepared_like_the_standard_says() {
+    let bench = Bench::new();
+    let inputs = [
+        bench.file("a.pdf", numbered(1)),
+        bench.file("b.pdf", numbered(1)),
+    ];
+    let run = |password: &str| {
+        let options = Options::new().with("new-password", pdfapp_core::Secret::new(password));
+        bench.run(ToolId::Merge, &inputs, options)
+    };
+    // A space that cannot be told from the normal one.
+    let ran = run("a\u{a0}b").unwrap();
+    verify(ran.only(), Some("a b"));
+    assert!(run(&"x".repeat(200)).is_err());
+}
+
+#[test]
 fn an_error_says_which_file_it_is_about() {
     let bench = Bench::new();
     let a = bench.file("a.pdf", numbered(1));

@@ -4,20 +4,26 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::PathBuf;
 
-use pdfapp_core::{ErrorCode, PageRef, PdfError, Secret, Suffix};
-use qpdf::{EncryptionParams, EncryptionParamsR6, PrintPermission, QPdf, QPdfWriter};
+use pdfapp_core::{ErrorCode, PageRef, PdfError, Suffix};
+use qpdf::{QPdf, QPdfWriter};
 
 use crate::assemble::{Losses, Protection, Source, assemble};
 use crate::images::{self, Layout};
 use crate::run::{Produced, RunCx, Tool};
+use crate::save;
 
 pub struct Merge;
 
 impl Tool for Merge {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
-        let new_password = cx.options().password("new-password");
+        // Before the files, which take longer: the password may be refused.
+        let new_protection = cx
+            .options()
+            .password("new-password")
+            .map(save::new_protection)
+            .transpose()?;
         let result = Protection {
-            password: new_password.is_some(),
+            password: new_protection.is_some(),
             forbidden: 0,
         };
         let total = cx.inputs().len() as u32 + 1;
@@ -42,8 +48,9 @@ impl Tool for Merge {
             })
             .collect();
         let temp = join(cx, &mut sources, &pages, |writer| {
-            if let Some(password) = new_password {
-                protect(writer, password);
+            if let Some(protection) = new_protection {
+                writer.preserve_encryption(false);
+                writer.encryption_params(protection);
             }
         })?;
         cx.progress(total, total);
@@ -106,20 +113,4 @@ pub(super) fn join(
         cx.notice(notice);
     }
     Ok(temp)
-}
-
-fn protect(writer: &mut QPdfWriter, password: &Secret) {
-    writer.preserve_encryption(false);
-    writer.encryption_params(EncryptionParams::R6(EncryptionParamsR6 {
-        user_password: password.reveal().into(),
-        owner_password: password.reveal().into(),
-        allow_accessibility: true,
-        allow_extract: true,
-        allow_assemble: true,
-        allow_annotate_and_form: true,
-        allow_form_filling: true,
-        allow_modify_other: true,
-        allow_print: PrintPermission::Full,
-        encrypt_metadata: true,
-    }));
 }
