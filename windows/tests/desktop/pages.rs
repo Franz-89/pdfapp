@@ -1,7 +1,7 @@
 //! The pages one by one, with the keyboard, the mouse and as a screen reader does: the results
 //! are read page by page.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pdfapp_core::{Lang, ToolId, texts};
 use pdfapp_testkit::{labels, rotations};
@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WA_ACTIVE, WM_ACTIVA
 
 use crate::ears::Heard;
 use crate::found::Found;
-use crate::harness::{App, Desktop, measure_pages, wait};
+use crate::harness::{App, Desktop, wait};
 use crate::input::{HeldButton, key, move_to, send};
 use crate::outside::drop_files;
 use crate::samples::{Folder, report_of};
@@ -320,6 +320,22 @@ fn the_range_and_the_clicks_say_the_same() {
     app.press_with(&CTRL, VK_HOME);
     app.press_with(&CTRL, VK_SPACE);
     wait_range("1, 5-6");
+    // One click too many is taken back, and the file stays.
+    app.click(&page(&app, 3));
+    wait_range("3");
+    app.press_with(&CTRL, VK_Z);
+    wait_range("1, 5-6");
+    // So is a rectangle that is given up.
+    let (from, to) = (middle(page(&app, 2).place()), middle(page(&app, 3).place()));
+    app.point_at(&page(&app, 2));
+    {
+        let _held = HeldButton::press();
+        move_to(from.0 + 20, from.1);
+        move_to(to.0, to.1);
+        wait_range("2-3");
+        app.press(VK_ESCAPE);
+        wait_range("1, 5-6");
+    }
     // What is wrong chooses nothing.
     range.set_value("1, 9");
     wait_chosen(&app, &[]);
@@ -373,6 +389,11 @@ fn a_document_is_cut_where_the_person_says() {
     app.click(&cut);
     wait_range("1-2, 3-6");
     app.wait_name("page.cut.2", text("app.pages.join"));
+    // A click only moves the keyboard, and Enter opens nothing.
+    app.click(&page(&app, 6));
+    app.wait_for_focus("desk.pages/5");
+    app.press(VK_RETURN);
+    assert_eq!(ranges.value(), "1-2, 3-6");
     // With the keyboard: the arrows move it, and change nothing.
     app.focus(&page(&app, 4));
     app.press(VK_RIGHT);
@@ -502,10 +523,9 @@ fn organize_later(desktop: &Desktop, file: PathBuf) -> App<'_> {
     app
 }
 
+/// The final program scrolls over it by itself, and CI writes how long the frames took.
 #[test]
-#[ignore = "needs a desktop"]
-fn how_smooth_a_thousand_pages_are() {
-    let _desktop = Desktop::take();
+#[ignore = "leaves a document"]
+fn a_thousand_pages_to_measure() {
     std::fs::write(THOUSAND, report_of(1000)).unwrap();
-    println!("in a debug build:\n{}", measure_pages(Path::new(THOUSAND)));
 }

@@ -151,21 +151,6 @@ impl Desktop {
     }
 }
 
-/// How smooth the pages of a document are, as the app measures it by itself.
-pub fn measure_pages(document: &Path) -> String {
-    let habits = tempfile::tempdir().unwrap();
-    let file = Path::new(PICTURES).join("pages.txt");
-    let _ = std::fs::remove_file(&file);
-    let status = command(&habits)
-        .arg(document)
-        .env("PDFAPP_MEASURE_PAGES", "1")
-        .env("PDFAPP_MEASURE_PAGES_FILE", &file)
-        .status()
-        .unwrap();
-    assert!(status.success(), "{status}");
-    std::fs::read_to_string(&file).unwrap()
-}
-
 /// The machines of the tests say in a console that WSL is old, whenever they like, and take the
 /// front from the app in the middle of a click.
 fn close_notice_of_the_machine(window: HWND) {
