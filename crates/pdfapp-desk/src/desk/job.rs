@@ -1,0 +1,375 @@
+//! The job: starting it, following it, stopping it, and what it leaves.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, ToolId};
+
+use super::{Desk, Stage};
+use crate::background::Urgency;
+use crate::changes::{Changes, DeskEvent};
+use crate::item::{FileId, Item, Stamp, State, display_name, guarded};
+use crate::service::{RunningJob, Service};
+use crate::summary::{Summary, culprit};
+
+pub(super) struct Job {
+    /// Tells what arrives from this job from what is late from another.
+    run: u64,
+    /// The files it works on: with single pages, only those they come from.
+    pub files: Vec<FileId>,
+    /// `None` until it has started.
+    running: Option<Box<dyn RunningJob>>,
+    outcomes: Vec<FileOutcome>,
+    /// Seen also by what is done before starting, away from here.
+    is_stopping: Arc<AtomicBool>,
+}
+
+impl Job {
+    /// Asks it to stop.
+    pub fn stop(&self) {
+        self.is_stopping.store(true, Ordering::SeqCst);
+        if let Some(running) = &self.running {
+            running.cancel();
+        }
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.is_stopping.load(Ordering::SeqCst)
+    }
+}
+
+/// How long to wait for a job that is asked to stop because the window closes: a program that
+/// never answers must not keep the app open.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Why a job has not started.
+enum NotStarted {
+    /// These files, by their place, are no longer those that were opened.
+    Changed(Vec<usize>),
+    DestinationMissing,
+    /// The person changed their mind.
+    Stopped,
+    Refused(PdfError),
+}
+
+/// What is needed to start, away from the thread of the interface.
+struct Order {
+    spec: JobSpec,
+    /// The folder chosen by the person, which may be gone.
+    destination: Option<PathBuf>,
+    /// How each file was when it was opened.
+    opened: Vec<Option<Stamp>>,
+    is_stopping: Arc<AtomicBool>,
+}
+
+impl Order {
+    /// Blocks.
+    fn start(
+        self,
+        service: &dyn Service,
+        on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
+    ) -> Result<Box<dyn RunningJob>, NotStarted> {
+        if self.destination.is_some_and(|folder| !folder.is_dir()) {
+            return Err(NotStarted::DestinationMissing);
+        }
+        let inputs = self.spec.inputs.iter().zip(&self.opened).enumerate();
+        let changed: Vec<usize> = inputs
+            // One that is no longer there is a mistake that the engine tells about.
+            .filter(
+                |(_, (input, before))| match (before, Stamp::of(&input.path)) {
+                    (Some(before), Some(now)) => *before != now,
+                    _ => false,
+                },
+            )
+            .map(|(place, _)| place)
+            .collect();
+        if !changed.is_empty() {
+            return Err(NotStarted::Changed(changed));
+        }
+        if self.is_stopping.load(Ordering::SeqCst) {
+            return Err(NotStarted::Stopped);
+        }
+        let job = guarded(|| service.submit(self.spec, on_event)).map_err(NotStarted::Refused)?;
+        // Asked while it was starting, when there was nobody to tell yet.
+        if self.is_stopping.load(Ordering::SeqCst) {
+            job.cancel();
+        }
+        Ok(job)
+    }
+}
+
+impl Desk {
+    /// Starts the job. When some files are locked their passwords are asked for first, one
+    /// after the other: giving up on one leaves everything as it is.
+    pub fn start(&mut self) {
+        if self.can_run() && !self.ask_next(super::passwords::Purpose::Start) {
+            self.launch();
+        }
+    }
+
+    fn launch(&mut self) {
+        let (Some(tool), Some(form)) = (self.tool, &self.form) else {
+            return;
+        };
+        let options = form.request();
+        self.preferences.remember(tool.id, &options);
+        let files = match self.page_editor() {
+            Some(editor) => editor.request().0,
+            None => self.files.clone(),
+        };
+        let destination = self.preferences.destination();
+        // The page made from an image is in a temporary folder: next to it is not where the
+        // results go.
+        let first = self.those(&files).next();
+        let beside = first
+            .and_then(|(_, item)| item.origin.as_deref()?.parent())
+            .map(Path::to_owned);
+        let is_stopping = Arc::new(AtomicBool::new(false));
+        let order = Order {
+            spec: JobSpec {
+                tool: tool.id,
+                inputs: self.those(&files).map(|(_, item)| item.input()).collect(),
+                options,
+                dest: destination.clone().or(beside),
+            },
+            destination,
+            opened: self.those(&files).map(|(_, item)| item.stamp).collect(),
+            is_stopping: is_stopping.clone(),
+        };
+        // What the job reads stays until its end, even if the window closes before.
+        let folders: Vec<_> = self
+            .those(&files)
+            .filter_map(|(_, item)| item.folder.clone())
+            .collect();
+
+        for id in &files {
+            if let Some(item) = self.items.get_mut(id) {
+                item.job_failure = None;
+            }
+        }
+        self.undo.clear();
+        self.to_select.clear();
+        self.next_run += 1;
+        let run = self.next_run;
+        self.job = Some(Job {
+            run,
+            files,
+            running: None,
+            outcomes: Vec::new(),
+            is_stopping,
+        });
+        self.progress = 0.0;
+        self.start_failure = None;
+        self.stage = Stage::Running;
+        self.changed(Changes::STAGE | Changes::PROGRESS);
+
+        let outbox = self.outbox.clone();
+        let on_event = Box::new(move |event| {
+            let _kept = &folders;
+            let is_last = matches!(event, JobEvent::Finished { .. });
+            let message: super::Message =
+                Box::new(move |desk: &mut Desk| desk.job_event(run, event));
+            // Files end by the thousand, and the bar moves all the time.
+            if is_last {
+                outbox.send(message);
+            } else {
+                outbox.send_soon(message);
+            }
+        });
+        self.slowly(
+            Urgency::Urgent,
+            move |service| order.start(service, on_event),
+            move |desk, started| desk.job_started(run, started),
+        );
+    }
+
+    /// The job with this number, while it is in progress.
+    fn job_of(&mut self, run: u64) -> Option<&mut Job> {
+        let is_running = self.stage == Stage::Running;
+        self.job.as_mut().filter(|job| is_running && job.run == run)
+    }
+
+    fn job_started(&mut self, run: u64, started: Result<Box<dyn RunningJob>, NotStarted>) {
+        let Some(job) = self.job_of(run) else {
+            return;
+        };
+        let reason = match started {
+            Ok(running) => {
+                job.running = Some(running);
+                return;
+            }
+            Err(reason) => reason,
+        };
+        let files = self.end_job().map(|job| job.files).unwrap_or_default();
+        self.stage = Stage::Options;
+        match reason {
+            NotStarted::Changed(places) => {
+                self.reopen(places.into_iter().map(|place| files[place]).collect());
+            }
+            NotStarted::DestinationMissing => {
+                let folder = self.preferences.destination();
+                let name = folder.as_deref().map(display_name).unwrap_or_default();
+                self.start_failure = Some(self.text("app.destination.missing", &[&name]));
+                self.look_at_destination();
+            }
+            NotStarted::Refused(error) => self.start_failure = Some(error.message(self.lang)),
+            NotStarted::Stopped => {}
+        }
+        self.changed(Changes::STAGE | Changes::OPTIONS);
+    }
+
+    fn job_event(&mut self, run: u64, event: JobEvent) {
+        let Some(job) = self.job_of(run) else {
+            return;
+        };
+        match event {
+            JobEvent::Progress { done, total } => {
+                self.progress = f64::from(done) / f64::from(total.max(1));
+                self.changed(Changes::PROGRESS);
+            }
+            JobEvent::File(outcome) => job.outcomes.push(outcome),
+            JobEvent::Finished { cancelled } => self.finish(cancelled),
+        }
+    }
+
+    /// The job is over, one way or another.
+    fn end_job(&mut self) -> Option<Job> {
+        if std::mem::take(&mut self.is_closing) {
+            self.events.push(DeskEvent::CanClose);
+        }
+        self.job.take()
+    }
+
+    fn finish(&mut self, cancelled: bool) {
+        let (Some(job), Some(tool)) = (self.end_job(), self.tool) else {
+            return;
+        };
+        let Job {
+            files,
+            mut outcomes,
+            ..
+        } = job;
+        if cancelled && outcomes.is_empty() {
+            // Stopped before anything was done: there is nothing to show.
+            self.stage = Stage::Options;
+            return self.changed(Changes::STAGE | Changes::OPTIONS);
+        }
+
+        let mut by_path: HashMap<PathBuf, Vec<FileId>> = HashMap::new();
+        for (id, item) in self.those(&files) {
+            by_path.entry(item.path.clone()).or_default().push(id);
+        }
+        let ids_of = |path: &Path| by_path.get(path).map_or(&[][..], Vec::as_slice);
+        // They arrive as they end: told in the order of the files.
+        let places: HashMap<FileId, usize> = files.iter().copied().zip(0..).collect();
+        outcomes.sort_by_key(|outcome| {
+            let first = outcome.inputs.first().and_then(|path| ids_of(path).first());
+            first.map_or(0, |id| places[id])
+        });
+        let summary = Summary::new(self.lang, tool.id, &outcomes, cancelled, |path| {
+            // The name of the image, not that of the page made from it.
+            let item = ids_of(path).first().and_then(|id| self.items.get(id));
+            item.map_or_else(|| display_name(path), Item::name)
+        });
+
+        let new_password = self.form.as_ref().and_then(|form| form.new_password());
+        let new_password = new_password.cloned();
+        let mut results = Vec::new();
+        for outcome in &outcomes {
+            // A result keeps the protection of its original, unless it has a new one.
+            let original = outcome.inputs.first().and_then(|path| ids_of(path).first());
+            let original = original.and_then(|id| self.items[id].password.clone());
+            let password = new_password.clone().or(original);
+            for output in &outcome.outputs {
+                results.push(self.new_item(Item::new(output.clone(), password.clone())));
+            }
+        }
+        for outcome in &outcomes {
+            let (Some(error), Some(path)) = (&outcome.error, culprit(outcome)) else {
+                continue;
+            };
+            if summary.is_not_ready() {
+                continue;
+            }
+            for id in ids_of(path) {
+                if let Some(item) = self.items.get_mut(id) {
+                    item.job_failure = Some(error.message(self.lang));
+                }
+                // The originals that failed stay on the desk, beside the results.
+                results.push(*id);
+            }
+        }
+        // Nothing new, or a result of all the files that could not be made: they are all still
+        // to be used.
+        if summary.created().is_empty() {
+            results.clone_from(&self.files);
+        }
+        self.results = results;
+        self.summary = Some(summary);
+        self.stage = Stage::Results;
+        self.changed(Changes::STAGE | Changes::FILES);
+        for id in self.results.clone() {
+            if self.items[&id].state == State::Checking {
+                self.check(id);
+            }
+        }
+    }
+
+    /// Asks the job to stop. The files already done stay.
+    pub fn stop(&mut self) {
+        if let Some(job) = &self.job
+            && !job.is_stopping()
+        {
+            job.stop();
+            self.changed(Changes::PROGRESS);
+        }
+    }
+
+    /// How far the job is, from 0 to 1.
+    pub fn progress(&self) -> f64 {
+        self.progress
+    }
+
+    /// The job has been asked to stop and has not stopped yet.
+    pub fn is_stopping(&self) -> bool {
+        self.job.as_ref().is_some_and(Job::is_stopping)
+    }
+
+    /// What came out of the last job, while its results are on the desk.
+    pub fn summary(&self) -> Option<&Summary> {
+        self.summary.as_ref()
+    }
+
+    /// Closing the window now would stop a job: ask first.
+    pub fn must_ask_to_close(&self) -> bool {
+        self.stage == Stage::Running
+    }
+
+    /// Closes the desk: stops the job, if there is one, and says with
+    /// [`DeskEvent::CanClose`] when it is really over, with its temporary files removed. A
+    /// program that never answers is waited for only some seconds. Then drop the desk.
+    pub fn close(&mut self) {
+        if self.stage != Stage::Running {
+            self.events.push(DeskEvent::CanClose);
+            return;
+        }
+        self.stop();
+        if std::mem::replace(&mut self.is_closing, true) {
+            return;
+        }
+        let give_up = |desk: &mut Desk| {
+            if std::mem::take(&mut desk.is_closing) {
+                desk.events.push(DeskEvent::CanClose);
+            }
+        };
+        self.outbox.send_after(PATIENCE, Box::new(give_up));
+    }
+
+    /// The tool of the last job or of the next one makes documents, and not images.
+    pub(super) fn makes_documents(&self) -> bool {
+        self.tool.is_none_or(|tool| tool.id != ToolId::PdfToImages)
+    }
+}

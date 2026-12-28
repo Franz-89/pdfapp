@@ -1,0 +1,65 @@
+//! Undo and redo as a list of what things were before each change.
+
+/// Each step has the name of what was done, the key of a text.
+#[derive(Debug)]
+pub(crate) struct History<T> {
+    back: Vec<(&'static str, T)>,
+    forward: Vec<(&'static str, T)>,
+}
+
+impl<T> Default for History<T> {
+    fn default() -> Self {
+        History {
+            back: Vec::new(),
+            forward: Vec::new(),
+        }
+    }
+}
+
+impl<T> History<T> {
+    /// Something has been done: `before` is how things were.
+    pub fn did(&mut self, name: &'static str, before: T) {
+        self.forward.clear();
+        self.back.push((name, before));
+    }
+
+    /// What to go back to. `current` is kept for redo.
+    pub fn undo(&mut self, current: T) -> Option<T> {
+        Self::step(&mut self.back, &mut self.forward, current)
+    }
+
+    pub fn redo(&mut self, current: T) -> Option<T> {
+        Self::step(&mut self.forward, &mut self.back, current)
+    }
+
+    fn step(
+        from: &mut Vec<(&'static str, T)>,
+        to: &mut Vec<(&'static str, T)>,
+        current: T,
+    ) -> Option<T> {
+        let (name, state) = from.pop()?;
+        to.push((name, current));
+        Some(state)
+    }
+
+    pub fn undo_name(&self) -> Option<&'static str> {
+        self.back.last().map(|(name, _)| *name)
+    }
+
+    pub fn redo_name(&self) -> Option<&'static str> {
+        self.forward.last().map(|(name, _)| *name)
+    }
+
+    pub fn clear(&mut self) {
+        self.back.clear();
+        self.forward.clear();
+    }
+
+    /// Everything that could come back.
+    pub fn states(&self) -> impl Iterator<Item = &T> {
+        self.back
+            .iter()
+            .chain(&self.forward)
+            .map(|(_, state)| state)
+    }
+}
