@@ -23,17 +23,17 @@ impl Window {
 }
 
 #[test]
-fn who_searches_hears_how_many_tools_there_are() {
+fn who_searches_hears_what_there_is() {
     let mut window = Window::new(&[]);
     window.does(Event::Edited("search".into(), "rot".into()));
     let said = window.said();
     let [count] = &said[..] else {
         panic!("{said:?}");
     };
-    assert!(count.ends_with(" tools)") || count == "(1 tool)", "{count}");
+    assert!(count.ends_with(" tools)"), "{count}");
     // The same ones.
-    window.does(Event::Edited("search".into(), "rota".into()));
-    assert!(window.said().len() <= 1);
+    window.does(Event::Edited("search".into(), "rot".into()));
+    assert_eq!(window.said(), [""; 0]);
     window.does(Event::Edited("search".into(), "zzz".into()));
     assert_eq!(window.said(), [""; 0]);
     assert!(window.element("tools.nothing").unwrap().is_told());
@@ -108,7 +108,8 @@ fn the_first_files_get_the_keyboard_and_the_others_are_told() {
     window.said();
     let chosen = files(&window, &["a.pdf", "b.pdf"]);
     window.does(Event::FilesChosen(chosen));
-    assert_eq!(window.said(), ["(2 files)"]);
+    // The list says how many when the keyboard enters it.
+    assert_eq!(window.said(), [""; 0]);
     let (grid, at) = window
         .view
         .place_in_grid(window.view.focus().unwrap())

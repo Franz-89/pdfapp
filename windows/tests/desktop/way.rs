@@ -182,6 +182,8 @@ fn the_whole_way(lang: Lang) {
     wait_pages(&app, count);
     narrator.press_with(&CTRL, VK_Y);
     wait_pages(&app, count - 2);
+    // What was selected is gone with the pages: another one.
+    narrator.press(VK_SPACE);
     narrator.tab_to("pages.size", false);
     narrator.press(VK_RIGHT);
     narrator.tab_to("pages.do.duplicate", false);

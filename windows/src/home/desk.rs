@@ -91,6 +91,7 @@ impl Home {
 
     /// What is on the desk, and the commands for all of it.
     fn header(&self) -> Node {
+        const SPACING: f32 = 4.0;
         let mut words = Vec::new();
         if !self.keys.is_empty() {
             let (title, detail) = self.desk.title();
@@ -102,7 +103,8 @@ impl Home {
                     .width(Length::Fill)
             }));
         }
-        let mut line = vec![Node::column(words).width(Length::Fill)];
+        let words = Node::column(words).width(Length::Fill);
+        let mut line = Vec::new();
         if self.arranges() {
             let buttons = [
                 ("desk.undo", Command::Undo, Icon::Undo),
@@ -140,9 +142,25 @@ impl Home {
                 .keys(self.keys_of(Command::MainMenu))
                 .opens_menu(),
         );
-        Node::line(line)
-            .spacing(4.0)
-            .align(Align::Start, Align::Center)
+        // With large texts the buttons take the room of the words, which go above them.
+        let scale = self.room.text_scale;
+        let buttons = line.len() as f32 * (20.0 * scale + 12.0 + SPACING);
+        let desk = self.room.size.width - self.panel_width();
+        let is_tight = desk - 32.0 - buttons < 90.0 * scale;
+        let bar = |children| {
+            Node::line(children)
+                .spacing(SPACING)
+                .align(Align::Start, Align::Center)
+                .width(Length::Fill)
+        };
+        let content = if is_tight {
+            line.insert(0, Node::space(0.0, 0.0).width(Length::Fill));
+            vec![words, bar(line)]
+        } else {
+            line.insert(0, words);
+            vec![bar(line)]
+        };
+        Node::column(content)
             .padding([20.0, 12.0, 12.0, 4.0])
             .width(Length::Fill)
     }
@@ -302,7 +320,9 @@ impl Home {
                 let unlock = self.text("app.action.enter-password");
                 buttons.push((
                     Slot::Below,
+                    // It can be cut under a narrow sheet.
                     Node::button(format!("file.unlock.{key}"), unlock, ButtonKind::Secondary)
+                        .tip(unlock)
                         .aside(),
                 ));
             }

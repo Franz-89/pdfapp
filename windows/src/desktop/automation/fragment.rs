@@ -311,6 +311,8 @@ impl IRawElementProviderFragment_Impl for Fragment_Impl {
     fn SetFocus(&self) -> Result<()> {
         self.if_enabled()?;
         self.shell()?.change(|view| {
+            // Who asks knows where the keyboard goes.
+            view.rested();
             view.set_focus(&self.id);
         });
         Ok(())

@@ -336,7 +336,10 @@ impl View {
             let of = |key| Id::of_cell(id, key);
             let mut chosen = now.selected.iter();
             let changes: Vec<Change> = match (chosen.next(), chosen.next()) {
-                (Some(&key), None) => vec![Change::Selected(of(key))],
+                // It is the only one now, and not the one that stays when another leaves.
+                (Some(&key), None) if !before.selected.contains(&key) => {
+                    vec![Change::Selected(of(key))]
+                }
                 _ if changed.len() <= MOST => {
                     let joined = |key| Change::Joined(of(key), now.selected.contains(&key));
                     changed.into_iter().map(joined).collect()

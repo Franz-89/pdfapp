@@ -29,7 +29,7 @@ use super::{
     TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE,
     automation, gdi, instance, native, system,
 };
-use crate::ui::{Change, DropKind, Ending, Event, Key, Point, TextStyle, View};
+use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
     pub(super) fn message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -169,13 +169,10 @@ impl Shell {
                 self.begin();
                 // The focus may be in a field: also when the person comes back to the window.
                 self.place_keyboard();
-                let mut view = self.view.borrow_mut();
-                let is_other = |change: &Change| !matches!(change, Change::Focus(_));
-                let mut changes: Vec<Change> = view.take_changes();
-                changes.retain(is_other);
-                changes.push(Change::Focus(view.focus().cloned()));
-                drop(view);
-                automation::announce(&self.this, &changes);
+                // Otherwise it is said at the end, with the rest.
+                if !self.is_rebuilding.get() {
+                    self.tell_focus();
+                }
                 DONE
             }
             WM_KILLFOCUS => {

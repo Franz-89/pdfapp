@@ -131,6 +131,8 @@ pub struct Shell {
     menu_of: RefCell<Option<Id>>,
     /// Something has had the keyboard since the window opened.
     has_begun: Cell<bool>,
+    /// The window is being made again, and what has changed is not all known.
+    is_rebuilding: Cell<bool>,
     is_drag_timed: Cell<bool>,
     /// When the button of the mouse was last pressed, on the clock of the messages.
     pressed_at: Cell<Option<u32>>,
@@ -202,6 +204,7 @@ impl Shell {
             untold: RefCell::default(),
             menu_of: RefCell::default(),
             has_begun: Cell::default(),
+            is_rebuilding: Cell::default(),
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
             is_blocking_end: Cell::new(false),
@@ -359,11 +362,28 @@ impl Shell {
     }
 
     fn rebuild(&self) {
+        // Who listens hears where the keyboard is at the end, and then what has happened.
+        let is_inside = self.is_rebuilding.replace(true);
         self.show();
-        self.begin_tasks();
+        let told = self.begin_tasks();
         // They may have scrolled a grid.
         if self.view.borrow().is_stale() {
             self.show();
+        }
+        self.is_rebuilding.set(is_inside);
+        self.announce();
+        self.say(told);
+    }
+
+    /// Tells who listens what has changed, unless more is about to.
+    fn announce(&self) {
+        if self.is_rebuilding.get() {
+            return;
+        }
+        let changes = self.view.borrow_mut().take_changes();
+        if !changes.is_empty() {
+            automation::announce(&self.this, &changes);
+            self.keep_told(&changes);
         }
     }
 
@@ -423,11 +443,7 @@ impl Shell {
     fn apply(&self) {
         self.arrange_natives();
         self.place_keyboard();
-        let changes = self.view.borrow_mut().take_changes();
-        if !changes.is_empty() {
-            automation::announce(&self.this, &changes);
-            self.keep_told(&changes);
-        }
+        self.announce();
         if self.view.borrow_mut().take_redraw() {
             self.redraw();
         }

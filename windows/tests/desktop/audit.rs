@@ -46,6 +46,8 @@ impl Audit {
             .args(["--processid", &app.process().to_string()])
             .args(["--scanid", screen, "--verbosity", "verbose"])
             .args(["--outputdirectory", &format!("{PICTURES}/axe")])
+            // One is kept, to see that the elements of the window are really looked at.
+            .args((screen == "empty").then_some("--alwayssavetestfile"))
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -100,6 +102,10 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     wait("the menu", || app.window_of_class("#32768"));
     audit.look(&app, &format!("menu{look}"));
     app.press(VK_ESCAPE);
+    app.use_it("tool.images-to-pdf");
+    app.by_id("start");
+    see(&app, "images-to-pdf");
+    app.use_it("back");
     app.press(VK_F1);
     app.by_id("dialog.title");
     see(&app, "shortcuts");
@@ -135,7 +141,7 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     app.press(VK_ESCAPE);
     app.wait_gone("dialog");
     app.use_it("back");
-    for tool in ["images-to-pdf", "pdf-to-images", "protect", "rotate"] {
+    for tool in ["pdf-to-images", "protect", "rotate"] {
         app.use_it(&format!("tool.{tool}"));
         app.by_id("start");
         see(&app, tool);

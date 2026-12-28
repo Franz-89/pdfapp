@@ -206,10 +206,10 @@ pub struct ContrastTheme {
     file: &'static str,
 }
 
-/// With the names that the settings of Windows 11 show.
+/// With the names that the settings of Windows 11 show for them.
 pub const CONTRAST_THEMES: [ContrastTheme; 4] = [
     ContrastTheme {
-        name: "aquatic",
+        name: "dusk",
         file: "hc1",
     },
     ContrastTheme {
@@ -217,11 +217,11 @@ pub const CONTRAST_THEMES: [ContrastTheme; 4] = [
         file: "hcwhite",
     },
     ContrastTheme {
-        name: "dusk",
+        name: "night-sky",
         file: "hc2",
     },
     ContrastTheme {
-        name: "night-sky",
+        name: "aquatic",
         file: "hcblack",
     },
 ];

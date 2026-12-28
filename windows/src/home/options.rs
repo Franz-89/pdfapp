@@ -69,7 +69,14 @@ impl Home {
         } else {
             start
         };
-        let mut last = vec![self.destination_view(), Node::space(0.0, 4.0), start];
+        // With large texts in a low window it would leave no room for the options.
+        let is_low = self.room.size.height < 400.0 * self.room.text_scale;
+        let mut last = vec![start];
+        if is_low {
+            content.extend([Node::space(0.0, 10.0), self.destination_view()]);
+        } else {
+            last.splice(0..0, [self.destination_view(), Node::space(0.0, 4.0)]);
+        }
         last.extend(self.desk.needs().map(|needs| {
             Node::text("needs", needs, TextStyle::Caption)
                 .secondary()
@@ -182,6 +189,12 @@ impl Home {
             rows.push(self.problem(words.told()));
         } else if let Some(hint) = option.hint {
             let hint = Node::text(format!("{id}.hint"), hint, TextStyle::Caption);
+            // As the label: it is the help of the control.
+            let hint = if matches!(option.kind, OptionKind::Choice { .. }) {
+                hint
+            } else {
+                hint.silent()
+            };
             rows.push(hint.secondary().width(Length::Fill));
         }
         Node::column(rows).spacing(6.0).width(Length::Fill)

@@ -401,8 +401,24 @@ impl View {
         take(&mut self.events)
     }
 
+    /// Of all the places where the keyboard has been only the last one counts, and there what is
+    /// said on the way in does not have to be said as a change too.
     pub fn take_changes(&mut self) -> Vec<Change> {
-        take(&mut self.changes)
+        let mut changes = take(&mut self.changes);
+        let is_focus = |change: &Change| matches!(change, Change::Focus(_));
+        let Some(at) = changes.iter().rposition(is_focus) else {
+            return changes;
+        };
+        let last = changes[at].clone();
+        let mut index = 0..;
+        changes.retain(|change| match (index.next(), change) {
+            (index, Change::Focus(_)) => index == Some(at),
+            (_, Change::Name(id) | Change::Joined(id, true)) => {
+                last != Change::Focus(Some(id.clone()))
+            }
+            _ => true,
+        });
+        changes
     }
 
     pub fn take_redraw(&mut self) -> bool {

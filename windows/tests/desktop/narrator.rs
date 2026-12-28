@@ -225,9 +225,11 @@ impl IUIAutomationEventHandler_Impl for Listener_Impl {
         let name = unsafe { element.CurrentName() }?;
         match event {
             UIA_LiveRegionChangedEventId => self.notes.hear(format!("{name}  (live)")),
-            // The arrows move the keyboard too, and then this has been said already.
+            // Of the others a person hears only what they are on.
             UIA_SelectionItem_ElementAddedToSelectionEventId
-            | UIA_SelectionItem_ElementRemovedFromSelectionEventId => {
+            | UIA_SelectionItem_ElementRemovedFromSelectionEventId
+                if unsafe { element.CurrentHasKeyboardFocus() }?.as_bool() =>
+            {
                 let is_added = event == UIA_SelectionItem_ElementAddedToSelectionEventId;
                 let what = if is_added { "selected" } else { "not selected" };
                 self.notes.hear(format!("{name}, [{what}]  (selection)"));

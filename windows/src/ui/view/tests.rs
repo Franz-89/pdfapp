@@ -263,6 +263,41 @@ fn changes_are_told_once_and_only_when_there_are() {
     assert!(window.view.take_changes().is_empty());
 }
 
+/// A progress moves many times in a second, and a text that has to be heard is new only once.
+#[test]
+fn who_listens_is_not_told_too_much() {
+    let tree = |done: f32, words: Option<&str>, name: &str| {
+        let words = words.map(|words| Node::text("words", words, TextStyle::Body).told());
+        let others = [
+            Node::progress("progress", "Progress", Some(done)),
+            Node::button("button", name, ButtonKind::Secondary),
+        ];
+        Node::column(others.into_iter().chain(words).collect())
+    };
+    let mut view = View::new();
+    show(&mut view, tree(0.1, None, "One"));
+    view.take_changes();
+    show(&mut view, tree(0.104, None, "One"));
+    assert_eq!(view.take_changes(), []);
+    show(&mut view, tree(0.11, Some("Wrong"), "One"));
+    let changes = view.take_changes();
+    assert!(
+        changes.contains(&Change::Told("words".into())),
+        "{changes:?}"
+    );
+    assert!(
+        changes.contains(&Change::Value("progress".into())),
+        "{changes:?}"
+    );
+    show(&mut view, tree(0.11, Some("Wrong"), "One"));
+    assert_eq!(view.take_changes(), []);
+
+    // The name is part of what is said when the keyboard comes, and only where it stays.
+    show(&mut view, tree(0.11, Some("Wrong"), "Two"));
+    assert!(view.set_focus(&"button".into()));
+    assert_eq!(view.take_changes(), [Change::Focus(Some("button".into()))]);
+}
+
 /// A tree that a test changes as it likes.
 struct Any(Node);
 

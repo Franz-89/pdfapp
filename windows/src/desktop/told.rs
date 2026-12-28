@@ -9,16 +9,23 @@ use super::{Shell, TIMER_TELL, TIMER_TIP, automation, system};
 use crate::ui::{Change, Id, Rect};
 
 /// The person may still be writing, or what is said of the keyboard may still be on its way.
-pub(super) const BEFORE_TELLING: u32 = 500;
+const BEFORE_TELLING: u32 = 500;
 
 /// As with the pointer, when the keyboard stays on something.
 const BEFORE_TIP: u32 = 700;
+
+/// What the app asks to say: of each kind only the last, or nobody would hear them.
+#[derive(Default)]
+pub(super) struct Told {
+    pub at_once: Option<String>,
+    pub later: Option<String>,
+}
 
 /// What has not been said yet.
 #[derive(Default)]
 pub(super) struct Untold {
     texts: Vec<Id>,
-    pub words: Option<String>,
+    words: Option<String>,
 }
 
 /// The tip of what has the keyboard.
@@ -29,6 +36,32 @@ pub(super) struct Beside {
 }
 
 impl Shell {
+    /// Where the keyboard is, also when it has not moved: the person comes back to it.
+    pub(super) fn tell_focus(&self) {
+        let mut changes = {
+            let mut view = self.view.borrow_mut();
+            let mut changes = view.take_changes();
+            changes.retain(|change| !matches!(change, Change::Focus(_)));
+            changes.push(Change::Focus(view.focus().cloned()));
+            changes
+        };
+        // What was waiting to be said still is.
+        automation::announce(&self.this, &changes);
+        changes.pop();
+        self.keep_told(&changes);
+    }
+
+    /// Says what the app has asked to say.
+    pub(super) fn say(&self, told: Told) {
+        if let Some(words) = told.at_once {
+            automation::say(&self.this, &words, true);
+        }
+        if told.later.is_some() {
+            self.untold.borrow_mut().words = told.later;
+            self.set_timer(TIMER_TELL, Some(BEFORE_TELLING));
+        }
+    }
+
     /// Keeps the texts that must be said, until nothing else has changed for a moment.
     pub(super) fn keep_told(&self, changes: &[Change]) {
         let told = changes.iter().filter_map(|change| match change {
@@ -36,6 +69,13 @@ impl Shell {
             _ => None,
         });
         let mut untold = self.untold.borrow_mut();
+        // The person has gone elsewhere: that is no longer about where they are.
+        if changes
+            .iter()
+            .any(|change| matches!(change, Change::Focus(_)))
+        {
+            untold.words = None;
+        }
         let before = untold.texts.len();
         untold.texts.extend(told);
         if untold.texts.len() > before {

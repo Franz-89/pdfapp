@@ -92,8 +92,8 @@ pub struct Home {
     /// The first files have just come, and the button that brought them is gone with the keyboard:
     /// it goes to them.
     calls_to_files: bool,
-    /// The tools that the search has found, as they were told.
-    found: usize,
+    /// What the search has found, as it was told.
+    found: Option<String>,
     /// It takes long to add some files, and it was told.
     is_adding: bool,
 }
@@ -146,7 +146,7 @@ impl Home {
             is_back_from_job: false,
             failure: None,
             calls_to_files: false,
-            found: 0,
+            found: None,
             is_adding: false,
         };
         home.desk.add(files, None);
@@ -231,7 +231,7 @@ impl Home {
                 was_empty && (has_keyboard("desk.choose") || has_keyboard("desk.stop-adding"));
             // The results are said in another way, and so is what has the keyboard.
             let is_same_stage = self.stage == self.desk.stage() && self.stage != Stage::Results;
-            if shown.len() > self.keys.len() && is_same_stage {
+            if shown.len() > self.keys.len() && is_same_stage && !self.calls_to_files {
                 self.tasks.push(Task::Mention(self.desk.title().0));
             }
             self.keys = Keys::new(shown);
@@ -296,16 +296,23 @@ impl Home {
         self.is_adding = is_adding;
     }
 
-    /// How many tools the search has found: who writes in it does not see them change.
+    /// The tool that Enter would choose, and how many the search has found: who writes in it does
+    /// not see them change.
     fn tell_found(&mut self) {
         let groups = self.desk.offered_tools();
-        let found = groups.iter().map(|group| group.tools.len()).sum();
+        let tools: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| group.tools.iter().map(|tool| tool.name))
+            .collect();
         // That there are none is written, and is said from there.
-        if found > 0 && found != self.found {
-            let words = counted(self.lang, "app.tools", found);
-            self.tasks.push(Task::Mention(words));
+        let found = tools.first().map(|first| {
+            let count = counted(self.lang, "app.tools", tools.len());
+            format!("{first}, {count}")
+        });
+        if self.found != found {
+            self.tasks.extend(found.clone().map(Task::Mention));
+            self.found = found;
         }
-        self.found = found;
     }
 
     fn enter_stage(&mut self) {
