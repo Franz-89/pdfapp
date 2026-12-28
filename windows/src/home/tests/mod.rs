@@ -1,6 +1,7 @@
 //! What a person does in the window.
 
 mod bench;
+mod review;
 
 use std::path::PathBuf;
 use std::time::Duration;

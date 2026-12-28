@@ -119,6 +119,35 @@ impl Desktop {
         app
     }
 
+    /// A window whose program was started elsewhere.
+    pub fn adopt(&self, process: Child, window: HWND) -> App<'_> {
+        App {
+            desktop: self,
+            process,
+            window,
+            habits: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// With habits written before.
+    pub fn open_with_habits(&self, args: Vec<OsString>, name: &str, settings: &str) -> App<'_> {
+        let habits = tempfile::tempdir().unwrap();
+        let place = habits.path().join(name);
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("settings.json"), settings).unwrap();
+        let mut process = command(&habits).args(args).spawn().unwrap();
+        let window = wait("the window", || {
+            assert!(process.try_wait().unwrap().is_none());
+            window_of(process.id(), "PdfappWindow")
+        });
+        App {
+            desktop: self,
+            process,
+            window,
+            habits,
+        }
+    }
+
     /// What the app says of its own start.
     pub fn measure_launch(&self) -> f64 {
         let file = Path::new(PICTURES).join("launch.txt");
@@ -140,12 +169,12 @@ fn errors_file() -> PathBuf {
     Path::new(PICTURES).join("app-errors.txt")
 }
 
-fn errors() -> String {
+pub fn errors() -> String {
     std::fs::read_to_string(errors_file()).unwrap_or_default()
 }
 
 /// The app as a new person has it: with habits of its own.
-fn command(habits: &TempDir) -> Command {
+pub fn command(habits: &TempDir) -> Command {
     let mut command = Command::new(PROGRAM);
     command.env("APPDATA", habits.path());
     command.env("PDFAPP_WORKER", worker());
@@ -191,7 +220,7 @@ pub fn window_of(process: u32, class: &str) -> Option<HWND> {
     search.found
 }
 
-fn class_of(window: HWND) -> String {
+pub fn class_of(window: HWND) -> String {
     let mut name = [0; 128];
     let length = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
     String::from_utf16_lossy(&name[..length])
@@ -361,6 +390,24 @@ impl App<'_> {
             second.0.try_wait().unwrap()
         });
         assert!(status.success(), "{status}");
+    }
+
+    // For the trials of the review.
+
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
+    pub fn has_ended(&mut self) -> Option<std::process::ExitStatus> {
+        self.process.try_wait().unwrap()
+    }
+
+    pub fn spawn_again(&self, args: &[&Path]) -> Child {
+        command(&self.habits).args(args).spawn().unwrap()
+    }
+
+    pub fn wait_end_status(mut self) -> std::process::ExitStatus {
+        wait("the end of the app", || self.process.try_wait().unwrap())
     }
 
     /// The window answers within a moment: nobody is waiting on its thread.

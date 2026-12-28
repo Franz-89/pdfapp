@@ -382,3 +382,53 @@ fn a_password_that_is_not_needed_is_ignored() {
     let error = Renderer::new().render(&input, 0, 10).unwrap_err();
     assert_eq!(error.code, ErrorCode::WrongPassword);
 }
+
+/// Trials of the review.
+#[cfg(windows)]
+mod review {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn turn(bench: &Bench, path: PathBuf) -> String {
+        let file = InputFile::new(path);
+        let seen = inspect(&file).map(|info| info.page_count());
+        let made = bench.run(ToolId::Rotate, &[file], Options::new());
+        format!(
+            "inspect {seen:?}, rotate {:?}",
+            made.map(|made| made.files.len())
+        )
+    }
+
+    #[test]
+    fn review_files_open_in_another_program() {
+        let mut said = Vec::new();
+        for (writes, share) in [(false, 1), (true, 1), (true, 3), (true, 7), (false, 0)] {
+            let bench = Bench::new();
+            let path = bench.file("a.pdf", numbered(2)).path;
+            let _held = std::fs::OpenOptions::new()
+                .read(true)
+                .write(writes)
+                .share_mode(share)
+                .open(&path)
+                .unwrap();
+            said.push(format!(
+                "writes {writes} share {share}: {}",
+                turn(&bench, path)
+            ));
+        }
+        panic!("REVIEW\n{}", said.join("\n"));
+    }
+
+    #[test]
+    fn review_long_paths_with_dots() {
+        let bench = Bench::new();
+        let mut folder = bench.file("a.pdf", "").path;
+        folder.pop();
+        let deep = folder.join("x".repeat(120)).join("y".repeat(100));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(folder.join("x".repeat(120)).join("a.pdf"), numbered(2)).unwrap();
+        let path = deep.join("..").join("a.pdf");
+        let length = path.as_os_str().len();
+        panic!("REVIEW {length} {}", turn(&bench, path));
+    }
+}
