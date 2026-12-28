@@ -211,7 +211,10 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             match property {
                 UIA_ControlTypePropertyId => VARIANT::from(control_type(element.role()).0),
                 UIA_IsEnabledPropertyId => VARIANT::from(element.is_enabled()),
-                UIA_IsKeyboardFocusablePropertyId => VARIANT::from(view.can_focus(&self.id)),
+                UIA_IsKeyboardFocusablePropertyId => {
+                    let can = view.can_focus(&self.id) || view.waits_with_focus(&self.id);
+                    VARIANT::from(can)
+                }
                 UIA_HasKeyboardFocusPropertyId => {
                     VARIANT::from(active && view.focus() == Some(&self.id))
                 }

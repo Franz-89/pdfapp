@@ -115,6 +115,7 @@ impl View {
 
     pub fn pointer_down(&mut self, at: Point, held: Held) {
         self.pointer_moved(at, held);
+        self.clicked = self.control_at(at).map(|element| element.id().clone());
         if let Some((area, bar)) = self.bar_at(at) {
             if bar.thumb.contains(at) {
                 let grip = at.y - bar.thumb.y;
@@ -151,7 +152,12 @@ impl View {
 
     /// The second time in a moment.
     pub fn pointer_twice(&mut self, at: Point, held: Held) {
-        let cell = self.control_at(at).map(|element| element.id().clone());
+        let id = self.control_at(at).map(|element| element.id().clone());
+        if id != self.clicked {
+            // What was used is gone, and something else has come under the pointer.
+            self.pointer_moved(at, held);
+            return;
+        }
         // A page has nothing to open: the second click may be the start of moving it.
         let opens = |id: &Id| {
             let grid = self
@@ -160,7 +166,7 @@ impl View {
             let grid = grid.and_then(|item| item.element()?.as_grid());
             grid.is_some_and(|grid| matches!(grid.sheets, Sheets::Fit { .. }))
         };
-        let cell = cell.filter(|id| held == Held::default() && opens(id));
+        let cell = id.filter(|id| held == Held::default() && opens(id));
         match cell {
             Some(id) => self.events.push(Event::Opened(id)),
             None => self.pointer_down(at, held),

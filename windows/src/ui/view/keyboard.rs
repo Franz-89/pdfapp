@@ -47,7 +47,8 @@ impl View {
             let Some(element) = item.element() else {
                 continue;
             };
-            if !element.is_enabled() || item.is_covered || element.is_aside || index < grid_end {
+            let is_usable = element.is_enabled() || self.waits_with_focus(element.id());
+            if !is_usable || item.is_covered || element.is_aside || index < grid_end {
                 continue;
             }
             if element.as_grid().is_some() {
@@ -145,6 +146,10 @@ impl View {
 
     /// Returns whether the key did something.
     pub fn key_down(&mut self, key: Key, held: Held) -> bool {
+        if matches!(key, Key::Enter | Key::Space) && self.is_sudden {
+            return true;
+        }
+        self.is_sudden = false;
         match key {
             Key::Enter | Key::Space if self.focus_in_grid().is_some() => {
                 self.use_cell_with(key, held)

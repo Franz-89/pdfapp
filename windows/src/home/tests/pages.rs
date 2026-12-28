@@ -40,7 +40,7 @@ impl Window {
         self.view.item(&id).unwrap().rect.center()
     }
 
-    fn click(&mut self, number: usize, held: Held) {
+    fn click_page(&mut self, number: usize, held: Held) {
         let at = self.middle_of(number);
         self.view.pointer_down(at, held);
         self.view.pointer_up(at, held);
@@ -180,8 +180,8 @@ fn every_change_can_be_undone_and_done_again() {
 #[test]
 fn pages_are_moved_and_copied_with_the_mouse() {
     let mut window = organize("6 a.pdf");
-    window.click(1, NONE);
-    window.click(2, CTRL);
+    window.click_page(1, NONE);
+    window.click_page(2, CTRL);
     let to = |window: &mut Window, held| {
         let (from, place) = (window.middle_of(1), window.middle_of(4));
         window.view.pointer_down(from, NONE);
@@ -251,10 +251,10 @@ fn the_range_and_the_pages_are_the_same_thing() {
         window.name("pages.count"),
         "3 of 9 pages selected · 9 a.pdf"
     );
-    window.click(4, CTRL);
+    window.click_page(4, CTRL);
     assert_eq!(window.range(), "2-5");
-    window.click(7, NONE);
-    window.click(9, SHIFT);
+    window.click_page(7, NONE);
+    window.click_page(9, SHIFT);
     assert_eq!(window.range(), "7-9");
     // What is wrong chooses nothing, and stays to be corrected.
     window.does(Event::Edited("option.pages".into(), "4, 99".into()));
@@ -279,7 +279,7 @@ fn the_pages_turn_as_they_will_be() {
         })
     };
     assert_eq!(angles(&window), [90, 90, 90]);
-    window.click(2, NONE);
+    window.click_page(2, NONE);
     window.press("option.angle.180");
     assert_eq!(angles(&window), [0, 180, 0]);
     assert_eq!(window.page(2), "Page 2, rotated by 180°");
@@ -320,8 +320,8 @@ fn a_document_is_cut_between_two_pages() {
 fn a_file_is_made_of_the_selected_pages() {
     let mut window = Window::new(&["6 a.pdf"]);
     window.press("tool.split");
-    window.click(3, NONE);
-    window.click(4, SHIFT);
+    window.click_page(3, NONE);
+    window.click_page(4, SHIFT);
     window.does(Event::MenuAsked(
         Some(window.home.pages_key(3)),
         MenuPlace::Pointer,

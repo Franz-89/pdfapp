@@ -37,11 +37,18 @@ pub fn start() -> std::process::ExitCode {
     let measures = ["PDFAPP_MEASURE_LAUNCH", "PDFAPP_MEASURE_PAGES"];
     let is_measured = measures.iter().any(|name| std::env::var_os(name).is_some());
     let claim = if is_measured {
-        Claim::First(None)
+        Claim::First {
+            mark: None,
+            is_second: false,
+        }
     } else {
         instance::claim(&launch.files)
     };
-    let Claim::First(_first) = claim else {
+    let Claim::First {
+        mark: _mark,
+        is_second,
+    } = claim
+    else {
         return ExitCode::SUCCESS;
     };
     let preferences = pdfapp_desk::Preferences::load(launch::settings_file());
@@ -51,13 +58,16 @@ pub fn start() -> std::process::ExitCode {
         let inbox = inbox.clone();
         std::sync::Arc::new(move || inbox.wake())
     };
-    let home = home::Home::new(
+    let mut home = home::Home::new(
         launch.lang,
         service,
         preferences.clone(),
         wake,
         launch.files,
     );
+    if is_second {
+        home.say_there_is_another();
+    }
     let ending = desktop::run(Box::new(home), inbox);
     home::Home::flush(&preferences);
     ended(ending)

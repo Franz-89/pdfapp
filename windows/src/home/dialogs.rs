@@ -24,8 +24,8 @@ pub struct Asked {
     typed: Secret,
     is_shown: bool,
     is_wrong: bool,
-    /// The answer has not come yet.
-    is_trying: bool,
+    /// What is being tried, until the answer comes.
+    tried: Option<Secret>,
 }
 
 impl Dialog {
@@ -36,7 +36,7 @@ impl Dialog {
             typed: Secret::new(""),
             is_shown: false,
             is_wrong: false,
-            is_trying: false,
+            tried: None,
         })
     }
 }
@@ -102,12 +102,11 @@ impl Home {
         };
         let field = Node::password("dialog.password", name, asked.typed.clone())
             .shown(asked.is_shown)
-            .enabled(!asked.is_trying)
             .entrance();
         let line = Node::line(vec![field, eye.stays_down(asked.is_shown)])
             .spacing(4.0)
             .width(Length::Fill);
-        let can_open = !asked.typed.reveal().is_empty() && !asked.is_trying;
+        let can_open = !asked.typed.reveal().is_empty() && asked.tried.is_none();
         let mut children = vec![
             wrapped("dialog.title", &asked.title, TextStyle::Subtitle),
             wrapped(
@@ -238,7 +237,7 @@ impl Home {
             ("dialog.show", Some(Dialog::Password(asked))) => asked.is_shown = !asked.is_shown,
             ("dialog.stop", _) => {
                 self.dialog = None;
-                self.desk.close();
+                self.leave();
             }
             ("dialog.cancel", Some(Dialog::Password(_))) => {
                 self.dialog = None;
@@ -266,8 +265,8 @@ impl Home {
         let Some(Dialog::Password(asked)) = &mut self.dialog else {
             return;
         };
-        if !asked.typed.reveal().is_empty() && !asked.is_trying {
-            asked.is_trying = true;
+        if !asked.typed.reveal().is_empty() && asked.tried.is_none() {
+            asked.tried = Some(asked.typed.clone());
             asked.is_wrong = false;
             let (file, typed) = (asked.file, asked.typed.clone());
             self.desk.unlock(file, typed);
@@ -285,9 +284,12 @@ impl Home {
             self.dialog = None;
             return;
         }
-        asked.is_trying = false;
         asked.is_wrong = true;
-        asked.typed = Secret::new("");
+        // Unless the person is already writing another one.
+        if asked.tried.take().as_ref() == Some(&asked.typed) {
+            asked.typed = Secret::new("");
+        }
+        asked.is_shown = false;
         let wrong = self.text("error.wrong-password").to_owned();
         self.tasks.push(Task::Say(wrong));
         self.tasks.push(Task::Focus("dialog.password".into()));

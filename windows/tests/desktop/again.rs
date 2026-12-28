@@ -1,0 +1,266 @@
+//! What is done twice in a moment, programs started again, and other programs in the way.
+
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use pdfapp_core::{Lang, texts};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, PCSTR, s, w};
+
+use crate::harness::{App, Desktop, class_of, wait};
+use crate::samples::{Folder, names_in};
+
+fn text(key: &str) -> &'static str {
+    texts::get(Lang::En, key)
+}
+
+fn args(files: &[PathBuf]) -> Vec<std::ffi::OsString> {
+    let files = files.iter().map(|file| file.clone().into_os_string());
+    ["--lang".into(), "en".into()]
+        .into_iter()
+        .chain(files)
+        .collect()
+}
+
+fn with_pages<'a>(desktop: &'a Desktop, folder: &Folder, pages: u32) -> App<'a> {
+    let app = desktop.open(args(&[folder.numbered("a.pdf", pages)]));
+    app.wait_files(1);
+    app.use_it("tool.pdf-to-images");
+    app.by_id("start");
+    app
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn two_clicks_or_two_enters_start_one_job() {
+    let desktop = Desktop::take();
+    for by_mouse in [true, false] {
+        let folder = Folder::new();
+        let app = with_pages(&desktop, &folder, 1500);
+        let start = app.by_id("start");
+        if by_mouse {
+            app.click_twice(&start);
+        } else {
+            app.focus(&start);
+            app.wait_for_focus("start");
+            app.press(VK_RETURN);
+            app.press(VK_RETURN);
+        }
+        let bar = app.by_id("progress");
+        wait("the job to go on", || {
+            (bar.range_value() > 0.0).then_some(())
+        });
+        assert!(app.by_id("stop").is_enabled());
+        app.press(VK_ESCAPE);
+        app.by_id("start");
+        app.close();
+    }
+
+    // A short one is over at the second click, which must not use its results.
+    let folder = Folder::new();
+    let app = with_pages(&desktop, &folder, 1);
+    app.click_twice(&app.by_id("start"));
+    app.wait_name("page.title", text("app.result.done"));
+    app.settled();
+    assert!(app.look("result.continue").is_some());
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_program_started_while_the_first_one_closes() {
+    let desktop = Desktop::take();
+    for wait_before in [0, 5, 15, 30, 60, 100] {
+        let folder = Folder::new();
+        let file = folder.numbered("new.pdf", 1);
+        let app = desktop.open(args(&[]));
+        app.ask_to_close();
+        // The moment is what is tried here, and nothing says when it comes.
+        std::thread::sleep(Duration::from_millis(wait_before));
+        let start = Instant::now();
+        let mut second = app.start_beside(&[&file]);
+        let has_window = wait("the second program", || second.has_window());
+        let time = start.elapsed();
+        println!("{wait_before} ms after closing: a window {has_window} after {time:?}");
+        // The files are never lost: a window that is closing does not take them.
+        assert!(has_window, "given to a window that was closing");
+        assert!(time < Duration::from_secs(5), "{time:?}");
+        let second = second.into_app(&desktop);
+        second.wait_files(1);
+        app.wait_end();
+        second.close();
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_first_program_that_hangs() {
+    type Call = unsafe extern "system" fn(HANDLE) -> i32;
+    let call = |name: PCSTR| unsafe {
+        let library = GetModuleHandleW(w!("ntdll.dll")).unwrap();
+        let address = GetProcAddress(library, name).unwrap();
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(address)
+    };
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let app = desktop.open(args(&[]));
+    let file = folder.numbered("new.pdf", 1);
+    let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, app.process()) }.unwrap();
+    unsafe { call(s!("NtSuspendProcess"))(process) };
+    let start = Instant::now();
+    let mut second = app.start_beside(&[&file]);
+    let has_window = wait("the second program", || second.has_window());
+    let time = start.elapsed();
+    // Before anything can fail, or the first could not even be stopped well.
+    unsafe {
+        call(s!("NtResumeProcess"))(process);
+        CloseHandle(process).unwrap();
+    }
+    println!("beside one that hangs: a window {has_window} after {time:?}");
+    assert!(has_window && time < Duration::from_secs(5), "{time:?}");
+    let second = second.into_app(&desktop);
+    second.wait_name("desk.toast", text("app.open.another"));
+    second.wait_files(1);
+    second.close();
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn files_given_while_a_dialog_of_windows_is_open() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let app = desktop.open(args(&[]));
+    app.use_it("desk.choose");
+    let dialog = wait("the dialog", || app.window_of_class("#32770"));
+    wait("the window to wait for it", || {
+        let is_waiting = !unsafe { IsWindowEnabled(app.window) }.as_bool();
+        is_waiting.then_some(())
+    });
+    app.start_again(&[&folder.numbered("given.pdf", 1)]);
+    app.wait_files(1);
+    wait("the dialog in front", || {
+        (unsafe { GetForegroundWindow() } == dialog).then_some(())
+    });
+    unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)) }.unwrap();
+    wait("the dialog to go", || {
+        app.window_of_class("#32770").is_none().then_some(())
+    });
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_file_that_another_program_has_open_and_shares() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.numbered("shared.pdf", 2);
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(7)
+        .open(&file)
+        .unwrap();
+    let app = desktop.open(args(&[file]));
+    app.wait_files(1);
+    let before = folder.names();
+    app.use_it("tool.rotate");
+    app.use_it("start");
+    app.wait_name("page.title", text("app.result.done"));
+    let made = folder.new_since(&before);
+    assert_eq!(pdfapp_testkit::rotations(&made[0], None), [90, 90]);
+    app.close();
+}
+
+/// Closes the windows of File Explorer that a test has opened.
+struct Explorers;
+
+impl Explorers {
+    fn all() -> Vec<HWND> {
+        unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+            let found = unsafe { &mut *(found.0 as *mut Vec<HWND>) };
+            if class_of(window) == "CabinetWClass" {
+                found.push(window);
+            }
+            true.into()
+        }
+        let mut found = Vec::new();
+        let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut found as isize)) };
+        found
+    }
+}
+
+impl Drop for Explorers {
+    fn drop(&mut self) {
+        for window in Explorers::all() {
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_folder_that_is_gone_does_not_hide_the_others() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let folders = ["1 first", "2 second"].map(|name| folder.path().join(name));
+    let files = folders.clone().map(|folder| {
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("a.pdf");
+        std::fs::write(&file, pdfapp_testkit::numbered(1)).unwrap();
+        file
+    });
+    let app = desktop.open(args(&files));
+    let shown = app.wait_files(2);
+    app.focus(&shown[0]);
+    app.press_with(&[VK_CONTROL], VK_A);
+    wait("both", || {
+        (app.by_id("desk.files").selected_count() == 2).then_some(())
+    });
+    wait("the first folder to go", || {
+        std::fs::remove_dir_all(&folders[0]).ok()
+    });
+    let _explorers = Explorers;
+    app.press(VK_APPS);
+    app.pick(text("app.menu.reveal"));
+    app.wait_name("desk.toast", text("app.reveal.failed"));
+    wait("the second folder", || {
+        (!Explorers::all().is_empty()).then_some(())
+    });
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_destination_on_a_network_that_is_gone() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.numbered("a.pdf", 1);
+    // An address that nobody has.
+    let habits = r#"{"destination":"\\\\10.255.255.1\\share\\results"}"#;
+    let app = desktop.open_with_habits(args(&[file]), Some(habits));
+    app.wait_files(1);
+    app.use_it("tool.rotate");
+    app.wait_name("destination.choose", "results");
+    app.use_it("destination.choose");
+    app.pick(text("app.destination.choose"));
+    let start = Instant::now();
+    let dialog = wait("the dialog", || {
+        assert!(app.answers());
+        app.window_of_class("#32770")
+    });
+    let time = start.elapsed();
+    println!("the dialog has opened after {time:?}");
+    assert!(time < Duration::from_secs(8), "{time:?}");
+    unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0)) }.unwrap();
+    wait("the dialog to go", || {
+        app.window_of_class("#32770").is_none().then_some(())
+    });
+    app.close();
+    assert_eq!(names_in(folder.path()), ["a.pdf"]);
+}

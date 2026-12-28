@@ -9,11 +9,13 @@ pub(crate) fn for_qpdf(path: &Path) -> Option<Cow<'_, Path>> {
     if !cfg!(windows) {
         return Some(path.into());
     }
-    let text = path.to_str()?;
-    Some(long(text).map_or(path.into(), |long| Cow::Owned(long.into())))
+    // Whole, and without `..`: in a path that says that it is long they would be names.
+    let whole = std::path::absolute(path).ok();
+    let whole = whole.as_deref().unwrap_or(path).to_str()?;
+    Some(long(whole).map_or(path.into(), |long| Cow::Owned(long.into())))
 }
 
-/// More than 260 characters are taken only when the path says so at its start. The standard
+/// `path` must be whole. More than 260 characters are taken only when the path says so at its start. The standard
 /// library does it by itself, qpdf does not.
 fn long(path: &str) -> Option<String> {
     // Names are added after it, such as for a new file.

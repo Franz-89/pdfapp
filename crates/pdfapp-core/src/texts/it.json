@@ -336,6 +336,8 @@
   "app.key.shift": "Maiusc",
   "app.key.delete": "Canc",
   "app.key.enter": "Invio",
+  "app.open.another": "Un'altra finestra è già aperta, ma non risponde. Puoi lavorare qui.",
+  "app.reveal.first": "I risultati si trovano in molte cartelle: sono state aperte solo le prime {0}.",
   "app.needs.option": "Compila “{0}” per iniziare.",
   "app.password.skip": "Salta questo file",
   "app.password.skip@windows": "Salta questo file",

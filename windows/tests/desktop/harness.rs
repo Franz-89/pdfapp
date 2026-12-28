@@ -100,21 +100,37 @@ impl Desktop {
 
     /// With arguments that may not be texts.
     pub fn open(&self, args: Vec<OsString>) -> App<'_> {
+        self.open_with_habits(args, None)
+    }
+
+    /// As for a person who has already used it, with what is written in the file of the habits.
+    pub fn open_with_habits(&self, args: Vec<OsString>, written: Option<&str>) -> App<'_> {
         let habits = tempfile::tempdir().unwrap();
-        let written = std::fs::File::create(errors_file()).unwrap();
-        let mut process = command(&habits).args(args).stderr(written).spawn().unwrap();
-        let window = wait("the window", || {
-            if let Some(status) = process.try_wait().unwrap() {
-                panic!("the app ended at once: {status}\n{}", errors());
-            }
-            window_of(process.id(), "PdfappWindow")
-        });
-        let app = App {
+        if let Some(written) = written {
+            let folder = habits.path().join(pdfapp_core::APP_NAME);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("settings.json"), written).unwrap();
+        }
+        let errors = std::fs::File::create(errors_file()).unwrap();
+        let process = command(&habits).args(args).stderr(errors).spawn().unwrap();
+        self.of(process, habits)
+    }
+
+    /// The app of a program that was started, when its window is there.
+    fn of(&self, process: Child, habits: TempDir) -> App<'_> {
+        // Before waiting: if it is in vain the program is stopped.
+        let mut app = App {
             desktop: self,
             process,
-            window,
+            window: HWND::default(),
             habits,
         };
+        app.window = wait("the window", || {
+            if let Some(status) = app.process.try_wait().unwrap() {
+                panic!("the app ended at once: {status}\n{}", errors());
+            }
+            window_of(app.process.id(), "PdfappWindow")
+        });
         app.settled();
         app
     }
@@ -206,7 +222,7 @@ pub fn window_of(process: u32, class: &str) -> Option<HWND> {
     search.found
 }
 
-fn class_of(window: HWND) -> String {
+pub fn class_of(window: HWND) -> String {
     let mut name = [0; 128];
     let length = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
     String::from_utf16_lossy(&name[..length])
@@ -376,6 +392,20 @@ impl App<'_> {
             second.0.try_wait().unwrap()
         });
         assert!(status.success(), "{status}");
+    }
+
+    /// Starts the program again and does not wait: it may end, or open a window of its own.
+    pub fn start_beside(&self, args: &[&Path]) -> Second {
+        Second(command(&self.habits).args(args).spawn().unwrap())
+    }
+
+    /// A window of the app or of its dialogs, by its class.
+    pub fn window_of_class(&self, class: &str) -> Option<HWND> {
+        window_of(self.process.id(), class)
+    }
+
+    pub fn process(&self) -> u32 {
+        self.process.id()
     }
 
     /// The window answers within a moment: nobody is waiting on its thread.
@@ -758,7 +788,24 @@ impl App<'_> {
 }
 
 /// Stopped if it does not end by itself: no test leaves a program behind.
-struct Second(Child);
+pub struct Second(Child);
+
+impl Second {
+    /// Whether it has given its files and ended, or has a window. Nothing, not yet.
+    pub fn has_window(&mut self) -> Option<bool> {
+        if self.0.try_wait().unwrap().is_some() {
+            return Some(false);
+        }
+        window_of(self.0.id(), "PdfappWindow").map(|_| true)
+    }
+
+    pub fn into_app(mut self, desktop: &Desktop) -> App<'_> {
+        // Its place is taken by one that has nothing to stop.
+        let ended = Command::new("cmd").args(["/C", "exit"]).spawn().unwrap();
+        let process = std::mem::replace(&mut self.0, ended);
+        desktop.of(process, tempfile::tempdir().unwrap())
+    }
+}
 
 impl Drop for Second {
     fn drop(&mut self) {

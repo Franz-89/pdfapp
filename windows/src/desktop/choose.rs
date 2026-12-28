@@ -5,8 +5,10 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use pdfapp_core::Accepts;
 use windows::Win32::Foundation::HWND;
@@ -45,7 +47,7 @@ pub fn folder(owner: HWND, start: Option<PathBuf>, button: String, inbox: Arc<In
         // SAFETY: calls to the dialog on its thread; Windows copies the text.
         unsafe {
             dialog.0.SetOkButtonLabel(&HSTRING::from(button))?;
-            if let Some(start) = start {
+            if let Some(start) = start.filter(|start| is_there(start)) {
                 let start = HSTRING::from(start.as_os_str());
                 // A folder that is gone: Windows opens the last one used.
                 if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&start, None) {
@@ -58,6 +60,18 @@ pub fn folder(owner: HWND, start: Option<PathBuf>, button: String, inbox: Arc<In
             .map(Event::FolderChosen)
             .ok_or_else(windows::core::Error::empty)
     });
+}
+
+/// Whether a folder answers at once. One on a network that is gone would keep the dialog from
+/// opening for a long time, and it is only where to start from.
+fn is_there(folder: &Path) -> bool {
+    const MOMENT: Duration = Duration::from_millis(700);
+    let (tell, answer) = channel();
+    let folder = folder.to_owned();
+    std::thread::spawn(move || {
+        let _ = tell.send(folder.is_dir());
+    });
+    answer.recv_timeout(MOMENT).unwrap_or(false)
 }
 
 fn ask(

@@ -336,11 +336,12 @@ pub enum Content {
         /// The arrows up and down change it.
         is_number: bool,
     },
-    /// Windows' own password field. What it holds can never be read from another program.
+    /// Windows' own password field. What it holds cannot be read from another program, unless the
+    /// person has asked to see it.
     Password {
         text: Secret,
         hint: String,
-        /// Drawn as it is, while the keyboard is elsewhere.
+        /// Written as it is, as in any other field.
         is_shown: bool,
     },
     /// Windows' own drop-down list.
@@ -373,6 +374,8 @@ pub struct Element {
     pub(super) is_aside: bool,
     /// Gets the keyboard when what had it is gone.
     pub(super) is_entrance: bool,
+    /// Keeps the keyboard while it is disabled, because that is only for a moment.
+    pub(super) is_patient: bool,
     pub(super) shown_as: Option<Look>,
 }
 

@@ -43,6 +43,9 @@ pub enum Command {
     Exit,
 }
 
+/// How many files can be opened at once.
+const MOST_OPENED: usize = 15;
+
 const NONE: Held = Held {
     ctrl: false,
     shift: false,
@@ -280,7 +283,9 @@ impl Home {
                 chooser.is_none_or(PageChooser::is_open)
             }
             Command::SelectAll => !self.keys.is_empty(),
-            Command::Open | Command::ShowInFolder => !self.target().is_empty(),
+            // As in the file manager: more windows than these are never what is wanted.
+            Command::Open => (1..=MOST_OPENED).contains(&self.target().len()),
+            Command::ShowInFolder => !self.target().is_empty(),
             Command::Remove => can_edit && !selected().is_empty(),
             Command::EnterPassword => can_edit && has(FileState::Locked),
             Command::Retry => can_edit && has(FileState::Failed),

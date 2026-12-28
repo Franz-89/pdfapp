@@ -120,6 +120,7 @@ impl Node {
             content,
             is_aside: false,
             is_entrance: false,
+            is_patient: false,
             shown_as: None,
         };
         Node::new(kind, Some(element))
@@ -381,6 +382,11 @@ impl Node {
         self.with(|element| element.is_entrance = true)
     }
 
+    /// When it is disabled for a moment while it has the keyboard, it keeps it.
+    pub fn patient(self) -> Node {
+        self.with(|element| element.is_patient = true)
+    }
+
     fn with(mut self, change: impl FnOnce(&mut Element)) -> Node {
         if let Some(element) = &mut self.element {
             change(element);
@@ -438,7 +444,7 @@ impl Node {
         self
     }
 
-    /// Shows what is in a password field, while the keyboard is elsewhere.
+    /// Shows what is in a password field, as the person has asked.
     pub fn shown(mut self, shown: bool) -> Node {
         if let Some(Content::Password { is_shown, .. }) = self.content_mut() {
             *is_shown = shown;

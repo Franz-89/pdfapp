@@ -186,7 +186,8 @@ impl Home {
             arrows_select: !splits,
         };
         let grid = Node::grid(PAGES, self.text("app.group.pages"), grid);
-        if chooser.is_none() {
+        // After a job the keyboard goes back to the button that started it.
+        if chooser.is_none() && !(self.is_back_from_job && self.desk.can_run()) {
             grid.entrance()
         } else {
             grid

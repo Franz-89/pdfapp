@@ -45,7 +45,8 @@ impl Shell {
         }
         match which {
             VK_RETURN => {
-                if !is_repeated(message.lParam) {
+                let is_sudden = self.view.borrow().is_sudden();
+                if !is_repeated(message.lParam) && !is_sudden {
                     self.change(|view| view.tell(Event::Submitted(id)));
                 }
             }
@@ -94,6 +95,8 @@ impl Shell {
             }
             (false, EN_KILLFOCUS) | (true, CBN_KILLFOCUS) => self.set_active(self.has_keyboard()),
             (false, EN_CHANGE) => {
+                // Who writes in a field knows where the keyboard is.
+                self.view.borrow_mut().rested();
                 let text = native::text_of(field);
                 let event = if is_password {
                     Event::PasswordEdited(id, pdfapp_core::Secret::new(text))

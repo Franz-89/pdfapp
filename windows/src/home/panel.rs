@@ -30,7 +30,8 @@ impl Home {
         let search = self.text("app.search");
         let search = Node::edit("search", search, self.desk.search())
             .hint(search)
-            .icon(Icon::Search);
+            .icon(Icon::Search)
+            .enabled(self.desk.stage() != Stage::Running);
         let search = Node::column(vec![search])
             .padding([MARGIN, MARGIN, MARGIN, 8.0])
             .width(Length::Fill);
@@ -122,6 +123,7 @@ impl Home {
             .tip(self.with_keys(self.text("app.action.stop"), Command::Stop))
             .width(Length::Fill)
             .enabled(!is_stopping)
+            .patient()
             .entrance();
         vec![page("running", name, content), footer(vec![stop])]
     }

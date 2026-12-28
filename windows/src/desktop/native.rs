@@ -12,8 +12,9 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL,
-    GetComboBoxInfo, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS, ODS_SELECTED, SetWindowTheme,
+    COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS,
+    EM_SETPASSWORDCHAR, EM_SETSEL, GetComboBoxInfo, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS,
+    ODS_SELECTED, SetWindowTheme,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -21,12 +22,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
     CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CS_PARENTDC, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
-    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GetClassLongPtrW, GetClientRect,
-    GetParent, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING,
-    LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW,
-    SetClassLongPtrW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND,
-    WM_GETFONT, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT,
-    WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
+    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GWL_STYLE, GetClassLongPtrW,
+    GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, HideCaret, LB_SELECTSTRING, LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS,
+    SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND, WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -70,18 +71,12 @@ impl Wanted {
     }
 }
 
-/// What is written over a field.
-struct Over {
-    /// The grey text of an empty field. The one that Windows can write has a grey of its own,
-    /// which cannot be read in the dark theme.
-    hint: RefCell<Vec<u16>>,
-    hint_color: Cell<COLORREF>,
-    /// What is in a password field is drawn as it is while the keyboard is elsewhere. For
-    /// Windows and for the other programs the field stays one with a password: they never get
-    /// the text.
-    is_shown: Cell<bool>,
-    text_color: Cell<COLORREF>,
-    back_color: Cell<COLORREF>,
+/// The grey text of an empty field. The one that Windows can write has a grey of its own, which
+/// cannot be read in the dark theme.
+struct Hint {
+    text: RefCell<Vec<u16>>,
+    color: Cell<COLORREF>,
+    back: Cell<COLORREF>,
 }
 
 struct Native {
@@ -92,7 +87,9 @@ struct Native {
     is_enabled: bool,
     choices: Vec<String>,
     /// The window looks at it: it must live as long. Not used by drop-down lists.
-    over: Box<Over>,
+    hint: Box<Hint>,
+    /// What Windows writes in the place of each letter of a password, while it hides them.
+    cover: Option<WPARAM>,
     /// In physical pixels: what was asked last, and what was visible of it.
     place: Option<(RECT, RECT)>,
 }
@@ -280,14 +277,12 @@ impl Native {
                 (style & !(CS_PARENTDC.0 as usize)) as isize,
             );
         }
-        let over = Box::new(Over {
-            hint: RefCell::default(),
-            hint_color: Cell::default(),
-            is_shown: Cell::new(false),
-            text_color: Cell::default(),
-            back_color: Cell::default(),
+        let hint = Box::new(Hint {
+            text: RefCell::default(),
+            color: Cell::default(),
+            back: Cell::default(),
         });
-        // SAFETY: what is written over is in a box that is dropped after the window. The list of
+        // SAFETY: the hint is in a box that is dropped after the window. The list of
         // a drop-down goes with it.
         unsafe {
             if is_combo {
@@ -301,8 +296,8 @@ impl Native {
                     let _ = SetWindowSubclass(parts.hwndList, Some(choice_procedure), 0, combo);
                 }
             } else {
-                let over = std::ptr::from_ref::<Over>(&over) as usize;
-                let _ = SetWindowSubclass(window, Some(field_procedure), 0, over);
+                let hint = std::ptr::from_ref::<Hint>(&hint) as usize;
+                let _ = SetWindowSubclass(window, Some(field_procedure), 0, hint);
             }
         }
         Ok(Native {
@@ -312,7 +307,8 @@ impl Native {
             is_password,
             is_enabled: true,
             choices: Vec::new(),
-            over,
+            hint,
+            cover: None,
             place: None,
         })
     }
@@ -327,8 +323,8 @@ impl Native {
     fn suggest(&self, wanted: &Wanted) {
         if let Content::Edit { hint, .. } | Content::Password { hint, .. } = &wanted.content {
             let hint: Vec<u16> = hint.encode_utf16().collect();
-            if *self.over.hint.borrow() != hint {
-                self.over.hint.replace(hint);
+            if *self.hint.text.borrow() != hint {
+                self.hint.text.replace(hint);
                 // SAFETY: a window of ours.
                 let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
             }
@@ -376,15 +372,43 @@ impl Native {
     }
 
     fn color(&self, wanted: &Wanted, palette: &Palette) {
-        let of = |normal, disabled| {
-            let color = if wanted.is_enabled { normal } else { disabled };
-            COLORREF(color_ref(color))
+        let (color, back) = if wanted.is_enabled {
+            (palette.secondary, palette.field)
+        } else {
+            (palette.disabled, palette.disabled_fill)
         };
-        let over = &self.over;
-        over.hint_color.set(of(palette.secondary, palette.disabled));
-        over.text_color.set(of(palette.text, palette.disabled));
-        over.back_color
-            .set(of(palette.field, palette.disabled_fill));
+        self.hint.color.set(COLORREF(color_ref(color)));
+        self.hint.back.set(COLORREF(color_ref(back)));
+    }
+
+    /// Shows a password as it is, or covers it again. While it is shown the field is like any
+    /// other, for the person and for the programs that read the screen to them.
+    fn show_password(&mut self, is_shown: bool) {
+        if self.cover.is_some() == is_shown {
+            return;
+        }
+        // SAFETY: messages to a field of ours.
+        unsafe {
+            let cover = match self.cover.take() {
+                Some(cover) => cover,
+                None => {
+                    let cover = SendMessageW(self.window, EM_GETPASSWORDCHAR, None, None);
+                    self.cover = Some(WPARAM(cover.0 as usize));
+                    WPARAM(0)
+                }
+            };
+            SendMessageW(self.window, EM_SETPASSWORDCHAR, Some(cover), None);
+            // The control does not change this by itself, and it is where the others look.
+            let style = GetWindowLongPtrW(self.window, GWL_STYLE);
+            let password = ES_PASSWORD as isize;
+            let style = if is_shown {
+                style & !password
+            } else {
+                style | password
+            };
+            SetWindowLongPtrW(self.window, GWL_STYLE, style);
+            let _ = InvalidateRect(Some(self.window), None, true);
+        }
     }
 
     fn dress(&mut self, style: Style, font: HFONT) {
@@ -425,10 +449,7 @@ impl Native {
                 if text.reveal() != text_of(self.window) {
                     self.write(text.reveal());
                 }
-                if self.over.is_shown.replace(*is_shown) != *is_shown {
-                    // SAFETY: a window of ours.
-                    let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
-                }
+                self.show_password(*is_shown);
             }
             Content::Combo { choices, selected } => {
                 // SAFETY: messages to a list of ours; Windows copies the texts.
@@ -549,81 +570,49 @@ impl Native {
     }
 }
 
-/// Writes over a field, after Windows has drawn the rest: the hint when it is empty, and a
-/// password that the person wants to see.
+/// Writes the hint in a field that is empty, after Windows has drawn the rest.
 ///
 /// # Safety
-/// Called by Windows. `over` is the pointer given to `SetWindowSubclass`.
+/// Called by Windows. `hint` is the pointer given to `SetWindowSubclass`.
 unsafe extern "system" fn field_procedure(
     window: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    over: usize,
+    hint: usize,
 ) -> LRESULT {
-    // SAFETY: the box lives longer than the window.
+    // SAFETY: the box lives longer than the window. The context, the font and the caret are put
+    // back, and the brush is deleted.
     unsafe {
         if message == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(window, Some(field_procedure), id);
         }
         let result = DefSubclassProc(window, message, wparam, lparam);
-        let over = &*(over as *const Over);
-        match message {
-            WM_PAINT if GetWindowTextLengthW(window) == 0 => {
-                let mut hint = over.hint.borrow().clone();
-                write_over(
-                    window,
-                    &mut hint,
-                    over.hint_color.get(),
-                    over.back_color.get(),
-                );
-            }
-            // With the keyboard in the field the caret would be in the wrong place.
-            WM_PAINT if over.is_shown.get() && GetFocus() != window => {
-                let mut text: Vec<u16> = text_of(window).encode_utf16().collect();
-                write_over(
-                    window,
-                    &mut text,
-                    over.text_color.get(),
-                    over.back_color.get(),
-                );
-            }
-            WM_SETFOCUS | WM_KILLFOCUS if over.is_shown.get() => {
-                let _ = InvalidateRect(Some(window), None, true);
-            }
-            _ => {}
+        let hint = &*(hint as *const Hint);
+        let mut text = hint.text.borrow().clone();
+        // Windows would read a text of no letters all the same.
+        if message != WM_PAINT || text.is_empty() || GetWindowTextLengthW(window) != 0 {
+            return result;
         }
-        result
-    }
-}
-
-/// # Safety
-/// `window` must be a field of ours, on its thread.
-unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: COLORREF) {
-    // Windows would read a text of no letters all the same.
-    if text.is_empty() {
-        return;
-    }
-    // SAFETY: the context, the font and the caret are put back, and the brush is deleted.
-    unsafe {
         let _ = HideCaret(Some(window));
         let context = GetDC(Some(window));
         let mut place = RECT::default();
         let _ = GetClientRect(window, &mut place);
         // Written over itself, a text becomes bolder every time.
-        let brush = CreateSolidBrush(back);
+        let brush = CreateSolidBrush(hint.back.get());
         FillRect(context, &place, brush);
         let _ = DeleteObject(brush.into());
         let font = SendMessageW(window, WM_GETFONT, None, None);
         let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
         SetBkMode(context, TRANSPARENT);
-        SetTextColor(context, color);
+        SetTextColor(context, hint.color.get());
         let how = DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX;
-        DrawTextW(context, text, &mut place, how);
+        DrawTextW(context, &mut text, &mut place, how);
         SelectObject(context, old);
         ReleaseDC(Some(window), context);
         let _ = ShowCaret(Some(window));
+        result
     }
 }
 

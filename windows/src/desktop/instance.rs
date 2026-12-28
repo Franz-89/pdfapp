@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, HWND, LPARAM, LRESULT,
-    LocalFree, WPARAM,
+    LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -19,11 +19,13 @@ use windows::Win32::Security::{
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex, WaitForSingleObject,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, IsIconic, SMTO_ABORTIFHUNG,
-    SMTO_NORMAL, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowExW, GetLastActivePopup, GetWindowThreadProcessId,
+    IsIconic, SMTO_ABORTIFHUNG, SMTO_NORMAL, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
+    ShowWindow, WM_COPYDATA,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
 
@@ -36,33 +38,79 @@ const MOST_BYTES: usize = 64 << 20;
 /// The first program may still be opening its window.
 const PATIENCE: Duration = Duration::from_secs(8);
 
-/// While it lives, this is the first program.
+/// How long the first one has to answer: more, and the person sees nothing happen.
+const ANSWER: Duration = Duration::from_secs(2);
+
+/// The answers to WM_COPYDATA. Who does not know the message says zero.
+pub const TAKEN: isize = 1;
+/// The window is closing: who has the files opens its own when it has gone.
+pub const REFUSED: isize = 2;
+
+/// While it lives, this is the first program: it owns the name.
 pub struct First(HANDLE);
 
 impl Drop for First {
     fn drop(&mut self) {
-        // SAFETY: a handle of ours. Windows also closes it when the program is killed.
-        let _ = unsafe { CloseHandle(self.0) };
+        // SAFETY: a handle of ours, on the thread that owns it. Windows lets go of both also when
+        // the program is killed.
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+impl First {
+    /// Waits a moment for the first program to end. Then this one is the first.
+    fn takes_over(&self) -> bool {
+        const MOMENT: u32 = 30;
+        // SAFETY: a handle of ours.
+        let ended = unsafe { WaitForSingleObject(self.0, MOMENT) };
+        // Abandoned: it was killed.
+        ended == WAIT_OBJECT_0 || ended == WAIT_ABANDONED
     }
 }
 
 pub enum Claim {
     /// This program opens the window.
-    First(Option<First>),
+    First {
+        mark: Option<First>,
+        /// There is another window, which does not answer.
+        is_second: bool,
+    },
     /// Another one has taken the files.
     Given,
 }
 
 pub fn claim(files: &[PathBuf]) -> Claim {
-    match mark() {
-        Some((_, true)) if give(files) => Claim::Given,
-        // When the first one does not answer, two windows are better than none.
-        mark => Claim::First(mark.map(|(first, _)| first)),
+    let first = |mark, is_second| Claim::First { mark, is_second };
+    let Some((mark, is_there)) = mark() else {
+        return first(None, false);
+    };
+    if !is_there {
+        return first(Some(mark), false);
     }
+    let data = pack(files);
+    let start = Instant::now();
+    while start.elapsed() < PATIENCE {
+        if mark.takes_over() {
+            return first(Some(mark), false);
+        }
+        let Some(window) = first_window() else {
+            continue;
+        };
+        match hand(window, &data) {
+            Some(TAKEN) => return Claim::Given,
+            Some(_) => {}
+            // Two windows are better than none.
+            None => break,
+        }
+    }
+    first(Some(mark), true)
 }
 
-/// A name that is there while the first program runs, and whether it was there already. It is
-/// only for this person in this session of Windows.
+/// A name that belongs to the first program while it runs, and whether it was there already. It
+/// is only for this person in this session of Windows.
 fn mark() -> Option<(First, bool)> {
     // SAFETY: Windows copies the name, and gives the text of the person to be freed.
     unsafe {
@@ -72,22 +120,10 @@ fn mark() -> Option<(First, bool)> {
         let name = format!("Local\\{}.window.{}", pdfapp_core::APP_NAME, id.display());
         LocalFree(Some(HLOCAL(id.0.cast())));
         let name = HSTRING::from(name);
-        let mutex = CreateMutexW(None, false, &name).ok()?;
+        let mutex = CreateMutexW(None, true, &name).ok()?;
         let is_there = GetLastError() == ERROR_ALREADY_EXISTS;
         Some((First(mutex), is_there))
     }
-}
-
-fn give(files: &[PathBuf]) -> bool {
-    let data = pack(files);
-    let start = Instant::now();
-    while start.elapsed() < PATIENCE {
-        if let Some(window) = first_window() {
-            return hand(window, &data);
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    false
 }
 
 /// The window of the first program, if it is of the same person.
@@ -103,7 +139,8 @@ fn first_window() -> Option<HWND> {
     }
 }
 
-fn hand(window: HWND, data: &[u16]) -> bool {
+/// What the first program says, or nothing when it does not answer in time.
+fn hand(window: HWND, data: &[u16]) -> Option<isize> {
     let list = COPYDATASTRUCT {
         dwData: PATHS,
         cbData: (data.len() * 2) as u32,
@@ -122,10 +159,10 @@ fn hand(window: HWND, data: &[u16]) -> bool {
             WPARAM(0),
             LPARAM(std::ptr::from_ref(&list) as isize),
             SMTO_NORMAL | SMTO_ABORTIFHUNG,
-            10_000,
+            ANSWER.as_millis() as u32,
             Some(&mut answer),
         );
-        sent != LRESULT(0) && answer == 1
+        (sent != LRESULT(0)).then_some(answer as isize)
     }
 }
 
@@ -217,7 +254,13 @@ pub fn come_to_front(window: HWND) {
         if IsIconic(window).as_bool() {
             let _ = ShowWindow(window, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(window);
+        // With a dialog of Windows open the window cannot be used: the dialog comes to the front.
+        let front = if IsWindowEnabled(window).as_bool() {
+            window
+        } else {
+            GetLastActivePopup(window)
+        };
+        let _ = SetForegroundWindow(front);
     }
 }
 

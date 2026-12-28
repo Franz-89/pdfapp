@@ -24,11 +24,15 @@ impl Home {
                 .width(Length::Fill),
             Node::space(0.0, 20.0),
         ];
+        let can_run = self.desk.can_run();
+        // The keyboard was on the button when the job started: it goes back there.
+        let is_back = self.is_back_from_job && can_run;
         // The pages are on the desk, and get the keyboard: here is what can be done with them.
-        let mut has_entrance = self.arranges();
-        if has_entrance {
+        let arranges = self.arranges();
+        if arranges {
             content.extend([self.page_actions(), Node::space(0.0, 18.0)]);
         }
+        let mut has_entrance = is_back || arranges;
         for option in self.desk.options() {
             let row = self.option_view(option, !has_entrance);
             has_entrance = true;
@@ -51,14 +55,15 @@ impl Home {
             content.push(self.note(&id, look, None, &note.message, action));
             content.push(Node::space(0.0, 8.0));
         }
-        let can_run = self.desk.can_run();
         let start = Node::button("start", tool.name, ButtonKind::Primary)
             .width(Length::Fill)
-            .enabled(can_run);
-        let start = if has_entrance {
-            start
-        } else {
+            .enabled(can_run)
+            // Such as while a file that has just come is being read.
+            .patient();
+        let start = if is_back || !has_entrance {
             start.entrance()
+        } else {
+            start
         };
         let mut last = vec![self.destination_view(), Node::space(0.0, 4.0), start];
         last.extend(self.desk.needs().map(|needs| {

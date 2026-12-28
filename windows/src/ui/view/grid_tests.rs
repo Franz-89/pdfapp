@@ -267,9 +267,22 @@ fn enter_and_two_clicks_open() {
     };
     let events = window.key(Key::Enter, NONE);
     assert_eq!(opened(events), "shelf/1");
+    window.click(2, NONE);
     window.view.pointer_twice(window.at(2), NONE);
     let events = window.settle();
     assert_eq!(opened(events), "shelf/2");
+}
+
+#[test]
+fn ctrl_adds_the_rectangle_to_what_is_selected() {
+    // All of them can be seen.
+    let mut window = Window::new(6);
+    window.click(5, NONE);
+    assert_eq!(window.selected(), [5]);
+    window.drag(point(2.0, 2.0), window.at(1), CTRL);
+    assert_eq!(window.selected(), [0, 1, 5]);
+    window.drag(point(2.0, 2.0), window.at(1), NONE);
+    assert_eq!(window.selected(), [0, 1]);
 }
 
 #[test]

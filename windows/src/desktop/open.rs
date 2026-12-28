@@ -22,16 +22,16 @@ use windows::core::{HRESULT, HSTRING, PCWSTR, Result, w};
 use super::inbox::Inbox;
 use crate::ui::Event;
 
-/// More windows at once than anybody wants.
-const MOST_FILES: usize = 15;
-const MOST_FOLDERS: usize = 5;
+/// More windows at once than anybody wants. The person is told.
+const MOST_FOLDERS: usize = 15;
 /// More than these are not selected one by one.
 const MOST_SELECTED: usize = 500;
 
 pub fn open(files: Vec<PathBuf>, inbox: Arc<Inbox>) {
     aside(move || {
-        let mut results = files.iter().take(MOST_FILES).map(|file| open_one(file));
-        if results.any(|result| result.is_err()) {
+        // All of them, also after one that cannot be opened.
+        let failed = files.iter().filter(|file| open_one(file).is_err());
+        if failed.count() > 0 {
             inbox.send(Event::CouldNotOpen);
         }
     });
@@ -45,10 +45,13 @@ pub fn show_in_folder(files: Vec<PathBuf>, inbox: Arc<Inbox>) {
                 folders.entry(folder).or_default().push(file);
             }
         }
+        let count = folders.len();
         let shown = folders.into_iter().take(MOST_FOLDERS);
-        let mut results = shown.map(|(folder, files)| show_one(folder, &files));
-        if results.any(|result| result.is_err()) {
+        let failed = shown.filter(|(folder, files)| show_one(folder, files).is_err());
+        if failed.count() > 0 {
             inbox.send(Event::CouldNotShow);
+        } else if count > MOST_FOLDERS {
+            inbox.send(Event::ShownOnly(MOST_FOLDERS));
         }
     });
 }
