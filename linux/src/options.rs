@@ -103,12 +103,21 @@ impl OptionsPage {
         }
     }
 
+    /// The keyboard goes back to the button that starts, when nothing came of it.
+    pub fn focus_start(&self) {
+        if !self.start.grab_focus() {
+            self.take_focus();
+        }
+    }
+
     pub fn refresh(&self) {
         self.show_fields();
         self.show_notes();
         self.destination.refresh();
         let (can_run, needs) = self.session.read(|desk| (desk.can_run(), desk.needs()));
-        self.start.set_sensitive(can_run && !self.needs_pages.get());
+        let is_whole = !self.session.is_expecting_files();
+        self.start
+            .set_sensitive(can_run && is_whole && !self.needs_pages.get());
         let needs = match needs {
             _ if self.needs_pages.get() => Some(self.session.text("error.not-implemented").into()),
             None if self.session.needs_destination() => {

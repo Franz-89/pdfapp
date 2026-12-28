@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::{APP_NAME, Lang, texts};
 
-use crate::commands::{COMMANDS, Command, Group, keys_of};
+use crate::commands::{COMMANDS, Command, Group, keys_of, tool_keys};
 use crate::desk::DeskView;
 use crate::session::Session;
 
@@ -51,15 +51,22 @@ pub fn documents(lang: Lang) -> gio::Menu {
     menu
 }
 
-fn popover(over: &impl IsA<gtk::Widget>, menu: &gio::Menu) -> gtk::PopoverMenu {
+/// For the document at `position`, which has the keyboard again when the menu goes.
+fn popover(desk: &Rc<DeskView>, menu: &gio::Menu, position: Option<u32>) -> gtk::PopoverMenu {
     let popover = gtk::PopoverMenu::from_model(Some(menu));
-    popover.set_parent(over);
+    popover.set_parent(&desk.root);
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
     // It goes after its command has run, which needs it to find the window.
-    popover.connect_closed(|popover| {
-        let popover = popover.clone();
-        glib::idle_add_local_once(move || popover.unparent());
+    let desk = Rc::downgrade(desk);
+    popover.connect_closed(move |popover| {
+        let (popover, desk) = (popover.clone(), desk.clone());
+        glib::idle_add_local_once(move || {
+            popover.unparent();
+            if let Some(desk) = desk.upgrade() {
+                desk.focus_again(position);
+            }
+        });
     });
     popover
 }
@@ -84,7 +91,7 @@ pub fn open_with_the_pointer(
         let Some(point) = cell.compute_point(&desk.root, &point) else {
             return;
         };
-        let popover = popover(&desk.root, &menu);
+        let popover = popover(&desk, &menu, Some(item.position()));
         let point = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
         popover.set_pointing_to(Some(&point));
         popover.popup();
@@ -106,7 +113,7 @@ pub fn open_with_the_keyboard(desk: &Rc<DeskView>, menu: &gio::Menu) {
             if desk.target().is_empty() {
                 return glib::Propagation::Proceed;
             }
-            let popover = popover(&desk.root, &menu);
+            let popover = popover(&desk, &menu, desk.focused());
             let focus = desk.grid.focus_child();
             let place = focus.and_then(|child| child.compute_bounds(&desk.root));
             if let Some(place) = place {
@@ -132,6 +139,12 @@ pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
     ] {
         let section = adw::ShortcutsSection::new(Some(session.text(title)));
         let told = |command: &&Command| command.group == group && !command.keys.is_empty();
+        if group == Group::Tools {
+            for (tool, keys) in tool_keys() {
+                let name = texts::tool_name(session.lang, tool);
+                section.add(adw::ShortcutsItem::new(name, &keys));
+            }
+        }
         for command in COMMANDS.iter().filter(told) {
             let title = texts::format(session.lang, command.text, &[APP_NAME]);
             // Several keys are apart with a space.

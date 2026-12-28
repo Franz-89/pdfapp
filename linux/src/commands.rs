@@ -4,6 +4,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use pdfapp_core::ToolId;
 
 use crate::session::Session;
 use crate::window::Window;
@@ -24,8 +25,6 @@ pub struct Command {
     /// The first one is the one that is told.
     pub keys: &'static [&'static str],
     pub group: Group,
-    /// What is typed in a field has its own meaning for these keys.
-    is_of_text: bool,
 }
 
 const fn command(
@@ -39,14 +38,6 @@ const fn command(
         text,
         keys,
         group,
-        is_of_text: false,
-    }
-}
-
-const fn of_text(command: Command) -> Command {
-    Command {
-        is_of_text: true,
-        ..command
     }
 }
 
@@ -70,32 +61,27 @@ pub const COMMANDS: &[Command] = &[
         &["<Control>r", "F5"],
         Group::Files,
     ),
-    of_text(command(
+    command(
         "remove",
         "app.action.remove",
         &["Delete", "KP_Delete"],
         Group::Files,
-    )),
+    ),
     command("earlier", "app.action.earlier", &["<Alt>Up"], Group::Files),
     command("later", "app.action.later", &["<Alt>Down"], Group::Files),
-    of_text(command(
+    command(
         "select-all",
         "app.menu.select-all",
         &["<Control>a"],
         Group::Files,
-    )),
-    of_text(command(
-        "undo",
-        "app.menu.undo",
-        &["<Control>z"],
-        Group::Files,
-    )),
-    of_text(command(
+    ),
+    command("undo", "app.menu.undo", &["<Control>z"], Group::Files),
+    command(
         "redo",
         "app.menu.redo",
         &["<Shift><Control>z", "<Control>y"],
         Group::Files,
-    )),
+    ),
     command(
         "search",
         "app.menu.find-tool",
@@ -136,6 +122,13 @@ pub fn keys_of(name: &str) -> Option<&'static str> {
     command.keys.first().copied()
 }
 
+/// The first ten tools have a digit each, in the order of the catalogue.
+pub fn tool_keys() -> impl Iterator<Item = (ToolId, String)> {
+    let digits = (1..=9).chain([0]);
+    let tools = pdfapp_core::tools().iter().map(|tool| tool.id);
+    tools.zip(digits.map(|digit| format!("<Alt>{digit}")))
+}
+
 /// Makes the actions of the window and gives them their keys.
 pub fn install(window: &Rc<Window>) {
     for command in COMMANDS {
@@ -150,32 +143,53 @@ pub fn install(window: &Rc<Window>) {
     }
 
     let shortcuts = gtk::ShortcutController::new();
-    // After the element with the keyboard: a list, a field or a menu may want the same key.
+    // After the element with the keyboard: a list or a menu may want the same key, and a field
+    // keeps all those of what is typed.
     shortcuts.set_propagation_phase(gtk::PropagationPhase::Bubble);
     for command in COMMANDS {
         for keys in command.keys {
             let this = Rc::downgrade(window);
-            let press = gtk::CallbackAction::new(move |_, _| pressed(&this, command));
+            let press = gtk::CallbackAction::new(move |_, _| pressed(&this, command, keys));
             let trigger = gtk::ShortcutTrigger::parse_string(keys);
             shortcuts.add_shortcut(gtk::Shortcut::new(trigger, Some(press)));
         }
+    }
+    for (tool, keys) in tool_keys() {
+        let this = Rc::downgrade(window);
+        let press = gtk::CallbackAction::new(move |_, _| {
+            let free = |window: &Rc<Window>| window.root.visible_dialog().is_none();
+            let Some(window) = this.upgrade().filter(free) else {
+                return glib::Propagation::Proceed;
+            };
+            // Not over the results: there they are still the files of before.
+            window.session.run(|desk| {
+                if desk.can_edit_files() {
+                    desk.choose(tool);
+                }
+            });
+            glib::Propagation::Stop
+        });
+        let trigger = gtk::ShortcutTrigger::parse_string(&keys);
+        shortcuts.add_shortcut(gtk::Shortcut::new(trigger, Some(press)));
     }
     window.root.add_controller(shortcuts);
     refresh(window);
 }
 
-fn pressed(window: &Weak<Window>, command: &Command) -> glib::Propagation {
+fn pressed(window: &Weak<Window>, command: &Command, keys: &str) -> glib::Propagation {
     let Some(window) = window.upgrade() else {
         return glib::Propagation::Proceed;
     };
-    let focus = gtk::prelude::GtkWindowExt::focus(&window.root);
-    let is_typing = focus.is_some_and(|focus| focus.is::<gtk::Text>());
     // A dialog has the window for itself.
     let is_busy = window.root.visible_dialog().is_some();
     let action = window.root.lookup_action(command.name);
     let is_possible = action.is_some_and(|action| action.is_enabled());
-    if is_busy || !is_possible || (command.is_of_text && is_typing) {
+    if is_busy || !is_possible {
         return glib::Propagation::Proceed;
+    }
+    // Pressed twice to be sure to stop, it does not go back too.
+    if command.name == "back" && keys == "Escape" && window.panel.has_just_stopped() {
+        return glib::Propagation::Stop;
     }
     run(&window, command.name);
     glib::Propagation::Stop

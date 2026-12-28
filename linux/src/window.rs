@@ -227,6 +227,9 @@ impl Views for Window {
         if let Some(stale) = stale {
             stale.close();
         }
+        if let Some(asking) = &*self.asking.borrow() {
+            asking.refresh();
+        }
         if changes.contains(Changes::STAGE) {
             self.drop_stale_question();
         }

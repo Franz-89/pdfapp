@@ -1,6 +1,7 @@
 //! The Linux app: one window with the desk of the documents and the panel of the tools.
 //!
 //! - `session`: the desk of `pdfapp-desk`, and how the window hears of its changes;
+//! - `arriving`: the files that the desk cannot have yet;
 //! - `window`: the frame, the title, the closing;
 //! - `desk`, `cell`, `sheet`, `papers`, `drag`: the documents;
 //! - `panel`: the pages on the right, `tools`, `options`, `progress` and `results`, with their
@@ -9,6 +10,8 @@
 //! - `password`: the question about a file;
 //! - `files`: choosing files, and handing them to the other programs.
 
+mod arriving;
+mod beside;
 mod cell;
 mod commands;
 mod desk;

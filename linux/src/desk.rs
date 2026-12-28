@@ -4,6 +4,7 @@
 //! the window: see [`crate::window`].
 
 mod adding;
+mod focus;
 mod sight;
 
 use std::cell::{Cell as Value, RefCell};
@@ -243,15 +244,12 @@ impl DeskView {
             });
         });
         self.grid.add_controller(focus);
-        // A click beside the documents leaves none selected, also where the grid does not reach.
-        let click = gtk::GestureClick::new();
         let this = Rc::downgrade(self);
-        click.connect_released(move |_, _, _, _| {
+        crate::beside::when_clicked(&self.scrolled, &self.grid, move || {
             if let Some(desk) = this.upgrade() {
                 desk.selection.unselect_all();
             }
         });
-        self.scrolled.add_controller(click);
     }
 
     // ------------------------------------------------------------------ showing the documents
@@ -324,7 +322,7 @@ impl DeskView {
                 .set_visible_child_name(if is_empty { "empty" } else { "files" });
             self.select(&selected, has_focus);
             if is_empty && has_focus {
-                self.take_focus();
+                self.focus_invitation();
             }
         }
     }

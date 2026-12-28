@@ -6,15 +6,17 @@
 //! reach it there that path is used. Otherwise the path stays as it was, and the person has to
 //! say where to save.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-/// The longest wait for the portal, in milliseconds. It is on this computer, and answers at once.
+/// The longest wait for the portal, and then for the disks, in milliseconds. The portal is on
+/// this computer, and answers at once.
 const PATIENCE: i32 = 2000;
 
 /// Whether this is a path of the document portal, whose folder is not the one of the file.
@@ -46,16 +48,39 @@ pub async fn real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
             (path, real)
         })
         .collect();
-    let given: Vec<PathBuf> = candidates.iter().map(|(path, _)| path.clone()).collect();
-    // Looking at the disk may wait.
-    let checked = gio::spawn_blocking(move || {
-        let reachable = |real: &PathBuf| real.exists();
-        candidates
-            .into_iter()
-            .map(|(path, real)| real.filter(reachable).unwrap_or(path))
-            .collect()
-    });
-    checked.await.unwrap_or(given)
+    let reachable = reachable(candidates.iter().filter_map(|(_, real)| real.clone())).await;
+    candidates
+        .into_iter()
+        .map(|(path, real)| real.filter(|real| reachable.contains(real)).unwrap_or(path))
+        .collect()
+}
+
+/// Those that the app can see. Looking at a disk may take for ever, so the folders are looked at
+/// together, each on its own, and one that does not answer in time counts as out of reach.
+async fn reachable(paths: impl Iterator<Item = PathBuf>) -> HashSet<PathBuf> {
+    let mut folders: HashMap<Option<PathBuf>, Vec<PathBuf>> = HashMap::new();
+    for path in paths {
+        let folder = path.parent().map(Path::to_owned);
+        folders.entry(folder).or_default().push(path);
+    }
+    let looks: Vec<_> = folders
+        .into_values()
+        .map(|mut paths| {
+            gio::spawn_blocking(move || {
+                paths.retain(|path| path.exists());
+                paths
+            })
+        })
+        .collect();
+    let end = Instant::now() + Duration::from_millis(PATIENCE as u64);
+    let mut found = HashSet::new();
+    for look in looks {
+        let left = end.saturating_duration_since(Instant::now());
+        if let Ok(Ok(paths)) = glib::future_with_timeout(left, look).await {
+            found.extend(paths);
+        }
+    }
+    found
 }
 
 struct Document {

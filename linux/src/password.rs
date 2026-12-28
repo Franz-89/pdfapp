@@ -6,7 +6,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::accessible::{Property, State};
 use pdfapp_core::Secret;
-use pdfapp_desk::FileId;
+use pdfapp_desk::{Changes, FileId};
 use pdfapp_linux::icons;
 
 use crate::panel::words;
@@ -19,6 +19,7 @@ pub struct PasswordDialog {
     field: gtk::PasswordEntry,
     problem: gtk::Label,
     open: gtk::Button,
+    skip: gtk::Button,
     waiting: adw::Spinner,
     /// The question has its answer, or is no longer of use.
     is_over: Rc<Cell<bool>>,
@@ -64,6 +65,13 @@ impl PasswordDialog {
         content.append(&detail);
         content.append(&field);
         content.append(&problem);
+        let skip = gtk::Button::builder()
+            .label(session.text("app.password.skip"))
+            .halign(gtk::Align::Center)
+            .margin_top(6)
+            .css_classes(["flat"])
+            .build();
+        content.append(&skip);
 
         let cancel = gtk::Button::with_label(session.text("app.action.cancel"));
         let open = gtk::Button::builder()
@@ -97,10 +105,12 @@ impl PasswordDialog {
             field,
             problem,
             open,
+            skip,
             waiting,
             is_over: Rc::default(),
         });
         this.follow(&cancel);
+        this.refresh();
         this.dialog.present(Some(window));
         this
     }
@@ -119,17 +129,35 @@ impl PasswordDialog {
                 asking.try_password();
             }
         });
-        let dialog = self.dialog.clone();
+        // What was typed goes away with the dialog: nothing in it may hold it.
+        let dialog = self.dialog.downgrade();
         cancel.connect_clicked(move |_| {
-            dialog.close();
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.skip.connect_clicked(move |_| {
+            if let Some(asking) = this.upgrade() {
+                asking.close();
+                asking.session.run(|desk| desk.skip_password());
+            }
         });
         // Also with Escape.
         let (session, is_over) = (self.session.clone(), self.is_over.clone());
         self.dialog.connect_closed(move |_| {
             if !is_over.replace(true) {
-                session.run(|desk| desk.give_up_password());
+                session.run(|desk| desk.stop_passwords());
             }
+            // The desk has nothing to say about it, and the window still has this dialog.
+            session.changed(Changes::OPTIONS, Vec::new());
         });
+    }
+
+    /// Skipping a file makes sense only when there are others to go on with.
+    pub fn refresh(&self) {
+        let others = self.session.read(|desk| desk.passwords_after_this());
+        self.skip.set_visible(others > 0);
     }
 
     fn try_password(&self) {

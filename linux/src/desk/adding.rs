@@ -33,7 +33,7 @@ impl Adding {
         root.append(&gtk::Label::new(Some(session.text("app.adding"))));
         let cancel = gtk::Button::with_label(session.text("app.action.cancel"));
         let this = session.clone();
-        cancel.connect_clicked(move |_| this.run(|desk| desk.stop_adding()));
+        cancel.connect_clicked(move |_| this.stop_adding());
         root.append(&cancel);
         Rc::new(Adding {
             root,
@@ -43,7 +43,8 @@ impl Adding {
     }
 
     pub fn refresh(self: &Rc<Self>) {
-        if !self.session.read(|desk| desk.is_adding()) {
+        let is_adding = self.session.read(|desk| desk.is_adding());
+        if !is_adding && !self.session.is_expecting_files() {
             self.root.set_visible(false);
             if let Some(waiting) = self.waiting.take() {
                 waiting.remove();
