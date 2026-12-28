@@ -130,6 +130,15 @@ impl PagesView {
         self.grid.scroll_to(place, flags, None);
     }
 
+    /// The keyboard comes to the pages, or to the words that say that there are none.
+    pub fn take_the_keyboard(&self) {
+        if self.places.n_items() == 0 {
+            self.empty.grab_focus();
+        } else {
+            self.focus_again(None);
+        }
+    }
+
     /// Gives the keyboard back to the pages: to the one at a place, or to those the last command
     /// was about when they are elsewhere.
     pub(super) fn focus_again(&self, place: Option<u32>) {

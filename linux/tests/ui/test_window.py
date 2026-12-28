@@ -239,6 +239,21 @@ class Window(Case):
         app.wait_for_keyboard(app.button("app.menu.open"))
         self.assertQuiet(app)
 
+    def test_starting_from_the_search_leaves_the_keyboard_somewhere(self):
+        for kind, pages in (("plain", 3), ("heavy", 60)):
+            app = self.open(self.make(kind, f"{kind}.pdf", pages), name=kind)
+            app.settle(f"{kind}.pdf")
+            app.choose("pdf-to-images")
+            app.key("ctrl+f")
+            app.wait_for_keyboard(app.find("entry", app.text("app.search")))
+            app.key("ctrl+Return")
+            app.result()
+            app.wait_for_keyboard(app.button("app.menu.reveal"))
+            app.key("alt+Left")
+            app.wait_for_keyboard(app.find("list", app.text("option.pdf-to-images.mode")))
+            self.assertQuiet(app)
+            app.stop()
+
     def test_the_keys_of_a_tool_never_lose_the_work(self):
         app = self.open(self.make("plain", "a.pdf"), self.make("plain", "b.pdf"))
         app.settle("a.pdf", "b.pdf")
