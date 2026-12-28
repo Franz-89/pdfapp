@@ -664,15 +664,23 @@ impl App<'_> {
     }
 
     /// Clicks on what goes away once it is used. A window of the machine can take the front, and
-    /// the click with it: then it is done again.
+    /// the click with it: then it is done again. Also when nobody has seen it, after a while, and
+    /// then it is written.
     pub fn click_away(&self, id: &str) {
+        const PATIENCE: Duration = Duration::from_secs(5);
         self.click(&self.by_id(id));
+        let mut last = Instant::now();
         wait(&format!("{id} to go with a click"), || {
             let Some(still_there) = self.look(id) else {
                 return Some(());
             };
-            if !self.is_in_front() {
+            let is_lost = last.elapsed() > PATIENCE;
+            if is_lost {
+                println!("a click on {id} has done nothing");
+            }
+            if is_lost || !self.is_in_front() {
                 self.click(&still_there);
+                last = Instant::now();
             }
             None
         });
