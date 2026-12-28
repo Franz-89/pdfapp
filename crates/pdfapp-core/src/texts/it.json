@@ -88,6 +88,7 @@
   "error.file-not-readable": "Il file non può essere letto. Controlla di avere il permesso di aprirlo.",
   "error.file-in-use": "Il file è aperto in un altro programma. Chiudilo e riprova.",
   "error.file-not-visible": "Il Flatpak non può accedere alla cartella di questo file. Sposta il file in un'altra cartella.",
+  "error.file-changed": "Un altro programma ha modificato il file mentre era in uso. Attendi che abbia finito, poi riprova.",
   "error.not-a-pdf": "Questo file non è un PDF.",
   "error.damaged-pdf": "Il PDF è danneggiato. Prova prima con Ripara.",
   "error.unsupported-pdf": "Questo PDF usa una funzione non supportata.",
