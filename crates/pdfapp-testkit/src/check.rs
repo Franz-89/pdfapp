@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use qpdf::{
-    EncryptionParams, EncryptionParamsR6, PrintPermission, QPdf, QPdfArray, QPdfDictionary,
-    QPdfObjectLike, QPdfObjectType, QPdfScalar, QPdfStream, StreamDecodeLevel,
+    EncryptionParams, EncryptionParamsR4, EncryptionParamsR6, PrintPermission, QPdf, QPdfArray,
+    QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfScalar, QPdfStream, StreamDecodeLevel,
 };
 
 /// What an encrypted document allows to whoever has only the user password.
@@ -37,6 +37,45 @@ pub fn encrypt(pdf: &[u8], user: &str, owner: &str, permissions: Permissions) ->
         .expect("the source is valid")
         .writer()
         .encryption_params(EncryptionParams::R6(params))
+        .write_to_memory()
+        .expect("the source can be encrypted")
+}
+
+/// The older encryptions, which take the password as bytes and not as UTF-8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Legacy {
+    Rc4,
+    Aes128,
+}
+
+/// Protects a PDF as older programs do: `user` and `owner` are written byte by byte, for
+/// example in Latin-1. All is allowed.
+pub fn encrypt_legacy(pdf: &[u8], user: &[u8], owner: &[u8], kind: Legacy) -> Vec<u8> {
+    // SAFETY: the `qpdf` crate asks for `String`, but only copies their bytes into a C string.
+    // Nothing reads them as UTF-8.
+    let (user_password, owner_password) = unsafe {
+        (
+            String::from_utf8_unchecked(user.to_vec()),
+            String::from_utf8_unchecked(owner.to_vec()),
+        )
+    };
+    let params = EncryptionParamsR4 {
+        user_password,
+        owner_password,
+        allow_accessibility: true,
+        allow_extract: true,
+        allow_assemble: true,
+        allow_annotate_and_form: true,
+        allow_form_filling: true,
+        allow_modify_other: true,
+        allow_print: PrintPermission::Full,
+        encrypt_metadata: true,
+        use_aes: kind == Legacy::Aes128,
+    };
+    QPdf::read_from_memory(pdf)
+        .expect("the source is valid")
+        .writer()
+        .encryption_params(EncryptionParams::R4(params))
         .write_to_memory()
         .expect("the source can be encrypted")
 }

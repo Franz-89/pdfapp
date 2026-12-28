@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 pdfapp-core.workspace = true
 qpdf.workspace = true
+stringprep.workspace = true
+unicode-normalization.workspace = true
 flate2.workspace = true
 jpeg-encoder.workspace = true
 png.workspace = true

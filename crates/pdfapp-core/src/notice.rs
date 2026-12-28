@@ -12,6 +12,8 @@ pub enum Notice {
     AlreadySmall,
     /// The original is damaged. What could be read is in the result; some may be missing.
     OriginalDamaged,
+    /// Fonts of a damaged original are gone: text may be missing or look different.
+    FontsLost,
     /// The document was signed, and its signature is no longer valid in the result.
     SignatureInvalidated,
     /// The document was PDF/A, and the result is not guaranteed to be.
@@ -39,6 +41,7 @@ impl Notice {
     pub const SAMPLES: &'static [Notice] = &[
         Notice::AlreadySmall,
         Notice::OriginalDamaged,
+        Notice::FontsLost,
         Notice::SignatureInvalidated,
         Notice::PdfaLost,
         Notice::TagsLost,
@@ -56,6 +59,7 @@ impl Notice {
         match self {
             Notice::AlreadySmall => "already-small",
             Notice::OriginalDamaged => "original-damaged",
+            Notice::FontsLost => "fonts-lost",
             Notice::SignatureInvalidated => "signature-invalidated",
             Notice::PdfaLost => "pdfa-lost",
             Notice::TagsLost => "tags-lost",
