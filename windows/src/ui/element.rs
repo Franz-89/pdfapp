@@ -503,19 +503,21 @@ impl Node {
     }
 
     /// What is disabled cannot be used, and neither can anything inside it.
-    pub fn enabled(mut self, enabled: bool) -> Node {
-        if let Some(element) = &mut self.element {
+    pub fn enabled(self, enabled: bool) -> Node {
+        let mut node = if enabled {
+            self
+        } else {
+            self.each_inside(|child| child.enabled(false))
+        };
+        if let Some(element) = &mut node.element {
             element.enabled = enabled;
         }
-        if !enabled {
-            let inside = match &mut self.kind {
-                Kind::Stack(_, children) => std::mem::take(children),
-                _ => Vec::new(),
-            };
-            let inside = inside.into_iter().map(|child| child.enabled(false));
-            if let Kind::Stack(_, children) = &mut self.kind {
-                children.extend(inside);
-            }
+        node
+    }
+
+    fn each_inside(mut self, change: impl Fn(Node) -> Node) -> Node {
+        if let Kind::Stack(_, children) = &mut self.kind {
+            *children = std::mem::take(children).into_iter().map(change).collect();
         }
         self
     }
@@ -573,12 +575,14 @@ impl Node {
         self
     }
 
-    /// Always drawn like this, to look at every state together.
-    pub fn shown_as(mut self, look: Look) -> Node {
-        if let Some(element) = &mut self.element {
+    /// Always drawn like this, to look at every state together. In a choice it is for the radio
+    /// buttons.
+    pub fn shown_as(self, look: Look) -> Node {
+        let mut node = self.each_inside(|child| child.shown_as(look));
+        if let Some(element) = node.element.as_mut().filter(|element| element.is_control()) {
             element.shown_as = Some(look);
         }
-        self
+        node
     }
 
     pub fn spacing(mut self, spacing: f32) -> Node {

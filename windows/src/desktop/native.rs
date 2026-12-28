@@ -5,25 +5,31 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, DEFAULT_CHARSET,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DeleteObject, DrawTextW,
-    FONT_QUALITY, FW_NORMAL, GetDC, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC,
-    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, CreateSolidBrush,
+    DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER,
+    DeleteObject, DrawTextW, FONT_QUALITY, FW_NORMAL, FillRect, GetDC, HFONT, HGDIOBJ,
+    InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    SetWindowRgn, TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{EM_SETMARGINS, SetWindowTheme};
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, EM_SETMARGINS, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS, ODS_SELECTED,
+    SetWindowTheme,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST,
-    CreateWindowExW, DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD,
-    GetClientRect, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_GETFONT,
-    WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
+    CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL,
+    CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW,
+    DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_GETFONT, WM_NCDESTROY,
+    WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use super::painter::inside_field;
 use super::system::color_ref;
+use crate::ui::layout::metrics::FIELD_PADDING;
 use crate::ui::{Content, Id, Item, Palette, Rect, TextStyle, View};
 
 /// The room for the list of a drop-down when it is open, in logical pixels.
@@ -213,7 +219,10 @@ impl Native {
         let is_combo = matches!(wanted.content, Content::Combo { .. });
         let is_password = matches!(wanted.content, Content::Password { .. });
         let (class, style) = if is_combo {
-            (w!("COMBOBOX"), CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0)
+            // Its lines are drawn by `draw_choice`: Windows would keep them too low for the
+            // other controls, and white in the dark theme.
+            let style = CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+            (w!("COMBOBOX"), style as u32 | WS_VSCROLL.0)
         } else if is_password {
             (w!("EDIT"), (ES_AUTOHSCROLL | ES_PASSWORD) as u32)
         } else {
@@ -376,6 +385,16 @@ impl Native {
     /// on the theme: what comes out is measured and corrected.
     fn set_closed_height(&self, wanted: i32) {
         const CLOSED: WPARAM = WPARAM(usize::MAX);
+        // A line of the open list is as tall as the closed one.
+        // SAFETY: a message to a list of ours.
+        unsafe {
+            SendMessageW(
+                self.window,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(0)),
+                Some(LPARAM(wanted as isize)),
+            )
+        };
         let mut text = wanted;
         for _ in 0..3 {
             let mut now = RECT::default();
@@ -435,6 +454,56 @@ unsafe extern "system" fn field_procedure(
             let _ = ShowCaret(Some(window));
         }
         result
+    }
+}
+
+/// Draws a line of a drop-down list: the closed one, or one of those of the open list.
+///
+/// # Safety
+/// `item` must be what comes with WM_DRAWITEM, during that message.
+pub unsafe fn draw_choice(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) {
+    let is = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
+    let is_closed = is(ODS_COMBOBOXEDIT);
+    let is_enabled = !is(ODS_DISABLED);
+    let (back, text) = if !is_enabled {
+        (palette.disabled_fill, palette.disabled)
+    } else if is(ODS_SELECTED) && !is_closed {
+        let colors = if palette.is_high_contrast {
+            palette.chosen
+        } else {
+            palette.row
+        };
+        (colors.hovered, colors.text)
+    } else {
+        (palette.field, palette.text)
+    };
+    // The closed line is already inside the frame.
+    let before = FIELD_PADDING - if is_closed { 3.0 } else { 0.0 };
+    let mut place = item.rcItem;
+    // SAFETY: the context and the list are those of the message; the brush is deleted.
+    unsafe {
+        let brush = CreateSolidBrush(COLORREF(color_ref(back)));
+        FillRect(item.hDC, &place, brush);
+        let _ = DeleteObject(brush.into());
+        let index = WPARAM(item.itemID as usize);
+        let length = SendMessageW(item.hwndItem, CB_GETLBTEXTLEN, Some(index), None).0;
+        // There is no line when nothing is chosen.
+        let Ok(length) = usize::try_from(length as i32) else {
+            return;
+        };
+        let mut name = vec![0u16; length + 1];
+        SendMessageW(
+            item.hwndItem,
+            CB_GETLBTEXT,
+            Some(index),
+            Some(LPARAM(name.as_mut_ptr() as isize)),
+        );
+        name.truncate(length);
+        place.left += (before * scale).round() as i32;
+        SetTextColor(item.hDC, COLORREF(color_ref(text)));
+        SetBkMode(item.hDC, TRANSPARENT);
+        let how = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+        DrawTextW(item.hDC, &mut name, &mut place, how);
     }
 }
 

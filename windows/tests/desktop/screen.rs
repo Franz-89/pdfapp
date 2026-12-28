@@ -1,5 +1,8 @@
 //! Changes the settings of Windows for a test, and puts them back at the end.
 
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -33,30 +36,35 @@ impl Theme {
     }
 
     fn set(light: u32) -> Theme {
-        let mut old = 0u32;
-        let mut size = 4;
-        let read = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                THEME_KEY,
-                THEME_VALUE,
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&raw mut old).cast()),
-                Some(&mut size),
-            )
-        };
+        let old = read_theme();
         write_theme(Some(light));
-        Theme {
-            old: read.is_ok().then_some(old),
-        }
+        tell_theme();
+        Theme { old }
     }
 }
 
 impl Drop for Theme {
     fn drop(&mut self) {
         write_theme(self.old);
+        tell_theme();
     }
+}
+
+fn read_theme() -> Option<u32> {
+    let mut light = 0u32;
+    let mut size = 4;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            THEME_KEY,
+            THEME_VALUE,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok().then_some(light)
 }
 
 fn write_theme(light: Option<u32>) {
@@ -74,7 +82,12 @@ fn write_theme(light: Option<u32>) {
         }
         .ok()
         .unwrap();
-        // What the settings of Windows send.
+    }
+}
+
+/// What the settings of Windows send after a change.
+fn tell_theme() {
+    unsafe {
         SendMessageTimeoutW(
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
@@ -166,6 +179,11 @@ impl HighContrast {
 
 impl Drop for HighContrast {
     fn drop(&mut self) {
+        // Windows puts the theme of before back a little later, with its light or dark, and
+        // would change the one of the next test. It is seen from a value that is not its own.
+        const NEITHER: u32 = 2;
+        let old = read_theme();
+        write_theme(Some(NEITHER));
         let _ = unsafe {
             SystemParametersInfoW(
                 SPI_SETHIGHCONTRAST,
@@ -174,6 +192,11 @@ impl Drop for HighContrast {
                 SPIF_SENDCHANGE,
             )
         };
+        let start = Instant::now();
+        while read_theme() == Some(NEITHER) && start.elapsed() < Duration::from_secs(10) {
+            sleep(Duration::from_millis(15));
+        }
+        write_theme(old);
     }
 }
 

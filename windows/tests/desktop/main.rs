@@ -98,7 +98,7 @@ fn the_search_field_takes_accents() {
     let _theme = Theme::dark();
     let app = desktop.start(&["--lang", "it"]);
     let field = app.find(UIA_EditControlTypeId, text(Lang::It, "app.search"));
-    field.focus();
+    app.focus(&field);
     app.wait_for_focus("search");
     app.write(TYPED);
     wait("the typed text", || (field.value() == TYPED).then_some(()));
@@ -232,7 +232,7 @@ fn a_screen_reader_can_use_every_element() {
     second.select();
     assert!(second.is_selected());
     assert!(!app.by_id("live.turn.0").is_selected());
-    second.focus();
+    app.focus(&second);
     app.wait_for_focus("live.turn.1");
     events.wait_for(&Heard::Focus("live.turn.1".into()));
     app.press(VK_UP);
@@ -246,7 +246,8 @@ fn a_screen_reader_can_use_every_element() {
     assert!(app.by_id("live.page.0").is_offscreen());
 
     let combo = app.by_id("live.combo");
-    combo.focus();
+    assert_eq!(combo.height(), 32);
+    app.focus(&combo);
     app.wait_for_focus("live.combo");
     app.press(VK_F4);
     app.shot_popup("ComboLBox", "combo-open");
@@ -256,7 +257,7 @@ fn a_screen_reader_can_use_every_element() {
     wait("the next tool", || (combo.value() == split).then_some(()));
 
     let secret = app.by_id("live.password");
-    secret.focus();
+    app.focus(&secret);
     app.wait_for_focus("live.password");
     app.write("abc");
     assert!(secret.is_password());

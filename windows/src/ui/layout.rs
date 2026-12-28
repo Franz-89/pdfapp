@@ -139,14 +139,19 @@ impl Placer<'_> {
             Kind::Leaf | Kind::Picture(..) => {}
             Kind::Stack(stack, children) => self.stack(stack, children, place, clip, parent),
             Kind::Scroll(child) => {
-                let height = measure(&child, self.measure, place.width)
-                    .height
-                    .max(place.height);
+                let mut width = place.width;
+                let mut height = measure(&child, self.measure, width).height;
+                if height > place.height {
+                    // Nothing goes under the bar.
+                    width = (width - SCROLL_BAR).max(0.0);
+                    height = measure(&child, self.measure, width).height;
+                }
+                let height = height.max(place.height);
                 self.items[own].content_height = height;
                 let range = (height - place.height).max(0.0);
                 let id = id.expect("a scroll area is an element");
                 let down = (self.offset)(&id, range);
-                let content = rect(place.x, place.y - down, place.width, height);
+                let content = rect(place.x, place.y - down, width, height);
                 self.place(*child, content, clip.intersect(&place), parent);
             }
         }
@@ -470,7 +475,8 @@ pub(crate) mod tests {
         assert_eq!(asked, 260.0);
         assert_eq!(of(&items, "r0").rect.y, -30.0);
         assert!(of(&items, "r0").visible().is_empty());
-        assert_eq!(of(&items, "r1").visible(), rect(0.0, 20.0, 100.0, 22.0));
+        // The bar has its own room.
+        assert_eq!(of(&items, "r1").visible(), rect(0.0, 20.0, 88.0, 22.0));
     }
 
     #[test]

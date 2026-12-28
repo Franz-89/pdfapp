@@ -23,7 +23,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
 };
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
@@ -627,6 +627,14 @@ impl Shell {
                 let code = (wparam.0 >> 16) as u32 & 0xFFFF;
                 self.heard(HWND(lparam.0 as *mut _), code);
                 DONE
+            }
+            WM_DRAWITEM => {
+                // SAFETY: Windows gives the structure of this message.
+                unsafe {
+                    let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                    native::draw_choice(item, &self.palette.get(), self.scale());
+                }
+                Some(LRESULT(1))
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
                 let palette = self.palette.get();

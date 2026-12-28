@@ -682,9 +682,9 @@ impl Canvas<'_> {
         }
     }
 
-    /// A line all inside the rectangle, on whole pixels.
+    /// A line all inside the rectangle, on whole pixels and never thicker than asked.
     fn outline(&self, place: Rect, radius: f32, width: f32, with: Color) {
-        let width = (width * self.scale).round().max(1.0) / self.scale;
+        let width = (width * self.scale).floor().max(1.0) / self.scale;
         let middle = place.snapped(self.scale).inset(width / 2.0);
         // SAFETY: calls to Direct2D while drawing.
         unsafe {

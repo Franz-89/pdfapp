@@ -228,6 +228,12 @@ impl App<'_> {
         lines
     }
 
+    /// Gives the keyboard to an element, as a screen reader does.
+    pub fn focus(&self, on: &Found) {
+        self.come_to_front();
+        unsafe { on.0.SetFocus() }.unwrap();
+    }
+
     pub fn wait_for_focus(&self, id: &str) {
         let last = RefCell::new(String::new());
         wait(&format!("the keyboard on {id}"), || {
@@ -501,10 +507,6 @@ impl Found {
     pub fn heading_level(&self) -> i32 {
         let value = unsafe { self.0.GetCurrentPropertyValue(UIA_HeadingLevelPropertyId) };
         i32::try_from(&value.unwrap()).unwrap()
-    }
-
-    pub fn focus(&self) {
-        unsafe { self.0.SetFocus() }.unwrap();
     }
 
     pub fn invoke(&self) {
