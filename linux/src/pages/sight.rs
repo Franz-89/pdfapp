@@ -82,6 +82,7 @@ impl PagesView {
         if room == 0 || self.tiles.borrow().is_empty() {
             return;
         }
+        self.bar.fit(room);
         let (width, tallest) = self
             .session
             .read(|desk| (desk.page_width(), desk.tallest_page()));
@@ -89,8 +90,10 @@ impl PagesView {
         if self.layout.replace(layout) == layout {
             return;
         }
-        // Each page has its space on its left.
-        self.grid.set_margin_end(layout.gap as i32);
+        // Each page has its space on its left. After the last ones a part of it is in the styles
+        // of the grid, which hides what goes out of it: the ring of a selected page needs it.
+        self.grid
+            .set_margin_end((layout.gap - PageLayout::LEAST_GAP / 2) as i32);
         // The largest first: one can never be under the other.
         if layout.columns > self.grid.min_columns() {
             self.grid.set_max_columns(layout.columns);

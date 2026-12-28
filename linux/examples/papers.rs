@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
-//!                                 locked, restricted, damaged, broken, torn, or named, whose pages
+//!                                 locked, restricted, damaged, broken, torn, sizes, or named, whose pages
 //!                                 have the name of the file too
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
@@ -61,6 +61,12 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             let end = whole.windows(table.len()).rposition(|part| part == table);
             whole[..end.expect("a PDF has a table")].to_vec()
         }
+        "sizes" => document(pages, |page| match page % 5 {
+            1 | 3 => lease(page),
+            2 => report(page),
+            4 => slides(page),
+            _ => lease(page).size(330, 842),
+        }),
         // The page in the middle says that it is something else: it cannot be drawn.
         "torn" => document(pages, |page| match page {
             2 => lease(page).entry("/Type /Outlines"),

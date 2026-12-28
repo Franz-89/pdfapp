@@ -129,15 +129,7 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
             .as_ref()
             .is_some_and(|value| value.is::<pages::Moving>());
         let is_file = value.is_some_and(|value| value.is::<Moving>());
-        let point = target.widget().and_then(|window| {
-            window.compute_point(&desk.root, &graphene::Point::new(x as f32, y as f32))
-        });
-        let hovering = point.map(|point| Hovering {
-            x: point.x(),
-            y: point.y(),
-            are_files: !is_page && !is_file,
-        });
-        show_drop(&desk, hovering);
+        show_drop(&desk, hovering(&desk, target, (x, y), !is_page && !is_file));
         match (is_page, is_file) {
             (true, _) if copies(target) => gdk::DragAction::COPY,
             (false, false) => gdk::DragAction::COPY,
@@ -154,11 +146,13 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
     });
 
     let this = Rc::downgrade(desk);
-    target.connect_drop(move |target, value, _, _| {
+    target.connect_drop(move |target, value, x, y| {
         let Some(desk) = this.upgrade() else {
             return false;
         };
-        let gap = desk.hovering.borrow().and_then(|over| gap_at(&desk, over));
+        // Not where it was seen last: it may have left before it could be read.
+        let over = hovering(&desk, target, (x, y), false);
+        let gap = over.and_then(|over| gap_at(&desk, over));
         let position = gap.map(|gap| gap.index as usize);
         show_drop(&desk, None);
         if let Ok(pages::Moving(pages)) = value.get() {
@@ -188,6 +182,21 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
         true
     });
     window.add_controller(target);
+}
+
+fn hovering(
+    desk: &DeskView,
+    target: &gtk::DropTarget,
+    (x, y): (f64, f64),
+    are_files: bool,
+) -> Option<Hovering> {
+    let point = graphene::Point::new(x as f32, y as f32);
+    let point = target.widget()?.compute_point(&desk.root, &point)?;
+    Some(Hovering {
+        x: point.x(),
+        y: point.y(),
+        are_files,
+    })
 }
 
 /// With Ctrl the system offers only to copy.

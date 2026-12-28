@@ -4,6 +4,7 @@
 //! [`crate::pages`].
 
 mod adding;
+mod selection;
 mod sight;
 
 use std::cell::{Cell as Value, RefCell};
@@ -413,60 +414,6 @@ impl DeskView {
         }
     }
 
-    // -------------------------------------------------------------------------- the selection
-
-    pub fn when_selection_changes(&self, run: impl Fn() + 'static) {
-        self.on_selection.borrow_mut().push(Box::new(run));
-    }
-
-    /// The selected documents, in order.
-    pub fn selected(&self) -> Vec<FileId> {
-        let chosen = self.selection.selection();
-        (0..chosen.size() as u32)
-            .filter_map(|index| id_of(self.ids.item(chosen.nth(index))))
-            .collect()
-    }
-
-    pub fn selection_set(&self) -> BTreeSet<FileId> {
-        self.selected().into_iter().collect()
-    }
-
-    /// What the commands work on: the selected documents, or the only one there is.
-    pub fn target(&self) -> Vec<FileView> {
-        let mut ids = self.selected();
-        if ids.is_empty() && self.ids.n_items() == 1 {
-            ids.extend(id_of(self.ids.item(0)));
-        }
-        self.session
-            .read(|desk| ids.iter().filter_map(|&id| desk.file(id)).collect())
-    }
-
-    /// Selects a document if it is not among those selected, as before opening its menu.
-    fn select_for_menu(&self, position: u32) {
-        if !self.selection.is_selected(position) {
-            self.selection.select_item(position, true);
-        }
-    }
-
-    /// Whether the window shows where the keyboard is, because it is being used.
-    fn is_by_keyboard(&self) -> bool {
-        let window = self.grid.root().and_downcast::<gtk::Window>();
-        window.is_some_and(|window| window.gets_focus_visible())
-    }
-
-    /// Selects the document with the keyboard, when none is.
-    fn select_focused(&self) {
-        if !self.selection.selection().is_empty() {
-            return;
-        }
-        let focus = self.grid.focus_child();
-        let cells = self.cells.borrow().clone();
-        let focused = cells.iter().find(|(_, cell)| cell.root.parent() == focus);
-        if let (Some(_), Some((item, _))) = (&focus, focused) {
-            self.selection.select_item(item.position(), true);
-        }
-    }
-
     /// Return or two clicks.
     fn activate(&self, position: u32) {
         let Some(id) = id_of(self.ids.item(position)) else {
@@ -502,28 +449,5 @@ impl DeskView {
         if let Some(shown) = self.documents.visible_child() {
             shown.child_focus(gtk::DirectionType::TabForward);
         }
-    }
-}
-
-impl crate::menu::WithMenu for DeskView {
-    fn over(&self) -> gtk::Widget {
-        self.root.clone().upcast()
-    }
-
-    fn grid(&self) -> &gtk::GridView {
-        &self.grid
-    }
-
-    fn has_menu(&self) -> bool {
-        self.ids.n_items() > 0
-    }
-
-    fn take(&self, place: u32) {
-        self.select_for_menu(place);
-    }
-
-    fn take_focused(&self) -> bool {
-        self.select_focused();
-        !self.target().is_empty()
     }
 }

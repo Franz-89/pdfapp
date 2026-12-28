@@ -3,6 +3,8 @@
 //!
 //! The grid holds places, not pages: when the pages change order nothing in it moves, and each
 //! place shows another page. So the view stays where it is, and thousands of pages change at once.
+//! While a place is being filled, the widget GTK puts around it has no owner yet: taking it would
+//! free it.
 //!
 //! - `cell`: a page;
 //! - `sight`: how large the pages are, where they are, and which pictures they need;
@@ -10,13 +12,15 @@
 //! - `keys`: the keyboard;
 //! - `drag`: taking pages with the pointer;
 //! - `bar`: what is under the pages;
-//! - `actions`: the buttons in the panel.
+//! - `actions`: the buttons in the panel;
+//! - `measure`: how smooth thousands of pages are.
 
 pub mod actions;
 mod bar;
 mod cell;
 mod drag;
 mod keys;
+mod measure;
 mod selection;
 mod sight;
 
@@ -250,6 +254,9 @@ impl PagesView {
             self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
         self.empty.set_visible(tiles.is_empty());
+        if before.is_empty() && !tiles.is_empty() {
+            self.measure_if_asked();
+        }
         self.tell_selection();
         self.look_later();
     }

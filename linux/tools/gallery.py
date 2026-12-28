@@ -5,7 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from uitest import App, make, picture
+from uitest import App, OtherProgram, drag, make, picture, pointer
 
 
 class Gallery:
@@ -83,6 +83,46 @@ def key(*keys):
     return lambda app: app.key(*keys)
 
 
+def grid(*steps):
+    """With the keyboard among the pages."""
+
+    def walk(app):
+        app.page(1)
+        app.to_the_pages()
+        for step in steps:
+            step(app)
+
+    return walk
+
+
+def insert(*files):
+    """Drops some files after the third page."""
+
+    def walk(app):
+        x, y, width, _ = app.place(app.page(3))
+        with OtherProgram(*files) as start:
+            drag(start, (x + width // 2, y))
+            pointer("mouseup", 1)
+            app.select_settles(4, 5)
+        app.key("shift")
+
+    return walk
+
+
+def carry(first, last, to):
+    """Holds some pages over the space after another."""
+
+    def walk(app):
+        app.click_page(first)
+        app.click_page(last, "shift")
+        app.select_settles(*range(first, last + 1))
+        x, y, _, _ = app.place(app.page(first))
+        end_x, end_y, width, _ = app.place(app.page(to))
+        drag((x, y - 10), (end_x + width // 2 - 12, end_y + 20))
+
+    return walk
+
+
 def main():
     parser = argparse.ArgumentParser(prog="ui.sh gallery")
     parser.add_argument("--size", help="of the window, WIDTHxHEIGHT before scaling")
@@ -146,6 +186,29 @@ def main():
         ),
         heavy,
     )
+    mixed = gallery.make(("report", "Yearly report.pdf", 6), ("slides", "Workshop slides.pdf", 9))
+    [torn] = gallery.make(("torn", "Old lease.pdf", 5))
+    [sizes] = gallery.make(("sizes", "Mixed sizes.pdf", 14))
+    [long] = gallery.make(("lease", "Long agreement.pdf", 1200))
+    new = gallery.make(("slides", "New slides.pdf", 2))
+    show("40-organize", tool("organize", grid(key("Home", "shift+Right", "alt+Down", "ctrl+r"))), sizes)
+    show("41-dragging", tool("organize", carry(2, 4, 6)), sizes)
+    show("42-files", tool("organize", grid(key("End", "alt+Up", "alt+Up"))), *mixed)
+    show("43-inserted", tool("organize", insert(*new)), report)
+    show("44-no-pages", tool("organize", grid(key("ctrl+a", "Delete"))), report)
+    show("45-not-drawn", tool("organize"), torn)
+    show("46-page-menu", tool("organize", grid(key("Home", "Right", "shift+F10"))), report)
+    show(
+        "47-extract",
+        tool("extract", lambda app: (app.click_page(2), app.click_page(4, "shift"))),
+        sizes,
+    )
+    show("48-rotate", tool("rotate", fill("option.rotate.pages", "2-4")), sizes)
+    show("49-split", tool("split", fill("option.split.ranges", "1-3, 4-8, 11-")), report)
+    show("50-split-every", tool("split", down), sizes)
+    cut = key("Home", "ctrl+Right", "ctrl+Right", "ctrl+a", "ctrl+x", "ctrl+Right")
+    show("51-split-keyboard", tool("split", grid(cut)), report)
+    show("52-long", tool("organize", grid(key("End", "alt+Home", "End"))), long)
     show("20-result", tool("rotate", start("rotate"), done()), report)
     show("21-saving", tool("compress", start("compress"), done()), *gallery.make(("loose", "Catalogue.pdf", 4)))
     show("22-partly", tool("repair", start("repair"), done("partly")), damaged, broken)

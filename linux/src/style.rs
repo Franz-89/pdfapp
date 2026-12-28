@@ -60,8 +60,8 @@ sheet > .warning {{ background: var(--warning-bg-color); color: var(--warning-fg
 sheet > .signature {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
 sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size: 12px; }}
 .mark {{ background: var(--accent-color); border-radius: 99px; }}
-.pages {{ background: none; padding: 12px 0; }}
-.pages > child {{ padding: 0; margin: 0; background: none; outline: none; }}
+.pages {{ background: none; padding: 12px 10px 12px 0; }}
+.pages > child {{ padding: 0; margin: 0; background: none; outline: none; box-shadow: none; }}
 .pages:not(.splitting) > child:selected sheet {{ color: var(--accent-color); }}
 .pages:not(.splitting) > child:selected .pill {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
 .pages .page-cell {{ padding: 8px 0 6px 0; }}
@@ -86,6 +86,7 @@ sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
   background: var(--window-bg-color); box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent); }}
 .pages .cut:hover, .pages .cut.made {{ color: var(--accent-color); }}
 .pages .cut.made image {{ background: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }}
+.actions button {{ padding: 5px 7px; font-weight: 500; }}
 .pages-bar {{ padding: 4px 14px 4px 18px; min-height: 30px; }}
 .pages-bar .remove {{ min-width: 24px; min-height: 24px; padding: 0; margin-left: 4px; -gtk-icon-size: 12px; }}
 .pages-bar scale {{ padding: 4px 8px; }}

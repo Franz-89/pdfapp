@@ -209,7 +209,14 @@ mod imp {
             };
             snapshot.append_color(&paper, page);
             if let Some(picture) = &*self.picture.borrow() {
-                snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, page);
+                // The filter for small pictures mixes in one of half the size, which blurs those
+                // that are only a little larger than the sheet.
+                let across = page.width() * self.obj().scale_factor() as f32;
+                let filter = match across * 2.0 >= picture.width() as f32 {
+                    true => gsk::ScalingFilter::Linear,
+                    false => gsk::ScalingFilter::Trilinear,
+                };
+                snapshot.append_scaled_texture(picture, filter, page);
             }
         }
 

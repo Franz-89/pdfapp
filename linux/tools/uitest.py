@@ -365,9 +365,11 @@ class App(Pages):
         shell = ["xdotool", "getwindowgeometry", "--shell", self._window_id()]
         shell = subprocess.run(shell, capture_output=True, text=True, check=True).stdout
         side = dict(line.split("=") for line in shell.splitlines())
-        x = int(side["X"]) + inside.x + inside.width // 2
-        y = int(side["Y"]) + inside.y + inside.height // 2
-        return x, y, inside.width, inside.height
+        scale = int(self.env["GDK_SCALE"])
+        width, height = inside.width * scale, inside.height * scale
+        x = int(side["X"]) + inside.x * scale + width // 2
+        y = int(side["Y"]) + inside.y * scale + height // 2
+        return x, y, width, height
 
     def resize(self, width, height):
         window = self._window_id()

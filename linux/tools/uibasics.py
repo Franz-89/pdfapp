@@ -60,6 +60,8 @@ def drag(start, end):
         pointer("mousemove", *there)
         # As a hand does: movements in the same frame would be one.
         time.sleep(0.03)
+    # A hand stops before letting go, and the two programs tell each other what will happen.
+    time.sleep(0.2)
 
 
 class OtherProgram:

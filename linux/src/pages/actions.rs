@@ -7,6 +7,9 @@ use crate::commands;
 use crate::panel::words;
 use crate::session::Session;
 
+/// Between two buttons.
+const SPACE: i32 = 7;
+
 /// The buttons of the panel, each for a command of the window.
 pub fn new(session: &Session) -> gtk::Box {
     let root = gtk::Box::builder()
@@ -17,23 +20,34 @@ pub fn new(session: &Session) -> gtk::Box {
         session.text("app.pages.hint"),
         &["caption", "dim-label"],
     ));
-    // Two in a line, as long as their words fit.
-    let buttons = adw::WrapBox::builder()
-        .child_spacing(8)
-        .line_spacing(8)
-        .justify(adw::JustifyMode::Fill)
-        .justify_last_line(true)
-        .line_homogeneous(true)
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(SPACE)
+        .css_classes(["actions"])
         .build();
-    for (command, icon) in [
-        ("rotate-left", "object-rotate-left-symbolic"),
-        ("rotate-right", "object-rotate-right-symbolic"),
-        ("duplicate", "edit-copy-symbolic"),
-        ("delete-pages", "user-trash-symbolic"),
-        ("insert-pages", "list-add-symbolic"),
-        ("reset-pages", "document-revert-symbolic"),
+    // Two in a line, or one under the other when their words do not fit.
+    for line in [
+        &[
+            ("rotate-left", "object-rotate-left-symbolic"),
+            ("rotate-right", "object-rotate-right-symbolic"),
+        ][..],
+        &[
+            ("duplicate", "edit-copy-symbolic"),
+            ("delete-pages", "user-trash-symbolic"),
+        ],
+        &[("insert-pages", "list-add-symbolic")],
+        &[("reset-pages", "document-revert-symbolic")],
     ] {
-        buttons.append(&button(session, command, icon));
+        let pair = adw::WrapBox::builder()
+            .child_spacing(SPACE)
+            .line_spacing(SPACE)
+            .justify(adw::JustifyMode::Fill)
+            .justify_last_line(true)
+            .build();
+        for (command, icon) in line {
+            pair.append(&button(session, command, icon));
+        }
+        buttons.append(&pair);
     }
     root.append(&buttons);
     root
@@ -41,11 +55,16 @@ pub fn new(session: &Session) -> gtk::Box {
 
 fn button(session: &Session, command: &str, icon: &str) -> gtk::Button {
     let label = commands::text_of(session, command);
-    let content = adw::ButtonContent::builder()
-        .icon_name(icon)
-        .label(label)
-        .can_shrink(true)
+    let content = gtk::Box::builder()
+        .halign(gtk::Align::Center)
+        .spacing(5)
         .build();
+    content.append(&gtk::Image::from_icon_name(icon));
+    let words = gtk::Label::builder()
+        .label(label)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    content.append(&words);
     let button = gtk::Button::builder()
         .child(&content)
         .action_name(format!("win.{command}"))
