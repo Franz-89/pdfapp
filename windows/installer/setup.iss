@@ -449,6 +449,12 @@ end;
 
 { ----- Install ----- }
 
+procedure GiveUpClick(Sender: TObject);
+begin
+  GivenUp := True;
+end;
+
+
 { Whether the version installed for this person is in the folder chosen. }
 function IsInstalledHere: Boolean;
 var
@@ -487,6 +493,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Folder: String;
+  Usual: TNotifyEvent;
+  UsualResult: Integer;
 begin
   { Installed elsewhere, the old copy would stay with nothing to remove it. }
   if RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', Folder)
@@ -495,11 +503,19 @@ begin
     Result := FmtMessage(CustomMessage('OtherFolder'), [Folder]);
     exit;
   end;
+  { The button only gives up waiting: its usual work would leave the wizard from under our feet. }
+  Usual := WizardForm.CancelButton.OnClick;
+  UsualResult := WizardForm.CancelButton.ModalResult;
+  WizardForm.CancelButton.OnClick := @GiveUpClick;
+  WizardForm.CancelButton.ModalResult := mrNone;
   WizardForm.CancelButton.Visible := True;
   WizardForm.CancelButton.Enabled := True;
   Result := CloseTheApp(WizardForm.PreparingLabel, WizardSilent);
+  WizardForm.CancelButton.OnClick := Usual;
+  WizardForm.CancelButton.ModalResult := UsualResult;
 end;
 
+{ The same for the cross of the window. }
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
   if Waiting then
@@ -522,11 +538,6 @@ end;
 
 { ----- Uninstall ----- }
 
-procedure GiveUpClick(Sender: TObject);
-begin
-  GivenUp := True;
-end;
-
 { After the person has said yes, and before anything is removed: stopping here removes nothing. }
 procedure CloseBeforeRemoving;
 var
@@ -543,6 +554,7 @@ begin
     Status.Height := ScaleY(56);
     UninstallProgressForm.ProgressBar.Visible := False;
     UninstallProgressForm.CancelButton.Enabled := True;
+    UninstallProgressForm.CancelButton.ModalResult := mrNone;
     UninstallProgressForm.CancelButton.OnClick := @GiveUpClick;
   end;
   Problem := CloseTheApp(Status, UninstallSilent);

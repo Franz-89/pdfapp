@@ -32,6 +32,9 @@ function Check($condition, $what) {
     Write-Host "ok: $what"
 }
 
+# Nothing of the machine's in the pictures.
+(New-Object -ComObject Shell.Application).MinimizeAll()
+
 $script:number = 0
 function Take($what) {
     Start-Sleep -Milliseconds 700
@@ -125,6 +128,14 @@ function Use-App($id) {
     $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Set-AppWindow($state) {
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $byClass = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ClassNameProperty, $windowClass)
+    $window = $root.FindFirst('Children', $byClass)
+    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState($state)
+}
+
 function Start-Work($language) {
     New-LongPdf "$work\long.pdf" 3000
     Start-Process "$installed\$name-desktop.exe" -ArgumentList "--lang $language `"$work\long.pdf`""
@@ -190,6 +201,10 @@ foreach ($language in 'en', 'it') {
     Take "waits-with-the-question-$language"
     Check (Test-Question) 'the app asks'
     Start-Sleep -Seconds 20
+    # The wizard itself, with the app out of the way for a moment.
+    Set-AppWindow 'Minimized'
+    Take "wizard-waiting-$language"
+    Set-AppWindow 'Normal'
     Check (Has-Text { Get-SetupElements } $(if ($language -eq 'en') { '*is still open*' } else { '*ancora aperto*' })) 'still waiting after 20 s'
     Press { Get-SetupElements } $cancel
     Start-Sleep -Seconds 2
