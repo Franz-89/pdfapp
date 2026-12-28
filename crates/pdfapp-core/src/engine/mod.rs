@@ -47,8 +47,8 @@ impl EngineConfig {
         }
     }
 
-    /// With the worker that is in the same folder as this program, or, for a program in a `bin`
-    /// folder of its own, in the folder above.
+    /// With the worker that is in the same folder as this program, or in that where the app
+    /// keeps it when the command line has a folder of its own.
     pub fn beside_this_program() -> Result<EngineConfig, PdfError> {
         let unavailable = |detail: String| PdfError::new(ErrorCode::WorkerUnavailable, detail);
         let program = std::env::current_exe().map_err(|e| unavailable(e.to_string()))?;
@@ -58,17 +58,24 @@ impl EngineConfig {
     }
 }
 
-/// Where the worker of a program is. On Windows the installer puts the command line alone in a
-/// `bin` folder, so that adding it to the PATH does not expose the other programs and libraries.
+/// Where the worker of a program is: beside it, except where an app keeps its command line alone.
+/// In a Mac app it cannot be beside the window, whose name differs from its own only in the case.
+/// On Windows the installer puts it in `bin`, the only folder it adds to the PATH, so that the
+/// other programs and libraries are not exposed.
 fn worker_beside(program: &Path) -> PathBuf {
     let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
     let beside = program.with_file_name(&name);
-    let above = program
-        .parent()
-        .filter(|folder| folder.ends_with("bin"))
-        .and_then(Path::parent);
-    match above {
-        Some(above) if !beside.is_file() => above.join(name),
+    let folder = program.parent();
+    let above = folder.and_then(Path::parent);
+    let elsewhere = match (folder, above) {
+        (Some(folder), Some(above)) if folder.ends_with("Contents/Helpers") => {
+            Some(above.join("MacOS").join(&name))
+        }
+        (Some(folder), Some(above)) if folder.ends_with("bin") => Some(above.join(&name)),
+        _ => None,
+    };
+    match elsewhere {
+        Some(elsewhere) if !beside.is_file() => elsewhere,
         _ => beside,
     }
 }
@@ -214,5 +221,20 @@ mod tests {
         assert_eq!(worker_beside(&program), bin.join(&worker));
         let other = folder.path().join("cli");
         assert_eq!(worker_beside(&other), folder.path().join(&worker));
+    }
+
+    #[test]
+    fn the_worker_of_the_command_line_inside_a_mac_app_is_that_of_the_app() {
+        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+        let of = |program: &str| worker_beside(Path::new(program));
+        assert_eq!(
+            of("/x/a.app/Contents/Helpers/cli"),
+            Path::new("/x/a.app/Contents/MacOS").join(&worker)
+        );
+        assert_eq!(
+            of("/x/a.app/Contents/MacOS/app"),
+            Path::new("/x/a.app/Contents/MacOS").join(&worker)
+        );
+        assert_eq!(of("/x/Helpers/cli"), Path::new("/x/Helpers").join(&worker));
     }
 }

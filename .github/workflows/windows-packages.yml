@@ -17,6 +17,7 @@ on:
       - 'crates/pdfapp-core/src/engine/mod.rs'
       - 'crates/pdfapp-engine/src/render.rs'
       - 'xtask/src/windows_package.rs'
+      - 'xtask/src/cli_archive.rs'
       - 'xtask/src/windows_imports.rs'
       - 'xtask/src/licenses.rs'
       - 'xtask/src/pdfium.rs'

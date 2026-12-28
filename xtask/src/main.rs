@@ -2,6 +2,7 @@
 
 mod bench;
 mod check;
+mod cli_archive;
 mod corpus;
 mod corpus_test;
 mod inputs;
@@ -29,6 +30,7 @@ Chores:
   corpus-test    Run every tool over the corpus and check the results
   bench          Measure the speed targets
   licenses       Collect the license texts of what the command line and the worker contain
+  cli-archive    Make the archive with the command line alone, for this system, in target/dist
   windows-package
                  Build the installer and the zip for this processor. Only on Windows, with
                  Inno Setup: ISCC names its compiler when it is not in the usual place";
@@ -41,6 +43,7 @@ fn main() -> ExitCode {
         ["corpus"] => corpus::fetch(),
         ["corpus-test", ..] => corpus_test::run(&args[1..]),
         ["bench", ..] => bench::run(&args[1..]),
+        ["cli-archive"] => cli_archive::make(),
         ["licenses"] => licenses::collect(None, licenses::Programs::CommandLine),
         ["licenses", folder] => {
             licenses::collect(Some(Path::new(folder)), licenses::Programs::CommandLine)

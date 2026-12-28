@@ -12,7 +12,7 @@ use std::process::Command;
 
 use pdfapp_core::{APP_NAME, Lang, texts};
 
-use crate::{corpus, licenses, pdfium, windows_imports, worker};
+use crate::{cli_archive, corpus, licenses, pdfium, windows_imports, worker};
 
 #[path = "../../windows/src/identity.rs"]
 mod identity;
@@ -57,6 +57,16 @@ pub fn make() -> Result<(), String> {
         let file = fs::read(to).map_err(|e| format!("{}: {e}", to.display()))?;
         let names = windows_imports::check(&file).map_err(|e| format!("{}: {e}", to.display()))?;
         println!("{} imports {}", to.display(), names.join(" "));
+        // PDFium is not built here.
+        let private = cli_archive::private_folders();
+        if let Some(place) = cli_archive::tells(&file, &private)
+            && to.extension().is_some_and(|kind| kind == "exe")
+        {
+            return Err(format!(
+                "{} tells where it was built: {place}",
+                to.display()
+            ));
+        }
     }
     licenses::collect(Some(&stage.join("licenses")), licenses::Programs::Windows)?;
     let license = corpus::root().join("LICENSE");
@@ -111,16 +121,19 @@ fn compiler() -> Result<PathBuf, String> {
 
 /// Builds the three programs and says where they are.
 fn build(target: &Path) -> Result<PathBuf, String> {
-    // The same settings as in `.cargo/config.toml`: the C runtime inside the programs.
     let triple = format!("{ARCH}-pc-windows-msvc");
-    run(Command::new(env!("CARGO"))
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo
         .current_dir(corpus::root())
         .args(["build", "--release", "--locked"])
         .args(["--package", "pdfapp-windows"])
         .args(["--package", "pdfapp-cli", "--package", "pdfapp-worker"])
         .args(["--target", &triple])
         .arg("--target-dir")
-        .arg(target))?;
+        .arg(target);
+    // Also sets the C runtime inside the programs, as `.cargo/config.toml` does.
+    cli_archive::hide_build_paths(&mut cargo);
+    run(&mut cargo)?;
     Ok(target.join(triple).join("release"))
 }
 
