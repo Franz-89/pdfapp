@@ -48,9 +48,17 @@ only an administrator can write there, it shows the command to copy and run in T
 never asks for your password. The same menu item removes it. It does not touch a `pdfapp` that
 something else put there.
 
-**With the Windows installer.** <!-- installer: how the command line is installed -->
+**With the Flatpak** (the Linux app package, x86_64 and ARM64; CONTRIBUTING.md says how to get
+one). The command is in the package as `pdfapp-cli`, because `pdfapp` is the app. It takes paths
+from the folder it is started in and writes the results beside the originals. The alias, in
+`~/.bashrc`, gives it the usual name:
 
-**With the Flatpak.** <!-- flatpak: how the command line is run -->
+```sh
+flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
+alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'
+```
+
+The package has a `/tmp` of its own: files in the `/tmp` of the system cannot be reached.
 
 **With the archive of the command line alone**, `pdfapp-cli-<version>-<system>-<processor>`
 (`.tar.gz` for macOS and Linux, `.zip` for Windows). There are no releases to download yet: the
@@ -64,6 +72,7 @@ worker and PDFium beside it.
 
   ```sh
   xattr -dr com.apple.quarantine pdfapp-cli-0.1.0-macos-universal
+  sudo mkdir -p /usr/local/bin
   sudo ln -s "$PWD/pdfapp-cli-0.1.0-macos-universal/pdfapp" /usr/local/bin/pdfapp
   ```
 
@@ -71,6 +80,7 @@ worker and PDFium beside it.
   newer). `~/.local/bin` must be in your `PATH`:
 
   ```sh
+  mkdir -p ~/.local/bin
   ln -s "$PWD/pdfapp-cli-0.1.0-linux-x86_64/pdfapp" ~/.local/bin/pdfapp
   ```
 
@@ -84,7 +94,7 @@ worker and PDFium beside it.
 pdfapp merge cover.pdf report.pdf photo.jpg          # one PDF, in this order
 pdfapp split --mode every --every 10 book.pdf        # files of ten pages each
 pdfapp organize --pages "3, 1-2r90" document.pdf     # page 3 first, then 1 and 2 turned
-pdfapp compress --level strong --output small *.pdf  # all of them, into a folder that exists
+pdfapp compress --level strong --output small -- *.pdf # all of them, into a folder that exists
 pdfapp protect contract.pdf                          # asks for the new password, twice
 pdfapp rotate --angle 180 -- -draft.pdf              # a name that starts with a hyphen
 ```
@@ -96,12 +106,14 @@ In a script:
 printf '%s\n' "$PASSWORD" | pdfapp unlock --password-stdin locked.pdf
 
 # The outcome of each file for another program; here with jq.
-pdfapp compress --json *.pdf | jq -r '.files[] | select(.error == null) | .outputs[]'
+pdfapp compress --json -- *.pdf | jq -r '.files[] | select(.error == null) | .outputs[]'
 
 # The exit code says how it went.
 if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
 ```
 
+- With `*`, write `--` first: a file whose name starts with `-` would be taken for an option. The
+  program refuses such a name without it.
 - `pdfapp --help` lists the tools, `pdfapp compress --help` the options of one.
 - A result is a new file next to the original, or in the folder given with `--output`.
 - `--json` prints the outcome of each file, with the codes of errors and notices.

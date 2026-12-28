@@ -158,7 +158,7 @@ the license texts to give out with the command line, and stops when one is missi
 
 `cargo xtask cli-archive` makes the archive with the command line for the system it runs on, and
 `python3 xtask/cli_smoke.py <unpacked folder>` uses it. The "Command line archives" workflow does
-both for every system, only when what goes into the archives changes.
+both for every system, on pull requests that touch the packaging and on the branches they go into.
 
 ## Rules
 
