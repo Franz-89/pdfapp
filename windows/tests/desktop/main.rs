@@ -343,6 +343,7 @@ fn a_screen_reader_chooses_from_a_list() {
     app.find(UIA_ListItemControlTypeId, name(ToolId::Protect))
         .select();
     heard(&app, "Picked(#live.combo, 3)");
+    combo.collapse();
     another_event();
     assert_eq!(combo.value(), name(ToolId::Protect));
 

@@ -573,6 +573,11 @@ impl Found {
         unsafe { pattern.Expand() }.unwrap();
     }
 
+    pub fn collapse(&self) {
+        let pattern: IUIAutomationExpandCollapsePattern = self.pattern(UIA_ExpandCollapsePatternId);
+        unsafe { pattern.Collapse() }.unwrap();
+    }
+
     pub fn set_value(&self, value: &str) {
         let pattern: IUIAutomationValuePattern = self.pattern(UIA_ValuePatternId);
         unsafe { pattern.SetValue(&BSTR::from(value)) }.unwrap();
