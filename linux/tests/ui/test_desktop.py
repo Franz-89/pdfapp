@@ -137,12 +137,23 @@ class Desktop(Case):
         app.result()
         app.click("app.menu.reveal")
         new = (self.folder / "a-rotated.pdf").as_uri()
-        wait("the file manager", lambda: self.calls("ShowItems"))
-        [[shown, leave]] = self.calls("ShowItems")
-        self.assertEqual(shown, [new])
-        self.assertTrue(leave, "the file manager would stay behind this window")
+        wait("the file manager", lambda: self.calls("ShowItems") == [[[new]]])
         app.click("app.menu.open")
         wait("the other program", lambda: self.calls("OpenFile"))
+        self.assertQuiet(app)
+
+    def test_the_session_does_not_end_in_the_middle_of_a_job(self):
+        app = self.open_with_portals(self.make("heavy", "a.pdf", 400))
+        app.settle("a.pdf")
+        app.choose("compress")
+        self.assertEqual(self.calls("Inhibit"), [])
+        app.start("compress")
+        wait("the session to be held", lambda: self.calls("Inhibit"))
+        # 1 is the end of the session.
+        self.assertEqual(self.calls("Inhibit"), [[1, app.text("tool.compress.name")]])
+        self.assertEqual(self.calls("Close"), [])
+        app.click("app.action.stop")
+        wait("the session to be let go", lambda: self.calls("Close"))
         self.assertQuiet(app)
 
     def test_a_folder_for_the_results(self):
