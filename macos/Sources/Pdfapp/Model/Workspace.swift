@@ -24,6 +24,10 @@ final class Workspace {
         static let options = Change(rawValue: 8)
         static let progress = Change(rawValue: 16)
         static let tools = Change(rawValue: 32)
+        /// The pages in the grid, or which of them are chosen.
+        static let pages = Change(rawValue: 64)
+        /// Which pages of the grid are selected.
+        static let pageSelection = Change(rawValue: 128)
     }
 
     /// Something to know before starting.
@@ -52,6 +56,8 @@ final class Workspace {
     private var job: RunningJob?
     private var outcomes: [Outcome] = []
     private var isStopping = false
+    /// The same, for the work done before the job, away from the main thread.
+    private var stopping = Flag()
     /// Tells the events of this job from late ones of another.
     private var run = 0
 
@@ -63,7 +69,10 @@ final class Workspace {
 
     func observe(_ observer: @escaping (Change) -> Void) { observers.append(observer) }
 
-    private func changed(_ change: Change) { observers.forEach { $0(change) } }
+    private func changed(_ change: Change) {
+        if !change.isDisjoint(with: [.stage, .files, .details, .options]) { updatePages() }
+        observers.forEach { $0(change) }
+    }
 
     /// The files on the desk: the results take the place of the originals.
     var shown: [DocumentItem] { stage == .results ? results : files }
@@ -128,6 +137,7 @@ final class Workspace {
         let new = Set(created)
         files = results.filter { new.contains($0.url) }
         undo.removeAllActions()
+        dropArranged()
         results = []
         summary = nil
         tool = nil
@@ -144,12 +154,156 @@ final class Workspace {
         if stage == .options { goBack() }
     }
 
+    // MARK: Single pages
+
+    /// The pages being put together. It stays when going back to the tools or to the results, to go on from
+    /// there.
+    private var arranged: (editor: PageEditor, files: [UUID])?
+
+    /// The document being put together, while a tool that does it is chosen and every file can be read.
+    private(set) var pageEditor: PageEditor?
+
+    /// The pages of the only document there is, while a tool that takes a range of pages is chosen.
+    private(set) var pageChooser: PageChooser?
+
+    /// Files are being opened, to take their pages.
+    private(set) var isInserting = false
+    /// What was added meanwhile, and before which page.
+    private var toInsert: [(urls: [URL], next: Int?)] = []
+
+    private func updatePages() {
+        // During the job the pages stay as they are, to be looked at.
+        guard stage != .running, !isReopening else { return }
+        guard stage == .options, let tool, let form else {
+            pageEditor = nil
+            pageChooser = nil
+            return
+        }
+        let readable = files.filter { $0.pageCount != nil }
+        let isSettled = !readable.isEmpty && !isChecking && lockedFiles.isEmpty
+        let list = tool.options.first { $0.kind == .pageList }
+
+        if let list, isSettled {
+            let ids = readable.map(\.id)
+            if arranged?.files != ids {
+                dropArranged()
+                let editor = PageEditor(sources: readable)
+                editor.onChange = { [weak self] _ in self?.pagesChanged() }
+                arranged = (editor, ids)
+            }
+            pageEditor = arranged?.editor
+            if let pageEditor {
+                // This is not the person changing an option: what they were told still holds.
+                let failure = startFailure
+                form.set(list.key, .pages(pages: pageEditor.request.pages))
+                startFailure = failure
+            }
+        } else {
+            pageEditor = nil
+        }
+
+        if list == nil, isSettled, files.count == 1 {
+            if pageChooser?.item !== files[0] || pageChooser?.form !== form || pageChooser?.count != files[0].pageCount {
+                pageChooser = PageChooser(item: files[0], form: form)
+            } else {
+                pageChooser?.refresh()
+            }
+        } else {
+            pageChooser = nil
+        }
+    }
+
+    /// The grid tells which commands make sense now.
+    func pageSelectionChanged() { changed(.pageSelection) }
+
+    private func pagesChanged() {
+        startFailure = nil
+        changed([.pages, .options])
+    }
+
+    /// Asks for the password of a file whose pages are wanted. Without it the file is left out.
+    var onLocked: ((DocumentItem, @escaping @MainActor (Bool) -> Void) -> Void)?
+
+    /// Puts all the pages of some PDFs and images among those in the grid.
+    private func insertPages(of urls: [URL], at position: Int?) {
+        guard let editor = pageEditor else { return }
+        // The place is remembered by the page that follows: other pages may move before these are ready.
+        let next = position.flatMap { editor.pages.indices.contains($0) ? editor.pages[$0].id : nil }
+        toInsert.append((urls, next))
+        if !isInserting { insertNext() }
+    }
+
+    private func insertNext() {
+        guard let editor = pageEditor, !toInsert.isEmpty else { return toInsert.removeAll() }
+        let (urls, next) = toInsert.removeFirst()
+        let service = service
+        isInserting = true
+        changed(.options)
+        let accepted = urls.filter(canAdd)
+        if accepted.count < urls.count { onSkipped?(counted("app.skipped", urls.count - accepted.count)) }
+        executor.background({
+            accepted.map { url in
+                Result {
+                    guard url.pathExtension.lowercased() != "pdf" else { return (url, nil as PrivateFolder?) }
+                    let page = try Photos.page(from: url, with: service)
+                    return (page.url, page.folder)
+                }
+            }
+        }) { [weak self] result in
+            var items: [DocumentItem] = []
+            for (original, made) in zip(accepted, (try? result.get()) ?? []) {
+                switch made {
+                case .success((let url, let folder)):
+                    items.append(DocumentItem(url: url, origin: folder == nil ? nil : original, folder: folder))
+                case .failure(let error):
+                    self?.onSkipped?("\(original.lastPathComponent): \(error.failure.message)")
+                }
+            }
+            self?.admit(items[...], ready: []) { ready in
+                guard let self else { return }
+                self.isInserting = false
+                // Meanwhile another tool may have been chosen.
+                if self.pageEditor === editor {
+                    editor.insert(ready, at: next.flatMap { id in editor.pages.firstIndex { $0.id == id } })
+                }
+                self.changed([.pages, .options])
+                self.insertNext()
+            }
+        }
+    }
+
+    /// Opens some files one after the other, asking for the passwords that are needed.
+    private func admit(
+        _ items: ArraySlice<DocumentItem>, ready: [DocumentItem],
+        then done: @escaping @MainActor ([DocumentItem]) -> Void
+    ) {
+        guard let item = items.first else { return done(ready) }
+        let rest = items.dropFirst()
+        open(item) { [weak self] in
+            guard let self else { return }
+            switch item.state {
+            case .locked:
+                guard let onLocked = self.onLocked else { return self.admit(rest, ready: ready, then: done) }
+                onLocked(item) { isUnlocked in
+                    self.admit(rest, ready: isUnlocked ? ready + [item] : ready, then: done)
+                }
+            case .failed(let failure):
+                self.onSkipped?("\(item.name): \(failure.message)")
+                self.admit(rest, ready: ready, then: done)
+            default:
+                self.admit(rest, ready: ready + [item], then: done)
+            }
+        }
+    }
+
     // MARK: Files
 
     /// Called when some files cannot be added, with what to say.
     var onSkipped: ((String) -> Void)?
 
     func canAdd(_ url: URL) -> Bool {
+        // Among the pages of a document there can be images too.
+        if pageEditor != nil { return Catalogue.tools.contains { $0.accepts(url) } }
         if let tool, stage == .options { return tool.accepts(url) }
         return Catalogue.tools.contains { $0.accepts(url) }
     }
@@ -174,6 +328,7 @@ final class Workspace {
 
     private func insert(_ urls: [URL], at position: Int?) {
         guard stage != .running else { return }
+        if pageEditor != nil { return insertPages(of: urls, at: position) }
         if stage == .results { startOver(for: urls) }
 
         // The same file twice makes sense only when putting files together.
@@ -197,6 +352,7 @@ final class Workspace {
     private func startOver(for urls: [URL]) {
         files = []
         undo.removeAllActions()
+        dropArranged()
         results = []
         summary = nil
         if let tool, urls.contains(where: tool.accepts) {
@@ -211,25 +367,43 @@ final class Workspace {
 
     func remove(_ ids: Set<UUID>) {
         guard stage == .tools || stage == .options, !ids.isEmpty else { return }
-        release(files.filter { ids.contains($0.id) })
         arrange(files.filter { !ids.contains($0.id) }, action: text("app.action.remove"))
     }
 
     // MARK: Undo
 
     /// Undoes what is done to the files on the desk: adding, removing, changing the order.
-    let undo = UndoManager()
+    let undo = UndoManager.oneChangeAtATime()
 
     /// Every change to the files that can be undone goes through here.
     private func arrange(_ next: [DocumentItem], action: String) {
         let previous = files
-        undo.registerUndo(withTarget: self) { workspace in
-            MainActor.assumeIsolated { workspace.bringBack(previous, action: action) }
-        }
-        undo.setActionName(action)
+        undo.register(action, on: self) { $0.bringBack(previous, action: action) }
+        let staying = Set(next.map(\.id))
+        // The pages put together from a file go away with it.
+        if let arranged, !staying.isSuperset(of: arranged.files) { dropArranged() }
+        forget(files.filter { !staying.contains($0.id) })
         files = next
         startFailure = nil
         changed([.files, .tools, .options])
+    }
+
+    /// The files that leave are kept to be able to undo, but not their passwords: if they come back, they are
+    /// asked for again.
+    private func forget(_ items: [DocumentItem]) {
+        guard !items.isEmpty else { return }
+        release(items)
+        for item in items where item.password != nil {
+            item.password = nil
+            item.state = .locked
+        }
+    }
+
+    /// Lets go of the document being put together, and of the files that were only part of it.
+    private func dropArranged() {
+        guard let old = arranged else { return }
+        arranged = nil
+        forget(old.editor.sources.filter { !old.files.contains($0.id) })
     }
 
     private func bringBack(_ previous: [DocumentItem], action: String) {
@@ -245,7 +419,7 @@ final class Workspace {
     }
 
     /// The window is closing.
-    func close() { release(files + results) }
+    func close() { release(files + results + (arranged?.editor.sources ?? [])) }
 
     /// Moves some files, together and in their order, before the one that is now at `position`.
     func move(_ ids: Set<UUID>, to position: Int) {
@@ -272,20 +446,66 @@ final class Workspace {
 
     /// Opens the file to know what it is.
     private func check(_ item: DocumentItem) {
+        open(item) { [weak self] in self?.detailsChanged() }
+    }
+
+    private func open(_ item: DocumentItem, then done: @escaping @MainActor () -> Void) {
         let (service, source, url) = (service, item.source, item.url)
         let isImage = item.isImage
-        executor.background({ () throws -> DocumentItem.State in
-            isImage ? .ofImage(at: url) : .pdf(try service.inspect(source))
-        }) { [weak self] result in
-            switch result {
+        executor.background({
+            // Before reading: a change during the reading must be noticed later.
+            let stamp = FileStamp(url)
+            let state = Result { () throws -> DocumentItem.State in
+                isImage ? .ofImage(at: url) : .pdf(try service.inspect(source))
+            }
+            return (state, stamp)
+        }) { result in
+            guard case .success(let (state, stamp)) = result else { return }
+            item.stamp = stamp
+            switch state {
             case .success(let state): item.state = state
             case .failure(let error):
                 let failure = error.failure
                 let isLocked = failure.kind == .passwordRequired || failure.kind == .wrongPassword
                 item.state = isLocked ? .locked : .failed(failure)
             }
-            self?.detailsChanged()
+            done()
         }
+    }
+
+    /// Some files are being opened again, because they have changed.
+    private(set) var isReopening = false
+
+    /// Opens again files that another program has changed: what is on the desk is no longer what they are.
+    private func reopen(_ items: [DocumentItem]) {
+        isReopening = true
+        startFailure =
+            items.count == 1
+            ? text("app.changed.one", items[0].name) : text("app.changed.many", items.count.formatted())
+        let service = service
+        let paths = items.map(\.url.path)
+        let counts = items.map(\.pageCount)
+        // The engine may still have the old one open.
+        executor.background({ paths.forEach(service.release) }) { [weak self] _ in
+            var left = items.count
+            for item in items {
+                self?.open(item) {
+                    item.version += 1
+                    left -= 1
+                    if left == 0 { self?.reopened(items, hadPages: counts) }
+                }
+            }
+        }
+    }
+
+    private func reopened(_ items: [DocumentItem], hadPages counts: [Int?]) {
+        isReopening = false
+        let isDifferent = zip(items, counts).contains { $0.pageCount != $1 }
+        if isDifferent, let editor = arranged?.editor {
+            if editor.edits.isChanged { startFailure = [startFailure, text("app.changed.pages")].compactMap { $0 }.joined(separator: " ") }
+            dropArranged()
+        }
+        changed([.files, .details, .options, .pages])
     }
 
     // MARK: Passwords
@@ -343,13 +563,17 @@ final class Workspace {
         guard let tool else { return nil }
         if files.isEmpty { return text("app.needs.files") }
         if files.count < tool.minFiles { return text("error.too-few-files", tool.minFiles.formatted()) }
+        if let pageEditor {
+            if pageEditor.pages.isEmpty { return text("app.pages.none") }
+            if !pageEditor.isWorthSaving { return text("app.pages.unchanged") }
+        }
         if let max = tool.maxFiles, files.count > max { return text("error.too-many-files", max.formatted()) }
         return nil
     }
 
     var canRun: Bool {
         guard stage == .options, let form else { return false }
-        return whatIsMissing == nil && !isChecking && form.isReady(pageCount: onlyPageCount)
+        return whatIsMissing == nil && !isChecking && !isInserting && !isReopening && form.isReady(pageCount: onlyPageCount)
     }
 
     var advice: [Advice] {
@@ -359,7 +583,7 @@ final class Workspace {
         if locked > 0 {
             advice.append(Advice(kind: .locked, message: counted("app.advice.locked", locked)))
         }
-        let documents = files.compactMap(\.document)
+        let documents = jobFiles.compactMap(\.document)
         let damaged = documents.filter(\.damaged).count
         if damaged > 0, tool.id != "repair" {
             advice.append(Advice(kind: .damaged, message: counted("app.advice.damaged", damaged)))
@@ -385,14 +609,26 @@ final class Workspace {
 
     // MARK: The job
 
+    /// The files the job works on: with single pages, only those they come from.
+    private var jobFiles: [DocumentItem] { pageEditor?.request.files ?? files }
+    private var filesOfJob: [DocumentItem] = []
+
     /// Starts the job. The locked files must have been dealt with before.
     func start() {
         guard canRun, let tool, let form else { return }
         let values = form.request
         preferences.remember(values, for: tool)
+        let files = jobFiles
+        filesOfJob = files
         let destination = preferences.destination
-        let request = JobRequest(
-            tool: tool.id, files: files.map(\.source), options: values, destination: destination?.path)
+        // The converted photos are in a temporary folder: next to them is not where the results go.
+        let first = files[0].origin ?? files[0].url
+        let isTemporary = files[0].origin != nil || Photos.needsConversion(first)
+        let folder = destination ?? (isTemporary ? first.deletingLastPathComponent() : nil)
+        let sources = files.map(\.source)
+        let opened = files.map { (url: $0.url, stamp: $0.stamp) }
+        let stopping = Flag()
+        self.stopping = stopping
 
         undo.removeAllActions()
         run += 1
@@ -412,6 +648,17 @@ final class Workspace {
         }
         executor.background({ () throws -> RunningJob in
             if let destination, !destination.isFolder { throw MissingDestination(folder: destination) }
+            // One that is no longer there is a mistake that the engine tells about.
+            let changed = opened.indices.filter { index in
+                guard let before = opened[index].stamp, let now = FileStamp(opened[index].url) else { return false }
+                return before != now
+            }
+            if !changed.isEmpty { throw ChangedFiles(places: changed) }
+            let prepared = try Photos.prepare(sources, isStopped: { stopping.isSet })
+            if stopping.isSet { throw StoppedEarly() }
+            relay.prepared = prepared
+            let request = JobRequest(
+                tool: tool.id, files: prepared.files, options: values, destination: folder?.path)
             return try service.submit(request, listener: relay)
         }) { [weak self] result in
             guard let self, self.run == run, self.stage == .running else { return }
@@ -420,7 +667,12 @@ final class Workspace {
                 self.job = job
                 if self.isStopping { job.cancel() }
             case .failure(let error):
-                self.startFailure = (error as? MissingDestination)?.message ?? error.failure.message
+                if let changed = error as? ChangedFiles {
+                    self.stage = .options
+                    self.reopen(changed.places.map { files[$0] })
+                } else if !(error is StoppedEarly) {
+                    self.startFailure = (error as? MissingDestination)?.message ?? error.failure.message
+                }
                 self.stage = .options
                 self.changed([.stage, .options])
                 self.jobEnded()
@@ -432,6 +684,7 @@ final class Workspace {
     func stop() {
         guard stage == .running, !isStopping else { return }
         isStopping = true
+        stopping.set()
         job?.cancel()
         changed(.progress)
     }
@@ -484,6 +737,7 @@ final class Workspace {
             changed([.stage, .options])
             return
         }
+        let files = filesOfJob
         // They arrive as they end: tell them in the order of the files.
         let places = Dictionary(files.enumerated().map { ($1.url.path, $0) }, uniquingKeysWith: min)
         outcomes.sort { places[$0.inputs.first ?? ""] ?? 0 < places[$1.inputs.first ?? ""] ?? 0 }
@@ -505,11 +759,29 @@ final class Workspace {
             }
         }
         // Nothing new, or a result of all the files that could not be made: they are all still to be used.
-        if summary.created.isEmpty { results = files }
+        if summary.created.isEmpty { results = self.files }
         stage = .results
         changed([.stage, .files])
         results.filter { $0.state == .checking }.forEach(check)
     }
+}
+
+/// Some files are no longer those that were opened.
+private struct ChangedFiles: Error {
+    /// Which of the files of the job.
+    let places: [Int]
+}
+
+/// The person changed their mind while the photos were being converted.
+private struct StoppedEarly: Error {}
+
+/// Something that can be said once, from any thread.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 /// The folder chosen for the results is not there.
@@ -528,12 +800,24 @@ private final class Relay: JobListener, @unchecked Sendable {
     }
 
     private let send: (Event) -> Void
+    /// Set before the job starts. It holds the converted photos until the end.
+    var prepared: Photos.Prepared?
 
     init(send: @escaping (Event) -> Void) { self.send = send }
 
     func progress(done: UInt32, total: UInt32) { send(.progress(done: done, total: total)) }
-    func fileDone(outcome: Outcome) { send(.file(outcome)) }
-    func finished(cancelled: Bool) { send(.finished(cancelled: cancelled)) }
+
+    func fileDone(outcome: Outcome) {
+        var told = outcome
+        // People know the photo, not the file made from it.
+        told.inputs = outcome.inputs.map { prepared?.originals[$0] ?? $0 }
+        send(.file(told))
+    }
+
+    func finished(cancelled: Bool) {
+        prepared = nil
+        send(.finished(cancelled: cancelled))
+    }
 }
 
 extension Workspace {

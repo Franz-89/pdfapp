@@ -67,7 +67,7 @@ final class DeskGridTests: XCTestCase {
 }
 
 /// A drag from Finder, as the window sees it.
-private final class FakeDrag: NSObject, NSDraggingInfo {
+final class FakeDrag: NSObject, NSDraggingInfo {
     let draggingPasteboard = NSPasteboard(name: .init(UUID().uuidString))
     var draggingDestinationWindow: NSWindow?
     var draggingSourceOperationMask: NSDragOperation = .copy

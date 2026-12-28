@@ -308,6 +308,30 @@ pub fn read_page_ranges(
     .map_err(thrown(language.into()))
 }
 
+/// Pages next to each other, from 0, both ends included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PageSpan {
+    pub first: u32,
+    pub last: u32,
+}
+
+/// Like [`read_page_ranges`], but keeps apart what the commas separate.
+#[uniffi::export]
+pub fn read_page_groups(
+    language: Language,
+    text: String,
+    page_count: u32,
+) -> Result<Vec<PageSpan>, CoreError> {
+    let groups = core::pages::parse_groups(&text, page_count).map_err(thrown(language.into()))?;
+    Ok(groups
+        .into_iter()
+        .map(|group| PageSpan {
+            first: *group.start(),
+            last: *group.end(),
+        })
+        .collect())
+}
+
 /// The pages of a new document written as `3, 1-2r90, 2:1`.
 #[uniffi::export]
 pub fn read_page_list(language: Language, text: String) -> Result<Vec<PageRef>, CoreError> {

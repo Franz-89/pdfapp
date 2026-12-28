@@ -11,6 +11,7 @@ final class PanelController: NSViewController {
     private let workspace: Workspace
     private let drop: DropHandler
     private let tools: ToolListController
+    private let grid: PageGridController
     private var current: NSViewController?
     private var shown: Workspace.Stage?
     private var waiting: DispatchWorkItem?
@@ -19,8 +20,9 @@ final class PanelController: NSViewController {
     var onStart: (() -> Void)?
     var onUnlock: (() -> Void)?
 
-    init(workspace: Workspace, drop: DropHandler) {
+    init(workspace: Workspace, drop: DropHandler, grid: PageGridController) {
         self.workspace = workspace
+        self.grid = grid
         self.drop = drop
         tools = ToolListController(workspace: workspace)
         super.init(nibName: nil, bundle: nil)
@@ -67,7 +69,7 @@ final class PanelController: NSViewController {
         case .tools: next = tools
         case .options:
             next = OptionsController(
-                workspace: workspace, onStart: { [weak self] in self?.onStart?() },
+                workspace: workspace, grid: grid, onStart: { [weak self] in self?.onStart?() },
                 onUnlock: { [weak self] in self?.onUnlock?() })
         case .running: next = ProgressController(workspace: workspace)
         case .results: next = SummaryController(workspace: workspace)

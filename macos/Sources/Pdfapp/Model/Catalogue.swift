@@ -55,7 +55,8 @@ enum Catalogue {
 
 extension Tool {
     func accepts(_ url: URL) -> Bool {
-        toolAccepts(tool: id, path: url.path)
+        // The system turns these photos into JPEG before the engine sees them.
+        toolAccepts(tool: id, path: url.path) || (acceptsImages && Photos.needsConversion(url))
     }
 
     /// Whether the tool answers to what was typed in the search field: every word must be in its name or
