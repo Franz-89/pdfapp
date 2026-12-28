@@ -192,6 +192,14 @@ impl Previews {
         self.failed.contains(&Key { request, version })
     }
 
+    /// Whether the page could not be drawn in some size.
+    pub fn has_failed_at(&self, file: FileId, page: u32, version: u32) -> bool {
+        let mut requests = SIZES
+            .iter()
+            .map(|&pixels| PreviewRequest { file, page, pixels });
+        requests.any(|request| self.has_failed(request, version))
+    }
+
     pub fn has_news(&self) -> bool {
         !self.drawn.is_empty() || !self.not_drawn.is_empty()
     }

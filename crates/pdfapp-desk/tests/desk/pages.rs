@@ -59,6 +59,9 @@ fn the_job_gets_the_pages_and_only_the_files_they_come_from() {
     act(&mut bench, PageCommand::RotateLeft, &[0]);
     assert_eq!(bench.order(), "b1< b2 c1");
     assert_eq!(bench.desk.title().0, "2 files");
+    let selected = ids(&bench, &[1, 2]);
+    bench.desk.select_pages(selected.clone());
+    let set = bench.desk.page_set();
     bench.start();
     assert_eq!(input_names(&bench), ["b.pdf", "c.pdf"]);
     let page = |source, page, rotate| PageRef {
@@ -79,8 +82,10 @@ fn the_job_gets_the_pages_and_only_the_files_they_come_from() {
     assert_eq!(bench.desk.stage(), Stage::Results);
     assert!(!bench.desk.shows_pages());
 
-    // Going back finds the pages as they were, with their undo.
+    // Going back finds the pages as they were, with their undo and those selected.
     bench.desk.go_back();
+    assert_eq!(bench.desk.page_set(), set);
+    assert_eq!(bench.desk.pages_to_select(), selected);
     assert_eq!(bench.order(), "b1< b2 c1");
     bench.desk.undo();
     assert_eq!(bench.order(), "b1 b2 c1");
@@ -119,6 +124,35 @@ fn undo_selects_the_pages_that_come_back() {
 }
 
 #[test]
+fn pages_move_by_a_row_or_where_they_are_dropped() {
+    let mut bench = open(ToolId::Organize, &[("a.pdf", 6)]);
+    let place = |place: &str| Some(text("app.announce.position", &[place, "6"]));
+    let some = ids(&bench, &[0, 1]);
+    assert_eq!(bench.desk.shift_pages(&some, 3), place("4"));
+    assert_eq!(bench.order(), "a3 a4 a5 a1 a2 a6");
+    assert_eq!(bench.desk.pages_to_select(), some);
+    // Past the end they stop at the end.
+    assert_eq!(bench.desk.shift_pages(&some, 3), place("5"));
+    assert_eq!(bench.desk.shift_pages(&some, -3), place("2"));
+    assert_eq!(bench.order(), "a3 a1 a2 a4 a5 a6");
+    assert_eq!(bench.desk.move_pages(&some, 5), place("4"));
+    assert_eq!(bench.order(), "a3 a4 a5 a1 a2 a6");
+
+    bench.start();
+    assert_eq!(bench.desk.shift_pages(&some, 1), None, "not during a job");
+    assert_eq!(bench.desk.move_pages(&some, 0), None);
+}
+
+#[test]
+fn a_page_says_where_it_was() {
+    let mut bench = open(ToolId::Organize, &[("a.pdf", 1200)]);
+    act(&mut bench, PageCommand::Delete, &[0]);
+    let page = bench.desk.page(1198).unwrap();
+    assert_eq!(page.detail, Some(text("app.pages.was", &["1200"])));
+    assert!(page.label.ends_with(&text("app.pages.was", &["1,200"])));
+}
+
+#[test]
 fn pages_of_another_file_go_where_asked() {
     let mut bench = open(ToolId::Organize, &[("a.pdf", 3)]);
     let new = ("new.pdf".to_owned(), document(2));
@@ -128,6 +162,11 @@ fn pages_of_another_file_go_where_asked() {
     let new = ids(&bench, &[1, 2]);
     assert_eq!(bench.desk.pages_to_select(), new);
     assert_eq!(bench.desk.insert_position(&new), Some(3));
+    // Taken back, they are no longer selected either.
+    bench.desk.undo();
+    assert!(bench.desk.pages_to_select().is_empty());
+    bench.desk.redo();
+    assert_eq!(bench.desk.pages_to_select(), new);
     // The file is not one of those on the desk.
     assert_eq!(bench.names(), ["a.pdf"]);
     assert_eq!(bench.skipped().len(), 1);
@@ -441,21 +480,33 @@ fn cuts_are_shown_and_made() {
     });
     assert_eq!(bench.desk.page(3).unwrap().cut, could);
     assert_eq!(bench.desk.page(0).unwrap().cut, None);
-    bench.desk.choose_pages(|pages| pages.toggle_cut(3));
+    let words = |parts: &[String]| Some(parts.join(", "));
+    let page = |place: &str| text("app.pages.label", &[place]);
+    let said = bench.desk.toggle_cut(3);
+    assert_eq!(said, words(&[page("4"), text("app.pages.part", &["2"])]));
     assert_eq!(typed(&bench, "ranges"), "1-3, 4-6");
     assert_eq!(cuts(&bench), [4]);
     let fourth = bench.desk.page(3).unwrap();
     assert_eq!(fourth.detail, Some(text("app.pages.part", &["2"])));
-    act(&mut bench, PageCommand::Divide, &[4]);
+    let said = act(&mut bench, PageCommand::Divide, &[4]);
+    assert_eq!(
+        said,
+        words(&[text("app.pages.divide", &[]), "1 page".into()])
+    );
     assert_eq!(typed(&bench, "ranges"), "1-3, 4, 5, 6");
     bench.desk.type_option("ranges", "1-3");
     assert!(bench.desk.page(5).unwrap().is_left_out);
+    // Nothing to cut there, and it is said why.
+    let said = bench.desk.toggle_cut(5);
+    assert_eq!(said, words(&[page("6"), text("app.pages.left-out", &[])]));
+    assert_eq!(typed(&bench, "ranges"), "1-3");
 
     bench.desk.set_option("mode", "every");
     bench.desk.type_option("every", "4");
     assert_eq!(cuts(&bench), [5]);
     let fifth = bench.desk.page(4).unwrap().cut.unwrap();
     assert!(!fifth.can_change, "there is nothing to choose");
+    assert_eq!(bench.desk.toggle_cut(4), None);
     assert_eq!(bench.desk.pages_to_select().len(), 6);
 }
 

@@ -85,6 +85,7 @@ mod changes;
 mod desk;
 mod history;
 mod item;
+mod layout;
 mod options;
 mod pages;
 mod preferences;
@@ -99,9 +100,11 @@ pub use background::{Background, Wake};
 pub use catalogue::{ToolGroup, ToolView};
 pub use changes::{Changes, DeskEvent};
 pub use desk::{
-    Advice, AdviceKind, Cut, Desk, Destination, FileView, PageCommand, PageTile, PageView, Stage,
+    Advice, AdviceKind, Cut, Desk, Destination, FileView, PageCommand, PageSet, PageTile, PageView,
+    Stage,
 };
 pub use item::{FileId, FileState};
+pub use layout::{Gap, PageLayout, Place, gap};
 pub use options::{ChoiceView, OptionView, OptionsForm};
 pub use pages::{GridPage, PageChange, PageChooser, PageEditor, PageEdits, PageId, PageSelection};
 pub use preferences::Preferences;
