@@ -49,6 +49,32 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
 
+### The Linux app
+
+It is in `linux`, with its own Rust workspace, so that only those who work on it need GTK. It is built
+and tested on Fedora 45, which has the GTK and libadwaita it is written for. On another system, a Mac
+too, the same commands run in a container: it needs Docker and about 5 GB.
+
+```sh
+linux/tools/container.sh                    # everything CI does, in the container
+linux/tools/container.sh check.sh build ui  # some steps: build, lint, test, ui, release
+linux/tools/container.sh ui.sh shot --lang it --scheme dark --scale 2 --size 720x540
+(cd linux && cargo deny check licenses)     # this one needs no GTK
+```
+
+On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/tools/check.sh` and
+`linux/tools/ui.sh` directly.
+
+- The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and
+  drive it through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press,
+  read, wait with a deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita
+  fails them. `ui.sh test_window.py` runs one file.
+- Pictures of the window and what the app printed are left in `linux/shots`. Look at them.
+- The build puts `pdfapp-worker` and PDFium beside the app, where a package has them.
+  `PDFAPP_WORKER` names another worker.
+- `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to the first frame, and quits.
+- GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
+
 ### The Windows app
 
 `windows/` is part of the workspace. On the other systems it builds an empty program, and the tests of

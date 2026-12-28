@@ -6,6 +6,7 @@ on:
       - 'crates/**'
       - 'xtask/**'
       - 'macos/**'
+      - 'linux/**'
       - 'windows/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -143,6 +144,68 @@ jobs:
           path: macos/build/*.dmg
           retention-days: 7
 
+  linux-app:
+    name: Linux app (${{ matrix.os }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ${{ matrix.os }}
+    # Fedora has the GTK and libadwaita the app is written for. The same release and packages as
+    # linux/tools/Dockerfile.
+    container: fedora:45
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: System packages
+        run: dnf install -y --setopt=install_weak_deps=False $(grep -v '^#' linux/tools/packages.txt)
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-workspaces: |
+            .
+            linux
+          cache-key: linux-app
+
+      - uses: actions/cache@v6
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      - name: Build
+        id: build
+        run: linux/tools/check.sh build
+
+      - name: Format and lint
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: linux/tools/check.sh lint
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: linux/tools/check.sh test
+
+      - name: UI tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: linux/tools/check.sh ui
+
+      # Also prints how long the app takes to start, three times.
+      - name: Release build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: linux/tools/check.sh release
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-screenshots-${{ matrix.os }}
+          path: linux/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows-app:
     name: Windows app (${{ matrix.os }})
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
@@ -227,3 +290,6 @@ jobs:
 
       - name: Licenses of the Mac bridge
         run: cargo deny --manifest-path macos/ffi/Cargo.toml check licenses
+
+      - name: Licenses of the Linux app
+        run: cargo deny --manifest-path linux/Cargo.toml check licenses
