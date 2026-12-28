@@ -18,7 +18,7 @@ pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
             tagged: false,
         });
     }
-    let pdf = open::pdf(input)?;
+    let (pdf, bytes) = open::pdf_and_bytes(input)?;
     let Traits {
         signed,
         pdfa,
@@ -31,7 +31,7 @@ pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
             .collect(),
         encrypted: pdf.is_encrypted(),
         restricted: document::is_restricted(&pdf),
-        damaged: damage::is_damaged(input, &pdf),
+        damaged: damage::is_damaged(input, bytes.as_deref(), &pdf),
         signed,
         pdfa,
         tagged,

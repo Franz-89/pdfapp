@@ -27,21 +27,35 @@ pub fn file(input: &InputFile) -> Result<File, PdfError> {
 ///
 /// [`RunCx::open`]: crate::RunCx::open
 pub fn pdf(input: &InputFile) -> Result<QPdf, PdfError> {
-    let pdf = damaged_pdf(input)?;
+    pdf_and_bytes(input).map(|(pdf, _)| pdf)
+}
+
+/// Like [`pdf`], with the bytes when they were read here because qpdf could not. Whoever has
+/// something else to look for in the file uses them: read again, it may not be the same.
+pub(crate) fn pdf_and_bytes(input: &InputFile) -> Result<(QPdf, Option<Vec<u8>>), PdfError> {
+    let (pdf, bytes) = read(input)?;
     match pdf.get_num_pages() {
         Ok(0) => Err(PdfError::new(ErrorCode::EmptyPdf, "no pages")),
-        Ok(_) => Ok(pdf),
+        Ok(_) => Ok((pdf, bytes)),
         Err(error) => Err(qpdf_error(&error)),
     }
 }
 
 /// Like [`pdf`], but does not check that there are pages. For repairing.
 pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
+    read(input).map(|(pdf, _)| pdf)
+}
+
+fn read(input: &InputFile) -> Result<(QPdf, Option<Vec<u8>>), PdfError> {
+    let by_bytes = || {
+        let bytes = bytes(input)?;
+        Ok((from_memory(input, &bytes)?, Some(bytes)))
+    };
     if !has_pdf_header(file(input)?)? {
         return Err(PdfError::new(ErrorCode::NotAPdf, "no %PDF- header"));
     }
     let Some(path) = paths::for_qpdf(&input.path) else {
-        return from_memory(input, &bytes(input)?);
+        return by_bytes();
     };
     // An empty password is what qpdf tries by itself.
     let opened = with_password(input, wrong_for_qpdf, |password| match password {
@@ -49,8 +63,9 @@ pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
         None => QPdf::read(&path),
     });
     match opened {
-        Err(error) if is_refused(&error) => from_memory(input, &bytes(input)?),
-        opened => opened.map_err(|error| opening_error(input, &error)),
+        Err(error) if is_refused(&error) => by_bytes(),
+        Err(error) => Err(opening_error(input, &error)),
+        Ok(pdf) => Ok((pdf, None)),
     }
 }
 

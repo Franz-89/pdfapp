@@ -512,6 +512,71 @@ fn many_files_and_jobs_at_once() {
     assert_eq!(desk.names().len(), 30 * 4);
 }
 
+/// Pages could be missing without anybody noticing.
+#[test]
+fn a_file_that_changes_while_it_is_used_gives_no_result() {
+    let write = |path: &Path, text: &str| fs::write(path, text).unwrap();
+    type Change<'a> = (&'a str, &'a dyn Fn(&Path));
+    let changes: [Change; 5] = [
+        ("cut", &|path| write(path, "4")),
+        ("longer", &|path| write(path, "40 and more")),
+        ("as long as before", &|path| write(path, "41")),
+        ("another file", &|path| {
+            let other = path.with_file_name("other");
+            write(&other, "40");
+            fs::rename(other, path).unwrap();
+        }),
+        ("gone", &|path| fs::remove_file(path).unwrap()),
+    ];
+    for (tool, name) in [
+        (ToolId::Rotate, "waits.pdf"),
+        // Read by many workers, and one that fails because of it.
+        (ToolId::PdfToImages, "waits.pdf"),
+        (ToolId::Rotate, "waits-refused.pdf"),
+    ] {
+        for (what, change) in &changes {
+            let what = format!("{what}, {tool:?}, {name}");
+            let desk = Desk::new(&[name]);
+            let (handle, events) =
+                submit_and_wait_for_progress(&engine(4), desk.job(tool, &[name]));
+            change(&desk.at(name));
+            fs::write(desk.at("go-on"), "").unwrap();
+            handle.wait();
+            let outcome = events.iter().find_map(|event| match event {
+                JobEvent::File(outcome) => Some(outcome),
+                _ => None,
+            });
+            let outcome = outcome.unwrap();
+            let error = outcome.error.expect(&what);
+            let is_gone = !desk.at(name).exists();
+            if is_gone && name == "waits-refused.pdf" {
+                assert_eq!(error.code, ErrorCode::DamagedPdf, "{what}");
+            } else {
+                assert_eq!(error.code, ErrorCode::FileChanged, "{what}");
+                assert_eq!(error.input, Some(0), "{what}");
+            }
+            assert_eq!(outcome.outputs, [] as [PathBuf; 0], "{what}");
+            let mut left = set(&[name, "go-on"]);
+            left.retain(|file| !is_gone || file != name);
+            assert_eq!(desk.names(), left, "{what}");
+        }
+    }
+
+    // One of many, put together.
+    let desk = Desk::new(&["waits.pdf", "b.pdf"]);
+    let spec = desk.job(ToolId::Merge, &["waits.pdf", "b.pdf"]);
+    let (handle, events) = submit_and_wait_for_progress(&engine(1), spec);
+    fs::write(desk.at("b.pdf"), "400").unwrap();
+    fs::write(desk.at("go-on"), "").unwrap();
+    handle.wait();
+    let error = events.iter().find_map(|event| match event {
+        JobEvent::File(outcome) => outcome.error,
+        _ => None,
+    });
+    let error = error.unwrap();
+    assert_eq!((error.code, error.input), (ErrorCode::FileChanged, Some(1)));
+}
+
 #[test]
 fn a_missing_worker_is_reported_at_once() {
     let error = Engine::new(EngineConfig::new("/nowhere/pdfapp-worker")).err();

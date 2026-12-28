@@ -15,7 +15,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY,
+    GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HSTRING;
@@ -251,12 +252,21 @@ impl Shell {
             WM_LBUTTONDOWN => {
                 // SAFETY: a window of ours; it gets the pointer until the button goes up.
                 unsafe { SetCapture(self.window()) };
-                self.change(|view| view.pointer_down(self.pointer(lparam), held()));
+                let is_soon = self.is_pressed_again();
+                self.change(|view| {
+                    let at = self.pointer(lparam);
+                    if is_soon {
+                        view.pointer_again(at, held());
+                    } else {
+                        view.pointer_down(at, held());
+                    }
+                });
                 DONE
             }
             WM_LBUTTONDBLCLK => {
                 // SAFETY: as above.
                 unsafe { SetCapture(self.window()) };
+                self.is_pressed_again();
                 self.change(|view| view.pointer_twice(self.pointer(lparam), held()));
                 DONE
             }
@@ -367,6 +377,15 @@ impl Shell {
 
     fn pointer(&self, lparam: LPARAM) -> Point {
         self.logical(client_point(lparam))
+    }
+
+    /// The button of the mouse goes down: whether that is less than a double click after the
+    /// last time. Windows says it by itself only of the second time, and of a still hand.
+    fn is_pressed_again(&self) -> bool {
+        // SAFETY: only reads.
+        let (now, moment) = unsafe { (GetMessageTime() as u32, GetDoubleClickTime()) };
+        let before = self.pressed_at.replace(Some(now));
+        before.is_some_and(|before| now.wrapping_sub(before) <= moment)
     }
 
     /// The background has news, or somebody has left something in the inbox.

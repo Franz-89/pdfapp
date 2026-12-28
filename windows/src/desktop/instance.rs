@@ -18,7 +18,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    CreateMutexW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex, WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
@@ -69,6 +69,24 @@ impl First {
         // Abandoned: it was killed.
         ended == WAIT_OBJECT_0 || ended == WAIT_ABANDONED
     }
+
+    /// Becomes the first when the one there is now ends, so that whoever starts later finds this
+    /// window. The name belongs to the thread that waited for it, which keeps it until the
+    /// program ends.
+    fn waits_for_its_turn(self) {
+        // Windows refers to it by the same number on every thread.
+        let handle = self.0.0 as usize;
+        std::mem::forget(self);
+        let wait = move || {
+            // SAFETY: nobody closes the handle.
+            unsafe { WaitForSingleObject(HANDLE(handle as *mut _), INFINITE) };
+            loop {
+                std::thread::park();
+            }
+        };
+        // Without the thread a program started later opens a window too many.
+        let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(wait);
+    }
 }
 
 pub enum Claim {
@@ -106,7 +124,8 @@ pub fn claim(files: &[PathBuf]) -> Claim {
             None => break,
         }
     }
-    first(Some(mark), true)
+    mark.waits_for_its_turn();
+    first(None, true)
 }
 
 /// A name that belongs to the first program while it runs, and whether it was there already. It

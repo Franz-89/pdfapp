@@ -28,7 +28,7 @@ use windows::core::{BOOL, BSTR, Interface};
 use crate::ears::{Ears, Handler};
 use crate::found::Found;
 use crate::image::Image;
-use crate::input::{HeldButton, key, mouse, move_to, send};
+use crate::input::{HeldButton, HeldKey, key, mouse, move_to, send};
 use crate::screen::Still;
 
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -580,6 +580,19 @@ impl App<'_> {
         send(&[key(which, 0, true)]);
     }
 
+    /// Holds a key down, repeating, until something has happened and for a while more.
+    pub fn hold_until(&self, which: VIRTUAL_KEY, mut has_happened: impl FnMut() -> bool) {
+        self.come_to_front();
+        let held = HeldKey::press(which);
+        wait("the effect of a key held down", || {
+            held.repeat();
+            has_happened().then_some(())
+        });
+        for _ in 0..10 {
+            held.repeat();
+        }
+    }
+
     pub fn press_with_shift(&self, which: VIRTUAL_KEY) {
         self.press_with(&[VK_SHIFT], which);
     }
@@ -607,10 +620,7 @@ impl App<'_> {
 
     pub fn click(&self, on: &Found) {
         self.point_at(on);
-        send(&[
-            mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN),
-            mouse(0, 0, 0, MOUSEEVENTF_LEFTUP),
-        ]);
+        press_and_let_go();
     }
 
     /// Clicks on what goes away once it is used. A window of the machine can take the front, and
@@ -628,9 +638,31 @@ impl App<'_> {
         });
     }
 
+    /// The place is looked for once: the first click can take the element away.
     pub fn click_twice(&self, on: &Found) {
         self.click(on);
-        self.click(on);
+        press_and_let_go();
+    }
+
+    /// Clicks as many times as asked, this far apart, moving the mouse a little each time. Says
+    /// whether the machine has kept the time: every wait was shorter than twice as asked.
+    pub fn click_impatiently(&self, on: &Found, times: usize, apart: Duration, by: i32) -> bool {
+        self.point_at(on);
+        let place = on.place();
+        let middle = |a: i32, b: i32| (a + b) / 2;
+        let (x, y) = (
+            middle(place.left, place.right),
+            middle(place.top, place.bottom),
+        );
+        press_and_let_go();
+        (1..times as i32).fold(true, |in_time, step| {
+            let start = Instant::now();
+            // The moment is what is tried here.
+            std::thread::sleep(apart);
+            move_to(x + by * step, y);
+            press_and_let_go();
+            in_time && start.elapsed() < apart * 2
+        })
     }
 
     pub fn click_right(&self, on: &Found) {
@@ -836,6 +868,13 @@ impl Drop for App<'_> {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+fn press_and_let_go() {
+    send(&[
+        mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN),
+        mouse(0, 0, 0, MOUSEEVENTF_LEFTUP),
+    ]);
 }
 
 /// Asks a window to draw itself, so another one above it does not matter.

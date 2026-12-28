@@ -27,7 +27,7 @@ impl Shell {
             return false;
         }
         let is_combo = self.natives.borrow().is_combo(message.hwnd);
-        if self.is_shortcut(which, field.is_some()) {
+        if self.is_shortcut(which, field.is_some(), is_repeated(message.lParam)) {
             return true;
         }
         let Some(id) = field.filter(|_| message.message == WM_KEYDOWN) else {
@@ -56,7 +56,7 @@ impl Shell {
         true
     }
 
-    fn is_shortcut(&self, which: VIRTUAL_KEY, in_field: bool) -> bool {
+    fn is_shortcut(&self, which: VIRTUAL_KEY, in_field: bool, is_repeated: bool) -> bool {
         let Some(key) = shortcut_key(which) else {
             return false;
         };
@@ -65,6 +65,10 @@ impl Shell {
             held: held(),
             in_field,
         };
+        if key == ShortcutKey::Escape && is_repeated {
+            // Held down to stop a job, it would then leave the page.
+            return true;
+        }
         if key == ShortcutKey::Escape && self.view.borrow_mut().pointer_cancelled() {
             self.settle();
             return true;

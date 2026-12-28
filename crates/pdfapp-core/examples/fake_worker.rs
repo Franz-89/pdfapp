@@ -3,7 +3,7 @@
 
 use std::io::{stdin, stdout};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
 use pdfapp_core::ToolId;
@@ -56,6 +56,14 @@ fn answer(response: &Response, body: &[u8]) {
 
 fn stem(path: &Path) -> &str {
     path.file_stem().unwrap().to_str().unwrap()
+}
+
+/// Until the test has made the file `go-on` beside this one.
+fn wait_for_the_test(path: &Path) {
+    let start = Instant::now();
+    while !path.with_file_name("go-on").exists() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn misbehave(path: &Path) {
@@ -161,8 +169,11 @@ fn run_tool(run: &RunRequest) -> Response {
     if stem(path) == "silent" {
         thread::sleep(Duration::from_millis(2500));
     }
+    if stem(path).starts_with("waits") {
+        wait_for_the_test(path);
+    }
     misbehave(path);
-    if stem(path) == "refused" {
+    if ["refused", "waits-refused"].contains(&stem(path)) {
         return Response::Failed(PdfError::new(ErrorCode::DamagedPdf, "refused"));
     }
     if stem(path) == "thief" {

@@ -6,8 +6,28 @@ use super::dragging::Drag;
 use super::{ScrollBar, View};
 use crate::ui::app::{Event, Held, MenuPlace, Moved, Sweep};
 use crate::ui::element::{Element, Id, Role};
-use crate::ui::geometry::Point;
+use crate::ui::geometry::{Point, Rect};
 use crate::ui::grid::{Dragging, Sheets};
+
+/// How far an impatient hand moves the mouse between two clicks. Farther, the person has gone
+/// to something else on purpose.
+const SHAKE: f32 = 20.0;
+
+/// What could be seen when the button of the mouse went down.
+pub(super) struct Before {
+    at: Point,
+    /// The last is above the others.
+    places: Vec<(Id, Rect)>,
+}
+
+impl Before {
+    fn id_at(&self, at: Point) -> Option<&Id> {
+        let mut places = self.places.iter().rev();
+        places
+            .find(|(_, place)| place.contains(at))
+            .map(|(id, _)| id)
+    }
+}
 
 impl View {
     /// The control at a point: texts and containers do not answer the pointer.
@@ -68,7 +88,7 @@ impl View {
         self.pointer_moved(at, held);
         // Who clicks has seen where.
         self.rested();
-        self.clicked = self.control_at(at).map(|element| element.id().clone());
+        self.remember(at);
         if let Some((area, bar)) = self.bar_at(at) {
             if bar.thumb.contains(at) {
                 let grip = at.y - bar.thumb.y;
@@ -103,26 +123,55 @@ impl View {
         self.pressed = Some((id, false));
     }
 
-    /// The second time in a moment.
-    pub fn pointer_twice(&mut self, at: Point, held: Held) {
-        let id = self.control_at(at).map(|element| element.id().clone());
-        if id != self.clicked {
-            // What was used is gone, and something else has come under the pointer.
-            self.pointer_moved(at, held);
-            return;
-        }
-        // A page has nothing to open: the second click may be the start of moving it.
-        let opens = |id: &Id| {
-            let grid = self
-                .place_in_grid(id)
-                .and_then(|(grid, _)| self.item(&grid));
-            let grid = grid.and_then(|item| item.element()?.as_grid());
-            grid.is_some_and(|grid| matches!(grid.sheets, Sheets::Fit { .. }))
+    fn remember(&mut self, at: Point) {
+        let items = self.items.iter().filter(|item| !item.is_covered);
+        let places = items.filter_map(|item| Some((item.element()?.id().clone(), item.visible())));
+        self.before = Some(Before {
+            at,
+            places: places.collect(),
+        });
+    }
+
+    /// Something else has come under the pointer since the button was last pressed.
+    fn has_changed_at(&self, at: Point) -> bool {
+        let Some(before) = &self.before else {
+            return false;
         };
-        let cell = id.filter(|id| held == Held::default() && opens(id));
-        match cell {
+        let far = (at.x - before.at.x).abs().max((at.y - before.at.y).abs());
+        far <= SHAKE && self.bar_at(at).is_none() && self.element_at(at) != before.id_at(at)
+    }
+
+    /// The button goes down again before the person can have seen what the last time has done:
+    /// pressed twice, or three times, on "Start", it must not reach "Stop". What was there
+    /// already is used as always.
+    pub fn pointer_again(&mut self, at: Point, held: Held) {
+        if self.has_changed_at(at) {
+            self.pointer_moved(at, held);
+        } else {
+            self.pointer_down(at, held);
+        }
+    }
+
+    /// A page has nothing to open: the second click may be the start of moving it.
+    fn opens(&self, id: &Id) -> bool {
+        let grid = self
+            .place_in_grid(id)
+            .and_then(|(grid, _)| self.grid(&grid));
+        grid.is_some_and(|grid| matches!(grid.sheets, Sheets::Fit { .. }))
+    }
+
+    /// As [`pointer_again`](Self::pointer_again), and Windows says that it is a double click.
+    pub fn pointer_twice(&mut self, at: Point, held: Held) {
+        let cell = self.element_at(at).filter(|id| {
+            let first = self
+                .before
+                .as_ref()
+                .and_then(|before| before.id_at(before.at));
+            first == Some(id) && held == Held::default() && self.opens(id)
+        });
+        match cell.cloned() {
             Some(id) => self.events.push(Event::Opened(id)),
-            None => self.pointer_down(at, held),
+            None => self.pointer_again(at, held),
         }
     }
 

@@ -53,7 +53,7 @@ impl Tool for Repair {
         let last_object = Scan::of(&bytes).last_object;
         let (pdf, pages, harm) = match as_it_is(cx, &bytes)? {
             Some((pdf, pages, failed)) => {
-                let harm = damage::examine(cx.input(), &pdf);
+                let harm = damage::examine(cx.input(), &bytes, &pdf);
                 if failed || has_unreadable_streams(&pdf, last_object) {
                     (pdf, pages, Harm::Lost)
                 } else {
@@ -114,7 +114,7 @@ fn as_it_is(cx: &RunCx, bytes: &[u8]) -> Result<Option<(QPdf, u32, bool)>, PdfEr
     };
     if pdf.more_warnings() {
         // qpdf makes up a size for the pages that have none: a better one is chosen here.
-        let made_up = damage::pages_without_box(cx.input());
+        let made_up = damage::pages_without_box(cx.input(), bytes);
         for page in &listed {
             if made_up.contains(&(page.get_id(), page.get_generation())) {
                 QPdfDictionary::from(page.clone()).remove("/MediaBox");
