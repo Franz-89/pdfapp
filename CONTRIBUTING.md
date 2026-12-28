@@ -41,6 +41,8 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
 - The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
   a symbol in `Model/Catalogue.swift`.
 - What a window does is in `Model/Workspace.swift`, without views, and has the tests.
+- The command line is in `Contents/Helpers` of the bundle, with the worker of the app.
+  `Model/CommandLineTool.swift` links it and `Views/CommandLineSheet.swift` says what happened.
 - The pages one by one are in `Pages/`. `PageEdits.swift` is the open document as a list of changes: a new
   kind of change is a new case of `PageChange`, and undo works without knowing it.
 - Nothing that waits runs on the main thread: it goes through `Executor`.
@@ -147,6 +149,10 @@ fails in another way.
 
 After adding or updating a dependency, run `cargo xtask licenses` (it needs Python 3): it collects
 the license texts to give out with the command line, and stops when one is missing.
+
+`cargo xtask cli-archive` makes the archive with the command line for the system it runs on, and
+`python3 xtask/cli_smoke.py <unpacked folder>` uses it. The "Command line archives" workflow does
+both for every system, only when what goes into the archives changes.
 
 ## Rules
 
