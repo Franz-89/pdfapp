@@ -71,6 +71,11 @@ impl Home {
     }
 }
 
+/// Some texts are not the same on every system.
+fn text(key: &str) -> &'static str {
+    texts::get(Lang::En, key)
+}
+
 /// With the keyboard on the button, as after a click.
 fn use_button(window: &mut Window, id: &str) {
     window.view.set_focus(&id.into());
@@ -114,7 +119,7 @@ fn the_keyboard_is_enough_to_put_pages_in_order() {
 
     window.pressing(ShortcutKey::Letter('R'), CTRL);
     assert_eq!(window.page(1), "Page 1, rotated by 90°");
-    assert!(window.is_said("Rotate Right, 2 pages"));
+    assert!(window.is_said(&format!("{}, 2 pages", text("app.pages.rotate-right"))));
     window.key(Key::End);
     window.pressing(ShortcutKey::Delete, NONE);
     // Going on deleting needs no new selection.
@@ -207,7 +212,10 @@ fn pages_of_other_files_go_where_they_are_left() {
     assert_eq!(window.order(), [1, 1, 2, 2, 3]);
     assert_eq!(window.chosen(), [2, 3]);
     assert_eq!(window.page(2), "Page 2, page 1 of 2 b.pdf");
-    assert!(window.is_said("Insert Pages, 2 pages"));
+    assert!(window.is_said(&format!(
+        "{}, 2 pages",
+        text("app.pages.insert").trim_end_matches('…')
+    )));
     let Content::Page(page) = window.element_of(2).content() else {
         panic!("a page")
     };
@@ -320,8 +328,8 @@ fn a_file_is_made_of_the_selected_pages() {
     ));
     let menu = window.menu();
     let names: Vec<&str> = menu.iter().map(|(_, name, _)| name.as_str()).collect();
-    let divide = "Make a File of the Selected Pages";
-    assert_eq!(names, ["Cut or Join Before the Page", divide]);
+    let expected = ["app.pages.cut-key", "app.pages.divide"].map(text);
+    assert_eq!(names, expected);
     window.does(Event::MenuPicked(menu[1].0));
     assert_eq!(window.range(), "1-2, 3-4, 5-6");
 }
@@ -334,7 +342,9 @@ fn the_menu_of_the_pages_does_what_it_says() {
     window.settle();
     assert_eq!(window.chosen(), [2]);
     let menu = window.menu();
-    let later = menu.iter().find(|(_, name, _)| name == "Move Later");
+    let later = menu
+        .iter()
+        .find(|(_, name, _)| name == text("app.action.later"));
     window.does(Event::MenuPicked(later.expect("in the menu").0));
     assert_eq!(window.order(), [1, 3, 2]);
 }
