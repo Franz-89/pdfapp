@@ -66,7 +66,7 @@ impl Canvas<'_> {
             }
             Content::Button(button) if button.kind == ButtonKind::Cut => {
                 let is_made = button.is_on == Some(true);
-                if is_made || self.scene.view.is_cut_seen(item) {
+                if is_made || !element.is_live() || self.scene.view.is_cut_seen(item) {
                     self.cut(is_made, place, look)?;
                 }
             }

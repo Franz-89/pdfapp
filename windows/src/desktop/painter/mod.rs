@@ -32,7 +32,7 @@ use crate::ui::palette::rgb;
 use crate::ui::recent::Recent;
 use crate::ui::{Color, Measure, Palette, Rect, Size, TextStyle, View, rect, size};
 use canvas::Canvas;
-use pictures::Pictures;
+use pictures::{Pictures, Shadow};
 use shapes::Shapes;
 
 pub struct Fonts {
@@ -86,6 +86,7 @@ struct Device {
     target: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
     pictures: Pictures,
+    shadow: Option<Shadow>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -301,6 +302,7 @@ impl Painter {
                     target,
                     brush,
                     pictures: Pictures::default(),
+                    shadow: None,
                 });
             }
             if let Some(device) = &self.device {

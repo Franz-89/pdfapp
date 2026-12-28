@@ -8,7 +8,8 @@ pub use grid::GridGallery;
 use pdfapp_core::{Lang, Secret, ToolId, texts};
 
 use crate::ui::{
-    Align, App, ButtonKind, Event, Icon, Length, Look, Mood, Node, Picture, Surface, TextStyle,
+    Align, App, ButtonKind, Event, Icon, Length, Look, Mood, Node, Page, Picture, Sheet, Slider,
+    Surface, TextStyle,
 };
 
 const COLUMN: f32 = 150.0;
@@ -24,6 +25,33 @@ pub struct Gallery {
     capitals: String,
     /// How many things happened, and the last one.
     heard: (usize, String),
+}
+
+/// A page as it is among the others of its document.
+fn page(id: String, change: impl Fn(&mut Page)) -> Node {
+    let mut page = Page {
+        sheet: Sheet {
+            height_for_width: 1.0,
+            angle: 0,
+            picture: None,
+            symbol: None,
+        },
+        number: "12".to_owned(),
+        detail: Some("Report · 3".to_owned()),
+        has_details: true,
+        tint: Some(1),
+        is_selected: false,
+        hides_selection: false,
+        is_left_out: false,
+    };
+    change(&mut page);
+    Node::page(id.clone().into(), id, page, Vec::new())
+        .width(Length::Fixed(110.0))
+        .height(Length::Fixed(150.0))
+}
+
+fn cut(id: String, is_made: bool) -> Node {
+    Node::cut(id.clone(), id, is_made).height(Length::Fixed(90.0))
 }
 
 impl Gallery {
@@ -129,10 +157,16 @@ impl Gallery {
                 Node::row(id, name).detail(self.text("app.file.locked"))
             }),
             self.states("tool", |id| Node::row(id, name).icon(Icon::Rotate)),
-            Node::line(
+            Node::column(
                 Icon::ALL
-                    .iter()
-                    .map(|icon| Node::picture(Picture::Icon(*icon, Mood::Own), 20.0, 20.0))
+                    .chunks(18)
+                    .map(|icons| {
+                        let icons = icons.iter();
+                        let icon = |icon: &Icon| {
+                            Node::picture(Picture::Icon(*icon, Mood::Own), 20.0, 20.0)
+                        };
+                        Node::line(icons.map(icon).collect()).spacing(8.0)
+                    })
                     .collect(),
             )
             .spacing(8.0),
@@ -157,6 +191,19 @@ impl Gallery {
                 self.changing(),
             ])
             .spacing(24.0),
+            self.states("slider", |id| {
+                let slider = Slider {
+                    value: 0.4,
+                    least: 0.0,
+                    most: 1.0,
+                };
+                Node::slider(id, name, slider)
+            }),
+            self.states("page", |id| page(id, |_| {})),
+            self.states("page.chosen", |id| page(id, |page| page.is_selected = true)),
+            self.states("page.left", |id| page(id, |page| page.is_left_out = true)),
+            self.states("cut", |id| cut(id, false)),
+            self.states("joined", |id| cut(id, true)),
         ])
         .spacing(10.0)
         .padding([24.0; 4])
