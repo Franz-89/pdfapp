@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_NATURAL_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateRectRgn, CreateSolidBrush,
     DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER,
     DeleteObject, DrawTextW, FONT_QUALITY, FW_NORMAL, FillRect, GetDC, HFONT, HGDIOBJ,
-    InvalidateRect, OPAQUE, OUT_DEFAULT_PRECIS, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
-    ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    InvalidateRect, OUT_DEFAULT_PRECIS, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETSEL, EM_SCROLLCARET, EM_SETMARGINS, EM_SETSEL,
@@ -17,6 +17,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::TextServices::{IS_PASSWORD, InputScope};
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
@@ -28,11 +29,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY,
     WS_VISIBLE, WS_VSCROLL,
 };
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HRESULT, HSTRING, PCWSTR, Result, w};
 
 use super::painter::inside_field;
 use super::system::color_ref;
-use crate::ui::layout::metrics::FIELD_PADDING;
+use crate::ui::layout::metrics::{FIELD_PADDING, Metrics};
 use crate::ui::{Content, Id, Item, Palette, Rect, TextStyle, View};
 
 /// The room for the list of a drop-down when it is open, in logical pixels.
@@ -49,11 +50,15 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn of(item: &Item) -> Option<Wanted> {
+    /// Under a dialog it is only drawn: a window of Windows would be above the dialog.
+    fn of(item: &Item, metrics: &Metrics) -> Option<Wanted> {
         let element = item.element().filter(|element| element.is_native())?;
+        if item.is_covered {
+            return None;
+        }
         let place = match element.content() {
-            Content::Edit { icon, .. } => inside_field(item.rect, icon.is_some()),
-            Content::Password { .. } => inside_field(item.rect, false),
+            Content::Edit { icon, .. } => inside_field(item.rect, icon.is_some(), metrics),
+            Content::Password { .. } => inside_field(item.rect, false, metrics),
             _ => item.rect,
         };
         Some(Wanted {
@@ -66,23 +71,30 @@ impl Wanted {
     }
 }
 
-/// The grey text of an empty field. The one that Windows can write has a grey of its own,
-/// which cannot be read in the dark theme.
+/// The grey text of an empty field. The one that Windows can write has a grey of its own, which
+/// cannot be read in the dark theme.
 struct Hint {
     text: RefCell<Vec<u16>>,
     color: Cell<COLORREF>,
     back: Cell<COLORREF>,
 }
 
+// Missing from the `windows` crate.
+windows_core::link!("msctf.dll" "system" fn SetInputScope(window: HWND, scope: InputScope) -> HRESULT);
+
 struct Native {
     id: Id,
     window: HWND,
     is_combo: bool,
+    /// The text is a password: also while it is shown, in a field like the others.
     is_password: bool,
+    /// Windows covers the letters.
+    is_covered: bool,
     is_enabled: bool,
     choices: Vec<String>,
-    /// The window looks at it: it must live as long.
-    hint: Option<Box<Hint>>,
+    /// The window looks at it: it must live as long. Not used by drop-down lists.
+    hint: Box<Hint>,
+
     /// In physical pixels: what was asked last, and what was visible of it.
     place: Option<(RECT, RECT)>,
 }
@@ -90,6 +102,8 @@ struct Native {
 /// What the fields share: made again when the scale or the theme changes.
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
+    /// Of the letters, in physical pixels.
+    font_size: f32,
     scale: f32,
     is_dark: bool,
 }
@@ -124,21 +138,6 @@ impl Natives {
             .any(|native| native.window == window && native.is_password)
     }
 
-    /// What is written in the fields that become password fields: the person did not delete it.
-    fn texts_to_hide(&self, wanted: &Wants) -> Vec<(Id, String)> {
-        let turns = |native: &&Native| {
-            !native.is_combo
-                && !native.is_password
-                && wanted.0.iter().any(|wanted| {
-                    wanted.id == native.id && matches!(wanted.content, Content::Password { .. })
-                })
-        };
-        let fields = self.all.iter().filter(turns);
-        fields
-            .map(|native| (native.id.clone(), text_of(native.window)))
-            .collect()
-    }
-
     /// Makes, moves, fills and removes the fields until they are those of the view.
     ///
     /// Windows calls the window back while this happens, so it must not be borrowed: see
@@ -151,10 +150,14 @@ impl Natives {
         palette: &Palette,
         font: &HSTRING,
     ) -> Result<()> {
-        let to_hide = self.texts_to_hide(wanted);
+        // A password that is shown or covered again goes on with the same letters selected.
+        let mut selected = Vec::new();
         self.all.retain(|native| {
-            let stays = wanted.0.iter().any(|wanted| native.can_be(wanted));
+            let stays = wanted.all.iter().any(|wanted| native.can_be(wanted));
             if !stays {
+                if native.is_password {
+                    selected.push((native.id.clone(), native.selection()));
+                }
                 // SAFETY: a window of ours, on its thread.
                 unsafe {
                     if GetFocus() == native.window {
@@ -167,45 +170,37 @@ impl Natives {
         });
 
         let style = Style {
+            font_size: wanted.metrics.font_size(TextStyle::Body) * scale,
             scale,
             is_dark: palette.is_dark && !palette.is_high_contrast,
         };
         let old_style = self.style.replace(style);
         let is_restyled = old_style != Some(style);
         let old_font = self.font;
-        if old_style.is_none_or(|old| old.scale != scale) {
-            self.font = field_font(font, scale);
+        if old_style.is_none_or(|old| old.font_size != style.font_size) {
+            self.font = field_font(font, style.font_size);
         }
-        for wanted in &wanted.0 {
+        for wanted in &wanted.all {
             let known = self.all.iter().position(|native| native.id == wanted.id);
             let index = match known {
                 Some(index) => index,
                 None => {
-                    let native = Native::new(parent, wanted)?;
-                    if let Some((_, text)) = to_hide.iter().find(|(id, _)| *id == wanted.id) {
-                        native.write(text);
-                    }
-                    self.all.push(native);
+                    self.all.push(Native::new(parent, wanted)?);
                     self.all.len() - 1
                 }
             };
             let native = &mut self.all[index];
-            if let Some(hint) = &native.hint {
-                let (color, back) = if wanted.is_enabled {
-                    (palette.secondary, palette.field)
-                } else {
-                    (palette.disabled, palette.disabled_fill)
-                };
-                hint.color.set(COLORREF(color_ref(color)));
-                hint.back.set(COLORREF(color_ref(back)));
-            }
+            native.color(wanted, palette);
             native.suggest(wanted);
             if known.is_none() || is_restyled {
                 native.dress(style, self.font);
             }
             native.fill(wanted);
             if known.is_none() && !native.is_combo {
-                native.go_to_end();
+                match selected.iter().find(|(id, _)| *id == native.id) {
+                    Some((_, (from, to))) => native.select(*from, *to),
+                    None => native.go_to_end(),
+                }
             }
             native.place(wanted, scale);
         }
@@ -235,11 +230,21 @@ impl Drop for Natives {
 }
 
 /// The fields that a view shows.
-pub struct Wants(Vec<Wanted>);
+pub struct Wants {
+    all: Vec<Wanted>,
+    metrics: Metrics,
+}
 
 impl Wants {
     pub fn of(view: &View) -> Wants {
-        Wants(view.items().iter().filter_map(Wanted::of).collect())
+        let metrics = view.metrics();
+        let items = view.items().iter();
+        Wants {
+            all: items
+                .filter_map(|item| Wanted::of(item, &metrics))
+                .collect(),
+            metrics,
+        }
     }
 }
 
@@ -247,12 +252,13 @@ impl Native {
     fn new(parent: HWND, wanted: &Wanted) -> Result<Native> {
         let is_combo = matches!(wanted.content, Content::Combo { .. });
         let is_password = matches!(wanted.content, Content::Password { .. });
+        let is_covered = is_covered(&wanted.content);
         let (class, style) = if is_combo {
             // Its lines are drawn by `draw_choice`: Windows would keep them too low for the
             // other controls, and white in the dark theme.
             let style = CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
             (w!("COMBOBOX"), style as u32 | WS_VSCROLL.0)
-        } else if is_password {
+        } else if is_covered {
             (w!("EDIT"), (ES_AUTOHSCROLL | ES_PASSWORD) as u32)
         } else {
             (w!("EDIT"), ES_AUTOHSCROLL as u32)
@@ -274,6 +280,13 @@ impl Native {
                 None,
             )?
         };
+        if is_password {
+            // Also while it is shown, when it is a field like the others for Windows: what is
+            // written is not to be learned, suggested or corrected.
+            // SAFETY: a window of ours, on its thread.
+            let told = unsafe { SetInputScope(window, IS_PASSWORD) };
+            debug_assert!(told.is_ok(), "{told:?}");
+        }
         // The windows of these classes are made to draw with the limits of the window around
         // them. One that is cut by the edge of a scroll area would draw past it.
         // SAFETY: only changes how this program's own fields get the context to draw.
@@ -285,20 +298,15 @@ impl Native {
                 (style & !(CS_PARENTDC.0 as usize)) as isize,
             );
         }
-        let hint = (!is_combo).then(|| {
-            Box::new(Hint {
-                text: RefCell::default(),
-                color: Cell::default(),
-                back: Cell::default(),
-            })
+        let hint = Box::new(Hint {
+            text: RefCell::default(),
+            color: Cell::default(),
+            back: Cell::default(),
         });
-        // SAFETY: the hint is in a box that is dropped after the window. The list of a
-        // drop-down goes with it.
+        // SAFETY: the hint is in a box that is dropped after the window. The list of
+        // a drop-down goes with it.
         unsafe {
-            if let Some(hint) = &hint {
-                let hint = std::ptr::from_ref::<Hint>(hint) as usize;
-                let _ = SetWindowSubclass(window, Some(field_procedure), 0, hint);
-            } else {
+            if is_combo {
                 let combo = window.0 as usize;
                 let _ = SetWindowSubclass(window, Some(choice_procedure), 0, combo);
                 let mut parts = COMBOBOXINFO {
@@ -308,6 +316,9 @@ impl Native {
                 if GetComboBoxInfo(window, &mut parts).is_ok() {
                     let _ = SetWindowSubclass(parts.hwndList, Some(choice_procedure), 0, combo);
                 }
+            } else {
+                let hint = std::ptr::from_ref::<Hint>(&hint) as usize;
+                let _ = SetWindowSubclass(window, Some(field_procedure), 0, hint);
             }
         }
         Ok(Native {
@@ -315,6 +326,7 @@ impl Native {
             window,
             is_combo,
             is_password,
+            is_covered,
             is_enabled: true,
             choices: Vec::new(),
             hint,
@@ -322,21 +334,20 @@ impl Native {
         })
     }
 
-    /// Whether the window is of the right kind: a password field cannot become a plain one.
+    /// Whether the window is of the right kind: a field that covers what is written cannot become
+    /// a plain one, not for the programs that read the screen.
     fn can_be(&self, wanted: &Wanted) -> bool {
         self.id == wanted.id
             && self.is_combo == matches!(wanted.content, Content::Combo { .. })
             && self.is_password == matches!(wanted.content, Content::Password { .. })
+            && self.is_covered == is_covered(&wanted.content)
     }
 
     fn suggest(&self, wanted: &Wanted) {
-        if let Some(hint) = &self.hint
-            && let Content::Edit { hint: text, .. } | Content::Password { hint: text } =
-                &wanted.content
-        {
-            let text: Vec<u16> = text.encode_utf16().collect();
-            if *hint.text.borrow() != text {
-                hint.text.replace(text);
+        if let Content::Edit { hint, .. } | Content::Password { hint, .. } = &wanted.content {
+            let hint: Vec<u16> = hint.encode_utf16().collect();
+            if *self.hint.text.borrow() != hint {
+                self.hint.text.replace(hint);
                 // SAFETY: a window of ours.
                 let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
             }
@@ -346,27 +357,18 @@ impl Native {
     /// Changes the text of a field. Who is writing goes on from the same place, which is
     /// counted from the end: the app may have added something before it.
     fn write(&self, text: &str) {
-        // SAFETY: a window of ours, with places for the results. Windows copies the text.
+        // SAFETY: a window of ours. Windows copies the text.
         unsafe {
-            let (mut start, mut end) = (0u32, 0u32);
-            SendMessageW(
-                self.window,
-                EM_GETSEL,
-                Some(WPARAM(&raw mut start as usize)),
-                Some(LPARAM(&raw mut end as isize)),
-            );
+            let (start, end) = self.selection();
             let old = GetWindowTextLengthW(self.window) as usize;
             let _ = SetWindowTextW(self.window, &HSTRING::from(text));
             if GetFocus() == self.window {
                 let new = GetWindowTextLengthW(self.window) as usize;
-                let moved = |at: u32| (new + at as usize).saturating_sub(old).min(new);
-                SendMessageW(
-                    self.window,
-                    EM_SETSEL,
-                    Some(WPARAM(moved(start))),
-                    Some(LPARAM(moved(end) as isize)),
-                );
+                let moved = |at: usize| (new + at).saturating_sub(old).min(new);
+                self.select(moved(start), moved(end));
                 SendMessageW(self.window, EM_SCROLLCARET, None, None);
+            } else {
+                self.go_to_end();
             }
         }
     }
@@ -374,11 +376,39 @@ impl Native {
     /// Who shows a password while writing it goes on from its end.
     fn go_to_end(&self) {
         // SAFETY: a window of ours.
+        let end = unsafe { GetWindowTextLengthW(self.window) } as usize;
+        self.select(end, end);
+    }
+
+    fn select(&self, from: usize, to: usize) {
+        let (from, to) = (WPARAM(from), LPARAM(to as isize));
+        // SAFETY: a window of ours.
+        unsafe { SendMessageW(self.window, EM_SETSEL, Some(from), Some(to)) };
+    }
+
+    /// Where the selection starts and ends.
+    fn selection(&self) -> (usize, usize) {
+        let (mut start, mut end) = (0u32, 0u32);
+        // SAFETY: a window of ours, with places for the results.
         unsafe {
-            let end = GetWindowTextLengthW(self.window) as usize;
-            let (from, to) = (WPARAM(end), LPARAM(end as isize));
-            SendMessageW(self.window, EM_SETSEL, Some(from), Some(to));
+            SendMessageW(
+                self.window,
+                EM_GETSEL,
+                Some(WPARAM(&raw mut start as usize)),
+                Some(LPARAM(&raw mut end as isize)),
+            );
         }
+        (start as usize, end as usize)
+    }
+
+    fn color(&self, wanted: &Wanted, palette: &Palette) {
+        let (color, back) = if wanted.is_enabled {
+            (palette.secondary, palette.field)
+        } else {
+            (palette.disabled, palette.disabled_fill)
+        };
+        self.hint.color.set(COLORREF(color_ref(color)));
+        self.hint.back.set(COLORREF(color_ref(back)));
     }
 
     fn dress(&mut self, style: Style, font: HFONT) {
@@ -415,6 +445,11 @@ impl Native {
         }
         match &wanted.content {
             Content::Edit { text, .. } if *text != text_of(self.window) => self.write(text),
+            Content::Password { text, .. } => {
+                if text.reveal() != text_of(self.window) {
+                    self.write(text.reveal());
+                }
+            }
             Content::Combo { choices, selected } => {
                 // SAFETY: messages to a list of ours; Windows copies the texts.
                 unsafe {
@@ -546,35 +581,36 @@ unsafe extern "system" fn field_procedure(
     id: usize,
     hint: usize,
 ) -> LRESULT {
-    // SAFETY: the box of the hint lives longer than the window. The context, the font and the
-    // caret are put back.
+    // SAFETY: the box lives longer than the window. The context, the font and the caret are put
+    // back, and the brush is deleted.
     unsafe {
         if message == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(window, Some(field_procedure), id);
         }
         let result = DefSubclassProc(window, message, wparam, lparam);
         let hint = &*(hint as *const Hint);
-        // GDI follows the pointer of a text also when it is empty, and an empty one of ours
-        // points nowhere.
-        let has_hint = !hint.text.borrow().is_empty();
-        if message == WM_PAINT && has_hint && GetWindowTextLengthW(window) == 0 {
-            let _ = HideCaret(Some(window));
-            let context = GetDC(Some(window));
-            let font = SendMessageW(window, WM_GETFONT, None, None);
-            let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
-            // With its background: written over itself, a text becomes bolder every time.
-            SetBkMode(context, OPAQUE);
-            SetBkColor(context, hint.back.get());
-            SetTextColor(context, hint.color.get());
-            let mut place = RECT::default();
-            let _ = GetClientRect(window, &mut place);
-            let mut text = hint.text.borrow().clone();
-            let how = DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX;
-            DrawTextW(context, &mut text, &mut place, how);
-            SelectObject(context, old);
-            ReleaseDC(Some(window), context);
-            let _ = ShowCaret(Some(window));
+        let mut text = hint.text.borrow().clone();
+        // Windows would read a text of no letters all the same.
+        if message != WM_PAINT || text.is_empty() || GetWindowTextLengthW(window) != 0 {
+            return result;
         }
+        let _ = HideCaret(Some(window));
+        let context = GetDC(Some(window));
+        let mut place = RECT::default();
+        let _ = GetClientRect(window, &mut place);
+        // Written over itself, a text becomes bolder every time.
+        let brush = CreateSolidBrush(hint.back.get());
+        FillRect(context, &place, brush);
+        let _ = DeleteObject(brush.into());
+        let font = SendMessageW(window, WM_GETFONT, None, None);
+        let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
+        SetBkMode(context, TRANSPARENT);
+        SetTextColor(context, hint.color.get());
+        let how = DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX;
+        DrawTextW(context, &mut text, &mut place, how);
+        SelectObject(context, old);
+        ReleaseDC(Some(window), context);
+        let _ = ShowCaret(Some(window));
         result
     }
 }
@@ -681,6 +717,16 @@ pub unsafe fn draw_choice(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) 
     }
 }
 
+fn is_covered(content: &Content) -> bool {
+    matches!(
+        content,
+        Content::Password {
+            is_shown: false,
+            ..
+        }
+    )
+}
+
 /// The text that is in a field.
 pub fn text_of(window: HWND) -> String {
     // SAFETY: the buffer has room for what Windows says and for the end.
@@ -698,8 +744,8 @@ pub fn picked(window: HWND) -> Option<usize> {
     usize::try_from(index.0).ok()
 }
 
-fn field_font(family: &HSTRING, scale: f32) -> HFONT {
-    let height = (TextStyle::Body.font_size() * scale).round() as i32;
+fn field_font(family: &HSTRING, size: f32) -> HFONT {
+    let height = size.round() as i32;
     // SAFETY: the arguments are values.
     unsafe {
         CreateFontW(

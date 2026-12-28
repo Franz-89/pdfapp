@@ -161,22 +161,31 @@ an empty script in `CC_x86_64_pc_windows_msvc` and `AR_x86_64_pc_windows_msvc` i
 
 ```sh
 cargo test -p pdfapp-windows                                # everywhere
+cargo build -p pdfapp-worker                                # the engine for the next one
 cargo test -p pdfapp-windows --test desktop -- --ignored    # on Windows: uses the real app
 ```
 
-The second command needs a desktop that nobody is using: it types, moves the mouse, and changes the
-theme and the scale of the screen, then puts them back. It leaves pictures of the window in
-`target/tmp/windows-app`; in CI they are the artifacts `windows-app-*`. Look at them.
+The last command needs a desktop that nobody is using: it types, moves the mouse, and changes the
+theme, the size of the texts and the scale of the screen, then puts them back. It leaves pictures of
+every screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-app-*`. Look at them.
 
-- What a window shows is a tree of `Node`s that the app builds again after every event
-  (`src/home.rs`). Everything that can be read or used has a name and an id, which is also how the
-  tests find it. Texts and passwords are typed in fields of Windows, the rest is drawn by us.
-- `src/ui/` arranges the tree, moves the focus and scrolls, without Windows: put the logic there, with
-  its tests. `src/desktop/` draws, talks to Windows and to UI Automation. Nothing there may stay
-  borrowed during a call that sends messages.
-- `App::view` and `App::handle` run on the thread that draws: they never wait, and never open a window
-  that waits.
-- `pdfapp-desktop --gallery`, in a debug build, shows every element in every state. Add new ones there.
+- What a window shows is a tree of `Node`s that the app builds again after every event. Everything that
+  can be read or used has a name and an id, which is also how the tests find it. Texts and passwords are
+  typed in fields of Windows, the rest is drawn by us.
+- `src/home/` is the app itself, on top of `pdfapp-desk` and without Windows: its tests run everywhere,
+  with a false engine. A new tool or option needs no code there, apart from a symbol in `src/ui/icons.rs`.
+  An action with its keys is a line in `src/home/commands.rs`.
+- `src/ui/` arranges the tree, moves the focus, selects and scrolls, without Windows either: put the
+  logic there, with its tests. `src/desktop/` draws, talks to Windows and to UI Automation. Nothing there
+  may stay borrowed during a call that sends messages.
+- `App::view` and `App::handle` run on the thread that draws: they never wait. What opens a dialog or a
+  menu, or talks to another program, is a `Task` that the window does afterwards. Other threads talk to the
+  window through its `Inbox`.
+- Many things of the same size go in a `Node::grid`. The app gives only their keys, and `App::cell` makes
+  one when it can be seen; assistive programs find all of them. The app also keeps which are selected.
+- The icon is drawn by `python3 windows/tools/icon.py`: run it after changing it, and commit the result.
+- `pdfapp-desktop --gallery`, in a debug build, shows every element in every state, and `--gallery-grid` a
+  grid of thousands. Add new elements there.
 - `--lang it` chooses the language, `PDFAPP_WORKER` another worker than the one beside the program.
 - `PDFAPP_MEASURE_LAUNCH=1` measures the time to the first drawing and quits. It writes to the file in
   `PDFAPP_MEASURE_LAUNCH_FILE`, or to the standard error.

@@ -15,6 +15,7 @@ pub mod pages;
 pub mod protocol;
 mod sandbox;
 pub mod settings;
+mod stamp;
 pub mod texts;
 
 pub use catalog::{Accepts, Grouping, OptionKind, OptionSpec, ToolId, ToolSpec, When, tools};
@@ -27,6 +28,7 @@ pub use options::{OptionValue, Options};
 pub use pages::PageRef;
 pub use sandbox::{OWN_PREFIX, Sandbox};
 pub use settings::Settings;
+pub use stamp::Stamp;
 pub use texts::Lang;
 
 /// The name shown to people. It is still to be chosen: this is the only place to change it.

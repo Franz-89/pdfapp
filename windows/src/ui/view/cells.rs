@@ -1,0 +1,266 @@
+//! What is in a grid: where it is also when it cannot be seen, and which are selected.
+//!
+//! The app keeps the selection. Here it is only decided what a click or an arrow makes of it,
+//! and the app is told with [`Event::Chosen`].
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::{Change, Key, View};
+use crate::ui::app::{Event, Held};
+use crate::ui::element::{Element, Id};
+use crate::ui::grid::{Grid, PADDING, Towards};
+use crate::ui::layout::Item;
+
+/// How a screen reader changes what is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Only,
+    Add,
+    Remove,
+}
+
+impl View {
+    /// The grid that something is in and its position, also when it cannot be seen.
+    pub fn place_in_grid(&self, id: &Id) -> Option<(Id, usize)> {
+        let (grid, key) = id.as_cell()?;
+        let at = self.element(&grid)?.as_grid()?.keys.position(key)?;
+        Some((grid, at))
+    }
+
+    fn grid(&self, id: &Id) -> Option<&Grid> {
+        self.element(id)?.as_grid()
+    }
+
+    pub(super) fn chosen_of(&self, grid: &Id) -> BTreeSet<u32> {
+        self.grid(grid)
+            .map_or_else(BTreeSet::new, |grid| (*grid.selected).clone())
+    }
+
+    /// The selection of the grid that something is in.
+    pub(super) fn chosen_in(&self, cell: &Id) -> Option<BTreeSet<u32>> {
+        let (grid, _) = self.place_in_grid(cell)?;
+        Some(self.chosen_of(&grid))
+    }
+
+    pub fn is_chosen(&self, cell: &Id) -> bool {
+        cell.as_cell().is_some_and(|(grid, key)| {
+            self.grid(&grid)
+                .is_some_and(|grid| grid.selected.contains(&key))
+        })
+    }
+
+    /// The button on the corner of something in a grid is seen only when it may be wanted.
+    pub fn is_badge_seen(&self, item: &Item) -> bool {
+        let Some(cell) = item.parent.and_then(|parent| self.items[parent].element()) else {
+            return false;
+        };
+        let own = item.element().map(Element::id);
+        let is_wanted = |id: Option<&Id>| id.is_some() && (id == own || id == Some(cell.id()));
+        if self.is_dragging() {
+            return false;
+        }
+        is_wanted(self.hover.as_ref())
+            || (self.by_keyboard && is_wanted(self.focus()))
+            || self.is_chosen(cell.id())
+    }
+
+    /// What is selected in a grid, in order.
+    pub fn chosen_ids(&self, grid: &Id) -> Vec<Id> {
+        let Some(content) = self.grid(grid) else {
+            return Vec::new();
+        };
+        let chosen = content.keys.list().iter();
+        chosen
+            .filter(|key| content.selected.contains(key))
+            .map(|&key| Id::of_cell(grid, key))
+            .collect()
+    }
+
+    pub(super) fn choose(&mut self, grid: &Id, keys: BTreeSet<u32>) {
+        if self.grid(grid).is_some_and(|grid| *grid.selected != keys) {
+            self.events.push(Event::Chosen(grid.clone(), keys));
+        }
+    }
+
+    /// From where the last selection started to here.
+    pub(super) fn choose_until(&mut self, grid: &Id, key: u32, keeps_others: bool) {
+        let Some(content) = self.grid(grid) else {
+            return;
+        };
+        let keys = Rc::clone(&content.keys);
+        let selected = &content.selected;
+        let anchor = self.anchors.get(grid).and_then(|key| keys.position(*key));
+        let anchor = anchor.or_else(|| {
+            let first = keys.list().iter().position(|key| selected.contains(key));
+            first.or(Some(0))
+        });
+        let (Some(from), Some(to)) = (anchor, keys.position(key)) else {
+            return;
+        };
+        let mut chosen = if keeps_others {
+            (**selected).clone()
+        } else {
+            BTreeSet::new()
+        };
+        chosen.extend(&keys.list()[from.min(to)..=from.max(to)]);
+        self.anchors
+            .extend(keys.at(from).map(|key| (grid.clone(), key)));
+        self.choose(grid, chosen);
+    }
+
+    /// The menu is about what is selected, and about this if it is not among them.
+    pub(super) fn choose_for_menu(&mut self, id: &Id) {
+        if let Some((grid, key)) = id.as_cell()
+            && self.place_in_grid(id).is_some()
+        {
+            self.move_focus(Some(id.clone()), self.by_keyboard);
+            if !self.is_chosen(id) {
+                self.anchors.insert(grid.clone(), key);
+                self.choose(&grid, [key].into());
+            }
+        }
+    }
+
+    pub fn choose_cell(&mut self, id: &Id, how: How) {
+        let (Some((grid, key)), Some(mut chosen)) = (id.as_cell(), self.chosen_in(id)) else {
+            return;
+        };
+        match how {
+            How::Only => chosen = [key].into(),
+            How::Add => {
+                chosen.insert(key);
+            }
+            How::Remove => {
+                chosen.remove(&key);
+            }
+        }
+        self.anchors.insert(grid.clone(), key);
+        self.choose(&grid, chosen);
+    }
+
+    // The keyboard.
+
+    pub(super) fn focus_in_grid(&self) -> Option<(Id, usize)> {
+        self.place_in_grid(self.focus()?)
+    }
+
+    /// Where Tab enters a grid: where the keyboard is or was, else what is selected, else the
+    /// first.
+    pub(super) fn entrance_of_grid(&self, index: usize) -> Option<Id> {
+        let element = self.items[index].element()?;
+        let (id, grid) = (element.id(), element.as_grid()?);
+        let is_here = |cell: &&Id| {
+            cell.as_cell()
+                .is_some_and(|(of, key)| of == *id && grid.keys.position(key).is_some())
+        };
+        if let Some(cell) = self
+            .focus()
+            .filter(is_here)
+            .or(self.last_in.get(id).filter(is_here))
+        {
+            return Some(cell.clone());
+        }
+        let mut keys = grid.keys.list().iter();
+        let selected = keys.find(|key| grid.selected.contains(key)).copied();
+        Some(Id::of_cell(id, selected.or(grid.keys.at(0))?))
+    }
+
+    pub(super) fn move_in_grid(&mut self, key: Key, held: Held) -> bool {
+        let Some((grid, now)) = self.focus_in_grid() else {
+            return false;
+        };
+        let Some((room, plan)) = self
+            .item(&grid)
+            .and_then(|item| Some((item.rect, item.plan?)))
+        else {
+            return false;
+        };
+        let rows = ((room.height / plan.cell.height) as isize).max(1);
+        let to = match key {
+            Key::Left => plan.neighbour(now, Towards::Left),
+            Key::Right => plan.neighbour(now, Towards::Right),
+            Key::Up => plan.neighbour(now, Towards::Up),
+            Key::Down => plan.neighbour(now, Towards::Down),
+            Key::PageUp => plan.neighbour(now, Towards::Rows(-rows)),
+            Key::PageDown => plan.neighbour(now, Towards::Rows(rows)),
+            Key::Home => 0,
+            Key::End => plan.count.saturating_sub(1),
+            _ => return false,
+        };
+        let Some(key) = self.grid(&grid).and_then(|grid| grid.keys.at(to)) else {
+            return false;
+        };
+        self.move_focus(Some(Id::of_cell(&grid, key)), true);
+        // As in the file manager: Ctrl goes without selecting.
+        if held.shift {
+            self.choose_until(&grid, key, held.ctrl);
+        } else if !held.ctrl {
+            self.anchors.insert(grid.clone(), key);
+            self.choose(&grid, [key].into());
+        }
+        true
+    }
+
+    pub(super) fn use_cell_with(&mut self, key: Key, held: Held) -> bool {
+        let Some(id) = self.focus.clone() else {
+            return false;
+        };
+        self.by_keyboard = true;
+        self.redraw = true;
+        if key == Key::Enter {
+            self.events.push(Event::Opened(id));
+        } else if held.shift {
+            let key = id.as_cell().map(|(_, key)| key);
+            if let Some((grid, _)) = self.place_in_grid(&id) {
+                key.into_iter()
+                    .for_each(|key| self.choose_until(&grid, key, held.ctrl));
+            }
+        } else if self.is_chosen(&id) && held.ctrl {
+            self.choose_cell(&id, How::Remove);
+        } else {
+            self.choose_cell(&id, if held.ctrl { How::Add } else { How::Only });
+        }
+        true
+    }
+
+    /// The things of a grid that can be seen, and the longest side of a sheet.
+    pub(super) fn sight_of(&self, item: &Item) -> Option<(Id, Range<usize>, f32)> {
+        let (id, plan) = (item.element()?.id(), item.plan?);
+        let down = self.scrolled(id);
+        let seen = plan.rows_between(down, down + item.rect.height);
+        let width = plan.cell.width - 2.0 * PADDING;
+        let height = plan.cell.height - 2.0 * PADDING - plan.caption;
+        Some((id.clone(), seen, width.max(height)))
+    }
+
+    // What to tell after a change.
+
+    pub(super) fn has_other_keys(&self, old: &[Item]) -> bool {
+        grids(old).any(|(id, before)| {
+            self.grid(id).is_some_and(|now| {
+                !Rc::ptr_eq(&before.keys, &now.keys) && before.keys.list() != now.keys.list()
+            })
+        })
+    }
+
+    pub(super) fn compare_selections(&mut self, old: &[Item]) {
+        for (id, before) in grids(old) {
+            let Some(now) = self.grid(id).filter(|now| now.selected != before.selected) else {
+                continue;
+            };
+            let mut chosen = now.selected.iter();
+            let change = match (chosen.next(), chosen.next()) {
+                (Some(&key), None) => Change::Selected(Id::of_cell(id, key)),
+                _ => Change::Selection(id.clone()),
+            };
+            self.changes.push(change);
+        }
+    }
+}
+
+fn grids(items: &[Item]) -> impl Iterator<Item = (&Id, &Grid)> {
+    let elements = items.iter().filter_map(Item::element);
+    elements.filter_map(|element: &Element| Some((element.id(), element.as_grid()?)))
+}

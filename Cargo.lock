@@ -809,7 +809,10 @@ name = "pdfapp-windows"
 version = "0.1.0"
 dependencies = [
  "pdfapp-core",
+ "pdfapp-desk",
+ "pdfapp-testkit",
  "png",
+ "tempfile",
  "windows",
  "windows-core",
  "windows-numerics",

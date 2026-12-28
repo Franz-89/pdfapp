@@ -95,12 +95,22 @@ impl Accepts {
     /// Whether to offer the tool for this file, judging by the extension only. A job does not
     /// check it: the worker looks at the content.
     pub fn path(self, path: &Path) -> bool {
-        let is = |names: &[&str]| {
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| names.iter().any(|name| ext.eq_ignore_ascii_case(name)))
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        extension.is_some_and(|extension| {
+            let mut known = self.extensions().into_iter();
+            known.any(|known| extension.eq_ignore_ascii_case(known))
+        })
+    }
+
+    /// The endings of the names, such as for a dialog that chooses files.
+    pub fn extensions(self) -> Vec<&'static str> {
+        let pdf: &[&str] = if self.pdf { &["pdf"] } else { &[] };
+        let images: &[&str] = if self.images {
+            &["jpg", "jpeg", "png"]
+        } else {
+            &[]
         };
-        (self.pdf && is(&["pdf"])) || (self.images && is(&["jpg", "jpeg", "png"]))
+        [pdf, images].concat()
     }
 }
 

@@ -7,8 +7,20 @@
 //! pictures of the window in `target/tmp/windows-app`.
 #![cfg(windows)]
 
+mod again;
+mod ears;
+mod found;
 mod harness;
+mod image;
+mod input;
+mod life;
+mod outside;
+mod samples;
 mod screen;
+mod shots;
+mod tools;
+
+use std::time::Instant;
 
 use pdfapp_core::{Lang, ToolId, texts};
 use pdfapp_windows::ui::palette::{Color, DARK, LIGHT};
@@ -20,7 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SendMessageW, WM_GETTEXTLENGTH, WindowFromPoint,
 };
 
-use harness::{App, Desktop, Heard, wait};
+use ears::Heard;
+use harness::{App, Desktop, wait};
 use screen::{HighContrast, Screen, Theme};
 
 fn text(lang: Lang, key: &str) -> &'static str {
@@ -63,18 +76,25 @@ fn a_screen_reader_finds_everything_once_and_in_order() {
         .map(|line| line.trim())
         .filter(|line| !line.starts_with('-'))
         .collect();
-    assert_eq!(
-        of_ours,
-        [
-            "desk",
-            "desk.title",
-            "desk.detail",
-            "desk.choose",
-            "search",
-            "tools"
-        ],
-        "{tree:#?}"
-    );
+    let first = [
+        "desk",
+        "desk.menu",
+        "desk.title",
+        "desk.detail",
+        "desk.choose",
+    ];
+    assert_eq!(of_ours[..5], first, "{tree:#?}");
+    let then = [
+        "panel",
+        "search",
+        "tools",
+        "tools.list",
+        "group.0",
+        "tool.merge",
+    ];
+    assert_eq!(of_ours[5..11], then, "{tree:#?}");
+    let once: std::collections::HashSet<&&str> = of_ours.iter().collect();
+    assert_eq!(once.len(), of_ours.len(), "{tree:#?}");
     app.close();
 }
 
@@ -84,14 +104,15 @@ fn tab_goes_from_the_desk_to_the_search_and_back() {
     let desktop = Desktop::take();
     let _theme = Theme::light();
     let app = desktop.start(&["--lang", "en"]);
-    for expected in ["desk.choose", "search", "desk.choose"] {
+    for expected in ["desk.menu", "desk.choose", "search", "tool.merge"] {
         app.press(VK_TAB);
         app.wait_for_focus(expected);
+        app.shot(&format!("focus-{expected}"));
     }
-    app.shot("focus-button");
+    app.press(VK_TAB);
+    app.wait_for_focus("desk.menu");
     app.press_with_shift(VK_TAB);
-    app.wait_for_focus("search");
-    app.shot("focus-field");
+    app.wait_for_focus("tool.merge");
     app.close();
 }
 
@@ -408,16 +429,19 @@ fn the_app_hears_what_is_typed_and_can_change_it() {
     app.by_id("live.check").toggle();
     let shown = app.by_id("live.secret");
     assert!(!shown.is_password());
-    assert_eq!(shown.value(), "ab", "what the app gives");
+    // The app had put there what was in the other field.
+    assert_eq!(shown.value(), "ababc", "what the app gives");
     app.wait_for_focus("live.secret");
     app.write("c");
-    wait("one more letter", || (shown.value() == "abc").then_some(()));
+    wait("one more letter", || {
+        (shown.value() == "ababcc").then_some(())
+    });
     app.shot("password-shown");
     app.by_id("live.check").toggle();
     let hidden = app.by_id("live.secret");
     assert!(hidden.is_password());
     let length = unsafe { SendMessageW(hidden.window(), WM_GETTEXTLENGTH, None, None) };
-    assert_eq!(length.0, 3, "the password is still there");
+    assert_eq!(length.0, 6, "the password is still there");
     app.close();
 }
 
@@ -545,6 +569,48 @@ fn the_mouse_and_the_wheel() {
     let first = app.by_id("live.page.0");
     app.wheel(&first, -3);
     wait("the pages move", || first.is_offscreen().then_some(()));
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_grid_of_thousands() {
+    const COUNT: usize = 5000;
+    let desktop = Desktop::take();
+    let app = desktop.start(&["--lang", "en", "--gallery-grid"]);
+    let grid = app.by_id("grid");
+    // The ways a screen reader has: one by one, all together, by name.
+    let start = Instant::now();
+    let all = app.inside("grid", UIA_ListItemControlTypeId);
+    println!("{COUNT} things in {} ms", start.elapsed().as_millis());
+    assert_eq!(all.len(), COUNT);
+    let start = Instant::now();
+    let found = grid.find_inside("Page 4321");
+    println!("one by its name in {} ms", start.elapsed().as_millis());
+    assert_eq!(found.id(), "grid/4320");
+    assert!(found.is_offscreen());
+    found.scroll_into_view();
+    assert!(!found.is_offscreen());
+    found.select();
+    assert!(found.is_selected());
+
+    app.focus(&found);
+    app.wait_for_focus("grid/4320");
+    app.press(VK_HOME);
+    app.wait_for_focus("grid/0");
+    // As fast as the wheel can turn: every drawing is done before the answer comes.
+    let mut slowest = 0;
+    for _ in 0..40 {
+        app.wheel(&grid, -5);
+        let start = Instant::now();
+        assert!(app.answers());
+        app.draw_now();
+        slowest = slowest.max(start.elapsed().as_millis());
+    }
+    println!("the slowest of 40 drawings: {slowest} ms, without a graphics card");
+    assert!(app.by_id("grid/0").is_offscreen());
+    app.lose_device();
+    app.shot("grid-of-thousands");
     app.close();
 }
 

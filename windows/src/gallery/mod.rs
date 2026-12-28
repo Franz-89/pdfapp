@@ -2,10 +2,13 @@
 //! `pdfapp-desktop --gallery`, only in debug builds. The words are borrowed from the texts of
 //! the app.
 
-use pdfapp_core::{Lang, ToolId, texts};
+mod grid;
+
+pub use grid::GridGallery;
+use pdfapp_core::{Lang, Secret, ToolId, texts};
 
 use crate::ui::{
-    Align, App, ButtonKind, Event, Icon, Length, Look, Node, Picture, Surface, TextStyle,
+    Align, App, ButtonKind, Event, Icon, Length, Look, Mood, Node, Picture, Surface, TextStyle,
 };
 
 const COLUMN: f32 = 150.0;
@@ -92,7 +95,7 @@ impl Gallery {
                 .width(Length::Fixed(COLUMN * 1.5))
         };
         let secret = |id: &str| {
-            Node::password(id, password)
+            Node::password(id, password, Secret::new(""))
                 .hint(password)
                 .width(Length::Fixed(COLUMN * 1.5))
         };
@@ -106,6 +109,12 @@ impl Gallery {
             self.states("primary", button(ButtonKind::Primary)),
             self.states("secondary", button(ButtonKind::Secondary)),
             self.states("link", button(ButtonKind::Link)),
+            self.states("quiet", |id| Node::symbol(id, start, Icon::Add)),
+            self.states("menu", |id| {
+                Node::button(id, start, ButtonKind::Secondary)
+                    .icon(Icon::Folder)
+                    .opens_menu()
+            }),
             self.states("unchecked", |id| Node::check_box(id, name, false)),
             self.states("checked", |id| Node::check_box(id, name, true)),
             self.states("radio", |id| {
@@ -119,6 +128,14 @@ impl Gallery {
             self.states("detail", |id| {
                 Node::row(id, name).detail(self.text("app.file.locked"))
             }),
+            self.states("tool", |id| Node::row(id, name).icon(Icon::Rotate)),
+            Node::line(
+                Icon::ALL
+                    .iter()
+                    .map(|icon| Node::picture(Picture::Icon(*icon, Mood::Own), 20.0, 20.0))
+                    .collect(),
+            )
+            .spacing(8.0),
             Node::line(vec![
                 field("field.empty", "").icon(Icon::Search),
                 field("field.text", name),
@@ -136,7 +153,7 @@ impl Gallery {
             Node::progress("progress.all", start, Some(1.0)),
             Node::progress("progress.unknown", start, None),
             Node::line(vec![
-                Node::picture(Picture::Papers, 96.0, 96.0),
+                Node::picture(Picture::Papers { is_open: false }, 96.0, 96.0),
                 self.changing(),
             ])
             .spacing(24.0),
@@ -153,7 +170,7 @@ impl Gallery {
         let secret = if self.checked {
             Node::edit("live.secret", name, self.typed.clone()).hint(self.text("app.search"))
         } else {
-            Node::password("live.secret", name).hint(name)
+            Node::password("live.secret", name, Secret::new(self.typed.clone())).hint(name)
         };
         let (count, last) = &self.heard;
         Node::column(vec![
@@ -218,7 +235,7 @@ impl Gallery {
                 Some(self.tool),
             ),
             Node::edit("live.edit", self.text("app.search"), self.typed.clone()),
-            Node::password("live.password", self.text("app.password")),
+            Node::password("live.password", self.text("app.password"), Secret::new("")),
             Node::scroll(
                 "live.pages",
                 pages_name,
@@ -257,7 +274,10 @@ impl App for Gallery {
     }
 
     fn handle(&mut self, event: Event) {
-        self.heard = (self.heard.0 + 1, format!("{event:?}"));
+        // That happens by itself.
+        if !matches!(event, Event::CameToFront) {
+            self.heard = (self.heard.0 + 1, format!("{event:?}"));
+        }
         let number = |id: &str| id.rsplit('.').next().and_then(|n| n.parse().ok());
         match event {
             Event::Pressed(id) if id.as_str() == "live.button" => {
@@ -273,6 +293,9 @@ impl App for Gallery {
             Event::Edited(id, text) if ["live.edit", "live.secret"].contains(&id.as_str()) => {
                 self.typed = text;
             }
+            Event::PasswordEdited(id, text) if id.as_str() == "live.secret" => {
+                self.typed = text.reveal().to_owned();
+            }
             Event::Edited(id, text) if id.as_str() == "live.capitals" => {
                 self.capitals = text.to_uppercase();
             }
@@ -286,7 +309,7 @@ impl App for Gallery {
 mod tests {
     use super::*;
     use crate::ui::layout::tests::Typewriter;
-    use crate::ui::{Key, View, size};
+    use crate::ui::{Held, Key, View, size};
 
     #[test]
     fn what_is_live_answers() {
@@ -294,7 +317,7 @@ mod tests {
         let mut view = View::new();
         view.show(&gallery, size(1200.0, 900.0), &mut Typewriter);
         view.set_focus(&"live.turn.0".into());
-        view.key_down(Key::Down);
+        view.key_down(Key::Down, Held::default());
         view.use_element(&"live.check".into());
         view.use_element(&"live.page.7".into());
         for event in view.take_events() {

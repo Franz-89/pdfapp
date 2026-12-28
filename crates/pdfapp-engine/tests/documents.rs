@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::path::PathBuf;
+
 use common::Bench;
 use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PageSize, ToolId, tools};
 use pdfapp_engine::{Renderer, inspect};
@@ -92,6 +94,107 @@ fn a_field_that_contains_itself_does_not_hang() {
     assert_eq!(field, 4);
     let pdf = builder.catalog("/AcroForm << /Fields [4 0 R] >>").build();
     assert!(!inspect(&bench.file("a.pdf", pdf)).unwrap().signed);
+}
+
+#[test]
+fn a_path_can_be_longer_than_most_programs_take() {
+    let bench = Bench::new();
+    let mut name = bench.file("a.pdf", "").path;
+    name.pop();
+    while name.as_os_str().len() < 300 {
+        name.push("a folder with a rather long name");
+    }
+    std::fs::create_dir_all(&name).unwrap();
+    works(&bench, name.join("a.pdf"));
+}
+
+#[test]
+fn a_long_path_can_go_back() {
+    let bench = Bench::new();
+    let mut folder = bench.file("a.pdf", "").path;
+    folder.pop();
+    let first = folder.join("x".repeat(120));
+    let deep = first.join("y".repeat(100));
+    std::fs::create_dir_all(&deep).unwrap();
+    let path = deep.join("..").join("a.pdf");
+    assert!(path.as_os_str().len() > 240);
+    works(&bench, path);
+}
+
+/// What other programs do with a file that they keep open.
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_has_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ: u32 = 1;
+    const WRITE: u32 = 2;
+    const DELETE: u32 = 4;
+    let hold = |path: &PathBuf, writes: bool, shares: u32| {
+        let mut how = std::fs::OpenOptions::new();
+        how.read(true).write(writes).share_mode(shares);
+        how.open(path).unwrap()
+    };
+    // Who lets the others read is no obstacle, also while it can write.
+    for (writes, shares) in [
+        (false, READ),
+        (true, READ),
+        (true, READ | WRITE),
+        (true, READ | WRITE | DELETE),
+    ] {
+        let bench = Bench::new();
+        let path = bench.file("a.pdf", numbered(2)).path;
+        let _held = hold(&path, writes, shares);
+        let file = InputFile::new(path);
+        let made = bench.run(ToolId::Rotate, std::slice::from_ref(&file), Options::new());
+        let made = made.unwrap_or_else(|error| panic!("{writes} {shares}: {error}"));
+        pdfapp_testkit::check(made.only(), None);
+        assert_eq!(inspect(&file).unwrap().page_count(), 2);
+    }
+
+    // A password is asked for, and damage is noticed, as without the other program.
+    let bench = Bench::new();
+    let locked = encrypt(&numbered(1), "secret", "owner", Permissions::All);
+    let locked = bench.file("locked.pdf", locked);
+    let _held = hold(&locked.path, true, READ | WRITE);
+    let error = inspect(&locked).unwrap_err();
+    assert_eq!(error.code, ErrorCode::PasswordRequired);
+    let whole = numbered(2);
+    let end = whole.windows(4).rposition(|word| word == b"xref").unwrap();
+    let damaged = bench.file("damaged.pdf", &whole[..end - 5]);
+    let _held = hold(&damaged.path, true, READ | WRITE);
+    assert!(inspect(&damaged).unwrap().damaged);
+
+    // One that shares nothing.
+    let alone = bench.file("alone.pdf", numbered(1));
+    let _held = hold(&alone.path, false, 0);
+    assert_eq!(inspect(&alone).unwrap_err().code, ErrorCode::FileInUse);
+}
+
+/// Some disks refuse such a name: then there is nothing to try.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_name_can_be_something_that_is_not_a_text() {
+    #[cfg(windows)]
+    let odd: std::ffi::OsString = {
+        use std::os::windows::ffi::OsStringExt;
+        OsStringExt::from_wide(&[0x61, 0xD800, 0x2E, 0x70, 0x64, 0x66])
+    };
+    #[cfg(not(windows))]
+    let odd: std::ffi::OsString = {
+        use std::os::unix::ffi::OsStringExt;
+        OsStringExt::from_vec(b"a\xFF.pdf".to_vec())
+    };
+    let bench = Bench::new();
+    let folder = bench.file("a.pdf", "").path;
+    works(&bench, folder.with_file_name(odd));
+}
+
+fn works(bench: &Bench, path: PathBuf) {
+    std::fs::write(&path, numbered(2)).unwrap();
+    let file = InputFile::new(path);
+    assert_eq!(inspect(&file).unwrap().page_count(), 2);
+    let made = bench.run(ToolId::Rotate, &[file], Options::new()).unwrap();
+    pdfapp_testkit::check(made.only(), None);
 }
 
 #[test]

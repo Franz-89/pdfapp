@@ -1,0 +1,262 @@
+//! The left of the window: the documents, or an invitation to bring some.
+
+use std::rc::Rc;
+
+use pdfapp_desk::{FileId, FileState, FileView, PreviewRequest, preview_pixels};
+
+use super::commands::Command;
+use super::{FILES, Home};
+use crate::ui::{
+    Align, ButtonKind, Cell, Grid, Icon, Id, Length, Mood, Node, Picture, Shared, Sheet, Slot,
+    Surface, Task, TextStyle,
+};
+
+/// Of a page that is not known yet.
+const UPRIGHT: f32 = 1.414;
+
+/// How a file looks.
+pub fn sheet(file: &FileView, picture: Option<Shared>) -> Sheet {
+    let known = file
+        .size
+        .filter(|size| size.width > 0.0 && size.height > 0.0);
+    let drawn = picture.as_ref().map(|picture| &picture.0);
+    let height_for_width = known
+        .map(|size| size.height / size.width)
+        .or(drawn.map(|page| page.height as f32 / page.width.max(1) as f32))
+        .unwrap_or(UPRIGHT);
+    Sheet {
+        height_for_width: height_for_width.clamp(0.1, 10.0),
+        // One that cannot be seen has no way up.
+        angle: known.map_or(0, |_| file.angle),
+        symbol: match file.state {
+            _ if picture.is_some() => None,
+            FileState::Locked => Some(Icon::Lock),
+            FileState::Failed => Some(Icon::Question),
+            FileState::Checking | FileState::Ready => None,
+        },
+        picture,
+    }
+}
+
+impl Home {
+    pub(super) fn desk_view(&self) -> Node {
+        let content = if self.keys.is_empty() {
+            self.empty_desk()
+        } else {
+            let grid = Grid {
+                keys: Rc::clone(&self.keys),
+                selected: Rc::clone(&self.selected),
+                aspect: self.aspect,
+                side: None,
+                can_move: self.desk.can_order_files(),
+            };
+            Node::grid(FILES, self.text("app.desk"), grid)
+        };
+        let body = Node::column(vec![self.header(), content])
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let layers = [self.drop_frame(), Some(body), self.toast_view()];
+        let layers = Node::layers(layers.into_iter().flatten().collect());
+        Node::group("desk", self.text("app.desk"), vec![layers])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .on(Surface::Desk)
+    }
+
+    /// What is on the desk, and the commands for all of it.
+    fn header(&self) -> Node {
+        let mut words = Vec::new();
+        if !self.keys.is_empty() {
+            let (title, detail) = self.desk.title();
+            words.push(Node::text("desk.title", title, TextStyle::Strong).width(Length::Fill));
+            words.extend(detail.map(|detail| {
+                Node::text("desk.detail", detail, TextStyle::Caption)
+                    .secondary()
+                    .width(Length::Fill)
+            }));
+        }
+        let mut line = vec![Node::column(words).width(Length::Fill)];
+        if !self.keys.is_empty() {
+            let name = self.text("app.action.add-files");
+            line.push(
+                Node::symbol("desk.add", name, Icon::Add)
+                    .tip(self.with_keys(name, Command::AddFiles))
+                    .enabled(self.desk.can_add_files()),
+            );
+        }
+        let name = self.text("app.menu.main");
+        line.push(Node::symbol("desk.menu", name, Icon::More).opens_menu());
+        Node::line(line)
+            .spacing(4.0)
+            .align(Align::Start, Align::Center)
+            .padding([20.0, 12.0, 12.0, 4.0])
+            .width(Length::Fill)
+    }
+
+    fn empty_desk(&self) -> Node {
+        let is_adding = self.desk.is_adding_slow();
+        let (title, detail) = self.desk.empty_words();
+        let title = if is_adding {
+            self.text("app.adding")
+        } else {
+            title
+        };
+        let mut children = vec![
+            Node::picture(
+                Picture::Papers {
+                    is_open: self.is_dragged_over,
+                },
+                150.0,
+                150.0,
+            ),
+            Node::space(0.0, 16.0),
+            Node::text("desk.title", title, TextStyle::Subtitle)
+                .max_width(380.0)
+                .text_align(Align::Center),
+        ];
+        if is_adding {
+            children.extend([
+                Node::space(0.0, 20.0),
+                Node::progress("desk.adding", title, None).max_width(240.0),
+                Node::space(0.0, 20.0),
+                Node::button(
+                    "desk.stop-adding",
+                    self.text("app.action.cancel"),
+                    ButtonKind::Secondary,
+                ),
+            ]);
+        } else {
+            children.extend([
+                Node::space(0.0, 4.0),
+                Node::text("desk.detail", detail, TextStyle::Body)
+                    .secondary()
+                    .max_width(360.0)
+                    .text_align(Align::Center),
+                Node::space(0.0, 20.0),
+                Node::button(
+                    "desk.choose",
+                    self.text("app.action.choose-files"),
+                    ButtonKind::Secondary,
+                )
+                .tip(self.with_keys(self.text("app.action.choose-files"), Command::AddFiles)),
+            ]);
+        }
+        Node::column(children)
+            .align(Align::Center, Align::Center)
+            .padding([24.0, 0.0, 24.0, 60.0])
+            .width(Length::Fill)
+            .height(Length::Fill)
+    }
+
+    fn drop_frame(&self) -> Option<Node> {
+        self.is_dragged_over.then(|| {
+            let frame = Node::column(Vec::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on(Surface::DropFrame);
+            Node::column(vec![frame])
+                .padding([8.0; 4])
+                .width(Length::Fill)
+                .height(Length::Fill)
+        })
+    }
+
+    fn toast_view(&self) -> Option<Node> {
+        let message = self.toast.as_ref()?;
+        let text = Node::text("desk.toast", message.clone(), TextStyle::Body);
+        let toast = Node::line(vec![text])
+            .padding([16.0, 10.0, 16.0, 10.0])
+            .max_width(460.0)
+            .on(Surface::Toast);
+        let toast = Node::column(vec![toast])
+            .align(Align::End, Align::Center)
+            .padding([16.0, 16.0, 16.0, 20.0])
+            .width(Length::Fill)
+            .height(Length::Fill);
+        Some(toast)
+    }
+
+    pub(super) fn preview_of(&self, key: u32) -> PreviewRequest {
+        PreviewRequest {
+            file: FileId(key),
+            page: 0,
+            pixels: preview_pixels(self.pixels),
+        }
+    }
+
+    pub(super) fn file_view(&self, grid: &Id, index: usize) -> Option<Node> {
+        let key = self.keys.at(index)?;
+        let file = self.desk.file(FileId(key))?;
+        let picture = self.desk.preview(self.preview_of(key)).map(Shared);
+        let can_edit = self.desk.can_edit_files();
+        let is_locked = file.state == FileState::Locked;
+        let cell = Cell {
+            sheet: sheet(&file, picture),
+            title: file.name.clone(),
+            lines: [Some(file.caption.clone()), file.mark.clone()]
+                .into_iter()
+                .flatten()
+                .filter(|line| !line.is_empty())
+                .collect(),
+            number: file.number.map(|number| number.to_string()),
+            mark: if file.has_warning {
+                Some((Icon::Warning, Mood::Warning))
+            } else if file.is_signed {
+                Some((Icon::Signature, Mood::Own))
+            } else {
+                None
+            },
+            is_selected: self.selected.contains(&key),
+            has_button: can_edit && is_locked,
+        };
+        let mut buttons = Vec::new();
+        if can_edit {
+            let remove = self.text("app.action.remove");
+            buttons.push((
+                Slot::Corner,
+                Node::badge(format!("file.remove.{key}"), remove, Icon::Close)
+                    .tip(self.with_keys(remove, Command::Remove)),
+            ));
+            if is_locked {
+                let unlock = self.text("app.action.enter-password");
+                buttons.push((
+                    Slot::Below,
+                    Node::button(format!("file.unlock.{key}"), unlock, ButtonKind::Secondary)
+                        .aside(),
+                ));
+            }
+        }
+        // The name may be cut, and the folder says which one of two with the same name it is.
+        let tip = format!("{}\n{}", file.name, file.path.display());
+        Some(Node::cell(Id::of_cell(grid, key), file.label, cell, buttons).tip(tip))
+    }
+
+    /// The buttons on a file: the action and the key.
+    pub(super) fn file_button_pressed(&mut self, rest: &str) {
+        let Some((action, key)) = rest.split_once('.') else {
+            return;
+        };
+        let Ok(file) = key.parse().map(FileId) else {
+            return;
+        };
+        match action {
+            "remove" => self.desk.remove(&[file].into()),
+            "unlock" => self.desk.ask_password(file),
+            _ => {}
+        }
+    }
+
+    pub(super) fn opened(&mut self, id: &Id) {
+        let Some((_, key)) = id.as_cell() else {
+            return;
+        };
+        let Some(file) = self.desk.file(FileId(key)) else {
+            return;
+        };
+        if file.state == FileState::Locked && self.desk.can_edit_files() {
+            self.desk.ask_password(file.id);
+        } else {
+            self.tasks.push(Task::Open(vec![file.path]));
+        }
+    }
+}

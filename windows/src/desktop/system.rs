@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HWND};
+use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HINSTANCE, HWND};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
@@ -19,10 +19,11 @@ use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_GETWHEELSCROLLLINES,
+    GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SPI_GETCLIENTAREAANIMATION,
+    SPI_GETHIGHCONTRAST, SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX,
     SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
-use windows::core::{BOOL, PCSTR, w};
+use windows::core::{BOOL, PCSTR, PCWSTR, w};
 
 use crate::ui::palette::{self, Color, Palette, SystemColors};
 
@@ -138,6 +139,26 @@ fn set_attribute(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: u32) {
             size_of::<u32>() as u32,
         )
     };
+}
+
+/// The icon of the program, as large as Windows wants it there. It is the first resource: see
+/// build.rs.
+pub fn program_icon(program: HINSTANCE, width: SYSTEM_METRICS_INDEX) -> HICON {
+    const FIRST: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
+    // SAFETY: a small number stands for a name.
+    unsafe {
+        let side = GetSystemMetrics(width);
+        LoadImageW(
+            Some(program),
+            FIRST,
+            IMAGE_ICON,
+            side,
+            side,
+            LR_DEFAULTCOLOR,
+        )
+        .map(|icon| HICON(icon.0))
+        .unwrap_or_default()
+    }
 }
 
 /// As GDI writes it.

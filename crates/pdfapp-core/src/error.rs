@@ -32,7 +32,11 @@ error_codes! {
     FileNotFound => "file-not-found",
     /// The file exists but the system does not let us read it.
     FileNotReadable => "file-not-readable",
+    /// Another program keeps the file for itself, as some do on Windows.
+    FileInUse => "file-in-use",
     FileNotVisible => "file-not-visible",
+    /// Another program wrote in the file, or replaced it, while it was being used.
+    FileChanged => "file-changed",
     NotAPdf => "not-a-pdf",
     DamagedPdf => "damaged-pdf",
     /// A valid PDF that uses something we cannot handle, such as certificate encryption.
@@ -153,6 +157,7 @@ impl PdfError {
     pub fn reading(error: &io::Error) -> Self {
         let code = match error.kind() {
             _ if too_many_open(error) => ErrorCode::TooManyOpenFiles,
+            _ if in_use(error) => ErrorCode::FileInUse,
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => ErrorCode::FileNotFound,
             io::ErrorKind::OutOfMemory => ErrorCode::OutOfMemory,
             _ => ErrorCode::FileNotReadable,
@@ -196,6 +201,14 @@ fn too_many_open(error: &io::Error) -> bool {
     })
 }
 
+/// Windows lets a program keep a file, or a part of it, for itself.
+fn in_use(error: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    let code = error.raw_os_error();
+    cfg!(windows) && matches!(code, Some(SHARING_VIOLATION | LOCK_VIOLATION))
+}
+
 impl fmt::Display for PdfError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.detail)
@@ -233,6 +246,18 @@ mod tests {
         let error = io::Error::from_raw_os_error(if cfg!(windows) { 4 } else { 24 });
         assert_eq!(PdfError::reading(&error).code, ErrorCode::TooManyOpenFiles);
         assert_eq!(PdfError::writing(&error).code, ErrorCode::TooManyOpenFiles);
+    }
+
+    #[test]
+    fn a_file_kept_by_another_program_is_not_a_missing_permission() {
+        for number in [32, 33] {
+            let code = PdfError::reading(&io::Error::from_raw_os_error(number)).code;
+            assert_eq!(
+                code == ErrorCode::FileInUse,
+                cfg!(windows),
+                "{number}: {code}"
+            );
+        }
     }
 
     #[test]

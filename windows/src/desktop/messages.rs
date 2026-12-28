@@ -1,0 +1,459 @@
+//! What Windows sends to the window.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{HDC, ScreenToClient, SetBkColor, SetTextColor};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::Ole::RevokeDragDrop;
+use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
+use windows::Win32::UI::Accessibility::{
+    IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
+};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, WM_MOUSELEAVE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::HSTRING;
+
+#[cfg(debug_assertions)]
+use super::WM_LOSE_DEVICE;
+use super::keyboard::{held, is_repeated, key};
+use super::{
+    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_WAIT,
+    WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
+};
+use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
+
+impl Shell {
+    pub(super) fn message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        const DONE: Option<LRESULT> = Some(LRESULT(0));
+        match message {
+            WM_PAINT => {
+                self.paint();
+                DONE
+            }
+            // Everything is drawn in WM_PAINT: erasing before would flicker.
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_SIZE => {
+                self.rebuild();
+                DONE
+            }
+            WM_GETMINMAXINFO => {
+                let (width, height) = self.outer_size(LEAST_WINDOW);
+                let free = self.free_screen();
+                // SAFETY: Windows gives the structure of this message.
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                // On a small screen with a large scale, a window that fits comes first.
+                info.ptMinTrackSize.x = width.min(free.right - free.left);
+                info.ptMinTrackSize.y = height.min(free.bottom - free.top);
+                DONE
+            }
+            WM_DPICHANGED => {
+                self.scale.set((wparam.0 & 0xFFFF) as f32 / 96.0);
+                // SAFETY: Windows gives the new place of the window.
+                unsafe {
+                    let place = *(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        self.window(),
+                        None,
+                        place.left,
+                        place.top,
+                        place.right - place.left,
+                        place.bottom - place.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                self.rebuild();
+                DONE
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                self.follow_theme();
+                None
+            }
+            WM_TIMER => {
+                match wparam.0 {
+                    TIMER_WAIT => {
+                        self.set_timer(TIMER_WAIT, None);
+                        self.tell(Event::TimeIsUp);
+                    }
+                    TIMER_REST => {
+                        self.set_timer(TIMER_REST, None);
+                        self.view.borrow_mut().rested();
+                    }
+                    TIMER_DRAG => self.change(View::drag_further),
+                    TIMER_PAINT_AGAIN => {
+                        self.set_timer(TIMER_PAINT_AGAIN, None);
+                        self.redraw();
+                    }
+                    TIMER_PROGRESS => self.redraw(),
+                    _ => return None,
+                }
+                DONE
+            }
+            WM_WAKE => {
+                self.wake();
+                DONE
+            }
+            WM_PERFORM => {
+                self.perform();
+                DONE
+            }
+            WM_TEXT_SIZE => {
+                self.follow_text_size();
+                DONE
+            }
+            WM_COPYDATA => {
+                // SAFETY: Windows gives the structure of this message.
+                let files = unsafe { instance::read(&*(lparam.0 as *const COPYDATASTRUCT))? };
+                if !self.app.borrow().takes_files() {
+                    return Some(LRESULT(instance::REFUSED));
+                }
+                self.tell(Event::Handed(files));
+                instance::come_to_front(self.window());
+                Some(LRESULT(instance::TAKEN))
+            }
+
+            WM_CLOSE => {
+                if self.app.borrow_mut().close() {
+                    self.leave();
+                } else {
+                    self.rebuild();
+                }
+                DONE
+            }
+            WM_QUERYENDSESSION => {
+                let ending = self.app.borrow_mut().ending();
+                self.rebuild();
+                let Ending::Busy(why) = ending else {
+                    return Some(LRESULT(1));
+                };
+                self.is_blocking_end.set(true);
+                // Windows shows the reason, and the person can wait or end everything.
+                // SAFETY: a window of ours; Windows copies the text.
+                let _ = unsafe { ShutdownBlockReasonCreate(self.window(), &HSTRING::from(why)) };
+                Some(LRESULT(0))
+            }
+            WM_ENDSESSION => {
+                if self.is_blocking_end.replace(false) {
+                    // SAFETY: a window of ours.
+                    let _ = unsafe { ShutdownBlockReasonDestroy(self.window()) };
+                }
+                if wparam.0 != 0 {
+                    self.stop_everything();
+                }
+                DONE
+            }
+            WM_ACTIVATE => {
+                if wparam.0 as u32 & 0xFFFF != WA_INACTIVE {
+                    self.tell(Event::CameToFront);
+                }
+                // Windows gives the keyboard back.
+                None
+            }
+
+            WM_SETFOCUS => {
+                self.set_active(true);
+                // The focus may be in a field: also when the person comes back to the window.
+                self.place_keyboard();
+                let focus = self.view.borrow().focus().cloned();
+                automation::announce(&self.this, &[crate::ui::Change::Focus(focus)]);
+                DONE
+            }
+            WM_KILLFOCUS => {
+                // The keyboard goes to a field, or to another program: it is not ours to take
+                // back, so nothing else follows.
+                let to = HWND(wparam.0 as *mut _);
+                // SAFETY: only reads.
+                self.set_active(unsafe { IsChild(self.window(), to) }.as_bool());
+                self.view.borrow_mut().pointer_cancelled();
+                self.redraw();
+                DONE
+            }
+            // Alt alone looks for a menu bar, and without one the next key would be lost.
+            WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => DONE,
+            WM_KEYDOWN => {
+                let key = key(VIRTUAL_KEY(wparam.0 as u16))?;
+                if is_repeated(lparam) && matches!(key, Key::Enter | Key::Space) {
+                    return DONE;
+                }
+                let is_used = self.view.borrow_mut().key_down(key, held());
+                self.settle();
+                is_used.then_some(LRESULT(0))
+            }
+            WM_KEYUP => {
+                let key = key(VIRTUAL_KEY(wparam.0 as u16))?;
+                self.change(|view| {
+                    view.key_up(key);
+                });
+                DONE
+            }
+            WM_COMMAND if lparam.0 != 0 => {
+                let code = (wparam.0 >> 16) as u32 & 0xFFFF;
+                self.heard(HWND(lparam.0 as *mut _), code);
+                DONE
+            }
+            WM_DRAWITEM => {
+                // SAFETY: Windows gives the structure of this message.
+                unsafe {
+                    let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                    native::draw_choice(item, &self.palette.get(), self.scale());
+                }
+                Some(LRESULT(1))
+            }
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
+                let palette = self.palette.get();
+                let brushes = self.brushes.get();
+                let (text, back, brush) = if message == WM_CTLCOLORSTATIC {
+                    (palette.disabled, palette.disabled_fill, brushes.disabled)
+                } else {
+                    (palette.text, palette.field, brushes.field)
+                };
+                let context = HDC(wparam.0 as *mut _);
+                // SAFETY: Windows gives the context to prepare.
+                unsafe {
+                    SetTextColor(context, gdi(text));
+                    SetBkColor(context, gdi(back));
+                }
+                Some(LRESULT(brush.0 as isize))
+            }
+
+            WM_MOUSEMOVE => {
+                let mut leave = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.window(),
+                    dwHoverTime: 0,
+                };
+                // SAFETY: the structure says its size.
+                let _ = unsafe { TrackMouseEvent(&mut leave) };
+                self.change(|view| view.pointer_moved(self.pointer(lparam), held()));
+                DONE
+            }
+            WM_MOUSELEAVE => {
+                self.change(View::pointer_left);
+                DONE
+            }
+            WM_LBUTTONDOWN => {
+                // SAFETY: a window of ours; it gets the pointer until the button goes up.
+                unsafe { SetCapture(self.window()) };
+                let is_soon = self.is_pressed_again();
+                self.change(|view| {
+                    let at = self.pointer(lparam);
+                    if is_soon {
+                        view.pointer_again(at, held());
+                    } else {
+                        view.pointer_down(at, held());
+                    }
+                });
+                DONE
+            }
+            WM_LBUTTONDBLCLK => {
+                // SAFETY: as above.
+                unsafe { SetCapture(self.window()) };
+                self.is_pressed_again();
+                self.change(|view| view.pointer_twice(self.pointer(lparam), held()));
+                DONE
+            }
+            WM_CONTEXTMENU => {
+                // The keyboard says it with a point that cannot be.
+                if lparam.0 as i32 == -1 {
+                    self.change(View::menu_by_key);
+                    return DONE;
+                }
+                let mut at = client_point(lparam);
+                // SAFETY: a window of ours. This message has the point on the screen.
+                let _ = unsafe { ScreenToClient(self.window(), &mut at) };
+                if wparam.0 != self.window().0 as usize || at.y < 0 {
+                    // Of a field, or of the title bar.
+                    return None;
+                }
+                self.change(|view| view.menu_at(self.logical(at)));
+                DONE
+            }
+            WM_LBUTTONUP => {
+                self.change(|view| view.pointer_up(self.pointer(lparam), held()));
+                // SAFETY: only gives the pointer back.
+                let _ = unsafe { ReleaseCapture() };
+                DONE
+            }
+            WM_CAPTURECHANGED => {
+                self.change(|view| {
+                    view.pointer_cancelled();
+                });
+                DONE
+            }
+            WM_MOUSEWHEEL => {
+                // A step of the wheel is 120; a touchpad sends much less, and often.
+                let steps = f32::from((wparam.0 >> 16) as i16) / 120.0;
+                let page = self.pixels()?.height / self.scale() * 0.9;
+                let line = self.view.borrow().metrics().line(TextStyle::Body);
+                let step = system::wheel_lines().map_or(page, |lines| lines as f32 * line);
+                let mut at = client_point(lparam);
+                // SAFETY: a window of ours. This message has the point on the screen.
+                let _ = unsafe { ScreenToClient(self.window(), &mut at) };
+                self.change(|view| view.wheel(self.logical(at), -steps * step));
+                DONE
+            }
+            WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT => {
+                if wparam.0 != self.window().0 as usize {
+                    // A field has its own.
+                    return None;
+                }
+                let mut at = POINT::default();
+                // SAFETY: places for the results, and a pointer of Windows.
+                unsafe {
+                    let _ = GetCursorPos(&mut at);
+                    let _ = ScreenToClient(self.window(), &mut at);
+                    let is_link = self.view.borrow().is_link_at(self.logical(at));
+                    // Until a dialog of Windows appears, which can take a while: then the window
+                    // is disabled and does not hear of the pointer.
+                    let is_opening = self.inbox.is_asking();
+                    let shape = match (is_opening, is_link) {
+                        (true, _) => IDC_APPSTARTING,
+                        (false, true) => IDC_HAND,
+                        (false, false) => IDC_ARROW,
+                    };
+                    SetCursor(LoadCursorW(None, shape).ok());
+                }
+                Some(LRESULT(1))
+            }
+
+            WM_GETOBJECT if lparam.0 as i32 == UiaRootObjectId => {
+                let root = automation::Root::provider(self.this.clone());
+                // SAFETY: the answer that UI Automation asks for.
+                Some(unsafe { UiaReturnRawElementProvider(self.window(), wparam, lparam, &root) })
+            }
+            WM_USE_WAITING => {
+                let waiting = self.waiting.take();
+                self.change(|view| waiting.iter().for_each(|id| view.use_element(id)));
+                DONE
+            }
+            #[cfg(debug_assertions)]
+            WM_LOSE_DEVICE => {
+                self.painter.borrow_mut().lose_device = true;
+                self.redraw();
+                DONE
+            }
+            WM_DESTROY => {
+                self.inbox.close();
+                self.taskbar.borrow_mut().release();
+                // SAFETY: tells UI Automation that the window goes, and ends the loop.
+                unsafe {
+                    let _ = RevokeDragDrop(self.window());
+                    let none: Option<&IRawElementProviderSimple> = None;
+                    UiaReturnRawElementProvider(self.window(), WPARAM(0), LPARAM(0), none);
+                    // Here and not later: with the thread half closed the graphics driver
+                    // makes the program end with an error.
+                    self.painter.borrow_mut().release();
+                    PostQuitMessage(0);
+                }
+                DONE
+            }
+            _ => None,
+        }
+    }
+
+    fn pointer(&self, lparam: LPARAM) -> Point {
+        self.logical(client_point(lparam))
+    }
+
+    /// The button of the mouse goes down: whether that is less than a double click after the
+    /// last time. Windows says it by itself only of the second time, and of a still hand.
+    fn is_pressed_again(&self) -> bool {
+        // SAFETY: only reads.
+        let (now, moment) = unsafe { (GetMessageTime() as u32, GetDoubleClickTime()) };
+        let before = self.pressed_at.replace(Some(now));
+        before.is_some_and(|before| now.wrapping_sub(before) <= moment)
+    }
+
+    /// The background has news, or somebody has left something in the inbox.
+    fn wake(&self) {
+        self.inbox.has_come();
+        let events = self.inbox.take();
+        let has_events = !events.is_empty();
+        for event in events {
+            self.app.borrow_mut().handle(event);
+        }
+        let has_news = self.app.borrow_mut().pump();
+        if has_news || has_events {
+            self.rebuild();
+        }
+    }
+
+    /// Windows is closing the program when this returns, so this is the only place that waits:
+    /// for the job to stop and to remove what it was writing.
+    fn stop_everything(&self) {
+        const LONGEST: Duration = Duration::from_secs(4);
+        let start = Instant::now();
+        while !self.app.borrow_mut().stop_now() && start.elapsed() < LONGEST {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // For what is dragged from other programs.
+
+    pub(super) fn could_drop(&self, paths: &[PathBuf]) -> Option<DropKind> {
+        self.app.borrow().could_drop(paths)
+    }
+
+    pub(super) fn dragged_over(&self, is_over: bool) {
+        self.app.borrow_mut().dragged_over(is_over);
+        self.rebuild();
+    }
+
+    pub(super) fn drop_over(&self, at: Option<Point>) -> Option<usize> {
+        let position = self.view.borrow_mut().drop_over(at);
+        self.settle();
+        position
+    }
+}
+
+/// The two numbers of 16 bits of a message of the mouse, which can be negative.
+fn client_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: i32::from(lparam.0 as i16),
+        y: i32::from((lparam.0 >> 16) as i16),
+    }
+}
+
+/// # Safety
+/// Called by Windows. The pointer given to `CreateWindowExW` comes from an `Rc<Shell>`.
+pub(super) unsafe extern "system" fn procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: the window owns a reference to the shell from WM_NCCREATE to WM_NCDESTROY, and
+    // one more is held during the call.
+    unsafe {
+        if message == WM_NCCREATE {
+            let created = &*(lparam.0 as *const CREATESTRUCTW);
+            let shell = created.lpCreateParams as *const Shell;
+            Rc::increment_strong_count(shell);
+            (*shell).window.set(window);
+            SetWindowLongPtrW(window, GWLP_USERDATA, shell as isize);
+            return DefWindowProcW(window, message, wparam, lparam);
+        }
+        let pointer = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Shell;
+        if pointer.is_null() {
+            return DefWindowProcW(window, message, wparam, lparam);
+        }
+        if message == WM_NCDESTROY {
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            drop(Rc::from_raw(pointer));
+            return DefWindowProcW(window, message, wparam, lparam);
+        }
+        Rc::increment_strong_count(pointer);
+        let shell = Rc::from_raw(pointer);
+        match shell.message(message, wparam, lparam) {
+            Some(result) => result,
+            None => DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+}

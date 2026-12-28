@@ -2,13 +2,18 @@
 //!
 //! The worker is another package: run the tests of the whole workspace to build it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use pdfapp_core::{InputFile, Lang, OptionValue, Secret, ToolId};
+use pdfapp_core::{
+    Engine, EngineConfig, InputFile, JobEvent, JobSpec, Lang, Notice, OptionValue, Options, Secret,
+    ToolId,
+};
 use pdfapp_desk::{
     AdviceKind, Desk, DeskEvent, EngineService, FileId, FileState, Preferences, PreviewRequest,
     Service, Stage,
@@ -312,6 +317,82 @@ fn a_file_replaced_meanwhile_is_not_used_unseen() {
     let made = window.results();
     let expected = ["other4", "other1", "other2", "other3"];
     assert_eq!(labels(&made[0], None), expected);
+}
+
+/// The document and what is wrong with it are read one after the other, and in the middle there
+/// can be fewer pages.
+#[test]
+fn a_file_being_written_never_loses_pages_in_silence() {
+    const PAGES: u32 = 60;
+    let whole = pdf("a", PAGES);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.pdf");
+    fs::write(&path, &whole).unwrap();
+    let engine = Engine::new(EngineConfig::new(worker())).unwrap();
+    let is_over = AtomicBool::new(false);
+    let count = |cut: usize| {
+        let (sender, outcomes) = mpsc::channel();
+        let spec = JobSpec {
+            tool: ToolId::Rotate,
+            inputs: vec![InputFile::new(path.clone())],
+            options: Options::new(),
+            dest: None,
+        };
+        let job = engine.submit(spec, move |event| {
+            if let JobEvent::File(outcome) = event {
+                let _ = sender.send(outcome);
+            }
+        });
+        job.unwrap().wait();
+        let outcome = outcomes.try_recv().unwrap();
+        let Some(made) = outcome.outputs.first() else {
+            let error = outcome.error.expect("a result or an error");
+            return format!("{:?}", error.code);
+        };
+        let pages = labels(made, None).len();
+        fs::remove_file(made).unwrap();
+        let is_told = outcome.notices.contains(&Notice::OriginalDamaged);
+        assert!(
+            is_told || pages == PAGES as usize,
+            "{pages} pages, cut at {cut}"
+        );
+        format!("{pages} pages, told {is_told}")
+    };
+    // At the end of the tables, and in the middle of the pages.
+    for cut in [whole.len() * 2 / 3, whole.len() / 3] {
+        is_over.store(false, Ordering::Relaxed);
+        let counts = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+                let start = Instant::now();
+                // Some time passes between the two, as when a file is saved or copied.
+                let pause = Duration::from_millis(2);
+                while !is_over.load(Ordering::Relaxed) && start.elapsed().as_secs() < 60 {
+                    file.set_len(cut as u64).unwrap();
+                    std::thread::sleep(pause);
+                    file.seek(SeekFrom::Start(cut as u64)).unwrap();
+                    file.write_all(&whole[cut..]).unwrap();
+                    std::thread::sleep(pause);
+                }
+            });
+            let _over = Over(&is_over);
+            let mut counts = BTreeMap::<String, u32>::new();
+            for _ in 0..100 {
+                *counts.entry(count(cut)).or_default() += 1;
+            }
+            counts
+        });
+        println!("cut at {cut} of {}: {counts:?}", whole.len());
+    }
+}
+
+/// Also when the test fails: the other thread is waited for.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 #[test]

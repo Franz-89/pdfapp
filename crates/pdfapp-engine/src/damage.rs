@@ -29,10 +29,10 @@ const SERIOUS: &[&str] = &[
 /// finds that everything is there.
 const FALSE_ALARM: &str = "startxref was more than 1024 bytes before end of file";
 
-/// Whether something may be missing from `pdf`, which was opened from `input`. Call it after
-/// reading the pages: their problems are found then.
-pub fn is_damaged(input: &InputFile, pdf: &QPdf) -> bool {
-    pdf.more_warnings() && is_serious(&warnings(input, Depth::Pages))
+/// Whether something may be missing from `pdf`, which was opened from `input`, or from `bytes`
+/// when they are known. Call it after reading the pages: their problems are found then.
+pub fn is_damaged(input: &InputFile, bytes: Option<&[u8]>, pdf: &QPdf) -> bool {
+    pdf.more_warnings() && is_serious(&warnings(input, bytes, Depth::Pages))
 }
 
 /// Parts of the warnings about something that was wrong and could be put right.
@@ -50,11 +50,11 @@ pub(crate) enum Harm {
 
 /// Like [`is_damaged`], after reading every object and not only the pages: for repairing. Call
 /// it after `check_pdf`.
-pub(crate) fn examine(input: &InputFile, pdf: &QPdf) -> Harm {
+pub(crate) fn examine(input: &InputFile, bytes: &[u8], pdf: &QPdf) -> Harm {
     if !pdf.more_warnings() {
         return Harm::None;
     }
-    let warnings = warnings(input, Depth::Everything);
+    let warnings = warnings(input, Some(bytes), Depth::Everything);
     if is_serious(&warnings) {
         Harm::Lost
     } else if REPAIRED
@@ -69,8 +69,8 @@ pub(crate) fn examine(input: &InputFile, pdf: &QPdf) -> Harm {
 
 /// The pages to which qpdf gave a Letter size because they had none, by object number and
 /// generation.
-pub(crate) fn pages_without_box(input: &InputFile) -> Vec<(u32, u32)> {
-    warnings(input, Depth::Pages)
+pub(crate) fn pages_without_box(input: &InputFile, bytes: &[u8]) -> Vec<(u32, u32)> {
+    warnings(input, Some(bytes), Depth::Pages)
         .iter()
         .filter(|warning| warning.contains("MediaBox is undefined"))
         .filter_map(|warning| {
@@ -105,39 +105,78 @@ impl Drop for Handle {
     }
 }
 
-struct WrongPassword;
+/// Where qpdf reads the document from.
+enum Source<'a> {
+    Path(CString),
+    Bytes(&'a [u8]),
+}
+
+/// Why there are no warnings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    WrongPassword,
+    /// The file cannot be read by qpdf: see [`open::bytes`].
+    Refused,
+}
 
 /// The warnings of qpdf while opening the file and reading it.
-fn warnings(input: &InputFile, depth: Depth) -> Vec<String> {
-    let Some(path) = c_path(&input.path) else {
-        return Vec::new();
+fn warnings(input: &InputFile, bytes: Option<&[u8]>, depth: Depth) -> Vec<String> {
+    let read = |source: &Source| {
+        let is_wrong = |failure: &Failure| *failure == Failure::WrongPassword;
+        open::with_password(input, is_wrong, |password| {
+            let password = password.map(CString::new).transpose();
+            read_warnings(source, password.unwrap_or_default().as_deref(), depth)
+        })
     };
-    let read = |password: Option<&str>| {
-        let password = password.map(CString::new).transpose();
-        read_warnings(&path, password.unwrap_or_default().as_deref(), depth)
-    };
-    open::with_password(input, |WrongPassword| true, read).unwrap_or_default()
+    if let Some(bytes) = bytes {
+        return read(&Source::Bytes(bytes)).unwrap_or_default();
+    }
+    let by_path = c_path(&input.path).map(|path| read(&Source::Path(path)));
+    match by_path {
+        Some(result) if result != Err(Failure::Refused) => result.unwrap_or_default(),
+        _ => {
+            let warnings = open::bytes(input).map(|bytes| read(&Source::Bytes(&bytes)));
+            warnings.map_or_else(|_| Vec::new(), Result::unwrap_or_default)
+        }
+    }
 }
 
 fn read_warnings(
-    path: &CStr,
+    source: &Source,
     password: Option<&CStr>,
     depth: Depth,
-) -> Result<Vec<String>, WrongPassword> {
+) -> Result<Vec<String>, Failure> {
     let password = password.map_or(ptr::null(), CStr::as_ptr);
     // SAFETY: the handle lives until the end of the function, the strings are valid C strings
-    // for the whole call, and the texts are copied before the next call that replaces them.
+    // and the bytes stay where they are for the whole call, and the texts are copied before the
+    // next call that replaces them.
     unsafe {
         let handle = Handle(qpdf_sys::qpdf_init());
         let qpdf = handle.0;
         qpdf_sys::qpdf_set_suppress_warnings(qpdf, 1);
         qpdf_sys::qpdf_silence_errors(qpdf);
-        qpdf_sys::qpdf_read(qpdf, path.as_ptr(), password);
+        match source {
+            Source::Path(path) => {
+                qpdf_sys::qpdf_read(qpdf, path.as_ptr(), password);
+            }
+            Source::Bytes(bytes) => {
+                qpdf_sys::qpdf_read_memory(
+                    qpdf,
+                    c"memory".as_ptr(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as _,
+                    password,
+                );
+            }
+        }
         if qpdf_sys::qpdf_has_error(qpdf) != 0 {
             let error = qpdf_sys::qpdf_get_error(qpdf);
             let code = qpdf_sys::qpdf_get_error_code(qpdf, error);
             if code == qpdf_sys::qpdf_error_code_e_qpdf_e_password {
-                return Err(WrongPassword);
+                return Err(Failure::WrongPassword);
+            }
+            if code == qpdf_sys::qpdf_error_code_e_qpdf_e_system {
+                return Err(Failure::Refused);
             }
         }
         match depth {
@@ -173,5 +212,5 @@ fn c_path(path: &Path) -> Option<CString> {
 /// qpdf takes UTF-8 on Windows.
 #[cfg(not(unix))]
 fn c_path(path: &Path) -> Option<CString> {
-    CString::new(path.to_str()?).ok()
+    CString::new(crate::paths::for_qpdf(path)?.to_str()?).ok()
 }
