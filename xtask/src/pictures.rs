@@ -17,13 +17,18 @@ pub struct Tolerance {
 /// For operations that keep the content as it is.
 pub const SAME: Tolerance = Tolerance {
     block: 0.5,
-    changed: 0.05,
+    changed: 0.01,
 };
 
-/// For pages that were turned. Note icons stay upright by design, and on a page with little on
-/// it they are a large part of what is drawn: up to 0.42 on the corpus, while a blank page
-/// scores 0.66 or more.
+/// For pages that were turned: smoothing changes, and note icons stay upright by design.
 pub const TURNED: Tolerance = Tolerance {
+    block: 0.5,
+    changed: 0.25,
+};
+
+/// For turned pages with hardly anything on them but such icons. A blank page scores 0.66 or
+/// more.
+pub const ICONS: Tolerance = Tolerance {
     block: 0.5,
     changed: 0.50,
 };
@@ -31,7 +36,7 @@ pub const TURNED: Tolerance = Tolerance {
 /// For images made or compressed again, which lose detail but must show the same page.
 pub const COMPRESSED: Tolerance = Tolerance {
     block: 0.6,
-    changed: 0.30,
+    changed: 0.20,
 };
 
 /// Side of the blocks compared, in pixels.
@@ -364,7 +369,7 @@ mod tests {
     fn a_blank_or_another_sparse_page_is_not_the_same() {
         let page = lines(&[40, 60, 80]);
         let blank = bitmap(400, 600, |_, _| 255);
-        for tolerance in [SAME, TURNED, COMPRESSED] {
+        for tolerance in [SAME, TURNED, ICONS, COMPRESSED] {
             assert!(difference(&page, &blank, tolerance).is_some());
             assert!(difference(&blank, &page, tolerance).is_some());
             assert!(difference(&page, &lines(&[40]), tolerance).is_some());

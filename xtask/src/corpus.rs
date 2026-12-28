@@ -42,12 +42,33 @@ pub struct Entry {
     /// The error code with which the program says that it does not support this kind of file:
     /// the right answer from every tool.
     pub unsupported: Option<String>,
+    /// Something the program cannot do yet with this file. It is still tried: the harness says
+    /// when it starts working.
+    pub known_limit: Option<KnownLimit>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KnownLimit {
+    pub why: String,
+    /// The error codes it shows as. Any other failure is a failure.
+    pub errors: Vec<String>,
+    /// The tools that manage all the same: they are checked like on any file.
+    #[serde(default)]
+    pub except: Vec<String>,
 }
 
 impl Entry {
     /// Whether this is the answer expected for a file of a kind that is not supported.
     pub fn declines(&self, error: &pdfapp_core::PdfError) -> bool {
         self.unsupported.as_deref() == Some(error.code.as_str())
+    }
+
+    /// Whether this is how the file is known to fail.
+    pub fn known_to_fail(&self, error: &pdfapp_core::PdfError) -> bool {
+        self.known_limit
+            .as_ref()
+            .is_some_and(|limit| limit.errors.iter().any(|c| c == error.code.as_str()))
     }
 }
 

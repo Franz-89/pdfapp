@@ -306,7 +306,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         rows.push(format!("{:<38} {row}", measure.name));
     }
     rows.push(format!(
-        "{:<38} not measurable yet: there is no app",
+        "{:<38} measured by the Mac app itself: see docs/bench.md",
         "start to usable window"
     ));
     println!("\n{:<38} median of {}  range  target", "", settings.runs);

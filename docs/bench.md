@@ -28,21 +28,29 @@ other heavy programs first.
   pixels of page 1, drawn 1600 pixels high, of the 100 page text document.
 - **Merge** and **compress:** from submitting the job to a new engine until it finishes, which
   includes starting the workers and writing the result on disk. Compress uses the recommended
-  level.
+  level. Merge copies the pages as they are, without recompressing.
+- **Start to usable window:** measured by the Mac app itself, not by `cargo xtask bench`: started
+  with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits.
 
 The file cache of the system is warm: the documents are not read from a cold disk.
 
 ## Results
 
-2026-12-27, Apple M4 Pro (14 cores, 24 GB), macOS 27.3, `cargo xtask bench --runs 7`. The computer
-was also busy with other builds (load average about 5).
+2026-12-28, Apple M4 Pro (14 cores, 24 GB), macOS 27.3, two series of
+`cargo xtask bench --runs 9`, one after the other. The computer was also busy with other builds
+and a virtual machine (load average 3.6 to 7.4).
 
-| Action | Median | Range | Target |
-|---|---|---|---|
-| First page of a 100 page PDF, with worker start | 30 ms | 26–76 ms | under 200 ms |
-| Merge 10 PDFs, 109 MB in total | not measurable yet: the tool is not implemented | | under 1 s |
-| Compress 100 scanned pages at 300 dpi | 670 ms (measured 2026-12-28, see below) | 654–832 ms | under 5 s |
-| Start to usable window | not measurable yet: there is no app | | under 300 ms |
+| Action | Median | Range | Target | |
+|---|---|---|---|---|
+| First page of a 100 page PDF, with worker start | 26 ms and 26 ms | 26–208 ms | under 200 ms | met; one run of 18 over |
+| Merge 10 PDFs, 109 MB in total | 50 ms and 41 ms | 35–136 ms | under 1 s | met |
+| Compress 100 scanned pages at 300 dpi | 639 ms and 644 ms | 628–650 ms | under 5 s | met |
+| Start to usable window of the Mac app | about 190 ms | | under 300 ms | met, except the first launch |
+
+The Mac app opens in about 190 ms (median of 20 launches). The first launch after a build takes
+500 to 780 ms and misses the target.
+
+Nothing was measured on Windows, Linux or an Intel Mac, or with the documents on a cold disk.
 
 ### Compress
 

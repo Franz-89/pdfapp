@@ -5,6 +5,7 @@ mod check;
 mod corpus;
 mod corpus_test;
 mod inputs;
+mod licenses;
 mod pdfium;
 mod pictures;
 mod worker;
@@ -24,7 +25,8 @@ Chores:
   fetch-pdfium   Download the PDFium library for this system into vendor/pdfium
   corpus         Download the public test PDFs into corpus/
   corpus-test    Run every tool over the corpus and check the results
-  bench          Measure the speed targets";
+  bench          Measure the speed targets
+  licenses       Collect the license texts of what the command line and the worker contain";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +36,8 @@ fn main() -> ExitCode {
         ["corpus"] => corpus::fetch(),
         ["corpus-test", ..] => corpus_test::run(&args[1..]),
         ["bench", ..] => bench::run(&args[1..]),
+        ["licenses"] => licenses::collect(None),
+        ["licenses", folder] => licenses::collect(Some(Path::new(folder))),
         [check::CHORE, path] => check::run(Path::new(path)),
         _ => {
             eprintln!("{USAGE}");
