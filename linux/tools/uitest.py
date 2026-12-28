@@ -180,6 +180,9 @@ def pointer(*orders):
 class App:
     """One run of the app."""
 
+    # A program that only asks for the app to be started ends with this, and the app stays.
+    may_end_with = None
+
     def __init__(self, name="app", files=(), extra=None, **looks):
         self.name = name
         self.window_id = None
@@ -190,7 +193,7 @@ class App:
         self.log_path = SHOTS / f"{name}.log"
         with open(self.log_path, "w") as log:
             self.process = subprocess.Popen(
-                [BINARY, *map(os.fsencode, files)],
+                self.command(files),
                 env=self.env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -202,13 +205,24 @@ class App:
             self.stop()
             raise
 
+    # The package runs the app through other programs: its tests change these three.
+    def command(self, files):
+        return [BINARY, *map(os.fsencode, files)]
+
+    def is_ours(self, app):
+        return app.get_process_id() == self.process.pid
+
+    def search(self):
+        """How `xdotool` finds the window."""
+        return ["--pid", str(self.process.pid)]
+
     def _window(self):
-        if self.process.poll() is not None:
+        if self.process.poll() not in (None, self.may_end_with):
             raise AssertionError(f"the app ended with {self.process.returncode}:\n{self.log()}")
         desktop = pyatspi.Registry.getDesktop(0)
         desktop.clearCache()
         for app in desktop:
-            if app is not None and app.get_process_id() == self.process.pid:
+            if app is not None and self.is_ours(app):
                 return next((child for child in app if child is not None), None)
         return None
 
@@ -415,7 +429,7 @@ class App:
     def _find_window_id(self):
         def probe():
             found = subprocess.run(
-                ["xdotool", "search", "--onlyvisible", "--pid", str(self.process.pid)],
+                ["xdotool", "search", "--onlyvisible", *self.search()],
                 capture_output=True,
                 text=True,
             )
