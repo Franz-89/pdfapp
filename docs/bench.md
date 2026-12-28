@@ -47,8 +47,8 @@ and a virtual machine (load average 3.6 to 7.4).
 | Compress 100 scanned pages at 300 dpi | 639 ms and 644 ms | 628–650 ms | under 5 s | met |
 | Start to usable window of the Mac app | about 190 ms | | under 300 ms | met, except the first launch |
 
-The Mac app's launch time is measured by the Mac agent (about 190 ms median, first launch after a
-build 500-780 ms): that first launch misses the target.
+The Mac app opens in about 190 ms (median of 20 launches). The first launch after a build takes
+500 to 780 ms and misses the target.
 
 Nothing was measured on Windows, Linux or an Intel Mac, or with the documents on a cold disk.
 

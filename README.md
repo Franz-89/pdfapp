@@ -73,7 +73,8 @@ macos/build.sh              # Apple Silicon and Intel, with the .dmg, in macos/b
 macos/build.sh debug        # only for this Mac, quicker
 ```
 
-Drop files on the window, choose a tool, set its options. It speaks English and Italian.
+Drop files on the window, choose a tool, set its options. Pages are chosen, moved, rotated and
+deleted on a grid of previews, with undo. It speaks English and Italian.
 
 The app is not notarized by Apple: the first time, macOS asks you to allow it in System Settings,
 Privacy & Security, with "Open Anyway".
@@ -86,8 +87,6 @@ Privacy & Security, with "Open Anyway".
   broken index that the underlying library cannot rebuild, and Repair cannot save it either.
 - **Attached files encrypted on their own** (the pages are not) are not supported without the
   password, and the program says so.
-- **Old protected files** (before AES-256) with accented letters in the password may refuse the
-  right password.
 - **Forms that work only in Adobe Acrobat** (dynamic XFA) cannot be merged, split, organized or
   extracted: they do not contain their real pages.
 - **Signatures** do not survive a change: the program tells you. PDF/A conformance and
@@ -98,7 +97,7 @@ Privacy & Security, with "Open Anyway".
   `organize`, two files with different passwords give a result with the first one's, without a
   notice.
 - **Extracting images** skips pictures written inside a page's drawing instructions. HEIC photos
-  are not accepted as input.
+  are accepted by the Mac app, not by the command line.
 - **Not tried** on a real Intel Mac, on macOS 14, or on Windows and Linux with ARM processors.
   On Windows and Linux only the automatic tests have run.
 
