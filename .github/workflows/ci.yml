@@ -264,7 +264,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: linux/tools/check.sh ui
 
-      # Also prints how long the app takes to start, three times.
+      # Also prints how long the app takes to start, and to show a document, and its memory.
       - name: Release build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
@@ -349,7 +349,7 @@ jobs:
 
       - name: Release build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo build --release -p pdfapp-windows
+        run: cargo build --release -p pdfapp-windows -p pdfapp-worker
 
       # Only to know: these machines have no graphics card, and no two are the same.
       - name: Time to start
@@ -375,6 +375,20 @@ jobs:
         run: |
           Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/thousand.pdf
           Get-Content pages.txt
+
+      # From the file given to an open window until its first page is on the screen, and the memory.
+      - name: The first page and the memory
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PDFAPP_MEASURE_FIRST_PAGE: target/tmp/measure
+          PDFAPP_MEASURE_FIRST_PAGE_FILE: first-page.txt
+        run: |
+          foreach ($n in 1..2) {
+            Start-Process target/release/pdfapp-desktop.exe -Wait
+            Get-Content first-page.txt
+          }
 
   licenses:
     name: Licenses

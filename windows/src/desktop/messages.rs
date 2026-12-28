@@ -25,9 +25,9 @@ use windows::core::HSTRING;
 use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
-    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_WAIT,
-    WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance,
-    native, system,
+    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_MEASURE, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST,
+    TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi,
+    instance, native, system,
 };
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
@@ -93,6 +93,7 @@ impl Shell {
                         self.redraw();
                     }
                     TIMER_PROGRESS => self.redraw(),
+                    TIMER_MEASURE => self.go_on_measuring(),
                     _ => return None,
                 }
                 DONE
