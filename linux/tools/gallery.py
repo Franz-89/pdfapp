@@ -103,7 +103,7 @@ def main():
     [signed] = gallery.make(("signed", "Supply contract.pdf", 3))
     [damaged] = gallery.make(("damaged", "Old lease.pdf", 12))
     [broken] = gallery.make(("broken", "Notes.pdf", 1))
-    [heavy] = gallery.make(("heavy", "Drawings.pdf", 60))
+    [heavy] = gallery.make(("heavy", "Drawings.pdf", 400))
     photos = [picture(gallery.folder / name) for name in ("Beach.png", "Mountain.png")]
     many = [make("lease", gallery.folder / f"Letter {n:02}.pdf", 2) for n in range(1, 25)]
     show = gallery.show

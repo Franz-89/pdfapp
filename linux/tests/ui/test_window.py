@@ -128,6 +128,20 @@ class Window(Case):
         self.assertEqual(self.files(), ["a.pdf"])
         self.assertQuiet(app)
 
+    def test_the_question_goes_away_with_the_job(self):
+        app = self.open(self.make("heavy", "a.pdf", 60))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        app.button("app.action.stop")
+        app.press(app.close_button())
+        app.find("label", app.text("app.close.title"))
+        app.result()
+        wait("the question to go", lambda: not app.is_shown("label", app.text("app.close.title")))
+        self.assertEqual(len(self.files()), 61)
+        self.assertEqual(app.close(), 0)
+        self.assertQuiet(app)
+
     def test_measures_its_start(self):
         env = environment()
         env["PDFAPP_MEASURE_LAUNCH"] = "1"

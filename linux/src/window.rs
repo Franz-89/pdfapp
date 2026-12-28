@@ -1,6 +1,6 @@
 //! The main window: the desk on the left, the panel of the tools on the right.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -32,7 +32,8 @@ pub struct Window {
     undo: gtk::Button,
     redo: gtk::Button,
     asking: RefCell<Option<Rc<PasswordDialog>>>,
-    is_asking_to_stop: Cell<bool>,
+    /// The question before leaving a job in the middle.
+    stopping: RefCell<Option<adw::AlertDialog>>,
 }
 
 impl Window {
@@ -100,7 +101,7 @@ impl Window {
             undo,
             redo,
             asking: RefCell::default(),
-            is_asking_to_stop: Cell::new(false),
+            stopping: RefCell::default(),
         });
         drag::take_in(&window.desk, &split);
         menu::open_with_the_keyboard(&window.desk, &menu::documents(session.lang));
@@ -175,7 +176,7 @@ impl Window {
     fn close(self: &Rc<Self>) -> glib::Propagation {
         if !self.session.read(|desk| desk.must_ask_to_close()) {
             self.session.run(Desk::close);
-        } else if !self.is_asking_to_stop.replace(true) {
+        } else if self.stopping.borrow().is_none() {
             self.ask_to_stop();
         }
         glib::Propagation::Stop
@@ -198,12 +199,22 @@ impl Window {
         let this = Rc::downgrade(self);
         dialog.connect_response(None, move |_, answer| {
             let Some(window) = this.upgrade() else { return };
-            window.is_asking_to_stop.set(false);
+            window.stopping.take();
             if answer == "stop" {
                 window.session.run(Desk::close);
             }
         });
         dialog.present(Some(&self.root));
+        self.stopping.replace(Some(dialog));
+    }
+
+    /// The job has ended by itself: there is nothing left to stop, and there is what it made.
+    fn drop_stale_question(&self) {
+        if !self.session.read(|desk| desk.must_ask_to_close())
+            && let Some(question) = self.stopping.take()
+        {
+            question.force_close();
+        }
     }
 }
 
@@ -215,6 +226,9 @@ impl Views for Window {
         let stale = self.asking.borrow_mut().take_if(|asking| is_stale(asking));
         if let Some(stale) = stale {
             stale.close();
+        }
+        if changes.contains(Changes::STAGE) {
+            self.drop_stale_question();
         }
         self.desk.update(changes);
         self.panel.update(changes);
