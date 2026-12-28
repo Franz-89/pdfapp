@@ -214,6 +214,20 @@ fn trial_combo() {
     state("SetValue");
     app.by_id("live.button").invoke();
     state("SetValue and another event");
+    // As Narrator opens and chooses.
+    let combo_box = app.by_id("live.combo");
+    let expand: IUIAutomationExpandCollapsePattern = combo_box.pattern(UIA_ExpandCollapsePatternId);
+    say(format!("expand {:?}", unsafe { expand.Expand() }));
+    pause(500);
+    let split = pdfapp_core::texts::tool_name(pdfapp_core::Lang::En, ToolId::Split);
+    let item = app.find(UIA_ListItemControlTypeId, split);
+    let pattern: IUIAutomationSelectionItemPattern = item.pattern(UIA_SelectionItemPatternId);
+    say(format!("select {:?}", unsafe { pattern.Select() }));
+    state("chosen in the open list by UIA");
+    let _ = unsafe { expand.Collapse() };
+    state("closed by UIA");
+    app.by_id("live.button").invoke();
+    state("closed by UIA and another event");
     app.close();
 }
 fn desktop_focus() -> IUIAutomationCondition {
