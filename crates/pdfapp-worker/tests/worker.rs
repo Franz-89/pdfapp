@@ -12,7 +12,7 @@ use pdfapp_core::{
     Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Options,
     ToolId,
 };
-use pdfapp_testkit::{Permissions, check, encrypt, numbered, rotations};
+use pdfapp_testkit::{Permissions, RawPdf, check, encrypt, numbered, rotations};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_pdfapp-worker");
 
@@ -130,6 +130,65 @@ fn an_abandoned_worker_ends_and_cleans_up() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!staging.exists(), "the temporary files are still there");
+}
+
+/// Two pages; drawing the second never ends, because its pattern repeats a million times a
+/// million times.
+fn endless_second_page() -> Vec<u8> {
+    let mut pdf = RawPdf::new();
+    let catalog = pdf.reserve();
+    let pages = pdf.reserve();
+    let size = "[0 0 1200 1200]";
+    let pattern = pdf.add_stream(
+        &format!(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox {size} \
+             /XStep 0.001 /YStep 0.001 /Resources << >>"
+        ),
+        b"q 1100 1100 100 100 re f Q",
+    );
+    let empty = pdf.add_stream("", b"");
+    let tiled = pdf.add_stream("", b"q /Pattern cs /P1 scn 0 0 1200 1200 re f Q");
+    let first = pdf.add(format!(
+        "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {empty} 0 R >>"
+    ));
+    let second = pdf.add(format!(
+        "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {tiled} 0 R \
+         /Resources << /Pattern << /P1 {pattern} 0 R >> >> >>"
+    ));
+    pdf.set(
+        pages,
+        format!("<< /Type /Pages /Kids [{first} 0 R {second} 0 R] /Count 2 >>"),
+    );
+    pdf.set(catalog, format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.finish(catalog)
+}
+
+#[test]
+fn a_page_that_pdfium_never_ends_is_given_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let endless = write(folder.path(), "endless.pdf", endless_second_page());
+    let good = write(folder.path(), "good.pdf", numbered(1));
+    let engine = Engine::new(EngineConfig {
+        lang: Lang::En,
+        page_timeout: Duration::from_secs(5),
+        ..EngineConfig::new(WORKER)
+    })
+    .unwrap();
+
+    let files = run(&engine, ToolId::PdfToImages, vec![endless, good]);
+
+    let of = |name: &str| {
+        let is_it = |file: &&FileOutcome| file.inputs[0].ends_with(name);
+        files.iter().find(is_it).unwrap()
+    };
+    let error = of("endless.pdf").error.as_ref().unwrap();
+    assert_eq!(
+        (error.code, error.args.as_slice()),
+        (ErrorCode::PageTimedOut, ["2".to_owned()].as_slice())
+    );
+    assert_eq!(of("good.pdf").error, None);
+    // The two originals and the image of the other: nothing temporary.
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
 }
 
 fn many_files(folder: &Path) -> Vec<InputFile> {

@@ -42,7 +42,7 @@ pub struct Note {
 pub struct Saving {
     /// From 0 to 1.
     pub fraction: f64,
-    /// Such as `−35%`.
+    /// Such as `−35%`. Never 0%, and 100% only when nothing is left.
     pub percent: String,
     /// The same for who listens: `35% smaller`.
     pub spoken: String,
@@ -191,10 +191,13 @@ impl Summary {
         }
         let fraction = 1.0 - self.bytes_after as f64 / self.bytes_before as f64;
         let size = |bytes| file_size(self.lang, bytes);
+        // Something was saved, and something is left: never 0% nor 100%.
+        let most = if self.bytes_after == 0 { 1.0 } else { 0.99 };
+        let told = percent(fraction.clamp(0.01, most));
         Some(Saving {
             fraction,
-            percent: format!("\u{2212}{}", percent(fraction)),
-            spoken: text(self.lang, "app.result.smaller", &[&percent(fraction)]),
+            percent: format!("\u{2212}{told}"),
+            spoken: text(self.lang, "app.result.smaller", &[&told]),
             sizes: text(
                 self.lang,
                 "app.result.sizes",
@@ -290,6 +293,23 @@ mod tests {
             (0.75, "\u{2212}75%")
         );
         assert_eq!(summary.title(), message("app.result.done"));
+    }
+
+    #[test]
+    fn a_saving_is_never_nothing_nor_everything() {
+        for (before, after, expected) in [
+            (963_000, 3_000, "99%"),
+            (1_000_000, 999_999, "1%"),
+            (1000, 14, "99%"),
+            (1000, 987, "1%"),
+            (1000, 500, "50%"),
+            (1000, 0, "100%"),
+        ] {
+            let one = [sized(outcome("/a.pdf", &["/b.pdf"]), before, after)];
+            let saving = summary(ToolId::Compress, &one).saving().unwrap();
+            assert_eq!(saving.percent, format!("\u{2212}{expected}"), "{after}");
+            assert_eq!(saving.spoken, format!("{expected} smaller"));
+        }
     }
 
     #[test]

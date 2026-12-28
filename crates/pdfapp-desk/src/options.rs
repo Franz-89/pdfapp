@@ -152,6 +152,14 @@ impl OptionsForm {
         checked.err().map(|error| error.message(lang))
     }
 
+    /// The first option shown that has to be filled in and is still empty. A list of pages is
+    /// not one: it is not written, but made with the pages.
+    pub(crate) fn missing(&self) -> Option<&'static OptionSpec> {
+        self.visible().find(|option| {
+            option.required && option.kind != OptionKind::PageList && self.is_blank(option)
+        })
+    }
+
     /// Nothing is missing and nothing is wrong.
     pub fn is_ready(&self, page_count: Option<u32>) -> bool {
         // The language only changes the words of the problem.

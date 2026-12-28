@@ -119,6 +119,7 @@
   "error.worker-unavailable": "Manca una parte del programma. Installalo di nuovo.",
   "error.worker-crashed": "Non è stato possibile elaborare questo file. Potrebbe essere danneggiato: prova con Ripara.",
   "error.timed-out": "L'elaborazione del file è stata interrotta perché richiedeva troppo tempo.",
+  "error.page-timed-out": "Il rendering della pagina {0} ha richiesto troppo tempo ed è stato interrotto. Non sono state create immagini da questo file.",
   "error.renderer-unavailable": "Manca la parte del programma che mostra le pagine. Installalo di nuovo.",
   "error.render-failed": "Non è stato possibile mostrare la pagina.",
   "error.out-of-memory": "Non c'è abbastanza memoria per questo file.",
@@ -291,6 +292,8 @@
   "app.menu.minimize@linux": "Minimizza",
   "app.menu.zoom": "Ridimensiona",
   "app.menu.full-screen": "Entra a tutto schermo",
+  "app.needs.option": "Compila “{0}” per iniziare.",
+  "app.password.skip": "Salta questo file",
 
   "cli.about": "Strumenti PDF che funzionano sul tuo computer, senza inviare i tuoi file altrove.",
   "cli.usage": "Uso:",

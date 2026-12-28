@@ -84,6 +84,14 @@ struct Summary: Equatable {
         return 1 - Double(bytesAfter) / Double(bytesBefore)
     }
 
+    /// The saving as it is told, such as `35%`. Something was saved and something is left: never 0%, and 100% only
+    /// when the results are empty.
+    var savingTold: String? {
+        saving.map { saving in
+            min(max(saving, 0.01), bytesAfter == 0 ? 1 : 0.99).formatted(.percent.precision(.fractionLength(0)))
+        }
+    }
+
     var title: String {
         if isNotReady { return text("app.result.not-ready") }
         if cancelled { return text("app.result.stopped") }

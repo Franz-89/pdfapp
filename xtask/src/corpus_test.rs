@@ -29,6 +29,9 @@ const NEW_PASSWORD: &str = "corpus-secret";
 /// Drawing every page of a longer document takes minutes and tells nothing new.
 const MOST_PAGES_TO_IMAGES: u32 = 150;
 
+/// How long a page is waited for when the manifest says that it never ends.
+const ENDLESS: Duration = Duration::from_secs(5);
+
 /// Longest side of the pages compared.
 const DRAWN: u32 = 800;
 
@@ -109,6 +112,10 @@ enum Status {
 /// What a file with a known limit makes of a job: it must still fail, and only that way.
 fn judge_known_limit(entry: &Entry, tool: &str, error: Option<&PdfError>) -> Option<Status> {
     let limit = entry.known_limit.as_ref()?;
+    // Such a limit says nothing about what does not draw.
+    if limit.drawing && !["render", ToolId::PdfToImages.as_str()].contains(&tool) {
+        return None;
+    }
     let excepted = limit.except.iter().any(|name| name == tool);
     match error {
         Some(error) if entry.known_to_fail(error) => Some(Status::Known),
@@ -395,6 +402,14 @@ impl<'a> Subject<'a> {
         let Some(info) = &self.info else {
             return;
         };
+        // Only tried: it says when the page can be drawn at last.
+        if self.entry.never_drawn() {
+            let drawn = self.engine.render(&self.input(), 0, DRAWN);
+            if let Some(status) = judge_known_limit(self.entry, "render", drawn.as_ref().err()) {
+                self.record("render", status);
+            }
+            return;
+        }
         let mut pages = self.sample();
         if pages.is_empty() && info.page_count() > 0 {
             pages.push(0);
@@ -424,6 +439,9 @@ impl<'a> Subject<'a> {
         let dest = tempfile::tempdir().expect("a temporary folder");
         // Not so for a copy the harness has already had the program make.
         let from_original = inputs.first().is_some_and(|input| input.path == self.path);
+        // Whether a limit in drawing can show here.
+        let draws = (tool.spec().draws_pages).is_some_and(|when| options.holds(when));
+        let limited = from_original && (draws || !self.entry.never_drawn());
         let result = run_job(
             self.engine,
             tool,
@@ -444,7 +462,7 @@ impl<'a> Subject<'a> {
                     .is_some_and(|error| self.entry.declines(error));
                 let judged = if declined {
                     Some(Status::Refused)
-                } else if let Some(known) = from_original
+                } else if let Some(known) = limited
                     .then(|| judge_known_limit(self.entry, tool.as_str(), outcome.error.as_ref()))
                     .flatten()
                 {
@@ -504,6 +522,7 @@ impl<'a> Subject<'a> {
         {
             return Err(format!("{total} pages instead of {pages}"));
         }
+        let looks = if self.entry.never_drawn() { &[] } else { looks };
         for look in looks {
             let mut original = match self.original(look.original) {
                 Ok(original) => original,
@@ -1085,6 +1104,7 @@ fn engine(program: &Path, limit: Duration) -> Result<Engine, String> {
     config.max_workers = Some(2);
     config.lang = Lang::En;
     config.query_timeout = limit;
+    config.page_timeout = limit;
     Engine::new(config).map_err(|e| symptom(&e))
 }
 
@@ -1274,14 +1294,24 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     thread::scope(|scope| -> Result<(), String> {
         for _ in 0..jobs {
             let engine = engine(&program, settings.limit)?;
-            let (shared, queue, folder) = (&shared, &queue, &folder);
+            let (shared, queue, folder, program) = (&shared, &queue, &folder, &program);
             scope.spawn(move || {
                 loop {
                     let Some(entry) = queue.lock().expect("no panic holds it").next() else {
                         break;
                     };
                     let path = folder.join(&entry.name);
-                    let mut subject = Subject::new(shared, &engine, entry, path);
+                    let impatient = (entry.never_drawn())
+                        .then(|| self::engine(program, shared.limit.min(ENDLESS)));
+                    let engine = match &impatient {
+                        Some(Ok(impatient)) => impatient,
+                        Some(Err(why)) => {
+                            shared.record("(all)", &entry.name, Status::Failed(why.clone()));
+                            continue;
+                        }
+                        None => &engine,
+                    };
+                    let mut subject = Subject::new(shared, engine, entry, path);
                     subject.open();
                     subject.draw();
                     subject.run_tools();
@@ -1464,6 +1494,27 @@ mod tests {
             expect,
             corrupt,
         )
+    }
+
+    #[test]
+    fn a_limit_in_drawing_says_nothing_about_what_does_not_draw() {
+        let mut entry = corpus::manifest()
+            .unwrap()
+            .into_iter()
+            .find(Entry::never_drawn)
+            .expect("the file whose page never ends");
+        let timed_out = error(ErrorCode::PageTimedOut);
+        for tool in ["render", "pdf-to-images"] {
+            let known = judge_known_limit(&entry, tool, Some(&timed_out));
+            assert_eq!(known, Some(Status::Known), "{tool}");
+            let works = judge_known_limit(&entry, tool, None);
+            assert!(matches!(works, Some(Status::Failed(_))), "{tool}");
+        }
+        for tool in ["inspect", "compress"] {
+            assert_eq!(judge_known_limit(&entry, tool, None), None, "{tool}");
+        }
+        entry.known_limit = None;
+        assert!(!entry.never_drawn());
     }
 
     #[test]
@@ -1724,6 +1775,7 @@ mod tests {
             why: "a test".into(),
             errors: vec!["damaged-pdf".into()],
             except: vec!["pdf-to-images".into()],
+            drawing: false,
         });
         assert_eq!(judge_known_limit(&entry, "pdf-to-images", None), None);
         assert_eq!(

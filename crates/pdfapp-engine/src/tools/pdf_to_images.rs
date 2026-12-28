@@ -49,16 +49,17 @@ fn draw_pages(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
     let _ = cx.open(0);
     let input = cx.input();
     let mut renderer = Renderer::new();
-    let pages = match cx.page_span() {
-        Some(span) => span,
-        None => 0..renderer.page_count(input)?,
-    };
+    // Also with a span: opens the document before the time of the first page starts.
+    let count = renderer.page_count(input)?;
+    let pages = cx.page_span().unwrap_or(0..count);
     if pages.is_empty() {
         return Err(PdfError::new(ErrorCode::EmptyPdf, "no pages"));
     }
     let total = pages.len() as u32;
     let mut produced = Vec::new();
     let mut reduced = 0;
+    // From here on each page has a limited time: see `ToolSpec::draws_pages`.
+    cx.progress(0, total);
     for (done, page) in (1..).zip(pages) {
         let (bitmap, used) = renderer.render_within(input, page, dpi, MAX_PAGE_PIXELS)?;
         if used < f64::from(dpi) - 0.01 {

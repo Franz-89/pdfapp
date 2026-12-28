@@ -613,6 +613,14 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(summary.title, text("app.result.done"))
     }
 
+    func testASavingIsNeverNothingNorEverything() throws {
+        for (after, expected) in [(3_000, 0.99), (962_999, 0.01), (481_500, 0.5), (0, 1.0)] as [(UInt64, Double)] {
+            let one = [outcome("/a.pdf", ["/b.pdf"], before: 963_000, after: after)]
+            let summary = Summary(tool: try tool("compress"), outcomes: one, cancelled: false)
+            XCTAssertEqual(summary.savingTold, expected.formatted(.percent.precision(.fractionLength(0))), "\(after)")
+        }
+    }
+
     func testNoSavingWithoutASmallerFileOrForOtherTools() throws {
         let one = [outcome("/a.pdf", ["/b.pdf"], before: 1000, after: 250)]
         XCTAssertNil(Summary(tool: try tool("rotate"), outcomes: one, cancelled: false).saving)
