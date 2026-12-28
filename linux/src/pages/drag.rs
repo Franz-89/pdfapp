@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango};
-use pdfapp_desk::PageId;
+use pdfapp_desk::{PageId, PageSet};
 use pdfapp_linux::style;
 
 use super::PagesView;
@@ -15,7 +15,11 @@ use crate::drag::Held;
 /// The pages being moved. It means something only in this window.
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "PagesMoving")]
-pub struct Moving(pub Vec<PageId>);
+pub struct Moving {
+    /// The document they are of: in another the same ids are of other pages.
+    set: PageSet,
+    pages: Vec<PageId>,
+}
 
 impl PagesView {
     pub(super) fn let_go(self: &Rc<Self>, item: &gtk::ListItem, cell: &Rc<PageCell>) {
@@ -36,7 +40,7 @@ impl PagesView {
         let (this, taken, from) = (Rc::downgrade(self), Rc::downgrade(cell), item.clone());
         source.connect_prepare(move |_, _, _| {
             let (view, page) = (this.upgrade()?, taken.upgrade()?.tile()?);
-            if !view.can_arrange() {
+            if !view.can_arrange() || view.session.held.is_refused() {
                 return None;
             }
             // One that is not among those selected goes alone.
@@ -44,7 +48,9 @@ impl PagesView {
                 true => view.selected().into_iter().collect(),
                 false => vec![page.id],
             };
-            Some(gdk::ContentProvider::for_value(&Moving(pages).to_value()))
+            let set = view.set.get()?;
+            let moving = Moving { set, pages };
+            Some(gdk::ContentProvider::for_value(&moving.to_value()))
         });
         Held::follow(&self.session, &source);
         let (this, taken) = (Rc::downgrade(self), Rc::downgrade(cell));
@@ -54,7 +60,7 @@ impl PagesView {
             };
             let moving = drag.content().value(Moving::static_type());
             let pages = moving.ok().and_then(|value| value.get::<Moving>().ok());
-            let pages = pages.map_or(Vec::new(), |Moving(pages)| pages);
+            let pages = pages.map_or(Vec::new(), |moving| moving.pages);
             let (picture, middle) = picture(&cell, pages.len());
             source.set_icon(picture.as_ref(), middle.0, middle.1);
             view.lift(pages);
@@ -68,8 +74,15 @@ impl PagesView {
         cell.sheet.add_controller(source);
     }
 
+    /// Whether these pages are still those in the grid: their file may have changed while they
+    /// were being dragged.
+    pub fn has(&self, moving: &Moving) -> bool {
+        self.can_arrange() && self.set.get() == Some(moving.set)
+    }
+
     /// Some pages have been let go before the one at a position.
-    pub fn let_go_at(&self, pages: &BTreeSet<PageId>, position: usize, copies: bool) {
+    pub fn let_go_at(&self, moving: Moving, position: usize, copies: bool) {
+        let pages: &BTreeSet<PageId> = &moving.pages.into_iter().collect();
         if copies {
             self.session
                 .run(|desk| desk.edit_pages(|editor| editor.duplicate(pages, Some(position))));

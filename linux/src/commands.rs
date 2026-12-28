@@ -275,6 +275,13 @@ fn take_first(window: &Rc<Window>) {
         if window.root.visible_dialog().is_some() || is_in(gtk::Popover::static_type()) {
             return glib::Propagation::Proceed;
         }
+        // The button is down on something that has not moved yet: it is about that, and it does not
+        // leave the tool. A job is stopped all the same.
+        let is_pressed = state.contains(gdk::ModifierType::BUTTON1_MASK);
+        if key == gdk::Key::Escape && is_pressed && !window.desk.is_running() {
+            window.session.held.refuse();
+            return glib::Propagation::Stop;
+        }
         let command = |name| COMMANDS.iter().find(|command| command.name == name);
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
         // A passing message would take it, and the job would go on.
@@ -294,6 +301,16 @@ fn take_first(window: &Rc<Window>) {
         })
     });
     window.root.add_controller(keys);
+
+    let press = gtk::GestureClick::new();
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let this = Rc::downgrade(window);
+    press.connect_pressed(move |_, _, _, _| {
+        if let Some(window) = this.upgrade() {
+            window.session.held.press();
+        }
+    });
+    window.root.add_controller(press);
 }
 
 fn pressed(window: &Weak<Window>, command: &Command, keys: &str) -> glib::Propagation {
@@ -402,11 +419,17 @@ pub fn refresh(window: &Window) {
         states.extend(on_pages.filter_map(|one| Some((one.name, can_do(one.on_pages?)))));
         states
     });
+    let focus = gtk::prelude::GtkWindowExt::focus(&window.root);
     for (name, is_enabled) in states {
         let action = window.root.lookup_action(name);
         if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
             action.set_enabled(is_enabled);
         }
+    }
+    // A button that had the keyboard may have nothing more to do, such as after undoing all.
+    let is_lost = focus.is_some_and(|focus| !focus.is_sensitive());
+    if is_lost && !is_running && desk.shows_pages() {
+        desk.pages.take_the_keyboard();
     }
 }
 

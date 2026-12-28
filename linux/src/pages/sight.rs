@@ -1,5 +1,6 @@
 //! What is in sight: how large the pages are, where they are, and which pictures they need.
 
+use std::cell::Cell as Value;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -23,12 +24,7 @@ impl PagesView {
         let this = Rc::downgrade(self);
         place.connect_value_changed(move |_| look(&this));
         let this = Rc::downgrade(self);
-        place.connect_changed(move |_| {
-            look(&this);
-            if let Some(view) = this.upgrade() {
-                view.find_the_view_later();
-            }
-        });
+        place.connect_changed(move |_| look(&this));
         let this = Rc::downgrade(self);
         self.root.connect_scale_factor_notify(move |_| look(&this));
 
@@ -47,6 +43,9 @@ impl PagesView {
         wheel.connect_scroll(move |wheel, _, down| {
             let state = wheel.current_event_state();
             let is_zoom = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            if let Some(view) = this.upgrade() {
+                view.view_to_find.set(None);
+            }
             match this.upgrade().filter(|_| is_zoom) {
                 Some(view) => {
                     let size = &view.bar.size;
@@ -67,7 +66,9 @@ impl PagesView {
 
     /// Before the pages go out of sight, such as when a job has made its results.
     pub(super) fn remember_the_view(&self) {
-        let place = self.scrolled.vadjustment().value();
+        // They may go before they have found the place of the last time.
+        let wanted = self.view_to_find.take();
+        let place = wanted.unwrap_or_else(|| self.scrolled.vadjustment().value());
         self.view_before.set(self.set.get().map(|set| (set, place)));
     }
 
@@ -76,35 +77,40 @@ impl PagesView {
     pub(super) fn start_from_the_view_of_before(self: &Rc<Self>) {
         let before = self.view_before.take();
         let before = before.filter(|(set, _)| Some(*set) == self.set.get());
-        match before {
-            Some((_, place)) => self.view_to_find.set(Some(place)),
-            None if !self.has_selection() => {
-                self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
-            }
-            None => {}
+        self.view_to_find.set(before.map(|(_, place)| place));
+        if before.is_some() {
+            self.find_the_view();
+        } else if !self.has_selection() {
+            self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
-        self.find_the_view_later();
     }
 
     /// The view goes where it was as soon as there is enough under it: the grid learns how high
-    /// it is only when its pages are placed.
-    fn find_the_view_later(self: &Rc<Self>) {
-        if self.view_to_find.get().is_none() {
-            return;
-        }
+    /// it is only when its pages are placed, in a few frames. In a larger window there may never
+    /// be enough: then it goes to the end, and does not wait for more.
+    fn find_the_view(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
-            let Some(view) = this.upgrade() else { return };
-            let place = view.scrolled.vadjustment();
-            let end = place.upper() - place.page_size();
-            if let Some(wanted) = view.view_to_find.get()
-                && view.scrolled.is_mapped()
-                && end > 0.0
-                && end + 1.0 >= wanted
-            {
-                view.view_to_find.set(None);
-                place.set_value(wanted);
+        let last_end = Value::new(None);
+        self.grid.add_tick_callback(move |_, _| {
+            let Some(view) = this.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // The person has gone elsewhere, or there is another document.
+            let Some(wanted) = view.view_to_find.get() else {
+                return glib::ControlFlow::Break;
+            };
+            if view.is_fitting.get() || view.scrolled.height() == 0 {
+                return glib::ControlFlow::Continue;
             }
+            let place = view.scrolled.vadjustment();
+            let end = (place.upper() - place.page_size()).max(0.0);
+            let is_settled = last_end.replace(Some(end)) == Some(end);
+            if end < wanted && !is_settled {
+                return glib::ControlFlow::Continue;
+            }
+            view.view_to_find.set(None);
+            place.set_value(wanted.min(end));
+            glib::ControlFlow::Break
         });
     }
 

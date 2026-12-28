@@ -34,6 +34,7 @@ error_codes! {
     FileNotReadable => "file-not-readable",
     /// Another program keeps the file for itself, as some do on Windows.
     FileInUse => "file-in-use",
+    FileNotVisible => "file-not-visible",
     NotAPdf => "not-a-pdf",
     DamagedPdf => "damaged-pdf",
     /// A valid PDF that uses something we cannot handle, such as certificate encryption.
@@ -79,6 +80,7 @@ error_codes! {
     // Writing the result.
     DestinationNotFound => "destination-not-found",
     DestinationNotWritable => "destination-not-writable",
+    DestinationNotVisible => "destination-not-visible",
     DiskFull => "disk-full",
     WriteFailed => "write-failed",
 

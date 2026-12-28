@@ -21,7 +21,12 @@ struct Moving(Vec<FileId>);
 
 /// What the pointer is dragging from this window.
 #[derive(Default)]
-pub struct Held(RefCell<Option<gtk::DragSource>>);
+pub struct Held {
+    source: RefCell<Option<gtk::DragSource>>,
+    /// Escape was pressed with the button down before anything moved: nothing begins until the
+    /// button is pressed again.
+    is_refused: Cell<bool>,
+}
 
 impl Held {
     /// Follows a source of the window from when it is taken to when it is let go.
@@ -29,24 +34,42 @@ impl Held {
         let this = Rc::downgrade(session);
         source.connect_drag_begin(move |source, _| {
             if let Some(session) = this.upgrade() {
-                session.held.0.replace(Some(source.clone()));
+                session.held.source.replace(Some(source.clone()));
             }
         });
         let this = Rc::downgrade(session);
         source.connect_drag_end(move |_, _, _| {
             if let Some(session) = this.upgrade() {
-                session.held.0.take();
+                session.held.source.take();
             }
         });
     }
 
     /// Lets it go where it was. False when nothing is held.
     pub fn cancel(&self) -> bool {
-        let drag = self.0.borrow().as_ref().and_then(|source| source.drag());
+        let drag = self
+            .source
+            .borrow()
+            .as_ref()
+            .and_then(|source| source.drag());
         // Not `DragSource::drag_cancel`, which on X11 forgets it while the pointer still holds it.
         let reason = gdk::DragCancelReason::UserCancelled;
         drag.inspect(|drag| drag.emit_by_name::<()>("cancel", &[&reason]))
             .is_some()
+    }
+
+    /// What the button is down on will not be dragged.
+    pub fn refuse(&self) {
+        self.is_refused.set(true);
+    }
+
+    pub fn is_refused(&self) -> bool {
+        self.is_refused.get()
+    }
+
+    /// The button has been pressed again.
+    pub fn press(&self) {
+        self.is_refused.set(false);
     }
 }
 
@@ -65,6 +88,9 @@ pub fn let_go(desk: &Rc<DeskView>, item: &gtk::ListItem, cell: &Rc<FileCell>) {
             true => desk.selected(),
             false => vec![file],
         };
+        if desk.session.held.is_refused() {
+            return None;
+        }
         let (stage, can_order) = desk
             .session
             .read(|desk| Some((desk.stage(), desk.can_order_files())))?;
@@ -158,9 +184,17 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
                 return none;
             }
         }
-        let is_page = value
+        let moving = value
             .as_ref()
-            .is_some_and(|value| value.is::<pages::Moving>());
+            .and_then(|value| value.get::<pages::Moving>().ok());
+        if moving
+            .as_ref()
+            .is_some_and(|moving| !desk.pages.has(moving))
+        {
+            show_drop(&desk, None);
+            return none;
+        }
+        let is_page = moving.is_some();
         let is_file = value.is_some_and(|value| value.is::<Moving>());
         show_drop(&desk, hovering(&desk, target, (x, y), !is_page && !is_file));
         match (is_page, is_file) {
@@ -188,10 +222,10 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
         let gap = over.and_then(|over| gap_at(&desk, over));
         let position = gap.map(|gap| gap.index as usize);
         show_drop(&desk, None);
-        if let Ok(pages::Moving(pages)) = value.get() {
+        if let Ok(moving) = value.get::<pages::Moving>() {
+            let position = position.filter(|_| desk.pages.has(&moving));
             if let Some(position) = position {
-                let pages = pages.into_iter().collect();
-                desk.pages.let_go_at(&pages, position, copies(target));
+                desk.pages.let_go_at(moving, position, copies(target));
             }
             return position.is_some();
         }

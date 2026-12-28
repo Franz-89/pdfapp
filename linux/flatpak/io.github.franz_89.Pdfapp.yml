@@ -1,0 +1,84 @@
+# The Flatpak of the Linux app: how to build it and try it is in CONTRIBUTING.md.
+#
+# The file names and the identifier contain the name of the app, which is provisional:
+# linux/tests/package.rs fails when they differ from the code.
+app-id: io.github.franz_89.Pdfapp
+# GTK >= 4.20 and libadwaita >= 1.8 are what the app is written for.
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: pdfapp
+# No network: the app never needs it.
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # A result is written beside its original, wherever that is. With access to single files only,
+  # the portal shows each one alone in a folder of its own, where nothing can be saved.
+  - --filesystem=host
+  # "host" leaves these out, and people do keep files in them: without them a result saved there
+  # would stay inside the sandbox. What the sandbox still keeps to itself, such as /dev/shm, is
+  # refused by the app and the command line (crates/pdfapp-core/src/sandbox.rs).
+  - --filesystem=/tmp
+  - --filesystem=/var/tmp
+  # "Show in File Manager" with the results selected.
+  - --talk-name=org.freedesktop.FileManager1
+modules:
+  - name: pdfapp
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/pdfapp/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      # The worker, which opens the PDFs and builds qpdf from its crate, the command line, and
+      # then the app.
+      - cargo build --release --locked -p pdfapp-worker -p pdfapp-cli
+      - cargo build --release --locked --manifest-path linux/Cargo.toml
+      # Side by side: the app starts the worker beside itself, and the worker loads PDFium
+      # beside itself.
+      - install -Dm755 linux/target/release/pdfapp /app/bin/pdfapp
+      - install -Dm755 target/release/pdfapp-worker /app/bin/pdfapp-worker
+      # The command line has the name of the app too: flatpak run --command=pdfapp-cli
+      - install -Dm755 target/release/pdfapp /app/bin/pdfapp-cli
+      - install -Dm755 vendor/pdfium/lib/libpdfium.so /app/bin/libpdfium.so
+      - install -Dm644 linux/data/${FLATPAK_ID}.desktop -t /app/share/applications
+      - install -Dm644 linux/data/${FLATPAK_ID}.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 linux/data/${FLATPAK_ID}.service -t /app/share/dbus-1/services
+      - install -Dm644 linux/data/icons/scalable/apps/${FLATPAK_ID}.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 linux/data/icons/symbolic/apps/${FLATPAK_ID}-symbolic.svg -t /app/share/icons/hicolor/symbolic/apps
+      # The licenses of all that is inside: it fails when one is missing.
+      - python3 macos/tools/collect-licenses.py . /app/share/licenses/${FLATPAK_ID} --linux
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - .flatpak-builder
+          - target
+          - vendor
+          - corpus
+          - linux/target
+          - linux/shots
+          - macos/build
+          - macos/.build
+          - macos/ffi/target
+      - cargo-sources.json
+      # PDFium, the same archives and hashes as `cargo xtask fetch-pdfium`
+      # (xtask/src/pdfium.rs): a test compares them.
+      - type: archive
+        only-arches: [x86_64]
+        url: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-x64.tgz
+        sha256: c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8
+        strip-components: 0
+        dest: vendor/pdfium
+      - type: archive
+        only-arches: [aarch64]
+        url: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-arm64.tgz
+        sha256: 2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842
+        strip-components: 0
+        dest: vendor/pdfium

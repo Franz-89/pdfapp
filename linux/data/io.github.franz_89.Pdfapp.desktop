@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=pdfapp
+GenericName=PDF Tools
+GenericName[it]=Strumenti PDF
+Comment=Merge, split, compress and protect PDF files on your computer
+Comment[it]=Unisci, dividi, comprimi e proteggi i file PDF sul tuo computer
+Keywords=pdf;merge;split;compress;rotate;extract;protect;unlock;images;
+Keywords[it]=pdf;unisci;dividi;comprimi;ruota;estrai;proteggi;sblocca;immagini;
+Icon=io.github.franz_89.Pdfapp
+Exec=pdfapp %F
+Terminal=false
+StartupNotify=true
+DBusActivatable=true
+Categories=Office;Utility;
+MimeType=application/pdf;image/jpeg;image/png;

@@ -3,3 +3,4 @@
 /corpus
 .DS_Store
 .claude/
+.flatpak-builder/

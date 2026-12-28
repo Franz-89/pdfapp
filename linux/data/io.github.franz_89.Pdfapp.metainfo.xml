@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.franz_89.Pdfapp</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>0BSD</project_license>
+  <name>pdfapp</name>
+  <summary>Merge, split, compress and protect PDF files</summary>
+  <summary xml:lang="it">Unisci, dividi, comprimi e proteggi i file PDF</summary>
+  <developer id="io.github.franz_89">
+    <name>The pdfapp contributors</name>
+  </developer>
+  <description>
+    <p>PDF tools that work on your computer, without sending your files anywhere. The app has no access to the network.</p>
+    <p xml:lang="it">Strumenti PDF che funzionano sul tuo computer, senza inviare i tuoi file da nessuna parte. L'app non ha accesso alla rete.</p>
+    <p>Put your documents on the desk, choose a tool and start. Results are saved beside the originals, which are never changed.</p>
+    <p xml:lang="it">Aggiungi i tuoi documenti nell'area Documenti, scegli uno strumento e inizia. I risultati vengono salvati accanto agli originali, che non vengono mai modificati.</p>
+    <ul>
+      <li>Merge PDF files and images, split them or extract pages</li>
+      <li xml:lang="it">Unisci file PDF e immagini, dividi i PDF o estrai pagine</li>
+      <li>Rotate pages and compress PDF files</li>
+      <li xml:lang="it">Ruota le pagine e comprimi i file PDF</li>
+      <li>Turn images into a PDF, and pages into images</li>
+      <li xml:lang="it">Trasforma le immagini in un PDF e le pagine in immagini</li>
+      <li>Protect with a password, or remove it</li>
+      <li xml:lang="it">Proteggi con una password o rimuovila</li>
+      <li>Repair damaged files</li>
+      <li xml:lang="it">Ripara i file danneggiati</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.franz_89.Pdfapp.desktop</launchable>
+  <provides>
+    <binary>pdfapp</binary>
+    <mediatype>application/pdf</mediatype>
+    <mediatype>image/jpeg</mediatype>
+    <mediatype>image/png</mediatype>
+  </provides>
+  <url type="homepage">https://github.com/Franz-89/pdfapp</url>
+  <url type="bugtracker">https://github.com/Franz-89/pdfapp/issues</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#a9dccd</color>
+    <color type="primary" scheme_preference="dark">#1f6f5c</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+</component>

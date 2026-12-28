@@ -42,6 +42,8 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
 - The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
   a symbol in `Model/Catalogue.swift`.
 - What a window does is in `Model/Workspace.swift`, without views, and has the tests.
+- The command line is in `Contents/Helpers` of the bundle, with the worker of the app.
+  `Model/CommandLineTool.swift` links it and `Views/CommandLineSheet.swift` says what happened.
 - The pages one by one are in `Pages/`. `PageEdits.swift` is the open document as a list of changes: a new
   kind of change is a new case of `PageChange`, and undo works without knowing it.
 - Nothing that waits runs on the main thread: it goes through `Executor`.
@@ -106,6 +108,50 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
   document scrolls page by page, and how long it takes to move a thousand of its pages.
 - GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
 
+#### The Flatpak
+
+`linux/flatpak` has the manifest of the package, for x86_64 and ARM64 on the GNOME runtime. CI builds
+it (`.github/workflows/flatpak.yml`), installs it and tests it; the bundles are the artifacts
+`flatpak-x86_64` and `flatpak-aarch64` of the run. To try one:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user pdfapp-x86_64.flatpak     # brings the GNOME runtime from Flathub
+flatpak run --file-forwarding io.github.franz_89.Pdfapp @@ some.pdf @@
+flatpak uninstall --user io.github.franz_89.Pdfapp
+```
+
+The package has the command line too, as `pdfapp-cli`, because `pdfapp` is the app. It takes paths
+from the folder it is started in and writes the results beside the originals:
+
+```sh
+flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
+alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'   # in ~/.bashrc
+```
+
+The sandbox keeps a few folders to itself, such as `/dev/shm`, `/etc` and `/usr`: the app and the
+command line say that they cannot see a file there, and refuse to save there. `/tmp` and `/var/tmp`
+are those of the computer. One thing they cannot tell: when the command line is started in such a
+folder and the sandbox has no folder of that name, such as `/var/log`, Flatpak starts it in the home
+instead, and relative paths are taken from there.
+
+To build it on a Linux with `flatpak` and `flatpak-builder`, from the root of the repository:
+
+```sh
+flatpak-builder --user --install --install-deps-from=flathub --force-clean \
+    .flatpak-builder/app linux/flatpak/io.github.franz_89.Pdfapp.yml
+```
+
+- The build has no network. After a change to either `Cargo.lock`, run
+  `linux/flatpak/cargo-sources.py`: CI fails when `cargo-sources.json` does not match them.
+- PDFium is the one of `cargo xtask fetch-pdfium`: a new version changes the manifest too, and a test
+  says so. Another test says which files still hold an old name or identifier of the app.
+- The permissions are in the manifest, each with its reason. There is no network.
+- `linux/tools/flatpak-test.sh BUNDLE` installs a bundle and drives it with the real portals
+  (`linux/tests/flatpak`). It writes in the home and installs the app: use a throwaway machine. It
+  needs a document portal that can tell where a file really is (xdg-desktop-portal 1.19 or later);
+  with an older one the app asks where to save the results of a file the portal hands over.
+
 ### The Windows app
 
 `windows/` is part of the workspace. On the other systems it builds an empty program, and the tests of
@@ -168,6 +214,10 @@ fails in another way.
 
 After adding or updating a dependency, run `cargo xtask licenses` (it needs Python 3): it collects
 the license texts to give out with the command line, and stops when one is missing.
+
+`cargo xtask cli-archive` makes the archive with the command line for the system it runs on, and
+`python3 xtask/cli_smoke.py <unpacked folder>` uses it. The "Command line archives" workflow does
+both for every system, on pull requests that touch the packaging and on the branches they go into.
 
 ## Rules
 

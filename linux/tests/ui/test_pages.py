@@ -145,6 +145,47 @@ class Pages(Case):
         self.assertTrue(app.is_shown("label", app.text("app.pages.chosen.many", 2, 60)))
         self.assertQuiet(app)
 
+    def test_the_view_does_not_jump_after_a_larger_window(self):
+        app = self.organize(self.make("named", "a.pdf", 80))
+        app.click_page(1)
+        app.key("ctrl+r", "ctrl+End")
+        wait("the end", lambda: 80 in app.page_cells() and app.is_in_sight(80))
+        app.start("organize")
+        app.result()
+        # There is less to scroll than before.
+        app.resize(1700, 1400)
+        app.key("alt+Left")
+        wait("the end again", lambda: 80 in app.page_cells() and app.is_in_sight(80))
+        app.to_the_pages()
+        app.key("ctrl+Home")
+        wait("the first page", lambda: app.page_with_keyboard() == 1)
+        app.click_page(2)
+        for _ in range(3):
+            app.key("ctrl+plus")
+        app.screenshot("larger-window")
+        self.assertTrue(app.is_in_sight(2))
+        x, y, _, _ = app.place(app.page(2))
+        self.assertGreater(y, 0)
+        self.assertQuiet(app)
+
+    def test_the_keyboard_leaves_a_button_that_can_do_nothing_more(self):
+        app = self.organize(self.make("named", "a.pdf", 2))
+        app.click_page(1)
+        app.key("ctrl+r")
+        app.reach(app.button("app.pages.reset"))
+        app.key("Return")
+        app.settle_pages(*was(app, 1, 2))
+        wait("the keyboard on a page", lambda: app.page_with_keyboard() == 1)
+        app.reach(app.button("app.pages.delete"))
+        app.key("Return")
+        app.settle_pages(*was(app, 2))
+        app.key("Return")
+        nothing = app.find("grouping", app.text("app.pages.none"))
+        app.wait_for_keyboard(nothing)
+        app.key("ctrl+z")
+        wait("the keyboard on the page", lambda: app.page_with_keyboard() == 1)
+        self.assertQuiet(app)
+
     def test_each_place_shows_its_own_page(self):
         app = self.organize(self.make("colors", "a.pdf", 36))
         app.to_the_pages()
@@ -244,6 +285,22 @@ class Pages(Case):
             ["a8", "a4", "a5", "a6", "a1", "a2", "a3", "a7"],
         )
 
+    def test_a_page_just_clicked_can_be_dragged_at_once(self):
+        app = self.organize(self.make("named", "a.pdf", 8))
+        x, y, _, _ = app.place(app.page(2))
+        end_x, end_y, _, _ = app.place(app.page(7))
+        # The two presses are as near as those of a double click.
+        app.click_page(2)
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, 1, 3, 4, 5, 6, 2, 7, 8))
+        # Return on a page does nothing: it is the button of the panel that starts.
+        app.key("Return")
+        app.select_settles(6)
+        self.assertTrue(app.can_press("tool.organize.name"))
+        self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
     def test_with_ctrl_the_pointer_copies(self):
         app = self.organize(self.make("named", "a.pdf", 3))
         x, y, _, _ = app.place(app.page(1))
@@ -272,6 +329,45 @@ class Pages(Case):
         app.settle_pages(*was(app, 1, 3, 4, 5, 6, 2, 7, 8))
         app.key("Escape")
         app.find("list", app.text("app.tools"))
+        self.assertQuiet(app)
+
+    def test_escape_before_a_drag_begins_does_not_leave_the_tool(self):
+        app = self.organize(self.make("named", "a.pdf", 8))
+        x, y, _, _ = app.place(app.page(2))
+        end_x, end_y, _, _ = app.place(app.page(7))
+        app.give_keyboard()
+        # The button is down, and nothing has moved yet.
+        pointer("mousemove", x, y - 20, "mousedown", 1, "key", "Escape")
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, *range(1, 9)))
+        self.assertTrue(app.is_shown("heading", app.text("tool.organize.name")))
+        self.assertFalse(app.can_press("app.pages.reset"))
+        # Pressing again takes the page as usual.
+        drag((x, y - 20), (end_x - 40, end_y))
+        pointer("mouseup", 1)
+        app.settle_pages(*was(app, 1, 3, 4, 5, 6, 2, 7, 8))
+        self.assertQuiet(app)
+
+    def test_pages_dragged_from_a_document_that_has_changed_stay(self):
+        app = self.organize(self.make("named", "a.pdf", 10))
+        x, y, _, _ = app.place(app.page(5))
+        end_x, end_y, width, _ = app.place(app.page(1))
+        end_x -= width // 2 - 14
+        drag((x, y - 20), (end_x, end_y))
+        # Another program writes the file meanwhile.
+        self.make("named", "a.pdf", 6)
+        with OtherProgram():
+            pass
+        app.give_keyboard()
+        app.settle_pages(*was(app, *range(1, 7)))
+        pointer("mousemove", end_x + 2, end_y, "mousemove", end_x + 4, end_y)
+        app.screenshot("dragging-from-before", is_still=False)
+        pointer("mouseup", 1)
+        app.click_page(2)
+        app.select_settles(2)
+        app.settle_pages(*was(app, *range(1, 7)))
+        self.assertFalse(app.can_press("app.pages.reset"))
         self.assertQuiet(app)
 
     def test_dragging_near_the_edge_scrolls(self):
