@@ -1,0 +1,61 @@
+[package]
+name = "pdfapp-windows"
+description = "The desktop app for Windows. Elsewhere only its layout is built, for the tests"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pdfapp_windows"
+
+# `pdfapp.exe` is the command line.
+[[bin]]
+name = "pdfapp-desktop"
+path = "src/main.rs"
+test = false
+doc = false
+
+[dependencies]
+pdfapp-core.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[target.'cfg(windows)'.dependencies]
+# What the code made by `windows::core::implement` refers to.
+windows-core = "0.62"
+windows-numerics = "0.3"
+
+[target.'cfg(windows)'.dev-dependencies]
+png.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies.windows]
+version = "0.62"
+features = ["Win32_Devices_Display", "Win32_Storage_Xps"]
+
+[lints]
+workspace = true
