@@ -31,7 +31,8 @@ fn with_pages<'a>(desktop: &'a Desktop, folder: &Folder, pages: u32) -> App<'a> 
     let app = desktop.open(args(&[folder.numbered("a.pdf", pages)]));
     app.wait_files(1);
     app.use_it("tool.pdf-to-images");
-    app.by_id("start");
+    let start = app.by_id("start");
+    wait("the file to be read", || start.is_enabled().then_some(()));
     app
 }
 
