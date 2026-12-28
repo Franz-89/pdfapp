@@ -35,6 +35,9 @@ fn who_searches_hears_what_there_is() {
     window.does(Event::Edited("search".into(), "rot".into()));
     assert_eq!(window.said(), [""; 0]);
     window.does(Event::Edited("search".into(), "zzz".into()));
+    // What is waiting to be said about the letters before is not true any more.
+    let is_taken_back = |task: &Task| matches!(task, Task::Unmention);
+    assert!(window.tasks.iter().any(is_taken_back));
     assert_eq!(window.said(), [""; 0]);
     assert!(window.element("tools.nothing").unwrap().is_told());
 }

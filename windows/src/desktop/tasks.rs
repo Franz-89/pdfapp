@@ -21,6 +21,10 @@ impl Shell {
                 Task::Show(id) => self.change_only(|view| view.show_cell(&id)),
                 Task::Say(words) => told.at_once = Some(words),
                 Task::Mention(words) => told.later = Some(words),
+                Task::Unmention => {
+                    told.later = None;
+                    self.forget_mention();
+                }
                 Task::Enter => self.change_only(crate::ui::View::enter),
                 Task::StartAgain(grid) => self.change_only(|view| view.start_again(&grid)),
                 Task::Wait(time) => {

@@ -51,6 +51,10 @@ impl Shell {
         self.keep_told(&changes);
     }
 
+    pub(super) fn forget_mention(&self) {
+        self.untold.borrow_mut().words = None;
+    }
+
     /// Says what the app has asked to say.
     pub(super) fn say(&self, told: Told) {
         if let Some(words) = told.at_once {

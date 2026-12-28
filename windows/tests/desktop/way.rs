@@ -196,12 +196,10 @@ fn the_whole_way(lang: Lang) {
     narrator.tab_to("pages.do.duplicate", false);
     narrator.press(VK_SPACE);
     wait_pages(&app, count - 1);
-    narrator.press_with(&CTRL, VK_RETURN);
+    narrator.press_until(&CTRL, VK_RETURN, "result.show");
     wait_done(&narrator, lang);
-    narrator.press(VK_ESCAPE);
-    app.by_id("start");
-    narrator.press(VK_ESCAPE);
-    app.by_id("tools.list");
+    narrator.press_until(&[], VK_ESCAPE, "start");
+    narrator.press_until(&[], VK_ESCAPE, "tools.list");
 
     narrator.chapter("A document is cut, by numbers and then where one is");
     search(&narrator, lang, ToolId::Split);
@@ -242,11 +240,10 @@ fn the_whole_way(lang: Lang) {
     narrator.press_with(&CTRL, VK_X);
     narrator.wait_said(text("app.pages.join"));
     narrator.read_all("the pages to cut");
-    narrator.press_with(&CTRL, VK_RETURN);
+    narrator.press_until(&CTRL, VK_RETURN, "result.show");
     wait_done(&narrator, lang);
-    narrator.press(VK_ESCAPE);
-    app.by_id("start");
-    narrator.press(VK_ESCAPE);
+    narrator.press_until(&[], VK_ESCAPE, "start");
+    narrator.press_until(&[], VK_ESCAPE, "tools.list");
 
     narrator.chapter("Some pages are taken, each in its file");
     search(&narrator, lang, ToolId::Extract);
@@ -259,12 +256,10 @@ fn the_whole_way(lang: Lang) {
         let state = app.look("option.separate")?.toggle_state();
         (state == windows::Win32::UI::Accessibility::ToggleState_On).then_some(())
     });
-    narrator.press_with(&CTRL, VK_RETURN);
+    narrator.press_until(&CTRL, VK_RETURN, "result.show");
     wait_done(&narrator, lang);
-    narrator.press(VK_ESCAPE);
-    app.by_id("start");
-    narrator.press(VK_ESCAPE);
-    app.by_id("tools.list");
+    narrator.press_until(&[], VK_ESCAPE, "start");
+    narrator.press_until(&[], VK_ESCAPE, "tools.list");
 
     narrator.chapter("A long job is stopped");
     narrator.press_with(&CTRL, VK_O);
@@ -278,8 +273,7 @@ fn the_whole_way(lang: Lang) {
     let bar = app.by_id("progress");
     wait("some progress", || (bar.range_value() > 2.0).then_some(()));
     let told = narrator.progress();
-    narrator.press(VK_SPACE);
-    app.by_id("start");
+    narrator.press_until(&[], VK_SPACE, "start");
     narrator.wait_for_focus("start");
     println!("progress told: {told:?}");
 

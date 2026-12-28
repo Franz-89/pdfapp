@@ -406,6 +406,26 @@ impl<'a> Narrator<'a> {
         }
     }
 
+    /// Presses a key until something is there, as a person does when nothing seems to happen: a
+    /// window of the machine may have taken the key, or it came before the button could be known.
+    pub fn press_until(&self, held: &[VIRTUAL_KEY], which: VIRTUAL_KEY, id: &str) {
+        const PATIENCE: Duration = Duration::from_secs(4);
+        for _ in 0..5 {
+            self.press_with(held, which);
+            let start = Instant::now();
+            while start.elapsed() < PATIENCE {
+                if self.app.look(id).is_some() {
+                    self.is_quiet.set(false);
+                    self.listen();
+                    return;
+                }
+                sleep(QUIET / 10);
+            }
+        }
+        // It says what is on the screen, and fails.
+        self.app.by_id(id);
+    }
+
     /// In a menu of Windows, which has the keyboard while our window stays in front.
     pub fn press_menu(&self, which: VIRTUAL_KEY) {
         self.title(format!("{{{}}}", name(which)));

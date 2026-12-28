@@ -313,7 +313,8 @@ impl Home {
             format!("{first}, {count}")
         });
         if self.found != found {
-            self.tasks.extend(found.clone().map(Task::Mention));
+            let told = found.clone().map_or(Task::Unmention, Task::Mention);
+            self.tasks.push(told);
             self.found = found;
         }
     }

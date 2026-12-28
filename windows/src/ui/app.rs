@@ -183,6 +183,8 @@ pub enum Task {
     Say(String),
     /// For who listens, when what is being said has ended.
     Mention(String),
+    /// What was to be mentioned is no longer true.
+    Unmention,
     /// Then [`Event::TimeIsUp`]. Another one takes its place.
     Wait(Duration),
     /// The window can be destroyed.
