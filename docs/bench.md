@@ -12,9 +12,9 @@ computer**. Only the Mac is a real computer with a graphics card. The details ar
 |---|---|---|---|---|
 | Machine | Apple M4 Pro, macOS 27.3 | GitHub's **virtual** machines, **no graphics card**: x64 (Windows Server 2025) and ARM64 (Windows 11) | **Virtual machine, no graphics card**: Fedora 45 ARM64, 4 processors, 4 GB, on the M4 Pro | |
 | Start to usable window | about 190 ms | x64 94–105 ms, ARM64 59–68 ms | 280 ms | under 300 ms |
-| First page of a 100 page PDF | 26 ms (engine alone, no window) | not measured | not measured | under 200 ms |
+| First page of a 100 page PDF | 26 ms (engine alone, no window) | x64 66–70 ms, ARM64 93–110 ms | x64 65 ms, ARM64 51 ms (GitHub's machines) | under 200 ms |
 | Scrolling 1,000 pages, time of a frame | not measured | x64 2.0 ms middle, 3.2 ms 99%, longest 6.6 ms; ARM64 3.5, 4.5, 8.1 ms | 13.3 ms middle, 14.0 ms 99% at 1600 × 1000; 101 ms middle on a 4K screen at 200%, whole screen | no frame over 33 ms |
-| Memory | not measured | not measured | 229 MB empty; 282–328 MB with 300 PDFs | none set |
+| Memory, app and workers | not measured | x64 38 MB empty, 85 MB with 300 PDFs; ARM64 43 and 90 MB | 229 MB empty, 282–328 MB with 300 PDFs | none set |
 
 The Linux time between frames is that of the screen (75 Hz) when nothing is late; the Windows
 figures are those of the app's own measure, `PDFAPP_MEASURE_PAGES=1`.
@@ -88,6 +88,18 @@ little about a real computer. Release builds.
 In other runs of the same code the middle frame took 2.7 to 4.1 ms on x64 and 3.6 to 5.3 ms on
 ARM64, and the longest one 22.7 ms. Selecting or turning all of the thousand pages took 3 to 7 ms.
 
+The first page is timed from when the file is given to a window that is open and idle until its page 1
+has been painted (`PDFAPP_MEASURE_FIRST_PAGE`, see [CONTRIBUTING.md](../CONTRIBUTING.md)). It starts a
+worker the first time. Two runs each; the documents were already in the file cache.
+
+| Measure | x64 | ARM64 |
+|---|---|---|
+| First page of a 100 page PDF, the first time | 70 and 66 ms | 110 and 93 ms |
+| The four times after | 28–68 ms | 84–86 ms |
+| Memory with an empty desk | 38 MB | 43 MB |
+| With one PDF of 100 pages: app + workers | 41 + 11 MB | 45 + 13 MB |
+| With 300 PDFs of 2 pages: app + workers | 52 + 33 MB | 56 + 34 MB |
+
 ### The Linux app
 
 2026-12-28, in a **virtual machine without a graphics card**: Fedora 45 for ARM64 with GNOME 51 on
@@ -120,6 +132,18 @@ Scrolling over a thousand pages of a document of 5000 (`PDFAPP_MEASURE_PAGES=1`)
 At 200% on the whole screen it is not smooth: drawing eight million pixels without a graphics card
 takes most of the time. Moving a thousand pages took 3 to 19 ms, and they were on screen within
 80 ms.
+
+The first page and the memory were also measured on GitHub's virtual machines, on a screen without a
+monitor (X11) and with GTK drawing by the processor. This memory is not comparable with that of the
+desktop above, where GTK draws in another way.
+
+| Measure | x64 | ARM64 |
+|---|---|---|
+| First page of a 100 page PDF, the first time | 65 ms | 51 ms |
+| The four times after | 62–65 ms | 48–63 ms |
+| Memory with an empty desk | 108 MB | 130 MB |
+| With one PDF of 100 pages: app + workers | 113 + 11 MB | 136 + 12 MB |
+| With 300 PDFs of 2 pages: app + workers | 123 + 34 MB | 141 + 35 MB |
 
 ### Compression levels
 
