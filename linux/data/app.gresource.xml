@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/app">
+    <file>icons/scalable/actions/signature-symbolic.svg</file>
+    <file>icons/scalable/actions/tool-compress-symbolic.svg</file>
+    <file>icons/scalable/actions/tool-extract-symbolic.svg</file>
+    <file>icons/scalable/actions/tool-images-to-pdf-symbolic.svg</file>
+    <file>icons/scalable/actions/tool-merge-symbolic.svg</file>
+    <file>icons/scalable/actions/tool-repair-symbolic.svg</file>
+  </gresource>
+</gresources>

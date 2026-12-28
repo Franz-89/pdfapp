@@ -5,60 +5,76 @@ import unittest
 
 import pyatspi
 
-from uitest import BINARY, App, environment, has_state, role, text, wait
+from uitest import BINARY, Case, environment, has_state, role, text, wait
 
 
-class Window(unittest.TestCase):
-    def open(self, **options):
-        name = self.id().rsplit(".", 1)[-1]
-        if options:
-            name += "-" + "-".join(str(value) for value in options.values())
-        app = App(name, **options)
-        self.addCleanup(app.stop)
-        # The pictures stay, whether the test passes or not.
-        self.addCleanup(lambda: app.process.poll() is None and app.screenshot())
-        return app
-
+class Window(Case):
     def test_shows_the_empty_desk_and_the_panel(self):
         for lang in ("en", "it"):
             for scheme in ("light", "dark"):
                 with self.subTest(lang=lang, scheme=scheme):
-                    app = self.open(lang=lang, scheme=scheme)
+                    app = self.open(name=f"{lang}-{scheme}", lang=lang, scheme=scheme)
                     self.assertEqual(app.window.name, "pdfapp")
                     app.find("label", text(lang, "app.empty.any"))
                     app.find("label", text(lang, "app.empty.detail"))
                     app.find("entry", text(lang, "app.search"))
                     tools = app.find("list", text(lang, "app.tools"))
-                    self.assertEqual(tools.childCount, 0)
+                    names = [row.name for row in app.all("list item")]
+                    self.assertEqual(len(names), 11)
+                    self.assertIn(text(lang, "tool.organize.name"), names)
+                    self.assertEqual(role(tools), "list")
                     app.screenshot()
                     self.assertEqual(app.complaints(), [])
                     app.stop()
 
-    def test_keyboard_focus_moves_from_the_desk_to_the_search(self):
+    def test_the_keyboard_starts_on_the_desk_and_reaches_the_search(self):
         app = self.open()
-        desk = app.find("grouping", text("en", "app.desk"))
-        search = app.find("entry", text("en", "app.search"))
-        wait("the desk to have the focus", lambda: has_state(desk, pyatspi.STATE_FOCUSED))
+        choose = app.button("app.action.choose-files")
+        wait("the keyboard on the desk", lambda: has_state(choose, pyatspi.STATE_FOCUSED))
+        search = app.field("app.search")
 
-        def within(container):
-            focused = app.focused()
-            while focused is not None and role(focused) != "frame":
-                if focused == container:
-                    return True
-                focused = focused.parent
-            return False
+        def in_search():
+            node = app.focused()
+            while node is not None and node != search:
+                node = node.parent if role(node) != "frame" else None
+            return node is not None
 
-        # The empty state can be scrolled with the keyboard, so it may be a stop of its own.
-        for _ in range(2):
+        for _ in range(8):
+            if in_search():
+                break
             before = app.focused()
             app.key("Tab")
-            wait("the focus to move", lambda: app.focused() not in (None, before))
-            if within(search):
-                break
-            self.assertTrue(within(desk), app.tree())
-        self.assertTrue(within(search), app.tree())
-        app.screenshot()
-        self.assertEqual(app.complaints(), [])
+            wait("the keyboard to move", lambda: app.focused() not in (None, before))
+        self.assertTrue(in_search(), app.tree())
+        self.assertQuiet(app)
+
+    def test_searching_and_choosing_with_the_keyboard(self):
+        app = self.open(lang="it")
+        app.key("ctrl+f")
+        app.type(app.field("app.search"), "comprimi pdf")
+        wait("one tool", lambda: len(app.all("list item")) == 1)
+        app.key("Return")
+        app.find("heading", app.text("tool.compress.name"))
+        app.find("label", app.text("app.needs.files"))
+        app.type(app.field("app.search"), "zebra")
+        app.find("label", app.text("app.search.nothing"))
+        # First it clears the search, then it goes back.
+        app.key("ctrl+f", "Escape")
+        wait("all the tools", lambda: len(app.all("list item")) == 11)
+        self.assertQuiet(app)
+
+    def test_the_menu_tells_the_shortcuts_and_the_licenses(self):
+        app = self.open()
+        app.key("F10")
+        app.press(app.find("menu item", app.text("app.menu.shortcuts")))
+        app.find("label", app.text("app.menu.find-tool"))
+        app.key("Escape")
+        app.key("F10")
+        app.press(app.find("menu item", app.text("app.menu.about", "pdfapp")))
+        app.reach(app.find("list item", "Legal"))
+        app.key("Return")
+        app.find("label", "PDFium")
+        self.assertQuiet(app)
 
     def test_closing_ends_with_success(self):
         app = self.open()
@@ -67,10 +83,123 @@ class Window(unittest.TestCase):
 
     def test_starting_again_keeps_one_window(self):
         app = self.open()
-        second = subprocess.run([BINARY], env=environment(), capture_output=True, timeout=20)
+        second = subprocess.run([BINARY], env=app.env, capture_output=True, timeout=20)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(app.windows(), 1)
         self.assertEqual(app.close(), 0)
+
+    def test_a_second_start_adds_its_files(self):
+        app = self.open(self.make("plain", "a.pdf"))
+        app.settle("a.pdf")
+        second = [BINARY, self.make("plain", "b.pdf")]
+        subprocess.run(second, env=app.env, check=True, timeout=20)
+        app.settle("a.pdf", "b.pdf")
+        self.assertEqual(app.windows(), 1)
+        self.assertQuiet(app)
+
+    def test_stopping_a_long_job_leaves_nothing(self):
+        app = self.open(self.make("heavy", "a.pdf", 400))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        app.click("app.action.stop")
+        # Nothing of a file that is not finished is kept.
+        app.find("heading", app.text("tool.pdf-to-images.name"))
+        app.button("tool.pdf-to-images.name", timeout=30)
+        self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
+    def test_closing_during_a_job_asks_and_leaves_nothing(self):
+        app = self.open(self.make("heavy", "a.pdf", 400))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        app.button("app.action.stop")
+        app.press(app.close_button())
+        app.find("label", app.text("app.close.title"))
+        app.screenshot("closing", is_still=False)
+        app.click("app.close.continue")
+        wait("the question to go", lambda: not app.is_shown("label", app.text("app.close.title")))
+        app.button("app.action.stop")
+        app.key("ctrl+q")
+        app.find("label", app.text("app.close.title"))
+        app.press(app.all("button", app.text("app.close.stop"))[-1])
+        self.assertEqual(app.process.wait(timeout=20), 0)
+        self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
+    def test_the_keyboard_follows_the_job(self):
+        app = self.open(self.make("heavy", "a.pdf", 60))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.reach(app.button("tool.pdf-to-images.name"))
+        app.key("Return")
+        app.wait_for_keyboard(app.button("app.action.stop"))
+        app.result()
+        app.wait_for_keyboard(app.button("app.menu.reveal"))
+        app.key("alt+Left")
+        app.wait_for_keyboard(app.find("list", app.text("option.pdf-to-images.mode")))
+        app.key("alt+Left")
+        app.wait_for_keyboard(app.find("list", app.text("app.tools")))
+        self.assertQuiet(app)
+
+    def test_escape_twice_stops_and_does_not_go_back(self):
+        app = self.open(self.make("heavy", "a.pdf", 400))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        start = app.button("tool.pdf-to-images.name")
+        app.reach(start)
+        app.key("Return")
+        app.wait_for_keyboard(app.button("app.action.stop"))
+        app.key("Escape")
+        # Where it was, as soon as the job has stopped.
+        start = app.button("tool.pdf-to-images.name", timeout=30)
+        app.key("Escape")
+        app.wait_for_keyboard(start)
+        self.assertFalse(app.is_shown("list", app.text("app.tools")))
+        # Going back is still possible.
+        app.key("alt+Left")
+        app.find("list", app.text("app.tools"))
+        self.assertEqual(self.files(), ["a.pdf"])
+        self.assertQuiet(app)
+
+    def test_files_opened_during_a_job_wait_for_the_results_to_be_left(self):
+        app = self.open(self.make("heavy", "a.pdf", 60))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        app.button("app.action.stop")
+        second = [BINARY, self.make("plain", "b.pdf")]
+        subprocess.run(second, env=app.env, check=True, timeout=20)
+        app.find("label", app.text("app.added-later"))
+        app.screenshot("added-later", is_still=False)
+        app.result()
+        app.find("label", app.text("app.files.many", 60))
+        app.key("alt+Left")
+        app.settle("a.pdf", "b.pdf")
+        self.assertQuiet(app)
+
+    def test_a_tool_has_its_keys(self):
+        app = self.open()
+        app.key("alt+5")
+        app.find("heading", app.text("tool.rotate.name"))
+        app.key("alt+0")
+        app.find("heading", app.text("tool.unlock.name"))
+        self.assertQuiet(app)
+
+    def test_the_question_goes_away_with_the_job(self):
+        app = self.open(self.make("heavy", "a.pdf", 60))
+        app.settle("a.pdf")
+        app.choose("pdf-to-images")
+        app.start("pdf-to-images")
+        app.button("app.action.stop")
+        app.press(app.close_button())
+        app.find("label", app.text("app.close.title"))
+        app.result()
+        wait("the question to go", lambda: not app.is_shown("label", app.text("app.close.title")))
+        self.assertEqual(len(self.files()), 61)
+        self.assertEqual(app.close(), 0)
+        self.assertQuiet(app)
 
     def test_measures_its_start(self):
         env = environment()

@@ -1,16 +1,22 @@
 //! Where the program that opens the PDFs is.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use pdfapp_core::{EngineConfig, PdfError};
 
 /// Another worker than the one beside the app, while developing.
 pub const VARIABLE: &str = "PDFAPP_WORKER";
 
+/// The worker named by the value of [`VARIABLE`], if it names one.
+pub fn named(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
 /// The engine with the worker beside the app, or with the one `named` by [`VARIABLE`]. PDFium is
 /// found by the worker, beside itself.
 pub fn config(named: Option<OsString>) -> Result<EngineConfig, PdfError> {
-    match named.filter(|path| !path.is_empty()) {
+    match self::named(named) {
         Some(path) => Ok(EngineConfig::new(path)),
         None => EngineConfig::beside_this_program(),
     }

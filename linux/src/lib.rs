@@ -1,6 +1,9 @@
 //! What the Linux app does that can be checked without a screen.
 
+pub mod icons;
 pub mod launch;
+pub mod layout;
+pub mod portal;
 pub mod style;
 pub mod worker;
 

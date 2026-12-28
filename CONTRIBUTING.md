@@ -80,10 +80,20 @@ linux/tools/container.sh ui.sh shot --lang it --scheme dark --scale 2 --size 720
 On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/tools/check.sh` and
 `linux/tools/ui.sh` directly.
 
+- The window draws what `pdfapp-desk` says and passes on what the person does: a rule never goes in
+  the window. `src/main.rs` lists the modules. What can be checked without a screen, such as the size
+  of the sheets and the paths of the portal, is in the library, `src/lib.rs`.
+- The options are drawn from the catalogue: a new tool needs only an icon, in `src/icons.rs`. Those
+  the platform does not have are in `data`.
+- An action with its keys is a line in `src/commands.rs`: the menus and the window of the shortcuts
+  follow it.
 - The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and
   drive it through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press,
   read, wait with a deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita
-  fails them. `ui.sh test_window.py` runs one file.
+  fails them. `ui.sh test_window.py` runs one file. The documents they use are made and read by
+  `linux/examples/papers.rs`, and `false_desktop.py` stands for the file manager and the portals of
+  Flatpak.
+- `ui.sh gallery` takes a picture of every screen, in the language, colors and sizes asked.
 - Pictures of the window and what the app printed are left in `linux/shots`. Look at them.
 - The build puts `pdfapp-worker` and PDFium beside the app, where a package has them.
   `PDFAPP_WORKER` names another worker.
