@@ -7,6 +7,8 @@ use gtk::{gdk, glib, graphene, gsk};
 
 /// The shape of a page not known yet: A4, the most common.
 const A4: (f32, f32) = (595.0, 842.0);
+/// How far around a sheet its ring goes: the line, and a little space inside.
+const RING: f32 = 6.0;
 /// How long turning takes, in milliseconds.
 const TURN: u32 = 200;
 
@@ -87,6 +89,11 @@ impl Sheet {
     pub fn set_marks(&self, has_warning: bool, is_signed: bool) {
         self.imp().warning.set_visible(has_warning);
         self.imp().signature.set_visible(is_signed);
+    }
+
+    /// The page alone, smaller or larger than here, as when it is dragged. Gives the size it takes.
+    pub fn draw_alone(&self, snapshot: &gtk::Snapshot, scale: f32) -> (f32, f32) {
+        self.imp().draw_alone(snapshot, scale)
     }
 
     /// The button on its corner.
@@ -194,6 +201,36 @@ mod imp {
         }
     }
 
+    impl Sheet {
+        fn draw_page(&self, snapshot: &gtk::Snapshot, page: &graphene::Rect) {
+            let paper = match self.page.get() {
+                Some(_) => gdk::RGBA::WHITE,
+                None => gdk::RGBA::new(0.92, 0.92, 0.92, 1.0),
+            };
+            snapshot.append_color(&paper, page);
+            if let Some(picture) = &*self.picture.borrow() {
+                snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, page);
+            }
+        }
+
+        /// The page alone, as it is turned, and the size it takes.
+        pub fn draw_alone(&self, snapshot: &gtk::Snapshot, scale: f32) -> (f32, f32) {
+            let (_, (width, height), taken) = self.place();
+            let taken = (taken.0 * scale, taken.1 * scale);
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(taken.0 / 2.0, taken.1 / 2.0));
+            snapshot.scale(scale, scale);
+            snapshot.rotate(self.angle.get() as f32);
+            let page = graphene::Rect::new(-width / 2.0, -height / 2.0, width, height);
+            self.draw_page(snapshot, &page);
+            let edge = gdk::RGBA::new(0.0, 0.0, 0.0, 0.35);
+            let outline = gsk::RoundedRect::from_rect(page, 0.0);
+            snapshot.append_border(&outline, &[1.0; 4], &[edge; 4]);
+            snapshot.restore();
+            taken
+        }
+    }
+
     impl WidgetImpl for Sheet {
         fn measure(&self, orientation: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
             for child in self.children() {
@@ -233,7 +270,7 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let ((x, y), (width, height), _) = self.place();
+            let ((x, y), (width, height), taken) = self.place();
             snapshot.save();
             snapshot.translate(&graphene::Point::new(x, y));
             snapshot.rotate(self.angle.get() as f32);
@@ -245,17 +282,22 @@ mod imp {
             let is_sharp = adw::StyleManager::default().is_high_contrast();
             let edge = shadow(if is_sharp { 0.8 } else { 0.12 });
             snapshot.append_outset_shadow(&outline, &edge, 0.0, 0.0, 1.0, 0.0);
-            let paper = match self.page.get() {
-                Some(_) => gdk::RGBA::WHITE,
-                None => gdk::RGBA::new(0.92, 0.92, 0.92, 1.0),
-            };
             snapshot.push_rounded_clip(&outline);
-            snapshot.append_color(&paper, &page);
-            if let Some(picture) = &*self.picture.borrow() {
-                snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &page);
-            }
+            self.draw_page(snapshot, &page);
             snapshot.pop();
             snapshot.restore();
+            // In the grid of the pages the styles give a color to the ring of those selected.
+            let ring = self.obj().color();
+            if ring.alpha() > 0.0 {
+                let around = graphene::Rect::new(
+                    x - taken.0 / 2.0 - RING,
+                    y - taken.1 / 2.0 - RING,
+                    taken.0 + 2.0 * RING,
+                    taken.1 + 2.0 * RING,
+                );
+                let outline = gsk::RoundedRect::from_rect(around, RING);
+                snapshot.append_border(&outline, &[RING - 2.0; 4], &[ring; 4]);
+            }
             for child in self.children() {
                 self.obj().snapshot_child(&child, snapshot);
             }

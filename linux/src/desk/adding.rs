@@ -43,7 +43,10 @@ impl Adding {
     }
 
     pub fn refresh(self: &Rc<Self>) {
-        if !self.session.read(|desk| desk.is_adding()) {
+        if !self
+            .session
+            .read(|desk| desk.is_adding() || desk.is_inserting())
+        {
             self.root.set_visible(false);
             if let Some(waiting) = self.waiting.take() {
                 waiting.remove();

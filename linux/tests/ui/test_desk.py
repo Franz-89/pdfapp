@@ -2,12 +2,13 @@
 
 import os
 import subprocess
-import sys
 import time
 import unittest
 from pathlib import Path
 
-from uitest import BINARY, Case, make, picture, pointer, read, wait
+from pyatspi import STATE_SELECTED
+
+from uitest import BINARY, Case, OtherProgram, drag, has_state, make, picture, pointer, read, wait
 
 HERE = Path(__file__).parent
 
@@ -87,7 +88,8 @@ class Desk(Case):
         app.result()
         app.key("alt+Left")
         app.find("heading", app.text("tool.rotate.name"))
-        app.settle("a.pdf")
+        # The only document is there page by page.
+        app.page(3)
         app.start("rotate")
         app.result()
         app.click("app.action.continue")
@@ -156,36 +158,19 @@ class Desk(Case):
 
     # ------------------------------------------------------------------------- the pointer
 
-    def drag(self, start, end):
-        pointer("mousemove", *start, "mousedown", 1)
-        # A drag begins after some movement, and the window under it hears of it step by step.
-        for step in range(1, 11):
-            there = [a + (b - a) * step // 10 for a, b in zip(start, end)]
-            pointer("mousemove", *there)
-            # As a hand does: movements in the same frame would be one.
-            time.sleep(0.03)
-
     def test_dropping_files_from_another_program(self):
         app = self.open(*self.three()[:2])
         app.settle("a.pdf", "b.pdf")
         app.choose("merge")
         app.settle("1. a.pdf", "2. b.pdf")
-        other = subprocess.Popen([sys.executable, HERE / "drag_source.py", self.folder / "c.pdf"])
-        self.addCleanup(lambda: (other.kill(), other.wait()))
-
-        def window():
-            command = ["xdotool", "search", "--onlyvisible", "--name", "Other program"]
-            return subprocess.run(command, capture_output=True, text=True).stdout.split()
-
-        [window] = wait("the other program", window)
-        pointer("windowmove", "--sync", window, 1200, 300)
         [_, second] = app.cells()
         x, y, width, _ = app.place(second)
         # Between the two that are there.
-        self.drag((1300, 400), (x - width // 2 + 8, y))
-        app.screenshot("dropping")
-        pointer("mouseup", 1)
-        app.settle("1. a.pdf", "2. c.pdf", "3. b.pdf")
+        with OtherProgram(self.folder / "c.pdf") as start:
+            drag(start, (x - width // 2 + 8, y))
+            app.screenshot("dropping")
+            pointer("mouseup", 1)
+            app.settle("1. a.pdf", "2. c.pdf", "3. b.pdf")
         self.assertQuiet(app)
 
     def test_selecting_with_the_pointer(self):
@@ -195,10 +180,30 @@ class Desk(Case):
         x, y, width, height = app.place(first)
         end_x, end_y, _, _ = app.place(second)
         # From the desk, under the documents, over two of them.
-        self.drag((x, y + height // 2 + 30), (end_x, end_y))
+        drag((x, y + height // 2 + 30), (end_x, end_y))
         pointer("mouseup", 1)
         app.key("Delete")
         app.settle("c.pdf")
+        self.assertQuiet(app)
+
+    def test_a_click_selects_and_one_beside_does_not(self):
+        app = self.open(*self.three())
+        app.settle("a.pdf", "b.pdf", "c.pdf")
+        [first, second, _] = app.cells()
+        x, y, _, height = app.place(first)
+        end_x, end_y, _, _ = app.place(second)
+
+        def selected():
+            return [cell.name.split(",")[0] for cell in app.cells() if has_state(cell, STATE_SELECTED)]
+
+        pointer("mousemove", end_x, end_y, "click", 1)
+        wait("the second selected", lambda: selected() == ["b.pdf"])
+        pointer("mousemove", x, y + height // 2 + 30, "click", 1)
+        wait("none selected", lambda: selected() == [])
+        pointer("mousemove", x, y, "click", 1)
+        wait("the first selected", lambda: selected() == ["a.pdf"])
+        app.key("Delete")
+        app.settle("b.pdf", "c.pdf")
         self.assertQuiet(app)
 
     def test_putting_in_order_with_the_pointer(self):
@@ -209,7 +214,7 @@ class Desk(Case):
         [first, _, last] = app.cells()
         x, y, width, _ = app.place(first)
         end_x, end_y, _, _ = app.place(last)
-        self.drag((x, y - 20), (end_x + width // 2 - 12, end_y))
+        drag((x, y - 20), (end_x + width // 2 - 12, end_y))
         app.screenshot("moving")
         pointer("mouseup", 1)
         app.settle("1. b.pdf", "2. c.pdf", "3. a.pdf")

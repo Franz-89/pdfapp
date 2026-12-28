@@ -1,7 +1,7 @@
 //! The left side of the window: the documents, or an invitation to bring some.
 //!
-//! A tool that works on single pages will have its own view beside this one, in the stack of
-//! the window: see [`crate::window`].
+//! A tool that works on single pages has its own view in the place of the documents: see
+//! [`crate::pages`].
 
 mod adding;
 mod sight;
@@ -17,13 +17,16 @@ use pdfapp_desk::{Changes, FileId, FileState, FileView, Stage};
 use pdfapp_linux::layout::Fit;
 
 use crate::cell::Cell;
+use crate::pages::PagesView;
 use crate::papers::Papers;
 use crate::session::Session;
 
 pub struct DeskView {
     pub root: gtk::Overlay,
     pub grid: gtk::GridView,
+    pub pages: Rc<PagesView>,
     pub(crate) session: Rc<Session>,
+    /// The invitation, the documents or the pages.
     documents: gtk::Stack,
     scrolled: gtk::ScrolledWindow,
     ids: gio::ListStore,
@@ -36,6 +39,8 @@ pub struct DeskView {
     pub(crate) papers: Papers,
     invitation: adw::StatusPage,
     pub(crate) mark: gtk::Box,
+    /// What is over the window now, about to be let go.
+    pub(crate) hovering: RefCell<Option<crate::drag::Hovering>>,
     adding: Rc<adding::Adding>,
     /// What to do again when the selection changes.
     on_selection: RefCell<Vec<Box<dyn Fn()>>>,
@@ -48,7 +53,7 @@ fn id_of(item: Option<glib::Object>) -> Option<FileId> {
 }
 
 impl DeskView {
-    pub fn new(session: &Rc<Session>, menu: &gio::Menu) -> Rc<DeskView> {
+    pub fn new(session: &Rc<Session>, menu: &gio::Menu, on_pages: &gio::Menu) -> Rc<DeskView> {
         let ids = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::MultiSelection::new(Some(ids.clone()));
         let grid = gtk::GridView::builder()
@@ -90,6 +95,8 @@ impl DeskView {
             .build();
         documents.add_named(&empty, Some("empty"));
         documents.add_named(&scrolled, Some("files"));
+        let pages = PagesView::new(session, on_pages);
+        documents.add_named(&pages.root, Some("pages"));
 
         // It only tells the size of the desk.
         let ruler = gtk::DrawingArea::builder().can_target(false).build();
@@ -113,6 +120,7 @@ impl DeskView {
         let desk = Rc::new(DeskView {
             root,
             grid,
+            pages,
             session: session.clone(),
             documents,
             scrolled,
@@ -125,6 +133,7 @@ impl DeskView {
             papers,
             invitation,
             mark,
+            hovering: RefCell::default(),
             adding,
             on_selection: RefCell::default(),
         });
@@ -132,6 +141,7 @@ impl DeskView {
         ruler.connect_resize(move |_, _, _| {
             if let Some(desk) = this.upgrade() {
                 desk.fit_later();
+                desk.pages.fit_later();
             }
         });
         desk.fill_the_grid(menu);
@@ -243,15 +253,12 @@ impl DeskView {
             });
         });
         self.grid.add_controller(focus);
-        // A click beside the documents leaves none selected, also where the grid does not reach.
-        let click = gtk::GestureClick::new();
         let this = Rc::downgrade(self);
-        click.connect_released(move |_, _, _, _| {
+        crate::beside::when_clicked(&self.scrolled, &self.grid, move || {
             if let Some(desk) = this.upgrade() {
                 desk.selection.unselect_all();
             }
         });
-        self.scrolled.add_controller(click);
     }
 
     // ------------------------------------------------------------------ showing the documents
@@ -270,7 +277,9 @@ impl DeskView {
         if changes.contains(Changes::OPTIONS) {
             self.adding.refresh();
         }
-        if changes.contains(Changes::PREVIEWS) {
+        self.pages.update(changes);
+        self.show_what_there_is();
+        if changes.contains(Changes::PREVIEWS) && !self.shows_pages() {
             let drawn = self.session.run(|desk| {
                 // A page that cannot be drawn stays a plain sheet.
                 desk.take_failed_previews();
@@ -319,13 +328,37 @@ impl DeskView {
                 .collect();
             self.ids
                 .splice(start as u32, (left.len() - end) as u32, &new);
-            let is_empty = ids.is_empty();
-            self.documents
-                .set_visible_child_name(if is_empty { "empty" } else { "files" });
+            self.show_what_there_is();
             self.select(&selected, has_focus);
-            if is_empty && has_focus {
-                self.take_focus();
-            }
+        }
+    }
+
+    /// What scrolls now.
+    pub(crate) fn view(&self) -> &gtk::ScrolledWindow {
+        match self.shows_pages() {
+            true => &self.pages.scrolled,
+            false => &self.scrolled,
+        }
+    }
+
+    pub fn shows_pages(&self) -> bool {
+        self.session.read(|desk| desk.shows_pages())
+    }
+
+    /// Turns to the pages, to the documents or to the invitation.
+    fn show_what_there_is(&self) {
+        let next = match (self.shows_pages(), self.ids.n_items()) {
+            (true, _) => "pages",
+            (false, 0) => "empty",
+            (false, _) => "files",
+        };
+        if self.documents.visible_child_name().as_deref() == Some(next) {
+            return;
+        }
+        let has_focus = self.documents.focus_child().is_some();
+        self.documents.set_visible_child_name(next);
+        if has_focus {
+            self.take_focus();
         }
     }
 
@@ -409,7 +442,7 @@ impl DeskView {
     }
 
     /// Selects a document if it is not among those selected, as before opening its menu.
-    pub fn select_for_menu(&self, position: u32) {
+    fn select_for_menu(&self, position: u32) {
         if !self.selection.is_selected(position) {
             self.selection.select_item(position, true);
         }
@@ -422,7 +455,7 @@ impl DeskView {
     }
 
     /// Selects the document with the keyboard, when none is.
-    pub fn select_focused(&self) {
+    fn select_focused(&self) {
         if !self.selection.selection().is_empty() {
             return;
         }
@@ -466,6 +499,31 @@ impl DeskView {
 
     /// The first thing the keyboard reaches.
     pub fn take_focus(&self) {
-        self.documents.child_focus(gtk::DirectionType::TabForward);
+        if let Some(shown) = self.documents.visible_child() {
+            shown.child_focus(gtk::DirectionType::TabForward);
+        }
+    }
+}
+
+impl crate::menu::WithMenu for DeskView {
+    fn over(&self) -> gtk::Widget {
+        self.root.clone().upcast()
+    }
+
+    fn grid(&self) -> &gtk::GridView {
+        &self.grid
+    }
+
+    fn has_menu(&self) -> bool {
+        self.ids.n_items() > 0
+    }
+
+    fn take(&self, place: u32) {
+        self.select_for_menu(place);
+    }
+
+    fn take_focused(&self) -> bool {
+        self.select_focused();
+        !self.target().is_empty()
     }
 }

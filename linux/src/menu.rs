@@ -7,7 +7,6 @@ use gtk::{gdk, gio, glib};
 use pdfapp_core::{APP_NAME, Lang, texts};
 
 use crate::commands::{COMMANDS, Command, Group, keys_of};
-use crate::desk::DeskView;
 use crate::session::Session;
 
 fn item(lang: Lang, name: &str) -> gio::MenuItem {
@@ -36,19 +35,53 @@ pub fn main(lang: Lang) -> gio::Menu {
     menu
 }
 
+/// Some commands together: those that cannot be done now are not there.
+fn possible(lang: Lang, names: &[&str]) -> gio::Menu {
+    let section = gio::Menu::new();
+    for name in names {
+        let item = item(lang, name);
+        item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+        section.append_item(&item);
+    }
+    section
+}
+
 /// The menu of the selected documents.
 pub fn documents(lang: Lang) -> gio::Menu {
     let menu = gio::Menu::new();
     menu.append_section(None, &section(lang, &["open", "reveal"]));
-    // What cannot be done now is not there.
-    let edits = gio::Menu::new();
-    for name in ["retry", "earlier", "later", "remove"] {
-        let item = item(lang, name);
-        item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-        edits.append_item(&item);
-    }
-    menu.append_section(None, &edits);
+    menu.append_section(
+        None,
+        &possible(lang, &["retry", "earlier", "later", "remove"]),
+    );
     menu
+}
+
+/// The menu of the selected pages.
+pub fn pages(lang: Lang) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for names in [
+        &["rotate-left", "rotate-right"][..],
+        &["earlier", "later", "duplicate", "insert-pages"],
+        &["cut-pages", "divide-pages"],
+        &["delete-pages"],
+    ] {
+        menu.append_section(None, &possible(lang, names));
+    }
+    menu
+}
+
+/// A grid whose elements have a menu.
+pub trait WithMenu {
+    /// What the menu appears over.
+    fn over(&self) -> gtk::Widget;
+    fn grid(&self) -> &gtk::GridView;
+    /// Something can be done with the elements.
+    fn has_menu(&self) -> bool;
+    /// The menu will be about the element at this place.
+    fn take(&self, place: u32);
+    /// The menu will be about the element with the keyboard, if there is one.
+    fn take_focused(&self) -> bool;
 }
 
 fn popover(over: &impl IsA<gtk::Widget>, menu: &gio::Menu) -> gtk::PopoverMenu {
@@ -64,9 +97,9 @@ fn popover(over: &impl IsA<gtk::Widget>, menu: &gio::Menu) -> gtk::PopoverMenu {
     popover
 }
 
-/// The second button on a document.
-pub fn open_with_the_pointer(
-    desk: &Rc<DeskView>,
+/// The second button on an element.
+pub fn open_with_the_pointer<V: WithMenu + 'static>(
+    view: &Rc<V>,
     item: &gtk::ListItem,
     cell: &gtk::Box,
     menu: &gio::Menu,
@@ -74,17 +107,21 @@ pub fn open_with_the_pointer(
     let click = gtk::GestureClick::builder()
         .button(gdk::BUTTON_SECONDARY)
         .build();
-    let (this, item, menu) = (Rc::downgrade(desk), item.clone(), menu.clone());
+    let (this, item, menu) = (Rc::downgrade(view), item.clone(), menu.clone());
     click.connect_pressed(move |click, _, x, y| {
-        let (Some(desk), Some(cell)) = (this.upgrade(), click.widget()) else {
+        let (Some(view), Some(cell)) = (this.upgrade(), click.widget()) else {
             return;
         };
-        desk.select_for_menu(item.position());
+        if !view.has_menu() {
+            return;
+        }
+        view.take(item.position());
+        let over = view.over();
         let point = gtk::graphene::Point::new(x as f32, y as f32);
-        let Some(point) = cell.compute_point(&desk.root, &point) else {
+        let Some(point) = cell.compute_point(&over, &point) else {
             return;
         };
-        let popover = popover(&desk.root, &menu);
+        let popover = popover(&over, &menu);
         let point = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
         popover.set_pointing_to(Some(&point));
         popover.popup();
@@ -93,22 +130,22 @@ pub fn open_with_the_pointer(
     cell.add_controller(click);
 }
 
-/// The key of the menu, or Shift+F10, on the document with the keyboard.
-pub fn open_with_the_keyboard(desk: &Rc<DeskView>, menu: &gio::Menu) {
+/// The key of the menu, or Shift+F10, on the element with the keyboard.
+pub fn open_with_the_keyboard<V: WithMenu + 'static>(view: &Rc<V>, menu: &gio::Menu) {
     let keys = gtk::ShortcutController::new();
     for trigger in ["Menu", "<Shift>F10"] {
-        let (this, menu) = (Rc::downgrade(desk), menu.clone());
+        let (this, menu) = (Rc::downgrade(view), menu.clone());
         let press = gtk::CallbackAction::new(move |_, _| {
-            let Some(desk) = this.upgrade() else {
+            let Some(view) = this.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            desk.select_focused();
-            if desk.target().is_empty() {
+            if !view.has_menu() || !view.take_focused() {
                 return glib::Propagation::Proceed;
             }
-            let popover = popover(&desk.root, &menu);
-            let focus = desk.grid.focus_child();
-            let place = focus.and_then(|child| child.compute_bounds(&desk.root));
+            let over = view.over();
+            let popover = popover(&over, &menu);
+            let focus = view.grid().focus_child();
+            let place = focus.and_then(|child| child.compute_bounds(&over));
             if let Some(place) = place {
                 let middle = place.center();
                 let point = gdk::Rectangle::new(middle.x() as i32, middle.y() as i32, 1, 1);
@@ -120,13 +157,14 @@ pub fn open_with_the_keyboard(desk: &Rc<DeskView>, menu: &gio::Menu) {
         let trigger = gtk::ShortcutTrigger::parse_string(trigger);
         keys.add_shortcut(gtk::Shortcut::new(trigger, Some(press)));
     }
-    desk.grid.add_controller(keys);
+    view.grid().add_controller(keys);
 }
 
 pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
     let dialog = adw::ShortcutsDialog::new();
     for (group, title) in [
         (Group::Files, "app.desk"),
+        (Group::Pages, "app.group.pages"),
         (Group::Tools, "app.tools"),
         (Group::Window, "app.menu.window"),
     ] {
@@ -139,6 +177,14 @@ pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
             let keys: Vec<&str> = keys.copied().collect();
             let title = title.trim_end_matches('…');
             section.add(adw::ShortcutsItem::new(title, &keys.join(" ")));
+        }
+        if group == Group::Pages {
+            // The grid has them: by a place, or by a row.
+            let keys = "<Alt>Left <Alt>Right <Alt>Up <Alt>Down";
+            section.add(adw::ShortcutsItem::new(
+                session.text("app.pages.move"),
+                keys,
+            ));
         }
         dialog.add(section);
     }

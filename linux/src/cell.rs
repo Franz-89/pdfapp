@@ -1,16 +1,16 @@
 //! A document on the desk: its sheet, its name and what is known of it.
 
-use std::cell::{Cell as Value, RefCell};
+use std::cell::Cell as Value;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
-use gtk::{gdk, glib, pango};
-use pdfapp_core::Bitmap;
-use pdfapp_desk::{Desk, FileId, FileState, FileView, PreviewRequest, preview_pixels};
+use gtk::pango;
+use pdfapp_desk::{Desk, FileId, FileState, FileView, PreviewRequest};
 use pdfapp_linux::icons;
 use pdfapp_linux::layout::{Fit, PADDING};
 
+use crate::picture::Picture;
 use crate::session::Session;
 use crate::sheet::Sheet;
 
@@ -23,8 +23,7 @@ pub struct Cell {
     unlock: gtk::Button,
     session: Weak<Session>,
     file: Value<Option<FileId>>,
-    /// What the picture is of, not to make it again.
-    shown: RefCell<Option<std::sync::Arc<Bitmap>>>,
+    picture: Picture,
     /// Whether the document can be removed now.
     is_removable: Value<bool>,
 }
@@ -82,7 +81,7 @@ impl Cell {
             unlock,
             session: Rc::downgrade(session),
             file: Value::new(None),
-            shown: RefCell::default(),
+            picture: Picture::default(),
             is_removable: Value::new(false),
         });
 
@@ -123,8 +122,7 @@ impl Cell {
     pub fn show(&self, file: &FileView, can_edit: bool) {
         let is_same = self.file.replace(Some(file.id)) == Some(file.id);
         if !is_same {
-            self.shown.take();
-            self.sheet.set_picture(None);
+            self.picture.clear(&self.sheet);
             self.sheet.remove_button().set_visible(false);
         }
         self.is_removable.set(can_edit);
@@ -162,59 +160,26 @@ impl Cell {
     /// It goes to another document, or to none.
     pub fn clear(&self) {
         self.file.set(None);
-        self.shown.take();
-        self.sheet.set_picture(None);
+        self.picture.clear(&self.sheet);
     }
 
     /// The picture to ask for, at the size it has on this screen.
     pub fn request(&self) -> Option<PreviewRequest> {
-        let longest = self.sheet.width().max(self.sheet.height()) * self.root.scale_factor();
-        Some(PreviewRequest {
-            file: self.file.get()?,
-            page: 0,
-            pixels: preview_pixels(f64::from(longest)),
-        })
+        Some(Picture::request(&self.sheet, self.file.get()?, 0))
     }
 
     pub fn refresh_picture(&self) {
         let (Some(session), Some(request)) = (self.session.upgrade(), self.request()) else {
             return;
         };
-        let picture = session.read(|desk| desk.preview(request));
-        let mut shown = self.shown.borrow_mut();
-        let is_same = match (&picture, &*shown) {
-            (Some(now), Some(before)) => std::sync::Arc::ptr_eq(now, before),
-            (None, None) => true,
-            _ => false,
-        };
-        if !is_same {
-            self.sheet.set_picture(picture.clone().map(texture));
-            *shown = picture;
-        }
+        self.picture.refresh(&self.sheet, &session, request);
     }
 }
 
 /// A label that is set again to what it says would be measured again.
-fn set_label(label: &gtk::Label, text: &str) {
+pub fn set_label(label: &gtk::Label, text: &str) {
     if label.label() != text {
         label.set_label(text);
     }
     label.set_visible(!text.is_empty());
-}
-
-struct Pixels(std::sync::Arc<Bitmap>);
-
-impl AsRef<[u8]> for Pixels {
-    fn as_ref(&self) -> &[u8] {
-        &self.0.rgba
-    }
-}
-
-/// The same pixels, without a copy.
-fn texture(bitmap: std::sync::Arc<Bitmap>) -> gdk::Texture {
-    let (width, height) = (bitmap.width, bitmap.height);
-    let pixels = glib::Bytes::from_owned(Pixels(bitmap));
-    let format = gdk::MemoryFormat::R8g8b8a8;
-    let row = width as usize * 4;
-    gdk::MemoryTexture::new(width as i32, height as i32, format, &pixels, row).upcast()
 }

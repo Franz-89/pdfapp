@@ -20,6 +20,11 @@ pub const DARK: Accent = Accent {
     text: "#6cc7ad",
 };
 
+/// The accent of the appearance that the system prefers.
+pub fn accent(dark: bool) -> &'static Accent {
+    if dark { &DARK } else { &LIGHT }
+}
+
 /// How large the person wants the text, where 1 is normal.
 pub fn text_scale() -> f64 {
     // In 1024ths of a point, over the 96 of normal text.
@@ -33,7 +38,7 @@ pub fn text_scale() -> f64 {
 
 /// The styles of the app for one appearance.
 pub fn css(dark: bool) -> String {
-    let accent = if dark { &DARK } else { &LIGHT };
+    let accent = accent(dark);
     format!(
         ":root {{
   --accent-bg-color: {};
@@ -45,6 +50,7 @@ pub fn css(dark: bool) -> String {
 .file .unlock {{ margin-top: 6px; padding: 3px 12px; min-height: 0; font-size: smaller; }}
 .documents {{ background: none; }}
 .documents > child {{ padding: 0; margin: 0; border-radius: 12px; }}
+sheet {{ color: transparent; }}
 sheet > image {{ color: rgb(0 0 0 / 45%); -gtk-icon-size: 28px; }}
 sheet > .number {{ background: var(--accent-bg-color); color: var(--accent-fg-color);
   border-radius: 99px; min-width: 12px; min-height: 20px; padding: 1px 5px; font-size: smaller; font-weight: 700;
@@ -53,7 +59,36 @@ sheet > .warning, sheet > .signature {{ -gtk-icon-size: 14px; padding: 5px; bord
 sheet > .warning {{ background: var(--warning-bg-color); color: var(--warning-fg-color); }}
 sheet > .signature {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
 sheet > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size: 12px; }}
-.mark {{ background: var(--accent-bg-color); border-radius: 99px; }}
+.mark {{ background: var(--accent-color); border-radius: 99px; }}
+.pages {{ background: none; padding: 12px 0; }}
+.pages > child {{ padding: 0; margin: 0; background: none; outline: none; }}
+.pages:not(.splitting) > child:selected sheet {{ color: var(--accent-color); }}
+.pages:not(.splitting) > child:selected .pill {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
+.pages .page-cell {{ padding: 8px 0 6px 0; }}
+.pages .body {{ border-radius: 9px; outline: 0 solid transparent; outline-offset: 6px; }}
+.pages > child:focus:focus-visible .body {{ outline: 2px solid color-mix(in srgb, var(--accent-color) 55%, transparent); }}
+.pages .pill {{ border-radius: 99px; margin-top: 7px; min-width: 14px; padding: 1px 8px; font-weight: 600;
+  font-feature-settings: \"tnum\"; }}
+.pages .dot {{ min-width: 7px; min-height: 7px; border-radius: 99px; }}
+.pages .tint-0 {{ background: var(--accent-teal); }}
+.pages .tint-1 {{ background: var(--accent-orange); }}
+.pages .tint-2 {{ background: var(--accent-purple); }}
+.pages .tint-3 {{ background: var(--accent-pink); }}
+.pages .tint-4 {{ background: var(--accent-slate); }}
+.pages .tint-5 {{ background: var(--accent-yellow); }}
+.pages .lifted .body {{ opacity: 0.35; }}
+.pages .left-out sheet {{ opacity: 0.4; }}
+.pages .cut {{ background: none; box-shadow: none; padding: 0; margin: 0; min-width: 0; min-height: 0; opacity: 0;
+  border-radius: 0; color: color-mix(in srgb, currentColor 65%, transparent); }}
+.pages > child:hover .cut, .pages > child:focus-visible .cut, .pages .cut.made {{ opacity: 1; filter: none; }}
+.pages .cut .line {{ border-left: 2px dashed currentColor; }}
+.pages .cut image {{ -gtk-icon-size: 12px; min-width: 20px; min-height: 20px; border-radius: 99px;
+  background: var(--window-bg-color); box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent); }}
+.pages .cut:hover, .pages .cut.made {{ color: var(--accent-color); }}
+.pages .cut.made image {{ background: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }}
+.pages-bar {{ padding: 4px 14px 4px 18px; min-height: 30px; }}
+.pages-bar .remove {{ min-width: 24px; min-height: 24px; padding: 0; margin-left: 4px; -gtk-icon-size: 12px; }}
+.pages-bar scale {{ padding: 4px 8px; }}
 .desk.open {{ background: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
   box-shadow: inset 0 0 0 2px var(--accent-color); }}
 /* The desk says it better than a line around the whole window. */

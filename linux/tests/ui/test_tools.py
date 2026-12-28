@@ -100,14 +100,6 @@ class Tools(Case):
         [new] = self.run_tool("repair", self.make("damaged", "a.pdf", 2))
         self.assertEqual(self.read(new), ["1 0", "2 0"])
 
-    def test_organize_says_that_it_is_not_ready(self):
-        app = self.open(self.make("plain", "a.pdf"))
-        app.settle("a.pdf")
-        app.choose("organize")
-        app.find("label", app.text("error.not-implemented"))
-        self.assertFalse(app.can_press("tool.organize.name"))
-        self.assertQuiet(app)
-
 
 if __name__ == "__main__":
     unittest.main()

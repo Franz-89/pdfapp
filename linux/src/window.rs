@@ -38,7 +38,8 @@ pub struct Window {
 
 impl Window {
     pub fn open(application: &adw::Application, session: &Rc<Session>) -> Rc<Window> {
-        let desk = DeskView::new(session, &menu::documents(session.lang));
+        let menus = (menu::documents(session.lang), menu::pages(session.lang));
+        let desk = DeskView::new(session, &menus.0, &menus.1);
         let panel = Panel::new(session);
         let title = adw::WindowTitle::new(APP_NAME, "");
         let icon_button = |icon: &str, name: &str| {
@@ -104,7 +105,8 @@ impl Window {
             stopping: RefCell::default(),
         });
         drag::take_in(&window.desk, &split);
-        menu::open_with_the_keyboard(&window.desk, &menu::documents(session.lang));
+        menu::open_with_the_keyboard(&window.desk, &menus.0);
+        menu::open_with_the_keyboard(&window.desk.pages, &menus.1);
         commands::install(&window);
         window.follow();
         let views: Rc<dyn Views> = window.clone();
@@ -118,12 +120,16 @@ impl Window {
     }
 
     fn follow(self: &Rc<Self>) {
-        let this = Rc::downgrade(self);
-        self.desk.when_selection_changes(move || {
-            if let Some(window) = this.upgrade() {
-                commands::refresh(&window);
+        let refresh = || {
+            let this = Rc::downgrade(self);
+            move || {
+                if let Some(window) = this.upgrade() {
+                    commands::refresh(&window);
+                }
             }
-        });
+        };
+        self.desk.when_selection_changes(refresh());
+        self.desk.pages.when_selection_changes(refresh());
         let this = Rc::downgrade(self);
         self.root.connect_is_active_notify(move |root| {
             // Another program may have changed the files.
