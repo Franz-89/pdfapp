@@ -46,6 +46,12 @@ OTHER_TEXTS = {"qpdf-sys": ["jpeg/README"]}
 EXPECTED = {"qpdf-sys": ["qpdf/LICENSE.txt", "qpdf/NOTICE.md", "zlib/LICENSE", "jpeg/README"]}
 
 
+def app_name(repository):
+    """The name people see, from the one place where it is written."""
+    core = (repository / "crates/pdfapp-core/src/lib.rs").read_text(encoding="utf-8")
+    return re.search(r'^pub const APP_NAME: &str = "(.*)";$', core, re.MULTILINE).group(1)
+
+
 def packages(manifest, root_name, targets):
     """The packages that end up in `root_name`, by id."""
     command = ["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", str(manifest)]
@@ -155,7 +161,7 @@ def main():
             sys.exit(f"no package brought {text}")
 
     (out / "README.txt").write_text(
-        "The licenses of the software inside this program. pdfapp itself is under 0BSD: see LICENSE.txt.\n\n"
+        f"The licenses of the software inside this program. {app_name(repository)} itself is under 0BSD: see LICENSE.txt.\n\n"
         "This software is based in part on the work of the Independent JPEG Group.\n\n"
         "The Rust standard library: see Rust-standard-library.html\n"
         "PDFium: https://pdfium.googlesource.com/pdfium/\n\n"

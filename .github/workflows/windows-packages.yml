@@ -98,7 +98,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +109,9 @@ jobs:
       # Only the script that uses the packages.
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: windows/installer/test-packages.ps1
+          sparse-checkout: |
+            windows/installer/test-packages.ps1
+            windows/installer/test-wizard.ps1
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@v8
@@ -136,3 +138,20 @@ jobs:
         run: |
           $other = (Get-Item other\*-setup.exe).FullName
           windows\installer\test-packages.ps1 -Folder (Resolve-Path download) -Other $other
+
+      # The same by clicking, with work running in the app, and a picture of each step.
+      - name: The wizard, by hand
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $other = (Get-Item other\*-setup.exe).FullName
+          windows\installer\test-wizard.ps1 -Folder (Resolve-Path download) -Other $other -Pictures pictures
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: wizard-${{ matrix.arch }}
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 7

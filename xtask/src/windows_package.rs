@@ -17,7 +17,7 @@ use crate::{cli_archive, corpus, licenses, pdfium, windows_imports, worker};
 #[path = "../../windows/src/identity.rs"]
 mod identity;
 
-use identity::{APP_PROGRAM, WINDOW_CLASS, WORKER_PROGRAM};
+use identity::{APP_PROGRAM, INSTALLER_ID, WINDOW_CLASS, WORKER_PROGRAM};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ADDRESS: &str = env!("CARGO_PKG_REPOSITORY");
@@ -178,6 +178,7 @@ fn installer_script(stage: &Path, output: &Path, file: &str, allowed: &str) -> S
         ("WindowClass", WINDOW_CLASS.to_owned()),
         ("SettingsFile", settings.to_owned()),
         ("Arch", allowed.to_owned()),
+        ("Guid", INSTALLER_ID.to_owned()),
         ("Stage", stage.display().to_string()),
         ("Output", output.display().to_string()),
         ("OutputName", file.to_owned()),
@@ -188,21 +189,57 @@ fn installer_script(stage: &Path, output: &Path, file: &str, allowed: &str) -> S
     for (name, value) in defines {
         script += &format!("#define {name} \"{value}\"\r\n");
     }
+    // The question the installer asks Windows about its processor, and what it says if wrong.
+    let (is_right, needs) = if allowed == "arm64" {
+        ("IsArm64", "package.setup.needs-arm")
+    } else {
+        ("IsX64OS", "package.setup.needs-x64")
+    };
+    script += &format!("#define IsRightProcessor \"{is_right}\"\r\n");
     script += &format!(
         "#include \"{}\"\r\n\r\n[CustomMessages]\r\n",
         root.join(SCRIPT).display()
     );
+    // `%1` is filled by the installer while it runs.
+    let messages: [(&str, &str, &[&str]); 13] = [
+        ("CommandLineGroup", "package.setup.command-line", &[]),
+        ("AddToPath", "package.setup.add-to-path", &[APP_NAME]),
+        ("AppOpen", "package.setup.close", &[APP_NAME]),
+        ("StillRunning", "package.setup.running", &[APP_NAME]),
+        (
+            "DeleteSettings",
+            "package.setup.delete-settings",
+            &[APP_NAME],
+        ),
+        ("Waiting", "package.setup.waiting", &[APP_NAME]),
+        ("NotResponding", "package.setup.not-responding", &[APP_NAME]),
+        ("CannotReplace", "package.setup.cannot-replace", &["%1"]),
+        ("CannotWrite", "package.setup.cannot-write", &["%1"]),
+        ("Older", "package.setup.older", &[APP_NAME, VERSION, "%1"]),
+        (
+            "OtherFolder",
+            "package.setup.other-folder",
+            &[APP_NAME, "%1"],
+        ),
+        ("WrongProcessor", needs, &[]),
+        ("TryAgain", "package.setup.try-again", &[]),
+    ];
+    let line = |lang: Lang, name: &str, key: &str, values: &[&str]| {
+        // A `%` of ours is written twice, but for the places to fill.
+        let text = texts::format(lang, key, values)
+            .replace('%', "%%")
+            .replace("%%1", "%1");
+        format!("{}.{name}={text}\r\n", lang.code())
+    };
     for &lang in Lang::ALL {
-        for (message, key, value) in [
-            ("CommandLineGroup", "package.setup.command-line", ""),
-            ("AddToPath", "package.setup.add-to-path", APP_NAME),
-            ("AppOpen", "package.setup.close", APP_NAME),
-            ("StillRunning", "package.setup.running", APP_NAME),
-            ("DeleteSettings", "package.setup.delete-settings", APP_NAME),
-        ] {
-            let text = texts::format(lang, key, &[value]).replace('%', "%%");
-            script += &format!("{}.{message}={text}\r\n", lang.code());
+        for (name, key, values) in messages {
+            script += &line(lang, name, key, values);
         }
+    }
+    // In the place of a text of Inno Setup that says to cancel, also when one can go back.
+    script += "\r\n[Messages]\r\n";
+    for &lang in Lang::ALL {
+        script += &line(lang, "CannotContinue", "package.setup.try-again", &[]);
     }
     script
 }
@@ -263,6 +300,19 @@ mod tests {
             }
         }
         assert!(!script.contains("{0}"));
+        assert!(script.contains("%1"));
+    }
+
+    /// The test of the packages has nothing of the repository: what it repeats is checked here.
+    #[test]
+    fn the_test_of_the_packages_uses_the_same_names() {
+        for test in [
+            include_str!("../../windows/installer/test-packages.ps1"),
+            include_str!("../../windows/installer/test-wizard.ps1"),
+        ] {
+            assert!(test.contains(&format!("'{WINDOW_CLASS}'")));
+            assert!(test.contains(&format!("'{{{INSTALLER_ID}}}_is1'")));
+        }
     }
 
     #[test]

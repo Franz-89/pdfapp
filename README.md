@@ -48,8 +48,9 @@ only an administrator can write there, it shows the command to copy and run in T
 never asks for your password. The same menu item removes it. It does not touch a `pdfapp` that
 something else put there.
 
-**With the Windows installer** (`…-setup.exe`, for Windows 10 22H2 and 11, x64 or ARM: take the
-one of your processor). It installs the app and the command line for you only, without an
+**With the Windows installer** (`…-setup.exe`, for Windows 10 22H2 and 11). Take the one of your
+processor: in Settings, "System", "About", "System type" says whether it is "x64-based" (take `x64`)
+or "ARM-based" (take `arm64`). It installs the app and the command line for you only, without an
 administrator, and adds `pdfapp` to your `PATH` (you can untick this): open a new terminal to use
 it. The app is offered in "Open with" for PDF, JPG and PNG files, without changing your default
 programs. Uninstall from Settings, "Installed apps"; your settings are kept unless you ask to delete
@@ -64,6 +65,12 @@ There are no releases yet: both are made by the "Windows packages" workflow, or 
 the result is in `target/dist`). The programs are not signed with a paid certificate, so Windows
 SmartScreen may warn you that it "protected your PC": it does not know the publisher. If you trust
 where the file comes from, choose "More info", then "Run anyway".
+
+On Windows 11 with **Smart App Control** turned on, unsigned programs can be blocked with no "Run
+anyway": Microsoft says there is [no way to allow a single
+app](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
+The only way then is to turn Smart App Control off, in the Windows Security app, which lowers the
+protection of the whole computer: decide whether this is worth it to you.
 
 **With the Flatpak** (the Linux app package, x86_64 and ARM64; CONTRIBUTING.md says how to get
 one). The command is in the package as `pdfapp-cli`, because `pdfapp` is the app. It takes paths

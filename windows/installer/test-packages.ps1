@@ -16,6 +16,10 @@ $setup = (Get-Item "$Folder\*-setup.exe").FullName
 $zip = (Get-Item "$Folder\*.zip").FullName
 $name = (Split-Path $zip -Leaf).Split('-')[0]
 $appExe = "$name-desktop.exe"
+# The names the installer uses: a test of the repository keeps these equal to those of the app.
+$windowClass = 'PdfappWindow'
+$uninstallKey = '{DFD7330A-9A24-4EFD-A0E6-9AD4FBB94C94}_is1'
+$ourKey = '{DFD7330A-9A24-4EFD-A0E6-9AD4FBB94C94}'
 $installed = "$env:LOCALAPPDATA\Programs\$name"
 $bin = "$installed\bin"
 $settings = "$env:APPDATA\$name"
@@ -137,6 +141,7 @@ function Test-CommandLine($command) {
     $folder = "$work\a folder"
     Remove-Item "$folder\*" -Recurse -Force
     New-Pdf "$folder\my document.pdf"
+    Set-Content "$folder\pdfium.dll" 'not a library'
     $run = Invoke-NewTerminal "$command compress `"my document.pdf`"" $folder
     Check ($run.Code -eq 0) "compress ends with 0 $($run.Errors)"
     $result = @(Get-ChildItem $folder -Filter 'my document*.pdf' | Where-Object Name -ne 'my document.pdf')
@@ -150,7 +155,16 @@ function Test-CommandLine($command) {
     # Draws the page: needs PDFium.
     $run = Invoke-NewTerminal "$command pdf-to-images `"my document.pdf`"" $folder
     Check ($run.Code -eq 0) "pdf-to-images ends with 0 $($run.Errors)"
-    Check (@(Get-ChildItem $folder -Recurse -Filter '*.jpg').Count -eq 1) 'the page is drawn'
+    Check (@(Get-ChildItem $folder -Recurse -Filter '*.jpg').Count -eq 1) 'the page is drawn, not by the library beside it'
+
+    # From PowerShell, and in a pipe.
+    $script = "`$r = & '$($command.Trim('"'))' compress --json 'my document.pdf' | ConvertFrom-Json; " +
+        "Write-Output `$r.files.Count; exit `$LASTEXITCODE"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $run = Invoke-NewTerminal "powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded" $folder
+    Check ($run.Code -eq 0 -and $run.Output.Trim() -eq '1') "from PowerShell in a pipe: $($run.Output) $($run.Errors)"
+    $run = Invoke-NewTerminal "$command --help | findstr compress" $folder
+    Check ($run.Code -eq 0) '--help goes through a pipe'
 
     $run = Invoke-NewTerminal "$command compress missing.pdf" $folder
     Check ($run.Code -eq 1) "a file that fails ends with 1, not $($run.Code)"
@@ -174,7 +188,7 @@ function Wait-Until($what, [scriptblock] $condition) {
 function Get-Names {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $byClass = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'PdfappWindow')
+        [System.Windows.Automation.AutomationElement]::ClassNameProperty, $windowClass)
     $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $byClass)
     if ($null -eq $window) { return }
     $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
@@ -183,6 +197,7 @@ function Get-Names {
 
 function Test-Window($start, $program) {
     New-Pdf "$work\a folder\my document.pdf"
+    Set-Content "$work\a folder\pdfium.dll" 'not a library'
     & $start "$work\a folder\my document.pdf"
     try {
         Wait-Until 'the window shows the file it was given' { @(Get-Names) -like '*my document*' }
@@ -191,6 +206,12 @@ function Test-Window($start, $program) {
         throw
     }
     Check ((Get-App).Path -eq $program) "the app that runs is $program"
+    foreach ($process in @(Get-Process "$name*" -ErrorAction SilentlyContinue)) {
+        $loaded = @($process.Modules | Where-Object ModuleName -eq 'pdfium.dll')
+        foreach ($library in $loaded) {
+            Check ($library.FileName -eq "$(Split-Path $program)\pdfium.dll") "$($process.Name) loads $($library.FileName)"
+        }
+    }
 }
 
 function Stop-App {
@@ -240,7 +261,7 @@ function Test-Nothing-Left {
     Check (-not (Test-Path $shortcut)) 'no Start menu entry is left'
     Check (-not (Test-Path $desktopIcon)) 'no desktop icon is left'
     foreach ($key in "Classes\Applications\$appExe", "Microsoft\Windows\CurrentVersion\App Paths\$appExe",
-        "Microsoft\Windows\CurrentVersion\Uninstall\${name}_is1", $name) {
+        "Microsoft\Windows\CurrentVersion\Uninstall\$uninstallKey", $ourKey) {
         Check (-not (Test-Path "HKCU:\Software\$key")) "the key $key is gone"
     }
     # Folders of the machine may have the name too: only what is new counts.
@@ -277,7 +298,7 @@ Check (@(Get-ChildItem $bin).Count -eq 1) 'the folder on the PATH has the comman
 Check ((Get-UserPath) -ceq "ExpandString|$long;$bin") 'the PATH has one more folder and keeps its variables'
 Check (Test-Path $shortcut) 'there is a Start menu entry'
 Check (-not (Test-Path $desktopIcon)) 'there is no desktop icon'
-$uninstall = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${name}_is1"
+$uninstall = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uninstallKey"
 Check ($uninstall.Publisher -eq "The $name contributors") "publisher: $($uninstall.Publisher)"
 Check ($uninstall.URLInfoAbout -like 'https://github.com/*') "address: $($uninstall.URLInfoAbout)"
 Check ([bool] $uninstall.DisplayVersion) "version: $($uninstall.DisplayVersion)"
@@ -367,6 +388,76 @@ Check ((Get-UserPath) -ceq $pathBefore) 'the PATH is not touched'
 Uninstall
 Test-Nothing-Left
 
+Say 'what stands in the way of the installer'
+$null = Install
+$files = Get-Files $installed
+
+# Read-only files are replaced and removed like the others.
+Set-ItemProperty "$installed\pdfium.dll" IsReadOnly $true
+$null = Install
+Check (-not (Compare-Object ($files -notlike 'unins*') (@(Get-Files $installed) -notlike 'unins*'))) 'a read-only library is replaced'
+
+$held = [IO.File]::Open("$installed\licenses\README.txt", 'Open', 'Read', 'Read')
+$run = Invoke-Setup $setup ''
+Check ($run.Code -ne 0) "with a licence text held it ends with $($run.Code)"
+Check ((Get-Content $run.Log -Raw) -match 'README\.txt') 'and says which file'
+$held.Close()
+
+# An app that does not answer: the installer says so and does not wait for it.
+Add-Type -Namespace Test -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
+[System.Runtime.InteropServices.DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
+'@
+Test-Window { param($file) Start-Process $shortcut -ArgumentList "`"$file`"" } "$installed\$appExe"
+$app = Get-App
+[void] [Test.Native]::NtSuspendProcess($app.Handle)
+$time = [Diagnostics.Stopwatch]::StartNew()
+$run = Invoke-Setup $setup ''
+Check ($run.Code -ne 0) "with the app hung it ends with $($run.Code) after $([int] $time.Elapsed.TotalSeconds) s"
+Check ($time.Elapsed.TotalSeconds -lt 60) 'and soon'
+[void] [Test.Native]::NtResumeProcess($app.Handle)
+Wait-Until 'the app answers again and closes' { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; @(Get-App).Count -eq 0 }
+
+# A newer version is not replaced without a yes.
+$key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uninstallKey"
+$version = (Get-ItemProperty $key).DisplayVersion
+Set-ItemProperty $key DisplayVersion '99.0.0'
+$run = Invoke-Setup $setup ''
+Check ($run.Code -ne 0) "over a newer version it ends with $($run.Code)"
+Set-ItemProperty $key DisplayVersion $version
+
+$run = Invoke-Setup $setup "/DIR=`"$work\another folder`""
+Check ($run.Code -ne 0) "into another folder it ends with $($run.Code)"
+Check (-not (Test-Path "$work\another folder")) 'and makes no second copy'
+
+# What a stopped setup or an earlier version left goes away.
+foreach ($left in 'is-AB12C.tmp', 'bin\is-CD34E.tmp', 'licenses\gone-1.0.txt') { Set-Content "$installed\$left" 'left' }
+$null = Install
+foreach ($left in 'is-AB12C.tmp', 'bin\is-CD34E.tmp', 'licenses\gone-1.0.txt') {
+    Check (-not (Test-Path "$installed\$left")) "gone: $left"
+}
+
+Say 'a copy run from another folder is not closed'
+$portableFolder = "$work\a copy"
+New-Item -ItemType Directory $portableFolder | Out-Null
+& "$env:SystemRoot\System32\tar.exe" -xf $zip -C $portableFolder
+$copy = (Get-Item "$portableFolder\*").FullName
+Test-Window { param($file) Start-Process "$copy\$appExe" -ArgumentList "`"$file`"" } "$copy\$appExe"
+$null = Install
+Check (@(Get-App).Count -eq 1) 'the copy is still running after an update'
+Stop-App
+Uninstall
+Test-Nothing-Left
+
+Say 'a setup stopped half way, then installed again'
+New-Item -ItemType Directory $installed -Force | Out-Null
+Set-Content "$installed\unins000.exe" 'left'
+Set-Content "$installed\unins000.dat" 'left'
+$null = Install
+Check (-not (Test-Path "$installed\unins001.exe")) 'there is one uninstaller'
+Uninstall
+Test-Nothing-Left
+
 Say 'the zip'
 $unzipped = "$work\unpacked here"
 New-Item -ItemType Directory $unzipped | Out-Null
@@ -376,6 +467,25 @@ $portable = (Get-Item "$unzipped\*").FullName
 Test-CommandLine "`"$portable\bin\$name.exe`""
 Test-Window { param($file) Start-Process "$portable\$appExe" -ArgumentList "`"$file`"" } "$portable\$appExe"
 Stop-App
+
+# A `bin` folder of the person: the command line does not take a worker found above it.
+New-Item -ItemType Directory "$work\home\bin" | Out-Null
+Copy-Item "$portable\bin\$name.exe" "$work\home\bin"
+Copy-Item "$portable\$name-worker.exe", "$portable\pdfium.dll" "$work\home"
+New-Pdf "$work\home\x.pdf"
+$run = Invoke-NewTerminal "`"$work\home\bin\$name.exe`" compress x.pdf" "$work\home"
+Check ($run.Code -eq 1) "a worker left above a bin folder is not run: $($run.Code)"
+
+Say 'the zip in a folder that cannot be written'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+& icacls.exe $portable /deny "${me}:(OI)(CI)(WD,AD,DC)" | Out-Null
+$refused = $false
+try { Set-Content "$portable\new.txt" 'x' } catch { $refused = $true }
+Check $refused 'it cannot be written'
+Test-CommandLine "`"$portable\bin\$name.exe`""
+Test-Window { param($file) Start-Process "$portable\$appExe" -ArgumentList "`"$file`"" } "$portable\$appExe"
+Stop-App
+& icacls.exe $portable /remove:d $me | Out-Null
 Check ((Get-UserPath) -ceq $pathBefore) 'the zip does not touch the PATH'
 Check (@(Get-RegistryMentions | Where-Object { $mentionsBefore -notcontains $_ }).Count -eq 0) 'nor writes in the registry'
 Say 'everything passed'
