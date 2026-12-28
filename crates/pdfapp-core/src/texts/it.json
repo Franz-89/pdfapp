@@ -323,6 +323,7 @@
   "app.key.enter": "Invio",
   "app.needs.option": "Compila “{0}” per iniziare.",
   "app.password.skip": "Salta questo file",
+  "app.password.skip@windows": "Salta questo file",
 
   "cli.about": "Strumenti PDF che funzionano sul tuo computer, senza inviare i tuoi file altrove.",
   "cli.usage": "Uso:",

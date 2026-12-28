@@ -450,6 +450,44 @@ fn a_password_can_be_refused() {
 }
 
 #[test]
+fn one_file_can_be_skipped_when_there_are_more() {
+    let mut window = Window::new(&["locked 1.pdf", "locked 2.pdf", "a.pdf"]);
+    window.press("tool.compress");
+    window.press("start");
+    assert!(window.name("dialog").contains("locked 1.pdf"));
+    window.press("dialog.skip");
+    assert!(window.name("dialog").contains("locked 2.pdf"));
+    assert!(!window.has("dialog.skip"), "nothing else is asked for");
+    let right = Secret::new("right");
+    window.does(Event::PasswordEdited("dialog.password".into(), right));
+    window.press("dialog.open");
+    assert!(window.has("progress"), "it goes on without the one skipped");
+    window.finish_job();
+
+    let mut window = Window::new(&["locked 1.pdf", "locked 2.pdf"]);
+    window.press("tool.compress");
+    window.press("start");
+    window.press("dialog.cancel");
+    assert!(!window.has("dialog") && window.has("start"));
+}
+
+#[test]
+fn what_is_still_empty_is_said_beside_the_button() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.protect");
+    assert!(!window.element("start").unwrap().is_enabled());
+    let options = window.home.desk.options();
+    assert!(window.name("needs").contains(options[0].label));
+    let key = options[0].key;
+    let secret = Secret::new("new");
+    window.does(Event::PasswordEdited(
+        format!("option.{key}").into(),
+        secret,
+    ));
+    assert!(!window.has("needs") && window.element("start").unwrap().is_enabled());
+}
+
+#[test]
 fn files_are_removed_and_come_back() {
     let mut window = Window::new(&["a.pdf", "b.pdf", "c.pdf"]);
     window.select(&[0, 1]);

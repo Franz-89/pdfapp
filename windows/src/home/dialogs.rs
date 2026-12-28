@@ -50,6 +50,15 @@ fn answers(buttons: Vec<Node>) -> Node {
     Node::line(buttons).spacing(8.0).width(Length::Fill)
 }
 
+/// Three share the line only while their words fit.
+fn many_answers(buttons: Vec<Node>, text_scale: f32) -> Node {
+    if text_scale > 1.2 && buttons.len() > 2 {
+        Node::column(buttons).spacing(8.0).width(Length::Fill)
+    } else {
+        answers(buttons)
+    }
+}
+
 fn wrapped(id: &'static str, text: &str, style: TextStyle) -> Node {
     Node::text(id, text, style).width(Length::Fill)
 }
@@ -62,7 +71,9 @@ impl Home {
             Dialog::Shortcuts => self.shortcuts_view(),
             Dialog::About => self.about_view(),
         };
-        let width = 420.0 * (1.0 + (self.room.text_scale - 1.0) * 0.45);
+        let has_three = self.desk.passwords_after_this() > 0;
+        let width = if has_three { 470.0 } else { 420.0 };
+        let width = width * (1.0 + (self.room.text_scale - 1.0) * 0.45);
         let width = width.min(self.room.size.width - 48.0);
         let shade = Node::column(vec![dialog.width(Length::Fixed(width))])
             .align(Align::Center, Align::Center)
@@ -111,22 +122,17 @@ impl Home {
             let wrong = self.text("error.wrong-password");
             children.push(wrapped("dialog.problem", wrong, TextStyle::Caption).tone(Tone::Problem));
         }
-        children.extend([
-            Node::space(0.0, 4.0),
-            answers(vec![
-                answer(
-                    "dialog.open",
-                    self.text("app.password.open"),
-                    ButtonKind::Primary,
-                )
-                .enabled(can_open),
-                answer(
-                    "dialog.cancel",
-                    self.text("app.action.cancel"),
-                    ButtonKind::Secondary,
-                ),
-            ]),
-        ]);
+        let open = self.text("app.password.open");
+        let mut buttons = vec![answer("dialog.open", open, ButtonKind::Primary).enabled(can_open)];
+        // With no other question to come it would be the same as giving up.
+        if self.desk.passwords_after_this() > 0 {
+            let skip = self.text("app.password.skip");
+            buttons.push(answer("dialog.skip", skip, ButtonKind::Secondary));
+        }
+        let cancel = self.text("app.action.cancel");
+        buttons.push(answer("dialog.cancel", cancel, ButtonKind::Secondary));
+        children.push(Node::space(0.0, 4.0));
+        children.push(many_answers(buttons, self.room.text_scale));
         self.dialog_with(&asked.title, children)
     }
 
@@ -232,7 +238,11 @@ impl Home {
             }
             ("dialog.cancel", Some(Dialog::Password(_))) => {
                 self.dialog = None;
-                self.desk.give_up_password();
+                self.desk.stop_passwords();
+            }
+            ("dialog.skip", _) => {
+                self.dialog = None;
+                self.desk.skip_password();
             }
             ("dialog.cancel", _) => self.dialog = None,
             _ => {}
