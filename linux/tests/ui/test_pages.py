@@ -312,8 +312,8 @@ class Pages(Case):
         app = self.organize(self.make("named", "a.pdf", 4))
         x, y, width, _ = app.place(app.page(3))
         photo = picture(self.folder / "photo.png")
-        with OtherProgram(self.make("named", "b.pdf", 1), photo) as start:
-            drag(start, (x - width // 2 + 14, y))
+        with OtherProgram(self.make("named", "b.pdf", 1), photo) as other:
+            other.hold_over(x - width // 2 + 14, y)
             app.screenshot("dropping-among-pages")
             pointer("mouseup", 1)
             wait("six pages", lambda: len(app.pages()) == 6)
@@ -354,9 +354,9 @@ class Pages(Case):
         app.answer("secret")
         app.settle_pages(*was(app, 1, 2, 3))
         # Another one among them asks too.
-        with OtherProgram(self.make("locked", "b.pdf", 2)) as start:
+        with OtherProgram(self.make("locked", "b.pdf", 2)) as other:
             x, y, width, _ = app.place(app.page(1))
-            drag(start, (x - width // 2 + 14, y))
+            other.hold_over(x - width // 2 + 14, y)
             pointer("mouseup", 1)
         app.answer("secret")
         wait("five pages", lambda: len(app.pages()) == 5)
