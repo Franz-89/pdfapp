@@ -8,6 +8,14 @@ use pdfapp_desk::{FileId, FileView};
 use super::{DeskView, id_of};
 
 impl DeskView {
+    /// How many documents show their first page.
+    pub fn pictures(&self) -> usize {
+        let cells = self.cells.borrow();
+        let has_picture =
+            |cell: &crate::cell::Cell| cell.file().is_some() && cell.sheet.has_picture();
+        cells.iter().filter(|(_, cell)| has_picture(cell)).count()
+    }
+
     pub fn when_selection_changes(&self, run: impl Fn() + 'static) {
         self.on_selection.borrow_mut().push(Box::new(run));
     }
