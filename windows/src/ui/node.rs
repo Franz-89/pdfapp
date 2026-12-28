@@ -470,6 +470,11 @@ impl Node {
         self
     }
 
+    /// Alone, without what is inside it.
+    pub fn into_element(self) -> Option<Element> {
+        self.element
+    }
+
     fn content_mut(&mut self) -> Option<&mut Content> {
         self.element.as_mut().map(|element| &mut element.content)
     }

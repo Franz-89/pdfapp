@@ -393,7 +393,8 @@ impl Home {
             MenuAction::SameFolder => {}
             MenuAction::ChooseFolder => {
                 let start = self.desk.folder_to_start_from();
-                self.tasks.push(Task::ChooseFolder(start));
+                let button = self.text("app.destination.use").to_owned();
+                self.tasks.push(Task::ChooseFolder { start, button });
             }
         }
     }

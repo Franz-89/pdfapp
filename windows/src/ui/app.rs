@@ -111,8 +111,11 @@ pub enum MenuItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Task {
     ChooseFiles(Accepts),
-    /// With the folder to start from.
-    ChooseFolder(Option<PathBuf>),
+    ChooseFolder {
+        start: Option<PathBuf>,
+        /// What the button that chooses says.
+        button: String,
+    },
     /// With the program that Windows has for them.
     Open(Vec<PathBuf>),
     ShowInFolder(Vec<PathBuf>),

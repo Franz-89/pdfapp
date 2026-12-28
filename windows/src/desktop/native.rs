@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Gdi::{
     SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETMARGINS, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS, ODS_SELECTED,
-    SetWindowTheme,
+    DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETSEL, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FLAGS,
+    ODS_SELECTED, SetWindowTheme,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -22,14 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW,
     DestroyWindow, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_GETFONT, WM_NCDESTROY,
-    WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
+    SendMessageW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_GETFONT, WM_KILLFOCUS,
+    WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use super::painter::inside_field;
 use super::system::color_ref;
-use crate::ui::layout::metrics::FIELD_PADDING;
+use crate::ui::layout::metrics::{FIELD_PADDING, Metrics};
 use crate::ui::{Content, Id, Item, Palette, Rect, TextStyle, View};
 
 /// The room for the list of a drop-down when it is open, in logical pixels.
@@ -46,11 +47,15 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn of(item: &Item) -> Option<Wanted> {
+    /// Under a dialog it is only drawn: a window of Windows would be above the dialog.
+    fn of(item: &Item, metrics: &Metrics) -> Option<Wanted> {
         let element = item.element().filter(|element| element.is_native())?;
+        if item.is_covered {
+            return None;
+        }
         let place = match element.content() {
-            Content::Edit { icon, .. } => inside_field(item.rect, icon.is_some()),
-            Content::Password { .. } => inside_field(item.rect, false),
+            Content::Edit { icon, .. } => inside_field(item.rect, icon.is_some(), metrics),
+            Content::Password { .. } => inside_field(item.rect, false, metrics),
             _ => item.rect,
         };
         Some(Wanted {
@@ -63,11 +68,18 @@ impl Wanted {
     }
 }
 
-/// The grey text of an empty field. The one that Windows can write has a grey of its own,
-/// which cannot be read in the dark theme.
-struct Hint {
-    text: Vec<u16>,
-    color: Cell<COLORREF>,
+/// What is written over a field.
+struct Over {
+    /// The grey text of an empty field. The one that Windows can write has a grey of its own,
+    /// which cannot be read in the dark theme.
+    hint: Vec<u16>,
+    hint_color: Cell<COLORREF>,
+    /// What is in a password field is drawn as it is while the keyboard is elsewhere. For
+    /// Windows and for the other programs the field stays one with a password: they never get
+    /// the text.
+    is_shown: Cell<bool>,
+    text_color: Cell<COLORREF>,
+    back_color: Cell<COLORREF>,
 }
 
 struct Native {
@@ -77,8 +89,8 @@ struct Native {
     is_password: bool,
     is_enabled: bool,
     choices: Vec<String>,
-    /// The window looks at it: it must live as long.
-    hint: Option<Box<Hint>>,
+    /// The window looks at it: it must live as long. Not used by drop-down lists.
+    over: Box<Over>,
     /// In physical pixels: what was asked last, and what was visible of it.
     place: Option<(RECT, RECT)>,
 }
@@ -86,6 +98,8 @@ struct Native {
 /// What the fields share: made again when the scale or the theme changes.
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
+    /// Of the letters, in physical pixels.
+    font_size: f32,
     scale: f32,
     is_dark: bool,
 }
@@ -133,7 +147,7 @@ impl Natives {
         font: &HSTRING,
     ) -> Result<()> {
         self.all.retain(|native| {
-            let stays = wanted.0.iter().any(|wanted| wanted.id == native.id);
+            let stays = wanted.all.iter().any(|wanted| wanted.id == native.id);
             if !stays {
                 // SAFETY: a window of ours, on its thread.
                 unsafe {
@@ -147,16 +161,17 @@ impl Natives {
         });
 
         let style = Style {
+            font_size: wanted.metrics.font_size(TextStyle::Body) * scale,
             scale,
             is_dark: palette.is_dark && !palette.is_high_contrast,
         };
         let old_style = self.style.replace(style);
         let is_restyled = old_style != Some(style);
         let old_font = self.font;
-        if old_style.is_none_or(|old| old.scale != scale) {
-            self.font = field_font(font, scale);
+        if old_style.is_none_or(|old| old.font_size != style.font_size) {
+            self.font = field_font(font, style.font_size);
         }
-        for wanted in &wanted.0 {
+        for wanted in &wanted.all {
             let known = self.all.iter().position(|native| native.id == wanted.id);
             let index = match known {
                 Some(index) => index,
@@ -166,14 +181,7 @@ impl Natives {
                 }
             };
             let native = &mut self.all[index];
-            if let Some(hint) = &native.hint {
-                let color = if wanted.is_enabled {
-                    palette.secondary
-                } else {
-                    palette.disabled
-                };
-                hint.color.set(COLORREF(color_ref(color)));
-            }
+            native.color(wanted, palette);
             if known.is_none() || is_restyled {
                 native.dress(style, self.font);
             }
@@ -206,11 +214,21 @@ impl Drop for Natives {
 }
 
 /// The fields that a view shows.
-pub struct Wants(Vec<Wanted>);
+pub struct Wants {
+    all: Vec<Wanted>,
+    metrics: Metrics,
+}
 
 impl Wants {
     pub fn of(view: &View) -> Wants {
-        Wants(view.items().iter().filter_map(Wanted::of).collect())
+        let metrics = view.metrics();
+        let items = view.items().iter();
+        Wants {
+            all: items
+                .filter_map(|item| Wanted::of(item, &metrics))
+                .collect(),
+            metrics,
+        }
     }
 }
 
@@ -246,18 +264,20 @@ impl Native {
             )?
         };
         let hint = match &wanted.content {
-            Content::Edit { hint, .. } | Content::Password { hint } if !hint.is_empty() => {
-                Some(Box::new(Hint {
-                    text: hint.encode_utf16().collect(),
-                    color: Cell::default(),
-                }))
-            }
-            _ => None,
+            Content::Edit { hint, .. } | Content::Password { hint, .. } => hint.as_str(),
+            _ => "",
         };
-        if let Some(hint) = &hint {
-            let hint = std::ptr::from_ref::<Hint>(hint) as usize;
-            // SAFETY: the hint is in a box that is dropped after the window.
-            let _ = unsafe { SetWindowSubclass(window, Some(field_procedure), 0, hint) };
+        let over = Box::new(Over {
+            hint: hint.encode_utf16().collect(),
+            hint_color: Cell::default(),
+            is_shown: Cell::new(false),
+            text_color: Cell::default(),
+            back_color: Cell::default(),
+        });
+        if !is_combo {
+            let over = std::ptr::from_ref::<Over>(&over) as usize;
+            // SAFETY: what is written is in a box that is dropped after the window.
+            let _ = unsafe { SetWindowSubclass(window, Some(field_procedure), 0, over) };
         }
         Ok(Native {
             id: wanted.id.clone(),
@@ -266,9 +286,21 @@ impl Native {
             is_password,
             is_enabled: true,
             choices: Vec::new(),
-            hint,
+            over,
             place: None,
         })
+    }
+
+    fn color(&self, wanted: &Wanted, palette: &Palette) {
+        let of = |normal, disabled| {
+            let color = if wanted.is_enabled { normal } else { disabled };
+            COLORREF(color_ref(color))
+        };
+        let over = &self.over;
+        over.hint_color.set(of(palette.secondary, palette.disabled));
+        over.text_color.set(of(palette.text, palette.disabled));
+        over.back_color
+            .set(of(palette.field, palette.disabled_fill));
     }
 
     fn dress(&mut self, style: Style, font: HFONT) {
@@ -304,9 +336,13 @@ impl Native {
             let _ = unsafe { EnableWindow(self.window, wanted.is_enabled) };
         }
         match &wanted.content {
-            Content::Edit { text, .. } if *text != text_of(self.window) => {
-                // SAFETY: Windows copies the text.
-                let _ = unsafe { SetWindowTextW(self.window, &HSTRING::from(text)) };
+            Content::Edit { text, .. } => self.write(text),
+            Content::Password { text, is_shown, .. } => {
+                self.write(text.reveal());
+                if self.over.is_shown.replace(*is_shown) != *is_shown {
+                    // SAFETY: a window of ours.
+                    let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
+                }
             }
             Content::Combo { choices, selected } => {
                 // SAFETY: messages to a list of ours; Windows copies the texts.
@@ -337,6 +373,22 @@ impl Native {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn write(&self, text: &str) {
+        if text != text_of(self.window) {
+            // SAFETY: Windows copies the text. The caret goes to the end, as after typing.
+            unsafe {
+                let _ = SetWindowTextW(self.window, &HSTRING::from(text));
+                let end = text.encode_utf16().count();
+                SendMessageW(
+                    self.window,
+                    EM_SETSEL,
+                    Some(WPARAM(end)),
+                    Some(LPARAM(end as isize)),
+                );
+            }
         }
     }
 
@@ -417,43 +469,68 @@ impl Native {
     }
 }
 
-/// Writes the hint in a field that is empty, after Windows has drawn the rest.
+/// Writes over a field, after Windows has drawn the rest: the hint when it is empty, and a
+/// password that the person wants to see.
 ///
 /// # Safety
-/// Called by Windows. `hint` is the pointer given to `SetWindowSubclass`.
+/// Called by Windows. `over` is the pointer given to `SetWindowSubclass`.
 unsafe extern "system" fn field_procedure(
     window: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    hint: usize,
+    over: usize,
 ) -> LRESULT {
-    // SAFETY: the box of the hint lives longer than the window. The context, the font and the
-    // caret are put back.
+    // SAFETY: the box lives longer than the window.
     unsafe {
         if message == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(window, Some(field_procedure), id);
         }
         let result = DefSubclassProc(window, message, wparam, lparam);
-        if message == WM_PAINT && GetWindowTextLengthW(window) == 0 {
-            let hint = &*(hint as *const Hint);
-            let _ = HideCaret(Some(window));
-            let context = GetDC(Some(window));
-            let font = SendMessageW(window, WM_GETFONT, None, None);
-            let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
-            SetBkMode(context, TRANSPARENT);
-            SetTextColor(context, hint.color.get());
-            let mut place = RECT::default();
-            let _ = GetClientRect(window, &mut place);
-            let mut text = hint.text.clone();
-            let how = DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX;
-            DrawTextW(context, &mut text, &mut place, how);
-            SelectObject(context, old);
-            ReleaseDC(Some(window), context);
-            let _ = ShowCaret(Some(window));
+        let over = &*(over as *const Over);
+        match message {
+            WM_PAINT if GetWindowTextLengthW(window) == 0 => {
+                write_over(window, &mut over.hint.clone(), over.hint_color.get(), None);
+            }
+            // With the keyboard in the field the caret would be in the wrong place.
+            WM_PAINT if over.is_shown.get() && GetFocus() != window => {
+                let mut text: Vec<u16> = text_of(window).encode_utf16().collect();
+                let back = Some(over.back_color.get());
+                write_over(window, &mut text, over.text_color.get(), back);
+            }
+            WM_SETFOCUS | WM_KILLFOCUS if over.is_shown.get() => {
+                let _ = InvalidateRect(Some(window), None, true);
+            }
+            _ => {}
         }
         result
+    }
+}
+
+/// # Safety
+/// `window` must be a field of ours, on its thread.
+unsafe fn write_over(window: HWND, text: &mut [u16], color: COLORREF, back: Option<COLORREF>) {
+    // SAFETY: the context, the font and the caret are put back, and the brush is deleted.
+    unsafe {
+        let _ = HideCaret(Some(window));
+        let context = GetDC(Some(window));
+        let mut place = RECT::default();
+        let _ = GetClientRect(window, &mut place);
+        if let Some(back) = back {
+            let brush = CreateSolidBrush(back);
+            FillRect(context, &place, brush);
+            let _ = DeleteObject(brush.into());
+        }
+        let font = SendMessageW(window, WM_GETFONT, None, None);
+        let old = SelectObject(context, HGDIOBJ(font.0 as *mut _));
+        SetBkMode(context, TRANSPARENT);
+        SetTextColor(context, color);
+        let how = DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX;
+        DrawTextW(context, text, &mut place, how);
+        SelectObject(context, old);
+        ReleaseDC(Some(window), context);
+        let _ = ShowCaret(Some(window));
     }
 }
 
@@ -525,8 +602,8 @@ pub fn picked(window: HWND) -> Option<usize> {
     usize::try_from(index.0).ok()
 }
 
-fn field_font(family: &HSTRING, scale: f32) -> HFONT {
-    let height = (TextStyle::Body.font_size() * scale).round() as i32;
+fn field_font(family: &HSTRING, size: f32) -> HFONT {
+    let height = size.round() as i32;
     // SAFETY: the arguments are values.
     unsafe {
         CreateFontW(

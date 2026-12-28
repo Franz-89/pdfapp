@@ -569,7 +569,10 @@ fn the_results_go_where_the_person_says() {
     let menu = window.menu();
     assert_eq!(menu.len(), 2);
     window.does(Event::MenuPicked(menu[1].0));
-    assert!(matches!(window.tasks.last(), Some(Task::ChooseFolder(_))));
+    assert!(matches!(
+        window.tasks.last(),
+        Some(Task::ChooseFolder { .. })
+    ));
     let folder = window.folder.path().join("out");
     std::fs::create_dir(&folder).unwrap();
     window.does(Event::FolderChosen(folder.clone()));

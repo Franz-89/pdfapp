@@ -14,13 +14,50 @@ pub mod ui;
 /// Opens the window, and returns when it is closed.
 #[cfg(windows)]
 pub fn start() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    use desktop::inbox::Inbox;
+    use desktop::instance::{self, Claim};
+
     let launch = launch::Launch::new(std::env::args_os());
-    let app: Box<dyn ui::App> = match launch.window {
-        #[cfg(debug_assertions)]
-        launch::Window::Gallery => Box::new(gallery::Gallery::new(launch.lang)),
-        launch::Window::Home => Box::new(home::Home::new(launch.lang)),
+    let inbox = Inbox::new();
+    #[cfg(debug_assertions)]
+    if launch.window == launch::Window::Gallery {
+        let gallery = Box::new(gallery::Gallery::new(launch.lang));
+        return ended(desktop::run(gallery, inbox));
+    }
+    // It is measured alone, also when there is a window already.
+    let is_measured = std::env::var_os("PDFAPP_MEASURE_LAUNCH").is_some();
+    let claim = if is_measured {
+        Claim::First(None)
+    } else {
+        instance::claim(&launch.files)
     };
-    match desktop::run(app) {
+    let Claim::First(_first) = claim else {
+        return ExitCode::SUCCESS;
+    };
+    let preferences = pdfapp_desk::Preferences::load(launch::settings_file());
+    let service = std::sync::Arc::new(launch::service(launch.lang));
+    service.prepare();
+    let wake = {
+        let inbox = inbox.clone();
+        std::sync::Arc::new(move || inbox.wake())
+    };
+    let home = home::Home::new(
+        launch.lang,
+        service,
+        preferences.clone(),
+        wake,
+        launch.files,
+    );
+    let ending = desktop::run(Box::new(home), inbox);
+    home::Home::flush(&preferences);
+    ended(ending)
+}
+
+#[cfg(windows)]
+fn ended(how: windows::core::Result<()>) -> std::process::ExitCode {
+    match how {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

@@ -21,7 +21,7 @@ pub fn sheet(file: &FileView, picture: Option<Shared>) -> Sheet {
         .filter(|size| size.width > 0.0 && size.height > 0.0);
     let drawn = picture.as_ref().map(|picture| &picture.0);
     let height_for_width = known
-        .map(|size| (size.height / size.width) as f32)
+        .map(|size| size.height / size.width)
         .or(drawn.map(|page| page.height as f32 / page.width.max(1) as f32))
         .unwrap_or(UPRIGHT);
     Sheet {
