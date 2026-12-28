@@ -1,0 +1,313 @@
+//! The single pages, for the tools that work on them: those of a document being put together,
+//! and those chosen in one.
+
+use std::collections::BTreeSet;
+
+use pdfapp_core::{OptionKind, ToolSpec};
+
+use super::{Desk, Stage};
+use crate::changes::Changes;
+use crate::item::FileId;
+use crate::pages::{PageChooser, PageEditor, PageId, PageSelection};
+use crate::words::counted;
+
+/// The pages being put together. They stay when going back to the tools or to the results, to
+/// go on from there.
+pub(super) struct Arranged {
+    pub editor: PageEditor,
+    /// The files on the desk it was made from.
+    pub files: Vec<FileId>,
+    /// Tells it from another made later.
+    pub number: u32,
+    /// The change of the editor, and the options, that the option with the pages comes from.
+    told: Option<(u64, u32)>,
+}
+
+/// What to do with some pages. For the names see [`Desk::undo_name`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageCommand {
+    RotateLeft,
+    RotateRight,
+    Duplicate,
+    Delete,
+    Earlier,
+    Later,
+    /// Adding other files among the pages: the interface asks which, and calls [`Desk::add`].
+    Insert,
+    /// Undo everything.
+    Reset,
+    /// Make a file of some pages, when splitting.
+    Divide,
+}
+
+/// The pages to select after a change.
+#[derive(Default)]
+pub(super) enum Selected {
+    /// Those that the last change moved or made.
+    #[default]
+    Touched,
+    /// The one that took the place of those deleted.
+    One(PageId),
+}
+
+/// The tool works on a list of pages.
+pub(super) fn takes_pages(tool: &ToolSpec) -> bool {
+    list_of(tool).is_some()
+}
+
+/// The option with the list.
+fn list_of(tool: &ToolSpec) -> Option<&'static str> {
+    let mut options = tool.options.iter();
+    let list = options.find(|option| option.kind == OptionKind::PageList)?;
+    Some(list.key)
+}
+
+impl Desk {
+    /// The document being put together, while a tool that does it is chosen and every file can
+    /// be read. To change it see [`edit_pages`](Self::edit_pages) and
+    /// [`do_with_pages`](Self::do_with_pages).
+    pub fn page_editor(&self) -> Option<&PageEditor> {
+        let arranged = self.arranged.as_ref().filter(|_| self.shows_arranged);
+        arranged.map(|arranged| &arranged.editor)
+    }
+
+    /// The pages of the only document there is, while a tool that takes a range of pages is
+    /// chosen.
+    pub fn page_chooser(&self) -> Option<&PageChooser> {
+        self.chooser.as_ref().map(|(_, chooser)| chooser)
+    }
+
+    /// Follows the files and the options.
+    pub(super) fn update_pages(&mut self) {
+        self.check_question();
+        // During the job the pages stay as they are, to be looked at.
+        if self.stage == Stage::Running || self.is_reopening() {
+            return;
+        }
+        let (Stage::Options, Some(tool)) = (self.stage, self.tool) else {
+            self.shows_arranged = false;
+            self.check_insertion();
+            self.chooser = None;
+            return;
+        };
+        let readable: Vec<(FileId, u32)> = self
+            .those(&self.files)
+            .filter_map(|(id, item)| Some((id, item.page_count()?)))
+            .collect();
+        let is_settled =
+            !readable.is_empty() && !self.is_checking() && self.locked_files().is_empty();
+        let list = list_of(tool);
+        if let (Some(key), true) = (list, is_settled) {
+            self.update_arranged(key, &readable);
+        }
+        self.shows_arranged = list.is_some() && is_settled;
+        self.check_insertion();
+        if let (Some(key), false, Some(form)) = (list, is_settled, &mut self.form) {
+            // The list of before is of pages that are no longer on screen.
+            form.set(key, Vec::new());
+            if let Some(arranged) = &mut self.arranged {
+                arranged.told = None;
+            }
+        }
+
+        let chosen = match (self.files.as_slice(), &self.form) {
+            (&[file], Some(form)) if list.is_none() && is_settled => {
+                let item = &self.items[&file];
+                item.document()
+                    .map(|document| (file, document.page_count(), form))
+            }
+            _ => None,
+        };
+        let Some((file, count, form)) = chosen else {
+            self.chooser = None;
+            return;
+        };
+        match &mut self.chooser {
+            Some((number, chooser))
+                if *number == self.form_number
+                    && chooser.file() == file
+                    && chooser.page_count() == count =>
+            {
+                chooser.refresh(form);
+            }
+            _ => {
+                self.chooser =
+                    PageChooser::new(file, count, form).map(|one| (self.form_number, one));
+            }
+        }
+    }
+
+    fn update_arranged(&mut self, key: &str, readable: &[(FileId, u32)]) {
+        let files: Vec<FileId> = readable.iter().map(|&(id, _)| id).collect();
+        if self.arranged.as_ref().is_none_or(|one| one.files != files) {
+            self.drop_arranged();
+            self.next_arranged += 1;
+            self.arranged = Some(Arranged {
+                editor: PageEditor::new(readable),
+                files,
+                number: self.next_arranged,
+                told: None,
+            });
+            self.changes |= Changes::PAGES;
+        }
+        if let (Some(arranged), Some(form)) = (&mut self.arranged, &mut self.form) {
+            let now = Some((arranged.editor.revision(), self.form_number));
+            if arranged.told != now {
+                arranged.told = now;
+                form.set(key, arranged.editor.request().1);
+            }
+        }
+    }
+
+    /// Lets go of the document being put together, and of the files that were only part of it.
+    pub(super) fn drop_arranged(&mut self) {
+        self.shows_arranged = false;
+        if let Some(old) = self.arranged.take() {
+            let mut only_there = old.editor.sources().to_vec();
+            only_there.retain(|id| !self.files.contains(id));
+            self.forget(&only_there);
+        }
+    }
+
+    pub(super) fn drop_arranged_without(&mut self, gone: &[FileId]) {
+        let arranged = self.arranged.as_ref();
+        if arranged.is_some_and(|one| one.files.iter().any(|id| gone.contains(id))) {
+            self.drop_arranged();
+        }
+    }
+
+    /// Changes the document being put together, such as with
+    /// `desk.edit_pages(|editor| editor.move_to(&ids, 3))`. It does nothing when it is not on
+    /// screen, or during a job.
+    pub fn edit_pages(&mut self, edit: impl FnOnce(&mut PageEditor)) {
+        if self.stage != Stage::Options || !self.shows_arranged {
+            return;
+        }
+        let Some(arranged) = &mut self.arranged else {
+            return;
+        };
+        let before = arranged.editor.revision();
+        edit(&mut arranged.editor);
+        if arranged.editor.revision() != before {
+            self.pages_to_select = Selected::Touched;
+            self.start_failure = None;
+            self.changed(Changes::PAGES | Changes::OPTIONS);
+        }
+    }
+
+    /// Changes the pages chosen, and the option with them, such as with
+    /// `desk.choose_pages(|pages| pages.toggle_cut(3))`.
+    pub fn choose_pages(&mut self, edit: impl FnOnce(&mut PageSelection)) {
+        if self.stage != Stage::Options {
+            return;
+        }
+        if let (Some((_, chooser)), Some(form)) = (&mut self.chooser, &mut self.form)
+            && chooser.change(form, edit)
+        {
+            self.start_failure = None;
+            self.changed(Changes::OPTIONS);
+        }
+    }
+
+    /// Where new pages go, for [`Desk::add`]: after those selected, or at the end.
+    pub fn insert_position(&self, selected: &BTreeSet<PageId>) -> Option<usize> {
+        let pages = self.page_editor()?.pages();
+        let last = pages.iter().rposition(|page| selected.contains(&page.id))?;
+        Some(last + 1)
+    }
+
+    /// Whether a command makes sense now, with some pages selected or none.
+    pub fn can_do_with_pages(&self, command: PageCommand, has_selection: bool) -> bool {
+        if self.stage != Stage::Options {
+            return false;
+        }
+        let editor = self.page_editor();
+        match command {
+            PageCommand::RotateLeft
+            | PageCommand::RotateRight
+            | PageCommand::Duplicate
+            | PageCommand::Delete
+            | PageCommand::Earlier
+            | PageCommand::Later => editor.is_some() && has_selection,
+            PageCommand::Insert => editor.is_some(),
+            PageCommand::Reset => editor.is_some_and(PageEditor::is_changed),
+            PageCommand::Divide => {
+                let is_open = |one: &PageChooser| one.is_splitting() && one.is_open();
+                self.page_chooser().is_some_and(is_open) && has_selection
+            }
+        }
+    }
+
+    /// Does something with the pages selected. Gives what to say to who listens.
+    pub fn do_with_pages(
+        &mut self,
+        command: PageCommand,
+        ids: &BTreeSet<PageId>,
+    ) -> Option<String> {
+        if !self.can_do_with_pages(command, !ids.is_empty()) {
+            return None;
+        }
+        let count = counted(self.lang, "app.pages", ids.len());
+        let named = |desk: &Desk, key| format!("{}, {count}", desk.text(key, &[]));
+        match command {
+            PageCommand::RotateLeft => {
+                self.edit_pages(|editor| editor.rotate(ids, -90));
+                Some(named(self, "app.pages.rotate-left"))
+            }
+            PageCommand::RotateRight => {
+                self.edit_pages(|editor| editor.rotate(ids, 90));
+                Some(named(self, "app.pages.rotate-right"))
+            }
+            PageCommand::Duplicate => {
+                self.edit_pages(|editor| editor.duplicate(ids, None));
+                Some(named(self, "app.pages.duplicate"))
+            }
+            PageCommand::Delete => {
+                let editor = self.page_editor()?;
+                let first = editor
+                    .pages()
+                    .iter()
+                    .position(|page| ids.contains(&page.id));
+                self.edit_pages(|editor| editor.remove(ids));
+                // Going on deleting must not need a new selection.
+                let pages = self.page_editor()?.pages();
+                if let Some(next) = pages.get(first?).or(pages.last()) {
+                    self.pages_to_select = Selected::One(next.id);
+                }
+                Some(named(self, "app.pages.delete"))
+            }
+            PageCommand::Earlier | PageCommand::Later => {
+                self.edit_pages(|editor| editor.shift(ids, command == PageCommand::Later));
+                let pages = self.page_editor()?.pages();
+                let position = pages.iter().position(|page| ids.contains(&page.id))?;
+                Some(self.position_in_words(position, pages.len()))
+            }
+            PageCommand::Reset => {
+                self.edit_pages(PageEditor::reset);
+                Some(self.text("app.pages.reset", &[]))
+            }
+            PageCommand::Divide => {
+                let chosen = ids.iter().map(|id| id.0).collect();
+                self.choose_pages(|pages| pages.divide_around(&chosen));
+                None
+            }
+            PageCommand::Insert => None,
+        }
+    }
+
+    /// The pages to select in the grid: those chosen for the tool or, when a document is put
+    /// together, those of the last change. When it is empty in the second case the selection
+    /// stays as it is.
+    pub fn pages_to_select(&self) -> BTreeSet<PageId> {
+        if let Some(chooser) = self.page_chooser() {
+            return chooser.pages().into_iter().map(PageId).collect();
+        }
+        let Some(editor) = self.page_editor() else {
+            return BTreeSet::new();
+        };
+        match self.pages_to_select {
+            Selected::Touched => editor.touched().clone(),
+            Selected::One(page) => [page].into(),
+        }
+    }
+}

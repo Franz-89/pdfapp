@@ -92,7 +92,8 @@ impl Engine {
         )
     }
 
-    /// Reads what kind of document it is. Blocks: do not call it from the thread that draws.
+    /// Reads what kind of document it is. An image, by its name, is a document with one page.
+    /// Blocks: do not call it from the thread that draws.
     pub fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError> {
         let request = Request::Inspect {
             input: file.clone(),

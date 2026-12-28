@@ -1,0 +1,24 @@
+[package]
+name = "pdfapp-desk"
+description = "What the app is doing, without any interface: files, tools, options, pages, jobs"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# This crate knows no interface: no GTK, no Windows. PDFs are opened only by the worker, through
+# pdfapp-core.
+[dependencies]
+pdfapp-core.workspace = true
+tempfile.workspace = true
+# To search without caring about accents.
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+pdfapp-testkit.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true

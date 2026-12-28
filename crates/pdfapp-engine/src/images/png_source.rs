@@ -1,7 +1,7 @@
 //! PNG files. Their compressed pixels are what PDF calls Flate with a PNG predictor, so most
 //! go in as they are; the others are unpacked to separate the transparency.
 
-use std::io::{Cursor, Write};
+use std::io::{BufRead, Cursor, Seek, Write};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -10,11 +10,35 @@ use pdfapp_core::{ErrorCode, PdfError};
 use png::{BitDepth, ColorType, Transformations};
 use qpdf::{QPdf, QPdfObjectLike, QPdfStream};
 
-use super::{Image, check_size, color_space, damaged, jpeg, object, stream};
+use super::{Image, Shape, check_size, color_space, damaged, jpeg, object, stream};
 
 /// The unpacked pixels of an interlaced image may take this much. The others are read row by
 /// row, and only the limit on their number applies.
 const MAX_INTERLACED: usize = 800_000_000;
+
+/// Reads only what comes before the pixels.
+pub(super) fn shape(file: impl BufRead + Seek) -> Result<Shape, PdfError> {
+    let reader = png::Decoder::new(file).read_info();
+    let reader = reader.map_err(|error| damaged(format!("PNG: {error}")))?;
+    Ok(shape_of(reader.info()))
+}
+
+fn shape_of(info: &png::Info) -> Shape {
+    let dpi = |per_meter: u32| f64::from(per_meter) * 0.0254;
+    let meters = |size: &png::PixelDimensions| matches!(size.unit, png::Unit::Meter);
+    let exif = info.exif_metadata.as_ref();
+    Shape {
+        width: info.width,
+        height: info.height,
+        orientation: exif
+            .and_then(|data| jpeg::exif(data).orientation)
+            .unwrap_or(1),
+        dpi: info
+            .pixel_dims
+            .filter(meters)
+            .map(|size| (dpi(size.xppu), dpi(size.yppu))),
+    }
+}
 
 pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
     let failed = |error: png::DecodingError| damaged(format!("PNG: {error}"));
@@ -31,15 +55,7 @@ pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
     let palette = info.palette.as_ref().map(|p| p.to_vec());
     let transparency = info.trns.as_ref().map(|t| t.to_vec());
     let profile = info.icc_profile.as_ref().map(|p| p.to_vec());
-    let dpi = info.pixel_dims.and_then(|size| {
-        let dpi = |per_meter: u32| f64::from(per_meter) * 0.0254;
-        matches!(size.unit, png::Unit::Meter).then(|| (dpi(size.xppu), dpi(size.yppu)))
-    });
-    let orientation = info
-        .exif_metadata
-        .as_ref()
-        .and_then(|data| jpeg::exif(data).orientation)
-        .unwrap_or(1);
+    let shape = shape_of(info);
 
     let channels: u8 = match color {
         ColorType::Grayscale | ColorType::Indexed => 1,
@@ -173,10 +189,7 @@ pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
 
     Ok(Image {
         xobject: xobject.as_object().clone(),
-        width,
-        height,
-        orientation,
-        dpi,
+        shape,
     })
 }
 

@@ -7,9 +7,10 @@ use std::time::SystemTime;
 
 use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
 use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
-use qpdf::{ObjectStreamMode, StreamDataMode};
+use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
-use crate::open;
+use crate::images;
+use crate::open::{self, qpdf_error};
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
 pub(crate) const MAX_SIDE: u32 = 16_384;
@@ -36,7 +37,7 @@ impl Renderer {
     }
 
     /// Draws a page, 0-based, on white, with its annotations and form fields. The longest side
-    /// has `max_px` pixels.
+    /// has `max_px` pixels. The only page of an image, by its name, is the image.
     pub fn render(
         &mut self,
         input: &InputFile,
@@ -178,6 +179,12 @@ impl Renderer {
 /// in memory.
 fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
     let library = library()?;
+    if images::is_image(input) {
+        let bytes = to_memory(&images::as_document(input)?).map_err(|error| qpdf_error(&error))?;
+        return library
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")));
+    }
     let refused = match open::pdfium(library, input) {
         Err(error)
             if matches!(
@@ -192,6 +199,16 @@ fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
     let Ok(pdf) = open::pdf(input) else {
         return Err(refused);
     };
+    let bytes = to_memory(&pdf).map_err(|_| refused.clone())?;
+    // Freed before the document is read again, which takes memory too.
+    drop(pdf);
+    library
+        .load_pdf_from_byte_vec(bytes, None)
+        .map_err(|_| refused)
+}
+
+/// The document without protection.
+fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
     let mut writer = pdf.writer();
     // Streams are copied as they are: compressing them again would take seconds and several
     // times the size of a large file.
@@ -200,13 +217,7 @@ fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
         .compress_streams(false)
         .stream_data_mode(StreamDataMode::Preserve)
         .object_stream_mode(ObjectStreamMode::Disable);
-    let bytes = writer.write_to_memory().map_err(|_| refused.clone())?;
-    // Freed before the document is read again, which takes memory too.
-    drop(writer);
-    drop(pdf);
-    library
-        .load_pdf_from_byte_vec(bytes, None)
-        .map_err(|_| refused)
+    writer.write_to_memory()
 }
 
 /// The library, loaded the first time it is needed: most tools do without it.

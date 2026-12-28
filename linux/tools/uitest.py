@@ -24,7 +24,9 @@ COMPLAINT = re.compile(r"-(CRITICAL|WARNING|ERROR) \*\*|panicked at|^pdfapp: ")
 def text(lang, key):
     """A text of the core, as the app must show it."""
     path = ROOT / "crates/pdfapp-core/src/texts" / f"{lang}.json"
-    return json.loads(path.read_text(encoding="utf-8"))[key]
+    texts = json.loads(path.read_text(encoding="utf-8"))
+    # Some texts have a variant that names this system.
+    return texts.get(f"{key}@linux", texts[key])
 
 
 def environment(lang="en", scheme="light", scale=1):

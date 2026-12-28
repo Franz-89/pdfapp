@@ -49,6 +49,21 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
 
+### What the other apps share
+
+`crates/pdfapp-desk` is what a window does, without the window, for the apps in Rust. Its documentation
+says how an app uses it: `cargo doc -p pdfapp-desk --open`.
+
+- It knows no interface: no GTK and no Windows. A rule that both apps need goes there, as a reading they
+  can draw.
+- It never waits on the thread of the interface, not even to ask whether a file is there. Work for the
+  engine goes through `Desk::slowly`, and questions to the disk through `Desk::ask_disk`, which has threads
+  of its own: a network share that no longer answers can take minutes. The answer may be about something
+  that has changed meanwhile.
+- Its tests are in `tests/desk`, with a false engine and the background run by hand: no waiting.
+  `random.rs` does things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker.
+- A text that names something of one system has a variant with `@windows` or `@linux` after its key.
+
 ### The Linux app
 
 It is in `linux`, with its own Rust workspace, so that only those who work on it need GTK. It is built
