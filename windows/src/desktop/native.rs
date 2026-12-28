@@ -22,12 +22,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_RESETCONTENT,
     CB_SELECTSTRING, CB_SETCURSEL, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST,
     CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CS_PARENTDC, CreateWindowExW, DestroyWindow, EC_LEFTMARGIN,
-    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GetClassLongPtrW, GetClientRect,
-    GetParent, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HideCaret, LB_SELECTSTRING,
-    LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SendMessageW,
-    SetClassLongPtrW, SetWindowPos, SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND,
-    WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY,
-    WS_VISIBLE, WS_VSCROLL,
+    EC_RIGHTMARGIN, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GWL_STYLE, GetClassLongPtrW,
+    GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, HideCaret, LB_SELECTSTRING, LB_SETCURSEL, SWP_NOACTIVATE, SWP_NOCOPYBITS,
+    SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowCaret, WINDOW_STYLE, WM_COMMAND, WM_GETFONT, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_SETFONT, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -398,6 +398,15 @@ impl Native {
                 }
             };
             SendMessageW(self.window, EM_SETPASSWORDCHAR, Some(cover), None);
+            // The control does not change this by itself, and it is where the others look.
+            let style = GetWindowLongPtrW(self.window, GWL_STYLE);
+            let password = ES_PASSWORD as isize;
+            let style = if is_shown {
+                style & !password
+            } else {
+                style | password
+            };
+            SetWindowLongPtrW(self.window, GWL_STYLE, style);
             let _ = InvalidateRect(Some(self.window), None, true);
         }
     }

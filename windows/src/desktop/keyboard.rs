@@ -95,6 +95,8 @@ impl Shell {
             }
             (false, EN_KILLFOCUS) | (true, CBN_KILLFOCUS) => self.set_active(self.has_keyboard()),
             (false, EN_CHANGE) => {
+                // Who writes in a field knows where the keyboard is.
+                self.view.borrow_mut().rested();
                 let text = native::text_of(field);
                 let event = if is_password {
                     Event::PasswordEdited(id, pdfapp_core::Secret::new(text))
