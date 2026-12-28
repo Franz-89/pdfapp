@@ -119,6 +119,7 @@
   "error.worker-unavailable": "A part of the program is missing. Install it again.",
   "error.worker-crashed": "This file could not be processed. It may be damaged: try Repair.",
   "error.timed-out": "The file took too long and was stopped.",
+  "error.page-timed-out": "Page {0} took too long to draw and was stopped. No images were made of this file.",
   "error.renderer-unavailable": "The part of the program that draws pages is missing. Install it again.",
   "error.render-failed": "The page could not be drawn.",
   "error.out-of-memory": "There is not enough memory for this file.",
@@ -296,6 +297,8 @@
   "app.menu.main": "Main Menu",
   "app.menu.shortcuts": "Keyboard Shortcuts",
   "app.menu.full-screen": "Enter Full Screen",
+  "app.needs.option": "Fill in “{0}” to start.",
+  "app.password.skip": "Skip This File",
 
   "cli.about": "PDF tools that work on your computer, without sending your files anywhere.",
   "cli.usage": "Usage:",

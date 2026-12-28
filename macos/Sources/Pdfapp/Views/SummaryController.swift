@@ -98,11 +98,10 @@ final class SummaryController: PanelPageController {
 private final class SavingView: NSView {
     init(_ summary: Summary, saving: Double) {
         super.init(frame: .zero)
+        let told = summary.savingTold ?? ""
         let percent = Label(
-            "−" + saving.formatted(.percent.precision(.fractionLength(0))),
-            font: .monospacedDigitSystemFont(ofSize: 44, weight: .light), lines: 1)
-        percent.setAccessibilityLabel(
-            text("app.result.smaller", saving.formatted(.percent.precision(.fractionLength(0)))))
+            "−" + told, font: .monospacedDigitSystemFont(ofSize: 44, weight: .light), lines: 1)
+        percent.setAccessibilityLabel(text("app.result.smaller", told))
         let bar = SavingBar(fraction: 1 - saving)
         bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
         let sizes = Label(

@@ -53,6 +53,11 @@ pub struct KnownLimit {
     pub why: String,
     /// The error codes it shows as. Any other failure is a failure.
     pub errors: Vec<String>,
+    /// The limit is in drawing the pages. It shows only there, when they are looked at and when
+    /// they are made into images; every other tool is checked like on any file, but without
+    /// comparing pictures, and waits for a drawing are short.
+    #[serde(default)]
+    pub drawing: bool,
     /// The tools that manage all the same: they are checked like on any file.
     #[serde(default)]
     pub except: Vec<String>,
@@ -65,6 +70,11 @@ impl Entry {
     }
 
     /// Whether this is how the file is known to fail.
+    /// Whether no drawing of its pages can be waited for.
+    pub fn never_drawn(&self) -> bool {
+        self.known_limit.as_ref().is_some_and(|limit| limit.drawing)
+    }
+
     pub fn known_to_fail(&self, error: &pdfapp_core::PdfError) -> bool {
         self.known_limit
             .as_ref()
@@ -168,7 +178,7 @@ mod tests {
     #[test]
     fn the_manifest_is_pinned_and_stays_small() {
         let entries = manifest().unwrap();
-        assert!((60..=120).contains(&entries.len()), "{}", entries.len());
+        assert!((60..=130).contains(&entries.len()), "{}", entries.len());
         assert!(entries.iter().map(|e| e.bytes).sum::<u64>() <= MAX_BYTES);
         let mut names = HashSet::new();
         for entry in &entries {

@@ -16,6 +16,7 @@ use crate::texts::Lang;
 pub use job::JobHandle;
 
 use pool::{Lane, Pool};
+use worker::Limit;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -27,8 +28,11 @@ pub struct EngineConfig {
     /// The language of the names of the results.
     pub lang: Lang,
     /// How long [`Engine::inspect`] and [`Engine::render`] wait for a document that never ends.
-    /// Jobs have no limit, because they can be cancelled.
     pub query_timeout: Duration,
+    /// How long a job waits for one page to be drawn before it gives up on the file: some pages
+    /// never end. It counts from one page to the next, so a long document has all the time it
+    /// needs, and so has everything else a job does, which can be cancelled.
+    pub page_timeout: Duration,
 }
 
 impl EngineConfig {
@@ -38,6 +42,8 @@ impl EngineConfig {
             max_workers: None,
             lang: Lang::system(),
             query_timeout: Duration::from_secs(60),
+            // Many times what the largest page takes on a slow computer.
+            page_timeout: Duration::from_secs(60),
         }
     }
 
@@ -87,6 +93,7 @@ impl Engine {
         job::start(
             self.pool.clone(),
             self.config.lang,
+            self.config.page_timeout,
             spec,
             Box::new(on_event),
         )
@@ -141,7 +148,7 @@ impl Engine {
             .pool
             .lease(Lane::Interactive, Some(&file.path), None)?
             .ok_or_else(|| PdfError::internal("a query was cancelled"))?;
-        lease.ask(request, Some(self.config.query_timeout), |_, _| {})
+        lease.ask(request, Limit::Answer(self.config.query_timeout), |_, _| {})
     }
 }
 

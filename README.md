@@ -89,6 +89,8 @@ Privacy & Security, with "Open Anyway".
   password, and the program says so.
 - **Forms that work only in Adobe Acrobat** (dynamic XFA) cannot be merged, split, organized or
   extracted: they do not contain their real pages.
+- **A page that takes more than a minute to draw** is given up: PDF to images makes no images of
+  that file, and says which page it was. A few hostile files have pages that never end.
 - **Signatures** do not survive a change: the program tells you. PDF/A conformance and
   accessibility tags can be lost too, also with a notice.
 - **Damage** is noticed when a file is opened. Damage inside a page or a photograph can pass

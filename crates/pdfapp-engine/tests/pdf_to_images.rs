@@ -85,7 +85,8 @@ fn only_the_pages_of_this_worker() {
         )
         .unwrap();
     assert_eq!(suffixes(&ran), [10, 11, 12].map(Suffix::Page));
-    assert_eq!(ran.progress, [(1, 3), (2, 3), (3, 3)]);
+    // The first one says that the drawing starts.
+    assert_eq!(ran.progress, [(0, 3), (1, 3), (2, 3), (3, 3)]);
 }
 
 #[test]
