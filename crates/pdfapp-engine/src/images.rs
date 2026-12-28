@@ -11,7 +11,7 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use pdfapp_core::{ErrorCode, InputFile, Options, PdfError};
+use pdfapp_core::{ErrorCode, InputFile, Options, PdfError, ToolId};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
 
 use crate::open::{self, qpdf_error};
@@ -144,6 +144,21 @@ pub fn image_to_page(input: &InputFile, layout: &Layout) -> Result<QPdf, PdfErro
     let pdf = QPdf::empty();
     add_image_page(&pdf, input, layout)?;
     Ok(pdf)
+}
+
+/// Whether a file is an image, judging by its name as everything before the worker does. For
+/// looking at a file: a tool looks at the content.
+pub(crate) fn is_image(input: &InputFile) -> bool {
+    ToolId::ImagesToPdf.spec().accepts.path(&input.path)
+}
+
+/// The image alone on a page of its size, to look at it.
+pub(crate) fn as_document(input: &InputFile) -> Result<QPdf, PdfError> {
+    let layout = Layout {
+        format: PageFormat::Image,
+        ..Layout::default()
+    };
+    image_to_page(input, &layout)
 }
 
 /// Adds at the end of `pdf` a page that shows the image file.
