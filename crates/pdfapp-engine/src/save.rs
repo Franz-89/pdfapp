@@ -13,6 +13,8 @@ use qpdf::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+use crate::paths;
+
 /// AES-256 uses no more bytes of a password, and readers do not agree on how to cut the rest.
 const MAX_PASSWORD_BYTES: usize = 127;
 
@@ -79,7 +81,14 @@ pub fn save_with(
     let mut writer = pdf.writer();
     writer.preserve_encryption(true);
     configure(&mut writer);
-    writer.write(path).map_err(|error| write_error(&error))?;
+    match paths::for_qpdf(path) {
+        Some(path) => writer.write(path).map_err(|error| write_error(&error))?,
+        None => {
+            let bytes = writer.write_to_memory();
+            let bytes = bytes.map_err(|error| write_error(&error))?;
+            std::fs::write(path, bytes).map_err(|error| PdfError::writing(&error))?;
+        }
+    }
     // qpdf does not notice when the last bytes do not fit on the disk.
     if is_complete(path).map_err(|error| PdfError::writing(&error))? {
         Ok(())

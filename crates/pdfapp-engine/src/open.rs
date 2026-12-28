@@ -11,6 +11,8 @@ use pdfium_render::prelude::{PdfDocument, Pdfium, PdfiumError, PdfiumInternalErr
 use qpdf::{QPdf, QPdfError, QPdfErrorCode};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::paths;
+
 /// Opens a file for reading, for what is not a PDF.
 pub fn file(input: &InputFile) -> Result<File, PdfError> {
     // Before opening: for a folder, Windows may answer that it does not exist.
@@ -39,11 +41,18 @@ pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
         return Err(PdfError::new(ErrorCode::NotAPdf, "no %PDF- header"));
     }
     // An empty password is what qpdf tries by itself.
+    let Some(path) = paths::for_qpdf(&input.path) else {
+        return from_memory(input, &bytes(input)?);
+    };
     with_password(input, wrong_for_qpdf, |password| match password {
-        Some(password) => QPdf::read_encrypted(&input.path, password),
-        None => QPdf::read(&input.path),
+        Some(password) => QPdf::read_encrypted(&path, password),
+        None => QPdf::read(&path),
     })
     .map_err(|error| opening_error(input, &error))
+}
+
+fn bytes(input: &InputFile) -> Result<Vec<u8>, PdfError> {
+    std::fs::read(&input.path).map_err(|error| PdfError::reading(&error))
 }
 
 /// Like [`damaged_pdf`], for the bytes of the file, possibly changed to make it readable.
@@ -57,7 +66,14 @@ pub fn from_memory(input: &InputFile, bytes: &[u8]) -> Result<QPdf, PdfError> {
 
 /// Whether a document that opens with the password of the person would not open without it.
 pub fn needs_password(input: &InputFile) -> bool {
-    QPdf::read(&input.path).is_err_and(|error| wrong_for_qpdf(&error))
+    let opened = match paths::for_qpdf(&input.path) {
+        Some(path) => QPdf::read(path),
+        None => match bytes(input) {
+            Ok(bytes) => QPdf::read_from_memory(bytes),
+            Err(_) => return false,
+        },
+    };
+    opened.is_err_and(|error| wrong_for_qpdf(&error))
 }
 
 fn wrong_for_qpdf(error: &QPdfError) -> bool {

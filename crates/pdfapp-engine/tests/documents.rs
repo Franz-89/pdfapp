@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::path::PathBuf;
+
 use common::Bench;
 use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PageSize, ToolId, tools};
 use pdfapp_engine::{Renderer, inspect};
@@ -92,6 +94,45 @@ fn a_field_that_contains_itself_does_not_hang() {
     assert_eq!(field, 4);
     let pdf = builder.catalog("/AcroForm << /Fields [4 0 R] >>").build();
     assert!(!inspect(&bench.file("a.pdf", pdf)).unwrap().signed);
+}
+
+#[test]
+fn a_path_can_be_longer_than_most_programs_take() {
+    let bench = Bench::new();
+    let mut name = bench.file("a.pdf", "").path;
+    name.pop();
+    while name.as_os_str().len() < 300 {
+        name.push("a folder with a rather long name");
+    }
+    std::fs::create_dir_all(&name).unwrap();
+    works(&bench, name.join("a.pdf"));
+}
+
+/// Some disks refuse such a name: then there is nothing to try.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_name_can_be_something_that_is_not_a_text() {
+    #[cfg(windows)]
+    let odd: std::ffi::OsString = {
+        use std::os::windows::ffi::OsStringExt;
+        OsStringExt::from_wide(&[0x61, 0xD800, 0x2E, 0x70, 0x64, 0x66])
+    };
+    #[cfg(not(windows))]
+    let odd: std::ffi::OsString = {
+        use std::os::unix::ffi::OsStringExt;
+        OsStringExt::from_vec(b"a\xFF.pdf".to_vec())
+    };
+    let bench = Bench::new();
+    let folder = bench.file("a.pdf", "").path;
+    works(&bench, folder.with_file_name(odd));
+}
+
+fn works(bench: &Bench, path: PathBuf) {
+    std::fs::write(&path, numbered(2)).unwrap();
+    let file = InputFile::new(path);
+    assert_eq!(inspect(&file).unwrap().page_count(), 2);
+    let made = bench.run(ToolId::Rotate, &[file], Options::new()).unwrap();
+    pdfapp_testkit::check(made.only(), None);
 }
 
 #[test]

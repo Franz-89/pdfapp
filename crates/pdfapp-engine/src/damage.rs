@@ -173,5 +173,5 @@ fn c_path(path: &Path) -> Option<CString> {
 /// qpdf takes UTF-8 on Windows.
 #[cfg(not(unix))]
 fn c_path(path: &Path) -> Option<CString> {
-    CString::new(path.to_str()?).ok()
+    CString::new(crate::paths::for_qpdf(path)?.to_str()?).ok()
 }
