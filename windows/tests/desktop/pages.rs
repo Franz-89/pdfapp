@@ -223,9 +223,9 @@ fn pages_are_dragged_with_the_mouse() {
         app.settled();
         app.press(VK_ESCAPE);
     });
-    app.settled();
-    app.by_id("pages.do.insert");
-    wait_chosen(&app, &[3, 4]);
+    wait_chosen(&app, &[1]);
+    assert_eq!(page(&app, 1).name(), "Page 1, was 3", "nothing has moved");
+    assert!(app.look("pages.do.insert").is_some());
     // With Ctrl copies of them go. One that is not selected goes alone.
     app.drag(&page(&app, 1), &page(&app, 2), 0.95, || {
         send(&[key(VK_CONTROL, 0, false)]);
