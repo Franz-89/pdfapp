@@ -35,8 +35,9 @@ class Packaged(App):
         return app.name in (NAME, ID)
 
     def search(self):
-        # And the number the window carries is the one inside the sandbox.
-        return ["--name", f"^{NAME}$"]
+        # And the number the window carries is the one inside the sandbox. Its title follows
+        # the documents, so it is found by its class, which does not.
+        return ["--class", f"^({NAME}|{ID})$"]
 
     def stop(self):
         if is_running():
@@ -100,23 +101,23 @@ class Flatpak(Case):
         return shown
 
     def test_permissions(self):
-        lines = flatpak("info", "--user", "--show-permissions", ID).split()
-        self.assertEqual(
-            sorted(lines),
-            sorted(
-                [
-                    "[Context]",
-                    "shared=ipc;",
-                    "sockets=fallback-x11;wayland;",
-                    "devices=dri;",
-                    "filesystems=host;",
-                    "[Session",
-                    "Bus",
-                    "Policy]",
-                    "org.freedesktop.FileManager1=talk",
-                ]
-            ),
-        )
+        text = flatpak("info", "--user", "--show-permissions", ID)
+        given = {}
+        for line in text.splitlines():
+            if line.startswith("["):
+                section = given.setdefault(line.strip("[]"), {})
+            elif line:
+                key, value = line.split("=", 1)
+                # The order inside a list is not the same in every version of flatpak.
+                section[key] = sorted(value.rstrip(";").split(";"))
+        context = {
+            "shared": ["ipc"],
+            "sockets": ["fallback-x11", "wayland"],
+            "devices": ["dri"],
+            "filesystems": ["host"],
+        }
+        bus = {"org.freedesktop.FileManager1": ["talk"]}
+        self.assertEqual(given, {"Context": context, "Session Bus Policy": bus})
         # And from inside there is no way out: only the loopback is there.
         devices = flatpak("run", "--command=cat", ID, "/proc/net/dev").splitlines()[2:]
         self.assertEqual([line.split(":")[0].strip() for line in devices], ["lo"])
