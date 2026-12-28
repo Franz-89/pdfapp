@@ -136,12 +136,18 @@ every screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-
   window through its `Inbox`.
 - Many things of the same size go in a `Node::grid`. The app gives only their keys, and `App::cell` makes
   one when it can be seen; assistive programs find all of them. The app also keeps which are selected.
+  The files are as large as they can be, the single pages as wide as the person wants: `Sheets` says which.
+- The pages one by one are in `src/home/pages.rs`. How many are in a row, and where something would be
+  dropped, is in `pdfapp-desk`, the same for every app.
 - The icon is drawn by `python3 windows/tools/icon.py`: run it after changing it, and commit the result.
 - `pdfapp-desktop --gallery`, in a debug build, shows every element in every state, and `--gallery-grid` a
   grid of thousands. Add new elements there.
 - `--lang it` chooses the language, `PDFAPP_WORKER` another worker than the one beside the program.
 - `PDFAPP_MEASURE_LAUNCH=1` measures the time to the first drawing and quits. It writes to the file in
   `PDFAPP_MEASURE_LAUNCH_FILE`, or to the standard error.
+- `PDFAPP_MEASURE_PAGES=1` puts together the document it is given, scrolls over a thousand pages, and writes
+  how long the frames took, in `PDFAPP_MEASURE_PAGES_FILE` or to the standard error. CI does it after every
+  release build, on a computer without a graphics card.
 
 ## Test corpus and speed
 

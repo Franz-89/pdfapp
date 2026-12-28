@@ -8,11 +8,13 @@
 //! - `panel`: the tools, the job in progress, the results;
 //! - `options`: the options of a tool, drawn from the catalogue;
 //! - `dialogs`: what must be answered first;
-//! - `commands`: what menus and keys do.
+//! - `commands`: what menus and keys do;
+//! - `menus`: what is in each menu.
 
 mod commands;
 mod desk;
 mod dialogs;
+mod menus;
 mod options;
 mod pages;
 mod panel;
@@ -35,8 +37,9 @@ use crate::ui::{
     App, DropKind, Ending, Event, Id, Keys, Length, MenuPlace, Node, Room, Shortcut, ShortcutKey,
     Sight, Size, Surface, Task, size,
 };
-use commands::{Command, MenuAction};
+use commands::Command;
 use dialogs::Dialog;
+use menus::MenuAction;
 use pages::{PAGES, Pages};
 
 /// The size of the content of a new window, and the least it can have.
