@@ -144,9 +144,19 @@ impl View {
         self.redraw = true;
     }
 
+    /// A key that does something, also one that does not come here, such as a shortcut or an arrow
+    /// in a field: the person must see where the keyboard is, and not only where the mouse lies.
+    pub fn uses_keys(&mut self) {
+        self.is_pointing = false;
+        if !self.by_keyboard {
+            self.by_keyboard = true;
+            self.redraw = true;
+        }
+    }
+
     /// Returns whether the key did something.
     pub fn key_down(&mut self, key: Key, held: Held) -> bool {
-        self.is_pointing = false;
+        self.uses_keys();
         if matches!(key, Key::Enter | Key::Space) && self.is_sudden {
             return true;
         }

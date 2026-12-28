@@ -366,6 +366,11 @@ fn the_tip_is_of_the_last_thing_used() {
     view.pointer_moved(point(6.0, 5.0), Held::default());
     assert_eq!(view.hovered(), Some(&"one".into()));
     assert!(view.tip_of_focus().is_none());
+    // A shortcut is a key too, after a click as well.
+    view.pointer_down(point(6.0, 5.0), Held::default());
+    view.pointer_up(point(6.0, 5.0), Held::default());
+    view.uses_keys();
+    assert_eq!(view.tip_of_focus().map(|tip| tip.0), Some(&"one".into()));
 }
 
 /// A tree that a test changes as it likes.

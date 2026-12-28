@@ -57,7 +57,10 @@ impl Shell {
                     self.change(|view| view.tell(Event::Submitted(id)));
                 }
             }
-            VK_UP | VK_DOWN => self.change(|view| view.tell(Event::Stepped(id, which == VK_UP))),
+            VK_UP | VK_DOWN => self.change(|view| {
+                view.uses_keys();
+                view.tell(Event::Stepped(id, which == VK_UP));
+            }),
             _ => return false,
         }
         true
@@ -87,6 +90,7 @@ impl Shell {
         }
         let takes = self.app.borrow().takes(shortcut);
         if takes {
+            self.view.borrow_mut().uses_keys();
             self.tell(Event::Pressing(shortcut));
         }
         takes
