@@ -34,11 +34,13 @@ impl Canvas<'_> {
             palette.tile
         };
         let is_plain = palette.is_high_contrast;
-        if look.hovered || look.pressed || (is_marked && !is_plain) {
+        if is_plain {
+            // Only lines: the words under the sheet are not made for another background.
+            if look.hovered || look.pressed {
+                self.outline(tile, RADIUS + 2.0, 1.0, palette.accent.normal);
+            }
+        } else if look.hovered || look.pressed || is_marked {
             self.fill(tile, RADIUS + 2.0, state(colors, look));
-        }
-        if is_plain && look.hovered && !is_marked {
-            self.outline(tile, RADIUS + 2.0, 1.0, palette.accent.normal);
         }
         self.sheet(&page.sheet, parts.sheet)?;
         if page.is_left_out {
