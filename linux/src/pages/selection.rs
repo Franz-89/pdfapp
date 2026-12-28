@@ -89,8 +89,11 @@ impl PagesView {
         let is_choosing = self.session.read(|desk| desk.page_chooser().is_some());
         if is_choosing {
             let pages = selected.iter().map(|id| id.0).collect();
-            self.session
-                .run(|desk| desk.choose_pages(|chosen| chosen.choose(&pages)));
+            // A rectangle over nothing does not take away the parts of a document that is split.
+            if !(selected.is_empty() && self.splits()) {
+                self.session
+                    .run(|desk| desk.choose_pages(|chosen| chosen.choose(&pages)));
+            }
             // When they cannot be chosen now, they stay as they were.
             let chosen = self.session.read(|desk| desk.pages_to_select());
             self.is_following.set(true);

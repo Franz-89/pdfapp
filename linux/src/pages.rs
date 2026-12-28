@@ -9,6 +9,7 @@
 //! - `cell`: a page;
 //! - `sight`: how large the pages are, where they are, and which pictures they need;
 //! - `selection`: which pages are selected, and which has the keyboard;
+//! - `choice`: which pages are chosen where a document is split;
 //! - `keys`: the keyboard;
 //! - `drag`: taking pages with the pointer;
 //! - `bar`: what is under the pages;
@@ -18,6 +19,7 @@
 pub mod actions;
 mod bar;
 mod cell;
+mod choice;
 mod drag;
 mod keys;
 mod measure;
@@ -66,6 +68,8 @@ pub struct PagesView {
     is_fitting: Value<bool>,
     /// The selection is following the desk, and not the person.
     is_following: Value<bool>,
+    /// Where a choice made with Shift starts, when a document is split.
+    anchor: Value<Option<u32>>,
     /// What to do again when the selection changes.
     on_selection: RefCell<Vec<Box<dyn Fn()>>>,
 }
@@ -133,10 +137,12 @@ impl PagesView {
             is_looking: Value::default(),
             is_fitting: Value::default(),
             is_following: Value::default(),
+            anchor: Value::default(),
             on_selection: RefCell::default(),
         });
         view.fill_the_grid(menu);
         view.follow_the_view();
+        view.follow_the_choice();
         let this = Rc::downgrade(&view);
         view.selection.connect_selection_changed(move |_, _, _| {
             if let Some(view) = this.upgrade().filter(|view| !view.is_following.get()) {
@@ -194,6 +200,7 @@ impl PagesView {
         // from dragging a page that has just been clicked.
         item.set_activatable(false);
         self.let_go(item, &cell);
+        self.choose_with_the_pointer(item, &cell);
         crate::menu::open_with_the_pointer(self, item, &cell.root, menu);
         self.cells.borrow_mut().push((item.clone(), cell));
     }
@@ -249,6 +256,7 @@ impl PagesView {
         self.set.set(set);
         if is_another {
             self.lifted.take();
+            self.anchor.set(None);
         }
 
         if self.grid.has_css_class("splitting") != is_splitting {
@@ -322,6 +330,9 @@ impl PagesView {
             item.set_accessible_label(&page.label);
             cell.said.replace(page.label.clone());
         }
+        // Where a document is split the parts are seen, and not which pages are selected: a click or
+        // an arrow would change them in secret. See `choice`.
+        item.set_selectable(!self.splits());
         let is_lifted = self.lifted.borrow().contains(&page.tile.id);
         cell.show(&page, has_details, is_lifted);
     }
