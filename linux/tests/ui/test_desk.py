@@ -283,6 +283,26 @@ class Desk(Case):
         app.screenshot("moving")
         pointer("mouseup", 1)
         app.settle("1. b.pdf", "2. c.pdf", "3. a.pdf")
+        app.wait_for_keyboard(app.cells()[2])
+        self.assertQuiet(app)
+
+    def test_the_keyboard_stays_with_what_is_moved_while_the_window_does_not_have_it(self):
+        app = self.open(*self.three())
+        app.settle("a.pdf", "b.pdf", "c.pdf")
+        app.choose("merge")
+        app.settle("1. a.pdf", "2. b.pdf", "3. c.pdf")
+        [first, _, last] = app.cells()
+        x, y, width, _ = app.place(first)
+        end_x, end_y, _, _ = app.place(last)
+        app.click_on(first)
+        app.wait_for_keyboard(first)
+        drag((x, y - 20), (end_x + width // 2 - 12, end_y))
+        # On Wayland every drag takes the keyboard away from the window.
+        with OtherProgram():
+            pointer("mouseup", 1)
+            app.settle("1. b.pdf", "2. c.pdf", "3. a.pdf")
+        app.give_keyboard()
+        app.wait_for_keyboard(app.cells()[2])
         self.assertQuiet(app)
 
 

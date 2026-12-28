@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib, graphene};
+use gtk::{gdk, gio, glib, graphene, gsk, pango};
 use pdfapp_desk::{FileId, Gap, Stage, counted, gap};
+use pdfapp_linux::style;
 
 use crate::cell::Cell as FileCell;
 use crate::desk::DeskView;
 use crate::pages;
 use crate::session::Session;
+use crate::sheet::Sheet;
 
 /// The documents being moved. It means something only in this program.
 #[derive(Clone, Debug, glib::Boxed)]
@@ -109,14 +111,56 @@ pub fn let_go(desk: &Rc<DeskView>, item: &gtk::ListItem, cell: &Rc<FileCell>) {
     });
     Held::follow(&desk.session, &source);
     let taken = Rc::downgrade(cell);
-    source.connect_drag_begin(move |source, _| {
+    source.connect_drag_begin(move |source, drag| {
         if let Some(cell) = taken.upgrade() {
-            let picture = gtk::WidgetPaintable::new(Some(&cell.sheet)).current_image();
-            let middle = (cell.sheet.width() / 2, cell.sheet.height() / 2);
-            source.set_icon(Some(&picture), middle.0, middle.1);
+            let (picture, middle) = picture(&cell.sheet, count_of(drag));
+            source.set_icon(picture.as_ref(), middle.0, middle.1);
         }
     });
     cell.sheet.add_controller(source);
+}
+
+/// How many documents are being dragged.
+fn count_of(drag: &gdk::Drag) -> usize {
+    let content = drag.content();
+    if let Ok(value) = content.value(Moving::static_type()) {
+        return value.get().map_or(0, |Moving(files)| files.len());
+    }
+    let files = content.value(gdk::FileList::static_type());
+    let files = files.ok().and_then(|value| value.get().ok());
+    files.map_or(0, |files: gdk::FileList| files.files().len())
+}
+
+/// How large a sheet is while it is dragged: the mark of where it would go must be seen around it.
+const DRAGGED: f32 = 0.6;
+
+/// What is under the pointer: the sheet and, when there are more, how many. Also gives its middle.
+pub fn picture(sheet: &Sheet, count: usize) -> (Option<gdk::Paintable>, (i32, i32)) {
+    let snapshot = gtk::Snapshot::new();
+    let (width, height) = sheet.draw_alone(&snapshot, DRAGGED);
+    let middle = (width as i32 / 2, height as i32 / 2);
+    if count < 2 {
+        return (snapshot.to_paintable(None), middle);
+    }
+    let words = sheet.create_pango_layout(Some(&count.to_string()));
+    let bold = pango::AttrList::new();
+    bold.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
+    words.set_attributes(Some(&bold));
+    let (across, down) = words.pixel_size();
+    let (wide, high) = ((across + 14).max(down + 6) as f32, (down + 6) as f32);
+    let (x, y) = ((width - wide) / 2.0, (height - high) / 2.0);
+    let badge = graphene::Rect::new(x, y, wide, high);
+    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(badge, high / 2.0));
+    let accent = style::accent(adw::StyleManager::default().is_dark()).background;
+    let accent = gdk::RGBA::parse(accent).unwrap_or(gdk::RGBA::BLACK);
+    snapshot.append_color(&accent, &badge);
+    snapshot.pop();
+    snapshot.translate(&graphene::Point::new(
+        x + (wide - across as f32) / 2.0,
+        y + (high - down as f32) / 2.0,
+    ));
+    snapshot.append_layout(&words, &gdk::RGBA::WHITE);
+    (snapshot.to_paintable(None), middle)
 }
 
 /// What is about to be let go in the window.

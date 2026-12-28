@@ -50,7 +50,41 @@ and a virtual machine (load average 3.6 to 7.4).
 The Mac app opens in about 190 ms (median of 20 launches). The first launch after a build takes
 500 to 780 ms and misses the target.
 
-Nothing was measured on Windows, Linux or an Intel Mac, or with the documents on a cold disk.
+Nothing was measured on Windows or an Intel Mac, or with the documents on a cold disk. For Linux
+there are only the measures of the app below, on a virtual machine.
+
+### The Linux app
+
+2026-12-28, in a **virtual machine without a graphics card**: Fedora 45 for ARM64 with GNOME 51 on
+Wayland, GTK 4.24, 4 processors and 4 GB of memory, under QEMU on the Apple M4 Pro above, which was
+busy with other work (load average about 14). Everything is drawn by the processor. The numbers say
+that nothing is slow in the app itself; they do not say how it does on a real computer.
+
+The app was the one of the Flatpak, with the programs built in release from the same code.
+
+| Measure | Result |
+|---|---|
+| Start to first frame, GTK choosing how to draw (Vulkan, in software) | 280 ms (median of 10, 260–290) |
+| The same with `GSK_RENDERER=gl`, and with `cairo` | 140 ms and 80 ms (medians of 5) |
+| The same with nothing in the file cache | 940 ms (one run) |
+| Memory with an empty desk | 229 MB |
+| Memory with 300 PDFs, just added, and after going through them all | 282 MB and 328 MB |
+
+The start is what `PDFAPP_MEASURE_LAUNCH=1` prints: from the start of the process, so without the
+time that Flatpak takes to prepare the sandbox. Memory is the app with its workers, each page
+shared with other programs counted in part (PSS).
+
+Scrolling over a thousand pages of a document of 5000 (`PDFAPP_MEASURE_PAGES=1`), one run each:
+
+| Screen and window | Between two frames, middle | 99% | Finding and filling the places, middle |
+|---|---|---|---|
+| 1600 × 1000 at 75 Hz, window of 960 × 640 | 13.3 ms, every frame of the screen | 14.0 ms | 0.5 ms |
+| 3840 × 2160 at 200%, window of 960 × 640 | 30 ms | 50 ms | 1.0 ms |
+| 3840 × 2160 at 200%, window on the whole screen | 101 ms | 135 ms | 3.4 ms |
+
+At 200% on the whole screen it is not smooth: drawing eight million pixels without a graphics card
+takes most of the time. Moving a thousand pages took 3 to 19 ms, and they were on screen within
+80 ms.
 
 ### Compress
 
