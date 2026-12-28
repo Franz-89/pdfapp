@@ -125,9 +125,11 @@ fn walk(desktop: &Desktop, lang: Lang, look: &str, prepare: impl Fn(&App)) {
 #[ignore = "needs a desktop"]
 fn every_screen_in_every_language_and_theme() {
     let desktop = Desktop::take();
-    for (name, lang) in [("light", Lang::En), ("dark", Lang::It)] {
+    for name in ["light", "dark"] {
         let theme = Theme::named(name);
-        walk(&desktop, lang, name, |_| {});
+        for lang in Lang::ALL {
+            walk(&desktop, *lang, name, |_| {});
+        }
         drop(theme);
     }
 }
@@ -168,6 +170,32 @@ fn every_screen_in_high_contrast() {
     let contrast = HighContrast::on();
     walk(&desktop, Lang::En, "contrast", |_| {});
     drop(contrast);
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_password_that_is_shown_and_one_that_is_skipped() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let files =
+        ["Payslips 2025.pdf", "Payslips 2026.pdf"].map(|name| folder.locked(name, "secret"));
+    let app = open(&desktop, Lang::It, &files);
+    pages_drawn(&app, 2);
+    app.use_it("tool.compress");
+    app.use_it("start");
+    app.wait_for_focus("dialog.password");
+    app.write("a password");
+    app.click(&app.by_id("dialog.show"));
+    app.wait_name("dialog.show", texts::get(Lang::It, "app.password.hide"));
+    app.shot("password-shown-two-light-it");
+    app.use_it("dialog.skip");
+    app.wait_gone("dialog.skip");
+    app.by_id("dialog.password");
+    app.press(VK_ESCAPE);
+    app.wait_gone("dialog");
+    app.by_id("start");
+    app.close();
 }
 
 #[test]

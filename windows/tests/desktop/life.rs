@@ -63,13 +63,18 @@ fn closing_during_a_job_asks_and_then_stops() {
     app.ask_to_close();
     app.wait_name("dialog.title", text("app.close.title"));
     app.wait_for_focus("dialog.cancel");
+    app.shot("stop-question-light-en");
     app.press(VK_RETURN);
     app.wait_gone("dialog");
     app.by_id("progress");
+    // Files that come now have to wait, and it is told.
+    app.start_again(&[&folder.numbered("later.pdf", 1)]);
+    app.wait_name("desk.toast", text("app.adding.later"));
+    app.shot("message-light-en");
     app.ask_to_close();
     app.use_it("dialog.stop");
     app.wait_end();
-    assert_eq!(folder.names(), ["long.pdf"]);
+    assert_eq!(folder.names(), ["later.pdf", "long.pdf"]);
 }
 
 #[test]
