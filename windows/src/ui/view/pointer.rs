@@ -46,6 +46,26 @@ impl Drag {
 /// How far the pointer goes before it is a drag and not a click.
 const ENOUGH: f32 = 5.0;
 
+/// How far an impatient hand moves the mouse between two clicks. Farther, the person has gone
+/// to something else on purpose.
+const SHAKE: f32 = 20.0;
+
+/// What could be seen when the button of the mouse went down.
+pub(super) struct Before {
+    at: Point,
+    /// The last is above the others.
+    places: Vec<(Id, Rect)>,
+}
+
+impl Before {
+    fn id_at(&self, at: Point) -> Option<&Id> {
+        let mut places = self.places.iter().rev();
+        places
+            .find(|(_, place)| place.contains(at))
+            .map(|(id, _)| id)
+    }
+}
+
 impl View {
     /// The control at a point: texts and containers do not answer the pointer.
     fn control_at(&self, at: Point) -> Option<&Element> {
@@ -103,7 +123,7 @@ impl View {
 
     pub fn pointer_down(&mut self, at: Point, held: Held) {
         self.pointer_moved(at, held);
-        self.clicked = self.control_at(at).map(|element| element.id().clone());
+        self.remember(at);
         if let Some((area, bar)) = self.bar_at(at) {
             if bar.thumb.contains(at) {
                 let grip = at.y - bar.thumb.y;
@@ -132,18 +152,47 @@ impl View {
         self.redraw = true;
     }
 
-    /// The second time in a moment.
-    pub fn pointer_twice(&mut self, at: Point, held: Held) {
-        let id = self.control_at(at).map(|element| element.id().clone());
-        if id != self.clicked {
-            // What was used is gone, and something else has come under the pointer.
+    fn remember(&mut self, at: Point) {
+        let items = self.items.iter().filter(|item| !item.is_covered);
+        let places = items.filter_map(|item| Some((item.element()?.id().clone(), item.visible())));
+        self.before = Some(Before {
+            at,
+            places: places.collect(),
+        });
+    }
+
+    /// Something else has come under the pointer since the button was last pressed.
+    fn has_changed_at(&self, at: Point) -> bool {
+        let Some(before) = &self.before else {
+            return false;
+        };
+        let far = (at.x - before.at.x).abs().max((at.y - before.at.y).abs());
+        far <= SHAKE && self.bar_at(at).is_none() && self.element_at(at) != before.id_at(at)
+    }
+
+    /// The button goes down again before the person can have seen what the last time has done:
+    /// pressed twice, or three times, on "Start", it must not reach "Stop". What was there
+    /// already is used as always.
+    pub fn pointer_again(&mut self, at: Point, held: Held) {
+        if self.has_changed_at(at) {
             self.pointer_moved(at, held);
-            return;
+        } else {
+            self.pointer_down(at, held);
         }
-        let cell = id.filter(|id| held == Held::default() && self.place_in_grid(id).is_some());
-        match cell {
+    }
+
+    /// As [`pointer_again`](Self::pointer_again), and Windows says that it is a double click.
+    pub fn pointer_twice(&mut self, at: Point, held: Held) {
+        let cell = self.element_at(at).filter(|id| {
+            let first = self
+                .before
+                .as_ref()
+                .and_then(|before| before.id_at(before.at));
+            first == Some(id) && held == Held::default() && self.place_in_grid(id).is_some()
+        });
+        match cell.cloned() {
             Some(id) => self.events.push(Event::Opened(id)),
-            None => self.pointer_down(at, held),
+            None => self.pointer_again(at, held),
         }
     }
 

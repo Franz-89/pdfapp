@@ -53,6 +53,27 @@ pub fn move_to(x: i32, y: i32) {
     send(&[mouse(part(x, width), part(y, height), 0, flags)]);
 }
 
+/// A key is down while it lives, also when a test fails in the middle.
+pub struct HeldKey(VIRTUAL_KEY);
+
+impl HeldKey {
+    pub fn press(which: VIRTUAL_KEY) -> HeldKey {
+        send(&[key(which, 0, false)]);
+        HeldKey(which)
+    }
+
+    /// As the keyboard does by itself, after a while.
+    pub fn repeat(&self) {
+        send(&[key(self.0, 0, false)]);
+    }
+}
+
+impl Drop for HeldKey {
+    fn drop(&mut self) {
+        send(&[key(self.0, 0, true)]);
+    }
+}
+
 /// The button of the mouse is down while it lives: also when a test fails in the middle.
 pub struct HeldButton;
 

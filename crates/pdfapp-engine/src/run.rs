@@ -81,8 +81,9 @@ impl<'a> RunCx<'a> {
     /// An error says which input it is about.
     pub fn open(&self, index: usize) -> Result<QPdf, PdfError> {
         let input = &self.request.inputs[index];
-        let pdf = open::pdf(input).map_err(|error| error.at_input(index))?;
-        if damage::is_damaged(input, &pdf) {
+        let opened = open::pdf_and_bytes(input).map_err(|error| error.at_input(index));
+        let (pdf, bytes) = opened?;
+        if damage::is_damaged(input, bytes.as_deref(), &pdf) {
             self.notice(Notice::OriginalDamaged);
         }
         Ok(pdf)
@@ -141,7 +142,8 @@ impl Outcome {
     }
 }
 
-/// Runs the tool of the request.
+/// Runs the tool of the request. The core makes sure that the files are the same before and
+/// after: they are read more than once.
 pub fn run(
     request: &RunRequest,
     on_progress: &mut dyn FnMut(u32, u32),

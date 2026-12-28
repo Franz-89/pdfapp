@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -37,12 +38,15 @@ class Desktop(Case):
         calls = [json.loads(line) for line in lines]
         return [call[1:] for call in calls if call[0] == method]
 
-    def in_portal(self, name, kind="plain"):
-        """A file as the document portal shows it: alone in a folder of its own."""
+    def in_portal(self, name, kind="plain", of=None):
+        """A file as the document portal shows it: alone in a folder of its own. It stands for
+        the file `of`, with its contents and its time."""
         folder = Path(os.environ["XDG_RUNTIME_DIR"]) / "doc" / f"id-{name.split('.')[0]}"
         folder.mkdir(parents=True, exist_ok=True)
         self.addCleanup(folder.rmdir)
         path = self.make(kind, folder / name)
+        if of:
+            shutil.copy2(of, path)
         self.addCleanup(path.unlink)
         return path
 
@@ -51,7 +55,7 @@ class Desktop(Case):
 
     def test_files_chosen_are_where_they_really_are(self):
         real = self.make("plain", "a.pdf")
-        self.answer(files=[self.in_portal("a.pdf")], documents={"id-a": real})
+        self.answer(files=[self.in_portal("a.pdf", of=real)], documents={"id-a": real})
         app = self.open_with_portals()
         app.key("ctrl+o")
         app.settle("a.pdf")
@@ -67,7 +71,7 @@ class Desktop(Case):
         app = self.open_with_portals(self.make("plain", "a.pdf"))
         app.settle("a.pdf")
         app.choose("rotate")
-        for path in (self.in_portal("b.pdf"), self.make("plain", "c.pdf")):
+        for path in (self.in_portal("b.pdf", of=real), self.make("plain", "c.pdf")):
             subprocess.run([BINARY, path], env=app.env, check=True, timeout=20)
         # While the portal is thinking, a job would start without them.
         app.find("label", app.text("app.adding"))

@@ -72,6 +72,47 @@ fn two_clicks_or_two_enters_start_one_job() {
     app.close();
 }
 
+/// Windows calls it a double click only the second time, and only if the mouse is still.
+#[test]
+#[ignore = "needs a desktop"]
+fn clicks_of_an_impatient_hand_start_one_job() {
+    let desktop = Desktop::take();
+    for (times, apart, by) in [(3, 120, 0), (4, 150, 0), (2, 150, 3), (2, 150, 8)] {
+        let what = format!("{times} clicks {apart} ms apart, {by} pixels");
+        // A machine that was busy has clicked later, and then the job may stop.
+        let is_going_on = (0..5).find_map(|_| {
+            let folder = Folder::new();
+            let app = with_pages(&desktop, &folder, 1500);
+            let start = app.by_id("start");
+            let in_time = app.click_impatiently(&start, times, Duration::from_millis(apart), by);
+            let goes_on = in_time.then(|| {
+                let bar = app.by_id("progress");
+                wait("the job to go on, or its end", || {
+                    let is_going_on = bar.range_value() > 0.0;
+                    (is_going_on || app.look("start").is_some()).then_some(is_going_on)
+                })
+            });
+            if app.look("stop").is_some() {
+                app.press(VK_ESCAPE);
+            }
+            app.by_id("start");
+            app.close();
+            goes_on
+        });
+        assert_eq!(is_going_on, Some(true), "{what}");
+    }
+
+    // Who has seen the button change can use it.
+    let folder = Folder::new();
+    let app = with_pages(&desktop, &folder, 1500);
+    let moment = unsafe { GetDoubleClickTime() } + 100;
+    let moment = Duration::from_millis(moment.into());
+    app.click_impatiently(&app.by_id("start"), 2, moment, 0);
+    app.wait_gone("stop");
+    app.by_id("start");
+    app.close();
+}
+
 #[test]
 #[ignore = "needs a desktop"]
 fn a_program_started_while_the_first_one_closes() {
@@ -108,27 +149,38 @@ fn a_first_program_that_hangs() {
         std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(address)
     };
     let desktop = Desktop::take();
-    let folder = Folder::new();
-    let app = desktop.open(args(&[]));
-    let file = folder.numbered("new.pdf", 1);
-    let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, app.process()) }.unwrap();
-    unsafe { call(s!("NtSuspendProcess"))(process) };
-    let start = Instant::now();
-    let mut second = app.start_beside(&[&file]);
-    let has_window = wait("the second program", || second.has_window());
-    let time = start.elapsed();
-    // Before anything can fail, or the first could not even be stopped well.
-    unsafe {
-        call(s!("NtResumeProcess"))(process);
-        CloseHandle(process).unwrap();
+    for is_killed in [false, true] {
+        let folder = Folder::new();
+        let app = desktop.open(args(&[]));
+        let [file, later] = ["new.pdf", "later.pdf"].map(|name| folder.numbered(name, 1));
+        let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, app.process()) }.unwrap();
+        unsafe { call(s!("NtSuspendProcess"))(process) };
+        let start = Instant::now();
+        let mut second = app.start_beside(&[&file]);
+        let has_window = wait("the second program", || second.has_window());
+        let time = start.elapsed();
+        // Before anything can fail, or the first could not even be stopped well.
+        unsafe {
+            if !is_killed {
+                call(s!("NtResumeProcess"))(process);
+            }
+            CloseHandle(process).unwrap();
+        }
+        println!("beside one that hangs: a window {has_window} after {time:?}");
+        assert!(has_window && time < Duration::from_secs(5), "{time:?}");
+        let second = second.into_app(&desktop);
+        second.wait_name("desk.toast", text("app.open.another"));
+        second.wait_files(1);
+        if is_killed {
+            drop(app);
+        } else {
+            app.close();
+        }
+        // Now the second is the one that takes the files.
+        second.start_again(&[&later]);
+        second.wait_files(2);
+        second.close();
     }
-    println!("beside one that hangs: a window {has_window} after {time:?}");
-    assert!(has_window && time < Duration::from_secs(5), "{time:?}");
-    let second = second.into_app(&desktop);
-    second.wait_name("desk.toast", text("app.open.another"));
-    second.wait_files(1);
-    second.close();
-    app.close();
 }
 
 #[test]

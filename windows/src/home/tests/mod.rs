@@ -8,7 +8,7 @@ use std::time::Duration;
 use pdfapp_core::{Accepts, JobEvent, Secret, tools};
 
 use super::*;
-use crate::ui::{Content, Element, Held, Key};
+use crate::ui::{Content, Element, Held, Key, point};
 
 use bench::{CTRL, NONE, Window, place};
 
@@ -523,6 +523,25 @@ fn the_list_of_the_keys_has_every_command_with_keys() {
 }
 
 #[test]
+fn quick_clicks_on_what_was_there_all_count() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    let place = |id: &str, window: &Window| window.view.item(&id.into()).unwrap().visible();
+    let angle = |window: &Window| format!("{:?}", window.home.desk.options());
+    let [half, back] = ["option.angle.180", "option.angle.270"].map(|id| place(id, &window));
+    // From the edge of one to that of the next, as near as an impatient hand moves.
+    let from = point(half.x + 20.0, half.bottom() - 1.0);
+    let to = point(back.x + 20.0, back.y + 1.0);
+    assert!((0.0..20.0).contains(&(to.y - from.y)), "{half:?} {back:?}");
+    window.click(from, false);
+    let first = angle(&window);
+    window.click_again(to);
+    assert_ne!(angle(&window), first);
+    window.click(from, true);
+    assert_eq!(angle(&window), first);
+}
+
+#[test]
 fn a_second_click_is_only_for_what_the_first_was_on() {
     // On "Start", where "Stop" comes, and then what is under the results.
     let mut window = Window::new(&["a.pdf"]);
@@ -541,6 +560,20 @@ fn a_second_click_is_only_for_what_the_first_was_on() {
         (&*title, tasks)
     );
 
+    // Three and four times, and with a hand that shakes.
+    let mut window = Window::new(&["a.pdf"]);
+    window.press("tool.rotate");
+    let at = window.middle("start");
+    window.click(at, false);
+    window.click(at, true);
+    for by in [0.0, 3.0, -8.0] {
+        window.click_again(point(at.x + by, at.y + by / 2.0));
+        assert!(!window.home.desk.is_stopping(), "{by}");
+    }
+    // Later the person has seen it.
+    window.click(at, false);
+    assert!(window.home.desk.is_stopping());
+
     // On a tool, where an option or the button that starts can come.
     for tool in tools().iter().filter(|tool| !Home::needs_pages(tool.id)) {
         for size in [WINDOW, LEAST_WINDOW] {
@@ -554,6 +587,7 @@ fn a_second_click_is_only_for_what_the_first_was_on() {
             window.click(at, false);
             let options = format!("{:?}", window.home.desk.options());
             window.click(at, true);
+            window.click_again(at);
             assert_eq!(window.home.desk.stage(), Stage::Options, "{id}");
             assert_eq!(format!("{:?}", window.home.desk.options()), options, "{id}");
         }

@@ -164,6 +164,13 @@ impl Panel {
                 .session
                 .read(|desk| (desk.can_go_back(), desk.stage() == Stage::Running));
             self.back.set_visible(can_go_back);
+            if is_running && self.search.focus_child().is_some() {
+                // GTK does not tell a field that it has lost the keyboard in this way.
+                let window = self.root.root().and_downcast::<gtk::Window>();
+                if let Some(window) = window {
+                    gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+                }
+            }
             self.search.set_sensitive(!is_running);
         }
         let on_options = Changes::OPTIONS
@@ -198,9 +205,13 @@ impl Panel {
         }
     }
 
-    /// Nobody else has taken it meanwhile.
+    /// Nobody else has taken it meanwhile. What had it elsewhere may have lost it, such as the
+    /// search, which cannot be used during a job.
     fn give_the_keyboard(&self) {
-        if !self.wants_keyboard.take() || !self.has_keyboard.get() {
+        let window = self.root.root().and_downcast::<gtk::Window>();
+        let focus = window.and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+        let is_lost = focus.is_none_or(|focus| !focus.is_sensitive());
+        if !self.wants_keyboard.take() || !(self.has_keyboard.get() || is_lost) {
             return;
         }
         let options = self.options.borrow().clone();

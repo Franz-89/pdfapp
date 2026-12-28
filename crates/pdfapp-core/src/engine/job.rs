@@ -19,6 +19,8 @@ use crate::naming::{self, Suffix};
 use crate::notice::Notice;
 use crate::options::Options;
 use crate::protocol::{ProducedFile, Request, Response, RunRequest};
+use crate::sandbox::Sandbox;
+use crate::stamp::Stamp;
 use crate::texts::Lang;
 
 use super::pool::{CancelToken, Lane, Lease, Pool};
@@ -69,6 +71,7 @@ pub fn start(
     pool: Arc<Pool>,
     lang: Lang,
     page_timeout: Duration,
+    sandbox: Sandbox,
     spec: JobSpec,
     on_event: OnEvent,
 ) -> Result<JobHandle, PdfError> {
@@ -108,6 +111,7 @@ pub fn start(
         tool,
         options,
         dest: spec.dest,
+        sandbox,
         queue: Mutex::new(Queue {
             pieces: (0..count).map(Piece::Whole).collect(),
             unfinished: count,
@@ -135,6 +139,7 @@ struct Job {
     tool: &'static ToolSpec,
     options: Options,
     dest: Option<PathBuf>,
+    sandbox: Sandbox,
     /// What gives one outcome: a file, or all the files together.
     units: Vec<Unit>,
     queue: Mutex<Queue>,
@@ -167,6 +172,8 @@ struct Unit {
 
 #[derive(Default)]
 struct UnitState {
+    /// How the files were before anything read them, in their order.
+    before: Vec<Option<Stamp>>,
     /// Removes itself, with everything inside, when dropped.
     staging: Option<TempDir>,
     /// One per piece, in the order of the pages.
@@ -278,6 +285,10 @@ impl Job {
     fn process(&self, piece: &Piece) -> Result<Option<Part>, Stop> {
         let (Piece::Whole(unit) | Piece::Span { unit, .. }) = *piece;
         let cancel = &self.shared.units[unit];
+        if let Piece::Whole(_) = piece {
+            self.check_folders(unit)?;
+            lock(&self.units[unit].state).before = self.stamps(unit);
+        }
         let mut lease = self
             .pool
             .lease(Lane::Job, None, Some(cancel))?
@@ -298,6 +309,49 @@ impl Job {
             }
         };
         self.run_tool(unit, index, pages, &mut lease).map(Some)
+    }
+
+    /// Before anything is opened: the files must be seen, and the results must reach the
+    /// computer.
+    fn check_folders(&self, unit: usize) -> Result<(), PdfError> {
+        for (index, input) in self.units[unit].inputs.iter().enumerate() {
+            super::check_seen(&self.sandbox, &input.path).map_err(|error| error.at_input(index))?;
+        }
+        let folder = self.folder(unit);
+        if self.sandbox.hides(folder) {
+            let detail = format!("{} is a private folder", folder.display());
+            return Err(PdfError::new(ErrorCode::DestinationNotVisible, detail));
+        }
+        Ok(())
+    }
+
+    fn stamps(&self, unit: usize) -> Vec<Option<Stamp>> {
+        let inputs = self.units[unit].inputs.iter();
+        inputs.map(|input| Stamp::of(&input.path)).collect()
+    }
+
+    /// Files are read more than once, and by more than one worker: when another program writes
+    /// in one meanwhile, pages can be missing without anybody noticing, or an error can be
+    /// about something that is not true any more.
+    fn check_unchanged(
+        &self,
+        unit: usize,
+        before: &[Option<Stamp>],
+        error: Option<PdfError>,
+    ) -> Option<PdfError> {
+        let now = self.stamps(unit);
+        let changed = before.iter().zip(&now).position(|(before, now)| {
+            // An error about a file that is gone says so already.
+            before != now && (now.is_some() || error.is_none())
+        });
+        let Some(index) = changed else {
+            return error;
+        };
+        let detail = match error {
+            Some(error) => format!("changed while it was read; then {error}"),
+            None => "changed while it was read".to_owned(),
+        };
+        Some(PdfError::new(ErrorCode::FileChanged, detail).at_input(index))
     }
 
     /// The temporary folder is in the destination, so that putting a file in place is only a
@@ -442,6 +496,7 @@ impl Job {
             return;
         }
         let UnitState {
+            before,
             staging,
             parts,
             error,
@@ -449,6 +504,7 @@ impl Job {
         } = std::mem::take(&mut *state);
         drop(state);
 
+        let error = self.check_unchanged(unit_index, &before, error);
         let outcome = self.outcome(unit_index, staging, parts, error);
         self.reporter.progress(unit_index, SCALE);
         self.reporter.file(outcome);

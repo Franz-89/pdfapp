@@ -16,7 +16,7 @@ use super::geometry::{Point, Size};
 use super::grid::Gap;
 use super::layout::metrics::Metrics;
 use super::layout::{Asks, Item, Measure, layout};
-use pointer::Drag;
+use pointer::{Before, Drag};
 
 pub use cells::How;
 pub use scrolling::ScrollBar;
@@ -75,8 +75,8 @@ pub struct View {
     /// What is held down, with the key or with the mouse.
     pressed: Option<(Id, bool)>,
     drag: Option<Drag>,
-    /// What the button of the mouse went down on last.
-    clicked: Option<Id>,
+    /// When the button of the mouse was last pressed.
+    before: Option<Before>,
     /// Where the pointer was last.
     pointer: Point,
     held: Held,
