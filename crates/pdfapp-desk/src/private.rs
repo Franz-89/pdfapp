@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-const PREFIX: &str = "pdfapp-private-";
+const PREFIX: &str = pdfapp_core::OWN_PREFIX;
 /// Locked for as long as the app that made the folder is running, even if it crashes.
 const LOCK: &str = ".lock";
 

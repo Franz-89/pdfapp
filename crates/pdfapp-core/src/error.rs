@@ -32,6 +32,7 @@ error_codes! {
     FileNotFound => "file-not-found",
     /// The file exists but the system does not let us read it.
     FileNotReadable => "file-not-readable",
+    FileNotVisible => "file-not-visible",
     NotAPdf => "not-a-pdf",
     DamagedPdf => "damaged-pdf",
     /// A valid PDF that uses something we cannot handle, such as certificate encryption.
@@ -77,6 +78,7 @@ error_codes! {
     // Writing the result.
     DestinationNotFound => "destination-not-found",
     DestinationNotWritable => "destination-not-writable",
+    DestinationNotVisible => "destination-not-visible",
     DiskFull => "disk-full",
     WriteFailed => "write-failed",
 

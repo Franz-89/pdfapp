@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
 use crate::protocol::{Request, Response};
+use crate::sandbox::Sandbox;
 use crate::texts::Lang;
 
 pub use job::JobHandle;
@@ -33,6 +34,9 @@ pub struct EngineConfig {
     /// never end. It counts from one page to the next, so a long document has all the time it
     /// needs, and so has everything else a job does, which can be cancelled.
     pub page_timeout: Duration,
+    /// The folders that do not reach the computer: nothing is written there, and a file that is
+    /// missing there is told as one that cannot be seen.
+    pub sandbox: Sandbox,
 }
 
 impl EngineConfig {
@@ -44,6 +48,7 @@ impl EngineConfig {
             query_timeout: Duration::from_secs(60),
             // Many times what the largest page takes on a slow computer.
             page_timeout: Duration::from_secs(60),
+            sandbox: Sandbox::of_this_program(),
         }
     }
 
@@ -94,6 +99,7 @@ impl Engine {
             self.pool.clone(),
             self.config.lang,
             self.config.page_timeout,
+            self.config.sandbox.clone(),
             spec,
             Box::new(on_event),
         )
@@ -144,12 +150,22 @@ impl Engine {
     }
 
     fn query(&self, file: &InputFile, request: &Request) -> Result<(Response, Vec<u8>), PdfError> {
+        check_seen(&self.config.sandbox, &file.path)?;
         let mut lease = self
             .pool
             .lease(Lane::Interactive, Some(&file.path), None)?
             .ok_or_else(|| PdfError::internal("a query was cancelled"))?;
         lease.ask(request, Limit::Answer(self.config.query_timeout), |_, _| {})
     }
+}
+
+/// Fails for a file that is not there because the sandbox does not see its folder.
+fn check_seen(sandbox: &Sandbox, path: &Path) -> Result<(), PdfError> {
+    if !path.exists() && sandbox.hides(path) {
+        let detail = format!("{} is in a private folder", path.display());
+        return Err(PdfError::new(ErrorCode::FileNotVisible, detail));
+    }
+    Ok(())
 }
 
 fn unexpected() -> PdfError {

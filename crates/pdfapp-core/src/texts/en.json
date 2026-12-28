@@ -86,6 +86,7 @@
 
   "error.file-not-found": "The file does not exist, or has been moved.",
   "error.file-not-readable": "The file cannot be read. Check that you have permission to open it.",
+  "error.file-not-visible": "The Flatpak cannot see the folder of this file. Move the file to another folder.",
   "error.not-a-pdf": "This is not a PDF.",
   "error.damaged-pdf": "The PDF is damaged. Try Repair first.",
   "error.unsupported-pdf": "This PDF uses a feature that is not supported.",
@@ -113,6 +114,7 @@
   "error.page-out-of-range": "Page {0} does not exist: the last page is {1}.",
   "error.destination-not-found": "The destination folder does not exist.",
   "error.destination-not-writable": "The destination folder cannot be written to. Choose another one.",
+  "error.destination-not-visible": "The Flatpak cannot see that folder: what is saved there would not reach your computer. Choose another one.",
   "error.disk-full": "There is not enough space on the disk.",
   "error.write-failed": "The result could not be saved.",
   "error.not-implemented": "This tool is not ready yet.",
