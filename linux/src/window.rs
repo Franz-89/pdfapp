@@ -16,9 +16,11 @@ use crate::password::PasswordDialog;
 use crate::session::{Session, Views};
 use crate::{commands, drag, menu};
 
-/// The size the window opens at and the smallest it can be, as in the Mac app.
+/// The size the window opens at, as in the Mac app.
 const DEFAULT_SIZE: (i32, i32) = (960, 640);
-const MINIMUM_SIZE: (i32, i32) = (720, 540);
+/// The smallest it can be. No wider than half the screen of a small laptop, 1280 points:
+/// otherwise GNOME does not put the window on one side of it.
+const MINIMUM_SIZE: (i32, i32) = (640, 540);
 /// The width of the panel. It grows with the text of the system, up to a part of the window.
 const PANEL_WIDTH: f64 = 300.0;
 const PANEL_SHARE: f64 = 0.45;
