@@ -8,9 +8,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::found::Found;
 use crate::harness::{App, wait};
+use crate::pages::GRID;
 use crate::samples::{Folder, lease, report_of, slides};
-
-const GRID: &str = "desk.pages";
 
 /// Every page that can be seen has something on it: they are drawn one after the other, and nobody
 /// says which is the last.

@@ -231,10 +231,10 @@ fn a_file_that_another_program_has_open_and_shares() {
 }
 
 /// Closes the windows of File Explorer that a test has opened.
-struct Explorers;
+pub struct Explorers;
 
 impl Explorers {
-    fn all() -> Vec<HWND> {
+    pub fn all() -> Vec<HWND> {
         unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
             let found = unsafe { &mut *(found.0 as *mut Vec<HWND>) };
             if class_of(window) == "CabinetWClass" {

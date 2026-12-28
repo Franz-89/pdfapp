@@ -20,7 +20,7 @@ use crate::tools::{args, run, with_tool};
 
 /// Left for who measures the final program.
 const THOUSAND: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/thousand.pdf");
-const GRID: &str = "desk.pages";
+pub const GRID: &str = "desk.pages";
 const MOVE: [VIRTUAL_KEY; 2] = [VK_MENU, VK_SHIFT];
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 

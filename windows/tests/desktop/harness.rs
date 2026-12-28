@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use pdfapp_windows::ui::palette::Color;
+use pdfapp_windows::ui::palette::{Color, LIGHT};
 use tempfile::TempDir;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -244,6 +244,11 @@ impl App<'_> {
         unsafe { self.desktop.automation.ElementFromHandle(self.window) }.unwrap()
     }
 
+    /// To listen, and where: the window.
+    pub fn automation(&self) -> (IUIAutomation, IUIAutomationElement) {
+        (self.desktop.automation.clone(), self.root())
+    }
+
     /// The element with this role and name.
     pub fn find(&self, role: UIA_CONTROLTYPE_ID, name: &str) -> Found {
         let automation = &self.desktop.automation;
@@ -378,6 +383,39 @@ impl App<'_> {
                 .is_none()
                 .then_some(())
         });
+    }
+
+    /// Writes a path in the dialog of Windows with real keys: the field has the keyboard.
+    pub fn answer_dialog_with_keys(&self, path: &Path) {
+        let is_open = || self.window_of_class("#32770");
+        wait("the dialog of Windows in front", || {
+            let field = unsafe { self.desktop.automation.GetFocusedElement() }.ok()?;
+            let is_field = unsafe { field.CurrentControlType() }.ok()? == UIA_EditControlTypeId;
+            let is_ours = is_open()? == unsafe { GetForegroundWindow() };
+            (is_field && is_ours).then_some(())
+        });
+        send(&letters(&path.display().to_string()));
+        send(&[key(VK_RETURN, 0, false), key(VK_RETURN, 0, true)]);
+        wait("the dialog to go", || is_open().is_none().then_some(()));
+    }
+
+    /// Whether the picture shows that an element has the keyboard: a ring around it, or a line
+    /// under a field. In the light theme.
+    pub fn shows_focus(&self, on: &Found) -> bool {
+        let (place, corner, image) = (on.place(), self.corner(), self.client());
+        let (left, right) = (place.left - corner.0, place.right - corner.0);
+        let (top, bottom) = (place.top - corner.1, place.bottom - corner.1);
+        let is = |x: i32, y: i32, wanted: Color| {
+            (0..image.width).contains(&x)
+                && (0..image.height).contains(&y)
+                && image.at(x, y) == wanted
+        };
+        if on.window() != HWND::default() {
+            let middle = (left + right) / 2;
+            return (bottom - 6..bottom + 8).any(|y| is(middle, y, LIGHT.link));
+        }
+        let middle = (top + bottom) / 2;
+        (left - 8..left + 10).any(|x| is(x, middle, LIGHT.focus))
     }
 
     /// Starts the program again, as when a file is opened from its folder. It must end by
@@ -610,12 +648,7 @@ impl App<'_> {
 
     pub fn write(&self, text: &str) {
         self.come_to_front();
-        let none = VIRTUAL_KEY(0);
-        let keys: Vec<INPUT> = text
-            .encode_utf16()
-            .flat_map(|unit| [key(none, unit, false), key(none, unit, true)])
-            .collect();
-        send(&keys);
+        send(&letters(text));
     }
 
     pub fn click(&self, on: &Found) {
@@ -868,6 +901,13 @@ impl Drop for App<'_> {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+fn letters(text: &str) -> Vec<INPUT> {
+    let none = VIRTUAL_KEY(0);
+    text.encode_utf16()
+        .flat_map(|unit| [key(none, unit, false), key(none, unit, true)])
+        .collect()
 }
 
 fn press_and_let_go() {

@@ -8,12 +8,14 @@
 #![cfg(windows)]
 
 mod again;
+mod audit;
 mod ears;
 mod found;
 mod harness;
 mod image;
 mod input;
 mod life;
+mod narrator;
 mod outside;
 mod page_shots;
 mod pages;
@@ -21,6 +23,7 @@ mod samples;
 mod screen;
 mod shots;
 mod tools;
+mod way;
 
 use std::time::Instant;
 

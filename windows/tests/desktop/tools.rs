@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use crate::harness::{App, Desktop, wait};
 use crate::samples::{Folder, bulky, damaged, lease, photo};
 
-fn text(key: &str) -> &'static str {
+pub fn text(key: &str) -> &'static str {
     texts::get(Lang::En, key)
 }
 
