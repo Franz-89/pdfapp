@@ -228,6 +228,8 @@
   "app.pages.hint": "Trascina le pagine per spostarle. Tieni premuto ⌘ o ⇧ per selezionarne più di una.",
   "app.pages.hint@windows": "Trascina le pagine per spostarle. Tieni premuto Ctrl o Maiusc per selezionarne più di una.",
   "app.pages.hint@linux": "Trascina le pagine per spostarle. Tieni premuto Ctrl o Maiusc per selezionarne più di una.",
+  "app.pages.choose": "Seleziona pagine",
+  "app.pages.choose@windows": "Seleziona pagine",
   "app.pages.rotate-left": "Ruota a sinistra",
   "app.pages.rotate-left@windows": "Ruota a sinistra",
   "app.pages.rotate-right": "Ruota a destra",

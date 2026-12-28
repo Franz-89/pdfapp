@@ -203,17 +203,26 @@ impl Desk {
 
     /// What was typed in the field of an option, whatever its kind: also a password.
     pub fn type_option(&mut self, key: &str, typed: &str) {
-        self.edit_form(|form| form.type_text(key, typed));
+        let chosen = match (&self.chooser, &self.form) {
+            (Some((_, chooser)), Some(form)) => chooser.before_typing(key, form),
+            _ => None,
+        };
+        let is_other = self.edit_form(|form| form.type_text(key, typed));
+        if let (Some(before), Some((_, chooser))) = (chosen, &mut self.chooser)
+            && is_other
+        {
+            chooser.typed(before);
+        }
     }
 
-    fn edit_form(&mut self, edit: impl FnOnce(&mut OptionsForm) -> bool) {
-        if self.stage != Stage::Options {
-            return;
-        }
-        if self.form.as_mut().is_some_and(edit) {
+    /// Returns whether something is different.
+    fn edit_form(&mut self, edit: impl FnOnce(&mut OptionsForm) -> bool) -> bool {
+        let is_other = self.stage == Stage::Options && self.form.as_mut().is_some_and(edit);
+        if is_other {
             self.start_failure = None;
             self.changed(Changes::OPTIONS);
         }
+        is_other
     }
 
     /// The number of pages, when there is one document: then the pages typed can be checked at

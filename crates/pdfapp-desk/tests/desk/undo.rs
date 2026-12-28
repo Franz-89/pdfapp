@@ -42,7 +42,7 @@ fn undo_gives_the_tool_only_files_it_takes() {
     bench
         .desk
         .remove(&[bench.id("b.png"), bench.id("c.pdf")].into());
-    bench.choose(ToolId::Rotate);
+    bench.choose(ToolId::Compress);
     bench.desk.undo();
     assert_eq!(bench.names(), ["a.pdf", "c.pdf"]);
 }

@@ -12,7 +12,7 @@ use super::{Desk, Stage};
 use crate::catalogue::is_known;
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item};
-use crate::pages::{PageId, move_together, shifted};
+use crate::pages::{PageChooser, PageId, move_together, shifted};
 use crate::scan::files_in;
 use crate::words::{counted, number};
 
@@ -49,6 +49,14 @@ impl Item {
     pub(super) fn path_is_taken_by(&self, tool: &ToolSpec) -> bool {
         tool.accepts.path(&self.path)
     }
+}
+
+/// The pages on screen have their own undo: it never reaches the files under them.
+enum Undoes {
+    Pages,
+    Choice,
+    Files,
+    Nothing,
 }
 
 impl Desk {
@@ -387,46 +395,63 @@ impl Desk {
         self.changed(Changes::FILES | Changes::TOOLS | Changes::OPTIONS);
     }
 
-    /// The pages on screen have their own undo.
-    fn undoes_pages(&self) -> bool {
-        self.stage == Stage::Options && self.page_editor().is_some()
+    /// What undo is about now.
+    fn undoes(&self) -> Undoes {
+        if self.stage == Stage::Options && self.page_editor().is_some() {
+            Undoes::Pages
+        } else if self.stage == Stage::Options && self.page_chooser().is_some() {
+            Undoes::Choice
+        } else if self.can_edit_files() {
+            Undoes::Files
+        } else {
+            Undoes::Nothing
+        }
     }
 
     /// The name of what undo would take back, when there is something.
     pub fn undo_name(&self) -> Option<String> {
-        let name = match self.page_editor() {
-            Some(editor) if self.undoes_pages() => editor.undo_name(),
-            _ if self.can_edit_files() => self.undo.undo_name(),
-            _ => None,
+        let name = match self.undoes() {
+            Undoes::Pages => self.page_editor()?.undo_name(),
+            Undoes::Choice => self.page_chooser()?.undo_name(),
+            Undoes::Files => self.undo.undo_name(),
+            Undoes::Nothing => None,
         };
         name.map(|name| self.text(name, &[]))
     }
 
     pub fn redo_name(&self) -> Option<String> {
-        let name = match self.page_editor() {
-            Some(editor) if self.undoes_pages() => editor.redo_name(),
-            _ if self.can_edit_files() => self.undo.redo_name(),
-            _ => None,
+        let name = match self.undoes() {
+            Undoes::Pages => self.page_editor()?.redo_name(),
+            Undoes::Choice => self.page_chooser()?.redo_name(),
+            Undoes::Files => self.undo.redo_name(),
+            Undoes::Nothing => None,
         };
         name.map(|name| self.text(name, &[]))
     }
 
-    /// Takes back the last change: to the pages when they are on screen, otherwise to the files.
+    /// Takes back the last change of what is on screen: to the pages of a document being put
+    /// together, to the pages chosen for a tool, or to the files.
     pub fn undo(&mut self) {
-        if self.undoes_pages() {
-            self.edit_pages(|editor| editor.undo());
-        } else if self.can_edit_files() {
-            let before = self.undo.undo(self.files.clone());
-            self.bring_back(before);
+        match self.undoes() {
+            Undoes::Pages => self.edit_pages(|editor| editor.undo()),
+            Undoes::Choice => self.change_choice(PageChooser::undo),
+            Undoes::Files => {
+                let before = self.undo.undo(self.files.clone());
+                self.bring_back(before);
+            }
+            Undoes::Nothing => {}
         }
     }
 
     pub fn redo(&mut self) {
-        if self.undoes_pages() {
-            self.edit_pages(|editor| editor.redo());
-        } else if self.can_edit_files() {
-            let after = self.undo.redo(self.files.clone());
-            self.bring_back(after);
+        match self.undoes() {
+            Undoes::Pages => self.edit_pages(|editor| editor.redo()),
+            Undoes::Choice => self.change_choice(PageChooser::redo),
+            Undoes::Files => {
+                let after = self.undo.redo(self.files.clone());
+                self.bring_back(after);
+            }
+            Undoes::Nothing => {}
         }
     }
 

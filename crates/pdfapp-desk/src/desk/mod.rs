@@ -103,6 +103,8 @@ pub struct Desk {
     /// The pages put together are on screen, and not only put aside.
     shows_arranged: bool,
     chooser: Option<(u32, PageChooser)>,
+    /// The one of before, while the pages are not on screen.
+    resting_chooser: Option<(u32, PageChooser)>,
     insertion: Option<inserting::Insertion>,
     to_insert: VecDeque<inserting::ToInsert>,
 
@@ -186,6 +188,7 @@ impl Desk {
             next_arranged: 0,
             shows_arranged: false,
             chooser: None,
+            resting_chooser: None,
             insertion: None,
             to_insert: VecDeque::new(),
             job: None,

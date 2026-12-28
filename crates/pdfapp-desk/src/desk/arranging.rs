@@ -8,7 +8,8 @@ use pdfapp_core::{OptionKind, ToolSpec};
 use super::{Desk, Stage};
 use crate::changes::Changes;
 use crate::item::FileId;
-use crate::pages::{PageChooser, PageEditor, PageId, PageSelection};
+use crate::options::OptionsForm;
+use crate::pages::{Ongoing, PageChooser, PageEditor, PageId, PageSelection};
 use crate::words::counted;
 
 /// The pages being put together. They stay when going back to the tools or to the results, to
@@ -90,7 +91,8 @@ impl Desk {
         let (Stage::Options, Some(tool)) = (self.stage, self.tool) else {
             self.shows_arranged = false;
             self.check_insertion();
-            self.chooser = None;
+            // Coming back from the results finds what was chosen, with its undo.
+            self.rest_chooser();
             return;
         };
         let readable: Vec<(FileId, u32)> = self
@@ -122,21 +124,26 @@ impl Desk {
             _ => None,
         };
         let Some((file, count, form)) = chosen else {
-            self.chooser = None;
+            self.rest_chooser();
             return;
         };
-        match &mut self.chooser {
-            Some((number, chooser))
-                if *number == self.form_number
-                    && chooser.file() == file
-                    && chooser.page_count() == count =>
-            {
+        let resting = self.resting_chooser.take();
+        let is_the_same = |(number, chooser): &(u32, PageChooser)| {
+            *number == self.form_number && chooser.file() == file && chooser.page_count() == count
+        };
+        let known = self.chooser.take().or(resting).filter(is_the_same);
+        self.chooser = match known {
+            Some((number, mut chooser)) => {
                 chooser.refresh(form);
+                Some((number, chooser))
             }
-            _ => {
-                self.chooser =
-                    PageChooser::new(file, count, form).map(|one| (self.form_number, one));
-            }
+            None => PageChooser::new(file, count, form).map(|one| (self.form_number, one)),
+        };
+    }
+
+    fn rest_chooser(&mut self) {
+        if let Some(chooser) = self.chooser.take() {
+            self.resting_chooser = Some(chooser);
         }
     }
 
@@ -200,13 +207,42 @@ impl Desk {
     }
 
     /// Changes the pages chosen, and the option with them, such as with
-    /// `desk.choose_pages(|pages| pages.toggle_cut(3))`.
+    /// `desk.choose_pages(|pages| pages.choose(&some))`. It can be undone, like a cut and what is
+    /// typed.
     pub fn choose_pages(&mut self, edit: impl FnOnce(&mut PageSelection)) {
+        self.change_choice(|chooser, form| chooser.change(form, "app.pages.choose", None, edit));
+    }
+
+    /// The same while a rectangle that selects goes on: until [`end_sweep`](Self::end_sweep) all
+    /// of it is one change.
+    pub fn sweep_pages(&mut self, edit: impl FnOnce(&mut PageSelection)) {
+        let ongoing = Some(Ongoing::Sweep);
+        self.change_choice(|chooser, form| chooser.change(form, "app.pages.choose", ongoing, edit));
+    }
+
+    /// The person has let go of the rectangle.
+    pub fn end_sweep(&mut self) {
+        if let Some((_, chooser)) = &mut self.chooser {
+            chooser.end_sweep();
+        }
+    }
+
+    /// The person has given up the rectangle: what is chosen is what was before, also how it was
+    /// written.
+    pub fn give_up_sweep(&mut self) {
+        self.change_choice(PageChooser::give_up_sweep);
+    }
+
+    /// Changes what is chosen, when it can be. `change` says whether it is different.
+    pub(super) fn change_choice(
+        &mut self,
+        change: impl FnOnce(&mut PageChooser, &mut OptionsForm) -> bool,
+    ) {
         if self.stage != Stage::Options {
             return;
         }
         if let (Some((_, chooser)), Some(form)) = (&mut self.chooser, &mut self.form)
-            && chooser.change(form, edit)
+            && change(chooser, form)
         {
             self.start_failure = None;
             self.changed(Changes::OPTIONS);
@@ -221,8 +257,15 @@ impl Desk {
             return None;
         }
         let view = self.page(page as usize)?;
-        if view.cut.is_some_and(|cut| cut.can_change) {
-            self.choose_pages(|pages| pages.toggle_cut(page));
+        if let Some(cut) = view.cut.filter(|cut| cut.can_change) {
+            let name = if cut.is_made {
+                "app.pages.join"
+            } else {
+                "app.pages.cut"
+            };
+            self.change_choice(|chooser, form| {
+                chooser.change(form, name, None, |pages| pages.toggle_cut(page))
+            });
         }
         Some(self.page(page as usize)?.label)
     }
@@ -308,7 +351,10 @@ impl Desk {
             }
             PageCommand::Divide => {
                 let chosen = ids.iter().map(|id| id.0).collect();
-                self.choose_pages(|pages| pages.divide_around(&chosen));
+                self.change_choice(|chooser, form| {
+                    let divide = |pages: &mut PageSelection| pages.divide_around(&chosen);
+                    chooser.change(form, "app.pages.divide", None, divide)
+                });
                 Some(named(self, "app.pages.divide"))
             }
             PageCommand::Insert => None,
