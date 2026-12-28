@@ -23,6 +23,11 @@ impl<T> History<T> {
         self.back.push((name, before));
     }
 
+    /// What was before the last change, which is forgotten as if it had never been done.
+    pub fn give_up(&mut self) -> Option<T> {
+        self.back.pop().map(|(_, before)| before)
+    }
+
     /// What to go back to. `current` is kept for redo.
     pub fn undo(&mut self, current: T) -> Option<T> {
         Self::step(&mut self.back, &mut self.forward, current)

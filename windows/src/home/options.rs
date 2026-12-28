@@ -27,11 +27,13 @@ impl Home {
         let can_run = self.desk.can_run();
         // The keyboard was on the button when the job started: it goes back there.
         let is_back = self.is_back_from_job && can_run;
-        let mut has_entrance = is_back;
+        // The pages are on the desk, and get the keyboard: here is what can be done with them.
+        let arranges = self.arranges();
+        if arranges {
+            content.extend([self.page_actions(), Node::space(0.0, 18.0)]);
+        }
+        let mut has_entrance = is_back || arranges;
         for option in self.desk.options() {
-            if option.kind == OptionKind::PageList {
-                continue;
-            }
             let row = self.option_view(option, !has_entrance);
             has_entrance = true;
             content.extend([row, Node::space(0.0, 18.0)]);

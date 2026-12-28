@@ -1,5 +1,5 @@
 //! The window without Windows and with a false engine: the names of the files say what they
-//! are.
+//! are, and how many pages: "12 a.pdf" has twelve.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,9 @@ pub type OnEvent = Box<dyn Fn(JobEvent) + Send + Sync>;
 
 #[derive(Default)]
 pub struct Engine {
+    /// The pages that were drawn and how large.
+    pub drawn: Mutex<Vec<(u32, u32)>>,
+    pub cannot_draw: Mutex<Vec<u32>>,
     pub job: Mutex<Option<(JobSpec, OnEvent)>>,
 }
 
@@ -46,8 +49,17 @@ impl Service for Engine {
         } else {
             (595.0, 842.0)
         };
+        let digits = name.split(|letter: char| !letter.is_ascii_digit());
+        let count = digits
+            .into_iter()
+            .next()
+            .and_then(|count| count.parse().ok());
+        // Another program can write it again with other pages: "count:7".
+        let written = std::fs::read_to_string(&file.path).unwrap_or_default();
+        let written = written.strip_prefix("count:");
+        let count = written.and_then(|count| count.parse().ok()).or(count);
         Ok(DocInfo {
-            pages: vec![PageSize { width, height }; 3],
+            pages: vec![PageSize { width, height }; count.unwrap_or(3)],
             encrypted: name.starts_with("locked"),
             restricted: false,
             damaged: false,
@@ -57,11 +69,16 @@ impl Service for Engine {
         })
     }
 
-    fn render(&self, _: &InputFile, _: u32, _: u32) -> Result<Bitmap, PdfError> {
+    /// Every page has its colour.
+    fn render(&self, _: &InputFile, page: u32, pixels: u32) -> Result<Bitmap, PdfError> {
+        self.drawn.lock().unwrap().push((page, pixels));
+        if self.cannot_draw.lock().unwrap().contains(&page) {
+            return Err(PdfError::new(ErrorCode::DamagedPdf, ""));
+        }
         Ok(Bitmap {
             width: 2,
             height: 3,
-            rgba: vec![255; 24],
+            rgba: vec![page as u8; 24],
         })
     }
 
@@ -123,13 +140,14 @@ impl Window {
     pub fn settle(&mut self) {
         for _ in 0..6 {
             for event in self.view.take_events() {
+                self.home.keyboard_on(self.view.focus().cloned());
                 self.home.handle(event);
             }
             self.background.run_all();
             self.home.pump();
             self.show();
-            for (grid, seen, side) in self.view.in_sight() {
-                self.home.in_sight(&grid, seen, f64::from(side));
+            for (grid, sight) in self.view.in_sight(1.0) {
+                self.home.in_sight(&grid, &sight);
             }
             let tasks = self.home.take_tasks();
             for task in &tasks {
@@ -138,6 +156,8 @@ impl Window {
                         self.view.set_focus(id);
                     }
                     Task::Show(id) => self.view.show_cell(id),
+                    Task::Enter => self.view.enter(),
+                    Task::StartAgain(grid) => self.view.start_again(grid),
                     _ => {}
                 }
             }
@@ -151,6 +171,7 @@ impl Window {
     }
 
     pub fn does(&mut self, event: Event) {
+        self.home.keyboard_on(self.view.focus().cloned());
         self.home.handle(event);
         self.settle();
     }
@@ -177,12 +198,16 @@ impl Window {
 
     /// After having seen where the keyboard is.
     pub fn key(&mut self, key: Key) {
-        self.view.rested();
-        self.key_at_once(key);
+        self.key_with(key, NONE);
     }
 
-    pub fn key_at_once(&mut self, key: Key) {
-        self.view.key_down(key, NONE);
+    pub fn key_with(&mut self, key: Key, held: Held) {
+        self.view.rested();
+        self.key_at_once(key, held);
+    }
+
+    pub fn key_at_once(&mut self, key: Key, held: Held) {
+        self.view.key_down(key, held);
         self.view.key_up(key);
         self.settle();
     }
@@ -283,3 +308,8 @@ pub fn place(folder: &tempfile::TempDir, name: &str) -> PathBuf {
 }
 
 pub const CTRL: Held = Held { ctrl: true, ..NONE };
+pub const SHIFT: Held = Held {
+    shift: true,
+    ..NONE
+};
+pub const ALT_SHIFT: Held = Held { alt: true, ..SHIFT };

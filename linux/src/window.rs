@@ -1,13 +1,13 @@
 //! The main window: the desk on the left, the panel of the tools on the right.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::accessible::Property;
 use gtk::glib;
 use pdfapp_core::APP_NAME;
-use pdfapp_desk::{Changes, Desk, DeskEvent};
+use pdfapp_desk::{Changes, Desk, DeskEvent, Stage};
 use pdfapp_linux::style;
 
 use crate::desk::DeskView;
@@ -16,9 +16,11 @@ use crate::password::PasswordDialog;
 use crate::session::{Session, Views};
 use crate::{commands, drag, menu};
 
-/// The size the window opens at and the smallest it can be, as in the Mac app.
+/// The size the window opens at, as in the Mac app.
 const DEFAULT_SIZE: (i32, i32) = (960, 640);
-const MINIMUM_SIZE: (i32, i32) = (720, 540);
+/// The smallest it can be. No wider than half the screen of a small laptop, 1280 points:
+/// otherwise GNOME does not put the window on one side of it.
+const MINIMUM_SIZE: (i32, i32) = (640, 540);
 /// The width of the panel. It grows with the text of the system, up to a part of the window.
 const PANEL_WIDTH: f64 = 300.0;
 const PANEL_SHARE: f64 = 0.45;
@@ -34,6 +36,8 @@ pub struct Window {
     asking: RefCell<Option<Rc<PasswordDialog>>>,
     /// The question before leaving a job in the middle.
     stopping: RefCell<Option<adw::AlertDialog>>,
+    /// What to give back for the session to be able to end again, during a job.
+    holding: Cell<Option<u32>>,
 }
 
 impl Window {
@@ -103,6 +107,7 @@ impl Window {
             redo,
             asking: RefCell::default(),
             stopping: RefCell::default(),
+            holding: Cell::default(),
         });
         drag::take_in(&window.desk, &split);
         menu::open_with_the_keyboard(&window.desk, &menus.0);
@@ -214,6 +219,26 @@ impl Window {
         self.stopping.replace(Some(dialog));
     }
 
+    /// During a job the desktop asks before ending the session, and says why.
+    fn hold_the_session(&self) {
+        let Some(application) = self.root.application() else {
+            return;
+        };
+        if let Some(cookie) = self.holding.take() {
+            application.uninhibit(cookie);
+        }
+        let job = self.session.read(|desk| {
+            let tool = desk.tool().filter(|_| desk.stage() == Stage::Running);
+            tool.map(|tool| tool.name)
+        });
+        if job.is_some() {
+            let what = gtk::ApplicationInhibitFlags::LOGOUT;
+            let cookie = application.inhibit(Some(&self.root), what, job);
+            // Zero: this desktop has no such thing.
+            self.holding.set((cookie != 0).then_some(cookie));
+        }
+    }
+
     /// The job has ended by itself: there is nothing left to stop, and there is what it made.
     fn drop_stale_question(&self) {
         if !self.session.read(|desk| desk.must_ask_to_close())
@@ -238,6 +263,7 @@ impl Views for Window {
         }
         if changes.contains(Changes::STAGE) {
             self.drop_stale_question();
+            self.hold_the_session();
         }
         self.desk.update(changes);
         self.panel.update(changes);

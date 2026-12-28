@@ -52,11 +52,8 @@ impl DeskView {
         if !self.selection.selection().is_empty() {
             return;
         }
-        let focus = self.grid.focus_child();
-        let cells = self.cells.borrow().clone();
-        let focused = cells.iter().find(|(_, cell)| cell.root.parent() == focus);
-        if let (Some(_), Some((item, _))) = (&focus, focused) {
-            self.selection.select_item(item.position(), true);
+        if let Some(position) = self.focused() {
+            self.selection.select_item(position, true);
         }
     }
 }

@@ -19,6 +19,8 @@ impl Shell {
                 Task::Show(id) => self.change_only(|view| view.show_cell(&id)),
                 // One after the other they would not be heard.
                 Task::Say(words) => said = Some(words),
+                Task::Enter => self.change_only(crate::ui::View::enter),
+                Task::StartAgain(grid) => self.change_only(|view| view.start_again(&grid)),
                 Task::Wait(time) => {
                     self.set_timer(TIMER_WAIT, Some(time.as_millis() as u32));
                 }

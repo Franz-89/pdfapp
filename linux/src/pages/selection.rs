@@ -8,6 +8,7 @@ use pdfapp_desk::{PageId, PageTile};
 
 use super::PagesView;
 use super::cell::PageCell;
+use crate::keyboard::{give, holder};
 
 impl PagesView {
     /// Selects some pages. The keyboard goes with them, when they are not where they were: to the
@@ -63,7 +64,7 @@ impl PagesView {
 
     /// The place with the keyboard.
     pub(super) fn focused(&self) -> Option<u32> {
-        let focus = self.grid.focus_child()?;
+        let focus = holder(&self.grid)?;
         let cells = self.cells.borrow();
         let is_focused = |(_, cell): &&(gtk::ListItem, Rc<PageCell>)| {
             cell.root.parent().as_ref() == Some(&focus)
@@ -89,8 +90,11 @@ impl PagesView {
         let is_choosing = self.session.read(|desk| desk.page_chooser().is_some());
         if is_choosing {
             let pages = selected.iter().map(|id| id.0).collect();
-            self.session
-                .run(|desk| desk.choose_pages(|chosen| chosen.choose(&pages)));
+            // A rectangle over nothing does not take away the parts of a document that is split.
+            if !(selected.is_empty() && self.splits()) {
+                self.session
+                    .run(|desk| desk.choose_pages(|chosen| chosen.choose(&pages)));
+            }
             // When they cannot be chosen now, they stay as they were.
             let chosen = self.session.read(|desk| desk.pages_to_select());
             self.is_following.set(true);
@@ -152,13 +156,8 @@ impl PagesView {
             |place: &u32| *place < count && (chosen.contains(*place) || !self.can_arrange());
         let first = || (!chosen.is_empty()).then(|| chosen.minimum());
         let place = place.filter(is_same).or_else(first).unwrap_or(0);
-        self.grid
-            .scroll_to(place, gtk::ListScrollFlags::FOCUS, None);
-        // From outside, the grid gives it to its first page whatever it is told.
         let cells = self.cells.borrow().clone();
-        let cell = cells.iter().find(|(item, _)| item.position() == place);
-        if let Some(item) = cell.and_then(|(_, cell)| cell.root.parent()) {
-            item.grab_focus();
-        }
+        let elements = cells.iter().map(|(item, cell)| (item, &cell.root));
+        give(&self.grid, place, elements);
     }
 }

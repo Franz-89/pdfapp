@@ -17,14 +17,15 @@ pub mod recent;
 pub mod view;
 
 pub use app::{
-    App, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Room, Shortcut, ShortcutKey, Task,
+    App, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Room, Shortcut, ShortcutKey,
+    Sight, Sweep, Task,
 };
 pub use element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Look, Mood, Picture, Role, Shared, Sheet,
-    Surface, TextStyle, Tone,
+    Button, ButtonKind, Cell, Content, Element, Id, Look, Mood, Page, Picture, Role, Shared, Sheet,
+    Slider, Surface, TextStyle, Tone,
 };
 pub use geometry::{Point, Rect, Size, point, rect, size};
-pub use grid::{Grid, GridPlan, Keys};
+pub use grid::{Dragging, Grid, GridPlan, Keys, Sheets};
 pub use icons::Icon;
 pub use layout::{Drawn, Item, Measure};
 pub use node::{Align, Length, Node, Slot};

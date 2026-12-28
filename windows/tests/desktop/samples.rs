@@ -28,6 +28,23 @@ impl Folder {
         self.add(name, &numbered(pages))
     }
 
+    /// Every page has the name of its file and its number: `a1`, `a2`.
+    pub fn named(&self, name: &str, pages: u32) -> PathBuf {
+        let stem = name.trim_end_matches(".pdf");
+        let page = |pdf: PdfBuilder, page| pdf.page(Page::new(format!("{stem}{page}")));
+        let pdf = (1..=pages).fold(PdfBuilder::new(), page);
+        self.add(name, &pdf.build())
+    }
+
+    /// The second page cannot be drawn.
+    pub fn torn(&self, name: &str) -> PathBuf {
+        let pdf = PdfBuilder::new()
+            .page(Page::new("1"))
+            .page(Page::new("2").entry("/Type /Outlines"))
+            .page(Page::new("3"));
+        self.add(name, &pdf.build())
+    }
+
     pub fn locked(&self, name: &str, password: &str) -> PathBuf {
         let open = lease(2);
         self.add(name, &encrypt(&open, password, "owner", Permissions::All))
@@ -109,6 +126,25 @@ pub fn report(pages: u32) -> Vec<u8> {
     let mut pdf = PdfBuilder::new().page(cover);
     for number in 2..=pages {
         pdf = pdf.page(Page::new(number.to_string()));
+    }
+    pdf.build()
+}
+
+/// Every page has a title, some lines and its number: no two are the same.
+pub fn report_of(pages: u32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    for number in 1..=pages {
+        let mut page = Page::new(number.to_string()).draw(WHITE_PAGE).draw(&words(
+            72,
+            740,
+            40,
+            &format!("Chapter {number}"),
+        ));
+        for line in 0..28 {
+            let width = 450 - (line * number * 37) % 160;
+            page = page.draw(&format!("0.6 g 72 {} {width} 6 re f 0 g", 690 - line * 22));
+        }
+        pdf = pdf.page(page);
     }
     pdf.build()
 }

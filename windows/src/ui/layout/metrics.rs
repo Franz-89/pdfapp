@@ -10,6 +10,12 @@ pub const ROW_PADDING: f32 = 12.0;
 pub const PROGRESS_HEIGHT: f32 = 4.0;
 /// Where the pointer finds a scroll bar.
 pub const SCROLL_BAR: f32 = 12.0;
+/// How wide a slider is, usually.
+pub const SLIDER: f32 = 130.0;
+/// The part of a slider that moves.
+pub const THUMB: f32 = 20.0;
+/// Where the pointer finds a cut between two pages.
+pub const CUT: f32 = 20.0;
 pub const FIELD_PADDING: f32 = 10.0;
 pub const ICON_GAP: f32 = 8.0;
 pub const ROW_ICON_GAP: f32 = 12.0;
@@ -75,5 +81,15 @@ impl Metrics {
     /// The words under a sheet: a title of two lines, and two more.
     pub fn caption(&self) -> f32 {
         UNDER_SHEET + 2.0 * self.line(TextStyle::Body) + 2.0 * self.line(TextStyle::Caption)
+    }
+
+    /// The number of a page, with a line under it or without.
+    pub fn page_caption(&self, has_detail: bool) -> f32 {
+        let detail = if has_detail {
+            self.line(TextStyle::Caption) + 2.0
+        } else {
+            0.0
+        };
+        UNDER_SHEET + self.line(TextStyle::Strong) + detail
     }
 }

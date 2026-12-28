@@ -83,13 +83,18 @@ fn act(bench: &mut Bench, random: &mut Random) -> String {
             desk.move_to(&some, position);
             format!("move {some:?} to {position}")
         }
-        3 if random.below(2) == 0 => {
-            desk.undo();
-            "undo".to_owned()
-        }
         3 => {
-            desk.redo();
-            "redo".to_owned()
+            let is_choosing = desk.page_chooser().is_some();
+            let files = desk.shown().to_vec();
+            let is_undo = random.below(2) == 0;
+            if is_undo {
+                desk.undo();
+            } else {
+                desk.redo();
+            }
+            // It never reaches the files under the pages.
+            assert!(!is_choosing || desk.shown() == files);
+            if is_undo { "undo" } else { "redo" }.to_owned()
         }
         4 | 5 => {
             let tool = random.one(&[
@@ -98,10 +103,27 @@ fn act(bench: &mut Bench, random: &mut Random) -> String {
                 ToolId::Organize,
                 ToolId::Organize,
                 ToolId::Rotate,
+                ToolId::Split,
                 ToolId::ImagesToPdf,
             ]);
             desk.choose(tool);
             format!("choose {tool}")
+        }
+        6 | 7 if desk.page_chooser().is_some() => {
+            let count = desk.page_chooser().unwrap().page_count();
+            let pages: Vec<u32> = (0..count).collect();
+            let some = random.some(&pages);
+            let page = random.below(count as usize) as u32;
+            match random.below(7) {
+                0 => desk.choose_pages(|pages| pages.choose(&some)),
+                1 => desk.sweep_pages(|pages| pages.choose(&some)),
+                2 => desk.end_sweep(),
+                3 => desk.give_up_sweep(),
+                4 => drop(desk.toggle_cut(page)),
+                5 => desk.type_option("pages", random.one(&["1", "1-2", "9, x", ""])),
+                _ => desk.type_option("ranges", random.one(&["1", "1, 2-3", "9, x", ""])),
+            }
+            format!("choose {some:?}, {page}")
         }
         6 | 7 => {
             let pages: Vec<_> = desk.page_tiles().iter().map(|tile| tile.id).collect();
@@ -232,7 +254,11 @@ fn check_rest(bench: &Bench) -> Result<(), String> {
         }
     }
     let is_ready = desk.stage() == Stage::Options && !desk.is_inserting();
-    if is_ready && !desk.can_run() && desk.what_is_missing().is_none() && desk.notes().is_empty() {
+    // What is typed badly says it beside its field.
+    let is_told = !desk.notes().is_empty()
+        || desk.what_is_missing().is_some()
+        || desk.options().iter().any(|option| option.problem.is_some());
+    if is_ready && !desk.can_run() && !is_told {
         return Err("it cannot start and nobody says why".to_owned());
     }
     Ok(())

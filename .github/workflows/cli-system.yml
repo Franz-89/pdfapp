@@ -25,6 +25,7 @@ jobs:
       # Without flags of its own, or those of .cargo/config.toml would not count.
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
           rustflags: ''
           cache-key: cli-archive
 

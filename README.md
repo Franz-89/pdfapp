@@ -176,8 +176,12 @@ Privacy & Security, with "Open Anyway".
   notice.
 - **Extracting images** skips pictures written inside a page's drawing instructions. HEIC photos
   are accepted by the Mac app, not by the command line.
-- **Not tried** on a real Intel Mac or on macOS 14. On Windows and Linux only the automatic tests
-  have run; with ARM processors they cover the command line, not every tool.
+- **Not tried** on a real Intel Mac or on macOS 14. On Windows only the automatic tests have run.
+  With ARM processors they cover the command line, not every tool.
+- **On Linux** the app was tried by hand on one desktop, GNOME 51 on Wayland (Fedora 45, ARM64), in
+  a virtual machine: with the mouse, with the keyboard alone, and reading what the Orca screen
+  reader would say. Not tried: a real computer with its graphics card, a touch screen, two screens,
+  other desktops such as KDE, and other distributions.
 
 ## How it is made
 

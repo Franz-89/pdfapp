@@ -3,6 +3,7 @@
 mod background;
 mod bench;
 mod changed;
+mod choice;
 mod files;
 mod job;
 mod pages;

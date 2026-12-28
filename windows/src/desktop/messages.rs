@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Gdi::{HDC, ScreenToClient, SetBkColor, SetTextColo
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
+use windows::Win32::System::SystemServices::MK_CONTROL;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
 };
@@ -25,7 +26,8 @@ use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_WAIT,
-    WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
+    WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance,
+    native, system,
 };
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
@@ -85,7 +87,7 @@ impl Shell {
                         self.set_timer(TIMER_REST, None);
                         self.view.borrow_mut().rested();
                     }
-                    TIMER_DRAG => self.change(View::drag_further),
+                    TIMER_DRAG => self.change(|view| view.drag_further(held())),
                     TIMER_PAINT_AGAIN => {
                         self.set_timer(TIMER_PAINT_AGAIN, None);
                         self.redraw();
@@ -105,6 +107,10 @@ impl Shell {
             }
             WM_TEXT_SIZE => {
                 self.follow_text_size();
+                DONE
+            }
+            WM_NEXT_FRAME => {
+                self.next_frame();
                 DONE
             }
             WM_COPYDATA => {
@@ -169,8 +175,13 @@ impl Shell {
                 // back, so nothing else follows.
                 let to = HWND(wparam.0 as *mut _);
                 // SAFETY: only reads.
-                self.set_active(unsafe { IsChild(self.window(), to) }.as_bool());
-                self.view.borrow_mut().pointer_cancelled();
+                let is_ours = unsafe { IsChild(self.window(), to) }.as_bool();
+                self.set_active(is_ours);
+                let has_given_up = self.view.borrow_mut().pointer_cancelled();
+                if has_given_up && !is_ours {
+                    // What a rectangle had selected is as before.
+                    self.settle();
+                }
                 self.redraw();
                 DONE
             }
@@ -296,7 +307,13 @@ impl Shell {
                 let mut at = client_point(lparam);
                 // SAFETY: a window of ours. This message has the point on the screen.
                 let _ = unsafe { ScreenToClient(self.window(), &mut at) };
-                self.change(|view| view.wheel(self.logical(at), -steps * step));
+                let at = self.logical(at);
+                let zooms = wparam.0 as u32 & MK_CONTROL.0 != 0;
+                self.change(|view| {
+                    if !(zooms && view.zoom(at, steps)) {
+                        view.wheel(at, -steps * step);
+                    }
+                });
                 DONE
             }
             WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT => {
@@ -377,7 +394,7 @@ impl Shell {
         let events = self.inbox.take();
         let has_events = !events.is_empty();
         for event in events {
-            self.app.borrow_mut().handle(event);
+            self.give(event);
         }
         let has_news = self.app.borrow_mut().pump();
         if has_news || has_events {

@@ -90,19 +90,26 @@ jobs:
       # matchers so rustc, clippy and rustfmt messages become file:line annotations.
       - id: install
         uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          # GitHub keeps 10 GB in all: the caches of every branch would push out those of the branch
+          # that all of them start from.
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
 
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
 
-      # The archives are pinned by hash in xtask, so the hash of that file is a good key.
-      - uses: actions/cache@v6
+      # The archives are pinned by hash in xtask, so the hash of that file is a good key. When it
+      # is found there is nothing to do: only building xtask would take minutes.
+      - id: pdfium-cache
+        uses: actions/cache@v6
         with:
           path: vendor/pdfium
           key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
 
       - name: PDFium
         id: pdfium
+        if: ${{ steps.pdfium-cache.outputs.cache-hit != 'true' }}
         run: cargo xtask fetch-pdfium
 
       - name: Format
@@ -114,7 +121,7 @@ jobs:
         run: cargo clippy --workspace ${{ matrix.exclude }} --all-targets --quiet -- -D warnings
 
       - name: Tests
-        if: ${{ !cancelled() && steps.pdfium.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.pdfium.outcome != 'failure' }}
         run: cargo nextest run --workspace ${{ matrix.exclude }} --profile ci
 
       # nextest does not run the examples in the documentation.
@@ -123,7 +130,7 @@ jobs:
         run: cargo test --workspace ${{ matrix.exclude }} --doc --quiet
 
       - name: Test annotations
-        if: ${{ !cancelled() && steps.pdfium.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.pdfium.outcome != 'failure' }}
         uses: mikepenz/action-junit-report@v6
         with:
           check_name: Test report (${{ matrix.os }})
@@ -146,17 +153,20 @@ jobs:
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
           cache-workspaces: |
             .
             macos/ffi
           cache-key: mac-app
 
-      - uses: actions/cache@v6
+      - id: pdfium-cache
+        uses: actions/cache@v6
         with:
           path: vendor/pdfium
           key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
 
       - name: PDFium
+        if: ${{ steps.pdfium-cache.outputs.cache-hit != 'true' }}
         run: cargo xtask fetch-pdfium
 
       - name: Bridge to Swift
@@ -206,18 +216,22 @@ jobs:
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
           cache-workspaces: |
             .
             linux
           cache-key: linux-app
 
-      - uses: actions/cache@v6
+      - id: pdfium-cache
+        uses: actions/cache@v6
         with:
           path: vendor/pdfium
           key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
 
       - name: Build
         id: build
+        env:
+          PDFIUM_IS_READY: ${{ steps.pdfium-cache.outputs.cache-hit }}
         run: linux/tools/check.sh build
 
       - name: Format and lint
@@ -235,6 +249,8 @@ jobs:
       # Also prints how long the app takes to start, three times.
       - name: Release build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          PDFIUM_IS_READY: ${{ steps.pdfium-cache.outputs.cache-hit }}
         run: linux/tools/check.sh release
 
       - uses: actions/upload-artifact@v7
@@ -262,15 +278,18 @@ jobs:
       - id: install
         uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
           rustflags: ''
           cache-key: windows-app
 
-      - uses: actions/cache@v6
+      - id: pdfium-cache
+        uses: actions/cache@v6
         with:
           path: vendor/pdfium
           key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
 
       - name: PDFium
+        if: ${{ steps.pdfium-cache.outputs.cache-hit != 'true' }}
         run: cargo xtask fetch-pdfium
 
       - name: Format
@@ -325,6 +344,19 @@ jobs:
             Start-Process target/release/pdfapp-desktop.exe -Wait
             Get-Content launch.txt
           }
+
+      # The same, over a document of a thousand pages that the tests have left.
+      - name: How smooth the pages are
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PDFAPP_MEASURE_PAGES: 1
+          PDFAPP_MEASURE_PAGES_FILE: pages.txt
+          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
+        run: |
+          Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/thousand.pdf
+          Get-Content pages.txt
 
   licenses:
     name: Licenses

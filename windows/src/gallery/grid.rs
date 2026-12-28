@@ -6,9 +6,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdfapp_core::{Bitmap, Lang, texts};
+use pdfapp_desk::PageLayout;
 
 use crate::ui::{
-    App, Cell, Event, Grid, Id, Keys, Length, Node, Shared, Sheet, Surface, TextStyle,
+    App, Dragging, Event, Grid, Id, Keys, Length, Moved, Node, Page, Shared, Sheet, Sheets,
+    Surface, Sweep, TextStyle,
 };
 
 const COUNT: u32 = 5000;
@@ -20,6 +22,7 @@ pub struct GridGallery {
     keys: Rc<Keys>,
     selected: Rc<BTreeSet<u32>>,
     pictures: Vec<Shared>,
+    width: u32,
 }
 
 /// A page of one colour, with a darker band.
@@ -46,6 +49,7 @@ impl GridGallery {
             keys: Keys::new((0..COUNT).collect()),
             selected: Rc::default(),
             pictures: (0..PICTURES).map(picture).collect(),
+            width: PageLayout::USUAL_WIDTH,
         }
     }
 
@@ -63,9 +67,13 @@ impl App for GridGallery {
         let grid = Grid {
             keys: Rc::clone(&self.keys),
             selected: Rc::clone(&self.selected),
-            aspect: 1.41,
-            side: Some(124.0),
-            can_move: true,
+            sheets: Sheets::Pages {
+                width: self.width,
+                tallest: Some(1.414),
+                has_details: true,
+            },
+            dragging: Dragging::Moves,
+            plain_selects: true,
         };
         let count = self.selected.len().to_string();
         Node::column(vec![
@@ -79,28 +87,36 @@ impl App for GridGallery {
 
     fn cell(&self, grid: &Id, index: usize) -> Option<Node> {
         let key = self.keys.at(index)?;
-        let cell = Cell {
+        let page = Page {
             sheet: Sheet {
                 height_for_width: 1.414,
                 angle: (key % 4 * 90) as u16,
                 picture: Some(self.pictures[(key % PICTURES) as usize].clone()),
                 symbol: None,
             },
-            title: self.label(key),
-            lines: Vec::new(),
-            number: Some((index + 1).to_string()),
-            mark: None,
+            number: (index + 1).to_string(),
+            detail: Some(self.label(key)),
+            has_details: true,
+            tint: Some(key as usize / 7),
             is_selected: self.selected.contains(&key),
-            has_button: false,
+            hides_selection: false,
+            is_left_out: key % 31 == 30,
         };
         let id = Id::of_cell(grid, key);
-        Some(Node::cell(id, self.label(key), cell, Vec::new()))
+        Some(Node::page(id, self.label(key), page, Vec::new()))
     }
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Chosen(_, keys) => self.selected = Rc::new(keys),
-            Event::Moved(_, keys, to) => {
+            Event::Chosen(_, keys) | Event::Swept(_, Sweep::Goes(keys) | Sweep::GivenUp(keys)) => {
+                self.selected = Rc::new(keys);
+            }
+            Event::Zoomed(_, steps) => {
+                let widths = PageLayout::WIDTHS;
+                let width = self.width.saturating_add_signed((steps * 12.0) as i32);
+                self.width = width.clamp(*widths.start(), *widths.end());
+            }
+            Event::Moved(_, Moved { keys, to, .. }) => {
                 let list = self.keys.list();
                 let is_moved = |key: &&u32| keys.contains(key);
                 let before = list[..to].iter().filter(|key| !is_moved(key));

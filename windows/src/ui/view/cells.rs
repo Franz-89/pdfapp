@@ -4,14 +4,34 @@
 //! and the app is told with [`Event::Chosen`].
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::rc::Rc;
 
 use super::{Change, Key, View};
-use crate::ui::app::{Event, Held};
+use crate::ui::app::{Event, Held, Sight};
 use crate::ui::element::{Element, Id};
-use crate::ui::grid::{Grid, PADDING, Towards};
+use crate::ui::grid::{Dragging, Grid, GridPlan, Keys, Towards};
 use crate::ui::layout::Item;
+
+/// What a person was looking at in a grid, to leave it there when the size of the things or of the
+/// window changes.
+pub(super) struct Stand {
+    pub grid: Id,
+    keys: Rc<Keys>,
+    plan: GridPlan,
+    /// Of the thing that stays.
+    index: usize,
+    /// Where its middle is, from the top of what is visible.
+    height: f32,
+}
+
+impl Stand {
+    /// How far down the grid is with the things in new places. `None` to leave it as it is.
+    pub fn offset(&self, grid: &Grid, plan: &GridPlan) -> Option<f32> {
+        let is_another = !Rc::ptr_eq(&self.keys, &grid.keys);
+        let is_same = (plan.pitch, plan.columns) == (self.plan.pitch, self.plan.columns);
+        (!is_another && !is_same).then(|| plan.place(self.index).center().y - self.height)
+    }
+}
 
 /// How a screen reader changes what is selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +49,11 @@ impl View {
         Some((grid, at))
     }
 
-    fn grid(&self, id: &Id) -> Option<&Grid> {
+    pub(super) fn is_in(&self, id: &Id, grid: &Id) -> bool {
+        self.place_in_grid(id).is_some_and(|(of, _)| of == *grid)
+    }
+
+    pub(super) fn grid(&self, id: &Id) -> Option<&Grid> {
         self.element(id)?.as_grid()
     }
 
@@ -64,6 +88,15 @@ impl View {
         is_wanted(self.hover.as_ref())
             || (self.by_keyboard && is_wanted(self.focus()))
             || self.is_chosen(cell.id())
+    }
+
+    /// Where a document could be cut is seen only near the pointer or the keyboard.
+    pub fn is_cut_seen(&self, item: &Item) -> bool {
+        let page = item.parent.and_then(|parent| self.items[parent].element());
+        let (own, page) = (item.element().map(Element::id), page.map(Element::id));
+        let is_near = |id: Option<&Id>| id.is_some() && (id == own || id == page);
+        !self.is_dragging()
+            && (is_near(self.hover.as_ref()) || (self.by_keyboard && is_near(self.focus())))
     }
 
     /// What is selected in a grid, in order.
@@ -110,13 +143,16 @@ impl View {
         self.choose(grid, chosen);
     }
 
-    /// The menu is about what is selected, and about this if it is not among them.
+    /// The menu is about what is selected, and about this if it is not among them. Where things
+    /// are only chosen, looking at the menu does not choose others.
     pub(super) fn choose_for_menu(&mut self, id: &Id) {
         if let Some((grid, key)) = id.as_cell()
             && self.place_in_grid(id).is_some()
         {
             self.move_focus(Some(id.clone()), self.by_keyboard);
-            if !self.is_chosen(id) {
+            let grid_of = self.grid(&grid);
+            let only_chooses = grid_of.is_some_and(|grid| grid.dragging == Dragging::Selects);
+            if !self.is_chosen(id) && !only_chooses {
                 self.anchors.insert(grid.clone(), key);
                 self.choose(&grid, [key].into());
             }
@@ -177,7 +213,7 @@ impl View {
         else {
             return false;
         };
-        let rows = ((room.height / plan.cell.height) as isize).max(1);
+        let rows = ((room.height / plan.pitch.height) as isize).max(1);
         let to = match key {
             Key::Left => plan.neighbour(now, Towards::Left),
             Key::Right => plan.neighbour(now, Towards::Right),
@@ -198,7 +234,9 @@ impl View {
             self.choose_until(&grid, key, held.ctrl);
         } else if !held.ctrl {
             self.anchors.insert(grid.clone(), key);
-            self.choose(&grid, [key].into());
+            if self.grid(&grid).is_some_and(|grid| grid.plain_selects) {
+                self.choose(&grid, [key].into());
+            }
         }
         true
     }
@@ -209,6 +247,9 @@ impl View {
         };
         self.by_keyboard = true;
         self.redraw = true;
+        let grid = self.focus_in_grid();
+        let adds = held.ctrl
+            || grid.is_some_and(|(id, _)| self.grid(&id).is_some_and(|grid| !grid.plain_selects));
         if key == Key::Enter {
             self.events.push(Event::Opened(id));
         } else if held.shift {
@@ -217,22 +258,56 @@ impl View {
                 key.into_iter()
                     .for_each(|key| self.choose_until(&grid, key, held.ctrl));
             }
-        } else if self.is_chosen(&id) && held.ctrl {
+        } else if self.is_chosen(&id) && adds {
             self.choose_cell(&id, How::Remove);
         } else {
-            self.choose_cell(&id, if held.ctrl { How::Add } else { How::Only });
+            self.choose_cell(&id, if adds { How::Add } else { How::Only });
         }
         true
     }
 
-    /// The things of a grid that can be seen, and the longest side of a sheet.
-    pub(super) fn sight_of(&self, item: &Item) -> Option<(Id, Range<usize>, f32)> {
+    pub(super) fn sight_of(&self, item: &Item, scale: f32) -> Option<(Id, Sight)> {
+        /// How far beyond the edges, for the height of the grid.
+        const NEAR: f32 = 0.75;
         let (id, plan) = (item.element()?.id(), item.plan?);
-        let down = self.scrolled(id);
-        let seen = plan.rows_between(down, down + item.rect.height);
-        let width = plan.cell.width - 2.0 * PADDING;
-        let height = plan.cell.height - 2.0 * PADDING - plan.caption;
-        Some((id.clone(), seen, width.max(height)))
+        let (down, height) = (self.scrolled(id), item.rect.height);
+        let sheet = plan.sheet();
+        let sight = Sight {
+            seen: plan.rows_between(down, down + height),
+            near: plan.rows_between(down - NEAR * height, down + (1.0 + NEAR) * height),
+            columns: plan.columns.max(1),
+            rows: ((height / plan.pitch.height) as usize).max(1),
+            pixels: f64::from(sheet.width.max(sheet.height) * scale),
+        };
+        Some((id.clone(), sight))
+    }
+
+    /// Where the grids are now.
+    pub(super) fn stands(&mut self) -> Vec<Stand> {
+        let pivot = self.pivot.take();
+        let grids = self.items.iter().filter_map(|item| {
+            let (element, plan) = (item.element()?, item.plan?);
+            let (grid, down) = (element.id(), self.scrolled(element.id()));
+            let seen = plan.rows_between(down, down + item.rect.height);
+            let middle = |index: usize| plan.place(index).center().y - down;
+            let index = match pivot.filter(|at| item.rect.contains(*at)) {
+                Some(at) => {
+                    let y = at.y - item.rect.y + down;
+                    plan.rows_between(y, y).start
+                }
+                // At the top it stays at the top.
+                None if down <= 0.0 => return None,
+                None => seen.clone().find(|&index| middle(index) >= 0.0)?,
+            };
+            Some(Stand {
+                grid: grid.clone(),
+                keys: Rc::clone(&element.as_grid()?.keys),
+                plan,
+                index,
+                height: middle(index),
+            })
+        });
+        grids.collect()
     }
 
     // What to tell after a change.

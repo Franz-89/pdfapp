@@ -113,6 +113,8 @@ impl Panel {
             if let Some(panel) = panel.upgrade()
                 && !search.text().is_empty()
             {
+                // The keyboard goes along with the choice, as from the list.
+                panel.tools.take_focus();
                 panel.tools.choose_first();
             }
         });

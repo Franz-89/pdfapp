@@ -2,24 +2,29 @@
 //! down each scroll area is. Everything that happens becomes an [`Event`] for the app.
 
 mod cells;
+mod dragging;
+mod focus;
 mod keyboard;
 mod pointer;
 mod scrolling;
+mod sliding;
 
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
-use std::ops::Range;
 
-use super::app::{App, Event, Held};
+use super::app::{App, Event, Held, Sight};
 use super::element::{Content, Element, Id, Look, Role};
 use super::geometry::{Point, Size};
 use super::grid::Gap;
 use super::layout::metrics::Metrics;
 use super::layout::{Asks, Item, Measure, layout};
-use pointer::{Before, Drag};
+use dragging::Drag;
+use pointer::Before;
 
 pub use cells::How;
+pub use dragging::Carried;
 pub use scrolling::ScrollBar;
+pub use sliding::slider_track;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -50,7 +55,8 @@ pub enum Change {
     Selected(Id),
     /// Several things of a list or a grid at once.
     Selection(Id),
-    Progress(Id),
+    /// How far a progress is, or where a slider is.
+    Value(Id),
     Scrolled(Id),
 }
 
@@ -65,6 +71,9 @@ pub struct View {
     /// The keyboard has just gone somewhere by itself: see [`rested`](Self::rested).
     is_sudden: bool,
     has_jumped: bool,
+    /// A grid that has gone while it had the keyboard, such as when all of it is removed, and what
+    /// has the keyboard since then.
+    lost: Option<(Id, Id)>,
     /// What had the keyboard before a dialog took it.
     before_dialog: Option<Id>,
     /// The keyboard was used last, so the focus is drawn.
@@ -89,11 +98,14 @@ pub struct View {
     anchors: HashMap<Id, u32>,
     /// The numbers by which assistive programs know the elements: they stay the same.
     numbers: HashMap<Id, i32>,
+    last_number: i32,
     events: Vec<Event>,
     changes: Vec<Change>,
     redraw: bool,
     /// A grid has moved: other things of it can be seen now.
     is_stale: bool,
+    /// The point of a grid that stays where it is when the size of its things changes.
+    pivot: Option<Point>,
 }
 
 impl View {
@@ -104,11 +116,16 @@ impl View {
     /// Shows what the app wants now, in a window this large.
     pub fn show(&mut self, app: &dyn App, window: Size, measure: &mut dyn Measure) {
         self.metrics = measure.metrics();
+        let stands = self.stands();
         let scrolled = &mut self.scrolled;
         let asks = Asks {
             measure,
-            offset: &mut |id, most| {
+            offset: &mut |id, most, grid| {
                 let down = scrolled.entry(id.clone()).or_default();
+                let stand = stands.iter().find(|stand| stand.grid == *id);
+                if let (Some(stand), Some((grid, plan))) = (stand, grid) {
+                    *down = stand.offset(grid, plan).unwrap_or(*down);
+                }
                 *down = down.clamp(0.0, most);
                 *down
             },
@@ -145,120 +162,12 @@ impl View {
         self.redraw = true;
     }
 
-    /// What had the keyboard may be gone, or under a dialog.
-    fn keep_focus(&mut self, had_dialog: bool, old: Vec<Item>) {
-        let has_dialog = self.has_dialog();
-        if has_dialog && !had_dialog {
-            self.before_dialog = self.focus.clone();
-        }
-        if had_dialog
-            && !has_dialog
-            && let Some(before) = self.before_dialog.take()
-            && self.can_focus(&before)
-        {
-            self.jump(Some(before));
-            return;
-        }
-        let Some(focus) = self.focus.clone() else {
-            if has_dialog {
-                self.jump(self.first_place());
-            }
-            return;
-        };
-        if self.can_focus(&focus) || self.waits_with_focus(&focus) {
-            if let Some((_, at)) = self.place_in_grid(&focus) {
-                self.focus_at = at;
-            }
-            return;
-        }
-        let in_grid = focus.as_cell().and_then(|(grid, _)| {
-            let keys = &self.element(&grid)?.as_grid()?.keys;
-            let last = keys.len().checked_sub(1)?;
-            Some(Id::of_cell(&grid, keys.at(self.focus_at.min(last))?))
-        });
-        let next = in_grid
-            .filter(|id| self.can_focus(id))
-            .or_else(|| self.heir(&focus, old));
-        self.jump(next);
-    }
-
-    /// The keyboard goes somewhere without the person having said so.
-    fn jump(&mut self, to: Option<Id>) {
-        self.move_focus(to, self.by_keyboard);
-        (self.is_sudden, self.has_jumped) = (true, true);
-    }
-
-    /// Whether the keyboard has gone somewhere by itself since the last call. After a moment
-    /// the window calls [`rested`](Self::rested).
-    pub fn take_jump(&mut self) -> bool {
-        take(&mut self.has_jumped)
-    }
-
-    /// The person has had the time to see where the keyboard is now. Before, Enter and Space
-    /// were for what was there: pressed twice on "Start", they must not reach "Stop".
-    pub fn rested(&mut self) {
-        self.is_sudden = false;
-    }
-
-    /// Enter and Space would do something that the person has not seen yet.
-    pub fn is_sudden(&self) -> bool {
-        self.is_sudden
-    }
-
-    /// It has the keyboard and is disabled for a moment.
-    pub fn waits_with_focus(&self, id: &Id) -> bool {
-        self.focus.as_ref() == Some(id)
-            && self.item(id).is_some_and(|item| {
-                !item.is_covered && item.element().is_some_and(|element| element.is_patient)
-            })
-    }
-
-    /// Who gets the keyboard from an element that is gone or disabled: the next one in the same
-    /// list, or the one before; without a list, the one that the app has chosen for this, or
-    /// the one that took its place.
-    fn heir(&mut self, focus: &Id, old: Vec<Item>) -> Option<Id> {
-        let new = std::mem::replace(&mut self.items, old);
-        let index = self.index(focus);
-        let group = index.and_then(|index| self.group_of(index));
-        let near: Vec<Id> = group.map_or_else(Vec::new, |group| {
-            let ids = self.children(self.items[group].element().map(Element::id));
-            let at = ids.iter().position(|id| *id == focus).unwrap_or(0);
-            let (before, after) = ids.split_at(at);
-            let near = after.iter().chain(before.iter().rev());
-            near.map(|id| (*id).clone()).collect()
-        });
-        let stops = self.stops();
-        self.items = new;
-
-        if let Some(id) = near.into_iter().find(|id| self.can_focus(id)) {
-            return Some(id);
-        }
-        if let Some(id) = self.first_place() {
-            return Some(id);
-        }
-        let place = stops.iter().position(|id| id == focus).unwrap_or(0);
-        let now = self.stops();
-        now.get(place.min(now.len().saturating_sub(1))).cloned()
-    }
-
-    /// Where the app wants the keyboard when what had it is gone.
-    fn first_place(&self) -> Option<Id> {
-        let is_entrance = |item: &&Item| {
-            !item.is_covered && item.element().is_some_and(|element| element.is_entrance)
-        };
-        let id = self.items.iter().find(is_entrance)?.element()?.id();
-        if self.can_focus(id) {
-            return Some(id.clone());
-        }
-        self.entrance(self.index(id)?)
-    }
-
     fn number_elements(&mut self) {
         for element in self.items.iter().filter_map(Item::element) {
-            let is_cell = matches!(element.content(), Content::Cell(_));
+            let is_cell = element.as_sheet().is_some();
             if !is_cell && !self.numbers.contains_key(element.id()) {
-                let next = self.numbers.len() as i32 + 1;
-                self.numbers.insert(element.id().clone(), next);
+                self.last_number += 1;
+                self.numbers.insert(element.id().clone(), self.last_number);
             }
         }
     }
@@ -317,7 +226,10 @@ impl View {
                     self.changes.push(Change::Checked(id()));
                 }
                 (Content::Progress { done: a }, Content::Progress { done: b }) if a != b => {
-                    self.changes.push(Change::Progress(id()));
+                    self.changes.push(Change::Value(id()));
+                }
+                (Content::Slider(a), Content::Slider(b)) if a.value != b.value => {
+                    self.changes.push(Change::Value(id()));
                 }
                 _ => {}
             }
@@ -467,7 +379,7 @@ impl View {
                     .pressed
                     .as_ref()
                     .is_none_or(|(id, _)| id == element.id()),
-            pressed,
+            pressed: pressed || self.slides(id),
             focused: self.by_keyboard && self.focus.as_ref() == Some(id),
         }
     }
@@ -491,10 +403,12 @@ impl View {
         self.is_stale
     }
 
-    /// The things of each grid that can be seen, and the longest side of a sheet.
-    pub fn in_sight(&self) -> Vec<(Id, Range<usize>, f32)> {
-        let sights = self.items.iter().filter_map(|item| self.sight_of(item));
-        sights.collect()
+    /// What can be seen of each grid, on a screen with so many pixels in a point.
+    pub fn in_sight(&self, scale: f32) -> Vec<(Id, Sight)> {
+        let sights = self.items.iter();
+        sights
+            .filter_map(|item| self.sight_of(item, scale))
+            .collect()
     }
 
     // What is used.
@@ -539,5 +453,7 @@ fn repeated(items: &[Item]) -> Option<Id> {
 
 #[cfg(test)]
 mod grid_tests;
+#[cfg(test)]
+mod page_tests;
 #[cfg(test)]
 mod tests;

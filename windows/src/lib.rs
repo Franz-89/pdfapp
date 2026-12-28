@@ -34,7 +34,8 @@ pub fn start() -> std::process::ExitCode {
         }
     }
     // It is measured alone, also when there is a window already.
-    let is_measured = std::env::var_os("PDFAPP_MEASURE_LAUNCH").is_some();
+    let measures = ["PDFAPP_MEASURE_LAUNCH", "PDFAPP_MEASURE_PAGES"];
+    let is_measured = measures.iter().any(|name| std::env::var_os(name).is_some());
     let claim = if is_measured {
         Claim::First {
             mark: None,

@@ -19,6 +19,7 @@ use pdfapp_desk::{Changes, FileId, FileState, Stage};
 use pdfapp_linux::layout::Fit;
 
 use crate::cell::Cell;
+use crate::keyboard::holder;
 use crate::pages::PagesView;
 use crate::papers::Papers;
 use crate::session::Session;
@@ -280,7 +281,7 @@ impl DeskView {
             self.adding.refresh();
         }
         self.pages.update(changes);
-        self.show_what_there_is();
+        self.show_what_there_is(holder(&self.documents).is_some());
         if changes.contains(Changes::PREVIEWS) && !self.shows_pages() {
             let drawn = self.session.run(|desk| {
                 // A page that cannot be drawn stays a plain sheet.
@@ -314,7 +315,7 @@ impl DeskView {
                 to_select.into_iter().collect()
             };
             // Also from the button that invites to choose some files.
-            let has_focus = self.documents.focus_child().is_some();
+            let has_focus = holder(&self.documents).is_some();
             let same = |one: &(&FileId, &FileId)| one.0 == one.1;
             let start = before.iter().zip(&ids).take_while(same).count();
             let (left, new) = (&before[start..], &ids[start..]);
@@ -330,7 +331,7 @@ impl DeskView {
                 .collect();
             self.ids
                 .splice(start as u32, (left.len() - end) as u32, &new);
-            self.show_what_there_is();
+            self.show_what_there_is(has_focus);
             self.select(&selected, has_focus);
         }
     }
@@ -347,8 +348,9 @@ impl DeskView {
         self.session.read(|desk| desk.shows_pages())
     }
 
-    /// Turns to the pages, to the documents or to the invitation.
-    fn show_what_there_is(&self) {
+    /// Turns to the pages, to the documents or to the invitation. The keyboard goes along when one of
+    /// these had it.
+    fn show_what_there_is(&self, has_focus: bool) {
         let next = match (self.shows_pages(), self.ids.n_items()) {
             (true, _) => "pages",
             (false, 0) => "empty",
@@ -357,7 +359,6 @@ impl DeskView {
         if self.documents.visible_child_name().as_deref() == Some(next) {
             return;
         }
-        let has_focus = self.documents.focus_child().is_some();
         self.documents.set_visible_child_name(next);
         if has_focus && next == "empty" {
             self.focus_invitation();
@@ -378,13 +379,7 @@ impl DeskView {
             .set_selection(&chosen, &gtk::Bitset::new_range(0, count));
         // The keyboard goes with the documents.
         if has_focus && count > 0 {
-            let first = if chosen.is_empty() {
-                0
-            } else {
-                chosen.minimum()
-            };
-            self.grid
-                .scroll_to(first, gtk::ListScrollFlags::FOCUS, None);
+            self.focus_again(None);
         }
     }
 

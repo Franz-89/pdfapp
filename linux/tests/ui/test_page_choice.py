@@ -71,6 +71,23 @@ class Choice(Case):
         self.range_is(app, "option.extract.pages", "2-3, 6-7")
         self.assertQuiet(app)
 
+    def test_a_click_too_many_is_taken_back_and_the_file_stays(self):
+        app = self.choose("extract")
+        app.type(app.field("option.extract.pages"), "5, 1-2")
+        app.select_settles(1, 2, 5)
+        app.click_page(3)
+        self.range_is(app, "option.extract.pages", "3")
+        app.key("ctrl+z")
+        self.range_is(app, "option.extract.pages", "5, 1-2")
+        app.select_settles(1, 2, 5)
+        app.key("ctrl+z")
+        wait("nothing more to undo", lambda: not app.can_press("app.menu.undo"))
+        app.select_settles()
+        app.key("ctrl+z", "ctrl+shift+z", "ctrl+shift+z")
+        self.range_is(app, "option.extract.pages", "3")
+        self.assertEqual(len(app.pages()), 8)
+        self.assertQuiet(app)
+
     # ---------------------------------------------------------------------------- rotate
 
     def test_only_the_chosen_pages_turn(self):
@@ -110,6 +127,30 @@ class Choice(Case):
         self.range_is(app, "option.split.ranges", "1-6, 7-8")
         results = self.results(app, "split")
         self.assertEqual([len(pages) for pages in results.values()], [6, 2])
+
+    def test_a_stray_click_does_not_touch_the_parts(self):
+        app = self.choose("split")
+        app.type(app.field("option.split.ranges"), "1-2, 3-5")
+        app.select_settles(1, 2, 3, 4, 5)
+        app.click_page(7)
+        wait("the keyboard on the page", lambda: app.page_with_keyboard() == 7)
+        app.key("Left")
+        wait("the keyboard on the one before", lambda: app.page_with_keyboard() == 6)
+        x, y, _, _ = app.place(app.page(8))
+        pointer("mousemove", x + 170, y, "click", 1)
+        self.range_is(app, "option.split.ranges", "1-2, 3-5")
+        # The space adds the page and takes it away, and so does a click with Ctrl.
+        app.key("space")
+        self.range_is(app, "option.split.ranges", "1-2, 3-6")
+        app.key("space")
+        self.range_is(app, "option.split.ranges", "1-2, 3-5")
+        app.click_page(8, "ctrl")
+        self.range_is(app, "option.split.ranges", "1-2, 3-5, 8")
+        app.click_page(6, "shift")
+        self.range_is(app, "option.split.ranges", "6-8")
+        app.key("ctrl+z", "ctrl+z")
+        self.range_is(app, "option.split.ranges", "1-2, 3-5")
+        self.assertQuiet(app)
 
     def test_cutting_with_the_keyboard(self):
         app = self.choose("split")

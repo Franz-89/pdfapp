@@ -2,23 +2,27 @@
 
 use std::rc::Rc;
 
+use pdfapp_core::PageSize;
 use pdfapp_desk::{FileId, FileState, FileView, PreviewRequest, preview_pixels};
 
 use super::commands::Command;
 use super::{FILES, Home};
 use crate::ui::{
-    Align, ButtonKind, Cell, Grid, Icon, Id, Length, Mood, Node, Picture, Shared, Sheet, Slot,
-    Surface, Task, TextStyle,
+    Align, ButtonKind, Cell, Dragging, Grid, Icon, Id, Length, Mood, Node, Picture, Shared, Sheet,
+    Sheets, Slot, Surface, Task, TextStyle,
 };
 
 /// Of a page that is not known yet.
 const UPRIGHT: f32 = 1.414;
 
-/// How a file looks.
-pub fn sheet(file: &FileView, picture: Option<Shared>) -> Sheet {
-    let known = file
-        .size
-        .filter(|size| size.width > 0.0 && size.height > 0.0);
+/// A page with its picture, once there is one, or with a symbol.
+pub fn paper(
+    size: Option<PageSize>,
+    picture: Option<Shared>,
+    angle: u16,
+    symbol: Option<Icon>,
+) -> Sheet {
+    let known = size.filter(|size| size.width > 0.0 && size.height > 0.0);
     let drawn = picture.as_ref().map(|picture| &picture.0);
     let height_for_width = known
         .map(|size| size.height / size.width)
@@ -27,35 +31,50 @@ pub fn sheet(file: &FileView, picture: Option<Shared>) -> Sheet {
     Sheet {
         height_for_width: height_for_width.clamp(0.1, 10.0),
         // One that cannot be seen has no way up.
-        angle: known.map_or(0, |_| file.angle),
-        symbol: match file.state {
-            _ if picture.is_some() => None,
-            FileState::Locked => Some(Icon::Lock),
-            FileState::Failed => Some(Icon::Question),
-            FileState::Checking | FileState::Ready => None,
-        },
+        angle: known.map_or(0, |_| angle),
+        symbol: symbol.filter(|_| picture.is_none()),
         picture,
     }
 }
 
+/// How a file looks.
+pub fn sheet(file: &FileView, picture: Option<Shared>) -> Sheet {
+    let symbol = match file.state {
+        FileState::Locked => Some(Icon::Lock),
+        FileState::Failed => Some(Icon::Question),
+        FileState::Checking | FileState::Ready => None,
+    };
+    paper(file.size, picture, file.angle, symbol)
+}
+
 impl Home {
     pub(super) fn desk_view(&self) -> Node {
-        let content = if self.keys.is_empty() {
-            self.empty_desk()
+        let mut children = vec![self.header()];
+        if self.desk.shows_pages() {
+            children.extend([self.pages_view(), self.pages_bar()]);
+        } else if self.keys.is_empty() {
+            children.push(self.empty_desk());
         } else {
             let grid = Grid {
                 keys: Rc::clone(&self.keys),
                 selected: Rc::clone(&self.selected),
-                aspect: self.aspect,
-                side: None,
-                can_move: self.desk.can_order_files(),
+                sheets: Sheets::Fit {
+                    aspect: self.aspect,
+                },
+                dragging: if self.desk.can_order_files() {
+                    Dragging::Moves
+                } else {
+                    Dragging::Nothing
+                },
+                plain_selects: true,
             };
-            Node::grid(FILES, self.text("app.desk"), grid)
-        };
-        let body = Node::column(vec![self.header(), content])
+            children.push(Node::grid(FILES, self.text("app.desk"), grid));
+        }
+        let body = Node::column(children)
             .width(Length::Fill)
             .height(Length::Fill);
-        let layers = [self.drop_frame(), Some(body), self.toast_view()];
+        let passing = self.toast_view().or_else(|| self.adding_view());
+        let layers = [self.drop_frame(), Some(body), passing];
         let layers = Node::layers(layers.into_iter().flatten().collect());
         Node::group("desk", self.text("app.desk"), vec![layers])
             .width(Length::Fill)
@@ -76,6 +95,18 @@ impl Home {
             }));
         }
         let mut line = vec![Node::column(words).width(Length::Fill)];
+        if self.arranges() {
+            let buttons = [
+                ("desk.undo", Command::Undo, Icon::Undo),
+                ("desk.redo", Command::Redo, Icon::Redo),
+            ];
+            line.extend(buttons.map(|(id, command, icon)| {
+                // What it is about is in the tip: a name that changes at every turn is tiring.
+                Node::symbol(id, self.text(command.name_key()), icon)
+                    .tip(self.with_keys(&self.name_of(command), command))
+                    .enabled(self.can(command))
+            }));
+        }
         if !self.keys.is_empty() {
             let name = self.text("app.action.add-files");
             line.push(
@@ -164,16 +195,40 @@ impl Home {
     fn toast_view(&self) -> Option<Node> {
         let message = self.toast.as_ref()?;
         let text = Node::text("desk.toast", message.clone(), TextStyle::Body);
-        let toast = Node::line(vec![text])
+        Some(self.above_the_desk(vec![text]))
+    }
+
+    /// More files are on their way, and it takes long.
+    fn adding_view(&self) -> Option<Node> {
+        let is_empty = self.keys.is_empty() && !self.desk.shows_pages();
+        if is_empty || !self.desk.is_adding_slow() {
+            return None;
+        }
+        let words = self.text("app.adding");
+        let progress = Node::progress("desk.adding", words, None).width(Length::Fixed(90.0));
+        let cancel = self.text("app.action.cancel");
+        Some(self.above_the_desk(vec![
+            Node::text("desk.adding.words", words, TextStyle::Body),
+            progress,
+            Node::button("desk.stop-adding", cancel, ButtonKind::Secondary),
+        ]))
+    }
+
+    /// In a box over the lower part of the desk.
+    fn above_the_desk(&self, content: Vec<Node>) -> Node {
+        // Not over what is under the pages.
+        let below = if self.desk.shows_pages() { 60.0 } else { 20.0 };
+        let toast = Node::line(content)
+            .spacing(14.0)
+            .align(Align::Start, Align::Center)
             .padding([16.0, 10.0, 16.0, 10.0])
             .max_width(460.0)
             .on(Surface::Toast);
-        let toast = Node::column(vec![toast])
+        Node::column(vec![toast])
             .align(Align::End, Align::Center)
-            .padding([16.0, 16.0, 16.0, 20.0])
+            .padding([16.0, 16.0, 16.0, below])
             .width(Length::Fill)
-            .height(Length::Fill);
-        Some(toast)
+            .height(Length::Fill)
     }
 
     pub(super) fn preview_of(&self, key: u32) -> PreviewRequest {
@@ -247,7 +302,9 @@ impl Home {
     }
 
     pub(super) fn opened(&mut self, id: &Id) {
-        let Some((_, key)) = id.as_cell() else {
+        // The key of a page is not that of a file, and a page has nothing to open.
+        let cell = id.as_cell().filter(|(grid, _)| grid.as_str() == FILES);
+        let Some((_, key)) = cell else {
             return;
         };
         let Some(file) = self.desk.file(FileId(key)) else {
