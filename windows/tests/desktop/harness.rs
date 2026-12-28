@@ -116,6 +116,10 @@ impl Desktop {
         self.of(process, habits)
     }
 
+    pub fn adopt(&self, process: Child) -> App<'_> {
+        self.of(process, tempfile::tempdir().unwrap())
+    }
+
     /// The app of a program that was started, when its window is there.
     fn of(&self, process: Child, habits: TempDir) -> App<'_> {
         // Before waiting: if it is in vain the program is stopped.
@@ -167,12 +171,12 @@ fn errors_file() -> PathBuf {
     Path::new(PICTURES).join("app-errors.txt")
 }
 
-fn errors() -> String {
+pub fn errors() -> String {
     std::fs::read_to_string(errors_file()).unwrap_or_default()
 }
 
 /// The app as a new person has it: with habits of its own.
-fn command(habits: &TempDir) -> Command {
+pub fn command(habits: &TempDir) -> Command {
     let mut command = Command::new(PROGRAM);
     command.env("APPDATA", habits.path());
     command.env("PDFAPP_WORKER", worker());
@@ -402,6 +406,29 @@ impl App<'_> {
 
     pub fn process(&self) -> u32 {
         self.process.id()
+    }
+
+    // For the trials of the review.
+
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
+    pub fn has_ended(&mut self) -> Option<std::process::ExitStatus> {
+        self.process.try_wait().unwrap()
+    }
+
+    pub fn spawn_again(&self, args: &[&Path]) -> Child {
+        command(&self.habits).args(args).spawn().unwrap()
+    }
+
+    pub fn stop_by_force(&mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+    }
+
+    pub fn wait_end_status(mut self) -> std::process::ExitStatus {
+        wait("the end of the app", || self.process.try_wait().unwrap())
     }
 
     /// The window answers within a moment: nobody is waiting on its thread.

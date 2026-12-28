@@ -159,6 +159,10 @@ impl Window {
         self.view.element(&id.into())
     }
 
+    pub fn view_pointer(&self) -> crate::ui::Point {
+        self.view.carried().map(|(_, _, at)| at).unwrap()
+    }
+
     pub fn has(&self, id: &str) -> bool {
         self.element(id).is_some()
     }

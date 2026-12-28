@@ -444,3 +444,111 @@ fn a_password_that_is_not_needed_is_ignored() {
     let error = Renderer::new().render(&input, 0, 10).unwrap_err();
     assert_eq!(error.code, ErrorCode::WrongPassword);
 }
+
+/// Trials of the review.
+mod review {
+    use super::*;
+    use pdfapp_core::protocol::RunRequest;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn run(tool: ToolId, file: &InputFile, folder: &std::path::Path) -> String {
+        let _ = std::fs::remove_dir_all(folder);
+        std::fs::create_dir(folder).unwrap();
+        let request = RunRequest {
+            tool,
+            inputs: vec![file.clone()],
+            options: Options::new().validated(tool.spec()).unwrap(),
+            pages: None,
+            temp_dir: folder.to_owned(),
+            temp_prefix: "0-".into(),
+        };
+        match pdfapp_engine::run(&request, &mut |_, _| {}) {
+            Ok(made) => {
+                let new = InputFile::new(made.files[0].temp.clone());
+                let pages = inspect(&new).map(|info| (info.page_count(), info.encrypted));
+                format!("{pages:?}, notices {:?}", made.notices)
+            }
+            Err(error) => format!("{:?}", error.code),
+        }
+    }
+
+    struct Over<'a>(&'a AtomicBool);
+
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Another program writes the file again and again while it is used.
+    #[test]
+    fn review_a_file_being_written() {
+        let whole = numbered(60);
+        let mut counts = std::collections::BTreeMap::<String, u32>::new();
+        for how in ["cut", "grow"] {
+            let bench = Bench::new();
+            let results = tempfile::tempdir().unwrap();
+            let path = bench.file("a.pdf", &whole).path;
+            let mut how_open = std::fs::OpenOptions::new();
+            let mut held = how_open.read(true).write(true).open(&path).unwrap();
+            let is_over = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let _over = Over(&is_over);
+                scope.spawn(|| {
+                    let pause = std::time::Duration::from_millis(2);
+                    while !is_over.load(Ordering::Relaxed) {
+                        let third = whole.len() / 3;
+                        let part = if how == "cut" { third * 2 } else { third };
+                        held.set_len(part as u64).unwrap();
+                        std::thread::sleep(pause);
+                        held.seek(SeekFrom::Start(part as u64)).unwrap();
+                        held.write_all(&whole[part..]).unwrap();
+                        std::thread::sleep(pause);
+                    }
+                });
+                for _ in 0..200 {
+                    let file = InputFile::new(path.clone());
+                    let what = run(ToolId::Rotate, &file, &results.path().join("x"));
+                    *counts.entry(format!("{how}: {what}")).or_default() += 1;
+                }
+            });
+        }
+        panic!("REVIEW {counts:#?}");
+    }
+
+    #[test]
+    fn review_unlocking_a_file_that_is_open_elsewhere() {
+        let mut said = Vec::new();
+        for (name, content, password) in [
+            ("no password", numbered(3), None),
+            (
+                "right",
+                encrypt(&numbered(3), "secret", "owner", Permissions::All),
+                Some("secret"),
+            ),
+            (
+                "wrong",
+                encrypt(&numbered(3), "secret", "owner", Permissions::All),
+                Some("no"),
+            ),
+            (
+                "only the owner has one",
+                encrypt(&numbered(3), "", "owner", Permissions::All),
+                None,
+            ),
+        ] {
+            for is_held in [false, true] {
+                let bench = Bench::new();
+                let results = tempfile::tempdir().unwrap();
+                let mut file = bench.file("a.pdf", &content);
+                file.password = password.map(pdfapp_core::Secret::new);
+                let mut how = std::fs::OpenOptions::new();
+                let _held = is_held.then(|| how.read(true).write(true).open(&file.path).unwrap());
+                let what = run(ToolId::Unlock, &file, &results.path().join("x"));
+                said.push(format!("{name}, held {is_held}: {what}"));
+            }
+        }
+        panic!("REVIEW {said:#?}");
+    }
+}
