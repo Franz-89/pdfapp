@@ -81,7 +81,15 @@ impl Desktop {
     }
 
     pub fn start(&self, args: &[&str]) -> App<'_> {
-        let mut process = Command::new(PROGRAM).args(args).spawn().unwrap();
+        self.start_with(args, &[])
+    }
+
+    pub fn start_with(&self, args: &[&str], env: &[(&str, &str)]) -> App<'_> {
+        let mut process = Command::new(PROGRAM)
+            .args(args)
+            .envs(env.iter().copied())
+            .spawn()
+            .unwrap();
         let window = wait("the window", || {
             if let Some(status) = process.try_wait().unwrap() {
                 panic!("the app ended at once: {status}");
@@ -157,12 +165,18 @@ fn in_front() -> String {
 
 pub struct App<'a> {
     desktop: &'a Desktop,
-    process: Child,
+    pub process: Child,
     window: HWND,
 }
 
 impl App<'_> {
-    fn root(&self) -> IUIAutomationElement {
+    pub fn handle(&self) -> HWND {
+        self.window
+    }
+    pub fn process(&self) -> u32 {
+        self.process.id()
+    }
+    pub fn root(&self) -> IUIAutomationElement {
         unsafe { self.desktop.automation.ElementFromHandle(self.window) }.unwrap()
     }
 
@@ -291,7 +305,7 @@ impl App<'_> {
     // The keyboard and the mouse, as if a person used them.
 
     /// What is typed goes to the window in front: it must be ours.
-    fn come_to_front(&self) {
+    pub fn come_to_front(&self) {
         wait("our window in front", || self.is_in_front().then_some(()));
     }
 
@@ -349,7 +363,7 @@ impl App<'_> {
         send(&[mouse(0, 0, steps * 120, MOUSEEVENTF_WHEEL)]);
     }
 
-    fn point_at(&self, on: &Found) {
+    pub fn point_at(&self, on: &Found) {
         self.come_to_front();
         let place = on.place();
         let (x, y) = (
@@ -455,7 +469,7 @@ fn print(window: HWND, place: RECT, only_client: u32) -> Image {
     })
 }
 
-fn key(which: VIRTUAL_KEY, unit: u16, is_up: bool) -> INPUT {
+pub fn key(which: VIRTUAL_KEY, unit: u16, is_up: bool) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if unit != 0 {
         flags |= KEYEVENTF_UNICODE;
@@ -491,21 +505,21 @@ fn mouse(x: i32, y: i32, wheel: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn send(inputs: &[INPUT]) {
+pub fn send(inputs: &[INPUT]) {
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     assert_eq!(sent as usize, inputs.len(), "the desktop refuses the keys");
 }
 
 /// An element, as a screen reader has it.
-pub struct Found(IUIAutomationElement);
+pub struct Found(pub IUIAutomationElement);
 
 impl Found {
-    fn pattern<T: Interface>(&self, pattern: UIA_PATTERN_ID) -> T {
+    pub fn pattern<T: Interface>(&self, pattern: UIA_PATTERN_ID) -> T {
         unsafe { self.0.GetCurrentPatternAs(pattern) }
             .unwrap_or_else(|error| panic!("pattern {}: {error}", pattern.0))
     }
 
-    fn place(&self) -> RECT {
+    pub fn place(&self) -> RECT {
         unsafe { self.0.CurrentBoundingRectangle() }.unwrap()
     }
 

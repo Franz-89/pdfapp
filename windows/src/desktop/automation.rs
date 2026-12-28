@@ -58,6 +58,7 @@ impl Root {
 
 impl IRawElementProviderSimple_Impl for Root_Impl {
     fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        super::trial::called();
         Ok(OPTIONS)
     }
 
@@ -195,6 +196,7 @@ fn simple(shell: &Window, id: &Id) -> IRawElementProviderSimple {
 impl Fragment {
     /// Reads something of the element, while it is in the window.
     fn read<T>(&self, get: impl FnOnce(&View, &Element) -> T) -> Result<T> {
+        super::trial::called();
         let Some(shell) = self.shell.upgrade() else {
             return gone();
         };
@@ -206,6 +208,7 @@ impl Fragment {
     }
 
     fn shell(&self) -> Result<std::rc::Rc<Shell>> {
+        super::trial::called();
         self.shell.upgrade().map_or_else(gone, Ok)
     }
 

@@ -9,6 +9,7 @@
 
 mod harness;
 mod screen;
+mod trial;
 
 use pdfapp_core::{Lang, texts};
 use pdfapp_windows::ui::palette::{Color, DARK, LIGHT};

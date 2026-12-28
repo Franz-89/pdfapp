@@ -770,3 +770,6 @@ fn repeated(items: &[Item]) -> Option<Id> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod trial;

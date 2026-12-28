@@ -35,6 +35,7 @@ unsafe_op_in_unsafe_fn = "deny"
 all = "warn"
 
 [profile.dev]
+opt-level = 2
 # Enough for file and line in a panic, a fraction of the disk space.
 debug = "line-tables-only"
 

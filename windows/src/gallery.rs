@@ -18,6 +18,9 @@ pub struct Gallery {
     typed: String,
     done: f32,
     page: Option<usize>,
+    submits: usize,
+    upper: String,
+    picks: usize,
 }
 
 impl Gallery {
@@ -30,6 +33,9 @@ impl Gallery {
             typed: String::new(),
             done: 0.2,
             page: None,
+            submits: 0,
+            upper: String::new(),
+            picks: 0,
         }
     }
 
@@ -92,7 +98,19 @@ impl Gallery {
                 .width(Length::Fixed(COLUMN * 1.5))
         };
         let sample = self.text("app.empty.any");
+        let swap = if self.checked {
+            Node::edit("trial.swap", "Swap", "shown").hint("shown hint")
+        } else {
+            Node::password("trial.swap", "Swap").hint("secret hint")
+        };
         Node::column(vec![
+            Node::text("trial.submits", format!("submits {} picks {} tool {}", self.submits, self.picks, self.tool), TextStyle::Body),
+            Node::edit("trial.upper", "Upper", self.upper.clone()).width(Length::Fixed(300.0)),
+            swap.width(Length::Fixed(300.0)),
+            Node::row("trial.long", format!("Relazione {} finale.pdf", "lunghissima ".repeat(30))).detail("12 pagine"),
+            Node::row("trial.rtl", "\u{5d7}\u{5d5}\u{5d6}\u{5d4} 2026 \u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629}.pdf"),
+            Node::row("trial.emoji", "\u{1f600} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} vacanze \u{1f1ee}\u{1f1f9}.pdf"),
+            Node::button("trial.button", "Scegli i documenti da unire e poi salva il risultato in una cartella diversa da quella di partenza", ButtonKind::Primary).width(Length::Fixed(300.0)),
             Node::text("sample.subtitle", sample, TextStyle::Subtitle),
             Node::text("sample.strong", sample, TextStyle::Strong),
             Node::text("sample.body", sample, TextStyle::Body),
@@ -146,9 +164,18 @@ impl Gallery {
             ToolId::Protect,
         ];
         let tools = tools.map(|tool| texts::tool_name(self.lang, tool).to_owned());
-        let pages = (0..40).map(|page| {
+        let rows = std::env::var("PDFAPP_TRIAL_ROWS")
+            .ok()
+            .and_then(|n| n.parse().ok());
+        let pages = (0..rows.unwrap_or(40)).map(|page: usize| {
             let label = texts::format(self.lang, "app.pages.label", &[&(page + 1).to_string()]);
-            Node::row(format!("live.page.{page}"), label).selected(self.page == Some(page))
+            let row =
+                Node::row(format!("live.page.{page}"), label).selected(self.page == Some(page));
+            if rows.is_some() {
+                row.detail(format!("{page} KB"))
+            } else {
+                row
+            }
         });
         let pages_name = self.text("app.group.pages");
         // Something that comes and goes.
@@ -234,7 +261,14 @@ impl App for Gallery {
                 self.page = number(id.as_str());
             }
             Event::Edited(id, text) if id.as_str() == "live.edit" => self.typed = text,
-            Event::Picked(id, index) if id.as_str() == "live.combo" => self.tool = index,
+            Event::Picked(id, index) if id.as_str() == "live.combo" => {
+                self.tool = index;
+                self.picks += 1;
+            }
+            Event::Submitted(_) => self.submits += 1,
+            Event::Edited(id, text) if id.as_str() == "trial.upper" => {
+                self.upper = text.to_uppercase();
+            }
             _ => {}
         }
     }

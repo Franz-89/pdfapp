@@ -8,6 +8,7 @@ mod automation;
 mod native;
 mod painter;
 mod system;
+pub mod trial;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::{Rc, Weak};
@@ -57,7 +58,9 @@ pub fn run(app: Box<dyn App>) -> Result<()> {
         // UI Automation and the file dialogs need it.
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         system::follow_dark_menus();
+        trial::start();
         let result = Shell::open(app, launch).and_then(|shell| shell.answer_until_closed());
+        trial::end();
         CoUninitialize();
         result
     }
@@ -263,11 +266,13 @@ impl Shell {
             return;
         };
         let room = size(pixels.width / self.scale(), pixels.height / self.scale());
+        let started = std::time::Instant::now();
         {
             let app = self.app.borrow();
             let mut painter = self.painter.borrow_mut();
             self.view.borrow_mut().show(&**app, room, &mut *painter);
         }
+        trial::time("show", started);
         let title = self.app.borrow().title();
         if *self.title.borrow() != title {
             // SAFETY: Windows copies the text.
@@ -280,8 +285,10 @@ impl Shell {
     }
 
     fn apply(&self) {
+        let started = std::time::Instant::now();
         self.arrange_natives();
         self.place_keyboard();
+        trial::time("natives", started);
         let changes = self.view.borrow_mut().take_changes();
         if !changes.is_empty() {
             automation::announce(&self.this, &changes);
@@ -405,6 +412,7 @@ impl Shell {
     // Drawing.
 
     fn paint(&self) {
+        let started = std::time::Instant::now();
         let mut paint = PAINTSTRUCT::default();
         // SAFETY: BeginPaint has its EndPaint.
         unsafe { BeginPaint(self.window(), &mut paint) };
@@ -424,6 +432,7 @@ impl Shell {
             }
             None => Ok(()),
         };
+        trial::time("paint", started);
         // SAFETY: as above.
         unsafe {
             let _ = EndPaint(self.window(), &paint);
