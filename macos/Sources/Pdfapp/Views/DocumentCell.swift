@@ -15,6 +15,14 @@ final class DocumentCell: NSCollectionViewItem {
         didSet { cell.isSelected = isSelected || highlightState == .forSelection }
     }
 
+    /// The sheet alone: the standard picture would leave out what is drawn by layers.
+    override var draggingImageComponents: [NSDraggingImageComponent] {
+        let component = NSDraggingImageComponent(key: .icon)
+        component.contents = cell.page.picture()
+        component.frame = view.convert(cell.page.sheetFrame, from: cell.page)
+        return [component]
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         cell.reset()
@@ -38,7 +46,7 @@ final class DocumentCellView: NSView {
         var actions: [NSAccessibilityCustomAction] = []
     }
 
-    private let page = PageView()
+    let page = PageView()
     private let name = NSTextField(labelWithString: "")
     private let caption = NSTextField(wrappingLabelWithString: "")
     private let number = NumberBadge()
@@ -50,7 +58,7 @@ final class DocumentCellView: NSView {
 
     private var content: Content?
     private var loading: Operation?
-    private var loaded: (id: UUID, pixels: UInt32)?
+    private var loaded: (id: UUID, version: Int, pixels: UInt32)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -167,8 +175,8 @@ final class DocumentCellView: NSView {
         guard let item = content?.item, item.firstPage != nil else { return }
         let length = max(bounds.width, bounds.height - DeskGrid.captionHeight) * (window?.backingScaleFactor ?? 2)
         let pixels = Thumbnails.pixels(for: length)
-        guard bounds.width > 1, loaded?.id != item.id || loaded?.pixels != pixels else { return }
-        loaded = (item.id, pixels)
+        guard bounds.width > 1, loaded?.id != item.id || loaded?.version != item.version || loaded?.pixels != pixels else { return }
+        loaded = (item.id, item.version, pixels)
         loading?.cancel()
         loading = thumbnails.image(of: item, length: length) { [weak self] image in
             guard let self, self.content?.item.id == item.id else { return }

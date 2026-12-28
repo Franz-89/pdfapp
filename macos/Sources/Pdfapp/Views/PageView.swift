@@ -5,9 +5,10 @@ import PdfappCore
 final class PageView: NSView {
     private let sheet = CALayer()
     private let symbol = CALayer()
+    private let ring = CALayer()
     private var symbolName: String?
 
-    var image: NSImage? { didSet { needsLayout = true } }
+    var image: CGImage? { didSet { needsLayout = true } }
     /// Of the page, to have the right shape before the image is ready. A4 when it is not known.
     var pageSize: CGSize? { didSet { if pageSize != oldValue { needsLayout = true } } }
     /// Clockwise degrees: shows the effect of a rotation before doing it.
@@ -24,6 +25,10 @@ final class PageView: NSView {
         sheet.shadowRadius = 5
         sheet.borderWidth = 0.5
         layer?.addSublayer(sheet)
+        ring.borderWidth = 3
+        ring.cornerRadius = 5
+        ring.isHidden = true
+        layer?.addSublayer(ring)
         symbol.contentsGravity = .center
         layer?.addSublayer(symbol)
         setAccessibilityElement(false)
@@ -32,6 +37,35 @@ final class PageView: NSView {
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     override var wantsUpdateLayer: Bool { true }
+
+    /// A frame around the sheet.
+    var isRinged = false {
+        didSet {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.isHidden = !isRinged
+            CATransaction.commit()
+        }
+    }
+
+    /// The sheet as a picture, to drag it.
+    func picture() -> NSImage {
+        let size = sheet.frame.size
+        return NSImage(size: size, flipped: false) { [sheet, image] _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.translateBy(x: size.width / 2, y: size.height / 2)
+            context.concatenate(CATransform3DGetAffineTransform(sheet.transform))
+            let rect = CGRect(
+                x: -sheet.bounds.width / 2, y: -sheet.bounds.height / 2, width: sheet.bounds.width,
+                height: sheet.bounds.height)
+            context.setFillColor(.white)
+            context.fill(rect)
+            if let image { context.draw(image, in: rect) }
+            context.setStrokeColor(CGColor(gray: 0, alpha: 0.2))
+            context.stroke(rect.insetBy(dx: 0.25, dy: 0.25), width: 0.5)
+            return true
+        }
+    }
 
     /// The place of the sheet, after its rotation.
     var sheetFrame: CGRect { sheet.frame }
@@ -60,6 +94,7 @@ final class PageView: NSView {
         let picture = symbolName.flatMap {
             NSImage(systemSymbolName: $0, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
         }
+        ring.borderColor = NSColor.controlAccentColor.cgColor
         symbol.contentsScale = window?.backingScaleFactor ?? 2
         symbol.contents = picture?.layerContents(forContentsScale: symbol.contentsScale)
     }
@@ -87,6 +122,10 @@ final class PageView: NSView {
         sheet.shadowPath = CGPath(rect: sheet.bounds, transform: nil)
         sheet.contentsScale = window?.backingScaleFactor ?? 2
         sheet.contents = image
+        ring.frame = CGRect(
+            x: sheet.position.x - shown.width * scale / 2, y: sheet.position.y - shown.height * scale / 2,
+            width: shown.width * scale, height: shown.height * scale
+        ).insetBy(dx: -5, dy: -5)
         symbol.bounds = CGRect(x: 0, y: 0, width: 60, height: 60)
         symbol.position = sheet.position
         CATransaction.commit()

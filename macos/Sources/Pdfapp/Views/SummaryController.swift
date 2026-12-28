@@ -64,13 +64,13 @@ final class SummaryController: PanelPageController {
 
     private func showProblems() {
         // Ten are enough to understand: the others are marked on the desk.
-        for problem in summary.problems.prefix(10) {
+        for problem in summary.told.prefix(10) {
             body.addFullWidth(
                 NoteView(
                     symbol: "exclamationmark.triangle.fill", color: .systemOrange, title: problem.file,
                     message: problem.message))
         }
-        let others = summary.problems.count - 10
+        let others = summary.told.count - 10
         if others > 0 {
             body.addFullWidth(
                 Label(counted("app.result.more-problems", others), font: .caption, color: .secondaryLabelColor))

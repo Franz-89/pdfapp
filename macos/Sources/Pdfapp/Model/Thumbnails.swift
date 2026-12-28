@@ -7,7 +7,7 @@ import PdfappCore
 final class Thumbnails {
     private let service: PdfService
     private let executor: Executor
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache = NSCache<NSString, CGImage>()
 
     init(service: PdfService, executor: Executor) {
         self.service = service
@@ -17,17 +17,19 @@ final class Thumbnails {
 
     /// The sizes in which pages are drawn: rounding up means that resizing the window does not draw them
     /// again at every step.
+    nonisolated static let sizes: [UInt32] = [256, 384, 512, 768, 1024, 1536]
+
     nonisolated static func pixels(for length: CGFloat) -> UInt32 {
-        [256, 512, 1024].first { CGFloat($0) >= length } ?? 1536
+        sizes.first { CGFloat($0) >= length } ?? sizes.last!
     }
 
     /// The image, at once if it is ready. Otherwise `done` is called later, unless the operation returned is
     /// cancelled before.
     func image(
-        of item: DocumentItem, length: CGFloat, done: @escaping @MainActor (NSImage) -> Void
+        of item: DocumentItem, length: CGFloat, done: @escaping @MainActor (CGImage) -> Void
     ) -> Operation? {
         let pixels = Self.pixels(for: length)
-        let key = "\(item.id) \(pixels)" as NSString
+        let key = "\(item.id) \(item.version) \(pixels)" as NSString
         if let ready = cache.object(forKey: key) {
             done(ready)
             return nil
@@ -39,13 +41,12 @@ final class Thumbnails {
                 : Self.page(try service.render(source, page: 0, maxPixels: pixels))
         }) { [cache] result in
             guard case .success(let image?) = result else { return }
-            let ready = NSImage(cgImage: image, size: .zero)
-            cache.setObject(ready, forKey: key, cost: image.bytesPerRow * image.height)
-            done(ready)
+            cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+            done(image)
         }
     }
 
-    nonisolated private static func page(_ bitmap: Bitmap) -> CGImage? {
+    nonisolated static func page(_ bitmap: Bitmap) -> CGImage? {
         guard let data = CGDataProvider(data: bitmap.rgba as CFData) else { return nil }
         return CGImage(
             width: Int(bitmap.width), height: Int(bitmap.height), bitsPerComponent: 8, bitsPerPixel: 32,
@@ -54,7 +55,7 @@ final class Thumbnails {
             decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    nonisolated private static func photo(at url: URL, pixels: UInt32) -> CGImage? {
+    nonisolated static func photo(at url: URL, pixels: UInt32) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

@@ -9,9 +9,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 {
     let workspace: Workspace
     private let desk: DeskController
+    private let grid: PageGridController
     private let area: WorkAreaController
     private let panel: PanelController
     private let drop = DropHandler()
+    private let typing = UndoManager()
     private let search = NSSearchToolbarItem(itemIdentifier: .searchTools)
     private let add = NSToolbarItem(itemIdentifier: .addFiles)
     var onClose: ((MainWindowController) -> Void)?
@@ -21,8 +23,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     init(workspace: Workspace, thumbnails: Thumbnails) {
         self.workspace = workspace
         desk = DeskController(workspace: workspace, thumbnails: thumbnails, drop: drop)
-        area = WorkAreaController(workspace: workspace, desk: desk)
-        panel = PanelController(workspace: workspace, drop: drop)
+        grid = PageGridController(workspace: workspace, drop: drop)
+        area = WorkAreaController(workspace: workspace, desk: desk, grid: grid)
+        panel = PanelController(workspace: workspace, drop: drop, grid: grid)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
@@ -69,6 +72,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         desk.onChooseFiles = { [weak self] in self?.addFiles(nil) }
         desk.onUnlock = { [weak self] in self?.askPassword(of: $0) { _ in } }
+        grid.onAddFiles = { [weak self] in self?.addFiles(nil) }
+        workspace.onLocked = { [weak self] item, done in
+            guard let self, self.window?.attachedSheet == nil else { return done(false) }
+            self.askPassword(of: item) { done($0) }
+        }
         panel.onUnlock = { [weak self] in self?.askMissingPasswords {} }
         panel.onStart = { [weak self] in self?.start(nil) }
         window.initialFirstResponder = panel.firstFocus
@@ -81,7 +89,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Title and toolbar
 
     private func update(_ change: Workspace.Change) {
-        guard let window, !change.isDisjoint(with: [.stage, .files, .details]) else { return }
+        guard let window, !change.isDisjoint(with: [.stage, .files, .details, .pages]) else { return }
         showTitle(in: window)
         search.searchField.isEnabled = workspace.stage != .running
         add.isEnabled = workspace.stage != .running
@@ -93,6 +101,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The title says what is on the desk: the name of the tool is already in the panel.
     private func showTitle(in window: NSWindow) {
+        if let editor = workspace.pageEditor {
+            window.title = counted("app.files", Set(editor.pages.map(\.source)).count)
+            window.subtitle = counted("app.pages", editor.pages.count)
+            return
+        }
         let files = workspace.shown
         window.title = files.isEmpty ? appName() : counted("app.files", files.count)
         let pages = files.compactMap(\.pageCount)
@@ -162,11 +175,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         picker.allowsMultipleSelection = true
         picker.canChooseDirectories = true
         var types: [UTType] = []
-        if workspace.stage != .options || workspace.tool?.acceptsPdf ?? true { types.append(.pdf) }
-        if workspace.stage != .options || workspace.tool?.acceptsImages ?? true { types += [.jpeg, .png] }
+        let isAny = workspace.stage != .options || workspace.pageEditor != nil
+        if isAny || workspace.tool?.acceptsPdf ?? true { types.append(.pdf) }
+        if isAny || workspace.tool?.acceptsImages ?? true { types += [.jpeg, .png, .heic, .heif] }
+        let position = grid.insertPosition
         picker.allowedContentTypes = types
         picker.beginSheetModal(for: window) { [weak self] answer in
-            if answer == .OK { self?.workspace.add(picker.urls) }
+            if answer == .OK { self?.workspace.add(picker.urls, at: position) }
         }
     }
 
@@ -185,11 +200,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         workspace.choose(tool)
     }
 
+    /// The pages, when they are what is on the left.
+    private var pages: PageGridController? { area.isShowingPages ? grid : nil }
+
+    @objc func rotatePagesLeft(_ sender: Any?) { pages?.perform(.rotateLeft) }
+    @objc func rotatePagesRight(_ sender: Any?) { pages?.perform(.rotateRight) }
+    @objc func duplicatePages(_ sender: Any?) { pages?.perform(.duplicate) }
+    @objc func insertPages(_ sender: Any?) { pages?.perform(.insert) }
+    @objc func resetPages(_ sender: Any?) { pages?.perform(.reset) }
+    @objc func dividePages(_ sender: Any?) { pages?.perform(.divide) }
+    @objc func zoomIn(_ sender: Any?) { pages?.zoom(by: 1.25) }
+    @objc func zoomOut(_ sender: Any?) { pages?.zoom(by: 0.8) }
+
     @objc func openDocuments(_ sender: Any?) { desk.openTarget() }
     @objc func revealDocuments(_ sender: Any?) { desk.revealTarget() }
-    @objc func moveEarlier(_ sender: Any?) { desk.shiftSelection(by: -1) }
-    @objc func moveLater(_ sender: Any?) { desk.shiftSelection(by: 1) }
-    @objc func delete(_ sender: Any?) { desk.removeSelection() }
+    @objc func moveEarlier(_ sender: Any?) {
+        if let pages { pages.perform(.earlier) } else { desk.shiftSelection(by: -1) }
+    }
+
+    @objc func moveLater(_ sender: Any?) {
+        if let pages { pages.perform(.later) } else { desk.shiftSelection(by: 1) }
+    }
+
+    @objc func delete(_ sender: Any?) { if let pages { pages.perform(.delete) } else { desk.removeSelection() } }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
@@ -202,8 +235,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.state = item.representedObject as? String == workspace.tool?.id ? .on : .off
             return workspace.stage == .tools || workspace.stage == .options
         case #selector(openDocuments), #selector(revealDocuments): return !desk.target.isEmpty
-        case #selector(moveEarlier), #selector(moveLater): return desk.canShift
-        case #selector(delete(_:)): return desk.canRemove
+        case #selector(moveEarlier), #selector(moveLater): return pages?.can(.earlier) ?? desk.canShift
+        case #selector(delete(_:)): return pages?.can(.delete) ?? desk.canRemove
+        case #selector(rotatePagesLeft), #selector(rotatePagesRight): return pages?.can(.rotateLeft) ?? false
+        case #selector(duplicatePages): return pages?.can(.duplicate) ?? false
+        case #selector(insertPages): return pages?.can(.insert) ?? false
+        case #selector(resetPages): return pages?.can(.reset) ?? false
+        case #selector(dividePages): return pages?.can(.divide) ?? false
+        case #selector(zoomIn), #selector(zoomOut): return pages != nil
         default: return true
         }
     }
@@ -258,7 +297,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { workspace.undo }
+    /// The pages have their own list of what can be undone, and none of it during a job.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        // What is typed has its own: a text field registers its changes in its own way.
+        if window.firstResponder is NSText { return typing }
+        return workspace.stage == .options ? workspace.pageEditor?.undo ?? workspace.undo : workspace.undo
+    }
 
     func windowWillClose(_ notification: Notification) {
         workspace.close()
@@ -271,43 +315,45 @@ extension NSToolbarItem.Identifier {
     static let searchTools = NSToolbarItem.Identifier("search-tools")
 }
 
-/// What is on the left: the documents, or the view of a tool that works on their single pages.
+/// What is on the left: the documents, or the pages of the one a tool is working on.
 @MainActor
 final class WorkAreaController: NSViewController {
     private let workspace: Workspace
     private let desk: DeskController
+    private let grid: PageGridController
     private var shown: NSViewController?
 
-    init(workspace: Workspace, desk: DeskController) {
+    init(workspace: Workspace, desk: DeskController, grid: PageGridController) {
         self.workspace = workspace
         self.desk = desk
+        self.grid = grid
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
-    /// The view that takes the place of the documents while the options of this tool are shown. The page grid
-    /// of "organize" goes here: it writes its pages with `workspace.form?.set("pages", .pages(...))`, and the
-    /// panel, the button and the job need nothing else. Until then the pages are typed in the panel.
-    private func pageView(for tool: Tool) -> NSViewController? {
-        nil
-    }
+    var isShowingPages: Bool { shown === grid }
 
     override func loadView() {
         view = NSView()
-        workspace.observe { [weak self] in if $0.contains(.stage) { self?.update() } }
+        workspace.observe { [weak self] in
+            if !$0.isDisjoint(with: [.stage, .files, .details, .options]) { self?.update() }
+        }
         update()
     }
 
     private func update() {
-        let pages = workspace.stage == .options ? workspace.tool.flatMap(pageView) : nil
-        let next = pages ?? desk
+        let hasPages = workspace.pageEditor != nil || workspace.pageChooser != nil
+        let next: NSViewController = hasPages ? grid : desk
         guard next !== shown else { return }
+        let window = view.window
         shown?.view.removeFromSuperview()
         shown?.removeFromParent()
         shown = next
         addChild(next)
         next.view.fill(view)
+        // Putting a document together is done on the pages: the arrows work at once.
+        if workspace.pageEditor != nil { window?.makeFirstResponder(grid.firstResponder) }
     }
 }
 
@@ -316,6 +362,7 @@ final class WorkAreaController: NSViewController {
         func rehearsePassword() { workspace.lockedFiles.first.map { askPassword(of: $0) { _ in } } }
         func rehearseOptions() { panel.rehearseOptions() }
         func rehearseDrop() { drop.show(true) }
+        var rehearsedGrid: PageGridController { grid }
 
         func rehearseSearch(_ word: String) {
             search.beginSearchInteraction()

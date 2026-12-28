@@ -48,6 +48,14 @@ fn pages_are_checked_with_and_without_a_document() {
     let CoreError::Failed { failure } = read("8-3", None).unwrap_err();
     assert_eq!(failure.code, "page-range-reversed");
     assert!(failure.message.contains("3-8"), "{}", failure.message);
+    let groups = read_page_groups(Language::English, "4-, 1-2".to_owned(), 5).unwrap();
+    assert_eq!(
+        groups,
+        [
+            PageSpan { first: 3, last: 4 },
+            PageSpan { first: 0, last: 1 }
+        ]
+    );
     assert_eq!(
         read_page_list(Language::English, "2:1r90".to_owned()).unwrap(),
         [PageRef {

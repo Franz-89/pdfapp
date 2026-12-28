@@ -6,7 +6,8 @@
     /// builds. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
     /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
-    /// sheet), `escape`, `size=960x640`, `dark`, `light`, `wait=0.5`.
+    /// sheet), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
+    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`.
     @MainActor
     enum Rehearsal {
         static func beginIfAsked(_ controller: MainWindowController) {
@@ -55,6 +56,16 @@
                         charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)
                 else { return print("no sheet") }
                 NSApp.postEvent(event, atStart: false)
+            case "select":
+                let ends = value.split(separator: "-").compactMap { Int($0) }
+                controller.rehearsedGrid.rehearseSelection(ends[0] - 1, (ends.last ?? ends[0]) - 1)
+            case "pages": page(value, in: controller.rehearsedGrid)
+            case "dragging":
+                // 3-5:9 is dragging the pages from 3 to 5 before the page 9.
+                let numbers = value.split { "-:".contains($0) }.compactMap { Int($0) }
+                controller.rehearsedGrid.rehearseDrag(numbers[0] - 1, numbers[1] - 1, to: numbers[2] - 1)
+            case "scroll": controller.rehearsedGrid.rehearseScroll(to: (Int(value) ?? 1) - 1)
+            case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
             case "undo": controller.window?.undoManager?.undo()
             case "remove": workspace.files.first.map { workspace.remove([$0.id]) }
             case "size":
@@ -66,6 +77,19 @@
             default: print("unknown step \(step)")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + pause) { next(Array(steps.dropFirst()), controller) }
+        }
+
+        private static func page(_ command: String, in grid: PageGridController) {
+            switch command {
+            case "left": grid.perform(.rotateLeft)
+            case "right": grid.perform(.rotateRight)
+            case "duplicate": grid.perform(.duplicate)
+            case "delete": grid.perform(.delete)
+            case "later": grid.perform(.later)
+            case "divide": grid.perform(.divide)
+            case "reset": grid.perform(.reset)
+            default: print("unknown command \(command)")
+            }
         }
 
         private static func press(_ title: String, in view: NSView?) {

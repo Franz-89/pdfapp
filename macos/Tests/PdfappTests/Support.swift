@@ -34,6 +34,10 @@ final class FakeService: PdfService, @unchecked Sendable {
     private(set) var listener: JobListener?
     let job = FakeJob()
     private(set) var released: [String] = []
+    private let lock = NSLock()
+    private var drawn = 0
+    /// How many pages were drawn.
+    var renders: Int { lock.withLock { drawn } }
 
     static func document(
         pages: Int = 1, encrypted: Bool = false, signed: Bool = false, damaged: Bool = false
@@ -54,7 +58,8 @@ final class FakeService: PdfService, @unchecked Sendable {
     }
 
     func render(_ file: SourceFile, page: UInt32, maxPixels: UInt32) throws -> Bitmap {
-        Bitmap(width: 2, height: 3, rgba: Data(repeating: 255, count: 24))
+        lock.withLock { drawn += 1 }
+        return Bitmap(width: 2, height: 3, rgba: Data(repeating: 255, count: 24))
     }
 
     func submit(_ request: JobRequest, listener: JobListener) throws -> RunningJob {

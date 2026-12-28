@@ -8,7 +8,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let preferences = Preferences.ofThisUser()
     private lazy var thumbnails = Thumbnails(service: service, executor: executor)
     private(set) var windows: [MainWindowController] = []
-    private var hasFinishedLaunching = false
 
     init(service: PdfService) {
         self.service = service
@@ -33,8 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func newWindow(_ sender: Any?) { openWindow() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        hasFinishedLaunching = true
         NSApp.activate()
+        DispatchQueue.global(qos: .utility).async { PrivateFolder.sweep() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -75,7 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    func applicationWillTerminate(_ notification: Notification) { preferences.flush() }
+    func applicationWillTerminate(_ notification: Notification) {
+        preferences.flush()
+        PrivateFolder.removeAll()
+    }
 
     // MARK: Menu
 

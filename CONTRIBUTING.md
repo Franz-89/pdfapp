@@ -41,6 +41,8 @@ macos/build.sh debug        # makes the Swift code of the bridge too: run it onc
 - The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
   a symbol in `Model/Catalogue.swift`.
 - What a window does is in `Model/Workspace.swift`, without views, and has the tests.
+- The pages one by one are in `Pages/`. `PageEdits.swift` is the open document as a list of changes: a new
+  kind of change is a new case of `PageChange`, and undo works without knowing it.
 - Nothing that waits runs on the main thread: it goes through `Executor`.
 - A debug build can be brought to a state without clicking, for a screenshot. The steps are in
   `Rehearsal.swift`:

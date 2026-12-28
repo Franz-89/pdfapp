@@ -5,7 +5,7 @@ import PdfappCore
 ///
 /// A tool that works on single pages will have its own view in this place: see `MainWindowController`.
 @MainActor
-final class DeskController: NSViewController, NSCollectionViewDelegate {
+final class DeskController: NSViewController, NSCollectionViewDataSource, NSCollectionViewDelegate {
     private let workspace: Workspace
     private let thumbnails: Thumbnails
     private let drop: DropHandler
@@ -14,7 +14,10 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     private let collection = DeskCollectionView()
     private let empty: EmptyDeskView
     private let toast = ToastView()
-    private var source: NSCollectionViewDiffableDataSource<Int, UUID>!
+    private let mark = InsertionMark()
+    private let roof = RoofView()
+    /// The documents in the collection view.
+    private var ids: [UUID] = []
 
     /// Asks for the password of a file.
     var onUnlock: ((DocumentItem) -> Void)?
@@ -49,18 +52,27 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         collection.setAccessibilityLabel(text("app.desk"))
         collection.keys = self
 
-        source = NSCollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, id in
-            let cell = view.makeItem(withIdentifier: DocumentCell.identifier, for: path)
-            self?.fill(cell as? DocumentCell, id: id)
-            return cell
-        }
+        collection.dataSource = self
 
+        collection.addSubview(mark)
+        collection.onDragLeft = { [weak self] in self?.mark.isHidden = true }
         scroll.documentView = collection
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
         scroll.fill(root)
+        roof.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(roof)
+        NSLayoutConstraint.activate([
+            roof.topAnchor.constraint(equalTo: root.topAnchor),
+            roof.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            roof.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            roof.bottomAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
+        ])
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         empty.fill(root)
         empty.onChoose = { [weak self] in self?.onChooseFiles?() }
 
@@ -96,6 +108,8 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
 
     var firstResponder: NSView { collection }
 
+    @objc private func scrolled() { roof.isScrolled = scroll.contentView.bounds.minY > 1 }
+
     // MARK: Showing the documents
 
     private func update(_ change: Workspace.Change) {
@@ -109,21 +123,26 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         empty.isHidden = !ids.isEmpty
         scroll.isHidden = ids.isEmpty
         empty.accepts = workspace.tool.map { ($0.acceptsPdf, $0.acceptsImages) } ?? (true, true)
-        guard source.snapshot().itemIdentifiers != ids else { return }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(ids)
-        // Some versions of macOS forget the selection when the documents change place.
+        guard self.ids != ids else { return }
+        // Loading again forgets the selection.
         let selected = selection
-        source.apply(snapshot, animatingDifferences: animated && !Motion.isReduced) { [weak self] in
-            guard let self, self.collection.selectionIndexPaths.isEmpty else { return }
-            self.restore(selected)
-        }
+        self.ids = ids
+        collection.reloadSoftly(animated)
         restore(selected)
     }
 
-    private func restore(_ ids: Set<UUID>) {
-        let paths = Set(ids.compactMap { source.indexPath(for: $0) })
+    func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { ids.count }
+
+    func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
+        let cell = view.makeItem(withIdentifier: DocumentCell.identifier, for: path)
+        fill(cell as? DocumentCell, id: ids[path.item])
+        return cell
+    }
+
+    private func id(at path: IndexPath) -> UUID? { ids.indices.contains(path.item) ? ids[path.item] : nil }
+
+    private func restore(_ selected: Set<UUID>) {
+        let paths = Set(ids.indices.filter { selected.contains(ids[$0]) }.map { IndexPath(item: $0, section: 0) })
         if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
     }
 
@@ -141,7 +160,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
 
     private func refresh() {
         for path in collection.indexPathsForVisibleItems() {
-            guard let id = source.itemIdentifier(for: path) else { continue }
+            guard let id = id(at: path) else { continue }
             fill(collection.item(at: path) as? DocumentCell, id: id)
         }
     }
@@ -185,7 +204,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     // MARK: Selection
 
     var selection: Set<UUID> {
-        Set(collection.selectionIndexPaths.compactMap { source.itemIdentifier(for: $0) })
+        Set(collection.selectionIndexPaths.compactMap(id))
     }
 
     private var selectedItems: [DocumentItem] {
@@ -239,7 +258,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
     func collectionView(_ view: NSCollectionView, pasteboardWriterForItemAt path: IndexPath)
         -> NSPasteboardWriting?
     {
-        guard let id = source.itemIdentifier(for: path),
+        guard let id = id(at: path),
             let item = workspace.shown.first(where: { $0.id == id })
         else { return nil }
         if workspace.stage == .results { return item.url as NSURL }
@@ -257,7 +276,9 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         guard info.draggingSource as? NSCollectionView === view, canEdit, isOrdered else { return [] }
         operation.pointee = .before
         let point = view.convert(info.draggingLocation, from: nil)
-        path.pointee = NSIndexPath(forItem: layout.grid.gap(at: point), inSection: 0)
+        let gap = layout.grid.gap(at: point)
+        path.pointee = NSIndexPath(forItem: gap, inSection: 0)
+        mark.show(at: gap, in: layout.grid, offset: 0, caption: layout.caption)
         return .move
     }
 
@@ -265,6 +286,7 @@ final class DeskController: NSViewController, NSCollectionViewDelegate {
         _ view: NSCollectionView, acceptDrop info: NSDraggingInfo, indexPath: IndexPath,
         dropOperation: NSCollectionView.DropOperation
     ) -> Bool {
+        mark.isHidden = true
         let ids = (info.draggingPasteboard.pasteboardItems ?? [])
             .compactMap { $0.string(forType: .deskItem).flatMap(UUID.init) }
         workspace.move(Set(ids), to: indexPath.item)
@@ -331,7 +353,7 @@ extension DeskController: DeskKeys {
     }
 
     func doubleClicked(_ path: IndexPath) {
-        guard let id = source.itemIdentifier(for: path),
+        guard let id = id(at: path),
             let item = workspace.shown.first(where: { $0.id == id })
         else { return }
         if item.state == .locked, canEdit { onUnlock?(item) } else { NSWorkspace.shared.open(item.url) }
@@ -344,6 +366,45 @@ extension NSEvent {
 
 final class DeskCollectionView: NSCollectionView {
     weak var keys: DeskKeys?
+    /// What was being dragged has left, or has been let go.
+    var onDragLeft: (() -> Void)?
+    var onMagnify: ((CGFloat) -> Void)?
+    var onSelectAll: (() -> Void)?
+    /// Whether arriving with the keyboard selects the first document.
+    var selectsOnFocus = true
+
+    override func selectAll(_ sender: Any?) {
+        if let onSelectAll { onSelectAll() } else { super.selectAll(sender) }
+    }
+
+    /// Dragging near the top or the bottom scrolls, faster and faster towards the edge: it is the only way to
+    /// take a page from one end of a long document to the other.
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let clip = enclosingScrollView?.contentView {
+            let edge: CGFloat = 48
+            let place = clip.convert(sender.draggingLocation, from: nil).y
+            let top = clip.bounds.minY + ((collectionViewLayout as? DeskLayout)?.top ?? 0)
+            let depth = place < top + edge ? place - top - edge : max(0, place - clip.bounds.maxY + edge)
+            let last = max(0, bounds.height - clip.bounds.height)
+            let target = min(max(clip.bounds.minY + max(min(depth, edge), -edge) * 0.5, 0), last)
+            if depth != 0, target != clip.bounds.minY { scroll(NSPoint(x: clip.bounds.minX, y: target)) }
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        onDragLeft?()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        super.draggingEnded(sender)
+        onDragLeft?()
+    }
+
+    override func magnify(with event: NSEvent) {
+        if let onMagnify { onMagnify(event.magnification) } else { super.magnify(with: event) }
+    }
 
     override func keyDown(with event: NSEvent) {
         if keys?.pressed(event) != true { super.keyDown(with: event) }
@@ -364,7 +425,7 @@ final class DeskCollectionView: NSCollectionView {
     /// Reaching the documents with the keyboard selects one, or there would be nothing to see.
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
-        if accepted, NSApp.currentEvent?.type == .keyDown, selectionIndexPaths.isEmpty,
+        if accepted, selectsOnFocus, NSApp.currentEvent?.type == .keyDown, selectionIndexPaths.isEmpty,
             numberOfSections > 0, numberOfItems(inSection: 0) > 0
         {
             selectionIndexPaths = [IndexPath(item: 0, section: 0)]
