@@ -466,14 +466,15 @@ pub unsafe fn draw_choice(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) 
     let is_closed = is(ODS_COMBOBOXEDIT);
     let is_enabled = !is(ODS_DISABLED);
     let (back, text) = if !is_enabled {
-        (palette.disabled_fill, palette.disabled)
-    } else if is(ODS_SELECTED) && !is_closed {
-        let colors = if palette.is_high_contrast {
-            palette.chosen
+        // As the frame that Windows draws around it: white in the light theme.
+        let back = if palette.is_dark {
+            palette.disabled_fill
         } else {
-            palette.row
+            palette.field
         };
-        (colors.hovered, colors.text)
+        (back, palette.disabled)
+    } else if is(ODS_SELECTED) && !is_closed {
+        (palette.chosen.normal, palette.chosen.text)
     } else {
         (palette.field, palette.text)
     };
