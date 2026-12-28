@@ -2,27 +2,34 @@ name: Command line archives
 
 # The archives with the command line alone: made on every system and processor, then used from
 # another machine that has nothing of the repository. They take five release builds, so they do not
-# run on every push: only when a change touches what goes into an archive or how it is made. What
-# the tools do is checked by CI on every push. To make them at any time: "Run workflow".
+# run on every push of every branch. They run on a pull request that touches how the command line
+# is made and packaged; on the branches that pull requests are merged into, for any change to what
+# is inside, the engine and the texts too; and on demand, with "Run workflow".
 on:
-  push:
-    paths: &paths
+  pull_request:
+    paths:
       - 'crates/pdfapp-cli/**'
-      - 'crates/pdfapp-core/src/engine/mod.rs'
-      - 'crates/pdfapp-engine/src/render.rs'
-      - 'xtask/src/cli_archive.rs'
-      - 'xtask/src/licenses.rs'
-      - 'xtask/src/pdfium.rs'
-      - 'xtask/cli_smoke.py'
+      - 'crates/pdfapp-worker/**'
+      - 'crates/pdfapp-core/src/engine/**'
+      - 'xtask/**'
       - 'macos/tools/collect-licenses.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - '.github/workflows/cli.yml'
-  # For forks. A branch of this repository has already run on push: see the `if` of the jobs.
-  pull_request:
-    paths: *paths
+  push:
+    branches: [main, master, initial-development]
+    paths:
+      - 'crates/**'
+      - 'xtask/**'
+      - 'macos/tools/collect-licenses.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/cli.yml'
+      - '!**/*.md'
   workflow_dispatch:
 
 concurrency:
@@ -35,7 +42,6 @@ permissions:
 jobs:
   archive:
     name: Archive (${{ matrix.name }})
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -89,7 +95,7 @@ jobs:
   use:
     name: Use the archive (${{ matrix.name }})
     needs: archive
-    if: ${{ !cancelled() && needs.archive.result != 'skipped' }}
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:

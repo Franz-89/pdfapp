@@ -88,6 +88,12 @@ def main():
         (work / "-draft.pdf").write_bytes(pdf(1))
         run("rotate", "--", "-draft.pdf")
         made("-draft-rotated.pdf")
+        out, _ = run("rotate", "--json", "--angle", "45", "two.pdf", code=2)
+        assert json.loads(out)["error"]["code"] == "usage", out
+        # A name that starts with a hyphen, without `--`, is never taken for a request for help.
+        (work / "-hello.pdf").write_bytes(pdf(1))
+        run("rotate", "-hello.pdf", code=2)
+        os.remove(work / "-hello.pdf")
         if windows:
             # The shell does not expand patterns there: the program does.
             run("repair", "--output", "out", "m*.pdf")

@@ -55,8 +55,15 @@ pub fn make() -> Result<(), String> {
                 .arg(stage.join(file)))?;
         }
     }
+    for program in [APP_NAME, "pdfapp-worker"] {
+        let file = stage.join(format!("{program}{EXE_SUFFIX}"));
+        let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        if let Some(place) = tells(&bytes, &private_folders()) {
+            return Err(format!("{program} tells where it was built: {place}"));
+        }
+    }
     licenses::collect(Some(&stage.join("licenses")))?;
-    fs::write(stage.join("README.txt"), readme(&name)).map_err(|e| format!("README.txt: {e}"))?;
+    fs::write(stage.join("README.txt"), readme()).map_err(|e| format!("README.txt: {e}"))?;
 
     let archive = pack(&dist, &name)?;
     let size = fs::metadata(&archive).map_err(|e| e.to_string())?.len();
@@ -96,33 +103,72 @@ fn build(target: &Path) -> Result<Vec<String>, String> {
             // The same oldest system as the app.
             cargo.env("MACOSX_DEPLOYMENT_TARGET", "14.0");
         }
-        if OS != "windows" {
-            hide_build_paths(&mut cargo);
-        }
+        hide_build_paths(&mut cargo);
         run(&mut cargo)?;
     }
     Ok(targets)
 }
 
-/// What people download must not tell where it was built: the compilers write the paths of the
-/// sources in the messages of the errors. The last rule that matches wins. Not on Windows, where
-/// these flags would take the place of those in `.cargo/config.toml`.
+/// The folders of whoever builds, which must not be in what people download.
+fn private_folders() -> Vec<String> {
+    let home = std::env::var(if OS == "windows" {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    })
+    .unwrap_or_default();
+    let mut folders = vec![corpus::root().display().to_string()];
+    // A home such as `/` would be found everywhere.
+    if home.len() > 3 {
+        folders.push(home);
+    }
+    folders
+}
+
+/// The first of these folders that is written in a program.
+fn tells<'a>(program: &[u8], folders: &'a [String]) -> Option<&'a str> {
+    folders.iter().map(String::as_str).find(|folder| {
+        program
+            .windows(folder.len())
+            .any(|at| at == folder.as_bytes())
+    })
+}
+
+/// The compilers write the paths of the sources in the messages of the errors: these flags give
+/// them other names. The last rule that matches wins.
 fn hide_build_paths(cargo: &mut Command) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
+    let windows = OS == "windows";
+    let home = std::env::var(if windows { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    let cargo_home = std::env::var("CARGO_HOME")
+        .unwrap_or_else(|_| Path::new(&home).join(".cargo").display().to_string());
+    let registry = Path::new(&cargo_home).join("registry").join("src");
+    let root = corpus::root();
     let rules = [
-        format!("{home}=home"),
-        format!("{cargo_home}/registry/src=crates"),
-        format!("{}={APP_NAME}", corpus::root().display()),
+        (home, "home"),
+        (registry.display().to_string(), "crates"),
+        (root.display().to_string(), APP_NAME),
     ];
-    let rust: Vec<String> = rules
+    let mut rust: Vec<String> = rules
         .iter()
-        .map(|rule| format!("--remap-path-prefix={rule}"))
+        .map(|(from, to)| format!("--remap-path-prefix={from}={to}"))
         .collect();
     let c: Vec<String> = rules
         .iter()
-        .map(|rule| format!("'-ffile-prefix-map={rule}'"))
+        .map(|(from, to)| {
+            if windows {
+                // The compiler of Microsoft can only cut the start of a path.
+                format!("'/d1trimfile:{from}{}'", std::path::MAIN_SEPARATOR)
+            } else {
+                format!("'-ffile-prefix-map={from}={to}'")
+            }
+        })
         .collect();
+    if windows {
+        // These take the place of the flags in `.cargo/config.toml`: repeated here, with no
+        // path of the debug file in the program.
+        rust.extend(["-C", "target-feature=+crt-static"].map(String::from));
+        rust.extend(["-C", "link-arg=/PDBALTPATH:%_PDB%"].map(String::from));
+    }
     // Not RUSTFLAGS and plain CFLAGS: they cannot hold a path with a space.
     cargo
         .env("CARGO_ENCODED_RUSTFLAGS", rust.join("\x1f"))
@@ -132,15 +178,17 @@ fn hide_build_paths(cargo: &mut Command) {
 }
 
 /// The note in the archive, in every language.
-fn readme(folder: &str) -> String {
+fn readme() -> String {
     let command = if OS == "windows" {
         format!(".\\{APP_NAME} --help")
     } else {
         format!("./{APP_NAME} --help")
     };
     let how = match OS {
-        "macos" => format!("xattr -dr com.apple.quarantine {folder}"),
-        "linux" => format!("ln -s \"$PWD/{APP_NAME}\" ~/.local/bin/{APP_NAME}"),
+        "macos" => "xattr -dr com.apple.quarantine .".to_owned(),
+        "linux" => {
+            format!("mkdir -p ~/.local/bin\n    ln -s \"$PWD/{APP_NAME}\" ~/.local/bin/{APP_NAME}")
+        }
         _ => String::new(),
     };
     let parts: Vec<String> = Lang::ALL
@@ -230,8 +278,18 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_names_a_folder_of_the_builder_is_found() {
+        let folders = ["/home/someone".to_owned()];
+        assert_eq!(
+            tells(b"xx/home/someone/src/lib.rs", &folders),
+            Some("/home/someone")
+        );
+        assert_eq!(tells(b"crates/lib.rs", &folders), None);
+    }
+
+    #[test]
     fn the_note_is_in_every_language() {
-        let note = readme("folder");
+        let note = readme();
         for &lang in Lang::ALL {
             let privacy = texts::get(lang, "cli.readme.privacy");
             assert!(note.contains(privacy), "{note}");
