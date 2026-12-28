@@ -95,6 +95,13 @@ fn the_whole_way(lang: Lang) {
     narrator.read_all("two files");
 
     narrator.chapter("A tool is found by its name, with a password to set");
+    narrator.press_with(&CTRL, VK_F);
+    narrator.write("zzz");
+    narrator.wait_said(text("app.search.nothing"));
+    narrator.press(VK_ESCAPE);
+    narrator.write(texts::tool_name(lang, ToolId::Merge));
+    narrator.wait_mentioned(texts::tool_name(lang, ToolId::Merge));
+    narrator.press(VK_ESCAPE);
     search(&narrator, lang, ToolId::Merge);
     narrator.wait_for_focus("option.new-password");
     narrator.read_all("the options of Merge");

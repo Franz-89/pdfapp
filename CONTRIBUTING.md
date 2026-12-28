@@ -181,8 +181,7 @@ every screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-
   while the whole app is used with the keyboard. Read them after changing a screen. They come from the
   events and the properties of UI Automation, not from Narrator.
 - On x64 the tests also look at every screen with Axe.Windows, which `tools/axe-windows.ps1` downloads and
-  checks. The faults are in `axe.txt`; one that is not of ours is listed with its reason in
-  `tests/desktop/audit.rs`.
+  checks. A fault fails the test, and is in `axe.txt`.
 - `src/home/` is the app itself, on top of `pdfapp-desk` and without Windows: its tests run everywhere,
   with a false engine. A new tool or option needs no code there, apart from a symbol in `src/ui/icons.rs`.
   An action with its keys is a line in `src/home/commands.rs`.

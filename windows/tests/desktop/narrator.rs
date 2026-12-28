@@ -359,20 +359,21 @@ impl<'a> Narrator<'a> {
         narrator
     }
 
-    /// Until nothing more is said.
-    fn listen(&self) {
+    /// Until nothing more is said. Returns whether our windows have been in front all the time.
+    fn listen(&self) -> bool {
         if self.is_quiet.replace(true) {
-            return;
+            return true;
         }
         let start = Instant::now();
+        let mut was_ours = true;
         loop {
+            was_ours &= self.app.has_front();
             let last = self.notes.change(|notes| notes.last).unwrap_or(start);
-            let quiet = last.max(start).elapsed();
             // Progress never stops talking.
-            if quiet >= QUIET || start.elapsed() > QUIET * 20 {
-                return;
+            if last.max(start).elapsed() >= QUIET || start.elapsed() > QUIET * 20 {
+                return was_ours;
             }
-            sleep(QUIET - quiet);
+            sleep(QUIET / 10);
         }
     }
 
@@ -392,9 +393,17 @@ impl<'a> Narrator<'a> {
     pub fn press_with(&self, held: &[VIRTUAL_KEY], which: VIRTUAL_KEY) {
         let names: Vec<String> = held.iter().chain([&which]).map(|key| name(*key)).collect();
         self.title(format!("{{{}}}", names.join("+")));
-        self.app.press_with(held, which);
-        self.is_quiet.set(false);
-        self.listen();
+        // A window of the machine can take the front, and the key with it: then nothing is heard.
+        for _ in 0..3 {
+            let before = self.notes.change(|notes| notes.last);
+            self.app.press_with(held, which);
+            self.is_quiet.set(false);
+            let was_ours = self.listen();
+            if was_ours || self.notes.change(|notes| notes.last) != before {
+                return;
+            }
+            self.app.come_to_front();
+        }
     }
 
     /// In a menu of Windows, which has the keyboard while our window stays in front.
@@ -423,21 +432,8 @@ impl<'a> Narrator<'a> {
             }
             let held: &[VIRTUAL_KEY] = if is_back { &[VK_SHIFT] } else { &[] };
             self.press_with(held, VK_TAB);
-            let mut was_away = false;
             let now = wait(&format!("the next stop after {before:?}"), || {
-                // A window of the machine can take the front, and the key with it.
-                if !self.app.is_in_front() {
-                    was_away = true;
-                    return None;
-                }
-                let now = self.focus()?;
-                if before.as_ref() != Some(&now) {
-                    return Some(now);
-                }
-                if std::mem::take(&mut was_away) {
-                    self.app.press_with(held, VK_TAB);
-                }
-                None
+                self.focus().filter(|now| Some(now) != before.as_ref())
             });
             self.is_in_sight();
             assert!(!stops.contains(&now), "{now} again, before {id}: {stops:?}");
@@ -492,11 +488,21 @@ impl<'a> Narrator<'a> {
         told
     }
 
-    /// Whether something was said, since the beginning.
+    /// Something was said, since the beginning.
     pub fn wait_said(&self, words: &str) {
-        wait(&format!("{words:?} said"), || {
+        self.wait_line(words, "");
+    }
+
+    /// The same, after the rest.
+    pub fn wait_mentioned(&self, words: &str) {
+        self.wait_line(words, "(said)");
+    }
+
+    fn wait_line(&self, words: &str, end: &str) {
+        wait(&format!("{words:?} said {end}"), || {
+            let is_it = |line: &String| line.contains(words) && line.ends_with(end);
             self.notes
-                .change(|notes| notes.lines.iter().any(|line| line.contains(words)))
+                .change(|notes| notes.lines.iter().any(is_it))
                 .then_some(())
         });
     }

@@ -587,8 +587,15 @@ impl App<'_> {
         wait("our window in front", || self.is_in_front().then_some(()));
     }
 
+    /// A window of the app is in front, also a dialog of Windows or a menu that it has opened.
+    pub fn has_front(&self) -> bool {
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
+        owner == self.process.id()
+    }
+
     /// Asks for the front when another window has it: Windows answers later.
-    pub fn is_in_front(&self) -> bool {
+    fn is_in_front(&self) -> bool {
         let front = unsafe { GetForegroundWindow() };
         if front == self.window {
             return true;
