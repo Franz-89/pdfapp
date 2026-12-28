@@ -177,7 +177,7 @@ fn command(habits: &TempDir) -> Command {
     let mut command = Command::new(PROGRAM);
     command.env("APPDATA", habits.path());
     command.env("PDFAPP_WORKER", worker());
-    command.env("PDFAPP_TRACE_MOUSE", "1");
+    command.env("PDFAPP_TRACE_INPUT", "1");
     command
 }
 

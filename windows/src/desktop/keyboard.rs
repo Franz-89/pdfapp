@@ -27,6 +27,8 @@ impl Shell {
             return false;
         }
         let which = VIRTUAL_KEY(message.wParam.0 as u16);
+        #[cfg(debug_assertions)]
+        super::trace::note(&format!("key {:#x} with {:?}", which.0, held()));
         let field = self.native_id(message.hwnd);
         if message.hwnd != self.window() && field.is_none() {
             return false;
@@ -74,7 +76,9 @@ impl Shell {
             // Held down to stop a job, it would then leave the page.
             return true;
         }
-        if key == ShortcutKey::Escape && self.hide_tip() {
+        // It is only for the tip, unless a job is running: that one stops at once.
+        let is_free = self.app.borrow().progress().is_none();
+        if key == ShortcutKey::Escape && self.hide_tip() && is_free {
             return true;
         }
         if key == ShortcutKey::Escape && self.view.borrow_mut().pointer_cancelled() {

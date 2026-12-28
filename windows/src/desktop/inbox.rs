@@ -36,6 +36,18 @@ enum Asking {
     Going(Option<Question>),
 }
 
+#[cfg(debug_assertions)]
+impl Asking {
+    fn name(&self) -> &'static str {
+        match self {
+            Asking::Nothing => "none",
+            Asking::Open => "one open",
+            Asking::Going(None) => "one going",
+            Asking::Going(Some(_)) => "one going and one to come",
+        }
+    }
+}
+
 impl Inbox {
     pub fn new() -> Arc<Inbox> {
         Arc::default()
@@ -86,6 +98,11 @@ impl Inbox {
     /// The question can be asked now, or never: under a dialog the window cannot be used.
     pub fn begin_asking(&self, question: Question) -> Option<Question> {
         let mut asking = self.asking();
+        #[cfg(debug_assertions)]
+        super::trace::note(&format!(
+            "a dialog is asked for, and there is {}",
+            asking.name()
+        ));
         match &mut *asking {
             Asking::Nothing => {
                 *asking = Asking::Open;
@@ -114,6 +131,8 @@ impl Inbox {
     /// It is over, unless there is another.
     pub fn next_question(&self) -> Option<Question> {
         let mut asking = self.asking();
+        #[cfg(debug_assertions)]
+        super::trace::note(&format!("a dialog is over, and it was {}", asking.name()));
         let next = match std::mem::take(&mut *asking) {
             Asking::Going(next) => next,
             _ => None,

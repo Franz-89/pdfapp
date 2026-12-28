@@ -236,9 +236,9 @@ fn the_whole_way(lang: Lang) {
     narrator.press(VK_RIGHT);
     narrator.press(VK_RIGHT);
     narrator.press_with(&CTRL, VK_X);
-    narrator.wait_said(text("app.pages.cut"));
+    narrator.wait_said(text("app.announce.cut").trim_end_matches("{0}"));
     narrator.press_with(&CTRL, VK_X);
-    narrator.wait_said(text("app.pages.join"));
+    narrator.wait_said(text("app.announce.join").trim_end_matches("{0}"));
     narrator.read_all("the pages to cut");
     narrator.press_until(&CTRL, VK_RETURN, "result.show");
     wait_done(&narrator, lang);

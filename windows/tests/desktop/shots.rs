@@ -4,16 +4,18 @@
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use pdfapp_core::{Lang, texts};
 use pdfapp_windows::ui::palette::{Color, LIGHT};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor};
 use windows::Win32::UI::Accessibility::UIA_ListItemControlTypeId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::harness::{App, Desktop, screen_shot, wait};
+use crate::input::move_to;
 use crate::narrator::Narrator;
 use crate::page_shots::walk_pages;
 use crate::samples::*;
@@ -383,17 +385,22 @@ fn the_words_beside_the_keyboard() {
         }
         let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         assert!(at.left >= 0 && at.right <= screen, "{at:?}");
-        // The mouse goes through it.
-        let middle = POINT {
-            x: (at.left + at.right) / 2,
-            y: (at.top + at.bottom) / 2,
+        let gone = || app.window_of_class(TIP).is_none().then_some(());
+        let before_its_time = |what: &str| {
+            let start = Instant::now();
+            wait(&format!("the words to go with {what}"), gone);
+            // By themselves they stay for five seconds.
+            assert!(start.elapsed() < Duration::from_secs(2), "{what}");
         };
-        assert_eq!(unsafe { WindowFromPoint(middle) }, app.window);
+        // The mouse goes through it: the window hears of it, and it is used now.
+        move_to((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+        before_its_time("the mouse");
 
         // Escape is only for the words, and then for the search.
-        let gone = || app.window_of_class(TIP).is_none().then_some(());
+        app.press(VK_UP);
+        wait("the words again", || app.window_of_class(TIP));
         app.press(VK_ESCAPE);
-        wait("the words to go", gone);
+        before_its_time("Escape");
         assert_eq!(app.by_id("search").value(), "p");
         app.press(VK_ESCAPE);
         app.by_id("group.0");
