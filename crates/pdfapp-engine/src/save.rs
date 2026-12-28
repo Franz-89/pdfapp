@@ -6,8 +6,63 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use pdfapp_core::{ErrorCode, PdfError};
-use qpdf::{QPdf, QPdfError, QPdfErrorCode, QPdfWriter};
+use pdfapp_core::{ErrorCode, PdfError, Secret};
+use qpdf::{
+    EncryptionParams, EncryptionParamsR6, PrintPermission, QPdf, QPdfError, QPdfErrorCode,
+    QPdfWriter,
+};
+use unicode_normalization::UnicodeNormalization;
+
+/// AES-256 uses no more bytes of a password, and readers do not agree on how to cut the rest.
+const MAX_PASSWORD_BYTES: usize = 127;
+
+/// The protection with a new password of the person, the value of the option `new-password`.
+/// Every tool that sets a password uses it: `writer.encryption_params(new_protection(p)?)`.
+///
+/// It is AES-256 (revision 6) and, once opened, everything is allowed.
+pub fn new_protection(password: &Secret) -> Result<EncryptionParams, PdfError> {
+    let password = as_the_standard_writes_it(password.reveal())?;
+    // The owner password is the one that lifts restrictions. There are none, so it has nothing
+    // more to give than the password itself, and using the same one lets the person change the
+    // protection later in any program. It must not be empty: with revision 6 an empty owner
+    // password opens the file for anyone.
+    Ok(EncryptionParams::R6(EncryptionParamsR6 {
+        user_password: password.clone(),
+        owner_password: password,
+        allow_accessibility: true,
+        allow_extract: true,
+        allow_assemble: true,
+        allow_annotate_and_form: true,
+        allow_form_filling: true,
+        allow_modify_other: true,
+        allow_print: PrintPermission::Full,
+        encrypt_metadata: true,
+    }))
+}
+
+/// Readers that follow the standard prepare what is typed with SASLprep, so the password must
+/// be written that way, or the same keys would not open the file.
+fn as_the_standard_writes_it(typed: &str) -> Result<String, PdfError> {
+    let refused = |code, why: &str| Err(PdfError::new(code, why).arg("new-password"));
+    // C strings end at the first null: the rest would be dropped in silence.
+    if typed.contains('\0') {
+        return refused(ErrorCode::InvalidOption, "a null character");
+    }
+    // SASLprep refuses some texts, such as a mix of writing directions. They are still
+    // normalized, so that composed and decomposed accents are the same password.
+    let password = match stringprep::saslprep(typed) {
+        Ok(prepared) => prepared.into_owned(),
+        Err(_) => typed.nfc().collect(),
+    };
+    // Invisible characters disappear, and an empty password would protect nothing.
+    if password.is_empty() {
+        return refused(ErrorCode::MissingOption, "nothing is left of the password");
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return refused(ErrorCode::PasswordTooLong, "longer than 127 bytes");
+    }
+    Ok(password)
+}
 
 /// Writes a document. A document that was protected keeps the same passwords and restrictions.
 pub fn save(pdf: &QPdf, path: &Path) -> Result<(), PdfError> {

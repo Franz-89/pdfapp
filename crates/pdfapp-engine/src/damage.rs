@@ -32,15 +32,54 @@ const FALSE_ALARM: &str = "startxref was more than 1024 bytes before end of file
 /// Whether something may be missing from `pdf`, which was opened from `input`. Call it after
 /// reading the pages: their problems are found then.
 pub fn is_damaged(input: &InputFile, pdf: &QPdf) -> bool {
+    pdf.more_warnings() && is_serious(&warnings(input, Depth::Pages))
+}
+
+/// Parts of the warnings about something that was wrong and could be put right.
+const REPAIRED: &[&str] = &["recover stream length", "can't find PDF header"];
+
+/// What was wrong with a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Harm {
+    /// Nothing, or harmless oddities.
+    None,
+    Repaired,
+    /// Something is, or may be, missing.
+    Lost,
+}
+
+/// Like [`is_damaged`], after reading every object and not only the pages: for repairing. Call
+/// it after `check_pdf`.
+pub(crate) fn examine(input: &InputFile, pdf: &QPdf) -> Harm {
     if !pdf.more_warnings() {
-        return false;
+        return Harm::None;
     }
-    let warnings = warnings(input);
+    let warnings = warnings(input, Depth::Everything);
+    if is_serious(&warnings) {
+        Harm::Lost
+    } else if REPAIRED
+        .iter()
+        .any(|text| warnings.iter().any(|warning| warning.contains(text)))
+    {
+        Harm::Repaired
+    } else {
+        Harm::None
+    }
+}
+
+fn is_serious(warnings: &[String]) -> bool {
     let any = |text: &str| warnings.iter().any(|warning| warning.contains(text));
     let reconstructed = SERIOUS[0];
     SERIOUS
         .iter()
         .any(|text| any(text) && !(*text == reconstructed && any(FALSE_ALARM)))
+}
+
+/// How much of the file is read to collect the warnings.
+#[derive(Clone, Copy)]
+enum Depth {
+    Pages,
+    Everything,
 }
 
 struct Handle(qpdf_sys::qpdf_data);
@@ -54,19 +93,23 @@ impl Drop for Handle {
 
 struct WrongPassword;
 
-/// The warnings of qpdf while opening the file and reading its pages.
-fn warnings(input: &InputFile) -> Vec<String> {
+/// The warnings of qpdf while opening the file and reading it.
+fn warnings(input: &InputFile, depth: Depth) -> Vec<String> {
     let Some(path) = c_path(&input.path) else {
         return Vec::new();
     };
     let read = |password: Option<&str>| {
         let password = password.map(CString::new).transpose();
-        read_warnings(&path, password.unwrap_or_default().as_deref())
+        read_warnings(&path, password.unwrap_or_default().as_deref(), depth)
     };
     open::with_password(input, |WrongPassword| true, read).unwrap_or_default()
 }
 
-fn read_warnings(path: &CStr, password: Option<&CStr>) -> Result<Vec<String>, WrongPassword> {
+fn read_warnings(
+    path: &CStr,
+    password: Option<&CStr>,
+    depth: Depth,
+) -> Result<Vec<String>, WrongPassword> {
     let password = password.map_or(ptr::null(), CStr::as_ptr);
     // SAFETY: the handle lives until the end of the function, the strings are valid C strings
     // for the whole call, and the texts are copied before the next call that replaces them.
@@ -83,7 +126,18 @@ fn read_warnings(path: &CStr, password: Option<&CStr>) -> Result<Vec<String>, Wr
                 return Err(WrongPassword);
             }
         }
-        qpdf_sys::qpdf_get_num_pages(qpdf);
+        match depth {
+            Depth::Pages => {
+                qpdf_sys::qpdf_get_num_pages(qpdf);
+            }
+            Depth::Everything => {
+                qpdf_sys::qpdf_check_pdf(qpdf);
+                // Taken, or it is printed when the handle is closed.
+                if qpdf_sys::qpdf_has_error(qpdf) != 0 {
+                    qpdf_sys::qpdf_get_error(qpdf);
+                }
+            }
+        }
         let mut warnings = Vec::new();
         while qpdf_sys::qpdf_more_warnings(qpdf) != 0 {
             let warning = qpdf_sys::qpdf_next_warning(qpdf);
