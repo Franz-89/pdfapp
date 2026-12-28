@@ -1,0 +1,143 @@
+name: Command line archives
+
+# The archives with the command line alone: made on every system and processor, then used from
+# another machine that has nothing of the repository. They take five release builds, so they do not
+# run on every push: only when a change touches what goes into an archive or how it is made. What
+# the tools do is checked by CI on every push. To make them at any time: "Run workflow".
+on:
+  push:
+    paths: &paths
+      - 'crates/pdfapp-cli/**'
+      - 'crates/pdfapp-core/src/engine/mod.rs'
+      - 'crates/pdfapp-engine/src/render.rs'
+      - 'xtask/src/cli_archive.rs'
+      - 'xtask/src/licenses.rs'
+      - 'xtask/src/pdfium.rs'
+      - 'xtask/cli_smoke.py'
+      - 'macos/tools/collect-licenses.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/cli.yml'
+  # For forks. A branch of this repository has already run on push: see the `if` of the jobs.
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: Archive (${{ matrix.name }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-universal, os: macos-latest }
+          # Linux is built on the oldest system it has to run on: a program asks for at least
+          # the glibc it was built with.
+          - { name: linux-x86_64, os: ubuntu-22.04 }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm }
+          - { name: windows-x64, os: windows-latest }
+          - { name: windows-arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v7
+
+      # Without flags of its own, or those of .cargo/config.toml would not count.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ''
+          cache-key: cli-archive
+
+      - uses: actions/cache@v6
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      - name: Archive
+        run: cargo xtask cli-archive
+
+      # Ubuntu 22.04 has glibc 2.35, Debian 12 has 2.36.
+      - name: Oldest glibc that runs it
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          newest() { objdump -T "$1" | grep -o "$2_[0-9][0-9.]*" | sort -Vu | tail -1; }
+          for file in target/dist/*/pdfapp target/dist/*/pdfapp-worker target/dist/*/libpdfium.so; do
+            glibc=$(newest "$file" GLIBC)
+            echo "$(basename "$file"): $glibc $(newest "$file" GLIBCXX)"
+            [ "$(printf '%s\n' "$glibc" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.name }}
+          path: |
+            target/dist/*.tar.gz
+            target/dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  use:
+    name: Use the archive (${{ matrix.name }})
+    needs: archive
+    if: ${{ !cancelled() && needs.archive.result != 'skipped' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-universal, os: macos-latest }
+          - { name: linux-x86_64, os: ubuntu-latest, images: 'debian:12 ubuntu:22.04 fedora:45' }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, images: 'debian:12 ubuntu:22.04 fedora:45' }
+          - { name: windows-x64, os: windows-latest }
+          - { name: windows-arm64, os: windows-11-arm }
+    steps:
+      # Only the script that uses the program.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: xtask/cli_smoke.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-${{ matrix.name }}
+          path: download
+
+      - name: Unpack away from the sources
+        shell: bash
+        run: |
+          place="$RUNNER_TEMP/unpacked here"
+          mkdir -p "$place"
+          cd download
+          # Relative names and the tar of the system: see cli_archive.rs.
+          if [ "$RUNNER_OS" = Windows ]; then
+            "$SYSTEMROOT/System32/tar.exe" -xf ./*.zip -C "$(cygpath -w "$place")"
+          else
+            tar -xzf ./*.tar.gz -C "$place"
+          fi
+          ls -l "$place"/*
+
+      - name: Use it
+        shell: bash
+        env:
+          IMAGES: ${{ matrix.images }}
+        run: |
+          python=python3
+          [ "$RUNNER_OS" = Windows ] && python=python
+          cd "$RUNNER_TEMP/unpacked here"
+          folder=$(echo pdfapp-cli-*)
+          "$python" -I "$GITHUB_WORKSPACE/xtask/cli_smoke.py" "$folder"
+          for image in $IMAGES; do
+            echo "== $image"
+            "$python" -I "$GITHUB_WORKSPACE/xtask/cli_smoke.py" "$folder" --image "$image"
+          done
