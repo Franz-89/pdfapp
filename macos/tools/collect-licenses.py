@@ -4,7 +4,8 @@
 Usage: collect-licenses.py <repository> <folder> [--command-line | --linux]
 
 For the Mac app: the worker and the bridge, on macOS. With --command-line, for the command line
-and the worker on every system. With --linux, for the Linux app and the worker. The Rust packages are those the programs are really made of,
+and the worker on every system. With --linux, for the Linux app, the command line
+and the worker. The Rust packages are those the programs are really made of,
 not the tools used to build them. `cargo xtask licenses` runs this, and so do macos/build.sh and
 the Flatpak manifest.
 """
@@ -117,6 +118,7 @@ def main():
     if command_line:
         found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
     elif linux:
+        found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
         found.update(packages(repository / "linux/Cargo.toml", "pdfapp-linux", targets))
     else:
         found.update(packages(repository / "macos/ffi/Cargo.toml", "pdfapp-ffi", targets))

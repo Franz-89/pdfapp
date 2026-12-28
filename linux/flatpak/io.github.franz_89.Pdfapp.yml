@@ -30,13 +30,16 @@ modules:
         CARGO_HOME: /run/build/pdfapp/cargo
         CARGO_NET_OFFLINE: 'true'
     build-commands:
-      # The worker, which opens the PDFs and builds qpdf from its crate, and then the app.
-      - cargo build --release --locked -p pdfapp-worker
+      # The worker, which opens the PDFs and builds qpdf from its crate, the command line, and
+      # then the app.
+      - cargo build --release --locked -p pdfapp-worker -p pdfapp-cli
       - cargo build --release --locked --manifest-path linux/Cargo.toml
       # Side by side: the app starts the worker beside itself, and the worker loads PDFium
       # beside itself.
       - install -Dm755 linux/target/release/pdfapp /app/bin/pdfapp
       - install -Dm755 target/release/pdfapp-worker /app/bin/pdfapp-worker
+      # The command line has the name of the app too: flatpak run --command=pdfapp-cli
+      - install -Dm755 target/release/pdfapp /app/bin/pdfapp-cli
       - install -Dm755 vendor/pdfium/lib/libpdfium.so /app/bin/libpdfium.so
       - install -Dm644 linux/data/${FLATPAK_ID}.desktop -t /app/share/applications
       - install -Dm644 linux/data/${FLATPAK_ID}.metainfo.xml -t /app/share/metainfo

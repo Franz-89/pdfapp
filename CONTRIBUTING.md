@@ -113,6 +113,16 @@ flatpak run --file-forwarding io.github.franz_89.Pdfapp @@ some.pdf @@
 flatpak uninstall --user io.github.franz_89.Pdfapp
 ```
 
+The package has the command line too, as `pdfapp-cli`, because `pdfapp` is the app. It takes paths
+from the folder it is started in and writes the results beside the originals:
+
+```sh
+flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
+alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'   # in ~/.bashrc
+```
+
+The sandbox has a `/tmp` of its own: files in the `/tmp` of the system cannot be reached.
+
 To build it on a Linux with `flatpak` and `flatpak-builder`, from the root of the repository:
 
 ```sh

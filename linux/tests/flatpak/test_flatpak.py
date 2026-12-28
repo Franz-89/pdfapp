@@ -1,5 +1,6 @@
 """The installed Flatpak, with the real portals: run by linux/tools/flatpak-test.sh."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -126,6 +127,33 @@ class Flatpak(Case):
         for name in ("LICENSE.txt", "README.txt", "Rust-standard-library.html", "pdfium.txt"):
             self.assertIn(name, names)
         self.assertTrue(any(name.startswith("qpdf-sys-") for name in names), names)
+
+    def command_line(self, *words):
+        """The command line of the package, started in the folder of the files."""
+        command = ["flatpak", "run", "--command=pdfapp-cli", ID, *words]
+        return subprocess.run(
+            command, cwd=self.folder, capture_output=True, text=True, timeout=120
+        )
+
+    def test_the_command_line_writes_beside_the_original(self):
+        (self.folder / "some scans").mkdir()
+        original = self.make("plain", "some scans/a report.pdf", 2)
+        done = self.command_line("rotate", "--json", "some scans/a report.pdf")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        self.assertEqual(report["tool"], "rotate")
+        [new] = [path for path in original.parent.iterdir() if path != original]
+        [file] = report["files"]
+        self.assertIsNone(file.get("error"))
+        self.assertEqual((self.folder / file["outputs"][0]).resolve(), new.resolve())
+        self.assertEqual(read(new), ["1 90", "2 90"])
+
+    def test_the_command_line_fails_on_a_broken_file(self):
+        self.make("broken", "a.pdf")
+        done = self.command_line("compress", "a.pdf")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("a.pdf: error:", done.stderr)
+        self.assertEqual(self.files(), ["a.pdf"])
 
     def test_a_file_named_on_the_command_line(self):
         original = self.make("plain", "a.pdf", 2)
