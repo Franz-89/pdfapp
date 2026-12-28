@@ -36,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .utility).async { PrivateFolder.sweep() }
     }
 
+    /// Coming back from another program, which may have changed the files.
+    func applicationDidBecomeActive(_ notification: Notification) { windows.forEach { $0.workspace.lookAgain() } }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if windows.isEmpty { openWindow() }
         return true

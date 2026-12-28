@@ -158,6 +158,35 @@ final class PageGridTests: XCTestCase {
         XCTAssertNil(try spoken())
     }
 
+    /// When nothing stays selected, the page is still there or the nearest one is.
+    func testVoiceOverIsNeverOnAPageThatWasReplaced() throws {
+        try open("organize", ["a.pdf": 40])
+        controller.window?.makeFirstResponder(try grid())
+        try act(5, "app.pages.duplicate")
+        XCTAssertEqual(try spoken(), "6: page 5")
+        let undo = try XCTUnwrap(controller.window?.undoManager)
+        undo.undo()
+        XCTAssertEqual(try selected(), [])
+        XCTAssertEqual(try spoken(), "6: page 6", "the copy is gone: what has taken its place")
+
+        try act(3, "app.pages.delete")
+        XCTAssertEqual(try spoken(), "3: page 4")
+        undo.undo()
+        XCTAssertEqual(try spoken(), "3: page 3")
+        undo.redo()
+        XCTAssertEqual(try spoken(), "3: page 4")
+
+        try act(3, "app.action.later")
+        XCTAssertEqual(try spoken(), "4: page 4")
+        controller.resetPages(nil)
+        XCTAssertEqual(try spoken(), "4: page 4")
+
+        // Scrolled away, its view belongs to another page.
+        try grid().scroll(NSPoint(x: 0, y: 3000))
+        controller.window?.layoutIfNeeded()
+        XCTAssertNil(try spoken().flatMap { $0 == "4: page 4" ? nil : $0 })
+    }
+
     func testTheJobGetsThePagesAndOnlyTheFilesTheyComeFrom() throws {
         try open("organize", ["a.pdf": 2, "b.pdf": 2, "c.pdf": 1])
         XCTAssertEqual(order(), "a1 a2 b1 b2 c1")

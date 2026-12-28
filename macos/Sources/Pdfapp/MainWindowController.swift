@@ -212,6 +212,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func zoomIn(_ sender: Any?) { pages?.zoom(by: 1.25) }
     @objc func zoomOut(_ sender: Any?) { pages?.zoom(by: 0.8) }
 
+    @objc func retryFiles(_ sender: Any?) { workspace.retry() }
+
     @objc func openDocuments(_ sender: Any?) { desk.openTarget() }
     @objc func revealDocuments(_ sender: Any?) { desk.revealTarget() }
     @objc func moveEarlier(_ sender: Any?) {

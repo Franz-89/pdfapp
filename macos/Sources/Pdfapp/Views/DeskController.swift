@@ -125,10 +125,13 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         empty.accepts = workspace.tool.map { ($0.acceptsPdf, $0.acceptsImages) } ?? (true, true)
         guard self.ids != ids else { return }
         // Loading again forgets the selection.
-        let selected = selection
+        let selected = workspace.returned.isEmpty ? selection : workspace.returned
+        let spoken = collection.spoken.flatMap { self.ids.indices.contains($0) ? ($0, self.ids[$0]) : nil }
         self.ids = ids
         collection.reloadSoftly(animated)
         restore(selected)
+        let first = ids.firstIndex { selected.contains($0) }
+        collection.speakAgain(first, instead: spoken.map { ids.firstIndex(of: $1) ?? $0 })
     }
 
     func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { ids.count }
@@ -192,6 +195,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
             }
         }
         var actions = [action("app.action.remove") { [weak self] in self?.remove([item.id]) }]
+        if item.isFailed { actions.append(action("app.action.retry") { [workspace] in workspace.retry { $0 === item } }) }
         if isOrdered {
             actions.append(action("app.action.earlier") { [weak self] in self?.shift([item.id], by: -1) })
             actions.append(action("app.action.later") { [weak self] in self?.shift([item.id], by: 1) })
@@ -352,6 +356,9 @@ extension DeskController: DeskKeys {
         menu.addItem(withTitle: text("app.menu.reveal"), action: #selector(MainWindowController.revealDocuments), keyEquivalent: "")
         if canEdit {
             menu.addItem(.separator())
+            if target.contains(where: \.isFailed) {
+                menu.addItem(withTitle: text("app.action.retry"), action: #selector(MainWindowController.retryFiles), keyEquivalent: "")
+            }
             if isOrdered {
                 menu.addItem(withTitle: text("app.action.earlier"), action: #selector(MainWindowController.moveEarlier), keyEquivalent: "")
                 menu.addItem(withTitle: text("app.action.later"), action: #selector(MainWindowController.moveLater), keyEquivalent: "")
@@ -379,13 +386,26 @@ final class DeskCollectionView: NSCollectionView {
     var onDragLeft: (() -> Void)?
     var onMagnify: ((CGFloat) -> Void)?
 
-    /// The item VoiceOver is on. Loading the items again gives their views to others: without this, after moving
-    /// or removing something the cursor would be found on another one.
-    private weak var spoken: NSView?
+    /// The place of the item VoiceOver is on. Not its view: loading or scrolling the items gives their views to
+    /// others, and the cursor would be found on another item.
+    private(set) var spoken: Int?
 
     override var accessibilityFocusedUIElement: Any? {
-        if window?.firstResponder === self, let spoken, spoken.isDescendant(of: self) { return spoken }
+        if window?.firstResponder === self, let spoken, spoken < numberOfItems(inSection: 0),
+            let view = item(at: IndexPath(item: spoken, section: 0))?.view
+        {
+            return view
+        }
         return super.accessibilityFocusedUIElement
+    }
+
+    /// After loading the items again: goes to what is selected, or to the nearest to where it was.
+    func speakAgain(_ selected: Int?, instead nearest: Int?) {
+        let wasSpeaking = spoken != nil
+        spoken = nil
+        let last = numberOfItems(inSection: 0) - 1
+        guard last >= 0, wasSpeaking || selected != nil, let next = selected ?? nearest else { return }
+        speak(min(next, last))
     }
 
     /// Takes VoiceOver to an item. Only if the person was among the items: not away from a button, for example.
@@ -393,7 +413,7 @@ final class DeskCollectionView: NSCollectionView {
         guard window?.firstResponder === self else { return }
         layoutSubtreeIfNeeded()
         guard let view = item(at: IndexPath(item: index, section: 0))?.view else { return }
-        spoken = view
+        spoken = index
         NSAccessibility.post(element: view, notification: .focusedUIElementChanged)
     }
     var onSelectAll: (() -> Void)?

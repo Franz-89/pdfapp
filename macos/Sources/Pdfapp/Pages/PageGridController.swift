@@ -147,7 +147,9 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
         let tiles = pages.compactMap { page in item(page).map { Tile(id: page.id, file: $0.id, page: page.page) } }
         fitRows()
-        if tiles != self.tiles {
+        let isReloaded = tiles != self.tiles
+        let spoken = collection.spoken.flatMap { self.tiles.indices.contains($0) ? ($0, self.tiles[$0]) : nil }
+        if isReloaded {
             self.tiles = tiles
             collection.reloadSoftly(!isAnother)
         }
@@ -160,7 +162,10 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
             anchor = first
             focus = first
             reveal(first)
-            collection.speak(first)
+            collection.speakAgain(first, instead: nil)
+        } else if isReloaded {
+            let first = collection.selectionIndexPaths.map(\.item).min()
+            collection.speakAgain(first, instead: spoken.map { tiles.firstIndex(of: $1) ?? $0 })
         }
         refresh()
         wantPreviews()

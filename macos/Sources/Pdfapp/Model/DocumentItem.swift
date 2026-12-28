@@ -63,6 +63,10 @@ final class DocumentItem {
         }
     }
 
+    var isFailed: Bool {
+        if case .failed = state { true } else { false }
+    }
+
     var document: Document? {
         if case .pdf(let document) = state { document } else { nil }
     }

@@ -206,6 +206,14 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(spoken().hasPrefix("2. a.pdf"), spoken())
         try act(1, "app.action.remove")
         XCTAssertTrue(spoken().hasPrefix("2. c.pdf"), spoken())
+
+        // What undo brings back is selected, and VoiceOver goes there.
+        let undo = try XCTUnwrap(controller.window?.undoManager)
+        undo.undo()
+        XCTAssertEqual(desk.selectionIndexPaths, [IndexPath(item: 1, section: 0)])
+        XCTAssertTrue(spoken().hasPrefix("2. a.pdf"), spoken())
+        undo.redo()
+        XCTAssertTrue(spoken().hasPrefix("2. c.pdf"), spoken())
     }
 
     func testADocumentDraggedAmongTheOthersChangesPlace() throws {
