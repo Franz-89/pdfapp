@@ -163,8 +163,8 @@ Privacy & Security, with "Open Anyway".
   notice.
 - **Extracting images** skips pictures written inside a page's drawing instructions. HEIC photos
   are accepted by the Mac app, not by the command line.
-- **Not tried** on a real Intel Mac, on macOS 14, or on Windows and Linux with ARM processors.
-  On Windows and Linux only the automatic tests have run.
+- **Not tried** on a real Intel Mac or on macOS 14. On Windows and Linux only the automatic tests
+  have run; with ARM processors they cover the command line, not every tool.
 
 ## How it is made
 
