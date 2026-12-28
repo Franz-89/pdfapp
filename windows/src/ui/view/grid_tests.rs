@@ -6,17 +6,19 @@ use std::rc::Rc;
 
 use super::super::element::{ButtonKind, Cell, Sheet};
 use super::super::geometry::{point, size};
-use super::super::grid::{Grid, Keys};
+use super::super::grid::{Dragging, Grid, Keys, Sheets};
 use super::super::icons::Icon;
 use super::super::layout::tests::Typewriter;
 use super::super::node::{Align, Length, Node, Slot};
-use super::super::{MenuPlace, Surface};
+use super::super::{MenuPlace, Moved, Surface};
 use super::*;
 
 struct Shelf {
     keys: Rc<Keys>,
     selected: Rc<BTreeSet<u32>>,
-    can_move: bool,
+    sheets: Sheets,
+    dragging: Dragging,
+    arrows_select: bool,
     question: bool,
     made: Counter<usize>,
 }
@@ -30,9 +32,9 @@ impl App for Shelf {
         let grid = Grid {
             keys: Rc::clone(&self.keys),
             selected: Rc::clone(&self.selected),
-            aspect: 1.25,
-            side: None,
-            can_move: self.can_move,
+            sheets: self.sheets,
+            dragging: self.dragging,
+            arrows_select: self.arrows_select,
         };
         let line = Node::line(vec![
             Node::grid("shelf", "Files", grid),
@@ -125,7 +127,9 @@ impl Window {
         let app = Shelf {
             keys: Keys::new((0..count).collect()),
             selected: Rc::default(),
-            can_move: true,
+            sheets: Sheets::Fit { aspect: 1.25 },
+            dragging: Dragging::Moves,
+            arrows_select: true,
             question: false,
             made: Counter::new(0),
         };
@@ -276,17 +280,31 @@ fn things_are_dragged_together_and_only_when_they_can() {
     let (from, last) = (window.at(1), window.at(4));
     let beyond = point(last.x + 50.0, last.y);
     let events = window.drag(from, beyond, NONE);
-    let [Event::Moved(_, keys, 5)] = events.as_slice() else {
-        panic!("{events:?}");
+    let moved = |is_copy| Moved {
+        keys: [0, 1].into(),
+        to: 5,
+        is_copy,
     };
-    assert_eq!(keys.iter().copied().collect::<Vec<_>>(), [0, 1]);
+    let what = |events: Vec<Event>| match events.as_slice() {
+        [Event::Moved(_, moved)] => moved.clone(),
+        _ => panic!("{events:?}"),
+    };
+    assert_eq!(what(events), moved(false));
     assert_eq!(window.selected(), [0, 1], "still selected");
 
     // A hand that trembles only clicks.
     let near = point(from.x + 2.0, from.y);
     assert!(window.drag(from, near, NONE).is_empty());
 
-    window.app.can_move = false;
+    // Only where there can be two of the same thing Ctrl makes copies.
+    window.click(0, CTRL);
+    assert_eq!(what(window.drag(from, beyond, CTRL)), moved(false));
+    window.app.dragging = Dragging::MovesOrCopies;
+    window.show();
+    assert_eq!(what(window.drag(from, beyond, CTRL)), moved(true));
+    assert_eq!(window.selected(), [0, 1], "nothing was taken away");
+
+    window.app.dragging = Dragging::Nothing;
     window.show();
     assert!(window.drag(from, beyond, NONE).is_empty());
 }
@@ -320,7 +338,7 @@ fn a_rectangle_selects_and_scrolls_at_the_edge() {
     window.settle();
     let before = window.selected().len();
     for _ in 0..30 {
-        window.view.drag_further();
+        window.view.drag_further(NONE);
         window.settle();
     }
     assert!(window.view.scrolled(&"shelf".into()) > 300.0);
@@ -433,8 +451,11 @@ fn all_of_a_grid_is_there_for_who_listens() {
     assert!(window.app.made.get() < 60, "{:?}", window.app.made);
     assert!(window.view.item(&far).is_some());
     assert!(!window.view.take_changes().contains(&Change::Structure));
-    let (_, seen, side) = window.view.in_sight().remove(0);
-    assert!(seen.contains(&3000) && seen.len() < 40 && side > 100.0);
+    let (_, sight) = window.view.in_sight(2.0).remove(0);
+    let Sight { seen, near, .. } = &sight;
+    assert!(seen.contains(&3000) && seen.len() < 40);
+    assert!(near.start < seen.start && near.end > seen.end && near.len() < 60);
+    assert!(sight.pixels > 200.0 && sight.columns > 1 && sight.rows > 1);
 
     window.view.choose_cell(&far, How::Only);
     window.settle();
@@ -457,4 +478,86 @@ fn files_from_outside_have_a_place() {
     window.view.drop_over(Some(at));
     assert_eq!(window.view.drop_over(None), None);
     assert!(window.view.drop_mark().is_none());
+}
+
+/// Pages as wide as this, to be chosen or moved.
+fn pages(count: u32, dragging: Dragging) -> Window {
+    let mut window = Window::new(count);
+    window.app.sheets = Sheets::Pages {
+        width: 122,
+        tallest: Some(1.25),
+        has_details: false,
+    };
+    window.app.dragging = dragging;
+    window.show();
+    window
+}
+
+#[test]
+fn where_pages_are_only_chosen_a_rectangle_starts_on_them_too() {
+    let mut window = pages(9, Dragging::Selects);
+    let (from, to) = (window.at(1), window.at(2));
+    assert!(window.drag(from, to, NONE).is_empty());
+    assert_eq!(window.selected(), [1, 2]);
+    window.click(0, CTRL);
+    assert_eq!(window.selected(), [0, 1, 2]);
+}
+
+#[test]
+fn where_something_else_says_what_is_chosen_the_arrows_only_move() {
+    let mut window = pages(9, Dragging::Selects);
+    window.app.arrows_select = false;
+    window.show();
+    window.click(3, NONE);
+    window.key(Key::Right, NONE);
+    assert_eq!((window.focus(), window.selected()), ("shelf/4", vec![3]));
+    window.key(Key::Space, NONE);
+    assert_eq!(window.selected(), [3, 4]);
+    window.key(Key::Space, NONE);
+    assert_eq!(window.selected(), [3]);
+    window.key(Key::Right, SHIFT);
+    assert_eq!(window.selected(), [4, 5]);
+}
+
+#[test]
+fn larger_pages_leave_the_person_where_they_were() {
+    let mut window = pages(900, Dragging::Moves);
+    window.view.set_focus(&"shelf/500".into());
+    window.show();
+    let under = window.at(500);
+    assert!(window.view.zoom(under, 1.0));
+    let events = window.view.take_events();
+    assert!(matches!(events.as_slice(), [Event::Zoomed(_, 1.0)]));
+    window.app.sheets = Sheets::Pages {
+        width: 160,
+        tallest: Some(1.25),
+        has_details: false,
+    };
+    window.show();
+    // It is in another column, and its row is under the pointer as before.
+    assert!((window.at(500).y - under.y).abs() < 1.0);
+    // Files have only one size.
+    window.app.sheets = Sheets::Fit { aspect: 1.25 };
+    window.show();
+    assert!(!window.view.zoom(under, 1.0));
+}
+
+#[test]
+fn what_was_selected_by_the_app_is_shown() {
+    let mut window = pages(900, Dragging::Moves);
+    window.view.set_focus(&"shelf/4".into());
+    window.app.selected = Rc::new([500, 501, 502].into());
+    window.show();
+    window.view.show_cell(&"shelf/500".into());
+    window.show();
+    assert_eq!(window.focus(), "shelf/500");
+    assert!(window.view.item(&"shelf/500".into()).is_some());
+    // From there Shift goes on from the other end.
+    window.key(Key::Left, SHIFT);
+    assert_eq!(window.selected(), [499, 500, 501, 502]);
+    // The keyboard stays on what is still selected.
+    window.app.selected = Rc::new([498, 499].into());
+    window.show();
+    window.view.show_cell(&"shelf/498".into());
+    assert_eq!(window.focus(), "shelf/499");
 }

@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 
 use super::{ScrollBar, View};
-use crate::ui::app::{Event, Held, MenuPlace};
+use crate::ui::app::{Event, Held, MenuPlace, Moved};
 use crate::ui::element::{Element, Id, Role};
 use crate::ui::geometry::{Point, Rect, point, rect};
-use crate::ui::grid::Gap;
+use crate::ui::grid::{Dragging, Gap};
 
 /// What goes on while the button is down.
 pub(super) enum Drag {
@@ -16,11 +16,13 @@ pub(super) enum Drag {
         /// From the top of the thumb to the pointer.
         grip: f32,
     },
+    Slider(Id),
     /// Some things of a grid. They move only when the pointer has gone far enough.
     Cells {
         grid: Id,
-        key: u32,
         keys: BTreeSet<u32>,
+        /// What is selected if the button goes up before that.
+        click: Option<BTreeSet<u32>>,
         start: Point,
         has_started: bool,
         gap: Option<Gap>,
@@ -37,10 +39,20 @@ pub(super) enum Drag {
 impl Drag {
     pub fn area(&self) -> &Id {
         match self {
-            Drag::Bar { area, .. } => area,
+            Drag::Bar { area, .. } | Drag::Slider(area) => area,
             Drag::Cells { grid, .. } | Drag::Band { grid, .. } => grid,
         }
     }
+}
+
+/// What is being moved to another place of a grid.
+pub struct Carried<'a> {
+    pub grid: &'a Id,
+    pub keys: &'a BTreeSet<u32>,
+    /// Where the pointer is.
+    pub at: Point,
+    /// Copies of them go.
+    pub is_copy: bool,
 }
 
 /// How far the pointer goes before it is a drag and not a click.
@@ -120,6 +132,7 @@ impl View {
             return;
         };
         let (id, is_aside) = (element.id().clone(), element.is_aside);
+        let is_slider = element.as_slider().is_some();
         if self.place_in_grid(&id).is_some() {
             self.press_cell(&id, at, held);
             return;
@@ -127,8 +140,13 @@ impl View {
         if !is_aside {
             self.move_focus(Some(id.clone()), false);
         }
-        self.pressed = Some((id, false));
         self.redraw = true;
+        if is_slider {
+            self.drag = Some(Drag::Slider(id));
+            self.drag_on();
+            return;
+        }
+        self.pressed = Some((id, false));
     }
 
     /// The second time in a moment.
@@ -174,26 +192,30 @@ impl View {
             return;
         }
         self.anchors.insert(grid.clone(), key);
-        if held.ctrl {
-            let mut now = chosen;
-            if !now.remove(&key) {
-                now.insert(key);
+        // Pressing one of many may be the start of moving them all: choosing only this one, or
+        // taking it away, waits for the button to go up.
+        let is_chosen = chosen.contains(&key);
+        let mut keys = chosen;
+        let mut click = None;
+        match (held.ctrl, is_chosen) {
+            (true, true) => {
+                let others = keys.iter().copied().filter(|other| *other != key);
+                click = Some(others.collect());
             }
-            self.choose(&grid, now);
-            return;
+            (true, false) => {
+                keys.insert(key);
+                self.choose(&grid, keys.clone());
+            }
+            (false, true) => click = Some([key].into()),
+            (false, false) => {
+                keys = [key].into();
+                self.choose(&grid, keys.clone());
+            }
         }
-        // Pressing one of many may be the start of moving them all: choosing only this one waits
-        // for the button to go up.
-        let keys = if chosen.contains(&key) {
-            chosen
-        } else {
-            self.choose(&grid, [key].into());
-            [key].into()
-        };
         self.drag = Some(Drag::Cells {
             grid,
-            key,
             keys,
+            click,
             start: at,
             has_started: false,
             gap: None,
@@ -227,11 +249,17 @@ impl View {
         let Some(inside) = area.and_then(|area| self.in_content(&area, at)) else {
             return;
         };
+        self.start_band();
         let mut chosen = None;
         match &mut self.drag {
             Some(Drag::Bar { area, grip }) => {
                 let (area, grip) = (area.clone(), *grip);
                 self.drag_to(&area, at.y - grip);
+                return;
+            }
+            Some(Drag::Slider(id)) => {
+                let id = id.clone();
+                self.slide_to(&id, at.x);
                 return;
             }
             Some(Drag::Cells {
@@ -249,7 +277,7 @@ impl View {
                 });
                 let element = item.and_then(|item| Some((item.plan?, item.element()?.as_grid()?)));
                 if let Some((plan, grid)) = element
-                    && grid.can_move
+                    && grid.dragging.moves()
                     && *has_started
                 {
                     *gap = Some(plan.gap(inside));
@@ -270,23 +298,51 @@ impl View {
         }
     }
 
+    /// Where things are only chosen, dragging one of them selects those that the pointer goes
+    /// over.
+    fn start_band(&mut self) {
+        let Some(Drag::Cells { grid, start, .. }) = &self.drag else {
+            return;
+        };
+        let (grid, start, at) = (grid.clone(), *start, self.pointer);
+        let far = (at.x - start.x).abs().max((at.y - start.y).abs()) >= ENOUGH;
+        let element = self.element(&grid).and_then(Element::as_grid);
+        let selects = element.is_some_and(|grid| grid.dragging == Dragging::Selects);
+        if let Some(from) = self.in_content(&grid, start).filter(|_| far && selects) {
+            let before = if self.held.ctrl {
+                self.chosen_of(&grid)
+            } else {
+                BTreeSet::new()
+            };
+            self.drag = Some(Drag::Band {
+                grid,
+                from,
+                to: from,
+                before,
+            });
+        }
+    }
+
     pub fn pointer_up(&mut self, at: Point, held: Held) {
         (self.pointer, self.held) = (at, held);
+        let is_copy = self.carried().is_some_and(|carried| carried.is_copy);
         match self.drag.take() {
             Some(Drag::Cells {
                 grid,
-                key,
                 keys,
+                click,
                 has_started,
                 gap,
                 ..
             }) => {
                 self.redraw = true;
-                match gap {
-                    Some(gap) if has_started => {
-                        self.events.push(Event::Moved(grid, keys, gap.position));
+                match (gap, click) {
+                    (Some(gap), _) if has_started => {
+                        let to = gap.position;
+                        let moved = Moved { keys, to, is_copy };
+                        self.events.push(Event::Moved(grid, moved));
                     }
-                    _ if keys.len() > 1 => self.choose(&grid, [key].into()),
+                    (_, Some(chosen)) => self.choose(&grid, chosen),
                     _ => {}
                 }
                 self.pointer_moved(at, held);
@@ -331,7 +387,11 @@ impl View {
     }
 
     /// Near the edges of a grid it scrolls, the faster the nearer.
-    pub fn drag_further(&mut self) {
+    pub fn drag_further(&mut self, held: Held) {
+        if std::mem::replace(&mut self.held, held) != held {
+            // With Ctrl what is dragged is copied.
+            self.redraw = true;
+        }
         let area = self.drag.as_ref().map(|drag| drag.area().clone());
         if let Some(area) = area.filter(|_| self.is_dragging()) {
             let at = self.pointer;
@@ -378,17 +438,23 @@ impl View {
         Some((area, room))
     }
 
-    /// What is being moved, and where the pointer is.
-    pub fn carried(&self) -> Option<(&Id, &BTreeSet<u32>, Point)> {
-        match &self.drag {
-            Some(Drag::Cells {
-                grid,
-                keys,
-                has_started: true,
-                ..
-            }) => Some((grid, keys, self.pointer)),
-            _ => None,
-        }
+    pub fn carried(&self) -> Option<Carried<'_>> {
+        let Some(Drag::Cells {
+            grid,
+            keys,
+            has_started: true,
+            ..
+        }) = &self.drag
+        else {
+            return None;
+        };
+        let content = self.element(grid)?.as_grid()?;
+        Some(Carried {
+            grid,
+            keys,
+            at: self.pointer,
+            is_copy: self.held.ctrl && content.dragging == Dragging::MovesOrCopies,
+        })
     }
 
     /// The line where what is dragged would go, in the window, and the room of its grid.
@@ -434,7 +500,7 @@ impl View {
     }
 
     /// The grid at a point, and the point in its content.
-    fn grid_at(&self, at: Point) -> Option<(Id, Point)> {
+    pub(super) fn grid_at(&self, at: Point) -> Option<(Id, Point)> {
         let item = self.items.iter().rev().find(|item| {
             !item.is_covered
                 && item.is_at(at)

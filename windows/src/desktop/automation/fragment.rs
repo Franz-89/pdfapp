@@ -12,7 +12,7 @@ use windows::core::{BOOL, BSTR, IUnknown, IUnknownImpl, Interface, Ref, Result, 
 use super::super::Shell;
 use super::{OPTIONS, Root, Window, gone, nothing, numbers, on_screen, refused, unknowns};
 use crate::ui::view::How;
-use crate::ui::{Content, Element, Id, Item, Role, View};
+use crate::ui::{Content, Element, Event, Id, Item, Role, Slider, View};
 
 /// One element, known by its id: also something in a grid that cannot be seen.
 #[implement(
@@ -110,6 +110,7 @@ fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
         Role::CheckBox => UIA_CheckBoxControlTypeId,
         Role::RadioButton => UIA_RadioButtonControlTypeId,
         Role::ProgressBar => UIA_ProgressBarControlTypeId,
+        Role::Slider => UIA_SliderControlTypeId,
         Role::List => UIA_ListControlTypeId,
         Role::ListItem => UIA_ListItemControlTypeId,
         Role::Edit => UIA_EditControlTypeId,
@@ -168,7 +169,12 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                 self.to_interface::<IItemContainerProvider>().cast()
             }
             // Progress that is not known has no value to tell.
-            UIA_RangeValuePatternId if matches!(content, Content::Progress { done: Some(_) }) => {
+            UIA_RangeValuePatternId
+                if matches!(
+                    content,
+                    Content::Progress { done: Some(_) } | Content::Slider(_)
+                ) =>
+            {
                 self.to_interface::<IRangeValueProvider>().cast()
             }
             UIA_ScrollItemPatternId if is_in_area => {
@@ -189,7 +195,7 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                 UIA_AutomationIdPropertyId => return text(self.id.as_str()),
                 UIA_HelpTextPropertyId => {
                     // The tip of a button only repeats its name.
-                    let is_cell = matches!(element.content(), Content::Cell(_));
+                    let is_cell = element.as_sheet().is_some();
                     let help = element.help().or(element.tip().filter(|_| is_cell));
                     return help.map_or_else(VARIANT::default, text);
                 }
@@ -460,39 +466,64 @@ impl IItemContainerProvider_Impl for Fragment_Impl {
     }
 }
 
-impl IRangeValueProvider_Impl for Fragment_Impl {
-    fn SetValue(&self, _: f64) -> Result<()> {
-        refused(UIA_E_INVALIDOPERATION)
+impl Fragment {
+    fn slider(&self) -> Result<Option<Slider>> {
+        self.read(|_, element| element.as_slider().copied())
     }
 
-    fn Value(&self) -> Result<f64> {
-        self.read(|_, element| percent(element))
-    }
-
-    fn IsReadOnly(&self) -> Result<BOOL> {
-        Ok(true.into())
-    }
-
-    fn Maximum(&self) -> Result<f64> {
-        Ok(100.0)
-    }
-
-    fn Minimum(&self) -> Result<f64> {
-        Ok(0.0)
-    }
-
-    fn LargeChange(&self) -> Result<f64> {
-        Ok(0.0)
-    }
-
-    fn SmallChange(&self) -> Result<f64> {
-        Ok(0.0)
+    fn of_slider(&self, get: impl FnOnce(Slider) -> f32, otherwise: f64) -> Result<f64> {
+        Ok(self
+            .slider()?
+            .map_or(otherwise, |slider| f64::from(get(slider))))
     }
 }
 
-pub fn percent(element: &Element) -> f64 {
+impl IRangeValueProvider_Impl for Fragment_Impl {
+    fn SetValue(&self, value: f64) -> Result<()> {
+        self.if_enabled()?;
+        let Some(slider) = self.slider()? else {
+            return refused(UIA_E_INVALIDOPERATION);
+        };
+        let value = value as f32;
+        if !(slider.least..=slider.most).contains(&value) {
+            return refused(E_INVALIDARG.0 as u32);
+        }
+        let id = self.id.clone();
+        self.shell()?
+            .change(|view| view.tell(Event::Slid(id, value)));
+        Ok(())
+    }
+
+    fn Value(&self) -> Result<f64> {
+        self.read(|_, element| value_of(element))
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(self.slider()?.is_none().into())
+    }
+
+    fn Maximum(&self) -> Result<f64> {
+        self.of_slider(|slider| slider.most, 100.0)
+    }
+
+    fn Minimum(&self) -> Result<f64> {
+        self.of_slider(|slider| slider.least, 0.0)
+    }
+
+    fn LargeChange(&self) -> Result<f64> {
+        self.of_slider(|slider| slider.step() * 5.0, 0.0)
+    }
+
+    fn SmallChange(&self) -> Result<f64> {
+        self.of_slider(|slider| slider.step(), 0.0)
+    }
+}
+
+/// How far a progress is, of a hundred, or where a slider is.
+pub fn value_of(element: &Element) -> f64 {
     match element.content() {
         Content::Progress { done: Some(done) } => (f64::from(*done) * 100.0).round(),
+        Content::Slider(slider) => f64::from(slider.value),
         _ => 0.0,
     }
 }

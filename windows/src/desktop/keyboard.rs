@@ -2,9 +2,9 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
-    VK_F12, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    GetFocus, GetKeyState, VIRTUAL_KEY, VK_ADD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F1, VK_F12, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CBN_KILLFOCUS, CBN_SELCHANGE, CBN_SETFOCUS, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, IsChild, MSG,
@@ -186,6 +186,12 @@ fn shortcut_key(which: VIRTUAL_KEY) -> Option<ShortcutKey> {
         VK_RIGHT => ShortcutKey::Right,
         VK_UP => ShortcutKey::Up,
         VK_DOWN => ShortcutKey::Down,
+        VK_PRIOR => ShortcutKey::PageUp,
+        VK_NEXT => ShortcutKey::PageDown,
+        VK_HOME => ShortcutKey::Home,
+        VK_END => ShortcutKey::End,
+        VK_OEM_PLUS | VK_ADD => ShortcutKey::Plus,
+        VK_OEM_MINUS | VK_SUBTRACT => ShortcutKey::Minus,
         VIRTUAL_KEY(code) if (VK_F1.0..=VK_F12.0).contains(&code) => {
             ShortcutKey::Function((code - VK_F1.0 + 1) as u8)
         }

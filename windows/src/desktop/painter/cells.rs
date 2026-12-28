@@ -7,16 +7,26 @@ use super::Lines;
 use super::canvas::{Canvas, RADIUS};
 use super::controls::state;
 use crate::ui::layout::CellParts;
+use crate::ui::view::Carried;
 use crate::ui::{
-    Align, Cell, Content, Icon, Id, Item, Look, Measure, Mood, Rect, Sheet, TextStyle, point, rect,
+    Align, Cell, Element, Icon, Id, Look, Measure, Mood, Rect, Sheet, TextStyle, point, rect,
 };
 
 impl Canvas<'_> {
-    pub(super) fn cell(&mut self, id: &Id, cell: &Cell, item: &Item, look: Look) -> Result<()> {
+    /// `room` is where it is, before the pixels of the screen.
+    pub(super) fn cell(
+        &mut self,
+        element: &Element,
+        cell: &Cell,
+        room: Rect,
+        look: Look,
+    ) -> Result<()> {
         let palette = *self.palette;
-        let parts = CellParts::new(item.rect, cell, &self.metrics());
+        let Some(parts) = CellParts::new(room, element, &self.metrics()) else {
+            return Ok(());
+        };
         let words = self.words_height(cell, parts.words)?;
-        let whole = item.rect.inset(2.0);
+        let whole = room.inset(2.0);
         // Down to the last word: a taller tile would look empty.
         let bottom = (parts.words.y + words + 8.0).min(whole.bottom());
         let place = rect(whole.x, whole.y, whole.width, bottom - whole.y).snapped(self.scale);
@@ -47,20 +57,23 @@ impl Canvas<'_> {
         if let Some((icon, mood)) = cell.mark {
             self.corner_mark(icon, mood, parts.sheet)?;
         }
-        let is_carried = self
-            .scene
-            .view
-            .carried()
-            .zip(id.as_cell())
-            .is_some_and(|((grid, keys, _), (of, key))| *grid == of && keys.contains(&key));
         if look.focused {
             self.outline(place, RADIUS + 2.0, 2.0, palette.focus);
         }
-        if is_carried {
-            // It is on its way.
-            self.with_opacity(0.6, |canvas| canvas.fill(item.rect, 0.0, palette.desk));
-        }
+        self.lift(element.id(), room);
         Ok(())
+    }
+
+    /// What is on its way to another place is paler where it was.
+    pub(super) fn lift(&self, id: &Id, room: Rect) {
+        let carried = self.scene.view.carried().zip(id.as_cell());
+        let is_carried = carried.is_some_and(|(carried, (grid, key))| {
+            !carried.is_copy && *carried.grid == grid && carried.keys.contains(&key)
+        });
+        if is_carried {
+            let desk = self.palette.desk;
+            self.with_opacity(0.6, |canvas| canvas.fill(room, 0.0, desk));
+        }
     }
 
     fn title(&mut self, cell: &Cell, width: f32) -> Result<(IDWriteTextLayout, f32)> {
@@ -207,21 +220,27 @@ impl Canvas<'_> {
                 Ok(())
             })?;
         }
-        let Some((grid, keys, at)) = view.carried() else {
-            return Ok(());
-        };
-        let first = keys.iter().next().map(|key| Id::of_cell(grid, *key));
-        let element = first.and_then(|id| view.element(&id));
-        let sheet = match element.map(|element| element.content()) {
-            Some(Content::Cell(cell)) => cell.sheet.clone(),
-            _ => Sheet {
-                height_for_width: 1.4,
-                angle: 0,
-                picture: None,
-                symbol: None,
-            },
-        };
+        match view.carried() {
+            Some(carried) => self.carried(&carried),
+            None => Ok(()),
+        }
+    }
+
+    /// Near the pointer: the first of the sheets that are moving, and how many they are.
+    fn carried(&mut self, carried: &Carried) -> Result<()> {
         const SIDE: f32 = 76.0;
+        let &Carried { keys, at, .. } = carried;
+        let view = self.scene.view;
+        let sheets = keys.iter().filter_map(|key| {
+            let element = view.element(&Id::of_cell(carried.grid, *key))?;
+            element.as_sheet().cloned()
+        });
+        let sheet = sheets.into_iter().next().unwrap_or(Sheet {
+            height_for_width: 1.4,
+            angle: 0,
+            picture: None,
+            symbol: None,
+        });
         let aspect = sheet.aspect();
         let width = SIDE.min(SIDE / aspect);
         let corner = point(at.x + 6.0, at.y + 8.0);
@@ -236,9 +255,13 @@ impl Canvas<'_> {
             self.sheet(&blank, under)?;
         }
         self.sheet(&sheet, place)?;
-        if keys.len() > 1 {
-            self.number(&keys.len().to_string(), place)?;
-        }
-        Ok(())
+        // With a plus, copies of them go.
+        let sign = match (carried.is_copy, keys.len()) {
+            (false, 1) => return Ok(()),
+            (true, 1) => "+".to_owned(),
+            (false, many) => many.to_string(),
+            (true, many) => format!("+{many}"),
+        };
+        self.number(&sign, place)
     }
 }

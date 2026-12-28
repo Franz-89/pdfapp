@@ -307,7 +307,7 @@ fn every_kind_of_change_is_told() {
     );
     assert_eq!(
         told(tree("Two", "Damaged", 0.2, false)),
-        [Change::Progress("progress".into())]
+        [Change::Value("progress".into())]
     );
     assert_eq!(
         told(tree("Two", "Damaged", 0.2, true)),

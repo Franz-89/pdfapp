@@ -3,7 +3,8 @@
 use pdfapp_core::Secret;
 
 use super::element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Look, Picture, Surface, TextStyle, Tone,
+    Button, ButtonKind, Cell, Content, Element, Id, Look, Page, Picture, Slider, Surface,
+    TextStyle, Tone,
 };
 use super::geometry::{Size, size};
 use super::grid::Grid;
@@ -44,6 +45,8 @@ pub(super) struct Stack {
     /// Across the axis. A child that fills takes all the room instead.
     pub across: Align,
     pub surface: Option<Surface>,
+    /// A line becomes a column when its children, all as wide as the widest, do not fit in it.
+    pub folds: bool,
 }
 
 impl Stack {
@@ -55,6 +58,7 @@ impl Stack {
             along: Align::Start,
             across: Align::Start,
             surface: None,
+            folds: false,
         }
     }
 }
@@ -80,6 +84,8 @@ pub enum Slot {
     Corner,
     /// Under the words.
     Below,
+    /// Between the sheet and the one before, as tall as they can be.
+    Before,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +130,7 @@ impl Node {
             style,
             tone: Tone::Normal,
             align: Align::Start,
+            is_one_line: false,
             written: None,
         };
         Node::element(id, text, content, Kind::Leaf)
@@ -151,6 +158,20 @@ impl Node {
             button.kind = ButtonKind::Badge;
         }
         node.width(Length::Fixed(24.0)).height(Length::Fixed(24.0))
+    }
+
+    /// Where a document is cut, or can be, for [`Slot::Before`].
+    pub fn cut(id: impl Into<Id>, name: impl Into<String>, is_made: bool) -> Node {
+        let mut node = Node::symbol(id, name, Icon::Cut).aside();
+        if let Some(Content::Button(button)) = node.content_mut() {
+            button.kind = ButtonKind::Cut;
+            button.is_on = Some(is_made);
+        }
+        node
+    }
+
+    pub fn slider(id: impl Into<Id>, name: impl Into<String>, slider: Slider) -> Node {
+        Node::element(id, name, Content::Slider(slider), Kind::Leaf)
     }
 
     pub fn check_box(id: impl Into<Id>, name: impl Into<String>, checked: bool) -> Node {
@@ -254,6 +275,11 @@ impl Node {
     /// Something in a grid. The name is all that there is to say about it.
     pub fn cell(id: Id, name: impl Into<String>, cell: Cell, buttons: Vec<(Slot, Node)>) -> Node {
         Node::element(id, name, Content::Cell(Box::new(cell)), Kind::Cell(buttons))
+    }
+
+    /// The same for a page of a document.
+    pub fn page(id: Id, name: impl Into<String>, page: Page, buttons: Vec<(Slot, Node)>) -> Node {
+        Node::element(id, name, Content::Page(Box::new(page)), Kind::Cell(buttons))
     }
 
     /// One above the other, each with all the room.
@@ -434,6 +460,14 @@ impl Node {
         self
     }
 
+    /// A text that ends with dots where there is no more room.
+    pub fn one_line(mut self) -> Node {
+        if let Some(Content::Text { is_one_line, .. }) = self.content_mut() {
+            *is_one_line = true;
+        }
+        self
+    }
+
     pub fn secondary(self) -> Node {
         self.tone(Tone::Secondary)
     }
@@ -480,6 +514,15 @@ impl Node {
     pub fn align(mut self, along: Align, across: Align) -> Node {
         if let Some(stack) = self.stack_mut() {
             (stack.along, stack.across) = (along, across);
+        }
+        self
+    }
+
+    /// The children of a line go one under the other when they do not fit beside each other, as
+    /// with larger texts.
+    pub fn folds(mut self) -> Node {
+        if let Some(stack) = self.stack_mut() {
+            stack.folds = true;
         }
         self
     }

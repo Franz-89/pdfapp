@@ -152,7 +152,12 @@ impl View {
             Key::Tab | Key::BackTab => self.tab(key == Key::BackTab),
             Key::Enter => self.press_focused(true),
             Key::Space => self.press_focused(false),
-            _ => self.move_in_grid(key, held) || self.move_in_group(key) || self.scroll_with(key),
+            _ => {
+                self.slide_with(key)
+                    || self.move_in_grid(key, held)
+                    || self.move_in_group(key)
+                    || self.scroll_with(key)
+            }
         }
     }
 

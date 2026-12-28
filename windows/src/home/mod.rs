@@ -4,6 +4,7 @@
 //! command answers to what the person does. The parts:
 //!
 //! - `desk`: the documents, or an invitation to bring some;
+//! - `pages`: the pages one by one, in the place of the documents;
 //! - `panel`: the tools, the job in progress, the results;
 //! - `options`: the options of a tool, drawn from the catalogue;
 //! - `dialogs`: what must be answered first;
@@ -13,28 +14,30 @@ mod commands;
 mod desk;
 mod dialogs;
 mod options;
+mod pages;
 mod panel;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pdfapp_core::{APP_NAME, Lang, OptionKind, OptionSpec, ToolId, texts};
+use pdfapp_core::{APP_NAME, Lang, texts};
 use pdfapp_desk::{
-    Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service, Stage, Wake,
+    Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service, Stage,
+    Wake, preview_pixels,
 };
 
 use crate::ui::{
     App, DropKind, Ending, Event, Id, Keys, Length, MenuPlace, Node, Room, Shortcut, ShortcutKey,
-    Size, Surface, Task, size,
+    Sight, Size, Surface, Task, size,
 };
 use commands::{Command, MenuAction};
 use dialogs::Dialog;
+use pages::{PAGES, Pages};
 
 /// The size of the content of a new window, and the least it can have.
 pub const WINDOW: Size = size(1000.0, 680.0);
@@ -58,6 +61,9 @@ pub struct Home {
     aspect: f32,
     /// How large the previews are.
     pixels: f64,
+    pages: Pages,
+    /// The element with the keyboard.
+    keyboard: Option<Id>,
     dialog: Option<Dialog>,
     toast: Option<String>,
     /// Files that came during a job.
@@ -103,6 +109,8 @@ impl Home {
             selected: Rc::default(),
             aspect: 1.25,
             pixels: 256.0,
+            pages: Pages::default(),
+            keyboard: None,
             dialog: None,
             toast: None,
             waiting: Vec::new(),
@@ -154,8 +162,14 @@ impl Home {
         if changes.intersects(Changes::FILES | Changes::DETAILS | Changes::OPTIONS) {
             self.aspect = self.tallest();
         }
+        self.take_pages(changes);
         if changes.contains(Changes::STAGE) {
             self.enter_stage();
+        }
+        if changes.contains(Changes::PREVIEWS) {
+            // All that can be seen is drawn again anyway.
+            self.desk.take_drawn();
+            self.desk.take_failed_previews();
         }
         has_news
     }
@@ -255,18 +269,12 @@ impl Home {
         wanted.min(self.room.size.width * 0.5).max(320.0)
     }
 
-    /// The tool makes something of the single pages, which cannot be shown yet.
-    fn needs_pages(tool: ToolId) -> bool {
-        let is_list = |option: &OptionSpec| option.kind == OptionKind::PageList;
-        tool.spec().options.iter().any(is_list)
-    }
-
     fn pressed(&mut self, id: &str) {
         if let Some(rest) = id.strip_prefix("file.") {
             self.file_button_pressed(rest);
         } else if self.dialog.is_some() {
             self.dialog_pressed(id);
-        } else if !self.option_pressed(id) {
+        } else if !self.page_button_pressed(id) && !self.option_pressed(id) {
             self.panel_pressed(id);
         }
     }
@@ -325,14 +333,27 @@ impl App for Home {
     }
 
     fn cell(&self, grid: &Id, index: usize) -> Option<Node> {
-        self.file_view(grid, index)
+        if grid.as_str() == PAGES {
+            self.page_view(grid, index)
+        } else {
+            self.file_view(grid, index)
+        }
     }
 
-    fn in_sight(&mut self, _: &Id, seen: Range<usize>, pixels: f64) {
-        self.pixels = pixels;
-        let seen = &self.keys.list()[seen];
+    fn in_sight(&mut self, grid: &Id, sight: &Sight) -> bool {
+        if grid.as_str() == PAGES {
+            return self.pages_in_sight(sight);
+        }
+        let before = preview_pixels(self.pixels);
+        self.pixels = sight.pixels;
+        let seen = &self.keys.list()[sight.seen.clone()];
         let wanted: Vec<PreviewRequest> = seen.iter().map(|key| self.preview_of(*key)).collect();
         self.desk.want_previews(&wanted);
+        before != preview_pixels(self.pixels)
+    }
+
+    fn keyboard_on(&mut self, id: Option<Id>) {
+        self.keyboard = id;
     }
 
     fn fit(&mut self, room: Room) {
@@ -358,22 +379,33 @@ impl App for Home {
             Event::Submitted(id) => self.submitted(id.as_str()),
             Event::Stepped(id, is_more) => self.stepped(id.as_str(), is_more),
             Event::Picked(..) => {}
+            Event::Chosen(grid, keys) if grid.as_str() == PAGES => self.pages_chosen(keys),
             Event::Chosen(_, keys) => self.selected = Rc::new(keys),
             Event::Opened(id) => self.opened(&id),
-            Event::Moved(_, keys, to) => {
-                let ids = keys.into_iter().map(FileId).collect();
-                self.desk.move_to(&ids, to);
+            Event::Moved(grid, moved) if grid.as_str() == PAGES => self.pages_moved(&moved),
+            Event::Moved(_, moved) => {
+                let ids = moved.keys.into_iter().map(FileId).collect();
+                self.desk.move_to(&ids, moved.to);
             }
+            Event::Slid(_, width) => self.set_page_width(f64::from(width)),
+            Event::Zoomed(_, steps) => self.zoom_by_wheel(steps),
             Event::MenuAsked(id, place) => self.context_menu(id, place),
             Event::MenuPicked(number) => self.menu_picked(number),
             Event::Pressing(shortcut) if shortcut.key == ShortcutKey::Escape => self.escape(),
             Event::Pressing(shortcut) => {
-                if let Some(command) = Command::of(shortcut) {
+                if let Some(by) = self.shift_of(shortcut) {
+                    self.shift_pages(by);
+                } else if let Some(command) = self.command_of(shortcut) {
                     self.run(command);
                 }
             }
             Event::Dropped(paths, position) => self.dropped(paths, position),
-            Event::FilesChosen(paths) | Event::Handed(paths) => self.add(paths, None),
+            Event::FilesChosen(paths) => {
+                // Among the pages: after those selected.
+                let place = self.desk.insert_position(&self.selected_pages());
+                self.add(paths, place);
+            }
+            Event::Handed(paths) => self.add(paths, None),
             Event::FolderChosen(folder) => self.desk.set_destination(Some(folder)),
             Event::CouldNotOpen => self.say(self.text("app.open.failed").to_owned()),
             Event::CouldNotShow => self.say(self.text("app.reveal.failed").to_owned()),
@@ -388,13 +420,15 @@ impl App for Home {
             return true;
         }
         // Under a dialog nothing answers.
-        self.dialog.is_none() && Command::of(shortcut).is_some()
+        self.dialog.is_none()
+            && (self.shift_of(shortcut).is_some() || self.command_of(shortcut).is_some())
     }
 
     fn could_drop(&self, paths: &[PathBuf]) -> Option<DropKind> {
         let is_possible = self.dialog.is_none() && self.desk.could_drop(paths);
         is_possible.then(|| {
-            if self.desk.can_order_files() && !self.keys.is_empty() {
+            let is_ordered = self.desk.can_order_files() && !self.keys.is_empty();
+            if is_ordered || self.arranges() {
                 DropKind::Between
             } else {
                 DropKind::Anywhere

@@ -286,6 +286,19 @@ jobs:
             Get-Content launch.txt
           }
 
+      # The same, over a document of a thousand pages that the tests have left.
+      - name: How smooth the pages are
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PDFAPP_MEASURE_PAGES: 1
+          PDFAPP_MEASURE_PAGES_FILE: pages.txt
+          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
+        run: |
+          Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/thousand.pdf
+          Get-Content pages.txt
+
   licenses:
     name: Licenses
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}

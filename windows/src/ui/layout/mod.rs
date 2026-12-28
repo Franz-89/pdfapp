@@ -4,9 +4,9 @@ pub mod metrics;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use super::element::{Button, ButtonKind, Cell, Content, Element, Id, Picture, Surface, TextStyle};
+use super::element::{Button, ButtonKind, Content, Element, Id, Picture, Surface, TextStyle};
 use super::geometry::{Point, Rect, Size, rect, size};
-use super::grid::{GridPlan, PADDING};
+use super::grid::{Grid, GridPlan, PADDING};
 use super::node::{Align, Axis, Kind, Length, Node, Slot, Stack};
 
 use metrics::*;
@@ -69,11 +69,14 @@ impl Item {
     }
 }
 
+/// How far down a scroll area is, given the most it can be. Of a grid it also knows where things
+/// are now.
+pub type Offset<'a> = &'a mut dyn FnMut(&Id, f32, Option<(&Grid, &GridPlan)>) -> f32;
+
 /// What the layout asks while it goes on.
 pub struct Asks<'a> {
     pub measure: &'a mut dyn Measure,
-    /// How far down a scroll area is, given the most it can be.
-    pub offset: &'a mut dyn FnMut(&Id, f32) -> f32,
+    pub offset: Offset<'a>,
     /// Something of a grid, by its position.
     pub cell: &'a dyn Fn(&Id, usize) -> Option<Node>,
 }
@@ -95,7 +98,7 @@ pub fn layout(root: Node, window: Size, asks: Asks) -> Vec<Item> {
 struct Placer<'a> {
     metrics: Metrics,
     measure: &'a mut dyn Measure,
-    offset: &'a mut dyn FnMut(&Id, f32) -> f32,
+    offset: Offset<'a>,
     cell: &'a dyn Fn(&Id, usize) -> Option<Node>,
     items: Vec<Item>,
 }
@@ -147,7 +150,7 @@ impl Placer<'_> {
                 self.items[own].content_height = height;
                 let range = (height - place.height).max(0.0);
                 let id = id.expect("a scroll area is an element");
-                let down = (self.offset)(&id, range);
+                let down = (self.offset)(&id, range, None);
                 let content = rect(place.x, place.y - down, width, height);
                 self.place(*child, content, clip.intersect(&place), parent);
             }
@@ -163,14 +166,16 @@ impl Placer<'_> {
             }
             Kind::Grid => self.grid(own, &id.expect("a grid is an element"), place, clip),
             Kind::Cell(buttons) => {
-                let Some(Content::Cell(cell)) = self.items[own].element().map(Element::content)
-                else {
-                    unreachable!("made by Node::cell");
-                };
-                let parts = CellParts::new(place, cell, &self.metrics);
+                let element = self.items[own].element();
+                let parts = element.and_then(|cell| CellParts::new(place, cell, &self.metrics));
+                let parts = parts.expect("made by Node::cell or Node::page");
+                let grid = self.items[own]
+                    .parent
+                    .and_then(|grid| self.items[grid].plan);
+                let between = grid.map_or(0.0, |plan| plan.between());
                 for (slot, button) in buttons {
                     let size = measure(&button, self.measure, &self.metrics, place.width);
-                    let at = parts.slot(slot, size);
+                    let at = parts.slot(slot, size, between);
                     self.place(button, at, clip, parent);
                 }
             }
@@ -192,7 +197,7 @@ impl Placer<'_> {
             plan = GridPlan::new(count, room, grid, &self.metrics);
         }
         let range = (plan.height - place.height).max(0.0);
-        let down = (self.offset)(id, range);
+        let down = (self.offset)(id, range, Some((grid, &plan)));
         self.items[own].content_height = plan.height;
         self.items[own].plan = Some(plan);
         let row = plan.cell.height;
@@ -220,6 +225,7 @@ impl Placer<'_> {
             (place.width - left - right).max(0.0),
             (place.height - top - bottom).max(0.0),
         );
+        let stack = unfolded(stack, &children, self.measure, &self.metrics, inner.width);
         let mut sizes = sizes(&stack, &children, self.measure, &self.metrics, inner.width);
         let gaps = stack.spacing * children.len().saturating_sub(1) as f32;
         let (room, used): (f32, f32) = match stack.axis {
@@ -292,6 +298,7 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
         Kind::Layers(_) | Kind::Grid | Kind::Cell(_) => Size::default(),
         Kind::Stack(stack, children) => {
             let [left, top, right, bottom] = stack.padding;
+            let stack = &unfolded(*stack, children, texts, metrics, room - left - right);
             let sizes = sizes(stack, children, texts, metrics, room - left - right);
             let gaps = stack.spacing * children.len().saturating_sub(1) as f32;
             let sum = |of: fn(&Size) -> f32| sizes.iter().map(of).sum::<f32>() + gaps;
@@ -313,6 +320,32 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
         _ => content.height,
     };
     size(width, height)
+}
+
+/// The stack as it is with this room: see [`Node::folds`].
+fn unfolded(
+    stack: Stack,
+    children: &[Node],
+    texts: &mut dyn Measure,
+    metrics: &Metrics,
+    room: f32,
+) -> Stack {
+    if !stack.folds || stack.axis == Axis::Vertical {
+        return stack;
+    }
+    let natural = |child: &Node| match &child.element {
+        Some(element) => leaf(element, texts, metrics, f32::INFINITY).width,
+        None => 0.0,
+    };
+    let widest = children.iter().map(natural).fold(0.0, f32::max);
+    let gaps = stack.spacing * children.len().saturating_sub(1) as f32;
+    if widest * children.len() as f32 + gaps <= room {
+        return stack;
+    }
+    Stack {
+        axis: Axis::Vertical,
+        ..stack
+    }
 }
 
 /// The sizes of the children of a stack this wide. Along a line, those that fill share what
@@ -354,6 +387,14 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
     let name = element.name.as_str();
     let control = metrics.control();
     match &element.content {
+        Content::Text {
+            style,
+            is_one_line: true,
+            ..
+        } => {
+            let text = texts.text(element.written(), *style, f32::INFINITY);
+            size(text.width.min(room), metrics.line(*style))
+        }
         Content::Text { style, .. } => texts.text(element.written(), *style, room),
         Content::Button(button) if !button.is_named => size(control, control),
         Content::Button(button) => {
@@ -380,6 +421,7 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
             )
         }
         Content::Progress { .. } => size(0.0, PROGRESS_HEIGHT),
+        Content::Slider(_) => size(SLIDER, control),
         Content::Edit { .. } | Content::Password { .. } | Content::Combo { .. } => {
             size(0.0, control)
         }
@@ -419,6 +461,8 @@ fn has_dialog(node: &Node) -> bool {
 
 /// Where the parts of something in a grid are.
 pub struct CellParts {
+    /// The tallest sheet of the grid fills it.
+    room: Rect,
     pub sheet: Rect,
     /// The words under the sheet.
     pub words: Rect,
@@ -427,8 +471,12 @@ pub struct CellParts {
 }
 
 impl CellParts {
-    pub fn new(place: Rect, cell: &Cell, metrics: &Metrics) -> CellParts {
-        let caption = metrics.caption();
+    /// `None` for what is not in a grid.
+    pub fn new(place: Rect, element: &Element, metrics: &Metrics) -> Option<CellParts> {
+        let caption = match &element.content {
+            Content::Page(page) => metrics.page_caption(page.has_details),
+            _ => metrics.caption(),
+        };
         let room = rect(
             place.x + PADDING,
             place.y + PADDING,
@@ -436,10 +484,11 @@ impl CellParts {
             (place.height - 2.0 * PADDING - caption).max(0.0),
         );
         // All the sheets of a row stand on the same line.
-        let aspect = cell.sheet.aspect().clamp(0.05, 20.0);
+        let aspect = element.as_sheet()?.aspect().clamp(0.05, 20.0);
         let width = room.width.min(room.height / aspect);
         let height = width * aspect;
-        CellParts {
+        Some(CellParts {
+            room,
             sheet: rect(
                 room.x + (room.width - width) / 2.0,
                 room.bottom() - height,
@@ -453,10 +502,11 @@ impl CellParts {
                 caption - UNDER_SHEET,
             ),
             button: metrics.line(TextStyle::Body) + metrics.line(TextStyle::Caption) + 6.0,
-        }
+        })
     }
 
-    fn slot(&self, slot: Slot, size: Size) -> Rect {
+    /// `between` is the room between two sheets beside each other.
+    fn slot(&self, slot: Slot, size: Size, between: f32) -> Rect {
         match slot {
             Slot::Corner => rect(
                 self.sheet.right() - size.width / 2.0 - 1.0,
@@ -469,6 +519,12 @@ impl CellParts {
                 self.words.y + self.button,
                 size.width.min(self.words.width),
                 size.height,
+            ),
+            Slot::Before => rect(
+                self.room.x - (between + CUT) / 2.0,
+                self.room.y,
+                CUT,
+                self.room.height,
             ),
         }
     }

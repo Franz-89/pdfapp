@@ -172,8 +172,9 @@ impl Home {
 
     fn shortcuts_view(&self) -> Node {
         let title = self.text("app.menu.shortcuts");
-        let lines = self.shortcuts().into_iter().enumerate();
-        let lines = lines.map(|(index, (name, keys))| {
+        let [others, of_pages] = self.shortcuts();
+        let first = others.len();
+        let line = |(index, (name, keys)): (usize, (String, String))| {
             Node::line(vec![
                 Node::text(
                     format!("shortcut.{index}"),
@@ -185,10 +186,13 @@ impl Home {
             ])
             .spacing(16.0)
             .width(Length::Fill)
-        });
-        let list = Node::column(lines.collect())
-            .spacing(8.0)
-            .width(Length::Fill);
+        };
+        let mut lines: Vec<Node> = others.into_iter().enumerate().map(line).collect();
+        let pages = self.text("app.group.pages");
+        lines.push(Node::space(0.0, 4.0));
+        lines.push(Node::text("shortcuts.pages", pages, TextStyle::Strong));
+        lines.extend((first..).zip(of_pages).map(line));
+        let list = Node::column(lines).spacing(8.0).width(Length::Fill);
         let height = (self.room.size.height - 48.0).min(560.0 * self.room.text_scale);
         self.dialog_with(
             title,

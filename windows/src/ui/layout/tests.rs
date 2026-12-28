@@ -1,6 +1,6 @@
 use super::*;
-use crate::ui::element::{ButtonKind, Sheet};
-use crate::ui::grid::{Grid, Keys};
+use crate::ui::element::{ButtonKind, Cell, Page, Sheet};
+use crate::ui::grid::{Dragging, Grid, Keys, Sheets};
 use crate::ui::icons::Icon;
 
 /// Every character is 8 wide.
@@ -25,12 +25,7 @@ impl Measure for Typewriter {
     }
 }
 
-fn at_offset(
-    root: Node,
-    width: f32,
-    height: f32,
-    offset: &mut dyn FnMut(&Id, f32) -> f32,
-) -> Vec<Item> {
+fn at_offset(root: Node, width: f32, height: f32, offset: Offset) -> Vec<Item> {
     let asks = Asks {
         measure: &mut Typewriter,
         offset,
@@ -60,7 +55,7 @@ fn cell(grid: &Id, index: usize) -> Node {
 }
 
 fn place(root: Node, width: f32, height: f32) -> Vec<Item> {
-    at_offset(root, width, height, &mut |_, _| 0.0)
+    at_offset(root, width, height, &mut |_, _, _| 0.0)
 }
 
 fn of<'a>(items: &'a [Item], id: &str) -> &'a Item {
@@ -158,7 +153,7 @@ fn a_scroll_area_moves_and_cuts_its_content() {
     .width(Length::Fill)
     .height(Length::Fill);
     let mut asked = 0.0;
-    let items = at_offset(root, 100.0, 120.0, &mut |_, most| {
+    let items = at_offset(root, 100.0, 120.0, &mut |_, most, _| {
         asked = most;
         50.0
     });
@@ -219,9 +214,9 @@ fn a_grid_makes_only_what_can_be_seen() {
     let grid = Grid {
         keys: Keys::new((0..5000).collect()),
         selected: Default::default(),
-        aspect: 1.25,
-        side: None,
-        can_move: false,
+        sheets: Sheets::Fit { aspect: 1.25 },
+        dragging: Dragging::Nothing,
+        arrows_select: true,
     };
     let root = || Node::grid("g", "Files", grid.clone());
     let items = place(root(), 640.0, 560.0);
@@ -240,7 +235,7 @@ fn a_grid_makes_only_what_can_be_seen() {
             == "g/0"
     );
 
-    let far = at_offset(root(), 640.0, 560.0, &mut |_, most| most);
+    let far = at_offset(root(), 640.0, 560.0, &mut |_, most, _| most);
     assert!(
         far.iter()
             .any(|item| item.element().unwrap().id().as_str() == "g/4999")
@@ -273,18 +268,91 @@ fn a_dialog_covers_what_is_under_it() {
 #[test]
 fn a_turned_sheet_is_inside_its_room() {
     let place = rect(0.0, 0.0, 200.0, 300.0);
-    let Node { element, .. } = cell(&"g".into(), 0);
-    let Content::Cell(mut cell) = element.unwrap().content else {
-        panic!("not a cell")
+    let parts = |angle| {
+        let mut element = cell(&"g".into(), 0).into_element().unwrap();
+        if let Content::Cell(cell) = &mut element.content {
+            cell.sheet.angle = angle;
+        }
+        CellParts::new(place, &element, &Metrics::default()).unwrap()
     };
-    let metrics = Metrics::default();
-    let upright = CellParts::new(place, &cell, &metrics).sheet;
-    cell.sheet.angle = 90;
-    let turned = CellParts::new(place, &cell, &metrics).sheet;
+    let (upright, turned) = (parts(0).sheet, parts(90).sheet);
     assert!((upright.height / upright.width - 1.25).abs() < 0.01);
     assert!((turned.width / turned.height - 1.25).abs() < 0.01);
     for sheet in [upright, turned] {
         assert!(sheet.x >= PADDING && sheet.right() <= 200.0 - PADDING);
         assert_eq!(sheet.bottom(), upright.bottom());
     }
+}
+
+#[test]
+fn a_cut_is_between_a_page_and_the_one_before() {
+    let page = |grid: &Id, index: usize| {
+        let page = Page {
+            sheet: Sheet {
+                height_for_width: 1.414,
+                angle: 0,
+                picture: None,
+                symbol: None,
+            },
+            number: (index + 1).to_string(),
+            detail: None,
+            has_details: true,
+            tint: None,
+            is_selected: false,
+            hides_selection: true,
+            is_left_out: false,
+        };
+        let cut = Node::cut(format!("cut{index}"), "Cut here", false);
+        let id = Id::of_cell(grid, index as u32);
+        Node::page(id, "Page", page, vec![(Slot::Before, cut)])
+    };
+    let grid = Grid {
+        keys: Keys::new((0..9).collect()),
+        selected: Default::default(),
+        sheets: Sheets::Pages {
+            width: 122,
+            tallest: Some(1.414),
+            has_details: true,
+        },
+        dragging: Dragging::Selects,
+        arrows_select: false,
+    };
+    let asks = Asks {
+        measure: &mut Typewriter,
+        offset: &mut |_, _, _| 0.0,
+        cell: &|grid, index| Some(page(grid, index)),
+    };
+    let items = layout(Node::grid("g", "Pages", grid), size(660.0, 560.0), asks);
+    let cut = of(&items, "cut1").rect;
+    let middle = (of(&items, "g/0").rect.right() + of(&items, "g/1").rect.x) / 2.0;
+    assert!((cut.center().x - middle).abs() < 0.01);
+    // Also at the start of a row, in the room beside it.
+    let cut = of(&items, "cut4").rect;
+    assert!(cut.x >= 0.0 && cut.right() <= of(&items, "g/4").rect.x + PADDING);
+}
+
+#[test]
+fn a_line_becomes_a_column_when_its_words_do_not_fit() {
+    let names = ["Rotate left", "Delete pages"];
+    let line = |room| {
+        let buttons = names.map(|name| button(name, name).width(Length::Fill));
+        let line = Node::line(buttons.into()).spacing(8.0).folds();
+        let items = place(line.width(Length::Fill), room, 200.0);
+        (of(&items, names[0]).rect, of(&items, names[1]).rect)
+    };
+    let (first, second) = line(300.0);
+    assert_eq!((first.y, first.width), (second.y, 146.0));
+    let (first, second) = line(220.0);
+    assert_eq!((first.x, first.width), (second.x, 220.0));
+    assert_eq!(second.y, first.bottom() + 8.0);
+}
+
+#[test]
+fn a_text_can_stay_on_one_line() {
+    let text = |room| {
+        let text = Node::text("t", "Annual report", TextStyle::Body).one_line();
+        of(&place(Node::column(vec![text]), room, 100.0), "t").rect
+    };
+    assert_eq!(text(500.0).width, 104.0);
+    assert_eq!((text(50.0).width, text(50.0).height), (50.0, 20.0));
 }

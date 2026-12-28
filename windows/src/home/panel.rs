@@ -65,12 +65,7 @@ impl Home {
                 let row = Node::row(format!("tool.{}", tool.id.as_str()), tool.name)
                     .icon(of_tool(tool.id))
                     .tip(tool.description);
-                rows.push(if Home::needs_pages(tool.id) {
-                    let later = self.text("app.result.not-ready");
-                    row.detail(later).help(later).enabled(false)
-                } else {
-                    row.help(tool.description)
-                });
+                rows.push(row.help(tool.description));
             }
         }
         let list = Node::list("tools.list", name, rows);
@@ -225,7 +220,7 @@ impl Home {
         if let Some(tool) = id.strip_prefix("tool.") {
             let tools = pdfapp_core::tools().iter();
             let tool = tools.map(|tool| tool.id).find(|id| id.as_str() == tool);
-            if let Some(tool) = tool.filter(|tool| !Home::needs_pages(*tool)) {
+            if let Some(tool) = tool {
                 self.desk.choose(tool);
             }
             return;
@@ -236,6 +231,8 @@ impl Home {
         };
         match id {
             "desk.choose" | "desk.add" => self.run(Command::AddFiles),
+            "desk.undo" => self.run(Command::Undo),
+            "desk.redo" => self.run(Command::Redo),
             "desk.menu" => self.main_menu(),
             "desk.stop-adding" => self.desk.stop_adding(),
             "back" => self.desk.go_back(),
@@ -260,9 +257,7 @@ impl Home {
     fn first_tool(&self) -> Option<pdfapp_core::ToolId> {
         let groups = self.desk.offered_tools();
         let tools = groups.iter().flat_map(|group| &group.tools);
-        tools
-            .map(|tool| tool.id)
-            .find(|tool| !Home::needs_pages(*tool))
+        tools.map(|tool| tool.id).next()
     }
 
     /// Enter in the search field.

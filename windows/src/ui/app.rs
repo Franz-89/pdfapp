@@ -32,8 +32,13 @@ pub enum Event {
     Chosen(Id, BTreeSet<u32>),
     /// Enter or a double click on something in a grid.
     Opened(Id),
-    /// Some things of a grid were dragged to before the one at this position.
-    Moved(Id, BTreeSet<u32>, usize),
+    /// Some things of a grid were dragged.
+    Moved(Id, Moved),
+    /// A slider was moved here.
+    Slid(Id, f32),
+    /// The wheel was turned with Ctrl on a grid of pages: so many steps, more than none to see
+    /// them larger.
+    Zoomed(Id, f32),
     /// The menu was asked for, on an element or where there is none.
     MenuAsked(Option<Id>, MenuPlace),
     /// Something was picked in a menu given with [`Task::Menu`].
@@ -53,6 +58,28 @@ pub enum Event {
     TimeIsUp,
     /// The window came to the front.
     CameToFront,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub keys: BTreeSet<u32>,
+    /// Before the one that is now at this position.
+    pub to: usize,
+    /// They stay where they were, and copies of them go.
+    pub is_copy: bool,
+}
+
+/// What can be seen of a grid.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sight {
+    pub seen: Range<usize>,
+    /// Those that come next by scrolling a little.
+    pub near: Range<usize>,
+    pub columns: usize,
+    /// Whole ones, and never less than one.
+    pub rows: usize,
+    /// How many pixels of the screen the longest side of a sheet has.
+    pub pixels: f64,
 }
 
 /// A key held with others. Letters are capital.
@@ -75,6 +102,13 @@ pub enum ShortcutKey {
     Right,
     Up,
     Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    /// Also those of the numbers.
+    Plus,
+    Minus,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,9 +198,14 @@ pub trait App {
         None
     }
 
-    /// Which things of a grid can be seen, and how many pixels of the screen the longest side
-    /// of a sheet has.
-    fn in_sight(&mut self, _grid: &Id, _seen: Range<usize>, _pixels: f64) {}
+    /// What can be seen of a grid now. Returns whether what it shows would be different now that
+    /// it is known.
+    fn in_sight(&mut self, _grid: &Id, _sight: &Sight) -> bool {
+        false
+    }
+
+    /// Which element has the keyboard: called before the events that may depend on it.
+    fn keyboard_on(&mut self, _id: Option<Id>) {}
 
     /// Called before `view` when the window changes.
     fn fit(&mut self, _room: Room) {}

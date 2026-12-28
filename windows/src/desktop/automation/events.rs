@@ -4,7 +4,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::BSTR;
 
-use super::fragment::{percent, simple, toggle_state};
+use super::fragment::{simple, toggle_state, value_of};
 use super::{Root, Window};
 use crate::ui::{Change, Id};
 
@@ -69,9 +69,9 @@ pub fn announce(shell: &Window, changes: &[Change]) {
                     }
                 }
                 Change::Selection(id) => raise(id, UIA_Selection_InvalidatedEventId),
-                Change::Progress(id) => {
+                Change::Value(id) => {
                     let Some(element) = element(id) else { continue };
-                    let new = percent(&element).into();
+                    let new = value_of(&element).into();
                     let property = UIA_RangeValueValuePropertyId;
                     changed(id, property, VARIANT::default(), new)
                 }

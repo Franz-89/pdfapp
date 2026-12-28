@@ -14,6 +14,7 @@ mod image;
 mod input;
 mod life;
 mod outside;
+mod pages;
 mod samples;
 mod screen;
 mod shots;

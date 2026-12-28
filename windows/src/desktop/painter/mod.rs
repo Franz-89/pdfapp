@@ -3,10 +3,12 @@
 mod canvas;
 mod cells;
 mod controls;
+mod pages;
 mod pictures;
 mod shapes;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_COLOR_F};
@@ -139,6 +141,15 @@ pub struct Scene<'a> {
     pub is_active: bool,
     /// From 0 to 1, where the bar of unknown progress is.
     pub phase: f32,
+}
+
+/// How long the parts of a drawing take.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Times {
+    /// Saying what is where. Texts and pictures are prepared meanwhile.
+    pub asking: Duration,
+    /// Until all of it is on the screen, or on its way there.
+    pub drawing: Duration,
 }
 
 impl Painter {
@@ -299,8 +310,8 @@ impl Painter {
         Ok(())
     }
 
-    /// Draws the window. A lost device is made again at once, one time.
-    pub fn paint(&mut self, window: HWND, pixels: Size, scene: &Scene) -> Result<()> {
+    /// Draws the window, and says how long it took. A lost device is made again at once, one time.
+    pub fn paint(&mut self, window: HWND, pixels: Size, scene: &Scene) -> Result<Times> {
         let first = self.try_to_paint(window, pixels, scene);
         match first {
             Err(error) if error.code() == D2DERR_RECREATE_TARGET => {
@@ -312,7 +323,8 @@ impl Painter {
         .inspect_err(|_| self.release())
     }
 
-    fn try_to_paint(&mut self, window: HWND, pixels: Size, scene: &Scene) -> Result<()> {
+    fn try_to_paint(&mut self, window: HWND, pixels: Size, scene: &Scene) -> Result<Times> {
+        let start = Instant::now();
         let pixels = D2D_SIZE_U {
             width: pixels.width as u32,
             height: pixels.height as u32,
@@ -328,6 +340,7 @@ impl Painter {
         }
         let mut canvas = Canvas::new(self, target, brush, scene);
         let drawn = canvas.draw();
+        let asked = Instant::now();
         // SAFETY: as above.
         let ended = unsafe { canvas.target.EndDraw(None, None) };
         if let Some(device) = &mut self.device {
@@ -338,7 +351,11 @@ impl Painter {
             return Err(D2DERR_RECREATE_TARGET.into());
         }
         // The reason of a lost device is in the end, not in what failed because of it.
-        ended.and(drawn)
+        ended.and(drawn)?;
+        Ok(Times {
+            asking: asked - start,
+            drawing: asked.elapsed(),
+        })
     }
 }
 

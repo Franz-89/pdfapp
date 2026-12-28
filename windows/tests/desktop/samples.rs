@@ -113,6 +113,25 @@ pub fn report(pages: u32) -> Vec<u8> {
     pdf.build()
 }
 
+/// Every page has a title, some lines and its number: no two are the same.
+pub fn report_of(pages: u32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    for number in 1..=pages {
+        let mut page = Page::new(number.to_string()).draw(WHITE_PAGE).draw(&words(
+            72,
+            740,
+            40,
+            &format!("Chapter {number}"),
+        ));
+        for line in 0..28 {
+            let width = 450 - (line * number * 37) % 160;
+            page = page.draw(&format!("0.6 g 72 {} {width} 6 re f 0 g", 690 - line * 22));
+        }
+        pdf = pdf.page(page);
+    }
+    pdf.build()
+}
+
 /// Wider than tall.
 pub fn slides(pages: u32) -> Vec<u8> {
     let mut pdf = PdfBuilder::new();

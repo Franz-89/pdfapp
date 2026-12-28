@@ -5,12 +5,12 @@ mod cells;
 mod keyboard;
 mod pointer;
 mod scrolling;
+mod sliding;
 
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
-use std::ops::Range;
 
-use super::app::{App, Event, Held};
+use super::app::{App, Event, Held, Sight};
 use super::element::{Content, Element, Id, Look, Role};
 use super::geometry::{Point, Size};
 use super::grid::Gap;
@@ -19,7 +19,9 @@ use super::layout::{Asks, Item, Measure, layout};
 use pointer::Drag;
 
 pub use cells::How;
+pub use pointer::Carried;
 pub use scrolling::ScrollBar;
+pub use sliding::slider_track;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -50,7 +52,8 @@ pub enum Change {
     Selected(Id),
     /// Several things of a list or a grid at once.
     Selection(Id),
-    Progress(Id),
+    /// How far a progress is, or where a slider is.
+    Value(Id),
     Scrolled(Id),
 }
 
@@ -89,6 +92,8 @@ pub struct View {
     redraw: bool,
     /// A grid has moved: other things of it can be seen now.
     is_stale: bool,
+    /// The point of a grid that stays where it is when the size of its things changes.
+    pivot: Option<Point>,
 }
 
 impl View {
@@ -99,11 +104,16 @@ impl View {
     /// Shows what the app wants now, in a window this large.
     pub fn show(&mut self, app: &dyn App, window: Size, measure: &mut dyn Measure) {
         self.metrics = measure.metrics();
+        let stands = self.stands();
         let scrolled = &mut self.scrolled;
         let asks = Asks {
             measure,
-            offset: &mut |id, most| {
+            offset: &mut |id, most, grid| {
                 let down = scrolled.entry(id.clone()).or_default();
+                let stand = stands.iter().find(|stand| stand.grid == *id);
+                if let (Some(stand), Some((grid, plan))) = (stand, grid) {
+                    *down = stand.offset(grid, plan).unwrap_or(*down);
+                }
                 *down = down.clamp(0.0, most);
                 *down
             },
@@ -219,7 +229,7 @@ impl View {
 
     fn number_elements(&mut self) {
         for element in self.items.iter().filter_map(Item::element) {
-            let is_cell = matches!(element.content(), Content::Cell(_));
+            let is_cell = element.as_sheet().is_some();
             if !is_cell && !self.numbers.contains_key(element.id()) {
                 let next = self.numbers.len() as i32 + 1;
                 self.numbers.insert(element.id().clone(), next);
@@ -281,7 +291,10 @@ impl View {
                     self.changes.push(Change::Checked(id()));
                 }
                 (Content::Progress { done: a }, Content::Progress { done: b }) if a != b => {
-                    self.changes.push(Change::Progress(id()));
+                    self.changes.push(Change::Value(id()));
+                }
+                (Content::Slider(a), Content::Slider(b)) if a.value != b.value => {
+                    self.changes.push(Change::Value(id()));
                 }
                 _ => {}
             }
@@ -431,7 +444,7 @@ impl View {
                     .pressed
                     .as_ref()
                     .is_none_or(|(id, _)| id == element.id()),
-            pressed,
+            pressed: pressed || self.slides(id),
             focused: self.by_keyboard && self.focus.as_ref() == Some(id),
         }
     }
@@ -455,10 +468,12 @@ impl View {
         self.is_stale
     }
 
-    /// The things of each grid that can be seen, and the longest side of a sheet.
-    pub fn in_sight(&self) -> Vec<(Id, Range<usize>, f32)> {
-        let sights = self.items.iter().filter_map(|item| self.sight_of(item));
-        sights.collect()
+    /// What can be seen of each grid, on a screen with so many pixels in a point.
+    pub fn in_sight(&self, scale: f32) -> Vec<(Id, Sight)> {
+        let sights = self.items.iter();
+        sights
+            .filter_map(|item| self.sight_of(item, scale))
+            .collect()
     }
 
     // What is used.

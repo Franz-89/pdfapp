@@ -59,6 +59,7 @@ pub enum Role {
     CheckBox,
     RadioButton,
     ProgressBar,
+    Slider,
     List,
     ListItem,
     Edit,
@@ -132,6 +133,9 @@ pub enum ButtonKind {
     /// Round and small, on the corner of something in a grid. It is seen when that has the
     /// pointer or the keyboard.
     Badge,
+    /// The scissors on a line between two pages. The line is there where the document is cut, and
+    /// elsewhere only when the page after it has the pointer or the keyboard.
+    Cut,
     Link,
 }
 
@@ -252,12 +256,56 @@ pub struct Cell {
     pub has_button: bool,
 }
 
+/// A page among the others of its document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub sheet: Sheet,
+    pub number: String,
+    /// Smaller, under the number.
+    pub detail: Option<String>,
+    /// There is room for a detail, also when this page has none.
+    pub has_details: bool,
+    /// Which colour is beside the detail: it tells apart files next to each other.
+    pub tint: Option<usize>,
+    pub is_selected: bool,
+    /// Being selected is not drawn: something else says it better.
+    pub hides_selection: bool,
+    /// It will be in no result.
+    pub is_left_out: bool,
+}
+
+/// A quantity that is chosen by eye.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slider {
+    pub value: f32,
+    pub least: f32,
+    pub most: f32,
+}
+
+impl Slider {
+    /// How much an arrow changes it.
+    pub fn step(&self) -> f32 {
+        (self.most - self.least) / 20.0
+    }
+
+    /// From 0 to 1.
+    pub fn share(&self) -> f32 {
+        ((self.value - self.least) / (self.most - self.least).max(f32::EPSILON)).clamp(0.0, 1.0)
+    }
+
+    pub fn at(&self, share: f32) -> f32 {
+        self.least + (self.most - self.least) * share.clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Text {
         style: TextStyle,
         tone: Tone,
         align: Align,
+        /// Ends with dots where there is no more room, instead of going on below.
+        is_one_line: bool,
         /// What is written, when it is not what is said.
         written: Option<String>,
     },
@@ -279,6 +327,7 @@ pub enum Content {
         /// From 0 to 1, or `None` when it is not known.
         done: Option<f32>,
     },
+    Slider(Slider),
     /// Windows' own field, in a frame drawn here. The text is what the app has.
     Edit {
         text: String,
@@ -308,6 +357,7 @@ pub enum Content {
     /// A grid that scrolls, of which only what is visible is made.
     Grid(Grid),
     Cell(Box<Cell>),
+    Page(Box<Page>),
 }
 
 /// Something with a name and a role. Made only by the constructors of [`Node`].
@@ -391,7 +441,8 @@ impl Element {
             Content::Button(_) => Role::Button,
             Content::CheckBox { .. } => Role::CheckBox,
             Content::Radio { .. } => Role::RadioButton,
-            Content::Row { .. } | Content::Cell(_) => Role::ListItem,
+            Content::Row { .. } | Content::Cell(_) | Content::Page(_) => Role::ListItem,
+            Content::Slider(_) => Role::Slider,
             Content::Progress { .. } => Role::ProgressBar,
             Content::Edit { .. } | Content::Password { .. } => Role::Edit,
             Content::Combo { .. } => Role::ComboBox,
@@ -425,6 +476,8 @@ impl Element {
                     | Content::Radio { .. }
                     | Content::Row { .. }
                     | Content::Cell(_)
+                    | Content::Page(_)
+                    | Content::Slider(_)
             )
     }
 
@@ -439,6 +492,7 @@ impl Element {
             Content::Radio { selected } => Some(selected),
             Content::Row { selected, .. } => selected,
             Content::Cell(ref cell) => Some(cell.is_selected),
+            Content::Page(ref page) => Some(page.is_selected),
             _ => None,
         }
     }
@@ -451,6 +505,22 @@ impl Element {
     pub fn as_grid(&self) -> Option<&Grid> {
         match &self.content {
             Content::Grid(grid) => Some(grid),
+            _ => None,
+        }
+    }
+
+    /// The sheet of something in a grid.
+    pub fn as_sheet(&self) -> Option<&Sheet> {
+        match &self.content {
+            Content::Cell(cell) => Some(&cell.sheet),
+            Content::Page(page) => Some(&page.sheet),
+            _ => None,
+        }
+    }
+
+    pub fn as_slider(&self) -> Option<&Slider> {
+        match &self.content {
+            Content::Slider(slider) => Some(slider),
             _ => None,
         }
     }
