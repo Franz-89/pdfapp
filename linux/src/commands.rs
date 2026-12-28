@@ -5,6 +5,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::ToolId;
+use pdfapp_desk::PageCommand;
 
 use crate::session::Session;
 use crate::window::Window;
@@ -13,6 +14,7 @@ use crate::window::Window;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Files,
+    Pages,
     Tools,
     Window,
 }
@@ -25,6 +27,8 @@ pub struct Command {
     /// The first one is the one that is told.
     pub keys: &'static [&'static str],
     pub group: Group,
+    /// What it does to the selected pages.
+    on_pages: Option<PageCommand>,
 }
 
 const fn command(
@@ -38,8 +42,18 @@ const fn command(
         text,
         keys,
         group,
+        on_pages: None,
     }
 }
+
+const fn on_pages(command: Command, does: PageCommand) -> Command {
+    Command {
+        on_pages: Some(does),
+        ..command
+    }
+}
+
+const PAGES: Group = Group::Pages;
 
 pub const COMMANDS: &[Command] = &[
     command(
@@ -81,6 +95,68 @@ pub const COMMANDS: &[Command] = &[
         "app.menu.redo",
         &["<Shift><Control>z", "<Control>y"],
         Group::Files,
+    ),
+    on_pages(
+        command(
+            "rotate-left",
+            "app.pages.rotate-left",
+            &["<Control>l"],
+            PAGES,
+        ),
+        PageCommand::RotateLeft,
+    ),
+    // The same key tries again with the files that failed: never both at once.
+    on_pages(
+        command(
+            "rotate-right",
+            "app.pages.rotate-right",
+            &["<Control>r"],
+            PAGES,
+        ),
+        PageCommand::RotateRight,
+    ),
+    on_pages(
+        command("duplicate", "app.pages.duplicate", &["<Control>d"], PAGES),
+        PageCommand::Duplicate,
+    ),
+    on_pages(
+        command(
+            "delete-pages",
+            "app.pages.delete",
+            &["Delete", "KP_Delete"],
+            PAGES,
+        ),
+        PageCommand::Delete,
+    ),
+    on_pages(
+        command("pages-earlier", "app.action.earlier", &["<Alt>Left"], PAGES),
+        PageCommand::Earlier,
+    ),
+    on_pages(
+        command("pages-later", "app.action.later", &["<Alt>Right"], PAGES),
+        PageCommand::Later,
+    ),
+    command("insert-pages", "app.pages.insert", &[], PAGES),
+    on_pages(
+        command("reset-pages", "app.pages.reset", &[], PAGES),
+        PageCommand::Reset,
+    ),
+    command("cut-pages", "app.pages.cut-key", &["<Control>x"], PAGES),
+    on_pages(
+        command("divide-pages", "app.pages.divide", &["<Control>k"], PAGES),
+        PageCommand::Divide,
+    ),
+    command(
+        "larger",
+        "app.menu.zoom-in",
+        &["<Control>plus", "<Control>equal", "<Control>KP_Add"],
+        PAGES,
+    ),
+    command(
+        "smaller",
+        "app.menu.zoom-out",
+        &["<Control>minus", "<Control>KP_Subtract"],
+        PAGES,
     ),
     command(
         "search",
@@ -173,7 +249,51 @@ pub fn install(window: &Rc<Window>) {
         shortcuts.add_shortcut(gtk::Shortcut::new(trigger, Some(press)));
     }
     window.root.add_controller(shortcuts);
+    take_first(window);
     refresh(window);
+}
+
+/// The keys that go to the window before the element with the keyboard. Not while something is
+/// open over the window, a dialog or a menu, which has them for itself.
+fn take_first(window: &Rc<Window>) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let this = Rc::downgrade(window);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let Some(window) = this.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        // What is being dragged is let go, and nothing else.
+        if key == gdk::Key::Escape && window.session.held.cancel() {
+            return glib::Propagation::Stop;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(&window.root);
+        let is_in = |kind| {
+            let focus = focus.as_ref();
+            focus.is_some_and(|focus| focus.type_().is_a(kind) || focus.ancestor(kind).is_some())
+        };
+        if window.root.visible_dialog().is_some() || is_in(gtk::Popover::static_type()) {
+            return glib::Propagation::Proceed;
+        }
+        let command = |name| COMMANDS.iter().find(|command| command.name == name);
+        let modifiers = state & gtk::accelerator_get_default_mod_mask();
+        // A passing message would take it, and the job would go on.
+        let is_stop = key == gdk::Key::Escape && modifiers.is_empty();
+        // A list would take it, such as the one with the folder for the results.
+        let is_all = modifiers == gdk::ModifierType::CONTROL_MASK
+            && key.to_lower() == gdk::Key::a
+            && !is_in(gtk::Text::static_type());
+        let first = match (is_stop, is_all) {
+            (true, _) => command("stop"),
+            (_, true) => command("select-all"),
+            _ => return window.desk.pages.move_with(key, state),
+        };
+        let this = Rc::downgrade(&window);
+        first.map_or(glib::Propagation::Proceed, |first| {
+            pressed(&this, first, "")
+        })
+    });
+    window.root.add_controller(keys);
 }
 
 fn pressed(window: &Weak<Window>, command: &Command, keys: &str) -> glib::Propagation {
@@ -198,8 +318,17 @@ fn pressed(window: &Weak<Window>, command: &Command, keys: &str) -> glib::Propag
 fn run(window: &Rc<Window>, name: &str) {
     let (session, desk) = (&window.session, &window.desk);
     let paths = || desk.target().into_iter().map(|file| file.path);
+    let on_pages = session.read(|desk| desk.shows_pages());
+    let command = COMMANDS.iter().find(|command| command.name == name);
+    if let Some(does) = command.and_then(|command| command.on_pages) {
+        return desk.pages.perform(does);
+    }
     match name {
-        "add-files" => crate::files::choose(&desk.root, session),
+        "add-files" | "insert-pages" => {
+            let selected = desk.pages.selected();
+            let place = session.read(|desk| desk.insert_position(&selected));
+            crate::files::choose(&desk.root, session, place);
+        }
         "open" => paths().for_each(|path| crate::files::open(&desk.root, &path, session)),
         "reveal" => crate::files::reveal(&desk.root, paths().collect(), session),
         "retry" => session.run(|desk| desk.retry()),
@@ -207,6 +336,10 @@ fn run(window: &Rc<Window>, name: &str) {
             let files = desk.selection_set();
             session.run(|desk| desk.remove(&files));
         }
+        "select-all" if on_pages => desk.pages.select_all(),
+        "cut-pages" => desk.pages.cut_here(),
+        "larger" => desk.pages.zoom(1),
+        "smaller" => desk.pages.zoom(-1),
         "earlier" => desk.shift(false),
         "later" => desk.shift(true),
         "select-all" => drop(desk.selection.select_all()),
@@ -228,10 +361,15 @@ pub fn refresh(window: &Window) {
     let (session, desk) = (&window.session, &window.desk);
     let target = desk.target();
     let has_selection = !desk.selected().is_empty();
+    let has_pages = desk.pages.has_selection();
     let is_there = |file: &pdfapp_desk::FileView| file.state != pdfapp_desk::FileState::Failed;
     let is_running = desk.is_running();
     let states = session.read(|desk| {
-        [
+        let on_pages = desk.shows_pages();
+        let chooses = desk.page_chooser().is_none_or(|chooser| chooser.is_open());
+        let can_do = |command| desk.can_do_with_pages(command, has_pages);
+        let can_order = desk.can_order_files() && !on_pages && has_selection;
+        let mut states = vec![
             ("add-files", desk.can_add_files()),
             ("open", !target.is_empty()),
             ("reveal", !target.is_empty()),
@@ -239,17 +377,30 @@ pub fn refresh(window: &Window) {
                 "retry",
                 desk.can_edit_files() && !target.iter().all(is_there),
             ),
-            ("remove", desk.can_edit_files() && has_selection),
-            ("earlier", desk.can_order_files() && has_selection),
-            ("later", desk.can_order_files() && has_selection),
-            ("select-all", !desk.shown().is_empty()),
+            (
+                "remove",
+                desk.can_edit_files() && !on_pages && has_selection,
+            ),
+            ("earlier", can_order),
+            ("later", can_order),
+            (
+                "select-all",
+                !desk.shown().is_empty() && (!on_pages || chooses),
+            ),
+            ("insert-pages", can_do(PageCommand::Insert)),
+            ("cut-pages", desk.can_cut()),
+            ("larger", on_pages),
+            ("smaller", on_pages),
             ("undo", desk.undo_name().is_some()),
             ("redo", desk.redo_name().is_some()),
             ("search", !is_running),
             ("start", desk.can_run()),
             ("stop", is_running && !desk.is_stopping()),
             ("back", desk.can_go_back()),
-        ]
+        ];
+        let on_pages = COMMANDS.iter();
+        states.extend(on_pages.filter_map(|one| Some((one.name, can_do(one.on_pages?)))));
+        states
     });
     for (name, is_enabled) in states {
         let action = window.root.lookup_action(name);
@@ -257,6 +408,12 @@ pub fn refresh(window: &Window) {
             action.set_enabled(is_enabled);
         }
     }
+}
+
+/// The words of a command, without those that say that it asks something first.
+pub fn text_of(session: &Session, name: &str) -> &'static str {
+    let command = COMMANDS.iter().find(|command| command.name == name);
+    command.map_or("", |command| session.text(command.text))
 }
 
 /// The keys as people read them, such as `Ctrl+O`.

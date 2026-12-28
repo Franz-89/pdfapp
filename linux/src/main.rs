@@ -3,7 +3,10 @@
 //! - `session`: the desk of `pdfapp-desk`, and how the window hears of its changes;
 //! - `arriving`: the files that the desk cannot have yet;
 //! - `window`: the frame, the title, the closing;
-//! - `desk`, `cell`, `sheet`, `papers`, `drag`: the documents;
+//! - `desk`, `cell`, `papers`: the documents;
+//! - `pages`: the pages one by one;
+//! - `sheet`, `picture`, `drag`: what the documents and the pages share, with
+//!   `beside`, a click on none of them;
 //! - `panel`: the pages on the right, `tools`, `options`, `progress` and `results`, with their
 //!   parts, `field`, `destination` and `notes`;
 //! - `commands` and `menu`: the actions with their keys, the menus;
@@ -22,9 +25,11 @@ mod files;
 mod menu;
 mod notes;
 mod options;
+mod pages;
 mod panel;
 mod papers;
 mod password;
+mod picture;
 mod progress;
 mod results;
 mod session;

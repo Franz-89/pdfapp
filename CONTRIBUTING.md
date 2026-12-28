@@ -25,7 +25,8 @@ cargo deny check licenses
 
 Run the tests of the whole workspace: those of the command line need the worker, which is another
 package, and an old one gives confusing results. To see what the workers print, set
-`PDFAPP_WORKER_STDERR=1`.
+`PDFAPP_WORKER_STDERR=1`. With `CARGO_TARGET_DIR` out of the repository, as in the container of the Linux
+app, set `PDFAPP_PDFIUM_DIR` to `vendor/pdfium` too: the worker looks for it beside `target`.
 
 ### The Mac app
 
@@ -89,6 +90,9 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
   the platform does not have are in `data`.
 - An action with its keys is a line in `src/commands.rs`: the menus and the window of the shortcuts
   follow it.
+- The pages one by one are in `src/pages.rs` and `src/pages`. The grid holds places and not pages: a
+  change to the pages never moves its elements, each shows another page. While GTK is filling an
+  element, do not touch the widget around it: it is not owned yet, and taking it frees it.
 - The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and
   drive it through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press,
   read, wait with a deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita
@@ -100,6 +104,8 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
 - The build puts `pdfapp-worker` and PDFium beside the app, where a package has them.
   `PDFAPP_WORKER` names another worker.
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to the first frame, and quits.
+- `linux/tools/container.sh check.sh release scroll` prints how long the frames take while a long
+  document scrolls page by page, and how long it takes to move a thousand of its pages.
 - GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
 
 ### The Windows app

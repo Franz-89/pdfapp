@@ -181,6 +181,14 @@ fn a_picture_that_cannot_be_drawn_is_not_waited_for() {
     assert_eq!(bench.desk.take_failed_previews(), [request]);
     assert!(bench.desk.take_drawn().is_empty());
     assert!(bench.desk.has_preview_failed(request));
+
+    // In the grid it is said.
+    bench.choose(ToolId::Organize);
+    let page = bench.desk.page(0).unwrap();
+    assert!(page.has_no_preview);
+    let words = [("app.pages.label", "1"), ("app.pages.no-preview", "")];
+    let words = words.map(|(key, value)| text(key, &[value]));
+    assert_eq!(page.label, words.join(", "));
 }
 
 /// An app that takes things in as soon as it is woken must not do it inside a command.

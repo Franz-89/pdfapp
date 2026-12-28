@@ -11,9 +11,10 @@ use crate::notes::{Kind, note};
 use crate::panel::{Page, wide_button, words};
 use crate::session::Session;
 
-pub fn page(session: &Rc<Session>) -> gtk::Widget {
+/// Also gives the first of the things to do, for the keyboard.
+pub fn page(session: &Rc<Session>) -> (gtk::Widget, Option<gtk::Button>) {
     let Some(summary) = session.read(|desk| desk.summary().cloned()) else {
-        return gtk::Box::default().upcast();
+        return (gtk::Box::default().upcast(), None);
     };
     let page = Page::new(&summary.title(), Some(&summary.detail()));
     if let Some(place) = summary.place() {
@@ -46,16 +47,15 @@ pub fn page(session: &Rc<Session>) -> gtk::Widget {
     }
     things.set_visible(things.first_child().is_some());
     page.body.append(&things);
-    if !summary.created().is_empty() {
-        add_actions(session, &page, &summary);
-    }
+    let has_results = !summary.created().is_empty();
+    let first = has_results.then(|| add_actions(session, &page, &summary));
     // Who listens must know that it is over, wherever they are.
     let news = format!("{}. {}", summary.title(), summary.detail());
     page.root.connect_map(move |page| {
         let page = page.upcast_ref::<gtk::Widget>();
         page.announce(&news, gtk::AccessibleAnnouncementPriority::Medium);
     });
-    page.root.upcast()
+    (page.root.upcast(), first)
 }
 
 fn place_line(place: &str, folders: &[&Path]) -> gtk::Box {
@@ -94,7 +94,7 @@ fn saving_box(saving: &Saving) -> gtk::Box {
 
 type Action = Box<dyn Fn(&gtk::Button, &Rc<Session>)>;
 
-fn add_actions(session: &Rc<Session>, page: &Page, summary: &Summary) {
+fn add_actions(session: &Rc<Session>, page: &Page, summary: &Summary) -> gtk::Button {
     let created = summary.created().to_vec();
     let is_one = created.len() == 1;
     let add = |label: &str, is_main: bool, run: Action| {
@@ -104,19 +104,20 @@ fn add_actions(session: &Rc<Session>, page: &Page, summary: &Summary) {
         page.footer.append(&button);
         button
     };
-    if is_one {
+    let open = is_one.then(|| {
         let file = created[0].clone();
         let open = move |button: &gtk::Button, session: &Rc<Session>| {
             crate::files::open(button, &file, session);
         };
-        add(session.text("app.menu.open"), true, Box::new(open));
-    }
+        add(session.text("app.menu.open"), true, Box::new(open))
+    });
     let reveal = move |button: &gtk::Button, session: &Rc<Session>| {
         crate::files::reveal(button, created.clone(), session);
     };
-    add(session.text("app.menu.reveal"), !is_one, Box::new(reveal));
+    let reveal = add(session.text("app.menu.reveal"), !is_one, Box::new(reveal));
     let next = |_: &gtk::Button, session: &Rc<Session>| {
         session.run(|desk| desk.continue_with_results());
     };
     add(session.text("app.action.continue"), false, Box::new(next));
+    open.unwrap_or(reveal)
 }

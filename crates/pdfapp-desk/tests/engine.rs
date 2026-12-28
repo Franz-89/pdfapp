@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use pdfapp_core::{Lang, OptionValue, Secret, ToolId};
+use pdfapp_core::{InputFile, Lang, OptionValue, Secret, ToolId};
 use pdfapp_desk::{
     AdviceKind, Desk, DeskEvent, EngineService, FileId, FileState, Preferences, PreviewRequest,
-    Stage,
+    Service, Stage,
 };
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, rotations};
 use tempfile::TempDir;
@@ -25,6 +25,22 @@ fn worker() -> PathBuf {
         .map(|folder| folder.join(&name))
         .find(|path| path.is_file())
         .expect("the worker is not built: run cargo test --workspace")
+}
+
+/// For the tests that need pictures. Without PDFium the others pass, and these would only wait for
+/// something that never comes: this says where it was looked for.
+#[track_caller]
+fn needs_pdfium() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.pdf");
+    fs::write(&path, pdf("a", 1)).unwrap();
+    let service = EngineService::with_worker(worker(), Lang::En);
+    if let Err(error) = service.render(&InputFile::new(path), 0, 64) {
+        panic!(
+            "the worker cannot draw: {error:?}\nWhen the build folder is not in the repository, \
+             set PDFAPP_PDFIUM_DIR to its vendor/pdfium"
+        );
+    }
 }
 
 /// Pages with the name of the file and their number.
@@ -160,6 +176,7 @@ fn name(path: &Path) -> &str {
 
 #[test]
 fn merging_puts_documents_images_and_protected_files_in_order() {
+    needs_pdfium();
     let mut window = Window::new();
     window.open(vec![
         ("a.pdf", pdf("a", 3)),
@@ -299,6 +316,7 @@ fn a_file_replaced_meanwhile_is_not_used_unseen() {
 
 #[test]
 fn closing_in_the_middle_of_a_job_leaves_nothing_behind() {
+    needs_pdfium();
     let mut window = Window::new();
     window.open(vec![("a.pdf", pdf("a", 1500))]);
     window.desk.choose(ToolId::PdfToImages);

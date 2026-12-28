@@ -6,6 +6,8 @@
 #                            opens the app like this and takes a picture of the window
 #   ui.sh gallery [--only x] a picture of every screen, with the same choices as shot
 #   ui.sh launch             how long the start takes
+#   ui.sh scroll [PAGES [SCALE]]
+#                            how long the frames take scrolling over the pages of a long document
 # The app is $PDFAPP_BIN, by default the debug build of check.sh. Pictures and logs: $PDFAPP_SHOTS.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
@@ -42,7 +44,7 @@ export XDG_RUNTIME_DIR="$work" PYTHONPATH="$tools" PYTHONDONTWRITEBYTECODE=1
 unset WAYLAND_DISPLAY
 
 case ${1:-} in
-    shot | gallery | launch)
+    shot | gallery | launch | scroll)
         script=$1
         shift
         dbus-run-session -- python3 "$tools/$script.py" "$@"
