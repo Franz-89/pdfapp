@@ -66,9 +66,17 @@ impl Desktop {
                 SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).unwrap()
             };
         });
-        let automation = unsafe {
+        let automation: IUIAutomation = unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
+            let second: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+            if std::thread::current()
+                .name()
+                .is_some_and(|name| name.contains("trial"))
+            {
+                second.SetAutoSetFocus(false).unwrap();
+            }
+            second.cast().unwrap()
         };
         // Away from the window: what is under the pointer looks different, and whatever opens
         // above for a moment would change it.
