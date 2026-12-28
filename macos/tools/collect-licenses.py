@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Copies the license texts of everything that is inside a program we give out.
 
-Usage: collect-licenses.py <repository> <folder> [--command-line]
+Usage: collect-licenses.py <repository> <folder> [--command-line | --linux]
 
 For the Mac app: the worker and the bridge, on macOS. With --command-line, for the command line
-and the worker on every system. The Rust packages are those the programs are really made of,
-not the tools used to build them. `cargo xtask licenses` runs this.
+and the worker on every system. With --linux, for the Linux app and the worker. The Rust packages are those the programs are really made of,
+not the tools used to build them. `cargo xtask licenses` runs this, and so do macos/build.sh and
+the Flatpak manifest.
 """
 
 import json
@@ -17,12 +18,8 @@ from pathlib import Path
 
 NAMES = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)", re.IGNORECASE)
 MAC = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
-EVERY_SYSTEM = MAC + [
-    "x86_64-pc-windows-msvc",
-    "aarch64-pc-windows-msvc",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-]
+LINUX = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+EVERY_SYSTEM = MAC + ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] + LINUX
 MIT = """MIT License
 
 Copyright (c) {authors}
@@ -44,6 +41,8 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 """
 # C libraries inside a package whose license is not in a file named like one.
 OTHER_TEXTS = {"qpdf-sys": ["jpeg/README"]}
+# Those that must never be left out, by package: a new version that moves them stops here.
+EXPECTED = {"qpdf-sys": ["qpdf/LICENSE.txt", "qpdf/NOTICE.md", "zlib/LICENSE", "jpeg/README"]}
 
 
 def packages(manifest, root_name, targets):
@@ -94,13 +93,17 @@ def shared_text(package, out):
 
 def main():
     repository, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
-    command_line = sys.argv[3:] == ["--command-line"]
-    if sys.argv[3:] and not command_line:
+    mode = sys.argv[3:]
+    command_line, linux = mode == ["--command-line"], mode == ["--linux"]
+    if mode and not (command_line or linux):
         sys.exit(__doc__)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(repository / "LICENSE", out / "LICENSE.txt")
 
     pdfium = repository / "vendor/pdfium"
+    # copytree would take an empty folder without a word.
+    if not any((pdfium / "licenses").iterdir()):
+        sys.exit(f"{pdfium / 'licenses'} is empty")
     shutil.copytree(pdfium / "licenses", out / "PDFium", dirs_exist_ok=True)
     shutil.copy(pdfium / "LICENSE", out / "PDFium/LICENSE.txt")
 
@@ -109,13 +112,18 @@ def main():
     ).stdout.strip()
     shutil.copy(Path(sysroot) / "share/doc/rust/COPYRIGHT-library.html", out / "Rust-standard-library.html")
 
-    targets = EVERY_SYSTEM if command_line else MAC
+    targets = EVERY_SYSTEM if command_line else LINUX if linux else MAC
     found = packages(repository / "Cargo.toml", "pdfapp-worker", targets)
     if command_line:
         found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
+    elif linux:
+        found.update(packages(repository / "linux/Cargo.toml", "pdfapp-linux", targets))
     else:
         found.update(packages(repository / "macos/ffi/Cargo.toml", "pdfapp-ffi", targets))
-    rows = []
+    missing = set(EXPECTED) - {package["name"] for package in found.values()}
+    if missing:
+        sys.exit(f"not among the packages: {', '.join(sorted(missing))}")
+    rows, borrowed = [], []
     for package in sorted(found.values(), key=lambda package: package["name"]):
         if package["source"] is None:
             continue  # Ours.
@@ -123,12 +131,23 @@ def main():
         source = Path(package["manifest_path"]).parent
         files = list(license_files(source))
         files += [Path(text) for text in OTHER_TEXTS.get(package["name"], [])]
+        for text in EXPECTED.get(package["name"], []):
+            if not (source / text).is_file():
+                sys.exit(f"{name} has no {text}")
         for file in files:
             target = out / name / file.with_name(file.name if file.suffix else file.name + ".txt")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source / file, target)
-        note = "" if files else f"  (the package has no license file: see {shared_text(package, out)})"
+        shared = None if files else shared_text(package, out)
+        if shared and not any(out.glob(shared)):
+            borrowed.append(shared)
+        note = "" if files else f"  (the package has no license file: see {shared})"
         rows.append(f"{name}: {package['license']}  {package['repository'] or ''}{note}")
+
+    # Looked at again: the text another package lends may come after the one that borrows it.
+    for text in borrowed:
+        if not any(out.glob(text)):
+            sys.exit(f"no package brought {text}")
 
     (out / "README.txt").write_text(
         "The licenses of the software inside this program. pdfapp itself is under 0BSD: see LICENSE.txt.\n\n"
