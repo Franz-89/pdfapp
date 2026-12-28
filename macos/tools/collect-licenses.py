@@ -3,8 +3,8 @@
 
 Usage: collect-licenses.py <repository> <folder> [--command-line]
 
-For the Mac app: the worker and the bridge, on macOS. With --command-line, for the command line
-and the worker on every system. The Rust packages are those the programs are really made of,
+For the Mac app: the worker, the bridge and the command line, on macOS. With --command-line, for
+the command line and the worker on every system. The Rust packages are those the programs are really made of,
 not the tools used to build them. `cargo xtask licenses` runs this.
 """
 
@@ -111,9 +111,9 @@ def main():
 
     targets = EVERY_SYSTEM if command_line else MAC
     found = packages(repository / "Cargo.toml", "pdfapp-worker", targets)
-    if command_line:
-        found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
-    else:
+    # The Mac app has the command line inside.
+    found.update(packages(repository / "Cargo.toml", "pdfapp-cli", targets))
+    if not command_line:
         found.update(packages(repository / "macos/ffi/Cargo.toml", "pdfapp-ffi", targets))
     rows = []
     for package in sorted(found.values(), key=lambda package: package["name"]):

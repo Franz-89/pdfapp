@@ -47,14 +47,49 @@ impl EngineConfig {
         }
     }
 
-    /// With the worker that is in the same folder as this program.
+    /// With the worker that is in the same folder as this program, or, for a program in the
+    /// `Helpers` folder of a Mac app, with the one of the app.
     pub fn beside_this_program() -> Result<EngineConfig, PdfError> {
         let unavailable = |detail: String| PdfError::new(ErrorCode::WorkerUnavailable, detail);
         let program = std::env::current_exe().map_err(|e| unavailable(e.to_string()))?;
         // The program may have been started through a link in another folder.
         let program = program.canonicalize().unwrap_or(program);
-        let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
-        Ok(EngineConfig::new(program.with_file_name(name)))
+        Ok(EngineConfig::new(worker_beside(&program)))
+    }
+}
+
+/// Where the worker of a program is. In a Mac app the command line cannot be beside the
+/// window, whose name differs from its own only in the case: it has a folder of its own.
+fn worker_beside(program: &Path) -> PathBuf {
+    let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+    let beside = program.with_file_name(&name);
+    let contents = program
+        .parent()
+        .filter(|folder| folder.ends_with("Contents/Helpers"))
+        .and_then(Path::parent);
+    match contents {
+        Some(contents) if !beside.is_file() => contents.join("MacOS").join(name),
+        _ => beside,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worker_of_the_command_line_inside_a_mac_app_is_that_of_the_app() {
+        let worker = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+        let of = |program: &str| worker_beside(Path::new(program));
+        assert_eq!(
+            of("/x/a.app/Contents/Helpers/cli"),
+            Path::new("/x/a.app/Contents/MacOS").join(&worker)
+        );
+        assert_eq!(
+            of("/x/a.app/Contents/MacOS/app"),
+            Path::new("/x/a.app/Contents/MacOS").join(&worker)
+        );
+        assert_eq!(of("/x/Helpers/cli"), Path::new("/x/Helpers").join(&worker));
     }
 }
 

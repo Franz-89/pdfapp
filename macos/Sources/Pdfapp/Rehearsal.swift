@@ -7,7 +7,8 @@
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
     /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
-    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`.
+    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `cli=folder` (the
+    /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
     enum Rehearsal {
         static func beginIfAsked(_ controller: MainWindowController) {
@@ -20,6 +21,7 @@
         private static func next(_ steps: [String], _ controller: MainWindowController) {
             guard let step = steps.first else {
                 print("window \(controller.window?.windowNumber ?? 0) \(getpid()) active \(NSApp.isActive)")
+                if let sheet = controller.window?.attachedSheet { print("sheet \(sheet.windowNumber)") }
                 fflush(stdout)
                 return
             }
@@ -79,6 +81,11 @@
             case "size":
                 let sides = value.split(separator: "x").compactMap { Double($0) }
                 controller.window?.setContentSize(NSSize(width: sides[0], height: sides[1]))
+            case "cli":
+                if let window = controller.window {
+                    let tool = CommandLineTool.bundled(name: appName(), in: URL(fileURLWithPath: value))
+                    CommandLineSheet.show(tool, over: window)
+                }
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
             case "light": NSApp.appearance = NSAppearance(named: .aqua)
             case "wait": pause = Double(value) ?? 0
