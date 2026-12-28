@@ -14,8 +14,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HSTRING;
@@ -164,6 +163,8 @@ impl Shell {
                 self.redraw();
                 DONE
             }
+            // Alt alone looks for a menu bar, and without one the next key would be lost.
+            WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => DONE,
             WM_KEYDOWN => {
                 let is_repeated = lparam.0 & (1 << 30) != 0;
                 let key = key(VIRTUAL_KEY(wparam.0 as u16))?;
@@ -230,7 +231,6 @@ impl Shell {
             WM_LBUTTONDOWN => {
                 // SAFETY: a window of ours; it gets the pointer until the button goes up.
                 unsafe { SetCapture(self.window()) };
-                self.take_keyboard();
                 self.change(|view| view.pointer_down(self.pointer(lparam), held()));
                 DONE
             }
@@ -356,15 +356,6 @@ impl Shell {
         let start = Instant::now();
         while !self.app.borrow_mut().stop_now() && start.elapsed() < LONGEST {
             std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// Pressing where there is nothing leaves a field too, or its caret would go on blinking.
-    fn take_keyboard(&self) {
-        // SAFETY: only reads.
-        if self.is_active() && unsafe { GetFocus() } != self.window() {
-            // SAFETY: a window of ours, on its thread, and nothing is borrowed.
-            let _ = unsafe { SetFocus(Some(self.window())) };
         }
     }
 

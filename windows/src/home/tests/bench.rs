@@ -1,0 +1,254 @@
+//! The window without Windows and with a false engine: the names of the files say what they
+//! are.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use pdfapp_core::{
+    Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, PageSize, PdfError,
+    Secret,
+};
+use pdfapp_desk::RunningJob;
+
+use super::super::*;
+use crate::ui::layout::tests::Typewriter;
+use crate::ui::{Element, Held, Key, MenuItem, View};
+
+pub type OnEvent = Box<dyn Fn(JobEvent) + Send + Sync>;
+
+#[derive(Default)]
+pub struct Engine {
+    pub job: Mutex<Option<(JobSpec, OnEvent)>>,
+}
+
+struct Job;
+
+impl RunningJob for Job {
+    fn cancel(&self) {}
+}
+
+impl Service for Engine {
+    fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError> {
+        let name = file.path.file_name().unwrap().to_string_lossy();
+        let is_open = file.password.as_ref().map(Secret::reveal) == Some("right");
+        if name.starts_with("locked") && !is_open {
+            let code = match file.password {
+                Some(_) => ErrorCode::WrongPassword,
+                None => ErrorCode::PasswordRequired,
+            };
+            return Err(PdfError::new(code, ""));
+        }
+        if name.starts_with("broken") {
+            return Err(PdfError::new(ErrorCode::DamagedPdf, ""));
+        }
+        let (width, height) = if name.starts_with("wide") {
+            (842.0, 595.0)
+        } else {
+            (595.0, 842.0)
+        };
+        Ok(DocInfo {
+            pages: vec![PageSize { width, height }; 3],
+            encrypted: name.starts_with("locked"),
+            restricted: false,
+            damaged: false,
+            signed: name.starts_with("signed"),
+            pdfa: false,
+            tagged: false,
+        })
+    }
+
+    fn render(&self, _: &InputFile, _: u32, _: u32) -> Result<Bitmap, PdfError> {
+        Ok(Bitmap {
+            width: 2,
+            height: 3,
+            rgba: vec![255; 24],
+        })
+    }
+
+    fn submit(&self, job: JobSpec, on_event: OnEvent) -> Result<Box<dyn RunningJob>, PdfError> {
+        *self.job.lock().unwrap() = Some((job, on_event));
+        Ok(Box::new(Job))
+    }
+
+    fn release(&self, _: &Path) {}
+}
+
+pub struct Window {
+    pub home: Home,
+    pub view: View,
+    pub engine: Arc<Engine>,
+    pub background: Background,
+    pub tasks: Vec<Task>,
+    pub folder: tempfile::TempDir,
+}
+
+pub const NONE: Held = Held {
+    ctrl: false,
+    shift: false,
+    alt: false,
+};
+
+impl Window {
+    pub fn new(names: &[&str]) -> Window {
+        Window::sized(names, WINDOW, 1.0, Lang::En)
+    }
+
+    pub fn sized(names: &[&str], size: Size, text_scale: f32, lang: Lang) -> Window {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine::default());
+        let background = Background::by_hand();
+        let files = names.iter().map(|name| place(&folder, name)).collect();
+        let mut home = Home::with_background(
+            lang,
+            engine.clone(),
+            Preferences::load(folder.path().join("settings.json")),
+            Arc::new(|| {}),
+            files,
+            background.clone(),
+        );
+        home.fit(Room { size, text_scale });
+        let mut window = Window {
+            home,
+            view: View::new(),
+            engine,
+            background,
+            tasks: Vec::new(),
+            folder,
+        };
+        window.settle();
+        window
+    }
+
+    /// Everything that is on its way arrives.
+    pub fn settle(&mut self) {
+        for _ in 0..6 {
+            for event in self.view.take_events() {
+                self.home.handle(event);
+            }
+            self.background.run_all();
+            self.home.pump();
+            self.show();
+            for (grid, seen, side) in self.view.in_sight() {
+                self.home.in_sight(&grid, seen, f64::from(side));
+            }
+            let tasks = self.home.take_tasks();
+            for task in &tasks {
+                match task {
+                    Task::Focus(id) => {
+                        self.view.set_focus(id);
+                    }
+                    Task::Show(id) => self.view.show_cell(id),
+                    _ => {}
+                }
+            }
+            self.tasks.extend(tasks);
+        }
+    }
+
+    pub fn show(&mut self) {
+        let size = self.home.room.size;
+        self.view.show(&self.home, size, &mut Typewriter);
+    }
+
+    pub fn does(&mut self, event: Event) {
+        self.home.handle(event);
+        self.settle();
+    }
+
+    pub fn element(&self, id: &str) -> Option<&Element> {
+        self.view.element(&id.into())
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.element(id).is_some()
+    }
+
+    pub fn name(&self, id: &str) -> &str {
+        self.element(id).unwrap_or_else(|| panic!("no {id}")).name()
+    }
+
+    /// As with the mouse: only what can be used.
+    pub fn press(&mut self, id: &str) {
+        let element = self.element(id).unwrap_or_else(|| panic!("no {id}"));
+        assert!(element.is_enabled(), "{id} is disabled");
+        self.view.use_element(&id.into());
+        self.settle();
+    }
+
+    pub fn key(&mut self, key: Key) {
+        self.view.key_down(key, NONE);
+        self.view.key_up(key);
+        self.settle();
+    }
+
+    pub fn pressing(&mut self, key: ShortcutKey, held: Held) {
+        let shortcut = Shortcut {
+            key,
+            held,
+            in_field: false,
+        };
+        if self.home.takes(shortcut) {
+            self.does(Event::Pressing(shortcut));
+        }
+    }
+
+    pub fn files(&self) -> Vec<String> {
+        let shown = self.home.desk.shown().iter();
+        shown
+            .map(|id| self.home.desk.file(*id).unwrap().name)
+            .collect()
+    }
+
+    pub fn select(&mut self, places: &[usize]) {
+        let keys = places.iter().map(|at| self.home.keys.at(*at).unwrap());
+        let keys = keys.collect();
+        self.does(Event::Chosen(FILES.into(), keys));
+    }
+
+    /// The job ends: each file has a result, but the broken ones.
+    pub fn finish_job(&mut self) {
+        let (job, on_event) = self.engine.job.lock().unwrap().take().expect("a job");
+        for (index, input) in job.inputs.iter().enumerate() {
+            let name = input.path.file_name().unwrap().to_string_lossy();
+            let is_broken = name.starts_with("broken");
+            let output = place(&self.folder, &format!("result {index}.pdf"));
+            on_event(JobEvent::File(FileOutcome {
+                inputs: vec![input.path.clone()],
+                outputs: if is_broken { vec![] } else { vec![output] },
+                error: is_broken.then(|| PdfError::new(ErrorCode::DamagedPdf, "")),
+                notices: vec![],
+                bytes_before: 1000,
+                bytes_after: 400,
+            }));
+        }
+        on_event(JobEvent::Finished { cancelled: false });
+        self.settle();
+    }
+
+    pub fn menu(&mut self) -> Vec<(u32, String, bool)> {
+        let tasks = std::mem::take(&mut self.tasks);
+        let menu = tasks.into_iter().rev().find_map(|task| match task {
+            Task::Menu(items, _) => Some(items),
+            _ => None,
+        });
+        let lines = menu.expect("a menu").into_iter();
+        let lines = lines.filter_map(|item| match item {
+            MenuItem::Command {
+                number,
+                name,
+                is_enabled,
+                ..
+            } => Some((number, name, is_enabled)),
+            MenuItem::Line => None,
+        });
+        lines.collect()
+    }
+}
+
+pub fn place(folder: &tempfile::TempDir, name: &str) -> PathBuf {
+    let path = folder.path().join(name);
+    std::fs::write(&path, name).unwrap();
+    path
+}
+
+pub const CTRL: Held = Held { ctrl: true, ..NONE };

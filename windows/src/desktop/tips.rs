@@ -15,7 +15,7 @@ use crate::ui::{Id, Palette, Rect};
 pub struct Tips {
     window: HWND,
     parent: HWND,
-    shown: Option<Id>,
+    shown: Option<(Id, String, Rect)>,
     /// Windows reads it when the tip appears.
     text: HSTRING,
 }
@@ -81,8 +81,7 @@ impl Tips {
     }
 
     pub fn show(&mut self, tip: Option<(Id, String, Rect)>, scale: f32) {
-        let now = tip.as_ref().map(|(id, ..)| id);
-        if now == self.shown.as_ref() {
+        if tip == self.shown {
             return;
         }
         let place = match &tip {
@@ -101,7 +100,7 @@ impl Tips {
                 RECT::default()
             }
         };
-        self.shown = tip.map(|(id, ..)| id);
+        self.shown = tip;
         // SAFETY: messages to a window of ours, with values.
         unsafe {
             SendMessageW(self.window, TTM_POP, None, None);
