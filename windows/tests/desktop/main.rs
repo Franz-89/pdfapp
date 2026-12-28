@@ -467,7 +467,7 @@ fn a_field_that_scrolls_away_is_cut_and_said_to_be_away() {
     };
     app.come_to_front();
     assert_ne!(unsafe { WindowFromPoint(above) }, field.window());
-    assert_eq!(app.color_at(above), LIGHT.panel, "above the area");
+    assert_eq!(app.color_on_screen(above), LIGHT.panel, "above the area");
     let below = POINT {
         y: edge + 1,
         ..above
@@ -486,7 +486,7 @@ fn a_field_that_scrolls_away_is_cut_and_said_to_be_away() {
     };
     app.shot("field-on-edge");
     assert_ne!(unsafe { WindowFromPoint(beside) }, field_on_edge.window());
-    assert_eq!(app.color_at(beside), LIGHT.panel, "beside the area");
+    assert_eq!(app.color_on_screen(beside), LIGHT.panel, "beside the area");
     app.fill_screen();
 
     area.scroll_to_percent(50.0);
