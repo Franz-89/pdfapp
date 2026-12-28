@@ -1,0 +1,366 @@
+//! Tools and files.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use pdfapp_core::{ErrorCode, ToolId, tools};
+use pdfapp_desk::{AdviceKind, Changes, FileState, Stage, counted};
+
+use crate::bench::*;
+
+const EN: pdfapp_core::Lang = pdfapp_core::Lang::En;
+
+#[test]
+fn only_the_tools_that_take_every_file_are_offered() {
+    let mut bench = Bench::new();
+    assert_eq!(bench.offered().len(), tools().len());
+    bench.add(&["a.pdf"]);
+    assert!(!bench.offered().contains(&ToolId::ImagesToPdf));
+    assert!(bench.offered().contains(&ToolId::Rotate));
+    bench.add(&["b.JPG"]);
+    assert_eq!(bench.offered(), [ToolId::Merge]);
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    assert_eq!(bench.offered(), [ToolId::Merge, ToolId::ImagesToPdf]);
+}
+
+#[test]
+fn files_of_another_kind_are_left_out_and_told() {
+    let mut bench = Bench::new();
+    bench.add(&["a.pdf", "notes.txt", "b.png"]);
+    assert_eq!(bench.names(), ["a.pdf", "b.png"]);
+    assert_eq!(bench.skipped(), [counted(EN, "app.skipped", 1)]);
+
+    // Choosing a tool that takes only some of them.
+    bench.choose(ToolId::Rotate);
+    assert_eq!(bench.names(), ["a.pdf"]);
+    bench.add(&["c.png"]);
+    assert_eq!(bench.names(), ["a.pdf"]);
+    assert_eq!(bench.skipped().len(), 3);
+}
+
+#[test]
+fn the_same_file_twice_only_when_putting_files_together() {
+    let mut bench = Bench::new();
+    bench.add(&["a.pdf", "a.pdf"]);
+    bench.add(&["a.pdf"]);
+    // The same, written in another way.
+    bench.desk.add(vec!["/files/./a.pdf".into()], None);
+    bench.settle();
+    assert_eq!(bench.names().len(), 1);
+    bench.choose(ToolId::Merge);
+    bench.add(&["a.pdf"]);
+    assert_eq!(bench.names().len(), 2);
+}
+
+#[test]
+fn a_folder_gives_its_files_in_order() {
+    let mut bench = Bench::new();
+    let folder = bench.folder.path().join("dropped");
+    fs::create_dir_all(folder.join("inner")).unwrap();
+    for name in [
+        "page 10.pdf",
+        "page 2.pdf",
+        ".hidden.pdf",
+        "readme.txt",
+        "inner/z.png",
+    ] {
+        fs::write(folder.join(name), "").unwrap();
+    }
+    bench.desk.add(vec![at("first.pdf"), folder], None);
+    // What comes after waits for its turn.
+    bench.desk.add(vec![at("last.pdf")], None);
+    bench.settle();
+    assert_eq!(
+        bench.names(),
+        [
+            "first.pdf",
+            "z.png",
+            "page 2.pdf",
+            "page 10.pdf",
+            "last.pdf"
+        ]
+    );
+    assert_eq!(bench.skipped().len(), 1);
+}
+
+#[test]
+fn files_that_take_long_to_appear_are_told_and_can_be_given_up() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &[]);
+    bench.desk.add(vec![at("a.pdf")], None);
+    bench.desk.add(vec![at("b.pdf")], None);
+    assert!(bench.desk.is_adding() && !bench.desk.can_run());
+    assert_eq!(bench.desk.what_is_missing(), None, "not for a moment");
+    bench.background.advance(Duration::from_millis(500));
+    bench.desk.pump();
+    assert_eq!(bench.desk.needs(), Some(text("app.adding", &[])));
+
+    bench.desk.stop_adding();
+    assert!(!bench.desk.is_adding());
+    let empty = Some(text("app.needs.files", &[]));
+    assert_eq!(bench.desk.needs(), empty);
+    // What comes late is not added, not even in the place of what was given after.
+    bench.desk.add(vec![at("c.pdf")], None);
+    bench.settle();
+    assert_eq!(bench.names(), ["c.pdf"]);
+}
+
+#[test]
+fn files_go_where_they_are_dropped_even_if_the_others_move() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Merge, &["a.pdf", "b.pdf"]);
+    bench.desk.add(vec![at("new.pdf")], Some(1));
+    // Meanwhile `b`, which was to follow, becomes the first.
+    bench.desk.move_to(&[bench.id("b.pdf")].into(), 0);
+    bench.settle();
+    assert_eq!(bench.names(), ["new.pdf", "b.pdf", "a.pdf"]);
+}
+
+#[test]
+fn files_change_place() {
+    let mut bench = Bench::on(
+        FakeService::default(),
+        ToolId::Merge,
+        &["a.pdf", "b.pdf", "c.pdf", "d.pdf"],
+    );
+    let go = |bench: &mut Bench, which: &[&str], position| {
+        let ids = which.iter().map(|name| bench.id(name)).collect();
+        bench.desk.move_to(&ids, position);
+    };
+    go(&mut bench, &["a.pdf"], 2);
+    assert_eq!(bench.names(), ["b.pdf", "a.pdf", "c.pdf", "d.pdf"]);
+    go(&mut bench, &["b.pdf", "d.pdf"], 3);
+    assert_eq!(bench.names(), ["a.pdf", "c.pdf", "b.pdf", "d.pdf"]);
+    go(&mut bench, &["d.pdf"], 0);
+    assert_eq!(bench.names(), ["d.pdf", "a.pdf", "c.pdf", "b.pdf"]);
+    bench.desk.take_changes();
+    go(&mut bench, &["d.pdf"], 1);
+    // Dropping a file where it was changes nothing.
+    assert_eq!(bench.desk.take_changes(), Changes::NONE);
+
+    let said = bench.desk.shift(&[bench.id("d.pdf")].into(), true);
+    assert_eq!(said, Some(text("app.announce.position", &["2", "4"])));
+    assert_eq!(bench.names(), ["a.pdf", "d.pdf", "c.pdf", "b.pdf"]);
+    let view = bench.desk.file(bench.id("d.pdf")).unwrap();
+    assert_eq!(view.number, Some(2));
+    assert!(view.label.starts_with("2. d.pdf, 1 page"), "{}", view.label);
+}
+
+#[test]
+fn removing_goes_on_from_the_next_one() {
+    let mut bench = Bench::new();
+    bench.add(&["a.pdf", "b.pdf", "c.pdf"]);
+    bench.desk.remove(&[bench.id("b.pdf")].into());
+    assert_eq!(bench.desk.files_to_select(), [bench.id("c.pdf")]);
+    bench.desk.remove(&[bench.id("c.pdf")].into());
+    assert_eq!(bench.desk.files_to_select(), [bench.id("a.pdf")]);
+    bench.desk.remove(&[bench.id("a.pdf")].into());
+    assert!(bench.desk.files_to_select().is_empty());
+}
+
+#[test]
+fn searching_with_a_tool_chosen_looks_for_another() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &["a.pdf"]);
+    bench.desk.search_for("merge");
+    assert_eq!(bench.desk.stage(), Stage::Tools);
+    assert_eq!(bench.offered(), [ToolId::Merge]);
+    assert_eq!(bench.names(), ["a.pdf"]);
+    bench.choose(ToolId::Merge);
+    assert_eq!(bench.desk.search(), "");
+}
+
+#[test]
+fn a_file_dragged_over_the_window_is_judged_without_the_disk() {
+    let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &["a.pdf"]);
+    assert!(bench.desk.could_drop(&[at("x.txt"), at("b.pdf")]));
+    assert!(bench.desk.could_drop(&[at("a folder")]));
+    // A folder can have a dot in its name.
+    assert!(bench.desk.could_drop(&[at("Rossi S.r.l")]));
+    assert!(bench.desk.could_drop(&[at("Invoices 2026.12")]));
+    assert!(!bench.desk.could_drop(&[at("x.txt"), at("c.png")]));
+    bench.start();
+    assert!(!bench.desk.could_drop(&[at("b.pdf")]));
+}
+
+// ----------------------------------------------------------------------------- before starting
+
+#[test]
+fn what_is_missing_is_told() {
+    let mut bench = Bench::new();
+    bench.choose(ToolId::Merge);
+    let missing = |bench: &Bench| bench.desk.what_is_missing();
+    assert_eq!(missing(&bench), Some(text("app.needs.files", &[])));
+    bench.add(&["a.pdf"]);
+    assert_eq!(missing(&bench), Some(text("error.too-few-files", &["2"])));
+    assert!(!bench.desk.can_run());
+    bench.desk.add(vec![at("b.pdf")], None);
+    bench.background.run_all();
+    bench.desk.pump();
+    assert!(!bench.desk.can_run(), "the second is still being opened");
+    bench.settle();
+    assert_eq!(missing(&bench), None);
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn what_is_useless_is_told_before_starting() {
+    let missing = |tool, names: &[&str]| {
+        let service = FakeService::with(&[("secret.pdf", encrypted())])
+            .lock(&[("locked.pdf", "x")])
+            .breaks(&["broken.pdf"]);
+        let mut bench = Bench::on(service, tool, names);
+        bench.desk.type_option("new-password", "new");
+        let missing = bench.desk.what_is_missing();
+        assert_eq!(bench.desk.can_run(), missing.is_none(), "{tool} {names:?}");
+        missing
+    };
+    let not_protected = Some(error(ErrorCode::NotProtected));
+    let protected = Some(error(ErrorCode::AlreadyProtected));
+    assert_eq!(missing(ToolId::Unlock, &["plain.pdf"]), not_protected);
+    assert_eq!(missing(ToolId::Unlock, &["secret.pdf"]), None);
+    // The password will be asked for.
+    assert_eq!(missing(ToolId::Unlock, &["locked.pdf"]), None);
+    assert_eq!(missing(ToolId::Protect, &["secret.pdf"]), protected);
+    assert_eq!(missing(ToolId::Protect, &["locked.pdf"]), protected);
+    assert_eq!(missing(ToolId::Protect, &["plain.pdf"]), None);
+    assert!(missing(ToolId::Rotate, &["broken.pdf"]).is_some());
+    assert_eq!(missing(ToolId::Repair, &["broken.pdf"]), None);
+    // One of them can be done.
+    assert_eq!(missing(ToolId::Unlock, &["plain.pdf", "secret.pdf"]), None);
+}
+
+#[test]
+fn a_signed_file_is_told_before_touching_it() {
+    let service = FakeService::with(&[("a.pdf", signed())]);
+    let mut bench = Bench::on(service, ToolId::Rotate, &["a.pdf", "b.pdf"]);
+    assert_eq!(bench.advice(), [AdviceKind::Signed]);
+    // Making images of a signed file does not touch the signature.
+    bench.choose(ToolId::PdfToImages);
+    assert_eq!(bench.advice(), []);
+}
+
+#[test]
+fn a_damaged_file_is_told_except_to_repair_it() {
+    let service = FakeService::with(&[("a.pdf", damaged())]);
+    let mut bench = Bench::on(service, ToolId::Rotate, &["a.pdf", "b.pdf"]);
+    let messages: Vec<String> = bench.desk.notes().into_iter().map(|n| n.message).collect();
+    assert_eq!(messages, [counted(EN, "app.advice.damaged", 1)]);
+    bench.choose(ToolId::Repair);
+    assert_eq!(bench.advice(), []);
+}
+
+#[test]
+fn merging_a_protected_file_warns_until_there_is_a_new_password() {
+    let service = FakeService::with(&[("a.pdf", encrypted())]);
+    let mut bench = Bench::on(service, ToolId::Merge, &["a.pdf", "b.pdf"]);
+    assert_eq!(bench.advice(), [AdviceKind::PasswordLost]);
+    bench.desk.type_option("new-password", "new");
+    assert_eq!(bench.advice(), []);
+    // One file alone keeps its password.
+    bench.choose(ToolId::Rotate);
+    assert_eq!(bench.advice(), []);
+}
+
+#[test]
+fn a_problem_already_in_a_note_is_not_told_twice() {
+    let service = FakeService::default().breaks(&["a.pdf"]);
+    let bench = Bench::on(service, ToolId::Rotate, &["a.pdf"]);
+    assert_eq!(bench.advice(), [AdviceKind::Failed]);
+    assert_eq!(bench.desk.notes()[0].message, error(ErrorCode::DamagedPdf));
+    assert!(bench.desk.what_is_missing().is_some());
+    assert_eq!(bench.desk.needs(), None);
+}
+
+#[test]
+fn the_sheet_turns_only_if_the_first_page_does() {
+    let service = FakeService::with(&[("a.pdf", document(5))]);
+    let mut bench = Bench::with(service);
+    bench.add(&["a.pdf"]);
+    let file = bench.id("a.pdf");
+    let angle = |bench: &Bench| bench.desk.file(file).unwrap().angle;
+    assert_eq!(angle(&bench), 0);
+    bench.choose(ToolId::Rotate);
+    assert_eq!(angle(&bench), 90);
+    bench.desk.set_option("angle", "270");
+    for (typed, expected) in [("2-", 0), ("1, 3", 270), ("1-9", 0), ("", 270)] {
+        bench.desk.type_option("pages", typed);
+        assert_eq!(angle(&bench), expected, "{typed}");
+    }
+}
+
+#[test]
+fn the_files_to_know_about_are_marked() {
+    let both = pdfapp_core::DocInfo {
+        damaged: true,
+        ..signed()
+    };
+    let service = FakeService::with(&[("a.pdf", signed()), ("b.pdf", both)]);
+    let mut bench = Bench::with(service);
+    bench.add(&["a.pdf", "b.pdf", "c.pdf"]);
+    let shown = bench.desk.shown().iter();
+    let marks: Vec<Option<String>> = shown.map(|&id| bench.desk.file(id).unwrap().mark).collect();
+    let expected = [Some("Signed"), Some("Damaged · Signed"), None];
+    assert_eq!(marks, expected.map(|mark| mark.map(str::to_owned)));
+}
+
+#[test]
+fn the_title_says_what_is_on_the_desk() {
+    let service = FakeService::with(&[("a.pdf", document(1200))]).lock(&[("l.pdf", "x")]);
+    let mut bench = Bench::with(service);
+    assert_eq!(bench.desk.title().1, None);
+    bench.add(&["a.pdf", "b.png"]);
+    let expected = ("2 files".to_owned(), Some("1,201 pages".to_owned()));
+    assert_eq!(bench.desk.title(), expected);
+    bench.add(&["l.pdf"]);
+    assert_eq!(bench.desk.title().1, None, "the sum would be wrong");
+}
+
+#[test]
+fn a_mistake_of_ours_does_not_leave_a_file_waiting() {
+    let mut bench = Bench::new();
+    bench.add(&["panic.pdf"]);
+    assert_eq!(bench.states(), [FileState::Failed]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_unicode_is_kept_exactly() {
+    use std::os::unix::ffi::OsStringExt;
+    let name = std::ffi::OsString::from_vec(b"/files/caf\xe9.pdf".to_vec());
+    let path = PathBuf::from(name);
+    let mut bench = Bench::new();
+    bench.desk.add(vec![path.clone()], None);
+    bench.settle();
+    assert_eq!(bench.names(), ["caf\u{fffd}.pdf"], "only to be shown");
+    let file = bench.desk.file(bench.desk.shown()[0]).unwrap();
+    assert_eq!((file.path, file.state), (path.clone(), FileState::Ready));
+    bench.choose(ToolId::Rotate);
+    bench.start();
+    assert_eq!(
+        bench.service.says().job.as_ref().unwrap().inputs[0].path,
+        path
+    );
+
+    // The one that failed is found among the files, and stays on the desk.
+    let mut outcome = outcome(&path, &[]);
+    outcome.error = Some(pdfapp_core::PdfError::new(ErrorCode::DamagedPdf, ""));
+    bench.tell(pdfapp_core::JobEvent::File(outcome));
+    bench.finish(false);
+    let file = bench.desk.file(bench.desk.shown()[0]).unwrap();
+    assert_eq!(file.caption, error(ErrorCode::DamagedPdf));
+}
+
+#[cfg(not(unix))]
+#[test]
+fn long_and_network_paths_are_kept_exactly() {
+    for path in [
+        PathBuf::from(r"\\server\share\a.pdf"),
+        PathBuf::from(format!(r"C:\{}\a.pdf", "long folder ".repeat(30).trim())),
+        PathBuf::from(r"\\?\C:\files\a.pdf"),
+    ] {
+        let mut bench = Bench::new();
+        bench.desk.add(vec![path.clone()], None);
+        bench.settle();
+        let file = bench.desk.file(bench.desk.shown()[0]).unwrap();
+        assert_eq!(file.path, path);
+    }
+}

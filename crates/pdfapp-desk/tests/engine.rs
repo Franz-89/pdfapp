@@ -1,0 +1,330 @@
+//! A window with the real engine and the real worker process: from the files to the results.
+//!
+//! The worker is another package: run the tests of the whole workspace to build it.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use pdfapp_core::{Lang, OptionValue, Secret, ToolId};
+use pdfapp_desk::{
+    AdviceKind, Desk, DeskEvent, EngineService, FileId, FileState, Preferences, PreviewRequest,
+    Stage,
+};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, rotations};
+use tempfile::TempDir;
+
+/// `cargo` does not say where the worker is. It is beside some folder with this test.
+fn worker() -> PathBuf {
+    let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .map(|folder| folder.join(&name))
+        .find(|path| path.is_file())
+        .expect("the worker is not built: run cargo test --workspace")
+}
+
+/// Pages with the name of the file and their number.
+fn pdf(name: &str, pages: u32) -> Vec<u8> {
+    let add = |pdf: PdfBuilder, page| pdf.page(Page::new(format!("{name}{page}")));
+    (1..=pages).fold(PdfBuilder::new(), add).build()
+}
+
+fn protected(name: &str, pages: u32, password: &str) -> Vec<u8> {
+    encrypt(&pdf(name, pages), password, password, Permissions::All)
+}
+
+/// 60 by 40, all red.
+fn png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 60, 40);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels: Vec<u8> = [220, 30, 30].repeat(60 * 40);
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+struct Window {
+    desk: Desk,
+    woken: mpsc::Receiver<()>,
+    events: Vec<DeskEvent>,
+    folder: TempDir,
+    originals: Vec<(PathBuf, Vec<u8>)>,
+    _settings: TempDir,
+}
+
+impl Window {
+    fn new() -> Window {
+        let settings = tempfile::tempdir().unwrap();
+        let service = EngineService::with_worker(worker(), Lang::En);
+        let (wake, woken) = mpsc::channel();
+        let desk = Desk::new(
+            Arc::new(service),
+            Preferences::load(settings.path().join("settings.json")),
+            Lang::En,
+            Arc::new(move || {
+                let _ = wake.send(());
+            }),
+        );
+        Window {
+            desk,
+            woken,
+            events: Vec::new(),
+            folder: tempfile::tempdir().unwrap(),
+            originals: Vec::new(),
+            _settings: settings,
+        }
+    }
+
+    /// Does what an app does until something is so.
+    #[track_caller]
+    fn wait(&mut self, is_done: impl Fn(&Window) -> bool) {
+        let limit = Instant::now() + Duration::from_secs(60);
+        while !is_done(self) {
+            let left = limit.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "it takes too long");
+            // What was wanted may be so without anything new to take in.
+            let _ = self.woken.recv_timeout(left.min(Duration::from_secs(1)));
+            self.desk.pump();
+            self.events.extend(self.desk.take_events());
+        }
+    }
+
+    fn write(&mut self, name: &str, bytes: Vec<u8>) -> PathBuf {
+        let path = self.folder.path().join(name);
+        fs::write(&path, &bytes).unwrap();
+        self.originals.push((path.clone(), bytes));
+        path
+    }
+
+    /// Adds some files and waits until they are known.
+    #[track_caller]
+    fn open(&mut self, files: Vec<(&str, Vec<u8>)>) {
+        let count = files.len();
+        let paths = files
+            .into_iter()
+            .map(|(name, bytes)| self.write(name, bytes));
+        let paths = paths.collect();
+        self.desk.add(paths, None);
+        self.wait(|window| window.states().len() == count && window.is_known());
+    }
+
+    fn states(&self) -> Vec<FileState> {
+        let shown = self.desk.shown().iter();
+        shown.map(|&id| self.desk.file(id).unwrap().state).collect()
+    }
+
+    fn is_known(&self) -> bool {
+        !self.states().contains(&FileState::Checking)
+    }
+
+    #[track_caller]
+    fn unlock(&mut self, file: FileId, password: &str) {
+        self.desk.unlock(file, Secret::new(password));
+        self.wait(|window| {
+            let mut events = window.events.iter();
+            events.any(|event| matches!(event, DeskEvent::PasswordTried { file: one, is_right: true } if *one == file))
+        });
+    }
+
+    /// Starts and waits for the results. The originals must be as they were.
+    #[track_caller]
+    fn results(&mut self) -> Vec<PathBuf> {
+        assert!(self.desk.can_run(), "{:?}", self.desk.what_is_missing());
+        self.desk.start();
+        self.wait(|window| window.desk.stage() == Stage::Results && window.is_known());
+        let summary = self.desk.summary().unwrap();
+        assert_eq!(summary.problems(), []);
+        assert_eq!(self.states(), vec![FileState::Ready; self.states().len()]);
+        for (path, bytes) in &self.originals {
+            assert!(fs::read(path).unwrap() == *bytes, "{}", path.display());
+        }
+        summary.created().to_vec()
+    }
+
+    fn files(&self) -> BTreeSet<String> {
+        let entries = fs::read_dir(self.folder.path()).unwrap();
+        let name = |entry: fs::DirEntry| entry.file_name().into_string().unwrap();
+        entries.map(|entry| name(entry.unwrap())).collect()
+    }
+}
+
+fn name(path: &Path) -> &str {
+    path.file_name().unwrap().to_str().unwrap()
+}
+
+#[test]
+fn merging_puts_documents_images_and_protected_files_in_order() {
+    let mut window = Window::new();
+    window.open(vec![
+        ("a.pdf", pdf("a", 3)),
+        ("secret.pdf", protected("s", 2, "sesame")),
+        ("drawing.png", png()),
+    ]);
+    window.desk.choose(ToolId::Merge);
+    let [first, secret, image] = window.desk.shown()[..] else {
+        panic!("three files");
+    };
+    let size = window.desk.file(image).unwrap().size.unwrap();
+    assert_eq!(size.width / size.height, 1.5);
+    let pictures = [first, image].map(|file| PreviewRequest {
+        file,
+        page: 0,
+        pixels: 256,
+    });
+    window.desk.want_previews(&pictures);
+    window.wait(|window| {
+        pictures
+            .iter()
+            .all(|one| window.desk.preview(*one).is_some())
+    });
+    let picture = window.desk.preview(pictures[1]).unwrap();
+    assert_eq!((picture.width, picture.height), (256, 171));
+
+    window.unlock(secret, "sesame");
+    window.wait(|window| !window.states().contains(&FileState::Locked));
+    let advice = window.desk.advice();
+    assert_eq!(advice[0].kind, AdviceKind::PasswordLost);
+    window.desk.move_to(&[secret].into(), 0);
+    let made = window.results();
+    assert_eq!(made.len(), 1);
+    assert_eq!(labels(&made[0], None), ["s1", "s2", "a1", "a2", "a3", ""]);
+}
+
+#[test]
+fn splitting_makes_the_files_shown() {
+    let mut window = Window::new();
+    window.open(vec![("a.pdf", pdf("a", 10))]);
+    window.desk.choose(ToolId::Split);
+    window.desk.choose_pages(|pages| pages.toggle_cut(3));
+    window.desk.choose_pages(|pages| pages.toggle_cut(7));
+    let made = window.results();
+    let counts: Vec<usize> = made.iter().map(|path| labels(path, None).len()).collect();
+    assert_eq!(counts, [3, 4, 3]);
+    assert_eq!(labels(&made[1], None), ["a4", "a5", "a6", "a7"]);
+
+    // Every four pages, in the same document.
+    window.desk.go_back();
+    window.desk.set_option("mode", "every");
+    window.desk.set_option("every", OptionValue::Int(4));
+    let chooser = window.desk.page_chooser().unwrap();
+    let shown: Vec<usize> = chooser
+        .selection()
+        .parts()
+        .iter()
+        .map(|p| p.clone().count())
+        .collect();
+    let made = window.results();
+    let counts: Vec<usize> = made.iter().map(|path| labels(path, None).len()).collect();
+    assert_eq!(counts, shown);
+}
+
+#[test]
+fn organizing_writes_the_pages_of_the_grid() {
+    let mut window = Window::new();
+    window.open(vec![("a.pdf", pdf("a", 4))]);
+    window.desk.choose(ToolId::Organize);
+    let tiles = window.desk.page_tiles();
+    let ids = |places: &[usize]| places.iter().map(|&at| tiles[at].id).collect();
+    window.desk.edit_pages(|pages| pages.move_to(&ids(&[3]), 0));
+    window.desk.edit_pages(|pages| pages.rotate(&ids(&[1]), 90));
+
+    let added = [
+        window.write("secret.pdf", protected("s", 2, "sesame")),
+        window.write("photo.png", png()),
+    ];
+    window.desk.add(added.to_vec(), Some(1));
+    window.wait(|window| window.desk.password_asked_for().is_some());
+    window.unlock(window.desk.password_asked_for().unwrap(), "sesame");
+    window.wait(|window| !window.desk.is_inserting());
+    window.desk.edit_pages(|pages| pages.remove(&ids(&[2])));
+    window.desk.undo();
+    window.desk.redo();
+
+    let made = window.results();
+    assert_eq!(made.len(), 1);
+    assert_eq!(name(&made[0]), "a-organized.pdf");
+    // The protection is that of the first file.
+    check(&made[0], None);
+    assert_eq!(labels(&made[0], None), ["a4", "s1", "s2", "", "a1", "a2"]);
+    assert_eq!(rotations(&made[0], None)[5], 90);
+    let files = window.files();
+    let expected = ["a-organized.pdf", "a.pdf", "photo.png", "secret.pdf"];
+    assert_eq!(files, expected.map(str::to_owned).into());
+}
+
+#[test]
+fn protecting_and_then_unlocking() {
+    let mut window = Window::new();
+    window.open(vec![("a.pdf", pdf("a", 2))]);
+    window.desk.choose(ToolId::Protect);
+    window.desk.type_option("new-password", "sesame");
+    let made = window.results();
+    assert_eq!(labels(&made[0], Some("sesame")), ["a1", "a2"]);
+
+    // The result opens by itself, with the password just chosen, and so does the next job.
+    window.desk.continue_with_results();
+    window.desk.choose(ToolId::Unlock);
+    let made = window.results();
+    assert_eq!(labels(&made[0], None), ["a1", "a2"]);
+    assert_eq!(window.files().len(), 3);
+}
+
+#[test]
+fn a_file_replaced_meanwhile_is_not_used_unseen() {
+    let mut window = Window::new();
+    window.open(vec![("a.pdf", pdf("a", 4))]);
+    window.desk.choose(ToolId::Organize);
+    let last = window.desk.page_tiles()[3].id;
+    window
+        .desk
+        .edit_pages(|pages| pages.move_to(&[last].into(), 0));
+    window.originals.clear();
+    fs::remove_file(window.folder.path().join("a.pdf")).unwrap();
+    window.write("a.pdf", pdf("other", 4));
+    window.desk.start();
+    window.wait(|window| window.desk.stage() == Stage::Options && window.desk.can_run());
+    assert_eq!(window.desk.notes()[0].kind, AdviceKind::NotStarted);
+    assert_eq!(window.files().len(), 1);
+    // With the same number of pages the changes stay, and are about what is there now.
+    let made = window.results();
+    let expected = ["other4", "other1", "other2", "other3"];
+    assert_eq!(labels(&made[0], None), expected);
+}
+
+#[test]
+fn closing_in_the_middle_of_a_job_leaves_nothing_behind() {
+    let mut window = Window::new();
+    window.open(vec![("a.pdf", pdf("a", 1500))]);
+    window.desk.choose(ToolId::PdfToImages);
+    window.desk.start();
+    window.wait(|window| window.desk.progress() > 0.0);
+    assert!(window.desk.must_ask_to_close());
+    window.desk.close();
+    window.wait(|window| window.events.contains(&DeskEvent::CanClose));
+    assert_eq!(window.desk.stage(), Stage::Options, "nothing was done");
+    assert_eq!(window.files(), ["a.pdf".to_owned()].into());
+}
+
+/// Old Linux disks have such names. The Mac does not allow them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_name_is_not_unicode_is_like_the_others() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut window = Window::new();
+    let name = std::ffi::OsString::from_vec(b"caf\xe9.pdf".to_vec());
+    let path = window.folder.path().join(name);
+    fs::write(&path, pdf("a", 2)).unwrap();
+    window.desk.add(vec![path.clone()], None);
+    window.wait(|window| !window.states().is_empty() && window.is_known());
+    window.desk.choose(ToolId::Rotate);
+    let made = window.results();
+    assert_eq!(rotations(&made[0], None), [90, 90]);
+    let expected = std::ffi::OsString::from_vec(b"caf\xe9-rotated.pdf".to_vec());
+    assert_eq!(made[0].file_name(), Some(expected.as_os_str()));
+}

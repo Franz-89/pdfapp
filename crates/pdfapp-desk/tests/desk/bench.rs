@@ -1,0 +1,403 @@
+//! A desk with a false engine, where everything happens on the thread of the test and only
+//! when it says so.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use pdfapp_core::{
+    Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, PageSize,
+    PdfError, Secret, ToolId, texts,
+};
+use pdfapp_desk::{
+    AdviceKind, Background, Desk, DeskEvent, FileId, FileState, Preferences, RunningJob, Service,
+};
+use tempfile::TempDir;
+
+pub type OnEvent = Arc<dyn Fn(JobEvent) + Send + Sync>;
+
+/// An engine that answers what the test says, by the name of the file.
+#[derive(Default)]
+pub struct FakeService {
+    pub says: Mutex<Says>,
+    pub is_cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct Says {
+    pub documents: HashMap<String, DocInfo>,
+    pub passwords: HashMap<String, String>,
+    pub broken: HashSet<String>,
+    pub refusal: Option<PdfError>,
+    pub job: Option<JobSpec>,
+    pub on_event: Option<OnEvent>,
+    pub released: Vec<PathBuf>,
+    pub inspected: usize,
+    /// The names and the pages drawn.
+    pub drawn: Vec<(String, u32)>,
+}
+
+pub fn document(pages: usize) -> DocInfo {
+    let page = PageSize {
+        width: 595.0,
+        height: 842.0,
+    };
+    DocInfo {
+        pages: vec![page; pages],
+        encrypted: false,
+        restricted: false,
+        damaged: false,
+        signed: false,
+        pdfa: false,
+        tagged: false,
+    }
+}
+
+pub fn encrypted() -> DocInfo {
+    DocInfo {
+        encrypted: true,
+        ..document(1)
+    }
+}
+
+pub fn signed() -> DocInfo {
+    DocInfo {
+        signed: true,
+        ..document(1)
+    }
+}
+
+pub fn damaged() -> DocInfo {
+    DocInfo {
+        damaged: true,
+        ..document(1)
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl FakeService {
+    pub fn says(&self) -> MutexGuard<'_, Says> {
+        self.says.lock().unwrap()
+    }
+
+    pub fn with(documents: &[(&str, DocInfo)]) -> FakeService {
+        let service = FakeService::default();
+        let owned = |(name, document): &(&str, DocInfo)| (name.to_string(), document.clone());
+        service.says().documents = documents.iter().map(owned).collect();
+        service
+    }
+
+    pub fn lock(self, passwords: &[(&str, &str)]) -> FakeService {
+        for (name, password) in passwords {
+            let (name, password) = (name.to_string(), password.to_string());
+            self.says().passwords.insert(name, password);
+        }
+        self
+    }
+
+    pub fn breaks(self, names: &[&str]) -> FakeService {
+        self.says().broken = names.iter().map(|name| name.to_string()).collect();
+        self
+    }
+}
+
+struct FakeJob(Arc<AtomicBool>);
+
+impl RunningJob for FakeJob {
+    fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Service for FakeService {
+    fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError> {
+        let mut says = self.says();
+        says.inspected += 1;
+        let name = name(&file.path);
+        assert!(name != "panic.pdf", "a mistake of ours");
+        if says.broken.contains(&name) {
+            return Err(PdfError::new(ErrorCode::DamagedPdf, ""));
+        }
+        if let Some(password) = says.passwords.get(&name) {
+            match &file.password {
+                None => return Err(PdfError::new(ErrorCode::PasswordRequired, "")),
+                Some(given) if given.reveal() != password => {
+                    return Err(PdfError::new(ErrorCode::WrongPassword, ""));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(says.documents.get(&name).cloned().unwrap_or(document(1)))
+    }
+
+    fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
+        self.says().drawn.push((name(&file.path), page));
+        if name(&file.path) == "blank.pdf" {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
+        Ok(Bitmap {
+            width: max_px,
+            height: 1,
+            rgba: vec![255; max_px as usize * 4],
+        })
+    }
+
+    fn submit(
+        &self,
+        job: JobSpec,
+        on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
+    ) -> Result<Box<dyn RunningJob>, PdfError> {
+        let mut says = self.says();
+        if let Some(refusal) = &says.refusal {
+            return Err(refusal.clone());
+        }
+        let folder = job.dest.clone().unwrap_or_default();
+        if job.tool == ToolId::ImagesToPdf && name(&folder).starts_with("pdfapp-private-") {
+            // The page made from an image, done at once.
+            let image = &job.inputs[0].path;
+            let mut outcome = outcome(image, &[]);
+            if says.broken.contains(&name(image)) {
+                outcome.error = Some(PdfError::new(ErrorCode::DamagedImage, ""));
+            } else {
+                let made = folder.join("made (1).pdf");
+                fs::write(&made, "").unwrap();
+                outcome.outputs.push(made);
+            }
+            on_event(JobEvent::File(outcome));
+            on_event(JobEvent::Finished { cancelled: false });
+        } else {
+            says.job = Some(job);
+            says.on_event = Some(Arc::from(on_event));
+        }
+        Ok(Box::new(FakeJob(self.is_cancelled.clone())))
+    }
+
+    fn release(&self, path: &Path) {
+        self.says().released.push(path.to_owned());
+    }
+}
+
+/// The path of a file that is not there: the false engine does not look.
+pub fn at(name: &str) -> PathBuf {
+    std::path::absolute(Path::new("/files").join(name)).unwrap()
+}
+
+pub fn outcome(input: &Path, outputs: &[&str]) -> FileOutcome {
+    FileOutcome {
+        inputs: vec![input.to_owned()],
+        outputs: outputs.iter().map(|name| at(name)).collect(),
+        error: None,
+        notices: Vec::new(),
+        bytes_before: 0,
+        bytes_after: 0,
+    }
+}
+
+pub fn failed(input: &str, code: ErrorCode) -> FileOutcome {
+    FileOutcome {
+        error: Some(PdfError::new(code, "")),
+        ..outcome(&at(input), &[])
+    }
+}
+
+pub fn error(code: ErrorCode) -> String {
+    texts::get(Lang::En, &format!("error.{code}")).to_owned()
+}
+
+pub fn text(key: &str, values: &[&str]) -> String {
+    texts::format(Lang::En, key, values)
+}
+
+pub struct Bench {
+    pub desk: Desk,
+    pub service: Arc<FakeService>,
+    pub background: Background,
+    pub preferences: Preferences,
+    pub wakes: Arc<AtomicUsize>,
+    /// Everything the desk has said, in order.
+    pub events: Vec<DeskEvent>,
+    /// For the files that must be there.
+    pub folder: TempDir,
+}
+
+impl Bench {
+    pub fn new() -> Bench {
+        Bench::with(FakeService::default())
+    }
+
+    pub fn with(service: FakeService) -> Bench {
+        let folder = tempfile::tempdir().unwrap();
+        let preferences = Preferences::load(folder.path().join("settings.json"));
+        let (service, background) = (Arc::new(service), Background::by_hand());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        let wake = move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        };
+        let desk = Desk::with_background(
+            service.clone(),
+            preferences.clone(),
+            Lang::En,
+            Arc::new(wake),
+            background.clone(),
+        );
+        Bench {
+            desk,
+            service,
+            background,
+            preferences,
+            wakes,
+            events: Vec::new(),
+            folder,
+        }
+    }
+
+    /// A tool is chosen, with some files.
+    pub fn on(service: FakeService, tool: ToolId, files: &[&str]) -> Bench {
+        let mut bench = Bench::with(service);
+        bench.add(files);
+        bench.choose(tool);
+        bench
+    }
+
+    /// The same, and the job is running.
+    pub fn running(service: FakeService, tool: ToolId, files: &[&str]) -> Bench {
+        let mut bench = Bench::on(service, tool, files);
+        bench.start();
+        assert_eq!(bench.desk.stage(), pdfapp_desk::Stage::Running);
+        bench
+    }
+
+    /// Until there is nothing more to do.
+    pub fn settle(&mut self) {
+        loop {
+            let mut has_worked = false;
+            while self.background.run_next() {
+                has_worked = true;
+            }
+            self.background.advance(Duration::from_millis(30));
+            let is_woken = self.wakes.swap(0, Ordering::SeqCst) > 0;
+            self.desk.pump();
+            self.events.extend(self.desk.take_events());
+            if !has_worked && !is_woken {
+                return;
+            }
+        }
+    }
+
+    pub fn add(&mut self, names: &[&str]) {
+        self.add_at(names, None);
+    }
+
+    pub fn add_at(&mut self, names: &[&str], position: Option<usize>) {
+        let paths = names.iter().map(|name| at(name)).collect();
+        self.desk.add(paths, position);
+        self.settle();
+    }
+
+    /// Adds a file that is really there, with this content.
+    pub fn add_real(&mut self, name: &str, content: &str) -> PathBuf {
+        let path = self.folder.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        self.desk.add(vec![path.clone()], None);
+        self.settle();
+        path
+    }
+
+    pub fn choose(&mut self, tool: ToolId) {
+        self.desk.choose(tool);
+        self.settle();
+    }
+
+    pub fn start(&mut self) {
+        self.desk.start();
+        self.settle();
+    }
+
+    /// Something happens in the job.
+    pub fn tell(&mut self, event: JobEvent) {
+        let on_event = self.service.says().on_event.clone().unwrap();
+        on_event(event);
+        self.settle();
+    }
+
+    pub fn done(&mut self, input: &str, outputs: &[&str]) {
+        self.tell(JobEvent::File(outcome(&at(input), outputs)));
+    }
+
+    pub fn finish(&mut self, cancelled: bool) {
+        self.tell(JobEvent::Finished { cancelled });
+    }
+
+    pub fn unlock(&mut self, name: &str, password: &str) {
+        self.desk.unlock(self.id(name), Secret::new(password));
+        self.settle();
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let shown = self.desk.shown().iter();
+        shown.map(|&id| self.desk.file(id).unwrap().name).collect()
+    }
+
+    pub fn id(&self, name: &str) -> FileId {
+        let mut shown = self.desk.shown().iter().copied();
+        shown
+            .find(|&id| self.desk.file(id).unwrap().name == name)
+            .unwrap_or_else(|| panic!("{name} is not among {:?}", self.names()))
+    }
+
+    pub fn states(&self) -> Vec<FileState> {
+        let shown = self.desk.shown().iter();
+        shown.map(|&id| self.desk.file(id).unwrap().state).collect()
+    }
+
+    pub fn offered(&self) -> Vec<ToolId> {
+        let groups = self.desk.offered_tools();
+        let tools = groups.iter().flat_map(|group| &group.tools);
+        tools.map(|tool| tool.id).collect()
+    }
+
+    pub fn advice(&self) -> Vec<AdviceKind> {
+        self.desk.advice().iter().map(|one| one.kind).collect()
+    }
+
+    /// Why the job did not start.
+    pub fn failure(&self) -> Option<String> {
+        let mut notes = self.desk.notes().into_iter();
+        notes
+            .find(|note| note.kind == AdviceKind::NotStarted)
+            .map(|note| note.message)
+    }
+
+    /// The files left out, in words.
+    pub fn skipped(&self) -> Vec<String> {
+        let events = self.events.iter();
+        events
+            .filter_map(|event| match event {
+                DeskEvent::Skipped { message } => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The pages in the grid: `a1` is the first of the first file, `a1>` is turned to the right.
+    pub fn order(&self) -> String {
+        let pages = self.desk.page_editor().expect("pages on screen").pages();
+        let one = |page: &pdfapp_desk::GridPage| {
+            let turn = ["", ">", "v", "<"][usize::from(page.rotation / 90)];
+            let file = char::from(b'a' + page.source as u8);
+            format!("{file}{}{turn}", page.page + 1)
+        };
+        pages.iter().map(one).collect::<Vec<_>>().join(" ")
+    }
+}

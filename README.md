@@ -118,6 +118,8 @@ Privacy & Security, with "Open Anyway".
   file fails.
 - `crates/pdfapp-engine`: the tools, on top of [qpdf](https://qpdf.org/) and
   [PDFium](https://pdfium.googlesource.com/pdfium/).
+- `crates/pdfapp-desk`: what a window is doing, without the window: files, options, pages, jobs. The
+  apps for Windows and Linux will share it.
 - `crates/pdfapp-cli`: the command line, built from the catalogue in the core.
 - `crates/pdfapp-testkit`: PDFs made in code, for the tests.
 - `macos`: the Mac app, in Swift and AppKit. `macos/ffi` joins it to the core.

@@ -1,0 +1,182 @@
+//! What a desk asks of the engine.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread;
+
+use pdfapp_core::{
+    Bitmap, DocInfo, Engine, EngineConfig, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec,
+    Lang, Options, PdfError, ToolId,
+};
+
+use crate::private::{PrivateFolder, remove_abandoned};
+
+/// What a desk asks of the engine. [`EngineService`] is the real one; tests put a false one in
+/// its place.
+///
+/// `inspect` and `render` block, and are called from the threads of [`Background`]. They get
+/// images too, by their name, as documents with one page.
+///
+/// [`Background`]: crate::Background
+pub trait Service: Send + Sync + 'static {
+    fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError>;
+
+    /// Draws a page, from 0, with the longest side of `max_px` pixels.
+    fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError>;
+
+    /// Starts a job. The events arrive one at a time from any thread, and
+    /// [`JobEvent::Finished`] is always the last.
+    fn submit(
+        &self,
+        job: JobSpec,
+        on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
+    ) -> Result<Box<dyn RunningJob>, PdfError>;
+
+    /// Closes a file that was drawn: the engine keeps it open for a while.
+    fn release(&self, path: &Path);
+}
+
+/// A job in progress. Letting it go does not stop it.
+pub trait RunningJob: Send + Sync {
+    /// Asks it to stop, and returns at once.
+    fn cancel(&self);
+}
+
+impl RunningJob for JobHandle {
+    fn cancel(&self) {
+        JobHandle::cancel(self);
+    }
+}
+
+/// The real engine. It is made the first time it is needed, in the background, so that the
+/// window does not wait for it.
+pub struct EngineService {
+    worker: Option<PathBuf>,
+    lang: Lang,
+    engine: Mutex<Option<Arc<Engine>>>,
+}
+
+impl EngineService {
+    /// With the worker that is beside the program of the app. `lang` is the language of the
+    /// names of the results.
+    pub fn new(lang: Lang) -> EngineService {
+        EngineService {
+            worker: None,
+            lang,
+            engine: Mutex::default(),
+        }
+    }
+
+    /// With a worker that is somewhere else.
+    pub fn with_worker(worker: PathBuf, lang: Lang) -> EngineService {
+        EngineService {
+            worker: Some(worker),
+            ..Self::new(lang)
+        }
+    }
+
+    /// Makes the engine ready while the window opens, and removes what an app that was closed
+    /// by force had left. Returns at once.
+    pub fn prepare(self: &Arc<Self>) {
+        let service = self.clone();
+        thread::spawn(move || {
+            // If it cannot be made, who asks for something is told why.
+            let _ = service.engine();
+            remove_abandoned(&std::env::temp_dir());
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Engine>>> {
+        self.engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn engine(&self) -> Result<Arc<Engine>, PdfError> {
+        let mut made = self.lock();
+        if let Some(engine) = &*made {
+            return Ok(engine.clone());
+        }
+        let config = match &self.worker {
+            Some(worker) => EngineConfig::new(worker),
+            None => EngineConfig::beside_this_program()?,
+        };
+        let engine = Arc::new(Engine::new(EngineConfig {
+            lang: self.lang,
+            ..config
+        })?);
+        *made = Some(engine.clone());
+        Ok(engine)
+    }
+}
+
+impl Service for EngineService {
+    fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError> {
+        self.engine()?.inspect(file)
+    }
+
+    fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
+        self.engine()?.render(file, page, max_px)
+    }
+
+    fn submit(
+        &self,
+        job: JobSpec,
+        on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
+    ) -> Result<Box<dyn RunningJob>, PdfError> {
+        Ok(Box::new(self.engine()?.submit(job, on_event)?))
+    }
+
+    fn release(&self, path: &Path) {
+        // Without an engine nothing is open.
+        let engine = self.lock().clone();
+        if let Some(engine) = engine {
+            engine.release(path);
+        }
+    }
+}
+
+/// A document with an image as its only page, as "merge" would make it, in a folder of its own.
+/// Blocks.
+pub(crate) fn page_of_image(
+    service: &dyn Service,
+    image: &Path,
+) -> Result<(PathBuf, PrivateFolder), PdfError> {
+    let folder = PrivateFolder::new().map_err(|error| PdfError::writing(&error))?;
+    let (sender, events) = mpsc::channel();
+    let job = JobSpec {
+        tool: ToolId::ImagesToPdf,
+        inputs: vec![InputFile::new(image)],
+        options: Options::new(),
+        dest: Some(folder.path().to_owned()),
+    };
+    let _job = service.submit(
+        job,
+        Box::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    )?;
+    let mut outcome: Option<FileOutcome> = None;
+    // Ends with the last event also when it goes without saying it.
+    for event in events {
+        match event {
+            JobEvent::File(file) => outcome = Some(file),
+            JobEvent::Finished { .. } => break,
+            JobEvent::Progress { .. } => {}
+        }
+    }
+    let outcome = outcome.ok_or_else(|| PdfError::internal("no page was made"))?;
+    if let Some(error) = outcome.error {
+        return Err(error);
+    }
+    let made = outcome.outputs.into_iter().next();
+    let made = made.ok_or_else(|| PdfError::internal("no page was made"))?;
+    // The result of the next job takes its name from this file.
+    let mut name = image.file_stem().unwrap_or_default().to_owned();
+    name.push(".pdf");
+    let wanted = folder.path().join(name);
+    if wanted != made {
+        std::fs::rename(&made, &wanted).map_err(|error| PdfError::writing(&error))?;
+    }
+    Ok((wanted, folder))
+}

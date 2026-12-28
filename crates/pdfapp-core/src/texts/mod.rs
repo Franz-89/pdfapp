@@ -2,6 +2,10 @@
 //!
 //! The texts are in one JSON file per language, with the same keys. `{0}`, `{1}` stand for the
 //! values of an error, a notice or a message.
+//!
+//! A text that names something of one system, such as the Finder, has variants for the others:
+//! `app.menu.reveal@windows` and `app.menu.reveal@linux`. On that system the variant takes the
+//! place of the plain text, which is that of the Mac. Who asks for a text never writes the `@`.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -44,19 +48,47 @@ impl Lang {
     }
 
     fn table(self) -> &'static Table {
-        static EN: LazyLock<Table> = LazyLock::new(|| table(include_str!("en.json")));
-        static IT: LazyLock<Table> = LazyLock::new(|| table(include_str!("it.json")));
+        static EN: LazyLock<Table> = LazyLock::new(|| for_system(Lang::En.written(), SYSTEM));
+        static IT: LazyLock<Table> = LazyLock::new(|| for_system(Lang::It.written(), SYSTEM));
         match self {
             Lang::En => &EN,
             Lang::It => &IT,
         }
     }
+
+    /// Everything in the file, with the variants of every system.
+    fn written(self) -> Table {
+        let json = match self {
+            Lang::En => include_str!("en.json"),
+            Lang::It => include_str!("it.json"),
+        };
+        serde_json::from_str(json).expect("the texts are valid JSON")
+    }
 }
 
 type Table = HashMap<String, String>;
 
-fn table(json: &str) -> Table {
-    serde_json::from_str(json).expect("the texts are valid JSON")
+/// The system whose variants are used. The Mac has the plain texts.
+const SYSTEM: Option<&str> = if cfg!(windows) {
+    Some("windows")
+} else if cfg!(target_os = "linux") {
+    Some("linux")
+} else {
+    None
+};
+
+/// The texts as they are on one system: its variants replace the plain texts, and those of the
+/// other systems are left out.
+fn for_system(mut table: Table, system: Option<&str>) -> Table {
+    let variants: Vec<(String, String)> = table.extract_if(|key, _| key.contains('@')).collect();
+    for (key, text) in variants {
+        if let Some((plain, of)) = key.split_once('@')
+            && Some(of) == system
+        {
+            table.insert(plain.to_owned(), text);
+        }
+    }
+    table
 }
 
 /// The text with this key, or `None` when there is none.
@@ -155,25 +187,69 @@ mod tests {
             .collect()
     }
 
+    /// Of a key that may have the `@` of a variant.
+    fn plain(key: &str) -> &str {
+        key.split('@').next().unwrap_or(key)
+    }
+
     #[test]
     fn every_language_has_the_same_texts() {
-        let english = Lang::En.table();
+        let english = Lang::En.written();
         for &lang in Lang::ALL {
-            let table = lang.table();
+            let table = lang.written();
             let keys = |table: &Table| table.keys().cloned().collect::<BTreeSet<_>>();
-            let (ours, reference) = (keys(table), keys(english));
+            let (ours, reference) = (keys(&table), keys(&english));
             assert_eq!(
                 ours.symmetric_difference(&reference).collect::<Vec<_>>(),
                 Vec::<&String>::new(),
                 "{lang:?}"
             );
-            for (key, text) in table {
+            for (key, text) in &table {
                 assert!(!text.trim().is_empty(), "{lang:?} {key}");
                 assert_eq!(
                     placeholders(text),
                     placeholders(&english[key]),
                     "{lang:?} {key}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_variant_is_of_a_known_system_and_of_a_text_that_exists() {
+        for &lang in Lang::ALL {
+            let table = lang.written();
+            for (key, text) in table.iter().filter(|(key, _)| key.contains('@')) {
+                let system = key.split_once('@').unwrap().1;
+                assert!(["windows", "linux"].contains(&system), "{lang:?} {key}");
+                let original = table.get(plain(key));
+                let original = original.unwrap_or_else(|| panic!("{lang:?} {key} has no text"));
+                // It may say less, but it cannot ask for a value that nobody gives.
+                assert!(
+                    placeholders(text).is_subset(&placeholders(original)),
+                    "{lang:?} {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_system_has_its_own_words_and_the_mac_the_plain_ones() {
+        const REVEAL: &str = "app.menu.reveal";
+        for &lang in Lang::ALL {
+            let written = lang.written();
+            let mac = for_system(lang.written(), None);
+            assert_eq!(mac[REVEAL], written[REVEAL]);
+            for system in ["windows", "linux"] {
+                let table = for_system(lang.written(), Some(system));
+                assert_eq!(table[REVEAL], written[&format!("{REVEAL}@{system}")]);
+                assert_eq!(table.len(), mac.len(), "only what is said changes");
+                for (key, text) in &table {
+                    assert!(!key.contains('@'), "{key}");
+                    for word in ["Mac", "Finder", "⌘", "⇧", "⌥"] {
+                        assert!(!text.contains(word), "{lang:?} {system} {key}: {text}");
+                    }
+                }
             }
         }
     }

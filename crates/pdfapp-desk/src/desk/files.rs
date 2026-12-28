@@ -1,0 +1,442 @@
+//! Adding, removing and putting in order the files on the desk.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use pdfapp_core::{Accepts, ToolSpec};
+
+use super::{Desk, Stage};
+use crate::catalogue::is_known;
+use crate::changes::{Changes, DeskEvent};
+use crate::item::{FileId, Item};
+use crate::pages::{PageId, move_together, shifted};
+use crate::scan::files_in;
+use crate::words::{counted, number};
+
+/// Some files given by the person, not on the desk yet.
+pub(super) struct Adding {
+    paths: Vec<PathBuf>,
+    place: Place,
+    is_given_up: Arc<AtomicBool>,
+    /// It is taking long enough to say it.
+    is_slow: bool,
+}
+
+/// A wait shorter than this is not worth a word.
+pub(super) const SLOW: Duration = Duration::from_millis(500);
+
+/// The other files that people have. What has none of these endings may be a folder with a dot
+/// in its name, such as that of a company.
+const OTHER_KINDS: [&str; 40] = [
+    "7z", "avi", "bmp", "csv", "dmg", "doc", "docx", "eml", "epub", "exe", "gif", "heic", "heif",
+    "htm", "html", "json", "key", "mov", "mp3", "mp4", "msg", "numbers", "odp", "ods", "odt",
+    "pages", "ppt", "pptx", "psd", "rar", "rtf", "svg", "tif", "tiff", "txt", "webp", "xls",
+    "xlsx", "xml", "zip",
+];
+
+/// Remembered by what follows: other things may move before the new ones are ready.
+#[derive(Clone, Copy)]
+enum Place {
+    End,
+    Before(FileId),
+    BeforePage(PageId),
+}
+
+impl Item {
+    pub(super) fn path_is_taken_by(&self, tool: &ToolSpec) -> bool {
+        tool.accepts.path(&self.path)
+    }
+}
+
+impl Desk {
+    /// Files can be added now.
+    pub fn can_add_files(&self) -> bool {
+        self.stage != Stage::Running
+    }
+
+    /// Whether the desk takes a file now, judging by its name.
+    pub fn can_add(&self, path: &Path) -> bool {
+        match self.tool {
+            // Among the pages of a document there can be images too.
+            Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
+                tool.accepts.path(path)
+            }
+            _ => is_known(path),
+        }
+    }
+
+    /// Whether something dragged over the window could be dropped. It does not touch the disk,
+    /// so what is not clearly a file of another kind may be a folder.
+    pub fn could_drop(&self, paths: &[PathBuf]) -> bool {
+        let is_other = |path: &PathBuf| {
+            let extension = path.extension().unwrap_or_default();
+            OTHER_KINDS
+                .iter()
+                .any(|kind| extension.eq_ignore_ascii_case(kind))
+        };
+        let may_be_a_folder = |path: &PathBuf| !is_known(path) && !is_other(path);
+        self.can_add_files()
+            && paths
+                .iter()
+                .any(|path| self.can_add(path) || may_be_a_folder(path))
+    }
+
+    /// The kinds of file to offer in a dialog for adding files.
+    pub fn accepted_kinds(&self) -> Accepts {
+        match self.tool {
+            Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
+                tool.accepts
+            }
+            _ => Accepts {
+                pdf: true,
+                images: true,
+            },
+        }
+    }
+
+    /// Adds some files at a position, or at the end: among the files, or among the pages when
+    /// they are on screen. Folders give the files inside them.
+    ///
+    /// They appear later: looking whether they are folders already waits for the disk.
+    pub fn add(&mut self, paths: Vec<PathBuf>, position: Option<usize>) {
+        if self.stage == Stage::Running || paths.is_empty() {
+            return;
+        }
+        let place = match (position, self.page_editor()) {
+            (Some(at), Some(editor)) => {
+                let page = editor.pages().get(at);
+                page.map_or(Place::End, |page| Place::BeforePage(page.id))
+            }
+            (Some(at), None) if self.stage != Stage::Results => {
+                let file = self.files.get(at);
+                file.map_or(Place::End, |id| Place::Before(*id))
+            }
+            _ => Place::End,
+        };
+        // The same file must always have the same name. This does not touch the disk.
+        let paths = paths
+            .into_iter()
+            .map(|path| std::path::absolute(&path).unwrap_or(path))
+            .collect();
+        self.adding.push_back(Adding {
+            paths,
+            place,
+            is_given_up: Arc::default(),
+            is_slow: false,
+        });
+        // One at a time, or a quick one would overtake those before it.
+        if self.adding.len() == 1 {
+            self.look_at_next();
+        }
+        self.changed(Changes::OPTIONS);
+    }
+
+    fn look_at_next(&mut self) {
+        let Some(next) = self.adding.front_mut() else {
+            return;
+        };
+        let paths = std::mem::take(&mut next.paths);
+        let outbox = self.outbox.clone();
+        let (is_given_up, this) = (next.is_given_up.clone(), next.is_given_up.clone());
+        let is_first = move |desk: &Desk| {
+            let first = desk.adding.front();
+            first.is_some_and(|first| Arc::ptr_eq(&first.is_given_up, &this))
+        };
+        let is_still_first = is_first.clone();
+        self.ask_disk(
+            paths.first().cloned().unwrap_or_default(),
+            move || {
+                let is_over = || outbox.is_closed() || is_given_up.load(Ordering::Relaxed);
+                files_in(&paths, &is_over)
+            },
+            move |desk, found| {
+                if !is_first(desk) {
+                    return;
+                }
+                if let Some(added) = desk.adding.pop_front() {
+                    desk.insert(found, added.place);
+                }
+                desk.look_at_next();
+                desk.changed(Changes::OPTIONS);
+            },
+        );
+        let tell = move |desk: &mut Desk| {
+            if is_still_first(desk)
+                && let Some(first) = desk.adding.front_mut()
+            {
+                first.is_slow = true;
+                desk.changed(Changes::OPTIONS);
+            }
+        };
+        self.outbox.send_after(SLOW, Box::new(tell));
+    }
+
+    /// Some files given to [`add`](Self::add) are still to appear: whether they are folders,
+    /// and what is inside, is being looked at. The job cannot start meanwhile, and after a
+    /// moment [`what_is_missing`](Self::what_is_missing) says why.
+    pub fn is_adding(&self) -> bool {
+        !self.adding.is_empty()
+    }
+
+    pub(super) fn is_adding_slow(&self) -> bool {
+        self.adding.front().is_some_and(|first| first.is_slow) || self.is_inserting_slow()
+    }
+
+    /// Gives up the files still to appear, also among the pages, such as those on a disk that
+    /// does not answer.
+    pub fn stop_adding(&mut self) {
+        for one in self.adding.drain(..) {
+            one.is_given_up.store(true, Ordering::Relaxed);
+        }
+        self.stop_inserting();
+        self.changed(Changes::OPTIONS);
+    }
+
+    fn insert(&mut self, paths: Vec<PathBuf>, place: Place) {
+        if self.stage == Stage::Running {
+            return;
+        }
+        if self.page_editor().is_some() {
+            let next = match place {
+                Place::BeforePage(page) => Some(page),
+                _ => None,
+            };
+            return self.insert_pages(paths, next);
+        }
+        if self.stage == Stage::Results {
+            self.start_over(&paths);
+        }
+
+        // The same file twice makes sense only when putting files together.
+        let allows_repeats = self.is_ordered();
+        let mut present: HashSet<PathBuf> = self
+            .those(&self.files)
+            .map(|(_, item)| item.path.clone())
+            .collect();
+        let mut accepted = Vec::new();
+        let mut again: HashSet<PathBuf> = HashSet::new();
+        let mut refused = 0;
+        for path in paths {
+            if !self.can_add(&path) {
+                refused += 1;
+            } else if allows_repeats || present.insert(path.clone()) {
+                accepted.push(path);
+            } else {
+                again.insert(path);
+            }
+        }
+
+        if !accepted.is_empty() {
+            let new: Vec<FileId> = accepted
+                .into_iter()
+                .map(|path| self.new_item(Item::new(path, None)))
+                .collect();
+            let at = match place {
+                Place::Before(file) => self.files.iter().position(|id| *id == file),
+                _ => None,
+            };
+            let mut next = self.files.clone();
+            let at = at.unwrap_or(next.len());
+            next.splice(at..at, new.iter().copied());
+            self.did("app.action.add-files");
+            self.arrange(next);
+            for id in new {
+                self.check(id);
+            }
+        }
+        // Dropping a file that is already here may mean that it is another one now, or that it
+        // can be read at last.
+        if !again.is_empty() {
+            self.retry_those(|item| again.contains(&item.path));
+            self.look_again();
+        }
+        if refused > 0 {
+            let message = counted(self.lang, "app.skipped", refused);
+            self.events.push(DeskEvent::Skipped { message });
+        }
+    }
+
+    /// New files after a job: the old ones have had their turn. The tool stays if it takes
+    /// them.
+    fn start_over(&mut self, paths: &[PathBuf]) {
+        self.leave_results();
+        let before = std::mem::take(&mut self.files);
+        self.start_afresh(&before);
+        let is_taken = |tool: &ToolSpec| paths.iter().any(|path| tool.accepts.path(path));
+        if self.tool.is_some_and(is_taken) {
+            self.stage = Stage::Options;
+        } else {
+            self.tool = None;
+            self.form = None;
+            self.stage = Stage::Tools;
+        }
+        self.changed(Changes::STAGE | Changes::FILES | Changes::OPTIONS | Changes::TOOLS);
+    }
+
+    // ------------------------------------------------------------------------------ the order
+
+    /// Files can be removed now.
+    pub fn can_edit_files(&self) -> bool {
+        matches!(self.stage, Stage::Tools | Stage::Options)
+    }
+
+    /// The files make one result, so their order can be changed.
+    pub fn can_order_files(&self) -> bool {
+        self.can_edit_files() && self.is_ordered()
+    }
+
+    pub(super) fn is_ordered(&self) -> bool {
+        self.tool
+            .is_some_and(|tool| tool.grouping == pdfapp_core::Grouping::Together)
+    }
+
+    /// Takes some files away from the desk. They stay where they are on the disk.
+    pub fn remove(&mut self, ids: &BTreeSet<FileId>) {
+        let Some(first) = self.files.iter().position(|id| ids.contains(id)) else {
+            return;
+        };
+        if !self.can_edit_files() {
+            return;
+        }
+        let mut next = self.files.clone();
+        next.retain(|id| !ids.contains(id));
+        self.did("app.action.remove");
+        self.arrange(next);
+        // Going on from the one that takes their place.
+        let last = self.files.len().saturating_sub(1);
+        self.to_select = self
+            .files
+            .get(first.min(last))
+            .copied()
+            .into_iter()
+            .collect();
+    }
+
+    /// Moves some files, together and in their order, before the one that is now at `position`.
+    pub fn move_to(&mut self, ids: &BTreeSet<FileId>, position: usize) {
+        if !self.can_edit_files() {
+            return;
+        }
+        let next = move_together(&self.files, position, |id| ids.contains(id));
+        if next != self.files {
+            self.did("app.action.reorder");
+            self.arrange(next);
+            self.to_select = self.in_order(ids);
+        }
+    }
+
+    /// Moves some files, together, one place earlier or later. Gives what to say to who
+    /// listens.
+    pub fn shift(&mut self, ids: &BTreeSet<FileId>, later: bool) -> Option<String> {
+        if !self.can_order_files() {
+            return None;
+        }
+        self.move_to(
+            ids,
+            shifted(self.files.iter().map(|id| ids.contains(id)), later)?,
+        );
+        let position = self.files.iter().position(|id| ids.contains(id))?;
+        Some(self.position_in_words(position, self.files.len()))
+    }
+
+    pub(super) fn position_in_words(&self, position: usize, count: usize) -> String {
+        let (position, count) = (number(self.lang, position + 1), number(self.lang, count));
+        self.text("app.announce.position", &[&position, &count])
+    }
+
+    fn in_order(&self, ids: &BTreeSet<FileId>) -> Vec<FileId> {
+        let files = self.files.iter();
+        files.filter(|id| ids.contains(id)).copied().collect()
+    }
+
+    /// The files to select after the last change: those that undo has brought back, or that
+    /// moved, or the one that took the place of those removed. When it is empty the selection
+    /// stays as it is.
+    pub fn files_to_select(&self) -> &[FileId] {
+        &self.to_select
+    }
+
+    // ---------------------------------------------------------------------------------- undo
+
+    /// To call before a change to the files that can be undone.
+    fn did(&mut self, name: &'static str) {
+        self.undo.did(name, self.files.clone());
+    }
+
+    /// Every change to which files there are goes through here.
+    fn arrange(&mut self, next: Vec<FileId>) {
+        let staying: HashSet<FileId> = next.iter().copied().collect();
+        let mut gone = std::mem::replace(&mut self.files, next);
+        gone.retain(|id| !staying.contains(id));
+        // The pages put together from a file go away with it.
+        self.drop_arranged_without(&gone);
+        if let Some(untold) = &mut self.untold {
+            untold.files.retain(|id| !gone.contains(id));
+        }
+        self.to_select.clear();
+        self.start_failure = None;
+        self.forget(&gone);
+        self.changed(Changes::FILES | Changes::TOOLS | Changes::OPTIONS);
+    }
+
+    /// The pages on screen have their own undo.
+    fn undoes_pages(&self) -> bool {
+        self.stage == Stage::Options && self.page_editor().is_some()
+    }
+
+    /// The name of what undo would take back, when there is something.
+    pub fn undo_name(&self) -> Option<String> {
+        let name = match self.page_editor() {
+            Some(editor) if self.undoes_pages() => editor.undo_name(),
+            _ if self.can_edit_files() => self.undo.undo_name(),
+            _ => None,
+        };
+        name.map(|name| self.text(name, &[]))
+    }
+
+    pub fn redo_name(&self) -> Option<String> {
+        let name = match self.page_editor() {
+            Some(editor) if self.undoes_pages() => editor.redo_name(),
+            _ if self.can_edit_files() => self.undo.redo_name(),
+            _ => None,
+        };
+        name.map(|name| self.text(name, &[]))
+    }
+
+    /// Takes back the last change: to the pages when they are on screen, otherwise to the files.
+    pub fn undo(&mut self) {
+        if self.undoes_pages() {
+            self.edit_pages(|editor| editor.undo());
+        } else if self.can_edit_files() {
+            let before = self.undo.undo(self.files.clone());
+            self.bring_back(before);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.undoes_pages() {
+            self.edit_pages(|editor| editor.redo());
+        } else if self.can_edit_files() {
+            let after = self.undo.redo(self.files.clone());
+            self.bring_back(after);
+        }
+    }
+
+    fn bring_back(&mut self, files: Option<Vec<FileId>>) {
+        let Some(mut next) = files else { return };
+        // The tool may have been chosen after: it cannot get files it does not take.
+        if let Some(tool) = self.tool {
+            next.retain(|id| self.items[id].path_is_taken_by(tool));
+        }
+        let present: HashSet<FileId> = self.files.iter().copied().collect();
+        let returned = next.iter().filter(|id| !present.contains(id));
+        let returned: Vec<FileId> = returned.copied().collect();
+        self.arrange(next);
+        self.to_select = returned;
+        // They may have changed while they were away.
+        self.look_again();
+    }
+}

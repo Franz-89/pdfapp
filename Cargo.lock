@@ -765,6 +765,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfapp-desk"
+version = "0.1.0"
+dependencies = [
+ "pdfapp-core",
+ "pdfapp-testkit",
+ "png",
+ "tempfile",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "pdfapp-engine"
 version = "0.1.0"
 dependencies = [

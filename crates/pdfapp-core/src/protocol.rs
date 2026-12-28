@@ -137,7 +137,7 @@ fn read_exactly(input: &mut impl Read, len: u64) -> io::Result<Vec<u8>> {
 
 /// How types that hold passwords or paths travel. They have no `Serialize` of their own, so
 /// that a password cannot end up anywhere else by accident.
-mod wire {
+pub(crate) mod wire {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
