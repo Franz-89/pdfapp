@@ -16,7 +16,13 @@ use crate::harness::{App, Desktop, Found, key, send, wait};
 use crate::screen::{Screen, Theme};
 
 fn say(line: String) {
-    eprintln!("TRIAL {line}");
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file("said"))
+        .unwrap();
+    let _ = writeln!(file, "{line}");
 }
 fn log_file(name: &str) -> String {
     format!("{}/windows-app/{name}.log.txt", env!("CARGO_TARGET_TMPDIR"))
@@ -602,7 +608,7 @@ fn trial_scales_and_names() {
     let desktop = Desktop::take();
     let _theme = Theme::light();
     let mut screen = Screen::large();
-    for percent in [125, 200] {
+    for percent in [125, 175] {
         screen.set_scale(percent);
         let (app, _) = logged(&desktop, "scales", None);
         app.shot(&format!("trial-gallery-{percent}"));
