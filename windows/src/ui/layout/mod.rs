@@ -440,7 +440,7 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
         Content::Text { style, .. } => texts.text(element.written(), *style, room),
         Content::Button(button) if !button.is_named => size(control, control),
         Content::Button(button) => {
-            let text = texts.text(name, TextStyle::Body, f32::INFINITY);
+            let text = texts.text(element.written(), TextStyle::Body, f32::INFINITY);
             let (before, after) = beside_text(button, metrics);
             size(text.width + before + after, control)
         }
@@ -563,9 +563,9 @@ impl CellParts {
                 size.height,
             ),
             Slot::Before => rect(
-                self.room.x - (between + CUT) / 2.0,
+                self.room.x - (between + LEAST_TARGET) / 2.0,
                 self.room.y,
-                CUT,
+                LEAST_TARGET,
                 self.room.height,
             ),
         }

@@ -144,6 +144,7 @@ impl Window {
                 self.home.handle(event);
             }
             self.background.run_all();
+            self.home.keyboard_on(self.view.focus().cloned());
             self.home.pump();
             self.show();
             for (grid, sight) in self.view.in_sight(1.0) {

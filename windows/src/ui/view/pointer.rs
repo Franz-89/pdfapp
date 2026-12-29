@@ -21,11 +21,17 @@ pub(super) struct Before {
 }
 
 impl Before {
-    fn id_at(&self, at: Point) -> Option<&Id> {
+    fn at(&self, at: Point) -> Option<&(Id, Rect)> {
         let mut places = self.places.iter().rev();
-        places
-            .find(|(_, place)| place.contains(at))
-            .map(|(id, _)| id)
+        places.find(|(_, place)| place.contains(at))
+    }
+
+    fn id_at(&self, at: Point) -> Option<&Id> {
+        self.at(at).map(|(id, _)| id)
+    }
+
+    fn place_at(&self, at: Point) -> Option<Rect> {
+        self.at(at).map(|(_, place)| *place)
     }
 }
 
@@ -56,7 +62,20 @@ impl View {
         })
     }
 
+    /// What is under the pointer moves without the person pressing anything on it, such as when it
+    /// scrolls: the last press says nothing of what is there now.
+    pub fn forget_press(&mut self) {
+        self.before = None;
+    }
+
+    /// The window has moved under a mouse that lies still: nobody is using it.
+    pub fn moved_under_pointer(&mut self, at: Point) {
+        self.pointer = at;
+    }
+
     pub fn pointer_moved(&mut self, at: Point, held: Held) {
+        // Windows says it also when something has appeared under a pointer that is still.
+        self.is_pointing |= at != self.pointer;
         (self.pointer, self.held) = (at, held);
         if self.drag.is_some() {
             self.drag_on();
@@ -73,6 +92,17 @@ impl View {
         }
     }
 
+    /// To be read by who looks for a click that did nothing.
+    #[cfg(debug_assertions)]
+    pub fn pointer_state(&self) -> String {
+        let before = self.before.as_ref();
+        let before = before.map(|before| (before.at, before.id_at(before.at)));
+        format!(
+            "pressed {:?}, under it {:?}, the last press {before:?}",
+            self.pressed, self.hover
+        )
+    }
+
     pub fn pointer_left(&mut self) {
         if self.hover.take().is_some() | self.bar_hover.take().is_some() {
             self.redraw = true;
@@ -81,11 +111,13 @@ impl View {
 
     /// The element under the pointer, and where the pointer is.
     pub fn hovered(&self) -> Option<&Id> {
-        self.hover.as_ref().filter(|_| self.pressed.is_none())
+        let is_free = self.pressed.is_none() && self.is_pointing;
+        self.hover.as_ref().filter(|_| is_free)
     }
 
     pub fn pointer_down(&mut self, at: Point, held: Held) {
         self.pointer_moved(at, held);
+        self.is_pointing = true;
         // Who clicks has seen where.
         self.rested();
         self.remember(at);
@@ -132,20 +164,27 @@ impl View {
         });
     }
 
-    /// Something else has come under the pointer since the button was last pressed.
-    fn has_changed_at(&self, at: Point) -> bool {
+    /// Something else has taken the place of what was pressed the last time. Only of that: who
+    /// goes quickly to another thing, also a near one that has just come, wants it.
+    fn is_replaced_at(&self, at: Point) -> bool {
         let Some(before) = &self.before else {
             return false;
         };
         let far = (at.x - before.at.x).abs().max((at.y - before.at.y).abs());
-        far <= SHAKE && self.bar_at(at).is_none() && self.element_at(at) != before.id_at(at)
+        let is_there = before
+            .place_at(before.at)
+            .is_some_and(|place| place.contains(at));
+        far <= SHAKE
+            && is_there
+            && self.bar_at(at).is_none()
+            && self.element_at(at) != before.id_at(at)
     }
 
     /// The button goes down again before the person can have seen what the last time has done:
     /// pressed twice, or three times, on "Start", it must not reach "Stop". What was there
     /// already is used as always.
     pub fn pointer_again(&mut self, at: Point, held: Held) {
-        if self.has_changed_at(at) {
+        if self.is_replaced_at(at) {
             self.pointer_moved(at, held);
         } else {
             self.pointer_down(at, held);

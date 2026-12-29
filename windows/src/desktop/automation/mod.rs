@@ -22,7 +22,7 @@ use windows::core::{IUnknown, IUnknownImpl, Interface, Result, implement};
 
 use super::Shell;
 use crate::ui::Rect;
-pub use events::{announce, say};
+pub use events::{announce, say, tell, tell_menu};
 use fragment::{fragment, simple};
 
 type Window = Weak<Shell>;
@@ -46,6 +46,37 @@ const OPTIONS: ProviderOptions = ProviderOptions(
     // The thread of the window answers, and nobody else.
     ProviderOptions_ServerSideProvider.0 | ProviderOptions_UseComThreading.0,
 );
+
+/// A window that has nothing to tell: what it shows has been said already.
+#[implement(IRawElementProviderSimple)]
+struct Unsaid(HWND);
+
+pub fn unsaid(window: HWND) -> IRawElementProviderSimple {
+    Unsaid(window).into()
+}
+
+impl IRawElementProviderSimple_Impl for Unsaid_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(OPTIONS)
+    }
+
+    fn GetPatternProvider(&self, _: UIA_PATTERN_ID) -> Result<IUnknown> {
+        nothing()
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        Ok(match property {
+            UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => VARIANT::from(false),
+            _ => VARIANT::default(),
+        })
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        // SAFETY: a window of ours, which asks for this.
+        unsafe { UiaHostProviderFromHwnd(self.0) }
+    }
+}
 
 /// The window itself: Windows already knows its name and its buttons.
 #[implement(

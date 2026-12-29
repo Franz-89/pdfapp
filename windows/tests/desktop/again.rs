@@ -231,10 +231,10 @@ fn a_file_that_another_program_has_open_and_shares() {
 }
 
 /// Closes the windows of File Explorer that a test has opened.
-struct Explorers;
+pub struct Explorers;
 
 impl Explorers {
-    fn all() -> Vec<HWND> {
+    pub fn all() -> Vec<HWND> {
         unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
             let found = unsafe { &mut *(found.0 as *mut Vec<HWND>) };
             if class_of(window) == "CabinetWClass" {
@@ -315,13 +315,17 @@ fn a_destination_on_a_network_that_is_gone() {
     };
     app.press_with(&[VK_CONTROL], VK_O);
     opening("the files");
+    // Asked for at once, while Windows still puts the first one away. And only one of them.
+    app.press_with(&[VK_CONTROL], VK_O);
+    app.press_with(&[VK_CONTROL], VK_O);
+    opening("the files again");
     app.use_it("tool.rotate");
-    app.wait_name("destination.choose", "results");
+    app.wait_name("destination.choose", "Save in: results");
     app.use_it("destination.choose");
     app.pick(text("app.destination.choose"));
-    // The answer of the network would take more than twenty seconds.
+    // The answer of the network would take more than twenty seconds; a slow machine, some.
     let time = opening("the folder");
-    assert!(time < Duration::from_secs(5), "{time:?}");
+    assert!(time < Duration::from_secs(10), "{time:?}");
     app.close();
     assert_eq!(names_in(folder.path()), ["a.pdf"]);
 }

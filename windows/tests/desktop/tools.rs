@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use crate::harness::{App, Desktop, wait};
 use crate::samples::{Folder, bulky, damaged, lease, photo};
 
-fn text(key: &str) -> &'static str {
+pub fn text(key: &str) -> &'static str {
     texts::get(Lang::En, key)
 }
 
@@ -367,7 +367,7 @@ fn files_and_folders_are_chosen_with_the_dialogs_of_windows() {
     app.use_it("destination.choose");
     app.pick(text("app.destination.choose"));
     app.answer_dialog(&results);
-    app.wait_name("destination.choose", "results");
+    app.wait_name("destination.choose", "Save in: results");
     let before = folder.names();
     app.use_it("start");
     app.wait_name("page.title", text("app.result.done"));
@@ -377,7 +377,8 @@ fn files_and_folders_are_chosen_with_the_dialogs_of_windows() {
     app.use_it("back");
     app.use_it("destination.choose");
     app.pick(text("app.destination.beside"));
-    app.wait_name("destination.choose", text("app.destination.beside"));
+    let beside = format!("Save in: {}", text("app.destination.beside"));
+    app.wait_name("destination.choose", &beside);
     app.close();
 }
 

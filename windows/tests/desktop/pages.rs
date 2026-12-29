@@ -20,7 +20,7 @@ use crate::tools::{args, run, with_tool};
 
 /// Left for who measures the final program.
 const THOUSAND: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/thousand.pdf");
-const GRID: &str = "desk.pages";
+pub const GRID: &str = "desk.pages";
 const MOVE: [VIRTUAL_KEY; 2] = [VK_MENU, VK_SHIFT];
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 
@@ -449,7 +449,7 @@ fn a_thousand_pages_are_at_hand() {
     // The slider and the wheel with Ctrl change the size of the pages.
     let size = app.by_id("pages.size");
     let before = page(&app, 1).height();
-    size.set_range_value(300.0);
+    size.set_range_value(70.0);
     wait("larger pages", || {
         (page(&app, 1).height() > before + 100).then_some(())
     });
@@ -458,13 +458,13 @@ fn a_thousand_pages_are_at_hand() {
     send(&[key(VK_CONTROL, 0, false)]);
     app.wheel(&grid, -3);
     wait("smaller pages", || {
-        (size.range_value() < 240.0).then_some(())
+        (size.range_value() < 60.0).then_some(())
     });
     send(&[key(VK_CONTROL, 0, true)]);
     app.focus(&size);
     app.press(VK_HOME);
     wait("the smallest pages", || {
-        (size.range_value() == 84.0).then_some(())
+        (size.range_value() == 0.0).then_some(())
     });
     app.shot("pages-smallest");
 

@@ -6,12 +6,13 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use pdfapp_windows::ui::palette::Color;
+use pdfapp_windows::ui::palette::{Color, LIGHT};
 use tempfile::TempDir;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -176,6 +177,7 @@ fn command(habits: &TempDir) -> Command {
     let mut command = Command::new(PROGRAM);
     command.env("APPDATA", habits.path());
     command.env("PDFAPP_WORKER", worker());
+    command.env("PDFAPP_TRACE_INPUT", "1");
     command
 }
 
@@ -242,6 +244,11 @@ pub struct App<'a> {
 impl App<'_> {
     fn root(&self) -> IUIAutomationElement {
         unsafe { self.desktop.automation.ElementFromHandle(self.window) }.unwrap()
+    }
+
+    /// To listen, and where: the window.
+    pub fn automation(&self) -> (IUIAutomation, IUIAutomationElement) {
+        (self.desktop.automation.clone(), self.root())
     }
 
     /// The element with this role and name.
@@ -378,6 +385,39 @@ impl App<'_> {
                 .is_none()
                 .then_some(())
         });
+    }
+
+    /// Writes a path in the dialog of Windows with real keys: the field has the keyboard.
+    pub fn answer_dialog_with_keys(&self, path: &Path) {
+        let is_open = || self.window_of_class("#32770");
+        wait("the dialog of Windows in front", || {
+            let field = unsafe { self.desktop.automation.GetFocusedElement() }.ok()?;
+            let is_field = unsafe { field.CurrentControlType() }.ok()? == UIA_EditControlTypeId;
+            let is_ours = is_open()? == unsafe { GetForegroundWindow() };
+            (is_field && is_ours).then_some(())
+        });
+        send(&letters(&path.display().to_string()));
+        send(&[key(VK_RETURN, 0, false), key(VK_RETURN, 0, true)]);
+        wait("the dialog to go", || is_open().is_none().then_some(()));
+    }
+
+    /// Whether the picture shows that an element has the keyboard: a ring around it, or a line
+    /// under a field. In the light theme.
+    pub fn shows_focus(&self, on: &Found) -> bool {
+        let (place, corner, image) = (on.place(), self.corner(), self.client());
+        let (left, right) = (place.left - corner.0, place.right - corner.0);
+        let (top, bottom) = (place.top - corner.1, place.bottom - corner.1);
+        let is = |x: i32, y: i32, wanted: Color| {
+            (0..image.width).contains(&x)
+                && (0..image.height).contains(&y)
+                && image.at(x, y) == wanted
+        };
+        if on.window() != HWND::default() {
+            let middle = (left + right) / 2;
+            return (bottom - 6..bottom + 8).any(|y| is(middle, y, LIGHT.link));
+        }
+        let middle = (top + bottom) / 2;
+        (left - 8..left + 10).any(|x| is(x, middle, LIGHT.focus))
     }
 
     /// Starts the program again, as when a file is opened from its folder. It must end by
@@ -549,6 +589,13 @@ impl App<'_> {
         wait("our window in front", || self.is_in_front().then_some(()));
     }
 
+    /// A window of the app is in front, also a dialog of Windows or a menu that it has opened.
+    pub fn has_front(&self) -> bool {
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
+        owner == self.process.id()
+    }
+
     /// Asks for the front when another window has it: Windows answers later.
     fn is_in_front(&self) -> bool {
         let front = unsafe { GetForegroundWindow() };
@@ -610,29 +657,66 @@ impl App<'_> {
 
     pub fn write(&self, text: &str) {
         self.come_to_front();
-        let none = VIRTUAL_KEY(0);
-        let keys: Vec<INPUT> = text
-            .encode_utf16()
-            .flat_map(|unit| [key(none, unit, false), key(none, unit, true)])
-            .collect();
-        send(&keys);
+        send(&letters(text));
     }
 
     pub fn click(&self, on: &Found) {
         self.point_at(on);
+        self.wait_under_pointer();
         press_and_let_go();
     }
 
+    /// The window has the front as soon as it opens, but the mouse finds it only when Windows has
+    /// put it on the screen: before, a click would go to what is behind.
+    fn wait_under_pointer(&self) {
+        let start = Instant::now();
+        let mut others = Vec::new();
+        while start.elapsed() < Duration::from_secs(5) {
+            let (window, owner) = under_pointer();
+            if owner == self.process.id() {
+                break;
+            }
+            let class = class_of(window);
+            if others.last() != Some(&class) {
+                others.push(class);
+            }
+            sleep(Duration::from_millis(5));
+        }
+        if !others.is_empty() {
+            let time = start.elapsed();
+            println!("for {time:?} under the pointer there was {others:?}, and not the app");
+        }
+    }
+
     /// Clicks on what goes away once it is used. A window of the machine can take the front, and
-    /// the click with it: then it is done again.
+    /// the click with it: then it is done again. Once in a run also when nobody has seen it, with
+    /// all that is known: the second time it is a fault.
     pub fn click_away(&self, id: &str) {
+        const PATIENCE: Duration = Duration::from_secs(5);
         self.click(&self.by_id(id));
+        let mut last = Instant::now();
         wait(&format!("{id} to go with a click"), || {
             let Some(still_there) = self.look(id) else {
                 return Some(());
             };
-            if !self.is_in_front() {
+            let is_lost = last.elapsed() > PATIENCE;
+            if is_lost {
+                static LOST: AtomicUsize = AtomicUsize::new(0);
+                let (window, owner) = under_pointer();
+                println!(
+                    "a click on {id} at {:?} has done nothing; under the pointer there is {:?} of \
+                     {owner}, and the app is {}; it says:\n{}",
+                    still_there.place(),
+                    class_of(window),
+                    self.process.id(),
+                    errors()
+                );
+                let count = LOST.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(count < 2, "{count} clicks have been lost");
+            }
+            if is_lost || !self.is_in_front() {
                 self.click(&still_there);
+                last = Instant::now();
             }
             None
         });
@@ -870,6 +954,24 @@ impl Drop for App<'_> {
     }
 }
 
+/// The window that would get a click now, and its process.
+fn under_pointer() -> (HWND, u32) {
+    let (mut at, mut owner) = (POINT::default(), 0);
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        let window = GetAncestor(WindowFromPoint(at), GA_ROOT);
+        GetWindowThreadProcessId(window, Some(&mut owner));
+        (window, owner)
+    }
+}
+
+fn letters(text: &str) -> Vec<INPUT> {
+    let none = VIRTUAL_KEY(0);
+    text.encode_utf16()
+        .flat_map(|unit| [key(none, unit, false), key(none, unit, true)])
+        .collect()
+}
+
 fn press_and_let_go() {
     send(&[
         mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN),
@@ -888,7 +990,7 @@ fn print(window: HWND, place: RECT, only_client: u32) -> Image {
 }
 
 /// All of the screen, to understand what went wrong.
-fn screen_shot(name: &str) {
+pub fn screen_shot(name: &str) {
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let image = Image::draw(width, height, |context, screen| {
         let _ = unsafe { BitBlt(context, 0, 0, width, height, Some(screen), 0, 0, SRCCOPY) };

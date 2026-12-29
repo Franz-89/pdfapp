@@ -240,7 +240,8 @@ impl Home {
             "app.pages.cut"
         });
         let cut = Node::cut(format!("{CUT}{}", view.tile.page), name, cut.is_made)
-            .tip(name)
+            .tip(self.with_keys(name, Command::CutPages))
+            .keys(self.keys_of(Command::CutPages))
             .enabled(cut.can_change);
         Some((Slot::Before, cut))
     }
@@ -273,7 +274,7 @@ impl Home {
         let selected = self.pages.selected.len();
         // When nothing is chosen page by page, all of them are in some file.
         let is_closed = chooser.is_some_and(|chooser| !chooser.is_open());
-        let mut words = if selected == 0 || is_closed {
+        let words = if selected == 0 || is_closed {
             counted(self.lang, "app.pages", count)
         } else {
             let key = if selected == 1 {
@@ -284,13 +285,16 @@ impl Home {
             let number = |number| pdfapp_desk::number(self.lang, number);
             self.format(key, &[&number(selected), &number(count)])
         };
+        let mut all = words.clone();
         let file = chooser.and_then(|chooser| self.desk.file(chooser.file()));
         let can_remove = file.is_some() && self.desk.can_edit_files();
         if let Some(file) = file {
             // The numbers first: where there is little room the name is cut.
-            words = format!("{words} · {}", file.name);
+            all = format!("{words} · {}", file.name);
         }
         let desk = self.room.size.width - self.panel_width();
+        // With large texts not even the numbers have a line of their own.
+        let is_tight = desk < 300.0 * self.room.text_scale;
         // Where there is little room the numbers count more than the slider.
         let is_narrow = desk < 480.0 * self.room.text_scale;
         let (size, pages) = if is_narrow {
@@ -305,11 +309,14 @@ impl Home {
         };
         let room = desk - 48.0 - size - pages - button;
         let mut children = vec![
-            Node::text("pages.count", words.clone(), TextStyle::Caption)
-                .secondary()
-                .one_line()
-                .max_width(room.max(60.0))
-                .tip(words),
+            if is_tight {
+                Node::text("pages.count", all.clone(), TextStyle::Caption).written(words)
+            } else {
+                Node::text("pages.count", all.clone(), TextStyle::Caption).one_line()
+            }
+            .secondary()
+            .max_width(room.max(60.0))
+            .tip(all),
         ];
         if can_remove {
             // The only document has no place of its own from which to remove it.
@@ -340,13 +347,18 @@ impl Home {
     /// In the panel, in the place of the option with the list of the pages.
     pub(super) fn page_actions(&self) -> Node {
         let hint = self.text("app.pages.hint");
-        let hint = Node::text("pages.hint", hint, TextStyle::Caption).secondary();
+        // Who hears it does not drag.
+        let spoken = self.text("app.pages.hint.keys");
+        let hint = Node::text("pages.hint", spoken, TextStyle::Caption)
+            .written(hint)
+            .secondary();
         let mut rows = vec![hint.width(Length::Fill), Node::space(0.0, 4.0)];
         let buttons = ACTIONS.map(|(id, command, icon)| {
             let name = self.text(command.name_key());
             Node::button(format!("{ACTION}{id}"), name, ButtonKind::Secondary)
                 .icon(icon)
                 .tip(self.with_keys(name, command))
+                .keys(self.keys_of(command))
                 .width(Length::Fill)
                 .enabled(self.can(command))
         });
@@ -460,7 +472,16 @@ impl Home {
 
     /// Cuts the document before a page, or joins it again there.
     pub(super) fn toggle_cut(&mut self, page: u32) {
+        let is_made = |home: &Home| home.desk.page(page as usize)?.cut.map(|cut| cut.is_made);
+        let before = is_made(self);
         let told = self.desk.toggle_cut(page);
+        let now = is_made(self);
+        // What was done, and in which file the page is now. Where nothing can be cut, only that.
+        let told = told.map(|told| match now {
+            _ if now == before => told,
+            Some(true) => self.format("app.announce.cut", &[&told]),
+            _ => self.format("app.announce.join", &[&told]),
+        });
         self.tasks.extend(told.map(Task::Say));
     }
 

@@ -74,6 +74,8 @@ pub struct Palette {
     pub disabled_fill: Color,
     pub focus: Color,
     pub track: Color,
+    /// How far something is, along the track.
+    pub gauge: Color,
     pub scroll_bar: Color,
     /// Something of a grid under the pointer. When it is selected it is as a chosen row.
     pub tile: Fill,
@@ -128,6 +130,7 @@ pub const LIGHT: Palette = Palette {
     disabled_fill: rgb(0xEFEFEF),
     focus: rgb(0x1B1B1B),
     track: rgb(0xD6D6D6),
+    gauge: rgb(0x1F6F5C),
     scroll_bar: rgb(0x858585),
     tile: Fill {
         normal: rgb(0xF3F3F3),
@@ -191,6 +194,7 @@ pub const DARK: Palette = Palette {
     disabled_fill: rgb(0x343434),
     focus: rgb(0xFFFFFF),
     track: rgb(0x555555),
+    gauge: rgb(0x5FC2A7),
     scroll_bar: rgb(0x9E9E9E),
     tile: Fill {
         normal: rgb(0x202020),
@@ -260,6 +264,7 @@ impl Palette {
             disabled_fill: system.window,
             focus: system.window_text,
             track: system.window_text,
+            gauge: system.highlight,
             scroll_bar: system.window_text,
             tile: plain(system.window, system.window_text),
             note: system.window,
@@ -294,54 +299,219 @@ mod tests {
         assert!((rgb(0x777777).contrast(rgb(0xFFFFFF)) - 4.48).abs() < 0.01);
     }
 
-    #[test]
-    fn every_text_can_be_read() {
-        for (theme, p) in [("light", LIGHT), ("dark", DARK)] {
-            let mut pairs = Vec::new();
-            for background in [p.desk, p.panel, p.note, p.raised] {
-                pairs.extend([
-                    (p.text, background),
-                    (p.secondary, background),
-                    (p.link, background),
-                    (p.problem, background),
-                ]);
-            }
-            // The words under a sheet.
-            for background in [p.tile.hovered, p.tile.pressed, p.chosen.normal] {
-                pairs.push((p.secondary, background));
-            }
-            pairs.extend([(p.text, p.field), (p.secondary, p.field)]);
-            for fill in [p.accent, p.control, p.row, p.chosen, p.tile] {
-                pairs.extend([
-                    (fill.text, fill.normal),
-                    (fill.text, fill.hovered),
-                    (fill.text, fill.pressed),
-                ]);
-            }
-            for (text, background) in pairs {
-                let ratio = text.contrast(background);
-                assert!(ratio >= 4.5, "{theme}: {text:?} on {background:?} {ratio}");
-            }
+    const THEMES: [(&str, Palette); 2] = [("light", LIGHT), ("dark", DARK)];
+
+    fn check(theme: &str, least: f32, pairs: &[(&str, Color, &str, Color)]) {
+        for (what, ink, on, background) in pairs {
+            let ratio = ink.contrast(*background);
+            assert!(
+                ratio >= least,
+                "{theme}: {what} {ink:?} on {on} {background:?} is {ratio:.2}, not {least}"
+            );
         }
     }
 
+    /// A colour through which another one is seen, as it is drawn under what the pointer is on.
+    fn over(top: Color, opacity: f32, under: Color) -> Color {
+        let mix = |top: u8, under: u8| {
+            (f32::from(top) * opacity + f32::from(under) * (1.0 - opacity)).round() as u8
+        };
+        Color {
+            red: mix(top.red, under.red),
+            green: mix(top.green, under.green),
+            blue: mix(top.blue, under.blue),
+        }
+    }
+
+    fn surfaces(p: &Palette) -> [(&'static str, Color); 4] {
+        [
+            ("the desk", p.desk),
+            ("the panel", p.panel),
+            ("a note", p.note),
+            ("a dialog", p.raised),
+        ]
+    }
+
+    fn states(fill: Fill) -> [(&'static str, Color); 3] {
+        [
+            ("it", fill.normal),
+            ("it under the pointer", fill.hovered),
+            ("it pressed", fill.pressed),
+        ]
+    }
+
+    /// The guidelines ask for 4.5 for every text of these sizes, bold ones too.
+    #[test]
+    fn every_text_can_be_read() {
+        for (theme, p) in THEMES {
+            let mut pairs = Vec::new();
+            for (on, background) in surfaces(&p) {
+                pairs.extend([
+                    ("a text", p.text, on, background),
+                    ("a quiet text", p.secondary, on, background),
+                    ("a link", p.link, on, background),
+                    ("a problem", p.problem, on, background),
+                ]);
+                // What is under the pointer without an edge, such as a link or a symbol.
+                let lit = over(p.text, 0.06, background);
+                pairs.extend([
+                    ("a text", p.text, "a quiet button", lit),
+                    ("a link", p.link, "a quiet button", lit),
+                ]);
+            }
+            // The words under a sheet, and the hint of an empty field.
+            for fill in [p.tile, p.chosen] {
+                let quiet = |(on, background)| ("a quiet text", p.secondary, on, background);
+                pairs.extend(states(fill).map(quiet));
+            }
+            pairs.extend([
+                ("a text", p.text, "a field", p.field),
+                ("a hint", p.secondary, "a field", p.field),
+            ]);
+            for (what, fill) in [
+                ("the main button", p.accent),
+                ("a button", p.control),
+                ("a row", p.row),
+                ("a chosen row", p.chosen),
+                ("a tile", p.tile),
+            ] {
+                pairs.extend(states(fill).map(|(on, back)| (what, fill.text, on, back)));
+            }
+            check(theme, 4.5, &pairs);
+        }
+    }
+
+    /// The guidelines ask for 3 for the shapes that are needed to understand or to use something.
     #[test]
     fn every_mark_can_be_seen() {
-        for (theme, p) in [("light", LIGHT), ("dark", DARK)] {
-            for background in [p.desk, p.panel, p.note, p.raised] {
-                let marks = [
-                    p.warning,
+        for (theme, p) in THEMES {
+            let mut pairs = Vec::new();
+            for (on, background) in surfaces(&p) {
+                pairs.extend([
+                    ("the sign of a warning", p.warning, on, background),
+                    ("the sign of a problem", p.problem, on, background),
+                    ("the main button", p.accent.normal, on, background),
+                    ("the edge of a box", p.strong_edge, on, background),
+                    ("the ring of the keyboard", p.focus, on, background),
+                    ("a scroll bar", p.scroll_bar, on, background),
+                    ("a symbol, or what is chosen", p.link, on, background),
+                    ("how far a job is", p.gauge, on, background),
+                ]);
+            }
+            pairs.extend([
+                ("how far a job is", p.gauge, "its track", p.track),
+                ("the line under a field", p.strong_edge, "it", p.field),
+                ("the line of the field in use", p.link, "it", p.field),
+                (
+                    "the inside of a slider",
                     p.accent.normal,
+                    "its thumb",
+                    p.control.normal,
+                ),
+                (
+                    "the edge of its thumb",
                     p.strong_edge,
-                    p.focus,
-                    p.scroll_bar,
-                    p.link,
-                ];
-                for mark in marks.into_iter().chain(p.tints) {
-                    let ratio = mark.contrast(background);
-                    assert!(ratio >= 3.0, "{theme}: {mark:?} on {background:?} {ratio}");
+                    "it",
+                    p.control.normal,
+                ),
+            ]);
+            // The boxes under the pointer.
+            for (on, background) in states(p.control) {
+                pairs.push(("the edge of a box", p.strong_edge, on, background));
+            }
+            for (on, background) in states(p.row) {
+                pairs.push(("the symbol of a row", p.link, on, background));
+                pairs.push(("the ring of the keyboard", p.focus, on, background));
+            }
+            for fill in [p.tile, p.chosen] {
+                for (on, background) in states(fill) {
+                    pairs.push(("the edge of what is chosen", p.link, on, background));
+                    pairs.push(("the ring of the keyboard", p.focus, on, background));
+                    let tint = |color| ("the colour of a file", color, on, background);
+                    pairs.extend(p.tints.map(tint));
                 }
             }
+            check(theme, 3.0, &pairs);
+        }
+    }
+
+    /// The four themes that come with Windows 11, with the colours it gives to the programs.
+    #[test]
+    fn the_contrast_themes_of_windows_are_used_in_the_pairs_they_were_made_for() {
+        let theme = |colors: [u32; 8]| {
+            let [
+                window,
+                window_text,
+                button,
+                button_text,
+                highlight,
+                highlight_text,
+                disabled_text,
+                link,
+            ] = colors.map(rgb);
+            Palette::high_contrast(SystemColors {
+                window,
+                window_text,
+                button,
+                button_text,
+                highlight,
+                highlight_text,
+                disabled_text,
+                link,
+            })
+        };
+        let themes = [
+            (
+                "Aquatic",
+                [
+                    0x202020, 0xFFFFFF, 0x202020, 0xFFFFFF, 0x8EE3F0, 0x263B50, 0xA6A6A6, 0x75E9FC,
+                ],
+            ),
+            (
+                "Desert",
+                [
+                    0xFFFAEF, 0x3D3D3D, 0xFFFAEF, 0x202020, 0x903909, 0xFFF5E3, 0x676767, 0x1C5E75,
+                ],
+            ),
+            (
+                "Dusk",
+                [
+                    0x2D3236, 0xFFFFFF, 0x2D3236, 0xB6F6F0, 0xA1BFDE, 0x212D3B, 0xA6A6A6, 0x70EBDE,
+                ],
+            ),
+            (
+                "Night sky",
+                [
+                    0x000000, 0xFFFFFF, 0x000000, 0xFFEE32, 0xD6B4FD, 0x2B2B2B, 0xA6A6A6, 0x8080FF,
+                ],
+            ),
+        ];
+        for (name, colors) in themes {
+            let p = theme(colors);
+            let mut pairs = Vec::new();
+            for (on, background) in surfaces(&p) {
+                pairs.extend([
+                    ("a text", p.text, on, background),
+                    ("a link", p.link, on, background),
+                    ("a problem", p.problem, on, background),
+                    ("the ring of the keyboard", p.focus, on, background),
+                ]);
+            }
+            for (what, fill) in [("a button", p.control), ("what is chosen", p.chosen)] {
+                pairs.extend(states(fill).map(|(on, back)| (what, fill.text, on, back)));
+            }
+            check(name, 4.5, &pairs);
+            let edges = [
+                ("the edge of a button", p.edge, "the panel", p.panel),
+                (
+                    "the edge of a button under the pointer",
+                    p.accent.normal,
+                    "it",
+                    p.control.normal,
+                ),
+                ("how far a job is", p.gauge, "the panel", p.panel),
+            ];
+            check(name, 3.0, &edges);
         }
     }
 

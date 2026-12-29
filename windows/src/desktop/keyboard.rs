@@ -8,7 +8,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CBN_KILLFOCUS, CBN_SELCHANGE, CBN_SETFOCUS, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, IsChild, MSG,
-    WM_KEYDOWN, WM_SYSKEYDOWN,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN,
+    WM_NCRBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
 use super::{Shell, native};
@@ -18,10 +19,16 @@ impl Shell {
     /// Before Windows gives a message to a window: the keys that do something wherever the
     /// keyboard is, and those that leave a field or that a field would answer with a beep.
     pub(super) fn takes(&self, message: &MSG) -> bool {
+        if is_press(message.message) {
+            // Wherever it is, also in a field.
+            self.hide_tip();
+        }
         if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             return false;
         }
         let which = VIRTUAL_KEY(message.wParam.0 as u16);
+        #[cfg(debug_assertions)]
+        super::trace::note(&format!("key {:#x} with {:?}", which.0, held()));
         let field = self.native_id(message.hwnd);
         if message.hwnd != self.window() && field.is_none() {
             return false;
@@ -50,7 +57,10 @@ impl Shell {
                     self.change(|view| view.tell(Event::Submitted(id)));
                 }
             }
-            VK_UP | VK_DOWN => self.change(|view| view.tell(Event::Stepped(id, which == VK_UP))),
+            VK_UP | VK_DOWN => self.change(|view| {
+                view.uses_keys();
+                view.tell(Event::Stepped(id, which == VK_UP));
+            }),
             _ => return false,
         }
         true
@@ -69,12 +79,18 @@ impl Shell {
             // Held down to stop a job, it would then leave the page.
             return true;
         }
+        // It is only for the tip, unless a job is running: that one stops at once.
+        let is_free = self.app.borrow().progress().is_none();
+        if key == ShortcutKey::Escape && self.hide_tip() && is_free {
+            return true;
+        }
         if key == ShortcutKey::Escape && self.view.borrow_mut().pointer_cancelled() {
             self.settle();
             return true;
         }
         let takes = self.app.borrow().takes(shortcut);
         if takes {
+            self.view.borrow_mut().uses_keys();
             self.tell(Event::Pressing(shortcut));
         }
         takes
@@ -131,8 +147,23 @@ impl Shell {
     pub(super) fn set_active(&self, active: bool) {
         if self.active.replace(active) != active {
             self.redraw();
+            // The tip of the keyboard goes with it.
+            self.show_tip();
         }
     }
+}
+
+/// A button of the mouse goes down.
+fn is_press(message: u32) -> bool {
+    matches!(
+        message,
+        WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_NCLBUTTONDOWN
+            | WM_NCRBUTTONDOWN
+            | WM_NCMBUTTONDOWN
+    )
 }
 
 /// The line of a drop-down list that the app has chosen.
