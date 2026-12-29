@@ -253,6 +253,8 @@ Of the apps:
 
 - **Windows:** results cannot be dragged out of the window. A file that arrives while a job is
   running is added when you go on from the results.
+- **Windows:** in the tests, on a slow ARM machine, the first click after the start was lost twice,
+  and once Ctrl+O right after a dialog did nothing. The cause is not known; doing it again works.
 - **Linux:** without a graphics card, scrolling pages is not smooth on a 4K screen at 200% with a
   large window. When you pick a choice in a list with the space bar, the Orca screen reader does not
   say that it is selected.
@@ -268,7 +270,10 @@ Much is checked by automatic tests, but these things have not been tried.
 
 - A real PC, a graphics card, a touch screen or a touchpad.
 - Windows 10.
-- Narrator listened to by a person: the tests read what it would be given.
+- Narrator, NVDA or JAWS listened to by a person: the tests read what they would be given, in every
+  step of a whole way with the keyboard alone, and a free tool by Microsoft (Axe.Windows) finds no
+  fault on 19 screens.
+- The contrast themes chosen in the settings of Windows: they were tried with their colours only.
 - Two screens with different scales, and a screen at 200%.
 - The SmartScreen and Smart App Control warnings, an account that is not an administrator, and an
   update from an older version.

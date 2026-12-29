@@ -127,3 +127,5 @@ Solo ciò che, costruendo, è risultato diverso da quanto scritto sopra.
 - **"Apri con" in Windows** vale per PDF, JPG e PNG, non solo per i PDF.
 - **Nessun file nelle Releases:** i pacchetti sono per ora solo artefatti della CI, o si compilano.
 - **L'obiettivo di scorrimento non è raggiunto ovunque:** in Linux, senza scheda grafica, su uno schermo 4K al 200% con la finestra a tutto schermo un fotogramma richiede circa 100 ms (le misure sono in [bench.md](../../bench.md)).
+- **Suggerimenti in Windows anche per chi usa la tastiera:** appaiono accanto a ciò che ha la tastiera, dove coprono meno, e il mouse li attraversa. Esc li chiude; durante un lavoro Esc ferma anche il lavoro, come dice il suggerimento di "Ferma".
+- **Un clic perso in Windows ARM, senza causa trovata:** due volte nelle prove, al primo clic dopo l'avvio. La regola contro i doppi clic è esclusa. Le prove ora scrivono gli ultimi eventi quando un clic non fa niente.
