@@ -1,27 +1,34 @@
 //! What the app asks of Windows.
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, EndMenu, PostMessageW};
 
-use super::{Shell, TIMER_WAIT, WM_PERFORM, automation, choose, menu, open};
-use crate::ui::{Event, MenuItem, MenuPlace, Task};
+use super::told::Told;
+use super::{Shell, TIMER_WAIT, WM_PERFORM, automation, choose, menu, open, system};
+use crate::ui::{Element, Event, Id, MenuItem, MenuPlace, Task};
 
 impl Shell {
-    /// Does at once what is quick, and leaves the rest for when nothing is in progress.
-    pub(super) fn begin_tasks(&self) {
+    /// Does at once what is quick, and leaves the rest for when nothing is in progress. Returns
+    /// what is to be said after that.
+    pub(super) fn begin_tasks(&self) -> Told {
         let tasks = self.app.borrow_mut().take_tasks();
-        let mut said = None;
+        let mut told = Told::default();
         for task in tasks {
             match task {
                 Task::Focus(id) => self.change_only(|view| {
                     view.set_focus(&id);
                 }),
                 Task::Show(id) => self.change_only(|view| view.show_cell(&id)),
-                // One after the other they would not be heard.
-                Task::Say(words) => said = Some(words),
+                Task::Say(words) => told.at_once = Some(words),
+                Task::Mention(words) => told.later = Some(words),
+                Task::Unmention => {
+                    told.later = None;
+                    self.forget_mention();
+                }
                 Task::Enter => self.change_only(crate::ui::View::enter),
                 Task::StartAgain(grid) => self.change_only(|view| view.start_again(&grid)),
                 Task::Wait(time) => {
+                    let time = time.max(system::message_time());
                     self.set_timer(TIMER_WAIT, Some(time.as_millis() as u32));
                 }
                 Task::Open(files) => open::open(files, self.inbox.clone()),
@@ -35,9 +42,7 @@ impl Shell {
                 Task::Menu(..) | Task::Leave => self.perform_later(task),
             }
         }
-        if let Some(words) = said {
-            automation::say(&self.this, &words);
-        }
+        told
     }
 
     fn perform_later(&self, task: Task) {
@@ -67,6 +72,20 @@ impl Shell {
         }
     }
 
+    /// The menu that is open goes, with nothing picked.
+    pub fn close_menu(&self) {
+        // SAFETY: only for the menus of this thread.
+        let _ = unsafe { EndMenu() };
+    }
+
+    /// The button whose menu is open now.
+    fn set_menu(&self, button: Option<&Id>) {
+        let before = self.menu_of.replace(button.cloned());
+        for id in before.iter().chain(button) {
+            automation::tell_menu(&self.this, id, button.is_some());
+        }
+    }
+
     fn open_menu(&self, items: &[MenuItem], place: &MenuPlace) {
         let anchor = match place {
             MenuPlace::Pointer => None,
@@ -81,9 +100,18 @@ impl Shell {
                 }
             }),
         };
+        let button = match place {
+            MenuPlace::At(id) if self.view().element(id).is_some_and(Element::has_menu) => Some(id),
+            _ => None,
+        };
+        self.set_menu(button);
+        self.hide_tip();
         let picked = menu::open(self.window(), items, anchor, self.scale());
-        if let Some(number) = picked {
-            self.tell(Event::MenuPicked(number));
+        self.set_menu(None);
+        match picked {
+            Some(number) => self.tell(Event::MenuPicked(number)),
+            // Back to where the person was, which nothing else says.
+            None => self.tell_focus(),
         }
     }
 }

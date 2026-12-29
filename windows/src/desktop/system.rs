@@ -1,6 +1,7 @@
 //! What Windows says about itself: colours, high contrast, the wheel, how long ago we started.
 
 use std::io::Write;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HINSTANCE, HWND};
 use windows::Win32::Graphics::Dwm::{
@@ -20,7 +21,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX,
+    SPI_GETHIGHCONTRAST, SPI_GETMESSAGEDURATION, SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX,
     SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
@@ -89,6 +90,14 @@ pub fn wheel_lines() -> Option<u32> {
     // SAFETY: the setting is a number of 32 bits.
     unsafe { ask(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast()) };
     (lines != u32::MAX).then_some(lines)
+}
+
+/// How long the person wants what passes to stay on the screen.
+pub fn message_time() -> Duration {
+    let mut seconds: u32 = 5;
+    // SAFETY: the setting is a number of 32 bits.
+    unsafe { ask(SPI_GETMESSAGEDURATION, 0, (&raw mut seconds).cast()) };
+    Duration::from_secs(u64::from(seconds.max(5)))
 }
 
 /// False when the person asked Windows for no animations.

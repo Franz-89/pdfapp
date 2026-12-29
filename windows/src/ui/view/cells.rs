@@ -325,12 +325,28 @@ impl View {
             let Some(now) = self.grid(id).filter(|now| now.selected != before.selected) else {
                 continue;
             };
+            // One by one, more than these would never end.
+            const MOST: usize = 20;
+            let changed: Vec<u32> = now
+                .selected
+                .symmetric_difference(&before.selected)
+                .take(MOST + 1)
+                .copied()
+                .collect();
+            let of = |key| Id::of_cell(id, key);
             let mut chosen = now.selected.iter();
-            let change = match (chosen.next(), chosen.next()) {
-                (Some(&key), None) => Change::Selected(Id::of_cell(id, key)),
-                _ => Change::Selection(id.clone()),
+            let changes: Vec<Change> = match (chosen.next(), chosen.next()) {
+                // It is the only one now, and not the one that stays when another leaves.
+                (Some(&key), None) if !before.selected.contains(&key) => {
+                    vec![Change::Selected(of(key))]
+                }
+                _ if changed.len() <= MOST => {
+                    let joined = |key| Change::Joined(of(key), now.selected.contains(&key));
+                    changed.into_iter().map(joined).collect()
+                }
+                _ => vec![Change::Selection(id.clone())],
             };
-            self.changes.push(change);
+            self.changes.extend(changes);
         }
     }
 }

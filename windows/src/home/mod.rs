@@ -27,10 +27,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pdfapp_core::{APP_NAME, Lang, texts};
+use pdfapp_core::{APP_NAME, Lang, ToolId, texts};
 use pdfapp_desk::{
     AdviceKind, Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service,
-    Stage, Wake, number, preview_pixels,
+    Stage, Wake, counted, number, preview_pixels,
 };
 
 use crate::ui::{
@@ -89,6 +89,14 @@ pub struct Home {
     is_back_from_job: bool,
     /// Why the last job did not start, as it was told.
     failure: Option<String>,
+    /// What gets the keyboard when the thing that had it is gone now: the first files after the button
+    /// that brought them, that button after the last file, the tool that was left in the list.
+    calls_to: Option<Id>,
+    last_tool: Option<ToolId>,
+    /// What the search has found, as it was told.
+    found: Option<String>,
+    /// It takes long to add some files, and it was told.
+    is_adding: bool,
 }
 
 impl Home {
@@ -138,6 +146,10 @@ impl Home {
             stage: Stage::Tools,
             is_back_from_job: false,
             failure: None,
+            calls_to: None,
+            last_tool: None,
+            found: None,
+            is_adding: false,
         };
         home.desk.add(files, None);
         home.look();
@@ -191,6 +203,7 @@ impl Home {
             self.desk.take_failed_previews();
         }
         self.tell_failure();
+        self.tell_adding();
         has_news
     }
 
@@ -213,6 +226,21 @@ impl Home {
         let shown: Vec<u32> = self.desk.shown().iter().map(|id| id.0).collect();
         let has_changed = self.keys.list() != shown;
         if has_changed {
+            let was_empty = self.keys.is_empty();
+            let is_on_file = |on: &Id| on.as_cell().is_some_and(|(grid, _)| grid.as_str() == FILES);
+            self.calls_to = match &self.keyboard {
+                Some(on) if was_empty => {
+                    let has_brought = matches!(on.as_str(), "desk.choose" | "desk.stop-adding");
+                    has_brought.then(|| FILES.into())
+                }
+                Some(on) if shown.is_empty() && is_on_file(on) => Some("desk.choose".into()),
+                _ => None,
+            };
+            // The results are said in another way, and so is what has the keyboard.
+            let is_same_stage = self.stage == self.desk.stage() && self.stage != Stage::Results;
+            if shown.len() > self.keys.len() && is_same_stage && self.calls_to.is_none() {
+                self.tasks.push(Task::Mention(self.desk.title().0));
+            }
             self.keys = Keys::new(shown);
         }
         // It is about the last change of the list: after that the person may have chosen others.
@@ -247,6 +275,11 @@ impl Home {
         aspects.reduce(f32::max).unwrap_or(1.25)
     }
 
+    fn has_failed(&self) -> bool {
+        let mut notes = self.desk.notes().into_iter();
+        notes.any(|note| note.kind == AdviceKind::NotStarted)
+    }
+
     /// A job that does not start leaves its reason near the button: who listens hears it.
     fn tell_failure(&mut self) {
         let notes = self.desk.notes().into_iter();
@@ -260,8 +293,58 @@ impl Home {
         }
     }
 
+    /// That files are on their way, when it takes long.
+    fn tell_adding(&mut self) {
+        let is_adding = self.desk.is_adding_slow();
+        if is_adding && !self.is_adding {
+            let words = self.text("app.adding").to_owned();
+            self.tasks.push(Task::Mention(words));
+        }
+        self.is_adding = is_adding;
+    }
+
+    fn forget_found(&mut self) {
+        if self.found.take().is_some() {
+            self.tasks.push(Task::Unmention);
+        }
+    }
+
+    /// The tool that Enter would choose, and how many the search has found: who writes in it does
+    /// not see them change.
+    fn tell_found(&mut self) {
+        if self.desk.search().trim().is_empty() {
+            // That is not a search: all the tools are there.
+            return self.forget_found();
+        }
+        let groups = self.desk.offered_tools();
+        let tools: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| group.tools.iter().map(|tool| tool.name))
+            .collect();
+        // That there are none is written, and is said from there.
+        let found = tools.first().map(|first| {
+            let count = counted(self.lang, "app.tools", tools.len());
+            format!("{first}, {count}")
+        });
+        if self.found != found {
+            let told = found.clone().map_or(Task::Unmention, Task::Mention);
+            self.tasks.push(told);
+            self.found = found;
+        }
+    }
+
     fn enter_stage(&mut self) {
         let before = std::mem::replace(&mut self.stage, self.desk.stage());
+        if self.stage == Stage::Tools {
+            let tool = match before {
+                Stage::Options => self.last_tool,
+                // Another tool: from the first one.
+                _ => self.first_tool(),
+            };
+            self.calls_to = tool.map(|tool| format!("tool.{}", tool.as_str()).into());
+        }
+        // Every search is a new one.
+        self.forget_found();
         self.is_back_from_job = before == Stage::Running && self.stage == Stage::Options;
         // Another password has to be asked for before it is seen.
         self.in_clear.clear();
@@ -271,6 +354,11 @@ impl Home {
                     let told = format!("{}. {}", summary.title(), summary.detail());
                     self.tasks.push(Task::Say(told));
                 }
+            }
+            // A job that could not start says why.
+            Stage::Options if self.is_back_from_job && !self.has_failed() => {
+                let stopped = self.text("app.result.stopped").to_owned();
+                self.tasks.push(Task::Say(stopped));
             }
             Stage::Tools | Stage::Options | Stage::Running => {}
         }
@@ -315,6 +403,19 @@ impl Home {
         self.selected.iter().map(|key| FileId(*key)).collect()
     }
 
+    /// The keyboard goes there, when it is this that is called: see `calls_to`.
+    fn if_called(&self, id: &str, node: Node) -> Node {
+        if self
+            .calls_to
+            .as_ref()
+            .is_some_and(|called| called.as_str() == id)
+        {
+            node.entrance()
+        } else {
+            node
+        }
+    }
+
     fn panel_width(&self) -> f32 {
         // Larger words need more room, as long as the desk keeps its own.
         let wanted = 320.0 * (1.0 + (self.room.text_scale - 1.0) * 0.45);
@@ -334,6 +435,7 @@ impl Home {
     fn typed(&mut self, id: &str, text: &str) {
         if id == "search" {
             self.desk.search_for(text);
+            self.tell_found();
         } else if let Some(key) = id.strip_prefix("option.") {
             self.desk.type_option(key, text);
         }
@@ -361,6 +463,7 @@ impl Home {
             self.run(Command::Stop);
         } else if !self.desk.search().is_empty() {
             self.desk.search_for("");
+            self.forget_found();
         } else {
             self.desk.go_back();
         }
@@ -408,6 +511,14 @@ impl App for Home {
         self.keyboard = id;
     }
 
+    fn first_focus(&self) -> Option<Id> {
+        Some(if self.keys.is_empty() {
+            "desk.choose".into()
+        } else {
+            FILES.into()
+        })
+    }
+
     fn fit(&mut self, room: Room) {
         self.room = room;
     }
@@ -423,6 +534,7 @@ impl App for Home {
 
     fn handle(&mut self, event: Event) {
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
+        self.calls_to = None;
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
             Event::Toggled(id) => self.option_toggled(id.as_str()),

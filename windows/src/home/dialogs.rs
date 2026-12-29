@@ -102,7 +102,14 @@ impl Home {
         };
         let field = Node::password("dialog.password", name, asked.typed.clone())
             .shown(asked.is_shown)
+            .wrong(asked.is_wrong)
             .entrance();
+        let wrong = self.text("error.wrong-password");
+        let field = if asked.is_wrong {
+            field.help(wrong)
+        } else {
+            field
+        };
         let line = Node::line(vec![field, eye.stays_down(asked.is_shown)])
             .spacing(4.0)
             .width(Length::Fill);
@@ -118,8 +125,9 @@ impl Home {
             line,
         ];
         if asked.is_wrong {
-            let wrong = self.text("error.wrong-password");
-            children.push(wrapped("dialog.problem", wrong, TextStyle::Caption).tone(Tone::Problem));
+            // It is said at once by itself.
+            let words = Node::text("dialog.problem", wrong, TextStyle::Caption);
+            children.push(self.problem(words));
         }
         let open = self.text("app.password.open");
         let mut buttons = vec![answer("dialog.open", open, ButtonKind::Primary).enabled(can_open)];
@@ -133,6 +141,7 @@ impl Home {
         children.push(Node::space(0.0, 4.0));
         children.push(many_answers(buttons, self.room.text_scale));
         self.dialog_with(&asked.title, children)
+            .help(self.text("app.password.detail"))
     }
 
     fn stop_view(&self) -> Node {
@@ -175,13 +184,17 @@ impl Home {
         let first = others.len();
         let line = |(index, (name, keys)): (usize, (String, String))| {
             Node::line(vec![
+                // In one breath: what and how.
                 Node::text(
                     format!("shortcut.{index}"),
-                    name.trim_end_matches('…'),
+                    format!("{}: {keys}", name.trim_end_matches('…')),
                     TextStyle::Body,
                 )
+                .written(name.trim_end_matches('…'))
                 .width(Length::Fill),
-                Node::text(format!("shortcut.{index}.keys"), keys, TextStyle::Body).secondary(),
+                Node::text(format!("shortcut.{index}.keys"), keys, TextStyle::Body)
+                    .secondary()
+                    .silent(),
             ])
             .spacing(16.0)
             .width(Length::Fill)
@@ -189,7 +202,7 @@ impl Home {
         let mut lines: Vec<Node> = others.into_iter().enumerate().map(line).collect();
         let pages = self.text("app.group.pages");
         lines.push(Node::space(0.0, 4.0));
-        lines.push(Node::text("shortcuts.pages", pages, TextStyle::Strong));
+        lines.push(Node::text("shortcuts.pages", pages, TextStyle::Strong).heading(2));
         lines.extend((first..).zip(of_pages).map(line));
         let list = Node::column(lines).spacing(8.0).width(Length::Fill);
         let height = (self.room.size.height - 48.0).min(560.0 * self.room.text_scale);
@@ -229,6 +242,7 @@ impl Home {
                 self.close_button(),
             ],
         )
+        .help(version)
     }
 
     pub(super) fn dialog_pressed(&mut self, id: &str) {
@@ -300,20 +314,35 @@ impl Home {
         (20.0 * self.room.text_scale).round()
     }
 
+    /// What must be corrected, under its field, with a sign: the colour alone does not tell it from
+    /// a hint.
+    pub(super) fn problem(&self, words: Node) -> Node {
+        let side = (14.0 * self.room.text_scale).round();
+        let sign = Node::picture(Picture::Icon(Icon::Warning, Mood::Problem), side, side);
+        // Beside the first line.
+        let sign = Node::column(vec![sign]).padding([0.0, 1.0, 0.0, 0.0]);
+        let words = words.tone(Tone::Problem).width(Length::Fill);
+        let line = Node::line(vec![sign, words]);
+        line.spacing(6.0).width(Length::Fill)
+    }
+
     /// A symbol and some words in a quiet box, with a button when something can be done.
     pub(super) fn note(
         &self,
         id: &str,
         (icon, mood): (Icon, Mood),
         title: Option<&str>,
-        message: &str,
+        (message, is_told): (&str, bool),
         button: Option<(&str, &str)>,
     ) -> Node {
         let title = title.map(|title| {
-            Node::text(format!("{id}.title"), title, TextStyle::Strong).width(Length::Fill)
+            Node::text(format!("{id}.title"), title, TextStyle::Strong)
+                .heading(2)
+                .width(Length::Fill)
         });
         let message =
             Node::text(format!("{id}.text"), message, TextStyle::Body).width(Length::Fill);
+        let message = if is_told { message.told() } else { message };
         let button = button.map(|(id, name)| {
             let button = Node::button(id, name, ButtonKind::Secondary);
             Node::column(vec![Node::space(0.0, 8.0), button])

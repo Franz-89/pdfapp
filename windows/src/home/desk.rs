@@ -8,8 +8,8 @@ use pdfapp_desk::{FileId, FileState, FileView, PreviewRequest, preview_pixels};
 use super::commands::Command;
 use super::{FILES, Home};
 use crate::ui::{
-    Align, ButtonKind, Cell, Dragging, Grid, Icon, Id, Length, Mood, Node, Picture, Shared, Sheet,
-    Sheets, Slot, Surface, Task, TextStyle,
+    Align, ButtonKind, Cell, Dragging, Grid, Icon, Id, Landmark, Length, Mood, Node, Picture,
+    Shared, Sheet, Sheets, Slot, Surface, Task, TextStyle,
 };
 
 /// Of a page that is not known yet.
@@ -68,7 +68,9 @@ impl Home {
                 },
                 plain_selects: true,
             };
-            children.push(Node::grid(FILES, self.text("app.desk"), grid));
+            // The part of the window around it is already called "Documents".
+            let grid = Node::grid(FILES, self.desk.title().0, grid);
+            children.push(self.if_called(FILES, grid));
         }
         let body = Node::column(children)
             .width(Length::Fill)
@@ -79,22 +81,26 @@ impl Home {
         Node::group("desk", self.text("app.desk"), vec![layers])
             .width(Length::Fill)
             .height(Length::Fill)
+            .landmark(Landmark::Main)
             .on(Surface::Desk)
     }
 
     /// What is on the desk, and the commands for all of it.
     fn header(&self) -> Node {
+        const SPACING: f32 = 4.0;
         let mut words = Vec::new();
         if !self.keys.is_empty() {
             let (title, detail) = self.desk.title();
-            words.push(Node::text("desk.title", title, TextStyle::Strong).width(Length::Fill));
+            let title = Node::text("desk.title", title, TextStyle::Strong).heading(1);
+            words.push(title.width(Length::Fill));
             words.extend(detail.map(|detail| {
                 Node::text("desk.detail", detail, TextStyle::Caption)
                     .secondary()
                     .width(Length::Fill)
             }));
         }
-        let mut line = vec![Node::column(words).width(Length::Fill)];
+        let words = Node::column(words).width(Length::Fill);
+        let mut line = Vec::new();
         if self.arranges() {
             let buttons = [
                 ("desk.undo", Command::Undo, Icon::Undo),
@@ -102,9 +108,18 @@ impl Home {
             ];
             line.extend(buttons.map(|(id, command, icon)| {
                 // What it is about is in the tip: a name that changes at every turn is tiring.
-                Node::symbol(id, self.text(command.name_key()), icon)
+                let button = Node::symbol(id, self.text(command.name_key()), icon)
                     .tip(self.with_keys(&self.name_of(command), command))
-                    .enabled(self.can(command))
+                    .keys(self.keys_of(command))
+                    .enabled(self.can(command));
+                let what = match command {
+                    Command::Undo => self.desk.undo_name(),
+                    _ => self.desk.redo_name(),
+                };
+                match what {
+                    Some(what) => button.help(what),
+                    None => button,
+                }
             }));
         }
         if !self.keys.is_empty() {
@@ -112,14 +127,36 @@ impl Home {
             line.push(
                 Node::symbol("desk.add", name, Icon::Add)
                     .tip(self.with_keys(name, Command::AddFiles))
+                    .keys(self.keys_of(Command::AddFiles))
                     .enabled(self.desk.can_add_files()),
             );
         }
         let name = self.text("app.menu.main");
-        line.push(Node::symbol("desk.menu", name, Icon::More).opens_menu());
-        Node::line(line)
-            .spacing(4.0)
-            .align(Align::Start, Align::Center)
+        line.push(
+            Node::symbol("desk.menu", name, Icon::More)
+                .tip(self.with_keys(name, Command::MainMenu))
+                .keys(self.keys_of(Command::MainMenu))
+                .opens_menu(),
+        );
+        // With large texts the buttons take the room of the words, which go above them.
+        let scale = self.room.text_scale;
+        let buttons = line.len() as f32 * (20.0 * scale + 12.0 + SPACING);
+        let desk = self.room.size.width - self.panel_width();
+        let is_tight = desk - 32.0 - buttons < 90.0 * scale;
+        let bar = |children| {
+            Node::line(children)
+                .spacing(SPACING)
+                .align(Align::Start, Align::Center)
+                .width(Length::Fill)
+        };
+        let content = if is_tight {
+            line.insert(0, Node::space(0.0, 0.0).width(Length::Fill));
+            vec![words, bar(line)]
+        } else {
+            line.insert(0, words);
+            vec![bar(line)]
+        };
+        Node::column(content)
             .padding([20.0, 12.0, 12.0, 4.0])
             .width(Length::Fill)
     }
@@ -157,6 +194,13 @@ impl Home {
                 ),
             ]);
         } else {
+            let choose = Node::button(
+                "desk.choose",
+                self.text("app.action.choose-files"),
+                ButtonKind::Secondary,
+            )
+            .tip(self.with_keys(self.text("app.action.choose-files"), Command::AddFiles))
+            .keys(self.keys_of(Command::AddFiles));
             children.extend([
                 Node::space(0.0, 4.0),
                 Node::text("desk.detail", detail, TextStyle::Body)
@@ -164,12 +208,7 @@ impl Home {
                     .max_width(360.0)
                     .text_align(Align::Center),
                 Node::space(0.0, 20.0),
-                Node::button(
-                    "desk.choose",
-                    self.text("app.action.choose-files"),
-                    ButtonKind::Secondary,
-                )
-                .tip(self.with_keys(self.text("app.action.choose-files"), Command::AddFiles)),
+                self.if_called("desk.choose", choose),
             ]);
         }
         Node::column(children)
@@ -208,7 +247,8 @@ impl Home {
         let progress = Node::progress("desk.adding", words, None).width(Length::Fixed(90.0));
         let cancel = self.text("app.action.cancel");
         Some(self.above_the_desk(vec![
-            Node::text("desk.adding.words", words, TextStyle::Body),
+            // The progress has the same name.
+            Node::text("desk.adding.words", words, TextStyle::Body).silent(),
             progress,
             Node::button("desk.stop-adding", cancel, ButtonKind::Secondary),
         ]))
@@ -270,20 +310,24 @@ impl Home {
             buttons.push((
                 Slot::Corner,
                 Node::badge(format!("file.remove.{key}"), remove, Icon::Close)
-                    .tip(self.with_keys(remove, Command::Remove)),
+                    .tip(self.with_keys(remove, Command::Remove))
+                    .keys(self.keys_of(Command::Remove)),
             ));
             if is_locked {
                 let unlock = self.text("app.action.enter-password");
                 buttons.push((
                     Slot::Below,
+                    // It can be cut under a narrow sheet.
                     Node::button(format!("file.unlock.{key}"), unlock, ButtonKind::Secondary)
+                        .tip(unlock)
                         .aside(),
                 ));
             }
         }
         // The name may be cut, and the folder says which one of two with the same name it is.
-        let tip = format!("{}\n{}", file.name, file.path.display());
-        Some(Node::cell(Id::of_cell(grid, key), file.label, cell, buttons).tip(tip))
+        let path = file.path.display().to_string();
+        let cell = Node::cell(Id::of_cell(grid, key), file.label, cell, buttons);
+        Some(cell.tip(format!("{}\n{path}", file.name)).help(path))
     }
 
     /// The buttons on a file: the action and the key.

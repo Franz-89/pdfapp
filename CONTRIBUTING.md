@@ -239,6 +239,16 @@ CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_p
 - What a window shows is a tree of `Node`s that the app builds again after every event. Everything that
   can be read or used has a name and an id, which is also how the tests find it. Texts and passwords are
   typed in fields of Windows, the rest is drawn by us.
+- Who cannot see the window must miss nothing. The constructors of `Node` ask for a name; then `heading`
+  for a title, `help` for what is written beside a control, `wrong` for a field to correct, `keys` for the
+  keys of a command, `silent` for what is already said with something else, `told` for a text that must be
+  heard when it appears. What happens without a text is a `Task::Say`, at once, or a `Task::Mention`, after
+  the rest.
+- The tests leave in `spoken-en.txt` and `spoken-it.txt`, among the pictures, what a screen reader says
+  while the whole app is used with the keyboard. Read them after changing a screen. They come from the
+  events and the properties of UI Automation, not from Narrator.
+- On x64 the tests also look at every screen with Axe.Windows, which `tools/axe-windows.ps1` downloads and
+  checks. A fault fails the test, and is in `axe.txt`.
 - `src/home/` is the app itself, on top of `pdfapp-desk` and without Windows: its tests run everywhere,
   with a false engine. A new tool or option needs no code there, apart from a symbol in `src/ui/icons.rs`.
   An action with its keys is a line in `src/home/commands.rs`.

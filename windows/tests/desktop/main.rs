@@ -8,12 +8,16 @@
 #![cfg(windows)]
 
 mod again;
+// Its tool is a program for x64, too slow where that is only imitated: the app is the same.
+#[cfg(target_arch = "x86_64")]
+mod audit;
 mod ears;
 mod found;
 mod harness;
 mod image;
 mod input;
 mod life;
+mod narrator;
 mod outside;
 mod page_shots;
 mod pages;
@@ -21,6 +25,7 @@ mod samples;
 mod screen;
 mod shots;
 mod tools;
+mod way;
 
 use std::time::Instant;
 
@@ -106,12 +111,14 @@ fn tab_goes_from_the_desk_to_the_search_and_back() {
     let desktop = Desktop::take();
     let _theme = Theme::light();
     let app = desktop.start(&["--lang", "en"]);
-    for expected in ["desk.menu", "desk.choose", "search", "tool.merge"] {
+    // Before any key: or who listens would hear only the name of the window.
+    app.wait_for_focus("desk.choose");
+    for expected in ["search", "tool.merge", "desk.menu", "desk.choose"] {
         app.press(VK_TAB);
         app.wait_for_focus(expected);
         app.shot(&format!("focus-{expected}"));
     }
-    app.press(VK_TAB);
+    app.press_with_shift(VK_TAB);
     app.wait_for_focus("desk.menu");
     app.press_with_shift(VK_TAB);
     app.wait_for_focus("tool.merge");

@@ -23,6 +23,9 @@ mod taskbar;
 mod tasks;
 mod text_size;
 mod tips;
+mod told;
+#[cfg(debug_assertions)]
+mod trace;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::VecDeque;
@@ -53,6 +56,7 @@ use painter::Painter;
 use system::LaunchTime;
 use taskbar::Taskbar;
 use tips::Tips;
+use told::{Beside, Untold};
 
 /// The name of the class of the window, by which a program started again finds the first.
 pub const CLASS: PCWSTR = {
@@ -93,8 +97,12 @@ const TIMER_WAIT: usize = 3;
 const TIMER_DRAG: usize = 4;
 /// Until the person can have seen where the keyboard is.
 const TIMER_REST: usize = 5;
+/// Until nothing more important is being said.
+const TIMER_TELL: usize = 6;
+/// Before the tip of what has the keyboard, and then until it goes.
+const TIMER_TIP: usize = 7;
 /// The next thing to do, while the program measures itself.
-const TIMER_MEASURE: usize = 6;
+const TIMER_MEASURE: usize = 8;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -137,9 +145,19 @@ pub struct Shell {
     room: Cell<Room>,
     taskbar: RefCell<Taskbar>,
     tips: RefCell<Option<Tips>>,
+    beside: RefCell<Beside>,
+    untold: RefCell<Untold>,
+    /// The button whose menu is open.
+    menu_of: RefCell<Option<Id>>,
+    /// Something has had the keyboard since the window opened.
+    has_begun: Cell<bool>,
+    /// The window is being made again, and what has changed is not all known.
+    is_rebuilding: Cell<bool>,
     is_drag_timed: Cell<bool>,
     /// When the button of the mouse was last pressed, on the clock of the messages.
     pressed_at: Cell<Option<u32>>,
+    /// Where the mouse was last, on the screen.
+    mouse_at: Cell<POINT>,
     /// Windows shows why it cannot end the program.
     is_blocking_end: Cell<bool>,
 }
@@ -205,8 +223,14 @@ impl Shell {
             }),
             taskbar: RefCell::default(),
             tips: RefCell::default(),
+            beside: RefCell::default(),
+            untold: RefCell::default(),
+            menu_of: RefCell::default(),
+            has_begun: Cell::default(),
+            is_rebuilding: Cell::default(),
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
+            mouse_at: Cell::default(),
             is_blocking_end: Cell::new(false),
         });
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -363,11 +387,28 @@ impl Shell {
     }
 
     fn rebuild(&self) {
+        // Who listens hears where the keyboard is at the end, and then what has happened.
+        let is_inside = self.is_rebuilding.replace(true);
         self.show();
-        self.begin_tasks();
+        let told = self.begin_tasks();
         // They may have scrolled a grid.
         if self.view.borrow().is_stale() {
             self.show();
+        }
+        self.is_rebuilding.set(is_inside);
+        self.announce();
+        self.say(told);
+    }
+
+    /// Tells who listens what has changed, unless more is about to.
+    fn announce(&self) {
+        if self.is_rebuilding.get() {
+            return;
+        }
+        let changes = self.view.borrow_mut().take_changes();
+        if !changes.is_empty() {
+            automation::announce(&self.this, &changes);
+            self.keep_told(&changes);
         }
     }
 
@@ -406,16 +447,28 @@ impl Shell {
             };
             self.title.replace(title);
         }
+        self.begin();
         self.apply();
+    }
+
+    /// The first thing to use gets the keyboard, once, when the window has it.
+    fn begin(&self) {
+        if self.is_active() && !self.has_begun.get() {
+            let first = self.app.borrow().first_focus();
+            let has_begun = first.is_none_or(|id| self.view.borrow_mut().begin(&id));
+            self.has_begun.set(has_begun);
+        }
+    }
+
+    /// Whether the menu of this button is open.
+    pub fn is_menu_open(&self, id: &Id) -> bool {
+        self.menu_of.borrow().as_ref() == Some(id)
     }
 
     fn apply(&self) {
         self.arrange_natives();
         self.place_keyboard();
-        let changes = self.view.borrow_mut().take_changes();
-        if !changes.is_empty() {
-            automation::announce(&self.this, &changes);
-        }
+        self.announce();
         if self.view.borrow_mut().take_redraw() {
             self.redraw();
         }
@@ -441,6 +494,7 @@ impl Shell {
             Some((id.clone(), tip.to_owned(), item.visible()))
         });
         drop(view);
+        self.follow_with_tip();
         // Windows may call back: it is out of the shell meanwhile.
         if let Some(mut tips) = self.tips.take() {
             tips.show(tip, self.scale());

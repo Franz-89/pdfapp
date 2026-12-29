@@ -5,7 +5,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{HDC, ScreenToClient, SetBkColor, SetTextColor};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, HDC, ScreenToClient, SetBkColor, SetTextColor,
+};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
@@ -26,8 +28,8 @@ use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_MEASURE, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST,
-    TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi,
-    instance, native, system,
+    TIMER_TELL, TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING,
+    WM_WAKE, automation, gdi, instance, native, system,
 };
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
@@ -45,6 +47,16 @@ impl Shell {
                 self.rebuild();
                 DONE
             }
+            WM_MOVE => {
+                self.hide_tip();
+                DONE
+            }
+            WM_ENABLE => {
+                if wparam.0 != 0 {
+                    self.inbox.dialog_has_gone();
+                }
+                None
+            }
             WM_GETMINMAXINFO => {
                 let (width, height) = self.outer_size(LEAST_WINDOW);
                 let free = self.free_screen();
@@ -57,6 +69,8 @@ impl Shell {
             }
             WM_DPICHANGED => {
                 self.scale.set((wparam.0 & 0xFFFF) as f32 / 96.0);
+                // The places of before are of another size.
+                self.view.borrow_mut().forget_press();
                 // SAFETY: Windows gives the new place of the window.
                 unsafe {
                     let place = *(lparam.0 as *const RECT);
@@ -93,6 +107,8 @@ impl Shell {
                         self.redraw();
                     }
                     TIMER_PROGRESS => self.redraw(),
+                    TIMER_TELL => self.tell_all(),
+                    TIMER_TIP => self.tip_is_due(),
                     TIMER_MEASURE => self.go_on_measuring(),
                     _ => return None,
                 }
@@ -165,10 +181,13 @@ impl Shell {
 
             WM_SETFOCUS => {
                 self.set_active(true);
+                self.begin();
                 // The focus may be in a field: also when the person comes back to the window.
                 self.place_keyboard();
-                let focus = self.view.borrow().focus().cloned();
-                automation::announce(&self.this, &[crate::ui::Change::Focus(focus)]);
+                // Otherwise it is said at the end, with the rest.
+                if !self.is_rebuilding.get() {
+                    self.tell_focus();
+                }
                 DONE
             }
             WM_KILLFOCUS => {
@@ -243,7 +262,17 @@ impl Shell {
                 };
                 // SAFETY: the structure says its size.
                 let _ = unsafe { TrackMouseEvent(&mut leave) };
-                self.change(|view| view.pointer_moved(self.pointer(lparam), held()));
+                let at = self.pointer(lparam);
+                let mut on_screen = client_point(lparam);
+                // SAFETY: a window of ours and a point.
+                let _ = unsafe { ClientToScreen(self.window(), &mut on_screen) };
+                let is_still = self.mouse_at.replace(on_screen) == on_screen;
+                self.change(|view| {
+                    if is_still {
+                        view.moved_under_pointer(at);
+                    }
+                    view.pointer_moved(at, held());
+                });
                 DONE
             }
             WM_MOUSELEAVE => {
@@ -397,6 +426,8 @@ impl Shell {
         for event in events {
             self.give(event);
         }
+        let focus = self.view.borrow().focus().cloned();
+        self.app.borrow_mut().keyboard_on(focus);
         let has_news = self.app.borrow_mut().pump();
         if has_news || has_events {
             self.rebuild();
@@ -469,7 +500,10 @@ pub(super) unsafe extern "system" fn procedure(
         }
         Rc::increment_strong_count(pointer);
         let shell = Rc::from_raw(pointer);
-        match shell.message(message, wparam, lparam) {
+        let answer = shell.message(message, wparam, lparam);
+        #[cfg(debug_assertions)]
+        super::trace::message(&shell, message, wparam, lparam);
+        match answer {
             Some(result) => result,
             None => DefWindowProcW(window, message, wparam, lparam),
         }

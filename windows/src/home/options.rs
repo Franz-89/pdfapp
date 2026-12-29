@@ -6,8 +6,9 @@ use pdfapp_core::{OptionKind, OptionValue, Secret};
 use pdfapp_desk::{AdviceKind, OptionView};
 
 use super::Home;
+use super::commands::Command;
 use super::panel::{footer, page};
-use crate::ui::{Align, ButtonKind, Icon, Length, Mood, Node, TextStyle, Tone};
+use crate::ui::{Align, ButtonKind, Icon, Length, Mood, Node, Task, TextStyle};
 
 /// Of a control in the panel: `option.` and the key, and for a choice also the value.
 fn id(key: &str) -> String {
@@ -52,11 +53,14 @@ impl Home {
                 (id, self.text(key))
             });
             let id = format!("note.{index}");
-            content.push(self.note(&id, look, None, &note.message, action));
+            // That a job did not start has been said already.
+            let is_new = note.kind != AdviceKind::NotStarted;
+            content.push(self.note(&id, look, None, (&note.message, is_new), action));
             content.push(Node::space(0.0, 8.0));
         }
         let start = Node::button("start", tool.name, ButtonKind::Primary)
             .width(Length::Fill)
+            .keys(self.keys_of(Command::Start))
             .enabled(can_run)
             // Such as while a file that has just come is being read.
             .patient();
@@ -65,10 +69,18 @@ impl Home {
         } else {
             start
         };
-        let mut last = vec![self.destination_view(), Node::space(0.0, 4.0), start];
+        // With large texts in a low window it would leave no room for the options.
+        let is_low = self.room.size.height < 400.0 * self.room.text_scale;
+        let mut last = vec![start];
+        if is_low {
+            content.extend([Node::space(0.0, 10.0), self.destination_view()]);
+        } else {
+            last.splice(0..0, [self.destination_view(), Node::space(0.0, 4.0)]);
+        }
         last.extend(self.desk.needs().map(|needs| {
             Node::text("needs", needs, TextStyle::Caption)
                 .secondary()
+                .told()
                 .text_align(Align::Center)
                 .width(Length::Fill)
         }));
@@ -79,12 +91,24 @@ impl Home {
         let id = id(option.key);
         let label =
             Node::text(format!("{id}.label"), option.label, TextStyle::Strong).width(Length::Fill);
-        // The label is said with the control: alone it would be read twice.
+        // It is said with the control: alone it would be read twice.
+        let label = label.silent();
         let hint = option.problem.as_deref().or(option.hint);
         let entrance = |node: Node| if is_first { node.entrance() } else { node };
-        let described = |node: Node| match hint {
-            Some(hint) => node.help(hint),
-            None => node,
+        // Between which numbers: who sees the field finds out by trying.
+        let range = match option.kind {
+            OptionKind::Int { min, max, .. } => {
+                Some(self.format("app.number.range", &[&min.to_string(), &max.to_string()]))
+            }
+            _ => None,
+        };
+        let help = hint.map(str::to_owned).or(range);
+        let described = |node: Node| {
+            let node = node.wrong(option.problem.is_some());
+            match &help {
+                Some(help) => node.help(help),
+                None => node,
+            }
         };
         let text = match &option.value {
             OptionValue::Text(text) => text.clone(),
@@ -116,6 +140,7 @@ impl Home {
                 // The arrows of the keyboard do the same in the field.
                 let button = |name, key, icon, is_possible: bool| {
                     Node::symbol(format!("{name}.{}", option.key), self.text(key), icon)
+                        .help(option.label)
                         .aside()
                         .enabled(is_possible)
                 };
@@ -160,10 +185,16 @@ impl Home {
             }
         }
         if let Some(problem) = &option.problem {
-            let problem = Node::text(format!("{id}.problem"), problem, TextStyle::Caption);
-            rows.push(problem.tone(Tone::Problem).width(Length::Fill));
+            let words = Node::text(format!("{id}.problem"), problem, TextStyle::Caption);
+            rows.push(self.problem(words.told()));
         } else if let Some(hint) = option.hint {
             let hint = Node::text(format!("{id}.hint"), hint, TextStyle::Caption);
+            // As the label: it is the help of the control.
+            let hint = if matches!(option.kind, OptionKind::Choice { .. }) {
+                hint
+            } else {
+                hint.silent()
+            };
             rows.push(hint.secondary().width(Length::Fill));
         }
         Node::column(rows).spacing(6.0).width(Length::Fill)
@@ -176,15 +207,18 @@ impl Home {
             Some(folder) => folder.name.as_str(),
             None => self.text("app.destination.beside"),
         };
-        let mut button = Node::button("destination.choose", name, ButtonKind::Secondary)
+        let spoken = format!("{label}: {name}");
+        let mut button = Node::button("destination.choose", spoken, ButtonKind::Secondary)
+            .written(name)
             .icon(Icon::Folder)
             .opens_menu()
-            .help(label)
             .width(Length::Fill);
-        let mut rows = vec![Node::text("destination.label", label, TextStyle::Strong)];
+        let label = Node::text("destination.label", label, TextStyle::Strong).silent();
+        let mut rows = vec![label];
         let mut problem = None;
         if let Some(folder) = chosen {
-            button = button.tip(folder.folder.display().to_string());
+            let path = folder.folder.display().to_string();
+            button = button.tip(path.clone()).help(path);
             if folder.is_missing {
                 button = button.icon(Icon::Warning);
                 let missing = self.format("app.destination.missing", &[&folder.name]);
@@ -194,9 +228,7 @@ impl Home {
         }
         rows.push(button);
         rows.extend(problem.map(|problem| {
-            Node::text("destination.problem", problem, TextStyle::Caption)
-                .tone(Tone::Problem)
-                .width(Length::Fill)
+            self.problem(Node::text("destination.problem", problem, TextStyle::Caption).told())
         }));
         Node::column(rows).spacing(6.0).width(Length::Fill)
     }
@@ -249,7 +281,10 @@ impl Home {
             Some(now) => now.saturating_add(if is_more { 1 } else { -1 }),
             None => default,
         };
-        self.desk.set_option(option.key, next.clamp(min, max));
+        let next = next.clamp(min, max);
+        self.desk.set_option(option.key, next);
+        // The keyboard may be on the buttons, and a field that changes by itself is silent.
+        self.tasks.push(Task::Say(next.to_string()));
     }
 
     pub(super) fn option_toggled(&mut self, id: &str) {

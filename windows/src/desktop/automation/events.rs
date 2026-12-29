@@ -4,7 +4,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::BSTR;
 
-use super::fragment::{simple, toggle_state, value_of};
+use super::fragment::{menu_state, simple, toggle_state, value_of};
 use super::{Root, Window};
 use crate::ui::{Change, Id};
 
@@ -43,7 +43,8 @@ pub fn announce(shell: &Window, changes: &[Change]) {
                     }
                     raise(id, UIA_AutomationFocusChangedEventId)
                 }
-                Change::Focus(None) | Change::Scrolled(_) => continue,
+                // The texts to be told wait a moment: see `tell`.
+                Change::Focus(None) | Change::Scrolled(_) | Change::Told(_) => continue,
                 Change::Name(id) => {
                     let Some(element) = element(id) else { continue };
                     let name = VARIANT::from(BSTR::from(element.spoken()));
@@ -68,6 +69,12 @@ pub fn announce(shell: &Window, changes: &[Change]) {
                         continue;
                     }
                 }
+                Change::Joined(id, true) => {
+                    raise(id, UIA_SelectionItem_ElementAddedToSelectionEventId)
+                }
+                Change::Joined(id, false) => {
+                    raise(id, UIA_SelectionItem_ElementRemovedFromSelectionEventId)
+                }
                 Change::Selection(id) => raise(id, UIA_Selection_InvalidatedEventId),
                 Change::Value(id) => {
                     let Some(element) = element(id) else { continue };
@@ -80,15 +87,44 @@ pub fn announce(shell: &Window, changes: &[Change]) {
     }
 }
 
-/// Says something that is not the name of an element, such as where a file has gone.
-pub fn say(shell: &Window, words: &str) {
+/// Says the texts that have come or changed while the person was elsewhere.
+pub fn tell(shell: &Window, texts: &[Id]) {
+    for id in texts {
+        // SAFETY: a call to UI Automation with a provider of ours.
+        let _ =
+            unsafe { UiaRaiseAutomationEvent(&simple(shell, id), UIA_LiveRegionChangedEventId) };
+    }
+}
+
+/// The menu of a button has opened or closed.
+pub fn tell_menu(shell: &Window, button: &Id, is_open: bool) {
+    let (old, new) = (menu_state(!is_open).0, menu_state(is_open).0);
+    // SAFETY: a call to UI Automation with a provider of ours, and values.
+    let _ = unsafe {
+        UiaRaiseAutomationPropertyChangedEvent(
+            &simple(shell, button),
+            UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            &old.into(),
+            &new.into(),
+        )
+    };
+}
+
+/// Says something that is not the name of an element, such as where a file has gone: at once, or
+/// after what is being said.
+pub fn say(shell: &Window, words: &str, is_important: bool) {
+    let when = if is_important {
+        NotificationProcessing_ImportantMostRecent
+    } else {
+        NotificationProcessing_CurrentThenMostRecent
+    };
     // SAFETY: a call to UI Automation with a provider of ours. Who does not listen does not
     // matter.
     let _ = unsafe {
         UiaRaiseNotificationEvent(
             &Root::provider(shell.clone()),
             NotificationKind_ActionCompleted,
-            NotificationProcessing_ImportantMostRecent,
+            when,
             &BSTR::from(words),
             &BSTR::from("pdfapp.said"),
         )
