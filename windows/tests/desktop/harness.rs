@@ -584,9 +584,39 @@ impl App<'_> {
 
     // The keyboard and the mouse, as if a person used them.
 
-    /// What is typed goes to the window in front: it must be ours.
+    /// What is typed goes to the window in front: it must be ours, and must have the keyboard.
+    /// When a dialog goes, Windows gives the front back at once and the keyboard a little later:
+    /// a key pressed in between reaches nobody.
     pub fn come_to_front(&self) {
-        wait("our window in front", || self.is_in_front().then_some(()));
+        let mut without = None;
+        wait("our window in front, with the keyboard", || {
+            if !self.is_in_front() {
+                return None;
+            }
+            if self.has_keyboard() {
+                return Some(());
+            }
+            without.get_or_insert_with(Instant::now);
+            None
+        });
+        if let Some(since) = without {
+            let time = since.elapsed();
+            println!("for {time:?} the app was in front without the keyboard");
+        }
+    }
+
+    /// The window or one of its fields.
+    fn has_keyboard(&self) -> bool {
+        let mut state = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let thread = GetWindowThreadProcessId(self.window, None);
+            GetGUIThreadInfo(thread, &mut state).is_ok()
+                && (state.hwndFocus == self.window
+                    || IsChild(self.window, state.hwndFocus).as_bool())
+        }
     }
 
     /// A window of the app is in front, also a dialog of Windows or a menu that it has opened.
