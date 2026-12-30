@@ -83,7 +83,7 @@
             case "use": use(value, in: controller)
             case "drag", "click": drag(value, isClick: parts[0] == "click", in: controller.editor.canvas)
             case "command": command(value, in: controller.editor.canvas)
-            case "panel": NSApp.sendAction(#selector(NSSplitViewController.toggleInspector), to: nil, from: nil)
+            case "panel": (controller.window?.contentViewController as? NSSplitViewController)?.toggleInspector(nil)
             case "undo": controller.window?.undoManager?.undo()
             case "remove": workspace.act { $0.remove(ids: Array($0.shown().prefix(1))) }
             case "licenses": (NSApp.delegate as? AppDelegate)?.showLicenses(nil)
@@ -170,7 +170,13 @@
                     // Only this window, without its shadow, in all its pixels.
                     take(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue()
                 }
-                guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                // The system has none of an alert that nobody has seen: it draws itself, without its background.
+                let itself = window.contentView.flatMap { view -> NSBitmapImageRep? in
+                    let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                    picture.map { view.cacheDisplay(in: view.bounds, to: $0) }
+                    return picture
+                }
+                guard let data = (image.map(NSBitmapImageRep.init) ?? itself)?.representation(using: .png, properties: [:])
                 else { print("no picture of \(name)"); continue }
                 try? data.write(to: URL(fileURLWithPath: name))
             }

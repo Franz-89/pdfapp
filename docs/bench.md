@@ -103,6 +103,28 @@ has 1,000 pages of text with a coloured rectangle.
 The first page comes some milliseconds later, less than a frame of the screen. The likely reason, not measured by
 itself: looking whether a file is a folder, which can wait for a disk, is now done away from the main thread.
 
+#### The editor of the pages
+
+2026-12-30, the same Mac, load average 6 to 7. `PDFAPP_MEASURE_EDITOR=file.pdf` opens a file already read in the
+editor, drags over its first page a rectangle of 400 × 400 points, filled and half transparent, for 240 frames, then
+scrolls for 240 and zooms with two fingers for 120. The file has 100 pages of text. **The window was out of sight**, as
+in the tests: the figures are the work of the app for a frame, from the event to the end of its transaction, and not
+what the screen shows. Median of 5 runs in a window of 1,200 × 800 points and of 3 in one of 2,560 × 1,350, at two
+pixels for a point.
+
+| Measure | 1,200 × 800 | 2,560 × 1,350 | Target |
+|---|---|---|---|
+| Page visible after choosing the tool | 49 ms (47–68) | 57 ms (52–58) | under 200 ms |
+| All of it sharp | 124 ms | 225 ms | |
+| A frame while the object is dragged: middle, 99% | 1.8 ms, 3.0 ms | 5.5 ms, 10.1 ms | |
+| the longest in all the runs | 15.1 ms | 16.1 ms | under 33 ms |
+| A frame while scrolling: middle, 99%, longest | 0.6, 2.7, 8.3 ms | 0.8, 4.8, 22.4 ms | under 33 ms |
+| A frame while zooming: middle, 99%, longest | 1.3, 2.8, 6.7 ms | 1.8, 4.1, 7.1 ms | under 33 ms |
+| Sharp after a change of the zoom | 106 ms (95–116) | 140 ms (137–141) | under 200 ms |
+| A frame through the bridge to Swift | 0.03 ms | 0.10 ms | |
+
+The start of the app is the same: 175 ms with the editor and 173 ms without, 25 launches of each in turn, out of sight.
+
 The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold
 disk. For Windows and Linux there are only the measures of their apps below, on virtual machines.
 

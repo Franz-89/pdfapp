@@ -375,6 +375,8 @@ final class EditorTests: EditorTestCase {
         XCTAssertFalse(controller.window!.isDocumentEdited)
         XCTAssertTrue(controller.editor.view.window != nil, "the pages stay")
         XCTAssertTrue(workspace.desk.canRun(), "it can be saved again")
+        let button = controller.window?.toolbar?.items.first { $0.itemIdentifier == .editorSave }?.view as? NSButton
+        XCTAssertEqual(button?.isEnabled, true)
         try make(.ellipse, from: CGPoint(x: 300, y: 100), to: CGPoint(x: 400, y: 160))
         XCTAssertTrue(controller.window!.isDocumentEdited)
         workspace.start()

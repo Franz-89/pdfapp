@@ -94,8 +94,8 @@ signatures): their measures, the layout of the text, what they look like, what i
 The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units and the JSON format.
 
 `pdfapp edit` reads the objects from a file and the engine writes them, in `pdfapp-engine/src/edits.rs`.
-The apps do not have an editor yet, so the tool `edit` is in `catalog::all_tools` but not in
-`catalog::tools`, which is what they show.
+The tool `edit` is in `catalog::all_tools` but not in `catalog::tools`: an app shows it when it has a canvas, with
+`Desk::offer_editor`.
 
 - **What is seen is what is saved.** The apps paint the list that `draw` gives and the engine writes the
   same list. Do not compute a shape or the place of a letter anywhere else.
