@@ -16,7 +16,9 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO,
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
-use windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+};
 
 use crate::found::Found;
 use crate::harness::{App, Desktop, wait};
@@ -354,6 +356,19 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
             app.press(VK_ESCAPE);
         }
         same("given-up");
+        // What changes while it is out of the screen is there when it comes back.
+        let put = |x: i32, y: i32| {
+            unsafe { SetWindowPos(app.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER) }
+                .unwrap();
+        };
+        let (width, height) =
+            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        put(width - 500, height - 400);
+        app.press_with(&CTRL, VK_ADD);
+        app.press_with(&CTRL, VK_Z);
+        still(&app);
+        put(0, 0);
+        same("back");
         app.lose_device();
         same("another-device");
         app.close_without_saving();

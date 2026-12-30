@@ -159,8 +159,19 @@ impl Shell {
                 _ => {}
             }
         });
+        self.ask_for_a_frame();
+    }
+
+    fn ask_for_a_frame(&self) {
         // SAFETY: a message to a window of ours.
         let _ = unsafe { PostMessageW(Some(self.window()), WM_NEXT_FRAME, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// Nothing will be drawn when nothing is different, and it is the drawing that asks for more.
+    fn go_on_if_still(&self) {
+        if !self.wants_all.get() && self.parts_wanted.borrow().is_empty() {
+            self.ask_for_a_frame();
+        }
     }
 
     /// Goes on with the next thing. Returns whether this is what is being measured.
@@ -210,6 +221,7 @@ impl Shell {
                     let at = point(middle.x + turn.cos() * 160.0, middle.y + turn.sin() * 160.0);
                     self.change(|view| view.pointer_moved(at, NONE));
                 }
+                self.go_on_if_still();
                 return true;
             }
             Stage::Dragging(_) => {
@@ -230,6 +242,7 @@ impl Shell {
             }
             Stage::Scrolling(start) if start.elapsed() < SCROLLING => {
                 self.tell_board(Hand::ScrollTo(0.0, start.elapsed().as_secs_f64() * 1500.0));
+                self.go_on_if_still();
                 return true;
             }
             Stage::Scrolling(_) => {
