@@ -287,7 +287,6 @@ jobs:
           path: linux/shots
           if-no-files-found: ignore
           retention-days: 7
-          retention-days: 7
 
   windows-app:
     name: Windows app (${{ matrix.os }})
