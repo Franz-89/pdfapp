@@ -337,7 +337,9 @@ unsafe extern "system" fn ours(window: HWND, message: u32, w: WPARAM, l: LPARAM)
                     return LRESULT(0);
                 }
                 (VK_Z, true) => {
-                    change(|t, _| drop(t.undo()));
+                    change(|t, _| {
+                        t.undo();
+                    });
                     return LRESULT(0);
                 }
                 (VK_V, true) => {

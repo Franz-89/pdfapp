@@ -277,6 +277,12 @@ pub fn run(way: &str, turn: &str, more: &str) {
         unsafe { GetForegroundWindow() } == window
     );
     click(200, 200, 1);
+    if unsafe { GetForegroundWindow() } != window {
+        picture(&format!("windows-{way}-{turn}-behind"));
+        let _ = app.kill();
+        eprintln!("not in front: no key would arrive, nothing is measured");
+        std::process::exit(2);
+    }
     let reader = Reader::new(target);
     let say = |what: &str| {
         let own = std::fs::read_to_string(&log)

@@ -1,4 +1,5 @@
 //! What Narrator reads of our box.
+#![allow(non_upper_case_globals)]
 use std::cell::Cell;
 
 use typing_trial::typing::Unit;
