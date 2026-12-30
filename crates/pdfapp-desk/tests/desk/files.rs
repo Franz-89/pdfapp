@@ -84,6 +84,38 @@ fn a_folder_gives_its_files_in_order() {
     assert_eq!(bench.skipped().len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_linked_inside_another_is_left_out_and_told() {
+    let service = || FakeService::with(&[("a.pdf", document(2))]);
+    let mut bench = Bench::with(service());
+    let folder = bench.folder.path().join("dropped");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.pdf"), "").unwrap();
+    // It leads back here: following it, the same files would come in again and again.
+    std::os::unix::fs::symlink(&folder, folder.join("again")).unwrap();
+    let told = text("app.skipped.one", &["1"]);
+
+    // Putting files together takes the same file more than once.
+    bench.choose(ToolId::Merge);
+    bench.desk.add(vec![folder.clone()], None);
+    bench.settle();
+    assert_eq!(bench.names(), ["a.pdf"]);
+    assert_eq!(bench.skipped(), std::slice::from_ref(&told));
+
+    // For an app that has looked inside by itself, and among the pages.
+    let found = vec![folder.join("a.pdf"), folder.join("again")];
+    let mut bench = Bench::with(service());
+    bench.desk.add_files(found.clone(), None);
+    bench.settle();
+    assert_eq!(bench.names(), ["a.pdf"]);
+    bench.choose(ToolId::Organize);
+    bench.desk.add_files(found, None);
+    bench.settle();
+    assert_eq!(bench.order(), "a1 a2 b1 b2");
+    assert_eq!(bench.skipped(), [told.clone(), told]);
+}
+
 #[test]
 fn files_that_take_long_to_appear_are_told_and_can_be_given_up() {
     let mut bench = Bench::on(FakeService::default(), ToolId::Rotate, &[]);
@@ -330,6 +362,22 @@ fn the_files_to_know_about_are_marked() {
     let marks: Vec<Option<String>> = shown.map(|&id| bench.desk.file(id).unwrap().mark).collect();
     let expected = [Some("Signed"), Some("Damaged · Signed"), None];
     assert_eq!(marks, expected.map(|mark| mark.map(str::to_owned)));
+}
+
+#[test]
+fn rows_are_as_high_as_the_tallest_file() {
+    let mut slides = document(1);
+    slides.pages[0].height = 300.0;
+    slides.pages[0].width = 600.0;
+    let service = FakeService::with(&[("a.pdf", slides)]).lock(&[("c.pdf", "x")]);
+    let mut bench = Bench::with(service);
+    assert_eq!(bench.desk.tallest_file(), None);
+    bench.add(&["a.pdf"]);
+    assert_eq!(bench.desk.tallest_file(), Some(0.5));
+    bench.add(&["b.pdf"]);
+    assert!(bench.desk.tallest_file().unwrap() > 1.4);
+    bench.add(&["c.pdf"]);
+    assert_eq!(bench.desk.tallest_file(), None, "one is not known");
 }
 
 #[test]

@@ -1,91 +1,195 @@
 import AppKit
+import ImageIO
 import PdfappCore
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import Pdfapp
 
-/// Does everything on the spot, so that a test reads from top to bottom.
-struct ImmediateExecutor: Executor {
-    func background<T>(
-        _ work: @escaping () throws -> T, then done: @escaping @MainActor (Result<T, Error>) -> Void
-    ) -> Operation? {
-        let result = Result { try work() }
-        MainActor.assumeIsolated { done(result) }
-        return nil
+/// Files, a desk and a window. The worker is the real one, so that what a test sees is what people get, and the
+/// bridge carries no false engine into the app. What goes on in the background is done by hand, in `settle`, so a
+/// test reads from top to bottom. They need `PDFAPP_WORKER`, the path of the program.
+@MainActor
+class DeskTestCase: XCTestCase {
+    private(set) var folder: URL!
+    private(set) var app: DeskApp!
+    private var opened: [Weak] = []
+
+    private struct Weak { weak var workspace: Workspace? }
+
+    /// The windows of the tests are real, and nobody sees them.
+    override class func setUp() {
+        super.setUp()
+        MainActor.assumeIsolated { Unseen.prepareIfNeeded() }
     }
 
-    func main(_ work: @escaping @MainActor () -> Void) { MainActor.assumeIsolated { work() } }
-    func main(after seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) {}
-    func soon(_ work: @escaping @MainActor () -> Void) { main(work) }
-}
-
-final class FakeJob: RunningJob, @unchecked Sendable {
-    var isCancelled = false
-    func cancel() { isCancelled = true }
-}
-
-/// An engine that answers what the test says, by the name of the file.
-final class FakeService: PdfService, @unchecked Sendable {
-    var documents: [String: Document] = [:]
-    var passwords: [String: String] = [:]
-    var broken: Set<String> = []
-    var refusal: Failure?
-    private(set) var request: JobRequest?
-    private(set) var listener: JobListener?
-    let job = FakeJob()
-    private(set) var released: [String] = []
-    private let lock = NSLock()
-    private var drawn = 0
-    /// How many pages were drawn.
-    var renders: Int { lock.withLock { drawn } }
-
-    static func document(
-        pages: Int = 1, encrypted: Bool = false, signed: Bool = false, damaged: Bool = false
-    ) -> Document {
-        Document(
-            pages: Array(repeating: PageSize(width: 595, height: 842), count: pages), encrypted: encrypted,
-            restricted: false, signed: signed, damaged: damaged)
-    }
-
-    func inspect(_ file: SourceFile) throws -> Document {
-        let name = URL(fileURLWithPath: file.path).lastPathComponent
-        if broken.contains(name) { throw failed(.other, "damaged-pdf") }
-        if let password = passwords[name] {
-            guard let given = file.password else { throw failed(.passwordRequired, "password-required") }
-            guard given == password else { throw failed(.wrongPassword, "wrong-password") }
+    override func setUp() async throws {
+        guard let worker = ProcessInfo.processInfo.environment["PDFAPP_WORKER"] else {
+            throw XCTSkip("PDFAPP_WORKER is not set")
         }
-        return documents[name] ?? Self.document()
+        folder = try temporaryFolder()
+        let settings = folder.appendingPathComponent("habits/settings.json").path
+        app = .byHand(worker: worker, settings: settings, language: Texts.language, photos: SystemPhotos())
     }
 
-    func render(_ file: SourceFile, page: UInt32, maxPixels: UInt32) throws -> Bitmap {
-        lock.withLock { drawn += 1 }
-        return Bitmap(width: 2, height: 3, rgba: Data(repeating: 255, count: 24))
+    override func tearDown() async throws {
+        app = nil
+        XCTAssertEqual(Self.inSight(), [], "whoever is working on this computer sees it")
     }
 
-    func submit(_ request: JobRequest, listener: JobListener) throws -> RunningJob {
-        if let refusal { throw CoreError.Failed(failure: refusal) }
-        self.request = request
-        self.listener = listener
-        return job
+    /// The windows of this program that the system has inside a screen.
+    static func inSight() -> [String] {
+        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { $0[kCGWindowOwnerPID as String] as? Int32 == getpid() }.compactMap { window in
+            let bounds = CGRect(dictionaryRepresentation: window[kCGWindowBounds as String] as! CFDictionary) ?? .null
+            var screens: UInt32 = 0
+            CGGetDisplaysWithRect(bounds, 0, nil, &screens)
+            return screens > 0 ? "\(bounds)" : nil
+        }
     }
 
-    func release(_ path: String) { released.append(path) }
+    /// The same, with the threads of the real app.
+    func withThreads() throws {
+        let worker = try XCTUnwrap(ProcessInfo.processInfo.environment["PDFAPP_WORKER"])
+        let settings = folder.appendingPathComponent("habits/settings.json").path
+        app = DeskApp(worker: worker, settings: settings, language: Texts.language, photos: SystemPhotos())
+    }
 
-    private func failed(_ kind: FailureKind, _ code: String) -> CoreError {
-        .Failed(failure: Failure(kind: kind, code: code, message: code))
+    func makeWorkspace() -> Workspace {
+        let workspace = Workspace(app: app)
+        opened.append(Weak(workspace: workspace))
+        return workspace
+    }
+
+    func makeWindow() -> MainWindowController {
+        let controller = MainWindowController(workspace: makeWorkspace())
+        controller.window?.layoutIfNeeded()
+        return controller
+    }
+
+    /// Does all that waits in the background.
+    func settle() {
+        repeat { opened.forEach { $0.workspace?.takeIn() } } while app.work(milliseconds: 30)
+        opened.forEach { $0.workspace?.takeIn() }
+    }
+
+    /// The jobs go on by themselves, in the worker.
+    func settle(line: UInt = #line, until isDone: () -> Bool) {
+        let limit = Date().addingTimeInterval(30)
+        settle()
+        while !isDone(), Date() < limit {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            settle()
+        }
+        XCTAssertTrue(isDone(), "it takes too long", line: line)
+    }
+
+    func add(_ urls: [URL], to workspace: Workspace, at position: Int? = nil) {
+        workspace.add(urls, at: position)
+        settle()
+    }
+
+    nonisolated static let portrait = CGSize(width: 595, height: 842)
+    nonisolated static let landscape = CGSize(width: 842, height: 595)
+    nonisolated static let slide = CGSize(width: 960, height: 540)
+
+    /// Pages all of one colour, `Self.ink`. Their sizes are taken in turn.
+    @discardableResult
+    func pdf(
+        _ name: String, pages: Int = 1, sizes: [CGSize] = [portrait], password: String? = nil
+    ) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        var box = CGRect(origin: .zero, size: sizes[0])
+        var info: [CFString: Any] = [:]
+        if let password {
+            info[kCGPDFContextUserPassword] = password
+            info[kCGPDFContextOwnerPassword] = password
+        }
+        let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, info as CFDictionary))
+        for page in 0..<pages {
+            var box = CGRect(origin: .zero, size: sizes[page % sizes.count])
+            let data = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+            context.beginPDFPage([kCGPDFContextMediaBox: data] as CFDictionary)
+            context.setFillColor(Self.ink)
+            context.fill(box)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return url
+    }
+
+    private static let ink = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+
+    /// An image all of the same colour.
+    func image(_ name: String, _ type: UTType, size: CGSize) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(Self.ink)
+        context.fill(CGRect(origin: .zero, size: size))
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        guard CGImageDestinationFinalize(destination) else { throw XCTSkip("this computer cannot write \(type)") }
+        return url
+    }
+
+    /// What is wrong with the picture on a sheet, or nil when it is there, whole, of the right shape and large
+    /// enough for its place on the screen.
+    func fault(of sheet: PageView) -> String? {
+        guard let image = sheet.image else { return "no picture" }
+        guard let page = sheet.pageSize else { return "no size" }
+        let shape = CGFloat(image.width) / CGFloat(image.height)
+        guard abs(shape / (page.width / page.height) - 1) < 0.02 else { return "a picture of another shape: \(shape)" }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        for (x, y) in [(0.5, 0.5), (0.1, 0.1), (0.9, 0.9)] {
+            let place = (Int(CGFloat(image.width) * x), Int(CGFloat(image.height) * y))
+            let color = bitmap.colorAt(x: place.0, y: place.1)?.usingColorSpace(.sRGB)
+            guard let color, color.blueComponent > 0.8, color.greenComponent < 0.4 else { return "not the page at \(place)" }
+        }
+        let needed = max(sheet.sheetFrame.width, sheet.sheetFrame.height) * (sheet.window?.backingScaleFactor ?? 2)
+        let has = CGFloat(max(image.width, image.height))
+        return has < min(needed, 1536) * 0.98 ? "too small: \(has) of \(needed)" : nil
+    }
+
+    /// Lets the window draw itself while the background works, as on the screen, until nothing moves.
+    func show(_ controller: MainWindowController) {
+        for _ in 0..<6 {
+            settle()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            controller.window?.layoutIfNeeded()
+        }
+    }
+
+    func pdfs(_ names: String...) throws -> [URL] { try names.map { try pdf($0) } }
+
+    func descendants<T: NSView>(_ view: NSView?, of type: T.Type) -> [T] {
+        guard let view else { return [] }
+        return view.subviews.flatMap { [$0 as? T].compactMap { $0 } + descendants($0, of: type) }
     }
 }
 
-func outcome(
-    _ input: String, _ outputs: [String] = [], failure: Failure? = nil, notices: [String] = [],
-    before: UInt64 = 0, after: UInt64 = 0
-) -> Outcome {
-    Outcome(
-        inputs: [input], outputs: outputs, failure: failure, failedInput: nil, notices: notices, bytesBefore: before,
-        bytesAfter: after)
+extension Workspace {
+    var stage: Stage { desk.stage() }
+    var files: [DeskFile] { desk.files }
+    var names: [String] { files.map(\.name) }
+    func choose(_ tool: String) { act { $0.choose(tool: tool) } }
+    func start() { act { $0.start() } }
+    func goBack() { act { $0.goBack() } }
+    /// As typed in the field of the option.
+    func type(_ key: String, _ typed: String) { act { $0.typeOption(key: key, typed: typed) } }
+    func choose(_ value: String, for key: String) { act { $0.chooseOption(key: key, value: value) } }
+    func typed(_ key: String) -> String? {
+        switch desk.options().first(where: { $0.key == key })?.control {
+        case .pages(let typed), .text(let typed), .password(let typed), .number(_, _, let typed): typed
+        case .choice(_, let chosen): chosen
+        case .flag(let isOn): String(isOn)
+        case nil: nil
+        }
+    }
 }
-
-let someFailure = Failure(kind: .other, code: "damaged-pdf", message: "damaged")
 
 extension XCTestCase {
     func temporaryFolder() throws -> URL {
@@ -96,15 +200,5 @@ extension XCTestCase {
         return folder.resolvingSymlinksInPath()
     }
 
-    @MainActor
-    func makeWorkspace(_ service: PdfService = FakeService(), executor: Executor = ImmediateExecutor()) throws
-        -> Workspace
-    {
-        let settings = try temporaryFolder().appendingPathComponent("settings.json")
-        return Workspace(service: service, executor: executor, preferences: Preferences(file: settings))
-    }
-
-    func tool(_ id: String) throws -> Tool { try XCTUnwrap(Catalogue.tool(id)) }
+    func tool(_ id: String) throws -> DeskTool { try XCTUnwrap(Catalogue.tools.first { $0.id == id }) }
 }
-
-func files(_ names: String...) -> [URL] { names.map { URL(fileURLWithPath: "/files/\($0)") } }

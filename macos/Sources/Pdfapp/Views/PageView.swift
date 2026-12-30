@@ -67,6 +67,17 @@ final class PageView: NSView {
         }
     }
 
+    /// The page has just been drawn.
+    func received(_ image: CGImage) {
+        let isFirst = self.image == nil
+        self.image = image
+        guard isFirst, !Motion.isReduced else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.15
+        layer?.add(fade, forKey: "appear")
+    }
+
     /// The place of the sheet, after its rotation.
     var sheetFrame: CGRect { sheet.frame }
 

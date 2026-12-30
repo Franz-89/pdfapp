@@ -6,25 +6,52 @@ use std::path::{Path, PathBuf};
 
 use crate::catalogue::plain;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub files: Vec<PathBuf>,
+    /// The folders that were not opened.
+    pub left_out: usize,
+}
+
 /// A file gives itself, a folder the files inside it, in the order in which a file manager
-/// shows them. Blocks. `is_over` is asked now and then, to stop.
-pub(crate) fn files_in(paths: &[PathBuf], is_over: &dyn Fn() -> bool) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+/// shows them. Links to other folders inside it are left out: what they lead to was not given,
+/// and may be the folder itself. Blocks. `is_over` is asked now and then, to stop.
+pub(crate) fn files_in(paths: &[PathBuf], is_over: &dyn Fn() -> bool) -> Found {
+    let mut found = Found::default();
     for path in paths {
         if path.is_dir() {
-            let mut inside = Vec::new();
+            let mut inside = Found::default();
             look_inside(path, &mut inside, is_over);
-            inside.sort_by_cached_key(|file| Place::new(file.strip_prefix(path).unwrap_or(file)));
-            found.append(&mut inside);
+            let place = |file: &PathBuf| Place::new(file.strip_prefix(path).unwrap_or(file));
+            inside.files.sort_by_cached_key(place);
+            found.files.append(&mut inside.files);
+            found.left_out += inside.left_out;
         } else {
             // Also one that is not there: opening it will tell why.
-            found.push(path.clone());
+            found.files.push(path.clone());
         }
     }
     found
 }
 
-fn look_inside(folder: &Path, found: &mut Vec<PathBuf>, is_over: &dyn Fn() -> bool) {
+/// The same for files that somebody else has already found inside the folders: no folder is
+/// opened. Blocks.
+pub(crate) fn only_files(paths: Vec<PathBuf>, is_over: &dyn Fn() -> bool) -> Found {
+    let mut found = Found::default();
+    for path in paths {
+        if is_over() {
+            break;
+        }
+        if path.is_dir() {
+            found.left_out += 1;
+        } else {
+            found.files.push(path);
+        }
+    }
+    found
+}
+
+fn look_inside(folder: &Path, found: &mut Found, is_over: &dyn Fn() -> bool) {
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
         if is_over() {
@@ -36,9 +63,9 @@ fn look_inside(folder: &Path, found: &mut Vec<PathBuf>, is_over: &dyn Fn() -> bo
         for entry in entries.flatten().filter(|entry| !is_hidden(entry)) {
             let path = entry.path();
             match entry.file_type() {
-                // Not through a link: it may lead back here.
                 Ok(kind) if kind.is_dir() => folders.push(path),
-                Ok(_) if path.is_file() => found.push(path),
+                Ok(_) if path.is_file() => found.files.push(path),
+                Ok(kind) if kind.is_symlink() && path.is_dir() => found.left_out += 1,
                 _ => {}
             }
         }
@@ -141,7 +168,14 @@ mod tests {
             fs::write(at(name), "").unwrap();
         }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(folder.path(), at("inner/again")).unwrap();
+        {
+            let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+            // To the parent, to a file, to nothing, and one whose name looks like a file.
+            link(folder.path().to_owned(), at("inner/again")).unwrap();
+            link(at("inner"), at("folder.pdf")).unwrap();
+            link(at("inner/z.png"), at("zz.png")).unwrap();
+            link(at("nothing"), at("nothing.pdf")).unwrap();
+        }
 
         let given = [at("missing.pdf"), folder.path().to_owned()];
         let found = files_in(&given, &|| false);
@@ -152,11 +186,19 @@ mod tests {
             "page 2.pdf",
             "page 002b.pdf",
             "Page 10.pdf",
+            #[cfg(unix)]
+            "zz.png",
         ]
         .iter()
         .map(|name| at(name))
         .collect();
-        assert_eq!(found, names);
-        assert!(files_in(&given[1..], &|| true).is_empty());
+        assert_eq!(found.files, names);
+        assert_eq!(found.left_out, if cfg!(unix) { 2 } else { 0 });
+        assert_eq!(files_in(&given[1..], &|| true), Found::default());
+
+        let given = vec![at("page 2.pdf"), at("inner"), at("missing.pdf")];
+        let found = only_files(given, &|| false);
+        assert_eq!(found.files, [at("page 2.pdf"), at("missing.pdf")]);
+        assert_eq!(found.left_out, 1);
     }
 }

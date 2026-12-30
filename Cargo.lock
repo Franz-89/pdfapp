@@ -829,6 +829,7 @@ dependencies = [
  "pdfapp-core",
  "pdfapp-testkit",
  "png",
+ "rustix",
  "tempfile",
  "unicode-normalization",
 ]

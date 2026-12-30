@@ -33,11 +33,13 @@ pub use cells::{Cut, Destination, FileView, PageTile, PageView};
 pub use stages::Stage;
 
 use crate::background::{Background, Outbox, Urgency, Wake};
+use crate::catalogue::Kinds;
 use crate::changes::{Changes, DeskEvent};
 use crate::history::History;
 use crate::item::{FileId, Item, Opened, Stamp, guarded};
 use crate::options::OptionsForm;
 use crate::pages::PageChooser;
+use crate::photos;
 use crate::preferences::Preferences;
 use crate::previews::{Drawable, PreviewRequest, Previews};
 use crate::service::Service;
@@ -317,6 +319,17 @@ impl Desk {
 
     // ------------------------------------------------------------------------- the files known
 
+    fn kinds(&self) -> Kinds {
+        Kinds {
+            has_photos: self.service.photos().is_some(),
+        }
+    }
+
+    /// Whether a tool takes a file, judging by its name.
+    fn is_taken_by(&self, tool: &ToolSpec, id: FileId) -> bool {
+        self.kinds().are_taken_by(tool, &self.items[&id].path)
+    }
+
     fn new_item(&mut self, item: Item) -> FileId {
         self.next_file += 1;
         let id = FileId(self.next_file);
@@ -463,7 +476,7 @@ impl Desk {
                 Urgency::Urgent,
                 move |service| {
                     let is_wanted = !is_given_up.load(std::sync::atomic::Ordering::Relaxed);
-                    let draw = || service.render(&input, request.page, request.pixels);
+                    let draw = || photos::render(service, &input, request.page, request.pixels);
                     is_wanted.then(|| guarded(draw).map_err(drop))
                 },
                 move |desk, answer| {

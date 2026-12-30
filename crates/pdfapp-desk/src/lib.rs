@@ -1,7 +1,7 @@
 //! What the app is doing, without any interface: the files on the desk, the tool chosen, its
-//! options, the pages one by one, the previews, the job and its results. The apps for Windows
-//! and Linux draw what is here and pass on what the person does, so that no rule is written
-//! twice.
+//! options, the pages one by one, the previews, the job and its results. The apps for Mac,
+//! Windows and Linux draw what is here and pass on what the person does, so that no rule is
+//! written twice.
 //!
 //! # How an app uses it
 //!
@@ -88,6 +88,7 @@ mod item;
 mod layout;
 mod options;
 mod pages;
+mod photos;
 mod preferences;
 mod previews;
 mod private;
@@ -107,6 +108,7 @@ pub use item::{FileId, FileState};
 pub use layout::{Gap, PageLayout, Place, gap};
 pub use options::{ChoiceView, OptionView, OptionsForm};
 pub use pages::{GridPage, PageChange, PageChooser, PageEditor, PageEdits, PageId, PageSelection};
+pub use photos::PhotoConverter;
 pub use preferences::Preferences;
 pub use previews::{PreviewRequest, preview_pixels};
 pub use private::remove_temporary_files;

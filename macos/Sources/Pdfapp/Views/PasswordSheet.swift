@@ -1,4 +1,5 @@
 import AppKit
+import PdfappCore
 
 /// Asks for the password of a protected file, and stays until it is right or the person gives up.
 @MainActor
@@ -9,24 +10,27 @@ final class PasswordSheet: NSObject {
     private let open: NSButton
     private let cancel: NSButton
     private let spinner = NSProgressIndicator()
-    private let item: DocumentItem
+    /// The number of the file asked about.
+    let file: UInt32
     private let workspace: Workspace
-    private var done: ((Bool) -> Void)?
+    private var onEnd: (() -> Void)?
 
+    /// Shows the question. `onEnd` is called when it goes away, whatever the answer.
     static func ask(
-        for item: DocumentItem, in workspace: Workspace, over parent: NSWindow, then done: @escaping (Bool) -> Void
-    ) {
-        let sheet = PasswordSheet(item, workspace)
-        sheet.done = done
+        for file: DeskFile, in workspace: Workspace, over parent: NSWindow, onEnd: @escaping () -> Void
+    ) -> PasswordSheet {
+        let sheet = PasswordSheet(file, workspace)
+        sheet.onEnd = onEnd
         parent.beginSheet(sheet.window) { _ in
             // Keeps the sheet alive while it is on screen.
             withExtendedLifetime(sheet) {}
         }
         sheet.window.makeFirstResponder(sheet.field.input)
+        return sheet
     }
 
-    private init(_ item: DocumentItem, _ workspace: Workspace) {
-        self.item = item
+    private init(_ file: DeskFile, _ workspace: Workspace) {
+        self.file = file.id
         self.workspace = workspace
         window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         open = NSButton(title: text("app.password.open"), target: nil, action: nil)
@@ -40,7 +44,7 @@ final class PasswordSheet: NSObject {
         }
 
         let icon = symbolView("lock.fill", size: 26, weight: .medium, color: .controlAccentColor)
-        let title = Label(text("app.password.title", item.name), font: .systemFont(ofSize: 14, weight: .semibold), lines: 3)
+        let title = Label(text("app.password.title", file.displayName), font: .systemFont(ofSize: 14, weight: .semibold), lines: 3)
         let detail = Label(text("app.password.detail"), color: .secondaryLabelColor)
         problem.isHidden = true
         spinner.style = .spinning
@@ -50,7 +54,7 @@ final class PasswordSheet: NSObject {
         open.isEnabled = false
         cancel.keyEquivalent = "\u{1b}"
         open.onAction { [weak self] in self?.tryPassword() }
-        cancel.onAction { [weak self] in self?.close(false) }
+        cancel.onAction { [weak self] in self?.giveUp() }
 
         let words = NSStackView.vertical([], spacing: 6)
         words.addFullWidth(title)
@@ -91,22 +95,29 @@ final class PasswordSheet: NSObject {
         guard !password.isEmpty else { return }
         open.isEnabled = false
         spinner.startAnimation(nil)
-        workspace.unlock(item, with: password) { [weak self] isRight in
-            guard let self else { return }
-            self.spinner.stopAnimation(nil)
-            if isRight { return self.close(true) }
-            self.problem.isHidden = false
-            self.open.isEnabled = true
-            self.window.setContentSize(self.window.contentView?.fittingSize ?? self.window.frame.size)
-            self.window.makeFirstResponder(self.field.input)
-            announce(self.problem.stringValue)
-        }
+        workspace.act { $0.unlock(file: file, password: password) }
     }
 
-    private func close(_ isUnlocked: Bool) {
-        guard let done else { return }
-        self.done = nil
+    /// The desk has tried the password. When it is not right the question stays.
+    func answered(_ isRight: Bool) {
+        spinner.stopAnimation(nil)
+        if isRight { return leave() }
+        problem.isHidden = false
+        open.isEnabled = true
+        window.setContentSize(window.contentView?.fittingSize ?? window.frame.size)
+        window.makeFirstResponder(field.input)
+        announce(problem.stringValue)
+    }
+
+    private func giveUp() {
+        leave()
+        workspace.act { $0.giveUpPassword() }
+    }
+
+    func leave() {
+        guard let onEnd else { return }
+        self.onEnd = nil
         window.sheetParent?.endSheet(window)
-        done(isUnlocked)
+        onEnd()
     }
 }

@@ -1,36 +1,32 @@
 import AppKit
-import ImageIO
 import PdfappCore
-import UniformTypeIdentifiers
 import XCTest
 
 @testable import Pdfapp
 
 @MainActor
-final class PageGridTests: XCTestCase {
+final class PageGridTests: DeskTestCase {
     private var controller: MainWindowController!
-    private var service: FakeService!
     private var workspace: Workspace { controller.workspace }
+    /// The one of the window, unless something is being typed: see `testAFieldHasItsOwnUndo`.
+    private var undo: UndoManager { workspace.undo }
 
-    override func setUp() async throws { UserDefaults.standard.removeObject(forKey: "page-width") }
-
-    override func tearDown() async throws { controller = nil }
-
-    private func open(_ id: String, _ pages: [String: Int], executor: Executor = ImmediateExecutor()) throws {
-        service = FakeService()
-        for (name, count) in pages { service.documents[name] = FakeService.document(pages: count) }
-        let workspace = try makeWorkspace(service, executor: executor)
-        controller = MainWindowController(
-            workspace: workspace, thumbnails: Thumbnails(service: service, executor: executor))
-        workspace.add(pages.keys.sorted().map { URL(fileURLWithPath: "/files/\($0)") })
-        while workspace.isChecking { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        workspace.choose(try tool(id))
-        controller.window?.layoutIfNeeded()
+    override func setUp() async throws {
+        try await super.setUp()
+        UserDefaults.standard.removeObject(forKey: "page-width")
     }
 
-    private func descendants<T: NSView>(_ view: NSView?, of type: T.Type) -> [T] {
-        guard let view else { return [] }
-        return view.subviews.flatMap { [$0 as? T].compactMap { $0 } + descendants($0, of: type) }
+    override func tearDown() async throws {
+        controller = nil
+        try await super.tearDown()
+    }
+
+    private func open(_ id: String, _ pages: [String: Int]) throws {
+        controller = makeWindow()
+        add(try pages.keys.sorted().map { try pdf($0, pages: pages[$0]!) }, to: workspace)
+        workspace.choose(id)
+        settle()
+        controller.window?.layoutIfNeeded()
     }
 
     private func grid() throws -> DeskCollectionView {
@@ -53,12 +49,22 @@ final class PageGridTests: XCTestCase {
         }
     }
 
-    /// `a1 b2>`: the first page of the first file, the second of the second turned to the right.
+    /// `a1 b2>`: the first page of a.pdf, the second of b.pdf turned to the right.
     private func order() -> String {
-        let turns = [0: "", 90: ">", 180: "v", 270: "<"]
-        return (workspace.pageEditor?.pages ?? []).map { page in
-            "\("abcd".map(String.init)[page.source])\(page.page + 1)\(turns[page.rotation]!)"
+        let turns: [UInt16: String] = [0: "", 90: ">", 180: "v", 270: "<"]
+        return pages.map { page in
+            let file = workspace.desk.file(id: page.tile.file)?.name.prefix(1) ?? "?"
+            return "\(file)\(page.tile.page + 1)\(turns[page.angle]!)"
         }.joined(separator: " ")
+    }
+
+    private var pages: [DeskPage] {
+        workspace.desk.pageTiles().indices.compactMap { workspace.desk.page(index: UInt32($0)) }
+    }
+
+    private func move(_ places: [Int], to position: Int) {
+        let tiles = workspace.desk.pageTiles()
+        _ = workspace.act { $0.movePages(ids: places.map { tiles[$0].id }, position: UInt32(position)) }
     }
 
     private func selected() throws -> [Int] { try grid().selectionIndexPaths.map { $0.item + 1 }.sorted() }
@@ -86,7 +92,7 @@ final class PageGridTests: XCTestCase {
         try press(NSEndFunctionKey, .shift)
         XCTAssertEqual(try selected(), [1, 2, 3, 4, 5, 6])
 
-        let undo = try XCTUnwrap(controller.window?.undoManager)
+        XCTAssertTrue(controller.window?.undoManager === undo)
         XCTAssertEqual(undo.undoActionName, text("app.pages.delete"))
         for expected in [
             "a1 a4 a5 a2> a3> a2> a3> a6", "a1 a4 a5 a2> a3> a6", "a1 a4 a5 a2 a3 a6", "a1 a4 a2 a3 a5 a6",
@@ -105,7 +111,6 @@ final class PageGridTests: XCTestCase {
         try grid().selectionIndexPaths = Set([2, 3, 6].map { IndexPath(item: $0, section: 0) })
         controller.delete(nil)
         XCTAssertEqual(order(), "a1 a2 a5 a6 a8")
-        let undo = try XCTUnwrap(controller.window?.undoManager)
         undo.undo()
         XCTAssertEqual(try selected(), [3, 4, 7])
         controller.moveEarlier(nil)
@@ -125,7 +130,7 @@ final class PageGridTests: XCTestCase {
         guard let cell = grid.accessibilityFocusedUIElement as? PageCellView else { return nil }
         let page = try XCTUnwrap(cell.content)
         XCTAssertTrue(cell.isDescendant(of: grid))
-        return "\(page.number): page \(page.key.page + 1)"
+        return "\(page.page.number): page \(page.page.tile.page + 1)"
     }
 
     private func act(_ place: Int, _ name: String) throws {
@@ -144,7 +149,7 @@ final class PageGridTests: XCTestCase {
         XCTAssertEqual(try spoken(), "6: page 5")
         try act(6, "app.pages.delete")
         XCTAssertEqual(try spoken(), "6: page 7", "the neighbour that takes its place")
-        controller.window?.undoManager?.undo()
+        undo.undo()
         XCTAssertEqual(try spoken(), "6: page 5")
         try press(NSRightArrowFunctionKey)
         XCTAssertEqual(try spoken(), "7: page 7")
@@ -164,7 +169,6 @@ final class PageGridTests: XCTestCase {
         controller.window?.makeFirstResponder(try grid())
         try act(5, "app.pages.duplicate")
         XCTAssertEqual(try spoken(), "6: page 5")
-        let undo = try XCTUnwrap(controller.window?.undoManager)
         undo.undo()
         XCTAssertEqual(try selected(), [])
         XCTAssertEqual(try spoken(), "6: page 6", "the copy is gone: what has taken its place")
@@ -190,7 +194,7 @@ final class PageGridTests: XCTestCase {
     func testTheJobGetsThePagesAndOnlyTheFilesTheyComeFrom() throws {
         try open("organize", ["a.pdf": 2, "b.pdf": 2, "c.pdf": 1])
         XCTAssertEqual(order(), "a1 a2 b1 b2 c1")
-        XCTAssertTrue(workspace.canRun, "several files in one are already something new")
+        XCTAssertTrue(workspace.desk.canRun(), "several files in one are already something new")
         try press(NSRightArrowFunctionKey)
         try press(NSRightArrowFunctionKey, .shift)
         try press(NSDeleteCharacter)
@@ -198,147 +202,167 @@ final class PageGridTests: XCTestCase {
         XCTAssertEqual(order(), "b1< b2 c1")
         XCTAssertEqual(controller.window?.title, counted("app.files", 2))
         controller.start(nil)
-        let request = try XCTUnwrap(service.request)
-        XCTAssertEqual(request.files.map(\.path), ["/files/b.pdf", "/files/c.pdf"])
-        XCTAssertEqual(
-            request.options,
-            [
-                NamedValue(
-                    key: "pages",
-                    value: .pages(pages: [
-                        PageRef(source: 0, page: 0, rotate: 270), PageRef(source: 0, page: 1, rotate: 0),
-                        PageRef(source: 1, page: 0, rotate: 0),
-                    ]))
-            ])
 
         // During the job nothing changes, not even with undo.
-        controller.window?.undoManager?.undo()
+        XCTAssertEqual(workspace.stage, .running)
+        XCTAssertFalse(undo.canUndo)
+        undo.undo()
         try press(NSDeleteCharacter)
         XCTAssertEqual(order(), "b1< b2 c1")
-        service.listener?.fileDone(outcome: outcome("/files/b.pdf", ["/files/b-organized.pdf"]))
-        service.listener?.finished(cancelled: false)
-        XCTAssertEqual(workspace.stage, .results)
+        settle { workspace.stage == .results }
+        // Its name is that of the first file used, and its pages those of the grid.
+        let made = try XCTUnwrap(workspace.desk.summary()?.created)
+        XCTAssertEqual(made.map { URL(fileURLWithPath: $0).lastPathComponent }, ["b-organized.pdf"])
+        let document = try XCTUnwrap(CGPDFDocument(URL(fileURLWithPath: made[0]) as CFURL))
+        XCTAssertEqual((1...document.numberOfPages).map { document.page(at: $0)?.rotationAngle }, [270, 0, 0])
 
         // Going back finds the pages as they were, with their undo.
         workspace.goBack()
         XCTAssertEqual(order(), "b1< b2 c1")
-        controller.window?.undoManager?.undo()
+        undo.undo()
         XCTAssertEqual(order(), "b1 b2 c1")
     }
 
     func testWithoutChangesThereIsNothingToSave() throws {
         try open("organize", ["a.pdf": 2])
-        XCTAssertFalse(workspace.canRun)
-        XCTAssertEqual(workspace.whatIsMissing, text("app.pages.unchanged"))
+        XCTAssertFalse(workspace.desk.canRun())
+        XCTAssertEqual(workspace.desk.needs(), text("app.pages.unchanged"))
         controller.window?.layoutIfNeeded()
         try grid().selectAll(nil)
         controller.rotatePagesRight(nil)
-        XCTAssertTrue(workspace.canRun)
+        XCTAssertTrue(workspace.desk.canRun())
         controller.delete(nil)
-        XCTAssertEqual(workspace.whatIsMissing, text("app.pages.none"))
-        XCTAssertFalse(workspace.canRun)
-        controller.window?.undoManager?.undo()
+        XCTAssertEqual(workspace.desk.needs(), text("app.pages.none"))
+        XCTAssertFalse(workspace.desk.canRun())
+        undo.undo()
         controller.resetPages(nil)
         XCTAssertEqual(order(), "a1 a2")
-        controller.window?.undoManager?.undo()
+        undo.undo()
         XCTAssertEqual(order(), "a1> a2>")
     }
 
     func testPagesOfAnotherFileGoWhereAsked() throws {
         try open("organize", ["a.pdf": 3])
-        service.documents["new.pdf"] = FakeService.document(pages: 2)
-        workspace.add(files("new.pdf", "notes.txt"), at: 1)
-        XCTAssertEqual(order(), "a1 b1 b2 a2 a3")
+        let new = [try pdf("new.pdf", pages: 2), folder.appendingPathComponent("notes.txt")]
+        add(new, to: workspace, at: 1)
+        XCTAssertEqual(order(), "a1 n1 n2 a2 a3")
         XCTAssertEqual(try selected(), [2, 3])
         XCTAssertEqual(workspace.files.count, 1, "the file is not one of those on the desk")
         let grid = try grid()
         let label = (grid.item(at: 1) as? PageCell)?.pageView.accessibilityLabel() ?? ""
         XCTAssertTrue(label.contains(text("app.pages.origin", "1", "new.pdf")), label)
-        controller.window?.undoManager?.undo()
+        undo.undo()
         XCTAssertEqual(order(), "a1 a2 a3")
-        XCTAssertEqual(workspace.pageEditor?.request.files.count, 1)
+    }
+
+    /// Answers the question for a password that is on screen, or gives it up.
+    private func answer(_ password: String?) throws {
+        let sheet = try XCTUnwrap(controller.window?.attachedSheet)
+        let buttons = descendants(sheet.contentView, of: NSButton.self)
+        func press(_ title: String) throws {
+            try XCTUnwrap(buttons.first { $0.title == text(title) }).performClick(nil)
+        }
+        if let password {
+            let field = try XCTUnwrap(descendants(sheet.contentView, of: SecretField.self).first)
+            field.string = password
+            field.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+            try press("app.password.open")
+        } else {
+            try press("app.action.cancel")
+        }
+        settle()
+    }
+
+    private func asked() -> String? {
+        let words = descendants(controller.window?.attachedSheet?.contentView, of: Label.self)
+        return words.map(\.stringValue).first { $0.contains(".pdf") }
     }
 
     func testAProtectedFileIsAskedForItsPassword() throws {
         try open("organize", ["a.pdf": 1])
-        service.passwords["b.pdf"] = "secret"
-        service.broken = ["c.pdf"]
-        var asked: [String] = []
+        controller.window?.orderFrontRegardless()
+        defer { controller.window?.orderOut(nil) }
+        let b = try pdf("b.pdf", password: "secret")
+        let c = folder.appendingPathComponent("c.pdf")
+        try Data("broken".utf8).write(to: c)
         var told: [String] = []
         workspace.onSkipped = { told.append($0) }
-        workspace.onLocked = { [workspace] item, done in
-            asked.append(item.name)
-            workspace.unlock(item, with: "secret", then: done)
-        }
-        workspace.add(files("b.pdf", "c.pdf"))
+        add([b, c], to: workspace)
+        XCTAssertEqual(asked(), text("app.password.title", "b.pdf"))
+        try answer("wrong")
+        XCTAssertNotNil(asked(), "the question stays")
+        XCTAssertEqual(order(), "a1")
+        try answer("secret")
+        XCTAssertNil(asked())
         XCTAssertEqual(order(), "a1 b1")
-        XCTAssertEqual(asked, ["b.pdf"])
         XCTAssertTrue(told.first?.contains("c.pdf") ?? false)
-        XCTAssertEqual(workspace.pageEditor?.request.files.last?.password, "secret")
-        workspace.onLocked = { _, done in done(false) }
-        workspace.add(files("b.pdf"))
+        add([b], to: workspace)
+        try answer(nil)
+        XCTAssertNil(asked())
         XCTAssertEqual(order(), "a1 b1")
-        XCTAssertFalse(workspace.isInserting)
+        XCTAssertFalse(workspace.desk.isAdding())
+    }
+
+    /// A question that finds another sheet waits for it to go.
+    func testAQuestionWaitsForAnotherSheet() throws {
+        try open("organize", ["a.pdf": 1])
+        let window = try XCTUnwrap(controller.window)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let other = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        other.isReleasedWhenClosed = false
+        window.beginSheet(other)
+        add([try pdf("b.pdf", password: "secret")], to: workspace)
+        XCTAssertTrue(window.attachedSheet === other)
+        window.endSheet(other)
+        settle { asked() != nil }
+        // The file goes, and its question with it.
+        workspace.goBack()
+        XCTAssertNil(asked())
+        XCTAssertNil(workspace.desk.passwordAskedFor())
     }
 
     func testAnotherToolSeesThePagesInTheirOwnOrder() throws {
         for id in ["extract", "rotate", "split"] {
             try open("organize", ["a.pdf": 6])
-            workspace.pageEditor?.move([4], to: 0)
+            move([4], to: 0)
             XCTAssertEqual(order(), "a5 a1 a2 a3 a4 a6")
-            workspace.choose(try tool(id))
+            workspace.choose(id)
             let grid = try grid()
             for place in 0..<6 {
                 let shown = (grid.item(at: place) as? PageCell)?.pageView.content
-                XCTAssertEqual(shown?.key.page, place, "\(id): what is seen at place \(place + 1)")
+                XCTAssertEqual(shown?.page.tile.page, UInt32(place), "\(id): what is seen at place \(place + 1)")
             }
             try select([1])
             XCTAssertEqual(try field().stringValue, "1", id)
 
             // And back: the document is still as it was left.
-            workspace.choose(try tool("organize"))
+            workspace.choose("organize")
             XCTAssertEqual(order(), "a5 a1 a2 a3 a4 a6")
-            XCTAssertEqual((try self.grid().item(at: 0) as? PageCell)?.pageView.content?.key.page, 4)
+            XCTAssertEqual((try self.grid().item(at: 0) as? PageCell)?.pageView.content?.page.tile.page, 4)
         }
     }
 
-    func testFilesAddedWhileOthersAreBeingOpenedWait() throws {
-        try open("organize", ["a.pdf": 3])
-        service.passwords["locked.pdf"] = "secret"
-        service.documents["b.pdf"] = FakeService.document(pages: 2)
-        var answer: (@MainActor (Bool) -> Void)?
-        workspace.onLocked = { answer = $1 }
-        workspace.add(files("locked.pdf"), at: 1)
-        XCTAssertTrue(workspace.isInserting)
-        // Meanwhile: more files, before the third page, which then moves.
-        workspace.add(files("b.pdf"), at: 2)
-        workspace.add(files("c.pdf"))
-        workspace.pageEditor?.move([2], to: 0)
-        XCTAssertEqual(order(), "a3 a1 a2")
-        let item = try XCTUnwrap(answer)
-        item(false)
-        XCTAssertEqual(order(), "b1 b2 a3 a1 a2 c1")
-        XCTAssertFalse(workspace.isInserting)
-    }
-
-    func testThePasswordOfAnInsertedFileGoesWithTheDocument() throws {
-        try open("organize", ["a.pdf": 2])
-        service.passwords["b.pdf"] = "secret"
-        workspace.onLocked = { [workspace] item, done in workspace.unlock(item, with: "secret", then: done) }
-        workspace.add(files("b.pdf"))
-        weak var editor: PageEditor?
-        let inserted = try autoreleasepool {
-            editor = workspace.pageEditor
-            return try XCTUnwrap(editor?.sources.last)
+    /// Nothing keeps the files of a window that has closed.
+    func testAWindowThatClosesLetsEverythingGo() throws {
+        weak var closed: Workspace?
+        weak var window: MainWindowController?
+        try autoreleasepool {
+            try open("organize", ["a.pdf": 2])
+            closed = workspace
+            window = controller
+            controller.window?.close()
+            controller = nil
         }
-        XCTAssertEqual(inserted.password, "secret")
-        workspace.goBack()
-        XCTAssertNotNil(inserted.password, "the document is only put aside")
-        autoreleasepool { workspace.remove(Set(workspace.files.map(\.id))) }
-        XCTAssertNil(inserted.password)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertNil(editor, "nothing keeps the document")
-        XCTAssertTrue(service.released.contains("/files/b.pdf"))
+        settle()
+        // AppKit lets go of a window some turns later.
+        for _ in 0..<200 where window != nil || closed != nil {
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        }
+        XCTAssertNil(window)
+        XCTAssertNil(closed)
     }
 
     // MARK: Dragging
@@ -409,12 +433,13 @@ final class PageGridTests: XCTestCase {
         try open("organize", ["a.pdf": 3])
         let grid = try grid()
         let layout = try XCTUnwrap(grid.collectionViewLayout as? DeskLayout)
-        let drag = FakeDrag(files("b.pdf"), number: 5)
+        let drag = FakeDrag(try pdfs("b.pdf"), number: 5)
         drag.draggingLocation = grid.convert(
             NSPoint(x: layout.grid.frame(2).minX + 3, y: layout.grid.frame(2).midY), to: nil)
         XCTAssertEqual(grid.draggingEntered(drag), .copy)
         XCTAssertEqual(grid.draggingUpdated(drag), .copy)
         XCTAssertTrue(grid.performDragOperation(drag))
+        settle()
         XCTAssertEqual(order(), "a1 a2 b1 a3")
     }
 
@@ -429,7 +454,7 @@ final class PageGridTests: XCTestCase {
                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 20, height: 30))
-        cell.pageView.received(try XCTUnwrap(context.makeImage()))
+        cell.pageView.sheet.received(try XCTUnwrap(context.makeImage()))
         cell.pageView.layoutSubtreeIfNeeded()
         let picture = try XCTUnwrap(cell.draggingImageComponents.first?.contents as? NSImage)
         let bitmap = try XCTUnwrap(picture.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
@@ -450,7 +475,7 @@ final class PageGridTests: XCTestCase {
 
     private func row() throws -> OptionRow {
         let rows = descendants(controller.window?.contentView, of: OptionRow.self)
-        return try XCTUnwrap(rows.first { if case .pageRange = $0.option.kind { true } else { false } })
+        return try XCTUnwrap(rows.first { ["pages", "ranges"].contains($0.key) })
     }
 
     private func field() throws -> NSTextField {
@@ -471,7 +496,7 @@ final class PageGridTests: XCTestCase {
             field.stringValue = "4, 70"
             row.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
             XCTAssertEqual(try selected(), [], id)
-            XCTAssertFalse(workspace.canRun)
+            XCTAssertFalse(workspace.desk.canRun())
         }
     }
 
@@ -496,25 +521,24 @@ final class PageGridTests: XCTestCase {
         XCTAssertEqual(try angles(), [90, 90, 90], "no pages means all")
         try select([2])
         XCTAssertEqual(try angles(), [0, 90, 0])
-        workspace.form?.set("pages", .text(text: "9-"))
+        workspace.type("pages", "9-")
         XCTAssertEqual(try angles(), [0, 0, 0], "a mistake is not all the pages")
     }
 
     func testCutsAreShownAndMade() throws {
         try open("split", ["a.pdf": 6])
-        let chooser = try XCTUnwrap(workspace.pageChooser)
-        func cuts() -> [Int] { (0..<6).filter(chooser.selection.isCut).map { $0 + 1 } }
+        func cuts() -> [UInt32] { pages.filter { $0.cut?.isMade == true }.map(\.number) }
         let cell = try XCTUnwrap(try grid().item(at: 3) as? PageCell)
-        cell.pageView.content?.cut?.toggle()
+        cell.pageView.content?.toggleCut()
         XCTAssertEqual(try field().stringValue, "1-3, 4-6")
         XCTAssertEqual(cuts(), [4])
-        XCTAssertEqual(cell.pageView.content?.detail, text("app.pages.part", "2"))
+        XCTAssertEqual(cell.pageView.content?.page.detail, text("app.pages.part", "2"))
         try select([5])
         controller.dividePages(nil)
         XCTAssertEqual(try field().stringValue, "1-3, 4, 5, 6")
 
-        workspace.form?.set("mode", .text(text: "every"))
-        workspace.form?.set("every", .number(number: 4))
+        workspace.choose("every", for: "mode")
+        workspace.type("every", "4")
         XCTAssertEqual(cuts(), [5])
         XCTAssertEqual(try selected(), [1, 2, 3, 4, 5, 6])
     }
@@ -528,50 +552,49 @@ final class PageGridTests: XCTestCase {
     func testUndoTakesBackTheChoiceAndNeverTheFile() throws {
         for id in ["rotate", "extract", "split"] {
             try open(id, ["a.pdf": 8])
-            let undo = try XCTUnwrap(controller.window?.undoManager)
             undo.undo()
             XCTAssertEqual(workspace.files.count, 1, "nothing is chosen yet: \(id)")
             try type("5, 1")
             try type("5, 1-2")
             try select([7])
             XCTAssertEqual(try field().stringValue, "7", id)
-            workspace.currentUndo.undo()
+            undo.undo()
             // As it was written, and not in order.
             XCTAssertEqual(try field().stringValue, "5, 1-2", id)
             XCTAssertEqual(try selected(), [1, 2, 5], id)
-            workspace.currentUndo.undo()
+            undo.undo()
             XCTAssertEqual(try field().stringValue, "", "typing is one change: \(id)")
-            workspace.currentUndo.undo()
+            undo.undo()
             XCTAssertEqual(workspace.files.count, 1, id)
-            workspace.currentUndo.redo()
-            workspace.currentUndo.redo()
+            undo.redo()
+            undo.redo()
             XCTAssertEqual(try field().stringValue, "7", id)
             // Typing again after undo is a change of its own.
             try type("3")
-            workspace.currentUndo.undo()
+            undo.undo()
             try type("4")
-            workspace.currentUndo.undo()
+            undo.undo()
             XCTAssertEqual(try field().stringValue, "7", id)
         }
     }
 
     func testCutsComeBackWithUndo() throws {
         try open("split", ["a.pdf": 9])
-        let chooser = try XCTUnwrap(workspace.pageChooser)
+        func toggleCut(before page: UInt32) { workspace.act { _ = $0.toggleCut(page: page) } }
         try type("1-2, 3-9")
-        chooser.toggleCut(before: 5)
-        XCTAssertEqual(workspace.currentUndo.undoActionName, text("app.pages.cut"))
-        chooser.toggleCut(before: 2)
-        XCTAssertEqual(workspace.currentUndo.undoActionName, text("app.pages.join"))
+        toggleCut(before: 5)
+        XCTAssertEqual(undo.undoActionName, text("app.pages.cut"))
+        toggleCut(before: 2)
+        XCTAssertEqual(undo.undoActionName, text("app.pages.join"))
         try select([7])
         controller.dividePages(nil)
         let after = ["", "1-2, 3-9", "1-2, 3-5, 6-9", "1-5, 6-9", "7", try field().stringValue]
         for before in after.dropLast().reversed() {
-            workspace.currentUndo.undo()
+            undo.undo()
             XCTAssertEqual(try field().stringValue, before)
         }
         for next in after.dropFirst() {
-            workspace.currentUndo.redo()
+            undo.redo()
             XCTAssertEqual(try field().stringValue, next)
         }
     }
@@ -580,28 +603,26 @@ final class PageGridTests: XCTestCase {
         try open("split", ["a.pdf": 8])
         try select([1, 2])
         // With "every so many pages" there is nothing to choose, nor to undo.
-        workspace.form?.set("mode", .text(text: "every"))
-        XCTAssertFalse(workspace.currentUndo.canUndo)
-        workspace.currentUndo.undo()
+        workspace.choose("every", for: "mode")
+        XCTAssertFalse(undo.canUndo)
+        undo.undo()
         XCTAssertEqual(workspace.files.count, 1)
-        workspace.form?.set("mode", .text(text: "ranges"))
-        XCTAssertTrue(workspace.currentUndo.canUndo)
+        workspace.choose("ranges", for: "mode")
+        XCTAssertTrue(undo.canUndo)
 
         // The results take the place of the pages, and going back finds them again.
         workspace.start()
-        XCTAssertFalse(workspace.currentUndo.canUndo, "not after the job")
-        service.listener?.fileDone(outcome: outcome("/files/a.pdf", ["/files/a 1.pdf"]))
-        service.listener?.finished(cancelled: false)
-        XCTAssertEqual(workspace.stage, .results)
+        XCTAssertFalse(undo.canUndo, "not after the job")
+        settle { workspace.stage == .results }
         workspace.goBack()
-        workspace.currentUndo.undo()
+        undo.undo()
         XCTAssertEqual(try field().stringValue, "")
 
         // Another tool has nothing of the one before.
         try select([3])
         workspace.goBack()
-        workspace.choose(try tool("extract"))
-        XCTAssertFalse(workspace.currentUndo.canUndo)
+        workspace.choose("extract")
+        XCTAssertFalse(undo.canUndo)
     }
 
     /// One click or one rectangle: the button goes down at the first place and up at the last.
@@ -637,17 +658,17 @@ final class PageGridTests: XCTestCase {
         let beside = NSPoint(x: 8, y: try middle(1).y - 90)
         try pointer([beside, try middle(1), try middle(2), try middle(3)])
         XCTAssertEqual(try field().stringValue, "1-3")
-        workspace.currentUndo.undo()
+        undo.undo()
         XCTAssertEqual(try field().stringValue, "4")
-        workspace.currentUndo.undo()
+        undo.undo()
         XCTAssertEqual(try field().stringValue, "5, 1-2")
     }
 
     func testMoreThanOneFileIsShownOnTheDesk() throws {
         try open("rotate", ["a.pdf": 3])
-        XCTAssertNotNil(workspace.pageChooser)
-        workspace.add(files("b.pdf"))
-        XCTAssertNil(workspace.pageChooser)
+        XCTAssertNotNil(workspace.desk.pageGrid())
+        add(try pdfs("b.pdf"), to: workspace)
+        XCTAssertNil(workspace.desk.pageGrid())
         XCTAssertEqual(descendants(controller.window?.contentView, of: DeskCollectionView.self).filter {
             $0.delegate is PageGridController
         }.count, 0)
@@ -656,9 +677,10 @@ final class PageGridTests: XCTestCase {
     // MARK: Long documents
 
     func testThousandsOfPagesScrollAndChangeQuickly() throws {
-        try open("organize", ["a.pdf": 5000], executor: QueueExecutor())
+        try open("organize", ["a.pdf": 5000])
         let grid = try grid()
         let scroll = try XCTUnwrap(grid.enclosingScrollView)
+        var wanted: Set<PreviewRequest> = []
         var slowest = 0.0
         let start = Date()
         for step in 0..<200 {
@@ -667,151 +689,38 @@ final class PageGridTests: XCTestCase {
             scroll.layoutSubtreeIfNeeded()
             grid.layoutSubtreeIfNeeded()
             slowest = max(slowest, Date().timeIntervalSince(before))
+            wanted.formUnion(workspace.pictures.wanted)
         }
         let each = Date().timeIntervalSince(start) / 200
         let before = Date()
-        workspace.pageEditor?.move([4000, 4001], to: 10)
+        move([4000, 4001], to: 10)
         controller.window?.layoutIfNeeded()
         let change = Date().timeIntervalSince(before)
         print("scrolling 5000 pages: \(each * 1000) ms, slowest \(slowest * 1000) ms; moving two: \(change * 1000) ms")
         XCTAssertLessThan(each, 0.03)
         XCTAssertLessThan(change, 1)
-        XCTAssertLessThan(service.renders, 3000, "the pages that went by are not all drawn")
+        XCTAssertGreaterThan(wanted.count, 1000)
+        // Nothing is kept of what went by: only what is in sight at the end is drawn.
+        var drawn: Set<Workspace.PageOfFile> = []
+        workspace.observe { [workspace] in if $0.contains(.previews) { drawn.formUnion(workspace.drawn) } }
+        settle()
+        XCTAssertGreaterThan(drawn.count, 0)
+        XCTAssertLessThan(drawn.count, 200, "the pages that went by are not all drawn")
     }
 
-    func testPreviewsNoLongerWantedAreGivenUp() {
-        let service = FakeService()
-        let previews = PagePreviews(service: service, executor: ImmediateExecutor())
-        let item = DocumentItem(url: files("a.pdf")[0])
-        let keys = (0..<5).map { PagePreviews.Key(file: item.id, version: 0, page: $0, pixels: 256) }
-        var ready: [Int] = []
-        previews.onReady = { ready.append($0.page) }
-        previews.want(keys.map { ($0, item) })
-        XCTAssertEqual(ready.sorted(), [0, 1, 2, 3, 4])
-        previews.want(keys.map { ($0, item) })
-        XCTAssertEqual(service.renders, 5, "what is there is not drawn again")
-        XCTAssertNotNil(previews.image(PagePreviews.Key(file: item.id, version: 0, page: 2, pixels: 1024)))
-    }
-}
-
-// MARK: Photos
-
-@MainActor
-final class PhotoTests: XCTestCase {
-    /// 60 by 40, red on the left and blue on the right, to be shown turned by `orientation`.
-    private func makeHeic(_ url: URL, orientation: Int) throws {
-        let context = try XCTUnwrap(
-            CGContext(
-                data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpace(name: CGColorSpace.displayP3)!,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 30, height: 40))
-        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 30, y: 0, width: 30, height: 40))
-        let type = UTType.heic.identifier as CFString
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else {
-            throw XCTSkip("this computer cannot write HEIC")
-        }
-        let place: [CFString: Any] = [kCGImagePropertyGPSLatitude: 45.0, kCGImagePropertyGPSLatitudeRef: "N"]
-        CGImageDestinationAddImage(
-            destination, try XCTUnwrap(context.makeImage()),
-            [kCGImagePropertyOrientation: orientation, kCGImagePropertyGPSDictionary: place] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw XCTSkip("this computer cannot write HEIC") }
-    }
-
-    private func leftovers() throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())
-            .filter { $0.hasPrefix("pdfapp-private-\(getpid())-") }
-    }
-
-    func testAPhotoBecomesAJpegThatLooksTheSame() throws {
-        let folder = try temporaryFolder()
-        let photo = folder.appendingPathComponent("IMG è 1.HEIC")
-        try makeHeic(photo, orientation: 6)
-        let out = try temporaryFolder()
-        let jpeg = try Photos.convert(photo, to: out)
-        XCTAssertEqual(jpeg.lastPathComponent, "IMG è 1.jpg")
-
-        let source = try XCTUnwrap(CGImageSourceCreateWithURL(jpeg as CFURL, nil))
-        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
-        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
-        XCTAssertNil(properties[kCGImagePropertyGPSDictionary], "where it was taken stays private")
-        // As it is seen: standing, with the red above.
-        let options = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 60,
-        ] as [CFString: Any]
-        let image = try XCTUnwrap(CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary))
-        XCTAssertEqual([image.width, image.height], [40, 60])
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        let (top, bottom) = (
-            try XCTUnwrap(bitmap.colorAt(x: 20, y: 10)?.usingColorSpace(.sRGB)),
-            try XCTUnwrap(bitmap.colorAt(x: 20, y: 50)?.usingColorSpace(.sRGB))
-        )
-        XCTAssertGreaterThan(top.redComponent, 0.9)
-        XCTAssertLessThan(top.blueComponent, 0.3)
-        XCTAssertGreaterThan(bottom.blueComponent, 0.9)
-    }
-
-    func testTheJobGetsJpegsAndTheResultGoesNextToThePhoto() throws {
-        let folder = try temporaryFolder()
-        let photo = folder.appendingPathComponent("IMG_1.heic")
-        try makeHeic(photo, orientation: 1)
-        let service = FakeService()
-        let workspace = try makeWorkspace(service)
-        workspace.add([photo])
-        XCTAssertEqual(workspace.offeredTools.map(\.id), ["merge", "images-to-pdf"])
-        workspace.choose(try tool("images-to-pdf"))
-        workspace.start()
-        let request = try XCTUnwrap(service.request)
-        let sent = URL(fileURLWithPath: request.files[0].path)
-        XCTAssertEqual(sent.lastPathComponent, "IMG_1.jpg")
-        XCTAssertEqual(request.destination, folder.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sent.path))
-        let private_ = sent.deletingLastPathComponent().deletingLastPathComponent()
-        let permissions = try FileManager.default.attributesOfItem(atPath: private_.path)[.posixPermissions] as? Int
-        XCTAssertEqual(permissions, 0o700)
-
-        // People read the name of the photo, not of the file made from it.
-        service.listener?.fileDone(outcome: outcome(sent.path, failure: someFailure))
-        service.listener?.finished(cancelled: false)
-        XCTAssertEqual(workspace.summary?.problems.map(\.file), ["IMG_1.heic"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: private_.path))
-        XCTAssertEqual(try leftovers(), [])
-    }
-
-    func testAPhotoThatCannotBeReadStopsTheStartAndLeavesNothing() throws {
-        let folder = try temporaryFolder()
-        let (good, bad) = (folder.appendingPathComponent("good.heic"), folder.appendingPathComponent("bad.heic"))
-        try makeHeic(good, orientation: 1)
-        try makeHeic(bad, orientation: 1)
-        let service = FakeService()
-        let workspace = try makeWorkspace(service)
-        workspace.add([good, bad])
-        workspace.choose(try tool("images-to-pdf"))
-        try Data("no".utf8).write(to: bad)
-        workspace.start()
-        XCTAssertNil(service.request)
-        XCTAssertEqual(workspace.stage, .options)
-        XCTAssertTrue(workspace.startFailure?.contains("bad.heic") ?? false)
-        XCTAssertEqual(try leftovers(), [])
-    }
-
-    func testFoldersOfProgramsThatAreGoneAreRemoved() throws {
-        let parent = try temporaryFolder()
-        func make(_ name: String) throws -> URL {
-            let url = parent.appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            return url
-        }
-        // No process has a number this high.
-        let old = try make("pdfapp-private-99999999-x")
-        let running = try make("pdfapp-private-\(getppid())-x")
-        let other = try make("something else")
-        PrivateFolder.sweep(parent)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: running.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+    func testAPageIsTheSameImageUntilItIsDrawnAgain() throws {
+        try open("organize", ["a.pdf": 3])
+        settle()
+        let request = try XCTUnwrap(workspace.pictures.wanted.first)
+        let image = try XCTUnwrap(workspace.pictures.image(request))
+        controller.rotatePagesRight(nil)
+        XCTAssertTrue(workspace.pictures.image(request) === image, "it is not sent to the screen again")
+        XCTAssertEqual(max(image.width, image.height), Int(request.pixels))
+        // While a larger one is not ready, the one there is.
+        let larger = PreviewRequest(file: request.file, page: request.page, pixels: 1536)
+        XCTAssertEqual(workspace.pictures.image(larger).map { max($0.width, $0.height) < 1536 }, true)
+        workspace.pictures.want([larger])
+        settle()
+        XCTAssertEqual(workspace.pictures.image(larger).map { max($0.width, $0.height) }, 1536)
     }
 }

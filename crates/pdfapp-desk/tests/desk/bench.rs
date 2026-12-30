@@ -13,9 +13,12 @@ use pdfapp_core::{
     PdfError, Secret, ToolId, texts,
 };
 use pdfapp_desk::{
-    AdviceKind, Background, Desk, DeskEvent, FileId, FileState, Preferences, RunningJob, Service,
+    AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
+    RunningJob, Service,
 };
 use tempfile::TempDir;
+
+use crate::photos::FakePhotos;
 
 pub type OnEvent = Arc<dyn Fn(JobEvent) + Send + Sync>;
 
@@ -24,6 +27,7 @@ pub type OnEvent = Arc<dyn Fn(JobEvent) + Send + Sync>;
 pub struct FakeService {
     pub says: Mutex<Says>,
     pub is_cancelled: Arc<AtomicBool>,
+    pub photos: Option<FakePhotos>,
 }
 
 #[derive(Default)]
@@ -183,6 +187,10 @@ impl Service for FakeService {
 
     fn release(&self, path: &Path) {
         self.says().released.push(path.to_owned());
+    }
+
+    fn photos(&self) -> Option<&dyn PhotoConverter> {
+        self.photos.as_ref().map(|photos| photos as _)
     }
 }
 
