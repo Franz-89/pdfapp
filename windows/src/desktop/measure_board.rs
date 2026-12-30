@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_desk::editor::{Mark, SheetState};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::measure::{milliseconds, told};
@@ -39,6 +40,12 @@ pub struct MeasuredBoard {
     last: Instant,
     apart: Vec<f64>,
     drawing: Vec<f64>,
+    /// From a movement to the end of its drawing.
+    following: Vec<f64>,
+    /// How many movements have changed nothing since the last drawing.
+    unchanged: usize,
+    /// About the frames that took too long.
+    late: String,
     answers: Vec<f64>,
     sharp: Vec<f64>,
     lines: String,
@@ -48,8 +55,8 @@ pub struct MeasuredBoard {
 enum Stage {
     /// For the document.
     Waiting,
-    /// The tool was chosen.
-    Opening(Instant),
+    /// The tool was chosen; whether its page has been drawn already.
+    Opening(Instant, bool),
     Dragging(Instant),
     /// Made larger, for the time with this number; whether it has been drawn larger already.
     Zooming(usize, Instant, bool),
@@ -68,6 +75,9 @@ impl MeasuredBoard {
             last: now,
             apart: Vec::new(),
             drawing: Vec::new(),
+            following: Vec::new(),
+            unchanged: 0,
+            late: String::new(),
             answers: Vec::new(),
             sharp: Vec::new(),
             lines: String::new(),
@@ -83,6 +93,13 @@ impl MeasuredBoard {
             apart,
         );
         told(&mut self.lines, &format!("{what}, drawing"), drawing);
+        let following = std::mem::take(&mut self.following);
+        told(
+            &mut self.lines,
+            &format!("{what}, from a movement to its drawing"),
+            following,
+        );
+        self.lines.push_str(&std::mem::take(&mut self.late));
     }
 
     fn report(&mut self) {
@@ -142,11 +159,20 @@ impl Shell {
             let since = milliseconds(now - measured.last);
             measured.last = now;
             match stage {
-                Stage::Opening(start) if is_drawn => {
+                Stage::Opening(start, false) if is_drawn => {
                     let time = milliseconds(start.elapsed());
                     let _ = writeln!(measured.lines, "the page is seen: {time:.1} ms");
+                    measured.stage = Stage::Opening(start, true);
                 }
-                Stage::Dragging(_) | Stage::Scrolling(_) => {
+                Stage::Dragging(start) | Stage::Scrolling(start) => {
+                    let unchanged = std::mem::take(&mut measured.unchanged);
+                    if since > 33.4 {
+                        let _ = writeln!(
+                            measured.late,
+                            "  {since:.1} ms after {:.0} ms, with {unchanged} movements that changed nothing",
+                            milliseconds(start.elapsed())
+                        );
+                    }
                     measured.apart.push(since);
                     measured
                         .drawing
@@ -159,7 +185,10 @@ impl Shell {
                 _ => {}
             }
         });
-        self.ask_for_a_frame();
+        // Those ask for the next one by themselves.
+        if !matches!(stage, Stage::Dragging(_) | Stage::Scrolling(_)) {
+            self.ask_for_a_frame();
+        }
     }
 
     fn ask_for_a_frame(&self) {
@@ -167,11 +196,25 @@ impl Shell {
         let _ = unsafe { PostMessageW(Some(self.window()), WM_NEXT_FRAME, WPARAM(0), LPARAM(0)) };
     }
 
-    /// Nothing will be drawn when nothing is different, and it is the drawing that asks for more.
-    fn go_on_if_still(&self) {
-        if !self.wants_all.get() && self.parts_wanted.borrow().is_empty() {
-            self.ask_for_a_frame();
-        }
+    /// Draws what a movement has changed, if it has, and asks for the next one. To wait for the
+    /// drawing would not do: when nothing is different there is none.
+    fn draw_now(&self, begun: Instant) {
+        let frames = |shell: &Shell| {
+            let measured = shell.measured_board.borrow();
+            measured.as_ref().map_or(0, |one| one.apart.len())
+        };
+        let before = frames(self);
+        // SAFETY: a window of ours, of which nothing is borrowed now.
+        let _ = unsafe { UpdateWindow(self.window()) };
+        let is_drawn = frames(self) > before;
+        self.with_board(|measured| {
+            if is_drawn {
+                measured.following.push(milliseconds(begun.elapsed()));
+            } else {
+                measured.unchanged += 1;
+            }
+        });
+        self.ask_for_a_frame();
     }
 
     /// Goes on with the next thing. Returns whether this is what is being measured.
@@ -203,17 +246,18 @@ impl Shell {
                 };
                 if is_known {
                     let now = Instant::now();
-                    self.with_board(|measured| measured.stage = Stage::Opening(now));
+                    self.with_board(|measured| measured.stage = Stage::Opening(now, false));
                     self.tell(Event::Pressed(id));
                 }
                 self.redraw();
                 return true;
             }
-            Stage::Opening(_) if is_drawn => {
+            Stage::Opening(_, true) => {
                 self.add_things();
                 Stage::Dragging(Instant::now())
             }
             Stage::Dragging(start) if start.elapsed() < DRAGGING => {
+                let begun = Instant::now();
                 let turn = start.elapsed().as_secs_f32() * 4.0;
                 // Out of the condition, or the view would still be read while it changes.
                 let place = self.view().board_place();
@@ -221,7 +265,7 @@ impl Shell {
                     let at = point(middle.x + turn.cos() * 160.0, middle.y + turn.sin() * 160.0);
                     self.change(|view| view.pointer_moved(at, NONE));
                 }
-                self.go_on_if_still();
+                self.draw_now(begun);
                 return true;
             }
             Stage::Dragging(_) => {
@@ -241,8 +285,9 @@ impl Shell {
                 }
             }
             Stage::Scrolling(start) if start.elapsed() < SCROLLING => {
+                let begun = Instant::now();
                 self.tell_board(Hand::ScrollTo(0.0, start.elapsed().as_secs_f64() * 1500.0));
-                self.go_on_if_still();
+                self.draw_now(begun);
                 return true;
             }
             Stage::Scrolling(_) => {
@@ -250,7 +295,7 @@ impl Shell {
                 Stage::Done
             }
             // The pictures are on their way.
-            Stage::Opening(_) | Stage::Zooming(..) => {
+            Stage::Opening(..) | Stage::Zooming(..) => {
                 self.redraw();
                 return true;
             }
