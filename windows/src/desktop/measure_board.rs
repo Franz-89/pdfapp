@@ -1,0 +1,305 @@
+//! How quick the editor of the pages is. With `PDFAPP_MEASURE_EDITOR=1` in the environment the
+//! first document is edited by itself: how long until its page is seen, something is dragged over
+//! it for some seconds, it is made larger until it is sharp, and it scrolls. What was measured is
+//! written in the file in `PDFAPP_MEASURE_EDITOR_FILE`, or on the standard error, and the program
+//! ends.
+
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::time::{Duration, Instant};
+
+use pdfapp_desk::editor::{Mark, SheetState};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+use super::measure::{milliseconds, told};
+use super::painter::Times;
+use super::{Shell, WM_NEXT_FRAME};
+use crate::ui::board::Hand;
+use crate::ui::{Event, Held, Point, Seen, point};
+
+const DRAGGING: Duration = Duration::from_secs(5);
+const SCROLLING: Duration = Duration::from_secs(5);
+/// How many things are on the page while one of them is dragged.
+const THINGS: usize = 20;
+const ZOOMS: usize = 6;
+/// Whatever is wrong must not keep the computer busy for ever.
+const PATIENCE: Duration = Duration::from_secs(90);
+const NONE: Held = Held {
+    ctrl: false,
+    shift: false,
+    alt: false,
+};
+
+pub struct MeasuredBoard {
+    file: Option<OsString>,
+    begun: Instant,
+    stage: Stage,
+    last: Instant,
+    apart: Vec<f64>,
+    drawing: Vec<f64>,
+    answers: Vec<f64>,
+    sharp: Vec<f64>,
+    lines: String,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    /// For the document.
+    Waiting,
+    /// The tool was chosen.
+    Opening(Instant),
+    Dragging(Instant),
+    /// Made larger, for the time with this number; whether it has been drawn larger already.
+    Zooming(usize, Instant, bool),
+    Scrolling(Instant),
+    Done,
+}
+
+impl MeasuredBoard {
+    pub fn if_asked() -> Option<MeasuredBoard> {
+        let asked = std::env::var_os("PDFAPP_MEASURE_EDITOR").is_some_and(|value| value == "1");
+        let now = Instant::now();
+        asked.then(|| MeasuredBoard {
+            file: std::env::var_os("PDFAPP_MEASURE_EDITOR_FILE"),
+            begun: now,
+            stage: Stage::Waiting,
+            last: now,
+            apart: Vec::new(),
+            drawing: Vec::new(),
+            answers: Vec::new(),
+            sharp: Vec::new(),
+            lines: String::new(),
+        })
+    }
+
+    fn end_of(&mut self, what: &str) {
+        let apart = std::mem::take(&mut self.apart);
+        let drawing = std::mem::take(&mut self.drawing);
+        told(
+            &mut self.lines,
+            &format!("{what}, from a frame to the next"),
+            apart,
+        );
+        told(&mut self.lines, &format!("{what}, drawing"), drawing);
+    }
+
+    fn report(&mut self) {
+        for (what, times) in [
+            (
+                "larger, until it answers",
+                std::mem::take(&mut self.answers),
+            ),
+            ("larger, until it is sharp", std::mem::take(&mut self.sharp)),
+        ] {
+            told(&mut self.lines, what, times);
+        }
+        let lines = std::mem::take(&mut self.lines);
+        let _ = match &self.file {
+            Some(file) => std::fs::write(file, lines),
+            None => std::io::stderr().write_all(lines.as_bytes()),
+        };
+    }
+}
+
+/// Every page in sight has its picture, with as many pixels as the screen.
+fn is_sharp(seen: &Seen) -> bool {
+    let pixels = seen.frame.screen.pixels;
+    let mut pages = seen.frame.pages.iter();
+    pages.all(|page| {
+        let mut pieces = page.marks.iter().filter_map(|mark| match mark {
+            Mark::Piece(piece) => Some(piece),
+            _ => None,
+        });
+        page.sheet == SheetState::Drawn
+            && pieces.all(|piece| {
+                let (from, to) = (piece.from.size().width, piece.to.size().width * pixels);
+                (from - to).abs() < 1.5
+            })
+    })
+}
+
+impl Shell {
+    fn board_stage(&self) -> Option<Stage> {
+        self.measured_board.borrow().as_ref().map(|one| one.stage)
+    }
+
+    fn with_board(&self, how: impl FnOnce(&mut MeasuredBoard)) {
+        if let Some(measured) = &mut *self.measured_board.borrow_mut() {
+            how(measured);
+        }
+    }
+
+    /// After every drawing.
+    pub(super) fn measure_board(&self, times: Times) {
+        let Some(stage) = self.board_stage() else {
+            return;
+        };
+        let now = Instant::now();
+        let is_drawn = self.view().seen().is_some_and(is_sharp);
+        self.with_board(|measured| {
+            let since = milliseconds(now - measured.last);
+            measured.last = now;
+            match stage {
+                Stage::Opening(start) if is_drawn => {
+                    let time = milliseconds(start.elapsed());
+                    let _ = writeln!(measured.lines, "the page is seen: {time:.1} ms");
+                }
+                Stage::Dragging(_) | Stage::Scrolling(_) => {
+                    measured.apart.push(since);
+                    measured
+                        .drawing
+                        .push(milliseconds(times.asking + times.drawing));
+                }
+                Stage::Zooming(number, start, false) => {
+                    measured.answers.push(milliseconds(start.elapsed()));
+                    measured.stage = Stage::Zooming(number, start, true);
+                }
+                _ => {}
+            }
+        });
+        // SAFETY: a message to a window of ours.
+        let _ = unsafe { PostMessageW(Some(self.window()), WM_NEXT_FRAME, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// Goes on with the next thing. Returns whether this is what is being measured.
+    pub(super) fn next_board_frame(&self) -> bool {
+        let Some(stage) = self.board_stage() else {
+            return false;
+        };
+        let is_late = self
+            .measured_board
+            .borrow()
+            .as_ref()
+            .is_some_and(|measured| measured.begun.elapsed() > PATIENCE);
+        let is_drawn = self.view().seen().is_some_and(is_sharp);
+        let next = match stage {
+            Stage::Done => return true,
+            _ if is_late => {
+                self.with_board(|measured| measured.lines.push_str("it took too long\n"));
+                Stage::Done
+            }
+            Stage::Waiting => {
+                let id = "tool.edit".into();
+                let is_known = {
+                    let view = self.view();
+                    let sheet = |item: &crate::ui::Item| {
+                        let sheet = item.element().and_then(|element| element.as_sheet());
+                        sheet.is_some_and(|sheet| sheet.picture.is_some())
+                    };
+                    view.element(&id).is_some() && view.items().iter().any(sheet)
+                };
+                if is_known {
+                    let now = Instant::now();
+                    self.with_board(|measured| measured.stage = Stage::Opening(now));
+                    self.tell(Event::Pressed(id));
+                }
+                self.redraw();
+                return true;
+            }
+            Stage::Opening(_) if is_drawn => {
+                self.add_things();
+                Stage::Dragging(Instant::now())
+            }
+            Stage::Dragging(start) if start.elapsed() < DRAGGING => {
+                let turn = start.elapsed().as_secs_f32() * 4.0;
+                if let Some(middle) = self.view().board_place().map(|place| place.center()) {
+                    let at = point(middle.x + turn.cos() * 160.0, middle.y + turn.sin() * 160.0);
+                    self.change(|view| view.pointer_moved(at, NONE));
+                }
+                return true;
+            }
+            Stage::Dragging(_) => {
+                self.change(|view| {
+                    view.pointer_cancelled();
+                });
+                self.with_board(|measured| measured.end_of("dragging"));
+                self.zoom_board(0)
+            }
+            Stage::Zooming(number, start, true) if is_drawn => {
+                let time = milliseconds(start.elapsed());
+                self.with_board(|measured| measured.sharp.push(time));
+                if number + 1 < ZOOMS {
+                    self.zoom_board(number + 1)
+                } else {
+                    Stage::Scrolling(Instant::now())
+                }
+            }
+            Stage::Scrolling(start) if start.elapsed() < SCROLLING => {
+                self.tell_board(Hand::ScrollTo(0.0, start.elapsed().as_secs_f64() * 1500.0));
+                return true;
+            }
+            Stage::Scrolling(_) => {
+                self.with_board(|measured| measured.end_of("scrolling"));
+                Stage::Done
+            }
+            // The pictures are on their way.
+            Stage::Opening(_) | Stage::Zooming(..) => {
+                self.redraw();
+                return true;
+            }
+        };
+        self.with_board(|measured| measured.stage = next);
+        if let Stage::Done = next {
+            self.with_board(MeasuredBoard::report);
+            // SAFETY: a message to a window of ours.
+            let _ = unsafe { PostMessageW(Some(self.window()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        self.redraw();
+        true
+    }
+
+    fn tell_board(&self, hand: Hand) {
+        self.change(|view| view.tell(Event::Board(hand)));
+    }
+
+    fn drag_on_board(&self, from: Point, to: Point) {
+        self.change(|view| view.pointer_down(from, NONE));
+        self.change(|view| view.pointer_moved(to, NONE));
+        self.change(|view| view.pointer_up(to, NONE));
+    }
+
+    /// Some shapes on the page, one of which is then taken.
+    fn add_things(&self) {
+        let Some(place) = self.view().board_place() else {
+            return;
+        };
+        let (middle, mut last) = (place.center(), place.center());
+        for number in 0..THINGS {
+            let (column, row) = ((number % 5) as f32, (number / 5) as f32);
+            let from = point(
+                middle.x - 170.0 + column * 60.0,
+                middle.y - 130.0 + row * 60.0,
+            );
+            self.tell(Event::Pressed("editor.tool.ellipse".into()));
+            self.drag_on_board(from, point(from.x + 50.0, from.y + 40.0));
+            last = point(from.x + 25.0, from.y);
+        }
+        self.with_board(|measured| measured.last = Instant::now());
+        self.change(|view| view.pointer_down(last, NONE));
+    }
+
+    /// Larger, and the other times as before.
+    fn zoom_board(&self, number: usize) -> Stage {
+        let start = Instant::now();
+        if let Some(place) = self.view().board_place() {
+            let factor = if number.is_multiple_of(2) {
+                1.6
+            } else {
+                1.0 / 1.6
+            };
+            let middle = pdfapp_page::Point::new(
+                f64::from(place.width / 2.0),
+                f64::from(place.height / 2.0),
+            );
+            self.tell_board(Hand::Pinch {
+                factor,
+                at: middle,
+                x: 0.0,
+                y: 0.0,
+            });
+        }
+        Stage::Zooming(number, start, false)
+    }
+}

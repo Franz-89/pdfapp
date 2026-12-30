@@ -390,6 +390,19 @@ jobs:
           Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/thousand.pdf
           Get-Content pages.txt
 
+      # Something dragged over a page, a page made larger, and how soon it is there.
+      - name: How quick the editor is
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PDFAPP_MEASURE_EDITOR: 1
+          PDFAPP_MEASURE_EDITOR_FILE: editor.txt
+          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
+        run: |
+          Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
+          Get-Content editor.txt
+
       # From the file given to an open window until its first page is on the screen, and the memory.
       - name: The first page and the memory
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

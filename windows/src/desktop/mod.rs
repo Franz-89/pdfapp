@@ -14,6 +14,7 @@ pub mod inbox;
 pub mod instance;
 mod keyboard;
 mod measure;
+mod measure_board;
 mod menu;
 mod messages;
 mod native;
@@ -53,6 +54,7 @@ use crate::ui::{
 use first_page::FirstPage;
 use inbox::Inbox;
 use measure::Measured;
+use measure_board::MeasuredBoard;
 use native::{Natives, Wants};
 use painter::Painter;
 use system::LaunchTime;
@@ -141,6 +143,7 @@ pub struct Shell {
     title: RefCell<String>,
     launch: RefCell<Option<LaunchTime>>,
     measured: RefCell<Option<Measured>>,
+    measured_board: RefCell<Option<MeasuredBoard>>,
     first_page: RefCell<Option<FirstPage>>,
     painted: Cell<bool>,
     has_timer: Cell<bool>,
@@ -218,6 +221,7 @@ impl Shell {
             title: RefCell::new(title.clone()),
             launch: RefCell::new(launch),
             measured: RefCell::new(Measured::if_asked()),
+            measured_board: RefCell::new(MeasuredBoard::if_asked()),
             first_page: RefCell::new(FirstPage::if_asked()),
             painted: Cell::new(false),
             has_timer: Cell::new(false),

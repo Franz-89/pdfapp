@@ -43,6 +43,7 @@ impl Shell {
             return;
         };
         self.measure_drawing(times);
+        self.measure_board(times);
         self.measure_first_page();
         if !self.painted.replace(true)
             && let Some(launch) = self.launch.take()
