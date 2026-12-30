@@ -272,9 +272,11 @@ impl Pieces {
         self.failures.remove(&page);
     }
 
-    /// Another version of the document.
+    /// Another version of the document. The answers still to come are about the one before, and are
+    /// nobody's: nothing waits for them.
     pub fn clear(&mut self) {
         self.want(Vec::new());
+        self.drawing.clear();
         self.ready.clear();
         self.failures.clear();
         self.bytes = 0;
@@ -326,6 +328,11 @@ impl Pieces {
         if sheets.is_empty() {
             self.ready.remove(&layer);
         }
+    }
+
+    /// Something of the content of a page is there, in some size.
+    pub fn has_some(&self, page: u32) -> bool {
+        self.ready.contains_key(&(page, Layer::Page))
     }
 
     pub fn bytes(&self) -> usize {
@@ -602,6 +609,18 @@ mod tests {
         assert!(pieces.done(key, Some(Err(()))));
         assert!(pieces.has_failed(3) && pieces.next().is_none());
         pieces.try_again(3);
+        assert_eq!(draw_all(&mut pieces).len(), 4);
+    }
+
+    /// The answers about the document of before never come here.
+    #[test]
+    fn another_document_does_not_wait_for_the_answers_about_the_one_before() {
+        let mut pieces = Pieces::default();
+        pieces.want(all_of(sheet(0, 1200)));
+        let started: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
+        pieces.clear();
+        assert!(started.iter().all(|(_, query)| query.is_cancelled()));
+        pieces.want(all_of(sheet(0, 1024)));
         assert_eq!(draw_all(&mut pieces).len(), 4);
     }
 

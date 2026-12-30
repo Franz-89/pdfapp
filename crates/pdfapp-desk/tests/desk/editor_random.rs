@@ -119,7 +119,10 @@ fn play(seed: u64) {
             boxes: vec![Rect::new(100.0, 100.0, 300.0, 200.0)],
         }];
     }
-    let mut bench = Bench::on(service, ToolId::Edit, &["a.pdf"]);
+    let mut bench = Bench::with(service);
+    let path = bench.add_real("a.pdf", "one");
+    bench.choose(ToolId::Edit);
+    let logo = crate::editor::image(&bench, "logo.png");
     let screen = Screen {
         width: 1000.0,
         height: 800.0,
@@ -129,8 +132,8 @@ fn play(seed: u64) {
     bench.desk.edit(|editor| editor.set_screen(screen));
     let mut clip: Option<Clip> = None;
     let mut before: Option<Frame> = None;
-    for step in 0..200 {
-        let what = random.below(26);
+    for step in 0..150 {
+        let what = random.below(29);
         let desk = &mut bench.desk;
         let pointer = Pointer {
             at: random.point(),
@@ -178,6 +181,12 @@ fn play(seed: u64) {
                 }
             }
             24 => editor.paste_text(random.one(&WORDS)),
+            26 => {
+                let at = (random.below(2) == 0).then_some(pointer.at);
+                editor.add_images(vec![logo.clone()], at);
+            }
+            27 => editor.open_menu(None).entries.clear(),
+            28 => {}
             _ => editor.go_to(PageKey(random.below(6) as u32)),
         });
         // The input method is told to finish, and answers something.
@@ -189,6 +198,21 @@ fn play(seed: u64) {
                 editor.input_method_finished();
             });
         }
+        if what == 28 && random.below(4) == 0 {
+            // Another program writes the file, with other pages.
+            let pages = 2 + random.below(5);
+            let documents = &mut bench.service.says().documents;
+            documents.insert("a.pdf".into(), document(pages));
+            let length = std::fs::read(&path).unwrap().len();
+            std::fs::write(&path, "x".repeat(length + 1)).unwrap();
+            bench.desk.look_again();
+            if random.below(2) == 0 {
+                bench.desk.accept_new_document();
+            }
+        }
+        if bench.desk.editor().unwrap().is_outdated() && random.below(3) == 0 {
+            bench.desk.accept_new_document();
+        }
         if random.below(3) == 0 {
             bench.background.run_next();
         }
@@ -199,10 +223,13 @@ fn play(seed: u64) {
             bench.desk.start();
             bench.settle();
         } else if bench.desk.stage() == Stage::Running && random.below(4) == 0 {
-            let made = outcome(&at("a.pdf"), &["a-edited.pdf"]);
+            let made = outcome(&path, &["a-edited.pdf"]);
             bench.tell(JobEvent::File(made));
             bench.finish(false);
             check_saved(&bench);
+        }
+        if random.below(12) == 0 {
+            undo_and_redo(&mut bench, &format!("{seed}, step {step}, {what}"));
         }
         check(&bench, &mut before, &format!("{seed}, step {step}, {what}"));
     }
@@ -226,6 +253,33 @@ fn play(seed: u64) {
     assert_eq!(added(&bench), Vec::<String>::new(), "{seed}");
     while editor(&mut bench, Command::Redo) == Some(true) {}
     assert_eq!(added(&bench), last, "{seed}");
+}
+
+/// All the way back and all the way forward again goes through the same documents.
+fn undo_and_redo(bench: &mut Bench, said: &str) {
+    let editor = bench.desk.editor().unwrap();
+    if editor.is_writing() || editor.is_dragging() {
+        return;
+    }
+    let run = |bench: &mut Bench, command| {
+        let answer = bench.desk.edit(|editor| editor.run(command));
+        answer == Some(Answer::Done)
+    };
+    let mut steps = 0;
+    let mut back = vec![added(bench)];
+    while run(bench, Command::Undo) {
+        steps += 1;
+        assert!(steps < 1000, "{said}: undo never ends");
+        back.push(added(bench));
+    }
+    assert_eq!(back.last(), Some(&Vec::new()), "{said}");
+    let mut forward = vec![added(bench)];
+    for _ in 0..steps {
+        assert!(run(bench, Command::Redo), "{said}");
+        forward.push(added(bench));
+    }
+    back.reverse();
+    assert_eq!(back, forward, "{said}");
 }
 
 /// What there is, wherever the window is scrolled.

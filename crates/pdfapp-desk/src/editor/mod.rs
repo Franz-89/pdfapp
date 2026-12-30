@@ -41,7 +41,9 @@
 //! question is `None` again the dialog goes away. An app asks nothing by itself: it calls the command, such
 //! as [`Desk::close`], and waits for [`DeskEvent::CanClose`]. Images still being read count as something to lose.
 //!
-//! [`Desk::has_unsaved_edits`] is only for the mark in the title of the window, such as the dot of the Mac.
+//! The title of the window is [`Desk::title`], as always: here the name of the document and its pages. Ask it
+//! again with [`Changes::EDITOR`]. [`Desk::has_unsaved_edits`] is only for the mark that each system puts
+//! there, such as the dot of the Mac.
 //! Going back to the tools loses nothing and asks nothing.
 //!
 //! # Coordinates
@@ -109,12 +111,14 @@
 //! the keys held, and for a press the clicks as the system counts them. Movements are to be passed on
 //! only while it is pressed; for the shape of the pointer ask [`Editor::cursor`] at any movement. When the
 //! system takes the pointer away, or the window loses the focus: [`Editor::give_up`]. While it is
-//! pressed, at every frame, scroll by [`Editor::drag_scroll`].
+//! pressed, at every frame, scroll by [`Editor::drag_scroll_in`] the time since the last one: it is zero when
+//! there is no need. (It is what [`Editor::drag_scroll`] gives for a screen of 60 frames in a second.)
 //!
 //! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
 //! pointer. For a wheel [`Editor::wheel`] does all of it. A double tap, of two fingers on the Mac and of one
 //! finger elsewhere, is [`Editor::smart_zoom`]. A bar that scrolls has [`View::content`] and
-//! [`View::scroll`].
+//! [`View::scroll`]. While [`View::fit`] is something the pages stay in the middle across: there is no bar below.
+//! Going clearly sideways on a page wider than the window ends the fit.
 //!
 //! - The right button, or a long press of a finger, is [`Editor::open_menu`] with the point, and the key of the
 //!   menus the same without a point: show the entries it gives. [`Editor::press`] is not called.
@@ -222,6 +226,11 @@
 //! - The document changes on the disk: [`Editor::is_outdated`]. Nothing is drawn or saved until the person
 //!   accepts the new one: show [`Editor::outdated_text`] and a button for [`Desk::accept_new_document`]
 //!   (`app.editor.outdated.accept`).
+//! - The new document has fewer pages: what was on those that are gone is still here, it is told, and
+//!   [`Editor::lost_text`] is among the notes of the panel with the button of [`Command::BringBack`], which puts
+//!   it on the last page. Until then it is not saved, and leaving the document asks.
+//! - An image arrives while the person is writing or dragging: it goes on its page, and nothing else changes.
+//!   It is selected only when nothing was touched meanwhile.
 //! - Something is under a form field or an annotation, which every program draws over it: it is told once
 //!   with [`Event::Tell`], and [`ObjectView::is_covered`] says it for as long as it is so.
 //!
@@ -262,6 +271,7 @@
 //! [`Desk::leave_question`]: crate::Desk::leave_question
 //! [`Desk::answer_leaving`]: crate::Desk::answer_leaving
 //! [`Desk::close`]: crate::Desk::close
+//! [`Desk::title`]: crate::Desk::title
 //! [`Changes::QUESTION`]: crate::Changes::QUESTION
 //! [`DeskEvent::CanClose`]: crate::DeskEvent::CanClose
 //! [`Counted`]: pdfapp_page::Counted
@@ -314,6 +324,7 @@ use images::with_only_used;
 pub(crate) use images::{Image, write_private};
 pub(crate) use pieces::simplified;
 pub(crate) use styles::Styles;
+use work::Asked;
 pub(crate) use work::Work;
 
 use crate::FileId;
@@ -410,13 +421,13 @@ enum Merge {
     Style(u8),
 }
 
-/// What the engine has said of the pages. `None` is a question without an answer yet.
+/// What the engine has said of the pages.
 #[derive(Default)]
 struct Known {
-    layers: HashMap<u32, Option<PageLayers>>,
-    texts: HashMap<u32, Option<Arc<PageText>>>,
-    has_asked_above: bool,
-    above: HashMap<u32, Vec<Rect>>,
+    layers: Asked<PageLayers>,
+    texts: Asked<Arc<PageText>>,
+    /// The form fields and annotations of the whole document, as if of its first page.
+    above: Asked<HashMap<u32, Vec<Rect>>>,
 }
 
 /// A document being edited. See the [module](self) for how an app uses it.
@@ -430,6 +441,8 @@ pub struct Editor {
     version: u32,
     pub(crate) stamp: Option<Stamp>,
     is_outdated: bool,
+    /// Grows when the document is opened again: answers about the one before are of no use.
+    edition: u64,
 
     view: View,
     /// The app has said how large the window is.
@@ -452,6 +465,8 @@ pub struct Editor {
     styles: Styles,
     action: Action,
     pointer: Option<Pointer>,
+    /// Since it was pressed it has been away from the edges of the window.
+    has_been_inside: bool,
     writing: Option<Writing>,
     images: Vec<Arc<Image>>,
     /// How many are being read.
@@ -461,6 +476,11 @@ pub struct Editor {
     looks: Looks,
     told_covered: HashSet<ObjectId>,
     warning: Option<String>,
+    /// A new text taken back to nothing, which redo brings back, and how many steps of the history
+    /// were undone at that moment.
+    dropped: Option<(usize, Writing)>,
+    /// Grows with every other selection.
+    selections: u64,
     has_unfinished_input: bool,
     orders: VecDeque<Work>,
     events: Vec<Event>,
@@ -490,6 +510,7 @@ impl Editor {
             version,
             stamp,
             is_outdated: false,
+            edition: 0,
             view: View::new(pages),
             has_screen: false,
             pieces: Pieces::default(),
@@ -507,6 +528,7 @@ impl Editor {
             styles: Styles::default(),
             action: Action::None,
             pointer: None,
+            has_been_inside: false,
             writing: None,
             images: Vec::new(),
             loading: 0,
@@ -514,6 +536,8 @@ impl Editor {
             looks: Looks::default(),
             told_covered: HashSet::new(),
             warning: None,
+            dropped: None,
+            selections: 0,
             has_unfinished_input: false,
             orders: VecDeque::new(),
             events: Vec::new(),
@@ -547,12 +571,43 @@ impl Editor {
 
     /// There is something that no saved file has. The question before losing it is of the desk.
     pub fn is_unsaved(&self) -> bool {
-        self.state.revision != self.saved && !self.state.is_empty() || self.is_writing_something()
+        let is_new = self.state.revision != self.saved && !self.state.is_empty();
+        is_new || self.lost() > 0 || self.is_writing_something()
     }
 
-    /// Nothing has been added: there is nothing to save.
+    /// Nothing has been added to the pages that there are: there is nothing to save.
     pub fn is_empty(&self) -> bool {
-        self.state.is_empty() && !self.is_writing_something()
+        let is_there = self.state.pages().any(|page| self.is_there(page));
+        !is_there && !self.is_writing_something()
+    }
+
+    /// Nothing at all, not even something that undo could bring back.
+    pub(crate) fn has_nothing(&self) -> bool {
+        self.state.is_empty() && self.writing.is_none()
+    }
+
+    fn is_there(&self, page: PageKey) -> bool {
+        (page.0 as usize) < self.page_count()
+    }
+
+    /// How many objects are on pages that the document no longer has.
+    fn lost(&self) -> usize {
+        let pages = self.state.pages().filter(|&page| !self.is_there(page));
+        pages.map(|page| self.state.on(page).len()).sum()
+    }
+
+    /// What to say of the objects on pages that the document no longer has, because it changed on the
+    /// disk: they are not seen and not saved, and [`Command::BringBack`] puts them on the last page.
+    /// It is among the notes of the panel too.
+    pub fn lost_text(&self) -> Option<String> {
+        let lost = self.lost();
+        (lost > 0).then(|| crate::words::counted(self.lang, "app.editor.lost", lost))
+    }
+
+    pub(crate) fn tell_lost(&mut self) {
+        if let Some(words) = self.lost_text() {
+            self.tell(words);
+        }
     }
 
     /// Something is being dragged or drawn: only the frame has to follow.
@@ -630,7 +685,8 @@ impl Editor {
 
     /// The list to save, and the images it uses, in order.
     pub(crate) fn to_save(&self) -> (EditList, Vec<Arc<Image>>) {
-        let objects = self.state.all().map(|object| (**object).clone()).collect();
+        let there = self.state.all().filter(|object| self.is_there(object.page));
+        let objects = there.map(|object| (**object).clone()).collect();
         let (objects, images) = with_only_used(objects, |image| self.image(image).cloned());
         (EditList::new(objects), images)
     }
@@ -654,12 +710,24 @@ impl Editor {
         }
     }
 
-    pub(crate) fn tell_fewer_pages(&mut self) {
-        self.tell(self.text("app.editor.outdated.fewer-pages", &[]));
+    pub(crate) fn tell_failure(&mut self, words: String) {
+        self.tell(words);
         self.changed();
     }
 
+    pub(crate) fn tell_signature_not_kept(&mut self) {
+        self.tell(self.text("app.editor.signature.not-kept", &[]));
+        self.changed();
+    }
+
+    pub(crate) fn edition(&self) -> u64 {
+        self.edition
+    }
+
     pub(crate) fn renew(&mut self, version: u32, stamp: Option<Stamp>, pages: &[PageSize]) {
+        // On its page, before the page is another one or is no longer there.
+        self.finish();
+        self.edition += 1;
         let (screen, zoom) = (self.view.screen(), self.view.zoom());
         let page = self.view.current_page();
         self.view = View::new(pages);
@@ -670,15 +738,21 @@ impl Editor {
         self.stamp = stamp;
         self.is_outdated = false;
         self.pieces.clear();
+        self.known.layers.give_up(|_| true);
+        self.known.texts.give_up(|_| true);
         self.known = Known::default();
         self.looks.forget_covered();
+        self.leave_lost_page();
+        self.tell_lost();
         self.plan_again();
         self.changed();
     }
 
-    /// Whether what was added has a page in a document with so many.
-    pub(crate) fn fits_in(&self, pages: usize) -> bool {
-        self.state.pages().all(|page| (page.0 as usize) < pages)
+    /// Nothing is selected on a page that is not there.
+    fn leave_lost_page(&mut self) {
+        if !self.is_there(self.state.page) {
+            self.state.select(PageKey(0), Vec::new());
+        }
     }
 
     // ------------------------------------------------------------------------------ the pages
@@ -852,6 +926,7 @@ impl Editor {
     ) -> bool {
         let before = self.state.clone();
         change(&mut self.state);
+        self.leave_out_missing(&before);
         if self.state.has_same_objects(&before) {
             self.changed();
             return false;
@@ -863,7 +938,9 @@ impl Editor {
             self.history.forget_beyond(MOST_STEPS);
         }
         self.merge = merge;
+        self.dropped = None;
         self.look_after();
+        self.tell_covered();
         true
     }
 
@@ -872,7 +949,6 @@ impl Editor {
         let there: HashSet<ObjectId> = self.state.all().map(|object| object.id).collect();
         self.looks.keep_only(|id| there.contains(&id));
         self.told_covered.retain(|id| there.contains(id));
-        self.tell_covered();
         self.changed();
     }
 
@@ -891,7 +967,8 @@ impl Editor {
     pub fn covered(&self) -> Vec<ObjectId> {
         let mut covered = Vec::new();
         for page in self.state.pages() {
-            let Some(above) = self.known.above.get(&page.0) else {
+            let above = self.known.above.get(0).and_then(|above| above.get(&page.0));
+            let Some(above) = above.filter(|_| self.is_there(page)) else {
                 continue;
             };
             let on_page = self.state.on(page).iter();
@@ -915,7 +992,18 @@ impl Editor {
 
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they
     /// speak of are already here.
-    fn put(&mut self, name: &'static str, page: PageKey, mut objects: Vec<Object>) -> bool {
+    fn put(&mut self, name: &'static str, page: PageKey, objects: Vec<Object>) -> bool {
+        self.put_as(name, page, objects, true)
+    }
+
+    /// Without selecting them, for what arrives while the person is doing something else.
+    fn put_as(
+        &mut self,
+        name: &'static str,
+        page: PageKey,
+        mut objects: Vec<Object>,
+        selects: bool,
+    ) -> bool {
         if objects.is_empty() || !self.has_room_for(&objects) {
             return false;
         }
@@ -929,7 +1017,9 @@ impl Editor {
             for object in objects {
                 state.add(object);
             }
-            state.select(page, ids);
+            if selects {
+                state.select(page, ids);
+            }
         });
         self.changed();
         true
@@ -942,6 +1032,7 @@ impl Editor {
     fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {
         if (page, &ids) != (self.state.page, &self.state.selected) {
             self.state.select(page, ids);
+            self.selections += 1;
             self.merge = Merge::Never;
             self.changed();
         }

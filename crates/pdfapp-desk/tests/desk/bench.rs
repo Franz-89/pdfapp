@@ -50,6 +50,11 @@ pub struct Says {
     pub layers: HashMap<u32, PageLayers>,
     pub texts: HashMap<u32, PageText>,
     pub boxes: Vec<PageBoxes>,
+    /// So many of the next questions about layers, text and boxes are lost, as when the worker
+    /// dies.
+    pub loses: usize,
+    /// The pages whose layers were asked for.
+    pub layers_asked: Vec<u32>,
     /// Another program has changed the file.
     pub is_changed: bool,
 }
@@ -116,6 +121,15 @@ impl FakeService {
             self.says().passwords.insert(name, password);
         }
         self
+    }
+
+    fn may_lose(&self) -> Result<(), PdfError> {
+        let mut says = self.says();
+        if says.loses > 0 {
+            says.loses -= 1;
+            return Err(PdfError::new(ErrorCode::Internal, "the worker died"));
+        }
+        Ok(())
     }
 
     pub fn breaks(self, names: &[&str]) -> FakeService {
@@ -200,6 +214,8 @@ impl Service for FakeService {
     }
 
     fn page_layers(&self, _: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        self.says().layers_asked.push(page);
+        self.may_lose()?;
         let nothing = PageLayers {
             multiply: false,
             above: false,
@@ -209,6 +225,7 @@ impl Service for FakeService {
     }
 
     fn text_lines(&self, _: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        self.may_lose()?;
         let nothing = PageText {
             lines: Vec::new(),
             complete: true,
@@ -217,6 +234,7 @@ impl Service for FakeService {
     }
 
     fn boxes_above(&self, _: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+        self.may_lose()?;
         Ok(self.says().boxes.clone())
     }
 

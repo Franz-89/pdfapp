@@ -1,5 +1,8 @@
 //! What the objects are called, for screen readers, and what is said after each action.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use pdfapp_page::{Content, Object, ObjectId, PageKey, Quad, Rect, ShapeKind};
 
 use super::Editor;
@@ -28,20 +31,26 @@ impl Editor {
     /// All that was added, in the order in which it is read: page by page, from above. The focus
     /// goes through them in the same order.
     pub fn objects(&self) -> Vec<ObjectView> {
-        let covered = self.covered();
+        let covered: HashSet<ObjectId> = self.covered().into_iter().collect();
+        let selected: HashSet<ObjectId> = self.state.selected.iter().copied().collect();
         let mut views: Vec<ObjectView> = Vec::new();
-        for id in self.reading_order() {
-            if let Some(object) = self.state.find(id) {
-                let object = self.now(object);
-                views.push(self.view_of(&object, covered.contains(&id)));
-            }
+        for object in self.in_reading_order() {
+            let id = object.id;
+            let object = self.now(object);
+            views.push(ObjectView {
+                is_selected: selected.contains(&id),
+                ..self.view_of(&object, covered.contains(&id))
+            });
         }
         if let Some(writing) = &self.writing {
             let object = Object {
                 content: Content::Text(writing.typing.text_box().clone()),
                 ..writing.object.clone()
             };
-            let view = self.view_of(&object, false);
+            let view = ObjectView {
+                is_selected: selected.contains(&object.id),
+                ..self.view_of(&object, false)
+            };
             match views.iter_mut().find(|other| other.id == view.id) {
                 Some(old) => *old = view,
                 None => views.push(view),
@@ -60,22 +69,28 @@ impl Editor {
             page: object.page,
             name: self.name_on_page(object),
             place: place.unwrap_or_default(),
-            is_selected: self.state.is_selected(object.id),
+            is_selected: false,
             is_writing: writing.is_some_and(|writing| writing.object.id == object.id),
             is_covered,
         }
     }
 
     pub(super) fn reading_order(&self) -> Vec<ObjectId> {
+        let order = self.in_reading_order().into_iter();
+        order.map(|object| object.id).collect()
+    }
+
+    /// Only those on pages that there are.
+    fn in_reading_order(&self) -> Vec<&Arc<Object>> {
         let mut order = Vec::new();
-        for page in self.state.pages() {
+        for page in self.state.pages().filter(|&page| self.is_there(page)) {
             let on_page = self.state.on(page).iter();
-            let mut places: Vec<_> = on_page.map(|object| (object.bounds(), object.id)).collect();
+            let mut places: Vec<_> = on_page.map(|object| (object.bounds(), object)).collect();
             places.sort_by(|(one, _), (other, _)| {
                 let down = one.top.total_cmp(&other.top);
                 down.then(one.left.total_cmp(&other.left))
             });
-            order.extend(places.into_iter().map(|(_, id)| id));
+            order.extend(places.into_iter().map(|(_, object)| object));
         }
         order
     }
@@ -112,7 +127,7 @@ impl Editor {
         }
     }
 
-    fn name_on_page(&self, object: &Object) -> String {
+    pub(super) fn name_on_page(&self, object: &Object) -> String {
         let page = (u64::from(object.page.0) + 1).to_string();
         self.text("app.editor.object.on-page", &[&self.name(object), &page])
     }
@@ -133,7 +148,10 @@ impl Editor {
     }
 
     pub(super) fn say_added(&mut self) {
-        let words = self.name_of_selected();
+        self.say_added_as(self.name_of_selected());
+    }
+
+    pub(super) fn say_added_as(&mut self, words: String) {
         self.say(self.text("app.editor.said.added", &[&words]));
     }
 

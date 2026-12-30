@@ -1,0 +1,659 @@
+//! The editor when things come late, or not at all, or when the document becomes another one: the
+//! person goes on with what they are doing.
+
+use pdfapp_core::ToolId;
+use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
+use pdfapp_desk::editor::*;
+use pdfapp_desk::{LeaveAnswer, Stage};
+use pdfapp_page::{Content, Family, MAX_OBJECTS, PageKey, Point, Rect};
+
+use crate::bench::*;
+use crate::editor::*;
+
+const ALL_LAYERS: PageLayers = PageLayers {
+    multiply: true,
+    above: true,
+    exact: true,
+};
+
+fn has_layer_above(bench: &Bench) -> bool {
+    let frame = bench.editor().frame();
+    let mut marks = frame.pages[0].marks.iter();
+    marks.any(|mark| matches!(mark, Mark::Multiply(_)))
+}
+
+// ------------------------------------------------------------------- what is asked of the engine
+
+#[test]
+fn what_the_worker_loses_is_asked_again() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().layers.insert(0, ALL_LAYERS);
+    service.says().boxes = vec![PageBoxes {
+        page: 0,
+        boxes: vec![Rect::new(100.0, 100.0, 200.0, 120.0)],
+    }];
+    // Both the layers and the boxes, twice each.
+    service.says().loses = 4;
+    let mut bench = open_with(service);
+    assert!(has_layer_above(&bench));
+    let id = bench.rectangle((100.0, 100.0), (150.0, 150.0));
+    assert_eq!(bench.editor().covered(), [id]);
+
+    // The words for the highlighter too.
+    let page = PageText {
+        lines: vec![line_of_text("the first line", 100.0, 300.0)],
+        complete: true,
+    };
+    bench.service.says().texts.insert(0, page);
+    bench.service.says().loses = 2;
+    bench.tool(Tool::Highlight);
+    bench.drag((100.0, 305.0), (300.0, 390.0));
+    let id = bench.editor().objects().last().unwrap().id;
+    assert_eq!(bench.bounds(id), [100.0, 300.0, 240.0, 312.0]);
+}
+
+#[test]
+fn a_page_that_always_kills_the_worker_is_not_asked_for_ever() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().loses = usize::MAX;
+    let bench = open_with(service);
+    assert!(bench.service.says().layers_asked.len() < 10);
+    assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
+}
+
+#[test]
+fn a_fast_scroll_asks_only_about_where_it_stops() {
+    let service = FakeService::with(&[("a.pdf", document(1000))]);
+    service.says().layers.insert(999, ALL_LAYERS);
+    let mut bench = open_with(service);
+    bench.service.says().layers_asked.clear();
+    bench.service.says().areas.clear();
+    // Nothing has time to be answered.
+    for page in 0..1000 {
+        bench.desk.edit(|editor| editor.go_to(PageKey(page)));
+    }
+    bench.settle();
+    let says = bench.service.says();
+    assert!(says.layers_asked.len() <= 4, "{:?}", says.layers_asked);
+    let elsewhere = says.areas.iter().filter(|area| area.page < 990);
+    assert!(elsewhere.count() <= 2);
+    drop(says);
+    assert!(has_layer_above(&bench));
+}
+
+#[test]
+fn the_words_that_arrive_during_a_highlight_change_it() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    let page = PageText {
+        lines: vec![line_of_text("the first line", 100.0, 100.0)],
+        complete: true,
+    };
+    service.says().texts.insert(0, page);
+    let mut bench = open_with(service);
+    bench
+        .desk
+        .edit(|editor| editor.choose_tool(Tool::Highlight));
+    let (start, end) = (
+        bench.pointer(100.0, 106.0, NONE, 1),
+        bench.pointer(300.0, 190.0, NONE, 1),
+    );
+    bench.desk.edit(|editor| editor.press(start));
+    bench.desk.edit(|editor| editor.moved(end));
+    let height = |bench: &Bench| {
+        let marks = bench.editor().marks_on(PageKey(0));
+        let Some(Mark::Object { look, .. }) = marks.last() else {
+            panic!()
+        };
+        look.bounds.unwrap().size().height
+    };
+    assert!(
+        (height(&bench) - 84.0).abs() < 1.0,
+        "a rectangle until then"
+    );
+    bench.settle();
+    assert!(
+        (height(&bench) - 12.0).abs() < 1.0,
+        "without moving the pointer"
+    );
+}
+
+// ------------------------------------------------------------------- an image on its way
+
+/// Adds an image that is still being read.
+fn image_on_its_way(bench: &mut Bench) {
+    let path = image(bench, "logo.png");
+    bench
+        .desk
+        .edit(|editor| editor.add_images(vec![path], None));
+}
+
+fn has_image(bench: &Bench) -> bool {
+    bench.added().contains(&"Image, page 1".to_owned())
+}
+
+#[test]
+fn an_image_that_arrives_does_not_touch_the_text_being_written() {
+    let mut bench = open(1);
+    image_on_its_way(&mut bench);
+    bench.desk.edit(|editor| editor.choose_tool(Tool::Text));
+    let place = bench.pointer(100.0, 100.0, NONE, 1);
+    bench.desk.edit(|editor| editor.press(place));
+    bench.desk.edit(|editor| editor.release(place));
+    bench.desk.edit(|editor| editor.type_text("Mario Ro"));
+    bench.settle();
+    assert!(has_image(&bench) && bench.editor().is_writing());
+    assert!(bench.editor().selected().is_empty());
+    bench.edit(|editor| editor.type_text("ssi"));
+    bench.edit(|editor| editor.key(Key::Backspace, NONE));
+    bench.run(Command::Escape);
+    assert!(
+        bench
+            .added()
+            .contains(&"Text: Mario Ross, page 1".to_owned())
+    );
+    assert!(has_image(&bench));
+    bench.desk.undo();
+    bench.desk.undo();
+    assert!(bench.added().is_empty());
+}
+
+#[test]
+fn an_image_that_arrives_does_not_touch_a_drag() {
+    let mut bench = open(1);
+    let id = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    image_on_its_way(&mut bench);
+    let (start, end) = (
+        bench.pointer(150.0, 125.0, PRIMARY, 1),
+        bench.pointer(250.0, 225.0, PRIMARY, 1),
+    );
+    // The guides are off with this key, which also adds to the selection when it is pressed.
+    let start = Pointer {
+        held: NONE,
+        ..start
+    };
+    bench.desk.edit(|editor| editor.press(start));
+    bench.desk.edit(|editor| editor.moved(end));
+    bench.settle();
+    assert!(has_image(&bench));
+    assert_eq!(bench.editor().selected(), [id]);
+    assert_eq!(bench.bounds(id), [200.0, 200.0, 300.0, 250.0]);
+    bench.edit(|editor| editor.release(end));
+    assert_eq!(bench.bounds(id), [200.0, 200.0, 300.0, 250.0]);
+    bench.desk.undo();
+    assert_eq!(bench.bounds(id), [100.0, 100.0, 200.0, 150.0]);
+    assert!(has_image(&bench), "it was added before the end of the drag");
+}
+
+#[test]
+fn an_image_that_arrives_does_not_touch_what_is_being_drawn() {
+    for tool in [Tool::Rectangle, Tool::Highlight, Tool::Ink] {
+        let mut bench = open(1);
+        image_on_its_way(&mut bench);
+        bench.desk.edit(|editor| editor.choose_tool(tool));
+        let (start, end) = (
+            bench.pointer(100.0, 100.0, PRIMARY, 1),
+            bench.pointer(200.0, 150.0, PRIMARY, 1),
+        );
+        bench.desk.edit(|editor| editor.press(start));
+        bench.desk.edit(|editor| editor.moved(end));
+        bench.settle();
+        assert_eq!(bench.editor().tool(), tool);
+        bench.edit(|editor| editor.release(end));
+        assert_eq!(bench.added().len(), 2, "{tool:?}");
+    }
+}
+
+#[test]
+fn an_image_that_arrives_is_selected_only_if_nothing_was_touched() {
+    let mut bench = open(1);
+    image_on_its_way(&mut bench);
+    bench.settle();
+    assert_eq!(bench.editor().selected().len(), 1);
+    let id = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let copied = bench
+        .edit(|editor| editor.copy())
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    bench.run(Command::Escape);
+    bench.desk.edit(|editor| editor.paste_bytes(copied, None));
+    bench.desk.edit(|editor| editor.focus(id));
+    bench.settle();
+    assert_eq!(bench.editor().selected(), [id], "chosen meanwhile");
+    assert_eq!(bench.added().len(), 3);
+}
+
+// ------------------------------------------------------------------- letters that a font lacks
+
+#[test]
+fn no_way_lets_in_letters_that_cannot_be_saved() {
+    let mut bench = open(1);
+    // Sans has these two, Mono does not.
+    bench.write(100.0, 100.0, "norma ‖x‖ ♃");
+    bench.run(Command::Escape);
+    assert_eq!(bench.added(), ["Text: norma ‖x‖ ♃, page 1"]);
+    bench.said();
+    let id = bench.editor().selected()[0];
+    bench.edit(|editor| editor.change(Change::Font(Family::Mono)));
+    assert_eq!(bench.added(), ["Text: norma x, page 1"]);
+    let told = bench.said();
+    let words = text("app.editor.missing", &["‖ ♃"]);
+    assert!(told.contains(&Event::Tell(words.clone())), "{told:?}");
+    // With one step both the font and the letters come back.
+    bench.desk.undo();
+    assert_eq!(bench.added(), ["Text: norma ‖x‖ ♃, page 1"]);
+
+    // The same while writing.
+    bench.edit(|editor| editor.focus(id));
+    bench.run(Command::EditText);
+    bench.edit(|editor| editor.change(Change::Font(Family::Mono)));
+    assert_eq!(bench.editor().typing().unwrap().text(), "norma x ");
+    assert_eq!(bench.editor().warning(), Some(&*words));
+    bench.run(Command::Escape);
+
+    // And from another program, which can have written anything.
+    let clip = bench
+        .edit(|editor| editor.copy())
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let place = clip.windows(5).position(|part| part == b"norma").unwrap();
+    let mut other = clip.clone();
+    // As many bytes as before.
+    other.splice(place..place + 5, "日ab".bytes());
+    bench.said();
+    bench.edit(|editor| editor.paste_bytes(other, None));
+    assert_eq!(bench.added().len(), 2);
+    let told = bench.said();
+    assert!(
+        told.contains(&Event::Tell(text("app.editor.missing", &["日"]))),
+        "{told:?}"
+    );
+    bench.start();
+    let list = bench.saved();
+    for object in &list.objects {
+        let Content::Text(text) = &object.content else {
+            panic!()
+        };
+        assert_eq!(fonts().missing(text.font_id(), &text.text), []);
+    }
+}
+
+#[test]
+fn a_font_that_has_none_of_the_letters_is_not_taken() {
+    let mut bench = open(1);
+    bench.write(100.0, 100.0, "‖");
+    bench.edit(|editor| editor.change(Change::Font(Family::Mono)));
+    let typing = bench.editor().typing().unwrap();
+    assert_eq!((typing.text(), typing.text_box().font), ("‖", Family::Sans));
+    bench.run(Command::Escape);
+    bench.edit(|editor| editor.change(Change::Font(Family::Mono)));
+    assert_eq!(bench.added(), ["Text: ‖, page 1"]);
+    assert_eq!(bench.editor().properties().font, Shared::Same(Family::Sans));
+}
+
+// ------------------------------------------------------------------- another document
+
+/// Open on a real file, which another program can write again.
+fn real(pages: usize) -> (Bench, std::path::PathBuf) {
+    let mut bench = Bench::with(FakeService::with(&[("a.pdf", document(pages))]));
+    let path = bench.add_real("a.pdf", "one");
+    bench.choose(ToolId::Edit);
+    bench.edit(|editor| editor.set_screen(SCREEN));
+    (bench, path)
+}
+
+fn write_again(bench: &mut Bench, path: &std::path::Path, pages: usize) {
+    let documents = &mut bench.service.says().documents;
+    documents.insert("a.pdf".into(), document(pages));
+    let length = std::fs::read(path).unwrap().len();
+    std::fs::write(path, "x".repeat(length + 1)).unwrap();
+}
+
+#[test]
+fn what_was_on_a_page_that_is_gone_is_told_and_can_be_brought_back() {
+    let (mut bench, path) = real(9);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.edit(|editor| editor.go_to(PageKey(7)));
+    bench.edit(|editor| editor.paste_text("sulla ottava"));
+    write_again(&mut bench, &path, 2);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(bench.editor().is_outdated());
+    bench.said();
+    // The text was still being written.
+    bench.desk.accept_new_document();
+    bench.settle();
+    assert!(!bench.editor().is_outdated() && !bench.editor().is_writing());
+    let words = text("app.editor.lost.one", &["1"]);
+    assert!(bench.said().contains(&Event::Tell(words.clone())));
+    assert_eq!(bench.added(), ["Rectangle, page 1"]);
+    assert!(bench.editor().panel().notes.contains(&words));
+
+    // It is not saved, nothing is stopped, and closing asks.
+    bench.start();
+    assert_eq!(bench.saved().objects.len(), 1);
+    assert!(bench.said().contains(&Event::Tell(words)));
+    bench.tell(JobEvent::File(outcome(&path, &["a-edited.pdf"])));
+    bench.finish(false);
+    assert!(bench.desk.has_unsaved_edits());
+    bench.desk.close();
+    assert!(bench.desk.leave_question().is_some());
+    bench.desk.answer_leaving(LeaveAnswer::Stay);
+
+    assert!(bench.run(Command::BringBack));
+    assert_eq!(
+        bench.added(),
+        ["Rectangle, page 1", "Text: sulla ottava, page 2"]
+    );
+    assert!(!bench.editor().can(Command::BringBack));
+    bench.start();
+    assert_eq!(bench.saved().objects.len(), 2);
+    bench.desk.undo();
+    assert_eq!(bench.added().len(), 1);
+    assert!(bench.editor().lost_text().is_some());
+}
+
+#[test]
+fn undo_cannot_hide_something_on_a_page_that_is_gone() {
+    let (mut bench, path) = real(9);
+    bench.edit(|editor| editor.go_to(PageKey(7)));
+    bench.edit(|editor| editor.paste_text("sulla ottava"));
+    bench.run(Command::Escape);
+    bench.run(Command::Delete);
+    write_again(&mut bench, &path, 2);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(!bench.editor().is_outdated(), "there was nothing to lose");
+    assert!(!bench.desk.can_run());
+    bench.said();
+    bench.desk.undo();
+    let words = text("app.editor.lost.one", &["1"]);
+    assert!(bench.said().contains(&Event::Tell(words.clone())));
+    assert!(bench.editor().selected().is_empty());
+    assert_eq!(bench.desk.what_is_missing(), Some(words));
+    bench.run(Command::BringBack);
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn a_document_that_cannot_be_read_any_more_is_told() {
+    let (mut bench, path) = real(2);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    write_again(&mut bench, &path, 2);
+    bench.service.says().broken.insert("a.pdf".into());
+    bench.desk.look_again();
+    bench.settle();
+    // Nobody knows yet that it was only for a moment.
+    bench.service.says().broken.clear();
+    write_again(&mut bench, &path, 2);
+    bench.desk.accept_new_document();
+    bench.settle();
+    let is_told = bench
+        .said()
+        .iter()
+        .any(|event| matches!(event, Event::Tell(_)));
+    assert!(is_told || !bench.editor().is_outdated());
+    bench.desk.accept_new_document();
+    bench.settle();
+    assert!(!bench.editor().is_outdated());
+    assert_eq!(bench.added().len(), 1);
+}
+
+// ------------------------------------------------------------------- the smaller ones
+
+#[test]
+fn undo_and_redo_show_where_they_act() {
+    let mut bench = open(9);
+    bench.edit(|editor| editor.go_to(PageKey(5)));
+    bench.edit(|editor| editor.paste_text("sulla sesta"));
+    bench.run(Command::Escape);
+    let page = |bench: &Bench| bench.editor().view().current_page().0;
+    let away = |bench: &mut Bench| {
+        bench.run(Command::Escape);
+        bench.edit(|editor| editor.go_to(PageKey(0)));
+        assert_eq!(page(bench), 0);
+    };
+    away(&mut bench);
+    bench.desk.undo();
+    assert_eq!(page(&bench), 5, "where it was");
+    away(&mut bench);
+    bench.desk.redo();
+    assert_eq!(page(&bench), 5);
+    bench.run(Command::SelectAll);
+    bench.run(Command::Nudge(10.0, 0.0));
+    away(&mut bench);
+    bench.desk.undo();
+    assert_eq!(page(&bench), 5);
+}
+
+#[test]
+fn selecting_text_at_the_edge_scrolls_as_slowly_as_it_is_asked() {
+    let mut bench = open(3);
+    bench.tool(Tool::Text);
+    bench.drag((100.0, 600.0), (300.0, 610.0));
+    bench.edit(|editor| editor.type_text(&"una riga\n".repeat(60)));
+    bench.edit(|editor| editor.go_to(PageKey(0)));
+    let start = bench.pointer(110.0, 607.0, NONE, 1);
+    bench.edit(|editor| editor.press(start));
+    let below = Pointer {
+        at: Point::new(start.at.x, SCREEN.height + 1.0),
+        ..start
+    };
+    let before = bench.editor().view().scroll();
+    for _ in 0..5 {
+        bench.edit(|editor| editor.moved(below));
+    }
+    assert_eq!(
+        bench.editor().view().scroll(),
+        before,
+        "only when the app asks"
+    );
+    let by = bench.editor().drag_scroll();
+    assert!(by.y > 0.0 && by.y < 10.0, "{by:?}");
+    bench.edit(|editor| editor.scroll_by(by.x, by.y));
+    let moved = bench.editor().view().scroll().y - before.y;
+    assert!((moved - by.y).abs() < 1e-6);
+    assert!(!bench.editor().typing().unwrap().selection().is_empty());
+}
+
+#[test]
+fn a_drag_scrolls_near_the_edge_too_and_by_time() {
+    let mut bench = open(3);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let start = bench.pointer(150.0, 125.0, NONE, 1);
+    bench.edit(|editor| editor.press(start));
+    let at = |y: f64| Pointer {
+        at: Point::new(500.0, y),
+        ..start
+    };
+    bench.edit(|editor| editor.moved(at(400.0)));
+    assert_eq!(bench.editor().drag_scroll(), Point::default());
+    // A window that ends with the screen: the pointer cannot go farther.
+    bench.edit(|editor| editor.moved(at(SCREEN.height - 1.0)));
+    let one = bench.editor().drag_scroll_in(1.0 / 120.0).y;
+    let two = bench.editor().drag_scroll_in(1.0 / 60.0).y;
+    assert!(one > 0.0 && (two - 2.0 * one).abs() < 1e-9);
+    bench.edit(|editor| editor.give_up());
+    // Something taken near the edge does not run away.
+    let near = at(SCREEN.height - 10.0);
+    bench.edit(|editor| editor.press(near));
+    let a_little = Pointer {
+        at: near.at + Point::new(8.0, 0.0),
+        ..near
+    };
+    bench.edit(|editor| editor.moved(a_little));
+    assert_eq!(bench.editor().drag_scroll(), Point::default());
+}
+
+#[test]
+fn what_is_selected_can_be_dragged_from_under_something_larger() {
+    let mut bench = open(1);
+    let below = bench.rectangle((200.0, 200.0), (240.0, 240.0));
+    let over = bench.rectangle((100.0, 100.0), (400.0, 400.0));
+    bench.edit(|editor| editor.focus(below));
+    let (start, end) = (
+        bench.pointer(220.0, 220.0, NONE, 1),
+        bench.pointer(320.0, 220.0, PRIMARY, 1),
+    );
+    bench.edit(|editor| editor.press(start));
+    bench.edit(|editor| editor.moved(end));
+    bench.edit(|editor| editor.release(end));
+    assert_eq!(bench.bounds(below), [300.0, 200.0, 340.0, 240.0]);
+    assert_eq!(bench.bounds(over), [100.0, 100.0, 400.0, 400.0]);
+    // A click without a movement takes the one in front.
+    bench.click(320.0, 220.0);
+    assert_eq!(bench.editor().selected(), [over]);
+}
+
+#[test]
+fn undo_does_not_tell_again_what_is_hidden() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().boxes = vec![PageBoxes {
+        page: 0,
+        boxes: vec![Rect::new(100.0, 100.0, 200.0, 120.0)],
+    }];
+    let mut bench = open_with(service);
+    bench.rectangle((100.0, 100.0), (150.0, 150.0));
+    let words = Event::Tell(text("app.editor.covered", &[]));
+    let times = |told: Vec<Event>| told.iter().filter(|event| **event == words).count();
+    let first = bench.said();
+    assert_eq!(times(first), 1);
+    for _ in 0..5 {
+        bench.desk.undo();
+        bench.desk.redo();
+    }
+    let after = bench.said();
+    assert_eq!(times(after), 0);
+}
+
+#[test]
+fn a_new_text_taken_back_to_nothing_can_be_done_again() {
+    let mut bench = open(1);
+    bench.rectangle((300.0, 300.0), (400.0, 400.0));
+    bench.write(100.0, 100.0, "ciao mondo");
+    for _ in 0..3 {
+        bench.desk.undo();
+    }
+    assert!(!bench.editor().is_writing());
+    assert_eq!(bench.desk.redo_name().as_deref(), Some("Write"));
+    // Also when undo has gone on.
+    bench.desk.undo();
+    assert!(bench.added().is_empty());
+    bench.desk.redo();
+    assert_eq!(bench.added(), ["Rectangle, page 1"]);
+    bench.desk.redo();
+    bench.desk.redo();
+    assert_eq!(bench.editor().typing().unwrap().text(), "ciao mondo");
+    // Something new takes its place.
+    for _ in 0..3 {
+        bench.desk.undo();
+    }
+    bench.run(Command::Duplicate);
+    bench.run(Command::SelectAll);
+    bench.run(Command::Duplicate);
+    assert!(bench.desk.redo_name().is_none());
+}
+
+#[test]
+fn several_turn_together_with_the_keys() {
+    let mut bench = open(1);
+    let one = bench.rectangle((100.0, 100.0), (140.0, 120.0));
+    let two = bench.rectangle((200.0, 100.0), (240.0, 120.0));
+    bench.run(Command::SelectAll);
+    for _ in 0..6 {
+        let held = Modifiers {
+            shift: true,
+            alt: true,
+            ..NONE
+        };
+        bench.edit(|editor| editor.key(Key::Right, held));
+    }
+    // By 90 degrees around the middle of both, which is at (170, 110).
+    assert_eq!(bench.bounds(one), [160.0, 40.0, 180.0, 80.0]);
+    assert_eq!(bench.bounds(two), [160.0, 140.0, 180.0, 180.0]);
+    bench.desk.undo();
+    assert_eq!(bench.bounds(one), [100.0, 100.0, 140.0, 120.0]);
+}
+
+#[test]
+fn a_list_that_is_full_takes_nothing_more() {
+    let mut bench = open(1);
+    bench.rectangle((100.0, 100.0), (140.0, 120.0));
+    while bench.editor().objects().len() * 2 <= MAX_OBJECTS {
+        bench.desk.edit(|editor| {
+            editor.run(Command::SelectAll);
+            editor.run(Command::Duplicate)
+        });
+    }
+    bench.said();
+    let count = bench.editor().objects().len();
+    bench.run(Command::SelectAll);
+    bench.run(Command::Duplicate);
+    assert_eq!(
+        bench.editor().objects().len(),
+        count,
+        "over the number of objects"
+    );
+    assert!(
+        bench
+            .said()
+            .contains(&Event::Tell(text("app.editor.full", &[])))
+    );
+
+    // Over the letters of all the texts, with few objects.
+    let mut bench = open(1);
+    bench.edit(|editor| editor.paste_text(&"a".repeat(90_000)));
+    bench.run(Command::Escape);
+    for _ in 0..4 {
+        bench.run(Command::SelectAll);
+        bench.run(Command::Duplicate);
+    }
+    assert!(
+        bench
+            .said()
+            .contains(&Event::Tell(text("app.editor.full", &[])))
+    );
+    assert_eq!(bench.added().len(), 8);
+}
+
+#[test]
+fn a_failed_save_names_the_document_and_not_its_images() {
+    let mut bench = open(1);
+    let files = (0..6).map(|i| image(&bench, &format!("{i}.png"))).collect();
+    bench.edit(|editor| editor.add_images(files, None));
+    bench.start();
+    let inputs = bench.service.says().job.as_ref().unwrap().inputs.clone();
+    assert_eq!(inputs.len(), 7);
+    let failed = |input: Option<u32>| {
+        let mut error = PdfError::new(ErrorCode::Internal, "");
+        error.input = input;
+        JobEvent::File(FileOutcome {
+            inputs: inputs.iter().map(|input| input.path.clone()).collect(),
+            error: Some(error),
+            ..outcome(&at("a.pdf"), &[])
+        })
+    };
+    bench.tell(failed(None));
+    bench.finish(false);
+    assert_eq!(bench.desk.summary().unwrap().problems()[0].file, "a.pdf");
+    // One of the images, when it is the reason.
+    bench.start();
+    bench.tell(failed(Some(3)));
+    bench.finish(false);
+    assert_eq!(bench.desk.summary().unwrap().problems()[0].file, "2.png");
+}
+
+#[test]
+fn a_signature_that_cannot_be_kept_is_told() {
+    let mut bench = open(1);
+    // Something else is in its place.
+    std::fs::create_dir_all(bench.folder.path().join("signature/inside")).unwrap();
+    bench.edit(|editor| editor.sign_with(a_signature(), true));
+    bench.preferences.flush();
+    bench.settle();
+    let words = text("app.editor.signature.not-kept", &[]);
+    assert!(bench.said().contains(&Event::Tell(words)));
+    assert_eq!(bench.added().len(), 1);
+    assert_eq!(bench.desk.stage(), Stage::Options);
+}

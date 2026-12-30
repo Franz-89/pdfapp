@@ -2,16 +2,19 @@
 //! is one step of undo outside, and a step for each word inside.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, MAX_CONTENT, Motion, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Typing,
+    Content, FontId, MAX_CONTENT, Motion, Object, ObjectId, PageKey, Placement, Point, Quad, Rect,
+    TextBox, Typing,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::acting::Pointer;
 use super::looks::Look;
+use super::state::State;
 use super::{Editor, Merge, Tool, fonts};
 
 pub(super) struct Writing {
@@ -234,13 +237,14 @@ impl Editor {
         let Some(writing) = &self.writing else { return };
         let at = self.in_box(&writing.object, pointer.at);
         let (clicks, extend) = (pointer.clicks, pointer.held.shift);
-        self.with_typing(|typing| typing.press(at, clicks, extend, fonts()));
+        self.typing_does(|typing| typing.press(at, clicks, extend, fonts()));
     }
 
     pub(super) fn drag_in_text(&mut self, pointer: Pointer) {
         let Some(writing) = &self.writing else { return };
         let at = self.in_box(&writing.object, pointer.at);
-        self.with_typing(|typing| typing.drag(at, fonts()));
+        // The pages scroll by themselves then: see [`Editor::drag_scroll`].
+        self.typing_does(|typing| typing.drag(at, fonts()));
     }
 
     // ------------------------------------------------------------------------------ start and end
@@ -343,9 +347,15 @@ impl Editor {
         true
     }
 
-    /// Something happens to the text being written: its box follows it, and the caret stays in
-    /// sight.
+    /// Something happens to the text being written, and the caret stays in sight.
     pub(super) fn with_typing<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
+        let answer = self.typing_does(work)?;
+        self.reveal_caret();
+        Some(answer)
+    }
+
+    /// Something happens to the text being written, and its box follows it.
+    fn typing_does<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
         let writing = self.writing.as_mut()?;
         let answer = work(&mut writing.typing);
         let height = writing.typing.layout(fonts()).height;
@@ -353,10 +363,6 @@ impl Editor {
         writing.changed();
         self.has_unfinished_input |= writing.typing.must_finish_input_method();
         self.changed();
-        self.warn_of_missing();
-        if !matches!(self.action, super::Action::InText) {
-            self.reveal_caret();
-        }
         Some(answer)
     }
 
@@ -373,33 +379,110 @@ impl Editor {
 
     // ------------------------------------------------------------------------------ what is lacking
 
-    /// The text without the characters that the fonts do not have, which are said.
+    /// The text without the characters that the font being written with does not have, which are said.
     pub(super) fn without_missing(&mut self, new: &str) -> String {
         let Some(writing) = &self.writing else {
             return new.to_owned();
         };
-        let mut missing = fonts().missing(writing.typing.text_box().font_id(), new);
-        missing.retain(|c| !c.is_control());
-        if missing.is_empty() {
+        let font = writing.typing.text_box().font_id();
+        let Some((clean, missing)) = clean(new, font) else {
             return new.to_owned();
-        }
-        let list: Vec<String> = missing.iter().map(char::to_string).collect();
-        let words = self.text("app.editor.missing", &[&list.join(" ")]);
+        };
+        let words = self.missing_text(&missing);
         self.say(words.clone());
         self.warning = Some(words);
-        let whole = new.graphemes(true);
-        whole
-            .filter(|one| !one.contains(|c| missing.contains(&c)))
-            .collect()
+        clean
     }
 
-    /// With another font some letters of a text can be missing that were not before.
-    fn warn_of_missing(&mut self) {
-        let Some(writing) = &self.writing else { return };
-        let missing = writing.typing.missing(fonts());
+    fn missing_text(&self, missing: &[char]) -> String {
+        let list: Vec<String> = missing.iter().map(char::to_string).collect();
+        self.text("app.editor.missing", &[&list.join(" ")])
+    }
+
+    /// Before the text being written takes another font: what that one does not have goes away, as a
+    /// step of undo of its own. False when nothing would be left: then the font stays.
+    pub(super) fn fit_to_font(&mut self, font: FontId) -> bool {
+        self.confirm();
+        let Some(writing) = &self.writing else {
+            return true;
+        };
+        let text = writing.typing.text();
+        let Some((rest, missing)) = clean(text, font) else {
+            return true;
+        };
+        let words = self.missing_text(&missing);
+        let is_all = rest.trim().is_empty();
+        if !is_all {
+            let whole = text.grapheme_indices(true);
+            let lacking = whole.filter(|(_, one)| one.contains(|c| missing.contains(&c)));
+            let places: Vec<Range<usize>> = lacking.map(|(at, one)| at..at + one.len()).collect();
+            self.with_typing(|typing| {
+                for place in places.into_iter().rev() {
+                    let _ = typing.insert("", Some(place));
+                }
+            });
+        }
+        self.say(words.clone());
+        self.warning = Some(words);
+        !is_all
+    }
+
+    /// Every text that is added or changed passes here, whatever it comes from: another font, the
+    /// clipboard, a signature kept. Letters that its font does not have could not be saved, and are
+    /// left out and told. A text that would be left with nothing stays as it was.
+    pub(super) fn leave_out_missing(&mut self, before: &State) {
+        let mut missing: Vec<char> = Vec::new();
+        let mut changed: Vec<Object> = Vec::new();
+        let mut gone: Vec<(PageKey, ObjectId)> = Vec::new();
+        for page in self.state.pages() {
+            let old: HashMap<ObjectId, &Arc<Object>> = before
+                .on(page)
+                .iter()
+                .map(|object| (object.id, object))
+                .collect();
+            for object in self.state.on(page) {
+                let Content::Text(text) = &object.content else {
+                    continue;
+                };
+                let old = old.get(&object.id).copied();
+                let is_known = old.is_some_and(|old| {
+                    Arc::ptr_eq(old, object)
+                        || matches!(&old.content, Content::Text(old)
+                            if old.font_id() == text.font_id() && old.text == text.text)
+                });
+                if is_known {
+                    continue;
+                }
+                let Some((clean, lacking)) = clean(&text.text, text.font_id()) else {
+                    continue;
+                };
+                missing.extend(
+                    lacking
+                        .into_iter()
+                        .filter(|c| !missing.contains(c))
+                        .collect::<Vec<_>>(),
+                );
+                match old {
+                    _ if !clean.trim().is_empty() => {
+                        let mut object = (**object).clone();
+                        object.content = Content::Text(TextBox {
+                            text: clean,
+                            ..text.clone()
+                        });
+                        object.fit_text(fonts());
+                        changed.push(object);
+                    }
+                    Some(old) => changed.push((**old).clone()),
+                    None => gone.push((page, object.id)),
+                }
+            }
+        }
+        self.state.replace(changed);
+        for (page, id) in gone {
+            self.state.remove(page, &[id]);
+        }
         if !missing.is_empty() {
-            let list: Vec<String> = missing.iter().map(char::to_string).collect();
-            self.warning = Some(self.text("app.editor.missing", &[&list.join(" ")]));
+            self.tell(self.missing_text(&missing));
         }
     }
 
@@ -410,4 +493,17 @@ impl Editor {
             self.warning = Some(words);
         }
     }
+}
+
+/// A text without the whole characters that a font lacks, and what it lacks. `None` when it lacks
+/// nothing.
+fn clean(text: &str, font: FontId) -> Option<(String, Vec<char>)> {
+    let mut missing = fonts().missing(font, text);
+    missing.retain(|c| !c.is_control());
+    if missing.is_empty() {
+        return None;
+    }
+    let whole = text.graphemes(true);
+    let clean = whole.filter(|one| !one.contains(|c| missing.contains(&c)));
+    Some((clean.collect(), missing))
 }

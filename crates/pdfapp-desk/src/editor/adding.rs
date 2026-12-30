@@ -9,7 +9,7 @@ use super::acting::{UNBORN, owned};
 use super::commands::COPY_STEP;
 use super::images::{Clip, Image, NotLoaded, Source, set_image};
 use super::looks::fitting;
-use super::work::{Load, Loaded, Use, Work};
+use super::work::{Arrival, Load, Loaded, Use, Work};
 use super::{Editor, Merge, Tool, centered};
 
 impl Editor {
@@ -60,18 +60,29 @@ impl Editor {
             .iter()
             .map(|image| image.shown.bitmap.rgba.len());
         let taken = taken.sum();
+        let then = Arrival {
+            then,
+            selection: self.selections,
+        };
         self.orders.push_back(Work::Load { load, taken, then });
         self.changed();
     }
 
     /// The answer to [`Work::Load`].
-    pub(crate) fn loaded(&mut self, loaded: Loaded, then: Use) {
+    ///
+    /// It comes when it can, and the person is doing something else meanwhile: a text being written, a
+    /// drag, a tool just chosen, another selection stay as they are. Only when nothing has been
+    /// touched since what was added is selected.
+    pub(crate) fn loaded(&mut self, loaded: Loaded, arrival: Arrival) {
         self.loading -= 1;
         self.changed();
-        match (loaded, then) {
+        let selects = arrival.selection == self.selections
+            && self.tool == Tool::Select
+            && self.writing.is_none()
+            && !self.action.is_going_on();
+        match (loaded, arrival.then) {
             (Loaded::Images(images), Use::OnPage { page, at }) => {
-                self.finish_writing();
-                self.place_images(images, page, at);
+                self.place_images(images, page, at, selects);
             }
             (Loaded::Images(images), Use::AsSignature { remember }) => {
                 let found: Vec<Arc<Image>> = self.only_loaded(images);
@@ -86,16 +97,14 @@ impl Editor {
                         content,
                     };
                     let clip = Clip::new(vec![object], |_| Some(image.clone()));
-                    self.use_signature(clip, remember);
+                    self.use_signature(clip, remember, selects);
                 }
             }
             (Loaded::Clip(Some(clip)), Use::OnPage { page, at }) => {
-                self.finish_writing();
-                self.add_clip(&clip, page, Some(at), "app.editor.did.paste");
+                self.add_clip_as(&clip, page, Some(at), "app.editor.did.paste", selects);
             }
             (Loaded::Clip(Some(clip)), Use::InPlace { page }) => {
-                self.finish_writing();
-                self.add_clip(&clip, page, None, "app.editor.did.paste");
+                self.add_clip_as(&clip, page, None, "app.editor.did.paste", selects);
             }
             (Loaded::Clip(None), _) => {
                 self.tell(self.text("app.editor.cannot-paste", &[]));
@@ -127,7 +136,10 @@ impl Editor {
         images: Vec<Result<Arc<Image>, NotLoaded>>,
         page: PageKey,
         at: Point,
+        selects: bool,
     ) {
+        // The document can have fewer pages by now.
+        let page = PageKey(page.0.min(self.page_count() as u32 - 1));
         let page_size = self.page_size(page);
         let mut objects = Vec::new();
         for (i, image) in (0..).zip(self.only_loaded(images)) {
@@ -141,11 +153,28 @@ impl Editor {
                 content: Content::Image(self.keep_image(image)),
             });
         }
-        if self.put("app.editor.did.add", page, objects) {
+        self.put_arrived("app.editor.did.add", page, objects, selects);
+    }
+
+    fn put_arrived(
+        &mut self,
+        name: &'static str,
+        page: PageKey,
+        objects: Vec<Object>,
+        selects: bool,
+    ) {
+        let words = match &objects[..] {
+            [only] => self.name_on_page(only),
+            many => crate::words::counted(self.lang, "app.editor.objects", many.len()),
+        };
+        if !self.put_as(name, page, objects, selects) {
+            return;
+        }
+        if selects {
             self.tool = Tool::Select;
             self.reveal_selected();
-            self.say_added();
         }
+        self.say_added_as(words);
     }
 
     /// The number of an image in this document.
@@ -241,6 +270,18 @@ impl Editor {
         at: Option<Point>,
         name: &'static str,
     ) {
+        self.add_clip_as(clip, page, at, name, true);
+    }
+
+    pub(super) fn add_clip_as(
+        &mut self,
+        clip: &Clip,
+        page: PageKey,
+        at: Option<Point>,
+        name: &'static str,
+        selects: bool,
+    ) {
+        let page = PageKey(page.0.min(self.page_count() as u32 - 1));
         let mut objects = clip.objects().to_vec();
         for object in &mut objects {
             if let Some(ImageRef(old)) = object.content.image() {
@@ -261,11 +302,10 @@ impl Editor {
                 objects = move_objects(&objects, Point::new(COPY_STEP, COPY_STEP));
             }
         }
-        if self.put(name, page, objects) {
-            self.tool = Tool::Select;
-            self.reveal_selected();
-            self.say_added();
+        for object in &mut objects {
+            object.page = page;
         }
+        self.put_arrived(name, page, objects, selects);
     }
 
     /// Something is already exactly there.
