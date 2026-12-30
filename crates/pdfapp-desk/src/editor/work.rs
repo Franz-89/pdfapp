@@ -9,7 +9,7 @@ use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Que
 use pdfapp_page::{PageKey, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
-use super::pieces::{Key, SMALL, Sheet};
+use super::pieces::{Key, Pieces, SMALL, Sheet};
 use super::{Editor, Tool};
 use crate::service::Service;
 
@@ -21,6 +21,8 @@ pub(crate) enum Work {
     Above,
     /// Wait a moment: the zoom may change again. Then [`Editor::settled`].
     Settle(u64),
+    /// Wait so long, and look whether something is taking long, with [`Editor::looked_at_time`].
+    Look(Duration),
     /// Wait so long before asking again for what was lost. Then [`Editor::rested`].
     Rest(u64, Duration),
     Load {
@@ -115,6 +117,9 @@ impl Lost {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Failures {
     weight: u32,
+    /// It takes longer than the others may wait: see [`SOON`]. It goes on, or is asked for, only
+    /// while nothing else waits.
+    pub is_late: bool,
     /// The pause that has to end first.
     pause: Option<u64>,
 }
@@ -123,11 +128,7 @@ impl Failures {
     /// So many times for a worker that died, and fewer for the rest.
     const MOST: u32 = 4;
 
-    /// What is lost during a pause was asked before it, and was lost with the rest.
     pub fn add(&mut self, lost: Lost, pause: u64) {
-        if self.is_resting() && lost != Lost::Time {
-            return;
-        }
         self.weight += match lost {
             Lost::Worker => 1,
             Lost::Page => Self::MOST / 2,
@@ -148,6 +149,17 @@ impl Failures {
     pub fn are_too_many(&self) -> bool {
         self.weight >= Self::MOST
     }
+}
+
+/// A page that is worked on for longer than this gives its place when another one waits. Most take
+/// some hundredths of a second, and the heaviest a few seconds.
+const SOON: Duration = Duration::from_secs(5);
+
+/// How often to look whether something is taking long.
+const LOOK: Duration = Duration::from_millis(500);
+
+pub(super) fn is_long(query: &Query) -> bool {
+    query.working_for().is_some_and(|time| time >= SOON)
 }
 
 /// How long the pauses are.
@@ -181,15 +193,28 @@ impl<T> Asked<T> {
 
     /// The first of these that is to be asked for now.
     fn ask(&mut self, pages: impl IntoIterator<Item = u32>) -> Option<(u32, Query)> {
-        let is_busy = |answer: &Answer<T>| matches!(answer, Answer::Waiting { query, .. } if !query.is_cancelled());
-        if self.0.values().any(is_busy) {
-            return None;
-        }
-        let page = pages.into_iter().find(|page| match self.0.get(page) {
+        let is_time = |page: &u32| match self.0.get(page) {
             None => true,
             Some(Answer::Lost(lost)) => !lost.is_resting() && !lost.are_too_many(),
             Some(Answer::Known(_) | Answer::Waiting { .. }) => false,
-        })?;
+        };
+        let is_late =
+            |page: &u32| matches!(self.0.get(page), Some(Answer::Lost(lost)) if lost.is_late);
+        let (late, others): (Vec<u32>, Vec<u32>) =
+            pages.into_iter().filter(is_time).partition(is_late);
+        let next = others.first().copied();
+        for answer in self.0.values() {
+            match answer {
+                Answer::Waiting { query, .. } if query.is_cancelled() => {}
+                // It gives its place.
+                Answer::Waiting { query, lost } if lost.is_late && next.is_some() => {
+                    query.cancel();
+                }
+                Answer::Waiting { .. } => return None,
+                Answer::Known(_) | Answer::Lost(_) => {}
+            }
+        }
+        let page = next.or(late.first().copied())?;
         let lost = match self.0.get(&page) {
             Some(Answer::Lost(lost)) => *lost,
             _ => Failures::default(),
@@ -201,6 +226,20 @@ impl<T> Asked<T> {
         };
         self.0.insert(page, waiting);
         Some((page, query))
+    }
+
+    /// Marks what is taking long, by itself or behind a drawing of its page.
+    fn look_at_time(&mut self, is_held_back: impl Fn(u32) -> bool) {
+        for (&page, answer) in &mut self.0 {
+            if let Answer::Waiting { query, lost } = answer {
+                lost.is_late |= is_long(query) || is_held_back(page);
+            }
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        let mut answers = self.0.values();
+        answers.any(|answer| matches!(answer, Answer::Waiting { .. }))
     }
 
     /// `None` for one that was given up: it can be asked for again. One that was lost waits for the
@@ -216,7 +255,7 @@ impl<T> Asked<T> {
                 lost.add(reason, pause);
                 self.0.insert(page, Answer::Lost(lost))
             }
-            None if lost.weight > 0 => self.0.insert(page, Answer::Lost(lost)),
+            None if lost.weight > 0 || lost.is_late => self.0.insert(page, Answer::Lost(lost)),
             None => None,
         };
     }
@@ -257,6 +296,35 @@ const MOST_TEXTS: usize = 24;
 impl Editor {
     /// The next thing to do, if there is one. To ask again after every change and every answer.
     pub(crate) fn next_work(&mut self) -> Option<Work> {
+        let work = self.next_thing();
+        if matches!(
+            work,
+            Some(Work::Piece(..) | Work::Layers(..) | Work::Text(..))
+        ) {
+            self.look_at_time_later();
+        }
+        work
+    }
+
+    fn look_at_time_later(&mut self) {
+        if !std::mem::replace(&mut self.is_looking_at_time, true) {
+            self.orders.push_back(Work::Look(LOOK));
+        }
+    }
+
+    /// Something was asked of the engine a moment ago.
+    pub(crate) fn looked_at_time(&mut self) {
+        self.is_looking_at_time = false;
+        self.pieces.look_at_time();
+        let is_held_back = |page| self.pieces.holds_back(page);
+        self.known.layers.look_at_time(is_held_back);
+        self.known.texts.look_at_time(is_held_back);
+        if self.pieces.is_busy() || self.known.layers.is_busy() || self.known.texts.is_busy() {
+            self.look_at_time_later();
+        }
+    }
+
+    fn next_thing(&mut self) -> Option<Work> {
         if let Some(work) = self.orders.pop_front() {
             return Some(work);
         }
@@ -268,15 +336,22 @@ impl Editor {
             let wanted = self.wanted();
             self.pieces.want(wanted);
             let visible = self.view.visible();
+            self.pieces.look_at(visible.clone());
             self.known.layers.give_up(|page| !visible.contains(&page));
             self.known.texts.give_up(|page| !visible.contains(&page));
         }
         // What a page has over it, as soon as there is something to see of the page.
-        if let Some(work) = self.ask_layers(|editor, page| editor.pieces.has_some(page)) {
+        if let Some(work) =
+            self.ask_layers(|pieces, page| pieces.has_some(page) && !pieces.is_stuck(page))
+        {
             return Some(work);
         }
         if self.tool == Tool::Highlight
-            && let Some((page, query)) = self.known.texts.ask(self.view.visible())
+            && let Some((page, query)) = {
+                let pages = self.view.visible();
+                let pages = pages.filter(|&page| !self.pieces.is_stuck(page));
+                self.known.texts.ask(pages)
+            }
         {
             let visible = self.view.visible();
             self.known
@@ -287,7 +362,7 @@ impl Editor {
         if let Some((key, query)) = self.pieces.next() {
             return Some(Work::Piece(key, query));
         }
-        if let Some(work) = self.ask_layers(|_, _| true) {
+        if let Some(work) = self.ask_layers(|pieces, page| pieces.is_free(page)) {
             return Some(work);
         }
         // It reads the whole document: what is seen goes first.
@@ -297,11 +372,11 @@ impl Editor {
         None
     }
 
-    fn ask_layers(&mut self, is_time: impl Fn(&Editor, u32) -> bool) -> Option<Work> {
+    fn ask_layers(&mut self, is_time: impl Fn(&Pieces, u32) -> bool) -> Option<Work> {
         let pages: Vec<u32> = self
             .view
             .visible()
-            .filter(|&page| is_time(self, page))
+            .filter(|&page| is_time(&self.pieces, page))
             .collect();
         let (page, query) = self.known.layers.ask(pages)?;
         Some(Work::Layers(page, query))

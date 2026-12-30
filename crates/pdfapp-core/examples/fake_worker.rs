@@ -47,6 +47,13 @@ fn main() {
                 );
             }
             Request::RenderArea { input, area } => {
+                if stem(&input.path) == "opens" {
+                    thread::sleep(Duration::from_millis(1000));
+                }
+                answer(&Response::Opened, &[]);
+                if stem(&input.path) == "opens" {
+                    thread::sleep(Duration::from_millis(1000));
+                }
                 misbehave(&input.path);
                 let pixels = area.width as usize * area.height as usize;
                 // Which process drew it, and slowly, so that requests meet.
