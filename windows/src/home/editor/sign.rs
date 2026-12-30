@@ -61,6 +61,11 @@ impl Home {
         self.room.size.height < 560.0 * self.room.text_scale
     }
 
+    /// Something was drawn on the sheet, and not yet used.
+    pub(in crate::home) fn has_half_a_signature(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::Sign(signing, _)) if !signing.is_empty())
+    }
+
     /// How wide the dialog is at least: the sheet has its size.
     pub(in crate::home) fn least_to_sign(&self) -> f32 {
         let beside = if self.signs_in_little_room() {

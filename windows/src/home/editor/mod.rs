@@ -89,6 +89,8 @@ pub struct Editing {
     typed: Option<(String, String)>,
     /// The same for the number of the page.
     typed_page: Option<String>,
+    /// The messages that are in the window now.
+    said: Vec<String>,
     /// What is being cut, until it is in the clipboard.
     cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
@@ -120,6 +122,13 @@ fn copied(editor: &mut Editor) -> Option<Copied> {
         clip: Some(clip),
         picture: only_picture(editor),
     })
+}
+
+/// One under the other, and dots for those that would be too many.
+fn lines_of(all: &[String], most: usize) -> String {
+    let dots = (all.len() > most).then(|| "…".to_owned());
+    let lines: Vec<String> = all.iter().take(most).cloned().chain(dots).collect();
+    lines.join("\n")
 }
 
 /// What is selected, when it is only an image.
@@ -228,7 +237,7 @@ impl Home {
         for told in self.edit(Editor::take_events).unwrap_or_default() {
             match told {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
-                Told::Tell(words) => self.say_for(words, MESSAGE),
+                Told::Tell(words) => self.say_too(words),
                 Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
                 Told::MakeSignature => self.dialog = Some(Dialog::Sign(Signing::default(), false)),
             }
@@ -368,6 +377,22 @@ impl Home {
             Pasted::Files(files) => editor.add_images(files, None),
             Pasted::Text(text) => editor.paste_text(&text),
         });
+    }
+
+    /// Of several images that cannot be read each is told by itself, and all of them are to be seen: what
+    /// comes while the last message is still there is written under it.
+    fn say_too(&mut self, words: String) {
+        const MOST: usize = 6;
+        let is_there = !self.editing.said.is_empty()
+            && self.toast.as_deref() == Some(&*lines_of(&self.editing.said, MOST));
+        if !is_there {
+            self.editing.said.clear();
+        }
+        if !self.editing.said.contains(&words) {
+            self.editing.said.push(words.clone());
+        }
+        self.say_for(words, MESSAGE);
+        self.toast = Some(lines_of(&self.editing.said, MOST));
     }
 
     pub(super) fn typed_on_board(&mut self, typed: Typed) {

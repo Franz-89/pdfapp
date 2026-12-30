@@ -31,6 +31,7 @@ mod told;
 mod touch;
 #[cfg(debug_assertions)]
 mod trace;
+mod traces;
 mod writing;
 
 use std::cell::{Cell, Ref, RefCell};
@@ -184,6 +185,8 @@ pub struct Shell {
     /// The button of the mouse has gone down on the window, and its release has not come. How many times
     /// in a row it was found up.
     is_mouse_held: Cell<bool>,
+    /// For the places between two messages.
+    mouse_told: Cell<traces::Last>,
     looks_without: Cell<u8>,
     /// Where the mouse was last, on the screen.
     mouse_at: Cell<POINT>,
@@ -273,6 +276,7 @@ impl Shell {
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
             is_mouse_held: Cell::default(),
+            mouse_told: Cell::default(),
             looks_without: Cell::default(),
             mouse_at: Cell::default(),
             copied: RefCell::default(),

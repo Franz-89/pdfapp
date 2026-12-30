@@ -41,6 +41,11 @@ pub fn mouse(x: i32, y: i32, wheel: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
 
 /// The pointer, in the pixels of the screen.
 pub fn move_to(x: i32, y: i32) {
+    send(&[movement(x, y)]);
+}
+
+/// To send with others at once.
+pub fn movement(x: i32, y: i32) -> INPUT {
     let (width, height) = unsafe {
         (
             GetSystemMetrics(SM_CXSCREEN) - 1,
@@ -50,7 +55,7 @@ pub fn move_to(x: i32, y: i32) {
     let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     // The whole screen is 65535 wide.
     let part = |at: i32, of: i32| (at * 65535 + of / 2) / of;
-    send(&[mouse(part(x, width), part(y, height), 0, flags)]);
+    mouse(part(x, width), part(y, height), 0, flags)
 }
 
 /// A key is down while it lives, also when a test fails in the middle.

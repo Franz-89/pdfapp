@@ -1,6 +1,7 @@
 //! The large pages in the window: what of them is shown at once, the keys and the pointer there.
 
 use pdfapp_desk::editor::{Cursor, Key};
+use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_CHAR, MapVirtualKeyW, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
     VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -11,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
-use super::keyboard::held;
+use super::keyboard::{held, is_repeated, times};
 use super::{Shell, TIMER_FOLLOW};
 use crate::ui::{Event, Point};
 
@@ -49,7 +50,8 @@ impl Shell {
     }
 
     /// A key while the pages have the keyboard. Returns whether it did something.
-    pub(super) fn key_on_board(&self, which: VIRTUAL_KEY, is_repeated: bool) -> bool {
+    pub(super) fn key_on_board(&self, which: VIRTUAL_KEY, how: LPARAM) -> bool {
+        let is_repeated = is_repeated(how);
         let is_ours = {
             let view = self.view.borrow();
             self.is_active() && view.has_keyboard_on_board() && !view.has_dialog()
@@ -71,7 +73,13 @@ impl Shell {
             return true;
         }
         self.view.borrow_mut().uses_keys();
-        let is_used = self.app.borrow_mut().board_key(key, held());
+        let mut is_used = false;
+        for _ in 0..times(how) {
+            is_used = self.app.borrow_mut().board_key(key, held());
+            if !is_used || key == Key::Escape {
+                break;
+            }
+        }
         if is_used {
             self.rebuild();
         }

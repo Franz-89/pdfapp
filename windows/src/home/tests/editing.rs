@@ -1569,3 +1569,213 @@ fn where_one_signs_fits_at_every_height() {
         }
     }
 }
+
+/// Left, top, width and height of the only thing there is.
+fn only_box(window: &Window) -> [i32; 4] {
+    let all = window.editor().objects();
+    assert_eq!(all.len(), 1);
+    window.box_of(all[0].id)
+}
+
+/// A mouse lies on the page while a pen draws, and a hand lies beside it.
+#[test]
+fn what_a_pen_draws_is_only_of_the_pen() {
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    let on = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    let (from, middle, to) = (
+        on(&window, 100.0, 100.0),
+        on(&window, 150.0, 120.0),
+        on(&window, 200.0, 150.0),
+    );
+    let far = on(&window, 400.0, 400.0);
+    window.view.finger_down(7, from, NONE, (false, true));
+    window.settle();
+    window.view.finger_moved(7, middle, NONE);
+    window.settle();
+    // The mouse: all that it can do.
+    window.view.moved_under_pointer(far);
+    window.view.pointer_moved(far, NONE);
+    window.view.pointer_down(far, NONE);
+    window.view.pointer_up(far, NONE);
+    window.view.pointer_twice(far, NONE);
+    window.view.pointer_left();
+    window.view.mouse_is_taken();
+    window.settle();
+    // And the hand, whose fingers are followed, for nothing, until they go.
+    assert!(window.view.finger_down(8, far, NONE, (false, false)));
+    assert!(window.view.finger_moved(8, middle, NONE));
+    window.settle();
+    assert!(window.view.is_on_board(), "the pen goes on");
+    window.view.finger_moved(7, to, NONE);
+    window.settle();
+    assert!(window.view.finger_up(8, far, NONE));
+    window.settle();
+    window.view.finger_up(7, to, NONE);
+    window.settle();
+    assert_eq!(only_box(&window), [100, 100, 100, 50]);
+    // Then the mouse has the window again.
+    window.click(far, false);
+    assert!(window.editor().selected().is_empty());
+}
+
+#[test]
+fn what_a_mouse_or_a_finger_drags_is_only_of_that_one() {
+    // A finger and a pen while the mouse draws.
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    let on = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    let (from, to) = (on(&window, 100.0, 100.0), on(&window, 200.0, 150.0));
+    let far = on(&window, 400.0, 400.0);
+    window.view.pointer_down(from, NONE);
+    window.settle();
+    window.view.pointer_moved(to, NONE);
+    window.settle();
+    for (number, is_pen) in [(1, false), (2, true)] {
+        assert!(window.view.finger_down(number, far, NONE, (false, is_pen)));
+        assert!(window.view.finger_moved(number, from, NONE));
+        window.settle();
+    }
+    assert!(window.view.finger_up(1, from, NONE));
+    window.settle();
+    window.view.pointer_up(to, NONE);
+    window.settle();
+    assert_eq!(only_box(&window), [100, 100, 100, 50]);
+    // The one that is still down begins nothing.
+    assert!(window.view.finger_moved(2, far, NONE));
+    assert!(window.view.finger_up(2, far, NONE));
+    window.settle();
+    assert_eq!(window.objects().len(), 1);
+
+    // A pen while a finger draws.
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    window.view.finger_down(1, from, NONE, (false, false));
+    window.settle();
+    window.view.finger_moved(1, to, NONE);
+    window.settle();
+    assert!(window.view.finger_down(2, far, NONE, (false, true)));
+    assert!(window.view.finger_moved(2, from, NONE));
+    window.settle();
+    window.view.finger_up(1, to, NONE);
+    window.settle();
+    assert_eq!(only_box(&window), [100, 100, 100, 50]);
+}
+
+/// Where the window does not follow the fingers Windows makes a mouse of them, beside the real one.
+#[test]
+fn a_mouse_made_of_a_finger_is_another_mouse() {
+    use crate::ui::Source;
+    let mut window = Window::sized(&["100 a.pdf"], size(1000.0, 700.0), 1.0, Lang::En);
+    window.press("tool.edit");
+    let place = window.view.board_place().unwrap();
+    let bar = point(place.right() - 4.0, place.y + 20.0);
+    let far = place.center();
+    let scroll = |window: &Window| window.editor().view().scroll().y;
+    window.view.comes_from(Source::MadeOfFinger);
+    window.view.pointer_down(bar, NONE);
+    window.view.pointer_moved(point(bar.x, bar.y + 40.0), NONE);
+    window.settle();
+    let now = scroll(&window);
+    assert!(now > 0.0);
+    window.view.comes_from(Source::Mouse);
+    assert!(window.view.is_of_another());
+    window.view.pointer_moved(far, NONE);
+    window.view.pointer_down(far, NONE);
+    window.view.pointer_up(far, NONE);
+    window.settle();
+    assert_eq!(scroll(&window), now);
+    window.view.comes_from(Source::MadeOfFinger);
+    window.view.pointer_moved(point(bar.x, bar.y + 80.0), NONE);
+    window.settle();
+    assert!(scroll(&window) > now, "it still has the bar");
+    // It has gone without a word: who presses then is not kept out for ever.
+    window
+        .view
+        .hears_nothing_for(std::time::Duration::from_secs(2));
+    let now = scroll(&window);
+    window.view.comes_from(Source::Mouse);
+    window.view.pointer_down(far, NONE);
+    window.view.pointer_moved(point(far.x, far.y + 30.0), NONE);
+    window.view.pointer_up(far, NONE);
+    window.settle();
+    assert_eq!(scroll(&window), now);
+    window.view.comes_from(Source::MadeOfFinger);
+    assert!(!window.view.is_of_another());
+}
+
+#[test]
+fn several_images_that_cannot_be_read_are_all_told() {
+    let mut window = editing(1000.0);
+    // They are there no more.
+    let paths = ["one.png", "two.png", "three.png"].map(|name| window.folder.path().join(name));
+    let at = window.home.on_page(200.0, 200.0);
+    window.does(Event::DroppedAt(paths.to_vec(), at));
+    let toast = window.name("desk.toast").to_owned();
+    for name in ["one", "two", "three"] {
+        assert!(toast.contains(name), "{name} is not in {toast:?}");
+    }
+    check_places(&window, "three messages");
+    // Once they have gone, they do not come back with the next one.
+    window.does(Event::TimeIsUp);
+    assert!(!window.has("desk.toast"));
+    window.does(Event::DroppedAt(vec![paths[1].clone()], at));
+    let toast = window.name("desk.toast");
+    assert!(
+        toast.contains("two") && !toast.contains("one.png"),
+        "{toast:?}"
+    );
+}
+
+#[test]
+fn a_drawn_signature_is_not_lost_by_closing_the_window() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.tasks.contains(&Task::Leave), "nothing was drawn");
+
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    App::close(&mut window.home);
+    window.settle();
+    assert!(!window.tasks.contains(&Task::Leave) && window.has("dialog.pad"));
+    assert_eq!(window.view.focus(), Some(&"dialog.sign".into()));
+    // Given up on purpose, the window closes.
+    window.press("dialog.cancel");
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.tasks.contains(&Task::Leave));
+}
+
+/// The sheet to sign on is as the pages: a mouse that lies there does not touch what a pen draws.
+#[test]
+fn a_mouse_does_not_touch_a_signature_that_a_pen_draws() {
+    let lines = |with_mouse: bool| {
+        let mut window = editing(1000.0);
+        window.press("editor.tool.signature");
+        let place = window.view.item(&"dialog.pad".into()).unwrap().rect;
+        let at = |x: f32, y: f32| point(place.x + x, place.y + y);
+        window
+            .view
+            .finger_down(3, at(40.0, 90.0), NONE, (false, true));
+        for step in 1..=20 {
+            window
+                .view
+                .finger_moved(3, at(40.0 + step as f32 * 10.0, 90.0), NONE);
+            if with_mouse {
+                window.view.pointer_moved(at(400.0, 20.0), NONE);
+                window.view.pointer_down(at(400.0, 20.0), NONE);
+                window.view.pointer_up(at(400.0, 20.0), NONE);
+            }
+            window.settle();
+        }
+        window.view.finger_up(3, at(240.0, 90.0), NONE);
+        window.settle();
+        let drawn = format!("{:?}", window.element("dialog.pad").unwrap().content());
+        // Every drawing has a number of its own.
+        drawn.split_once("draws:").expect("a line").1.to_owned()
+    };
+    assert_eq!(lines(false), lines(true));
+}

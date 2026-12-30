@@ -34,7 +34,7 @@ impl Shell {
             return false;
         }
         let is_combo = self.natives.borrow().is_combo(message.hwnd);
-        if self.is_shortcut(which, field.is_some(), is_repeated(message.lParam)) {
+        if self.is_shortcut(which, field.is_some(), message.lParam) {
             return true;
         }
         let Some(id) = field.filter(|_| message.message == WM_KEYDOWN) else {
@@ -66,10 +66,11 @@ impl Shell {
         true
     }
 
-    fn is_shortcut(&self, which: VIRTUAL_KEY, in_field: bool, is_repeated: bool) -> bool {
+    fn is_shortcut(&self, which: VIRTUAL_KEY, in_field: bool, how: LPARAM) -> bool {
+        let is_repeated = is_repeated(how);
         let Some(key) = shortcut_key(which) else {
             // Such as the space bar, and the marks of the keyboards of each country.
-            return !in_field && self.key_on_board(which, is_repeated);
+            return !in_field && self.key_on_board(which, how);
         };
         let shortcut = Shortcut {
             key,
@@ -89,7 +90,7 @@ impl Shell {
             self.settle();
             return true;
         }
-        if !in_field && self.key_on_board(which, is_repeated) {
+        if !in_field && self.key_on_board(which, how) {
             return true;
         }
         let takes = self.app.borrow().takes(shortcut);
@@ -181,6 +182,11 @@ fn chosen(element: &Element) -> Option<usize> {
 /// The key is held down, and this is not the first time that it is told.
 pub(super) fn is_repeated(lparam: LPARAM) -> bool {
     lparam.0 & (1 << 30) != 0
+}
+
+/// How many times a key was pressed, in one message: a few, or somebody has fallen asleep on it.
+pub(super) fn times(lparam: LPARAM) -> usize {
+    (lparam.0 as usize & 0xFFFF).clamp(1, 200)
 }
 
 fn is_down(key: VIRTUAL_KEY) -> bool {

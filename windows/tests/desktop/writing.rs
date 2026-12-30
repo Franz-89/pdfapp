@@ -6,13 +6,13 @@ use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, RECT, WPAR
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SPI_GETCARETWIDTH, SPI_SETCARETWIDTH, SPIF_SENDCHANGE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW, WM_APP,
-    WM_INPUTLANGCHANGEREQUEST,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW, WM_APP, WM_CHAR,
+    WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN,
 };
 use windows::core::{PCWSTR, w};
 
@@ -310,8 +310,12 @@ impl Clipboard {
     }
 
     fn put(&self, format: u32, bytes: &[u8]) {
+        unsafe { EmptyClipboard() }.unwrap();
+        self.add(format, bytes);
+    }
+
+    fn add(&self, format: u32, bytes: &[u8]) {
         unsafe {
-            EmptyClipboard().unwrap();
             let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory).cast(), bytes.len());
             let _ = GlobalUnlock(memory);
@@ -456,7 +460,12 @@ fn the_first_keys_of_a_text_are_in_it() {
     let desktop = Desktop::take();
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
-    for first in [VK_SPACE, VK_RETURN] {
+    let whole = [VK_A, VK_SPACE, VK_B, VK_SPACE, VK_C];
+    for (keys, expected) in [
+        (&whole[..], "a b c"),
+        (&[VK_SPACE, VK_A], " a"),
+        (&[VK_RETURN, VK_A], "\na"),
+    ] {
         let app = editing(&desktop, &file);
         app.use_it("editor.tool.text");
         app.focus(&app.by_id("property.do.Insert"));
@@ -466,9 +475,9 @@ fn the_first_keys_of_a_text_are_in_it() {
             app.focused()
                 .filter(|found| found.id().starts_with("editor.object."))
         });
-        app.press(first);
-        app.press(VK_A);
-        let expected = if first == VK_SPACE { " a" } else { "\na" };
+        for key in keys {
+            app.press(*key);
+        }
         wait_written(&field, expected);
         app.close_without_saving();
     }
@@ -545,5 +554,153 @@ fn the_caret_is_as_wide_as_the_person_wants() {
     app.write("                    i");
     wait_written(&field, "i                    i");
     one("one caret far from there");
+    app.close_without_saving();
+}
+
+/// An image as the oldest programs give it: every pixel of this colour.
+fn plain_dib(width: i32, height: i32, color: [u8; 3]) -> Vec<u8> {
+    let row = (width * 3 + 3) / 4 * 4;
+    let mut bytes = vec![0_u8; 40];
+    bytes[0..4].copy_from_slice(&40_i32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&width.to_le_bytes());
+    bytes[8..12].copy_from_slice(&height.to_le_bytes());
+    bytes[12..16].copy_from_slice(&(1_u32 | 24 << 16).to_le_bytes());
+    let mut line: Vec<u8> = color.repeat(width as usize);
+    line.resize(row as usize, 0);
+    bytes.extend(line.repeat(height as usize));
+    bytes
+}
+
+/// The image is still being read when the person has already begun to write.
+#[test]
+#[ignore = "needs a desktop"]
+fn an_image_that_comes_late_does_not_end_what_is_written() {
+    const WORDS: &str = "Mario Rossi, Dublin 2026";
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    Clipboard::open().put(CF_DIB.0 as u32, &plain_dib(6000, 5000, [0, 0, 255]));
+    app.press_with(&CTRL, VK_V);
+    let field = begin(&app);
+    for letter in WORDS.chars() {
+        app.write(&letter.to_string());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    wait_written(&field, WORDS);
+    // The image comes, and the text goes on.
+    wait_objects(&app, 2);
+    app.write("!");
+    wait_written(&field, "Mario Rossi, Dublin 2026!");
+    app.press(VK_ESCAPE);
+    let names: Vec<String> = objects(&app).iter().map(|one| one.name()).collect();
+    let is_there = |words: &str| names.iter().any(|name| name.contains(words));
+    assert!(is_there("Dublin 2026!") && is_there("Image"), "{names:?}");
+    app.close_without_saving();
+}
+
+/// Several forms of the same thing, as another program puts them, in this order.
+fn put_all(forms: &[(u32, Vec<u8>)]) {
+    let clipboard = Clipboard::open();
+    unsafe { EmptyClipboard() }.unwrap();
+    for (format, bytes) in forms {
+        clipboard.add(*format, bytes);
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn what_other_programs_copy_comes_as_they_mean_it() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let wide = |words: &str| -> Vec<u8> {
+        let units = words.encode_utf16().chain([0]);
+        units.flat_map(u16::to_le_bytes).collect()
+    };
+    let (text, dib) = (CF_UNICODETEXT.0 as u32, CF_DIB.0 as u32);
+
+    // Cells: a text, and a picture of them.
+    put_all(&[
+        (dib, plain_dib(80, 40, [0, 0, 255])),
+        (text, wide("Rent\t950")),
+    ]);
+    app.press_with(&CTRL, VK_V);
+    let one = wait_objects(&app, 1).remove(0);
+    // A pasted text can be gone on with.
+    app.press(VK_ESCAPE);
+    wait("the text of the cells", || {
+        one.name().contains("950").then_some(())
+    });
+    app.press(VK_DELETE);
+    wait_objects(&app, 0);
+    // A picture with an empty text beside it.
+    put_all(&[(text, wide("")), (dib, plain_dib(80, 40, [0, 0, 255]))]);
+    app.press_with(&CTRL, VK_V);
+    let one = wait_objects(&app, 1).remove(0);
+    assert!(one.name().starts_with("Image"), "{}", one.name());
+    app.press(VK_DELETE);
+    wait_objects(&app, 0);
+
+    // Only in the newest form: red on the left, and nothing on the right.
+    let (width, height) = (80_u32, 60_u32);
+    let mut clear = vec![0_u8; 124];
+    let known = [
+        (0, 124),
+        (4, width),
+        (8, height),
+        (12, 1 | 32 << 16),
+        (16, 3),
+        (40, 0xFF_0000),
+        (44, 0xFF00),
+        (48, 0xFF),
+        (52, 0xFF00_0000),
+        (56, 0x7352_4742),
+    ];
+    for (at, value) in known {
+        clear[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
+    }
+    for index in 0..width * height {
+        let is_left = index % width < width / 2;
+        clear.extend(if is_left { [0, 0, 255, 255] } else { [0; 4] });
+    }
+    put_all(&[(CF_DIBV5.0 as u32, clear)]);
+    app.press_with(&CTRL, VK_V);
+    let place = wait_objects(&app, 1).remove(0).place();
+    app.press(VK_ESCAPE);
+    let (image, corner) = (still(&app), app.corner());
+    let color = |share: i32| {
+        let x = place.left + (place.right - place.left) * share / 100;
+        let y = place.top + (place.bottom - place.top) / 2;
+        let color = image.at(x - corner.0, y - corner.1);
+        [color.red, color.green, color.blue]
+    };
+    assert_eq!(color(25), [255, 0, 0]);
+    let right = color(75);
+    // The page is under it, with its grey lines: it is not black.
+    assert!(right.iter().all(|part| *part > 100), "{right:?}");
+    app.close_without_saving();
+}
+
+/// While the window is busy Windows makes one message of a key that is held down, with how many times.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_key_that_is_held_down_counts_every_time() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let field = begin(&app);
+    let tell = |message: u32, which: usize, times: isize| {
+        unsafe { PostMessageW(Some(app.window), message, WPARAM(which), LPARAM(times)) }.unwrap();
+    };
+    tell(WM_CHAR, 'x' as usize, 5);
+    wait_written(&field, "xxxxx");
+    tell(WM_KEYDOWN, VK_BACK.0 as usize, 3);
+    wait_written(&field, "xx");
     app.close_without_saving();
 }
