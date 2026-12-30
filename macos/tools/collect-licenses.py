@@ -45,6 +45,9 @@ OTHER_TEXTS = {"qpdf-sys": ["jpeg/README"]}
 # Those that must never be left out, by package: a new version that moves them stops here.
 EXPECTED = {"qpdf-sys": ["qpdf/LICENSE.txt", "qpdf/NOTICE.md", "zlib/LICENSE", "jpeg/README"]}
 
+# What is not ours inside our own packages: the name to give it, and the folder with its license.
+INSIDE_OURS = {"pdfapp-page": ("Liberation fonts 2.1.5", "fonts")}
+
 
 def app_name(repository):
     """The name people see, from the one place where it is written."""
@@ -134,9 +137,17 @@ def main():
     missing = set(EXPECTED) - {package["name"] for package in found.values()}
     if missing:
         sys.exit(f"not among the packages: {', '.join(sorted(missing))}")
-    rows, borrowed = [], []
+    rows, borrowed, inside = [], [], ""
     for package in sorted(found.values(), key=lambda package: package["name"]):
         if package["source"] is None:
+            if package["name"] in INSIDE_OURS:
+                name, folder = INSIDE_OURS[package["name"]]
+                target = out / name.replace(" ", "-")
+                target.mkdir(exist_ok=True)
+                texts = Path(package["manifest_path"]).parent / folder
+                shutil.copy(texts / "LICENSE", target / "LICENSE.txt")
+                shutil.copy(texts / "AUTHORS", target / "AUTHORS.txt")
+                inside += f"{name}, under the SIL Open Font License 1.1: see {target.name}/LICENSE.txt\n"
             continue  # Ours.
         name = f"{package['name']}-{package['version']}"
         source = Path(package["manifest_path"]).parent
@@ -164,7 +175,7 @@ def main():
         f"The licenses of the software inside this program. {app_name(repository)} itself is under 0BSD: see LICENSE.txt.\n\n"
         "This software is based in part on the work of the Independent JPEG Group.\n\n"
         "The Rust standard library: see Rust-standard-library.html\n"
-        "PDFium: https://pdfium.googlesource.com/pdfium/\n\n"
+        f"PDFium: https://pdfium.googlesource.com/pdfium/\n{inside}\n"
         "Rust packages, with the source code of each at its address or on https://crates.io:\n\n"
         + "\n".join(rows)
         + "\n",

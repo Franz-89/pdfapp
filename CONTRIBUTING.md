@@ -10,6 +10,7 @@ of the project.
 | What a tool does | `crates/pdfapp-engine/src/tools` | [Adding or changing a tool](#adding-or-changing-a-tool) |
 | Its options, its texts | `crates/pdfapp-core` | the same |
 | The command line | `crates/pdfapp-cli` | |
+| Objects added to a page: text, shapes, how they look | `crates/pdfapp-page` | [What is added to a page](#what-is-added-to-a-page) |
 | What the apps do, whatever the system | `crates/pdfapp-desk` | [What the apps share](#what-the-apps-share) |
 | The Mac app | `macos` | [The Mac app](#the-mac-app) |
 | The Linux app | `linux` | [The Linux app](#the-linux-app) |
@@ -61,7 +62,8 @@ else, Markdown aside, starts them all, and so does a merge into the main branche
 - **No network** in the app, and **no passwords** in arguments, logs, settings or error messages. A
   password is a `Secret`, which cannot be printed or serialized by accident.
 - **Every text people see** is in `crates/pdfapp-core/src/texts/`, in all the languages.
-- **Dependencies** need a permissive license. No GPL, LGPL or AGPL.
+- **Dependencies** need a permissive license. No GPL, LGPL or AGPL. The included fonts are under the
+  Open Font License, an exception written in `deny.toml`.
 - The visible name of the app is only in `pdfapp_core::APP_NAME`.
 
 ## Adding or changing a tool
@@ -84,6 +86,25 @@ else, Markdown aside, starts them all, and so does a merge into the main branche
    - an error is a `PdfError` with an `ErrorCode`, which has a message in every language.
 
 A tool may panic or crash on a hostile file: only that file fails. It must not loop for ever.
+
+## What is added to a page
+
+`crates/pdfapp-page` holds what a person adds to a page (text, images, highlights, shapes, drawings,
+signatures): their measures, the layout of the text, what they look like, what is under the pointer.
+No program uses it yet. The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units
+and the JSON format.
+
+- **What is seen is what is saved.** The apps paint the list that `draw` gives and the engine writes the
+  same list. Do not compute a shape or the place of a letter anywhere else.
+- An outline that programs paint in different ways, such as that of a flat ellipse, is computed in
+  `outline.rs` as a filled shape. `Draw::Stroke` is only for what they all paint the same.
+- `tests/page/saved-1.json` is a list as people have saved it: it must always be read. Do not write it
+  again to make a test pass.
+- After a change to how something looks, look at it:
+  `PDFAPP_PAGE_PICTURES=<folder> cargo test -p pdfapp-page` saves the pictures of the tests there.
+- `cargo run --release -p pdfapp-page --example speed` measures the work of every frame: see
+  [docs/bench.md](docs/bench.md).
+- The fonts are in `fonts/`, with their own license and a [README](crates/pdfapp-page/fonts/README.md).
 
 ## What the apps share
 
