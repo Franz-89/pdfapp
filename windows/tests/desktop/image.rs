@@ -159,10 +159,10 @@ impl Image {
 
     /// Around the pixels of the red of a new shape, but for the panel on the right and the small
     /// pages on the left.
-    pub fn red_box(&self) -> Option<(i32, i32, i32, i32)> {
+    pub fn red_box(&self, left: i32, right: i32) -> Option<(i32, i32, i32, i32)> {
         let mut found: Option<(i32, i32, i32, i32)> = None;
         for y in 0..self.height {
-            for x in 230..self.width * 3 / 4 {
+            for x in left.max(0)..right.min(self.width) {
                 let color = self.at(x, y);
                 if color.red > 190 && color.green < 90 && color.blue < 90 {
                     let (a, b, c, d) = found.unwrap_or((x, y, x, y));

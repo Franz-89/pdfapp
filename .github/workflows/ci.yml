@@ -33,6 +33,8 @@ jobs:
     name: Windows app (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
+    env:
+      CARGO_BUILD_WARNINGS: warn
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +80,8 @@ jobs:
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 28
+        env:
+          CARGO_BUILD_WARNINGS: warn
         run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review a_thousand_pages_to_measure
 
       - uses: actions/upload-artifact@v7

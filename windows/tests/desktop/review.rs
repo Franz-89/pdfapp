@@ -1,5 +1,5 @@
 //! Tries of a reviewer. They print what they find, and fail as little as they can.
-#![allow(clippy::all)]
+#![allow(warnings, clippy::all)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -442,10 +442,15 @@ fn difficult(rotation: i32) -> Vec<u8> {
         ),
     ];
     let list = marks.map(|number| format!("{number} 0 R")).join(" ");
+    let cut = if rotation == 0 {
+        "31.5 22.25 351 262"
+    } else {
+        "30 20 350 260"
+    };
     let page = Page::new("1")
         .size(420, 300)
         .rotate(rotation)
-        .entry(&format!("/CropBox [31.5 22.25 351 262] /Annots [{list}]"))
+        .entry(&format!("/CropBox [{cut}] /Annots [{list}]"))
         .draw("0.8 0.9 1 rg 20 20 120 80 re f 1 0.9 0.6 rg 100 140 200 60 re f 0 g")
         .draw("BT /F1 20 Tf 60 80 Td (Signed on the first of May) Tj ET");
     pdf.catalog(&format!("/AcroForm << /Fields [{} 0 R] >>", marks[2]))
@@ -467,10 +472,10 @@ fn seen_and_saved_in_my_way() {
         let _ = unsafe { SetWindowPos(app.window, None, 0, 0, 1850, 1010, SWP_NOZORDER) };
         app.press_with(&CTRL, VK_1);
         still(&app);
-        let (width, height) = if rotation % 180 == 0 {
-            (319.5, 239.75)
-        } else {
-            (239.75, 319.5)
+        let (width, height) = match rotation {
+            0 => (319.5, 239.75),
+            180 => (320.0, 240.0),
+            _ => (240.0, 320.0),
         };
         let on = sheet(&app, width);
         let made = [
@@ -662,17 +667,15 @@ fn what_a_screen_reader_gets() {
         let check = |what: &str| {
             still(&app);
             let (image, corner) = (still(&app), app.corner());
+            let board = app.by_id(BOARD).place();
             let one = objects(&app).remove(0);
             let place = one.place();
             println!(
                 "  {what}: said {:?}, red {:?}, off screen {}",
                 (place.left, place.top, place.right, place.bottom),
-                image.red_box().map(|(a, b, c, d)| (
-                    a + corner.0,
-                    b + corner.1,
-                    c + corner.0,
-                    d + corner.1
-                )),
+                image
+                    .red_box(board.left - corner.0, board.right - corner.0)
+                    .map(|(a, b, c, d)| (a + corner.0, b + corner.1, c + corner.0, d + corner.1)),
                 one.is_offscreen()
             );
             if !one.is_offscreen() {
