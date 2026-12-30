@@ -104,6 +104,8 @@ pub enum Hand {
         x: f64,
         y: f64,
     },
+    /// A finger that comes twice.
+    DoubleTap(At),
     /// The bars.
     ScrollTo(f64, f64),
     /// What is dragged is out of the board, and time passes.

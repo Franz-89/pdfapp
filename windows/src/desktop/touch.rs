@@ -46,7 +46,7 @@ impl Shell {
             WM_POINTERDOWN => {
                 let is_soon = self.is_pressed_again();
                 let mut view = self.view.borrow_mut();
-                view.finger_down(number, at, held(), is_soon)
+                view.finger_down(number, at, held(), (is_soon, kind == PT_PEN))
             }
             WM_POINTERUP => self.view.borrow_mut().finger_up(number, at, held()),
             _ => self.view.borrow_mut().finger_moved(number, at, held()),

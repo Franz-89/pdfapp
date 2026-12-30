@@ -78,6 +78,44 @@ impl Image {
         self.near_corner(x, self.height - 1 - y, false)
     }
 
+    pub fn part(&self, place: windows::Win32::Foundation::RECT) -> Image {
+        let rows = (place.top..place.bottom).flat_map(|y| {
+            let row = |x: i32| ((y * self.width + x) * 3) as usize;
+            self.pixels[row(place.left)..row(place.right)].iter()
+        });
+        Image {
+            width: place.right - place.left,
+            height: place.bottom - place.top,
+            pixels: rows.copied().collect(),
+        }
+    }
+
+    /// The pixels that are not like any of those near them in the other picture, and not between
+    /// them either.
+    pub fn different_from(&self, other: &Image, tolerance: i32) -> Vec<(i32, i32)> {
+        assert_eq!((self.width, self.height), (other.width, other.height));
+        let is_alike = |one: &Image, two: &Image, x: i32, y: i32| {
+            let parts = |color: Color| [color.red, color.green, color.blue].map(i32::from);
+            let near = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)));
+            let near =
+                near.filter(|(x, y)| (0..one.width).contains(x) && (0..one.height).contains(y));
+            let near: Vec<[i32; 3]> = near.map(|(x, y)| parts(two.at(x, y))).collect();
+            let color = parts(one.at(x, y));
+            (0..3).all(|part| {
+                let values = near.iter().map(|color| color[part]);
+                let (least, most) = (values.clone().min(), values.max());
+                least.is_some_and(|least| color[part] >= least - tolerance)
+                    && most.is_some_and(|most| color[part] <= most + tolerance)
+            })
+        };
+        let all = (0..self.height).flat_map(|y| (0..self.width).map(move |x| (x, y)));
+        all.filter(|&(x, y)| {
+            self.at(x, y) != other.at(x, y)
+                && !(is_alike(self, other, x, y) && is_alike(other, self, x, y))
+        })
+        .collect()
+    }
+
     pub fn is_plain(&self) -> bool {
         let first = &self.pixels[..3];
         self.pixels.chunks(3).all(|pixel| pixel == first)

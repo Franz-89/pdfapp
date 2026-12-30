@@ -681,7 +681,7 @@ fn one_finger_draws_two_move_the_pages_and_a_still_one_opens_the_menu() {
         window.home.on_page(100.0, 100.0),
         window.home.on_page(200.0, 150.0),
     );
-    assert!(window.view.finger_down(7, from, NONE, false));
+    assert!(window.view.finger_down(7, from, NONE, (false, false)));
     window.settle();
     assert!(window.view.finger_moved(7, to, NONE));
     window.settle();
@@ -700,10 +700,10 @@ fn one_finger_draws_two_move_the_pages_and_a_still_one_opens_the_menu() {
         window.home.on_page(330.0, 100.0),
     );
     let down = |at: Point, by: f32| point(at.x, at.y + by);
-    window.view.finger_down(1, one, NONE, false);
+    window.view.finger_down(1, one, NONE, (false, false));
     window.view.finger_moved(1, down(one, 30.0), NONE);
     window.view.finger_moved(1, one, NONE);
-    window.view.finger_down(2, other, NONE, false);
+    window.view.finger_down(2, other, NONE, (false, false));
     window.settle();
     for by in [-20.0, -40.0] {
         window.view.finger_moved(1, down(one, by), NONE);
@@ -724,7 +724,7 @@ fn one_finger_draws_two_move_the_pages_and_a_still_one_opens_the_menu() {
     assert_eq!(window.box_of(id), before);
 
     let at = window.view.board_place().unwrap().center();
-    window.view.finger_down(3, at, NONE, false);
+    window.view.finger_down(3, at, NONE, (false, false));
     window.settle();
     assert!(window.view.is_finger_still());
     window.view.finger_stays();
@@ -733,9 +733,18 @@ fn one_finger_draws_two_move_the_pages_and_a_still_one_opens_the_menu() {
     window.view.finger_up(3, at, NONE);
     window.settle();
     assert!(!window.editor().is_dragging());
+    // Twice in the same place.
+    let zoom = window.editor().view().zoom();
+    for is_soon in [false, true] {
+        window.view.finger_down(5, at, NONE, (is_soon, false));
+        window.settle();
+        window.view.finger_up(5, at, NONE);
+        window.settle();
+    }
+    assert_ne!(window.editor().view().zoom(), zoom);
     // Beside the pages a finger is a mouse.
     let beside = window.middle("destination.choose");
-    assert!(!window.view.finger_down(4, beside, NONE, false));
+    assert!(!window.view.finger_down(4, beside, NONE, (false, false)));
 }
 
 #[test]

@@ -685,6 +685,21 @@ impl App<'_> {
         send(&keys);
     }
 
+    /// Enter in a field that has been given a text.
+    pub fn press_enter_in(&self, id: &str) {
+        let field = self.by_id(id);
+        self.focus(&field);
+        self.wait_for_focus(id);
+        self.press(VK_RETURN);
+    }
+
+    /// Does something while a key is held down.
+    pub fn press_down(&self, which: VIRTUAL_KEY, does: impl FnOnce()) {
+        self.come_to_front();
+        let _held = HeldKey::press(which);
+        does();
+    }
+
     pub fn write(&self, text: &str) {
         self.come_to_front();
         send(&letters(text));

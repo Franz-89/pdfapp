@@ -1,0 +1,664 @@
+//! A document edited for real: with the mouse, the keys, two fingers and as a screen reader does.
+//! What is seen is compared with the file that is saved.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use pdfapp_core::{Lang, ToolId, texts};
+use pdfapp_testkit::{Page, PdfBuilder};
+use pdfapp_windows::ui::palette::Color;
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::Pointer::{
+    InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO,
+    POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
+};
+use windows::Win32::UI::WindowsAndMessaging::PT_TOUCH;
+
+use crate::found::Found;
+use crate::harness::{App, Desktop, wait};
+use crate::image::Image;
+use crate::input::{HeldButton, HeldKey, key, move_to, send};
+use crate::samples::{Folder, lease};
+use crate::screen::{Screen, Theme};
+use crate::tools::args;
+
+pub const BOARD: &str = "editor.board";
+const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
+const ZERO: VIRTUAL_KEY = VK_0;
+
+fn text(key: &str) -> &'static str {
+    texts::get(Lang::En, key)
+}
+
+/// Chooses the tool with a click, as a person does, and waits for the pages.
+pub fn edit(app: &App) {
+    app.click_away("tool.edit");
+    app.by_id(BOARD);
+    still(app);
+}
+
+fn editing<'a>(desktop: &'a Desktop, file: &PathBuf) -> App<'a> {
+    let app = desktop.open(args(std::slice::from_ref(file)));
+    app.resize(1180, 860);
+    app.wait_files(1);
+    edit(&app);
+    app
+}
+
+/// The window when nothing has changed for a while: the sharp pictures come a little after a change
+/// of the zoom, and nobody says when.
+pub fn still(app: &App) -> Image {
+    const WHILE: Duration = Duration::from_millis(500);
+    let mut last = app.settled();
+    let mut since = Instant::now();
+    wait("nothing more to draw", || {
+        let now = app.client();
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+        (since.elapsed() > WHILE).then(|| last.clone())
+    })
+}
+
+/// The first page, in the pixels of the screen, and how many of them are in a point of it.
+pub struct Sheet {
+    place: RECT,
+    scale: f64,
+}
+
+pub fn sheet(app: &App, width: f64) -> Sheet {
+    // Also the part that is out of sight counts, and nobody says where it is: the page must be whole
+    // in the window, at least across.
+    let place = app.by_id("editor.page.1").place();
+    Sheet {
+        place,
+        scale: f64::from(place.right - place.left) / width,
+    }
+}
+
+impl Sheet {
+    pub fn at(&self, x: f64, y: f64) -> (i32, i32) {
+        (
+            self.place.left + (x * self.scale).round() as i32,
+            self.place.top + (y * self.scale).round() as i32,
+        )
+    }
+}
+
+/// Drags from a point of the screen to another, in steps as a hand does.
+pub fn drag(app: &App, from: (i32, i32), to: (i32, i32)) {
+    app.come_to_front();
+    move_to(from.0, from.1);
+    let _held = HeldButton::press();
+    for step in 1..=12 {
+        let part = |a: i32, b: i32| a + (b - a) * step / 12;
+        move_to(part(from.0, to.0), part(from.1, to.1));
+    }
+}
+
+fn click_at(app: &App, at: (i32, i32)) {
+    app.come_to_front();
+    move_to(at.0, at.1);
+    drop(HeldButton::press());
+}
+
+pub fn choose_shape(app: &App, lang: Lang, shape: &str) {
+    app.use_it("editor.shapes");
+    app.pick(texts::get(lang, &format!("app.editor.tool.{shape}")));
+}
+
+fn objects(app: &App) -> Vec<Found> {
+    let Some(_) = app.look("editor.page.1") else {
+        return Vec::new();
+    };
+    app.inside("editor.page.1", UIA_ListItemControlTypeId)
+}
+
+fn wait_objects(app: &App, count: usize) -> Vec<Found> {
+    wait(&format!("{count} things on the page"), || {
+        let found = objects(app);
+        (found.len() == count).then_some(found)
+    })
+}
+
+/// A page with words, and two marks of other programs that tint what is under them.
+fn marked(rotation: i32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+    let tint = |pdf: &mut PdfBuilder, color: &str| {
+        pdf.stream(
+            &format!("{form} /Resources << /ExtGState << /M << /BM /Multiply >> >> >>"),
+            format!("/M gs {color} rg 0 0 100 100 re f").as_bytes(),
+        )
+    };
+    let yellow = tint(&mut pdf, "1 1 0");
+    let pink = tint(&mut pdf, "1 0.5 0.8");
+    let solid = pdf.stream(form, b"0 0.5 0.7 rg 0 0 100 100 re f");
+    let mark = |pdf: &mut PdfBuilder, kind: &str, look: usize, place: &str| {
+        pdf.object(format!(
+            "<< /Type /Annot /Subtype /{kind} /Rect [{place}] /F 4 /AP << /N {look} 0 R >> >>"
+        ))
+    };
+    let marks = [
+        mark(&mut pdf, "Highlight", yellow, "60 60 200 110"),
+        mark(&mut pdf, "Highlight", pink, "150 80 300 130"),
+        mark(&mut pdf, "Stamp", solid, "300 20 340 60"),
+    ];
+    let marks = marks.map(|number| format!("{number} 0 R")).join(" ");
+    let page = Page::new("1")
+        .size(360, 260)
+        .rotate(rotation)
+        .entry(&format!("/Annots [{marks}]"))
+        .draw("0.8 0.9 1 rg 20 20 120 80 re f 0 g")
+        .draw("BT /F1 20 Tf 60 80 Td (Signed on the first of May) Tj ET");
+    pdf.page(page).build()
+}
+
+/// What is on the board, without the bars.
+fn board(app: &App) -> Image {
+    let image = still(app);
+    let (place, corner) = (app.by_id(BOARD).place(), app.corner());
+    image.part(RECT {
+        left: place.left - corner.0,
+        top: place.top - corner.1,
+        right: place.right - corner.0 - 14,
+        bottom: place.bottom - corner.1 - 14,
+    })
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn what_is_seen_is_what_is_saved() {
+    /// How far a colour can be from those around the same place. It only allows for the edges, which
+    /// each program makes soft in its own way.
+    const TOLERANCE: i32 = 40;
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    for rotation in [0, 90] {
+        let folder = Folder::new();
+        let file = folder.add("marked.pdf", &marked(rotation));
+        let (width, height) = if rotation == 0 {
+            (360.0, 260.0)
+        } else {
+            (260.0, 360.0)
+        };
+        let app = editing(&desktop, &file);
+        app.press_with(&CTRL, ZERO);
+        still(&app);
+        // Each over the tints, in a part of its own.
+        let across = |part: f64| width * part;
+        let down = |part: f64| height * part;
+        for (shape, from, to) in [
+            ("rectangle", (0.08, 0.1), (0.45, 0.42)),
+            ("ellipse", (0.5, 0.12), (0.92, 0.45)),
+            ("line", (0.1, 0.55), (0.45, 0.9)),
+            ("arrow", (0.55, 0.92), (0.9, 0.52)),
+        ] {
+            let count = objects(&app).len();
+            let sheet = sheet(&app, width);
+            choose_shape(&app, Lang::En, shape);
+            let point = |at: (f64, f64)| sheet.at(across(at.0), down(at.1));
+            drag(&app, point(from), point(to));
+            wait_objects(&app, count + 1);
+            app.by_id("property.width").set_value("6");
+            app.press_enter_in("property.width");
+            app.by_id("property.opacity").set_value("70");
+            app.press_enter_in("property.opacity");
+            if shape == "ellipse" {
+                app.by_id("property.fill.5").select();
+            }
+        }
+        app.press(VK_ESCAPE);
+        wait("nothing selected", || {
+            let is_free = objects(&app).iter().all(|object| !object.is_selected());
+            is_free.then_some(())
+        });
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(0, 0) };
+
+        let before = folder.names();
+        app.press_with(&CTRL, VK_S);
+        app.by_id("result.title");
+        let saved = folder.new_since(&before);
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        app.use_it("result.close");
+        app.wait_gone("result.title");
+        let zooms = [(ZERO, "100"), (VK_ADD, "110")];
+        let mut seen = Vec::new();
+        for (key, _) in zooms {
+            app.press_with(&CTRL, key);
+            seen.push(board(&app));
+        }
+        app.close();
+
+        let app = editing(&desktop, &saved[0]);
+        assert!(objects(&app).is_empty(), "it is a part of the page now");
+        for ((key, zoom), seen) in zooms.into_iter().zip(seen) {
+            app.press_with(&CTRL, key);
+            let saved = board(&app);
+            let name = format!("same-{rotation}-{zoom}");
+            seen.save(&format!("{name}-seen"));
+            saved.save(&format!("{name}-saved"));
+            let different = seen.different_from(&saved, TOLERANCE);
+            assert!(
+                different.is_empty(),
+                "{name}: {} pixels, such as {:?}",
+                different.len(),
+                &different[..different.len().min(10)]
+            );
+        }
+        app.close();
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_mark_of_another_program_tints_what_is_added() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("marked.pdf", &marked(0));
+    let app = editing(&desktop, &file);
+    app.press_with(&CTRL, ZERO);
+    still(&app);
+    let sheet = sheet(&app, 360.0);
+    // Where the yellow is, 90 points from the bottom.
+    let at = sheet.at(80.0, 260.0 - 105.0);
+    let color = |at: (i32, i32)| {
+        let (image, corner) = (still(&app), app.corner());
+        image.at(at.0 - corner.0, at.1 - corner.1)
+    };
+    let before = color(at);
+    assert!(
+        before.red > 200 && before.green > 200 && before.blue < 40,
+        "yellow over light blue: {before:?}"
+    );
+    choose_shape(&app, Lang::En, "rectangle");
+    drag(&app, sheet.at(70.0, 140.0), sheet.at(130.0, 175.0));
+    wait_objects(&app, 1);
+    // Red under yellow stays red: yellow over it would hide it.
+    app.by_id("property.fill.4").select();
+    app.press(VK_ESCAPE);
+    let after = color(at);
+    assert!(
+        after.red > 190 && after.green < 80 && after.blue < 40,
+        "{after:?}"
+    );
+    app.shot("editor-tint");
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let mut screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(3));
+    for scale in [100, 125] {
+        screen.set_scale(scale);
+        let app = editing(&desktop, &file);
+        let on = sheet(&app, 612.0);
+        choose_shape(&app, Lang::En, "ellipse");
+        drag(&app, on.at(100.0, 100.0), on.at(260.0, 200.0));
+        wait_objects(&app, 1);
+        app.by_id("property.fill.5").select();
+        let same = |what: &str| {
+            let now = still(&app);
+            let _ = unsafe {
+                RedrawWindow(Some(app.window), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
+            };
+            let all = still(&app);
+            if now != all {
+                now.save(&format!("part-{scale}-{what}"));
+                all.save(&format!("all-{scale}-{what}"));
+            }
+            assert!(now == all, "{what} at {scale}%");
+        };
+        same("drawn");
+        for (from, to) in [
+            ((180.0, 150.0), (300.0, 210.0)),
+            ((300.0, 210.0), (200.0, 133.0)),
+            ((200.0, 133.0), (353.0, 251.0)),
+        ] {
+            drag(&app, on.at(from.0, from.1), on.at(to.0, to.1));
+        }
+        same("moved");
+        // Selecting with a rectangle, and giving up in the middle.
+        app.come_to_front();
+        let (start, end) = (on.at(40.0, 60.0), on.at(500.0, 330.0));
+        move_to(start.0, start.1);
+        {
+            let _held = HeldButton::press();
+            for step in 1..=6 {
+                let part = |a: i32, b: i32| a + (b - a) * step / 6;
+                move_to(part(start.0, end.0), part(start.1, end.1));
+            }
+            app.press(VK_ESCAPE);
+        }
+        same("given-up");
+        app.lose_device();
+        same("another-device");
+        app.close();
+    }
+    screen.set_scale(100);
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_keyboard_is_enough_to_edit() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(3));
+    let app = desktop.open(args(std::slice::from_ref(&file)));
+    app.wait_files(1);
+    app.press_with(&CTRL, VK_F);
+    app.wait_for_focus("search");
+    app.write("edit");
+    app.by_id("tool.edit");
+    app.press(VK_DOWN);
+    app.wait_for_focus("tool.edit");
+    app.press(VK_RETURN);
+    app.wait_for_focus(BOARD);
+    let board = app.by_id(BOARD);
+    assert_eq!(board.name(), "Lease agreement.pdf");
+
+    app.press_with_shift(VK_TAB);
+    // The number of the page, the small pages, the buttons of the bar.
+    app.wait_for_focus("editor.page");
+    let shapes = app.by_id("editor.shapes");
+    app.focus(&shapes);
+    app.wait_for_focus("editor.shapes");
+    app.press(VK_RETURN);
+    app.pick(text("app.editor.tool.rectangle"));
+    app.wait_for_focus(BOARD);
+    app.use_it("property.do.Insert");
+    let only = wait_objects(&app, 1).remove(0);
+    let id = only.id();
+    // What was added has the keyboard, for who listens.
+    app.wait_for_focus(&id);
+    assert_eq!(only.name(), "Rectangle, page 1");
+    assert!(only.is_selected());
+    let before = only.place();
+    app.press_with_shift(VK_RIGHT);
+    wait("ten points to the right", || {
+        (only.place().left > before.left + 5).then_some(())
+    });
+    app.press_with(&CTRL, VK_RIGHT);
+    let moved = only.place();
+    wait("wider", || {
+        let now = only.place();
+        (now.right - now.left >= moved.right - moved.left).then_some(())
+    });
+    app.press_with(&CTRL, VK_D);
+    let two = wait_objects(&app, 2);
+    let other = two.iter().find(|one| one.id() != id).unwrap().id();
+    app.wait_for_focus(&other);
+    app.press(VK_DELETE);
+    wait_objects(&app, 1);
+    app.press_with(&CTRL, VK_Z);
+    wait_objects(&app, 2);
+    app.press(VK_ESCAPE);
+    app.wait_for_focus(BOARD);
+    app.press(VK_TAB);
+    app.press(VK_TAB);
+    app.press(VK_TAB);
+    app.wait_for_focus("editor.zoom-out");
+
+    // The menu of the keyboard, and one inside another.
+    app.focus(&app.by_id(&id));
+    app.wait_for_focus(&id);
+    app.press(VK_APPS);
+    app.shot_popup("#32768", "editor-menu");
+    app.press(VK_ESCAPE);
+    app.wait_for_focus(&id);
+    app.press(VK_F10);
+    app.shot_popup("#32768", "editor-main-menu");
+    app.press(VK_ESCAPE);
+
+    let before = folder.names();
+    app.press_with(&CTRL, VK_S);
+    app.wait_name("result.title", text("app.result.done"));
+    assert_eq!(folder.new_since(&before).len(), 1);
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn closing_with_something_not_saved_asks() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    choose_shape(&app, Lang::En, "line");
+    drag(&app, on.at(100.0, 100.0), on.at(260.0, 200.0));
+    wait_objects(&app, 1);
+    app.ask_to_close();
+    let dialog = app.by_id("dialog");
+    assert!(dialog.is_dialog() && dialog.name().contains("Lease agreement"));
+    app.wait_for_focus("dialog.save");
+    app.shot("editor-question");
+    app.press(VK_ESCAPE);
+    app.wait_gone("dialog");
+    app.press_with(&[VK_MENU], VK_F4);
+    app.wait_for_focus("dialog.save");
+    let before = folder.names();
+    app.press(VK_RETURN);
+    app.wait_end();
+    assert_eq!(folder.new_since(&before).len(), 1);
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_wheel_the_bars_and_two_fingers() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(12));
+    let app = editing(&desktop, &file);
+    let board = app.by_id(BOARD);
+    let page = || app.by_id("editor.page").name();
+    let zoom = || app.by_id("editor.zoom").name();
+    let other = |what: &str, look: &dyn Fn() -> String, before: &str| {
+        wait(what, || (look() != before).then_some(()));
+    };
+    let first = page();
+    app.wheel(&board, -30);
+    other("another page", &page, &first);
+    let before = zoom();
+    app.press_down(VK_CONTROL, || app.wheel(&board, 3));
+    other("a larger page", &zoom, &before);
+    board.scroll_to_percent(100.0);
+    let last = texts::format(Lang::En, "app.editor.page-of", &["12", "12"]);
+    app.wait_name("editor.page", &last);
+    board.scroll_to_percent(0.0);
+    app.wait_name("editor.page", &first);
+
+    // The screens of the machines of the tests have no fingers: Windows makes them.
+    if unsafe { InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE) }.is_err() {
+        println!("no fingers on this machine");
+        app.close();
+        return;
+    }
+    app.press_with(&CTRL, ZERO);
+    still(&app);
+    let on = sheet(&app, 612.0);
+    app.come_to_front();
+    choose_shape(&app, Lang::En, "rectangle");
+    let start = on.at(150.0, 200.0);
+    let mut hand = Hand::down(&[start]);
+    for step in 1..=10 {
+        hand.move_to(&[(start.0 + step * 10, start.1 + step * 6)]);
+    }
+    hand.up();
+    wait_objects(&app, 1);
+    app.press(VK_ESCAPE);
+    let before = zoom();
+    let middle = on.at(300.0, 300.0);
+    let apart = |far: i32| [(middle.0 - far, middle.1), (middle.0 + far, middle.1)];
+    let mut hand = Hand::down(&apart(60));
+    for far in (70..=150).step_by(10) {
+        hand.move_to(&apart(far));
+    }
+    hand.up();
+    other("a larger page with two fingers", &zoom, &before);
+    wait_objects(&app, 1);
+    // One that stays opens the menu.
+    let hand = Hand::down(&[middle]);
+    wait("the menu of a finger", || {
+        hand.stay();
+        app.window_of_class("#32768")
+    });
+    drop(hand);
+    app.press(VK_ESCAPE);
+    app.close();
+}
+
+/// Some fingers on the screen. They go up in the end, also when a test fails.
+struct Hand {
+    at: Vec<(i32, i32)>,
+    is_down: bool,
+}
+
+impl Hand {
+    fn down(at: &[(i32, i32)]) -> Hand {
+        let hand = Hand {
+            at: at.to_vec(),
+            is_down: true,
+        };
+        hand.tell(POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+        hand
+    }
+
+    fn move_to(&mut self, at: &[(i32, i32)]) {
+        self.at = at.to_vec();
+        self.stay();
+    }
+
+    /// Windows wants to hear of a finger all the time that it is there.
+    fn stay(&self) {
+        self.tell(POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    fn up(mut self) {
+        self.lift();
+    }
+
+    fn lift(&mut self) {
+        if std::mem::take(&mut self.is_down) {
+            self.tell(POINTER_FLAG_UP);
+        }
+    }
+
+    fn tell(&self, flags: POINTER_FLAGS) {
+        let fingers = self.at.iter().zip(0..);
+        let fingers: Vec<POINTER_TOUCH_INFO> = fingers
+            .map(|(&(x, y), number)| POINTER_TOUCH_INFO {
+                pointerInfo: POINTER_INFO {
+                    pointerType: PT_TOUCH,
+                    pointerId: number,
+                    pointerFlags: flags,
+                    ptPixelLocation: POINT { x, y },
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect();
+        if let Err(error) = unsafe { InjectTouchInput(&fingers) } {
+            println!("a finger was refused: {error}");
+        }
+    }
+}
+
+impl Drop for Hand {
+    fn drop(&mut self) {
+        self.lift();
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_colour_of_ones_own() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    choose_shape(&app, Lang::En, "rectangle");
+    drag(&app, on.at(100.0, 100.0), on.at(260.0, 200.0));
+    wait_objects(&app, 1);
+    let color = |app: &App| -> Color {
+        let (image, corner) = (still(app), app.corner());
+        let (x, y) = on.at(180.0, 150.0);
+        image.at(x - corner.0, y - corner.1)
+    };
+    let before = color(&app);
+    app.use_it("property.fill.other");
+    wait("the colours of Windows in front", || {
+        let dialog = app.window_of_class("#32770")?;
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        (dialog == front).then_some(())
+    });
+    app.shot_popup("#32770", "editor-colours");
+    // Black, from which it starts.
+    send(&[key(VK_RETURN, 0, false), key(VK_RETURN, 0, true)]);
+    wait("the colour", || {
+        let now = color(&app);
+        (now != before && now.red < 40).then_some(())
+    });
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn again_and_again_nothing_is_lost() {
+    /// Of the machine: how many it can do in the time there is.
+    const TIMES: usize = 12;
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    for time in 0..TIMES {
+        let on = sheet(&app, 612.0);
+        let (x, y) = (
+            60.0 + (time % 4) as f64 * 120.0,
+            60.0 + (time / 4) as f64 * 90.0,
+        );
+        choose_shape(&app, Lang::En, "rectangle");
+        drag(&app, on.at(x, y), on.at(x + 80.0, y + 50.0));
+        wait_objects(&app, time + 1);
+        // At once: the first click selects, and the keys go to it.
+        click_at(&app, on.at(x + 40.0, y));
+        let _shift = HeldKey::press(VK_SHIFT);
+        send(&[key(VK_DOWN, 0, false), key(VK_DOWN, 0, true)]);
+    }
+    for time in (0..TIMES).rev() {
+        // Drawing and moving.
+        app.press_with(&CTRL, VK_Z);
+        app.press_with(&CTRL, VK_Z);
+        wait_objects(&app, time);
+    }
+    app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_tool_is_the_first_of_the_list() {
+    let desktop = Desktop::take();
+    let app = desktop.start(&["--lang", "en"]);
+    let row = app.by_id("tool.edit");
+    assert_eq!(row.name(), texts::tool_name(Lang::En, ToolId::Edit));
+    row.invoke();
+    // Without a document it waits for one.
+    app.by_id("tool.description");
+    app.close();
+}
