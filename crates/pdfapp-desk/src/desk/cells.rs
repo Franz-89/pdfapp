@@ -168,6 +168,17 @@ impl Desk {
         }
     }
 
+    /// The height of the tallest first page among the files shown for its width, like
+    /// [`tallest_page`](Self::tallest_page). `None` when there is none, or some is not known yet.
+    pub fn tallest_file(&self) -> Option<f64> {
+        let shape = |(_, item): (FileId, &Item)| {
+            let size = item.page_size(0)?;
+            Some(f64::from(size.height / size.width.max(1.0)))
+        };
+        let shapes: Option<Vec<f64>> = self.those(self.shown()).map(shape).collect();
+        shapes?.into_iter().reduce(f64::max)
+    }
+
     /// The title of the window, and the line under it: what is on the desk. The name of the
     /// tool is already in the panel.
     pub fn title(&self) -> (String, Option<String>) {

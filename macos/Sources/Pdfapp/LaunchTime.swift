@@ -11,7 +11,7 @@ enum LaunchTime {
             NSApp.windows.first?.displayIfNeeded()
             CATransaction.flush()
             DispatchQueue.main.async {
-                print("launch-ms \(sinceStart())")
+                print("launch-ms \(sinceStart())\(Unseen.remark)")
                 fflush(stdout)
                 exit(0)
             }

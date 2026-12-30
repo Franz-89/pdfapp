@@ -103,8 +103,18 @@ final class DeskLayout: NSCollectionViewLayout {
     /// Of the tallest page on the desk: landscape pages alone need lower rows.
     var aspect: CGFloat = 1.25
 
+    /// Called after the places have changed, whatever the reason: the pictures may need another size. Not from
+    /// inside the layout, where the items cannot be touched.
+    var onChange: (@MainActor () -> Void)?
+
     override func prepare() {
         guard let view = collectionView else { return }
+        let before = grid
+        defer {
+            if grid.cell != before.cell || grid.columns != before.columns || grid.count != before.count {
+                DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.onChange?() } }
+            }
+        }
         let count = view.numberOfSections > 0 ? view.numberOfItems(inSection: 0) : 0
         grid = DeskGrid(count: count, in: view.enclosingScrollView?.contentSize ?? view.bounds.size, top: top,
             aspect: aspect, side: side, caption: caption,

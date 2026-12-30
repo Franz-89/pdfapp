@@ -5,7 +5,7 @@ import PdfappCore
 final class DocumentCell: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("document")
 
-    private var cell: DocumentCellView { view as! DocumentCellView }
+    var cell: DocumentCellView { view as! DocumentCellView }
 
     override func loadView() { view = DocumentCellView() }
 
@@ -28,19 +28,14 @@ final class DocumentCell: NSCollectionViewItem {
         cell.reset()
     }
 
-    func show(_ content: DocumentCellView.Content, thumbnails: Thumbnails) {
-        cell.show(content, thumbnails: thumbnails)
-    }
+    func show(_ content: DocumentCellView.Content, image: CGImage?) { cell.show(content, image: image) }
 }
 
 final class DocumentCellView: NSView {
     struct Content {
-        let item: DocumentItem
-        /// From 1, when the order matters.
-        var number: Int?
-        var angle = 0
-        /// Whether to tell that it is signed or damaged: of a result it would say nothing true.
-        var isMarked = true
+        let file: DeskFile
+        /// The picture that the cell waits for.
+        let request: PreviewRequest
         var remove: (() -> Void)?
         var unlock: (() -> Void)?
         var actions: [NSAccessibilityCustomAction] = []
@@ -56,9 +51,7 @@ final class DocumentCellView: NSView {
     private let removeButton = NSButton()
     private let unlockButton = NSButton()
 
-    private var content: Content?
-    private var loading: Operation?
-    private var loaded: (id: UUID, version: Int, pixels: UInt32)?
+    private(set) var content: Content?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -119,79 +112,44 @@ final class DocumentCellView: NSView {
     }
 
     func reset() {
-        loading?.cancel()
-        loading = nil
-        loaded = nil
         content = nil
         page.image = nil
         page.setAngle(0, animated: false)
         removeButton.isHidden = true
     }
 
-    func show(_ content: Content, thumbnails: Thumbnails) {
-        let isSame = self.content?.item.id == content.item.id
+    func show(_ content: Content, image: CGImage?) {
+        let file = content.file
+        let isSame = self.content?.file.id == file.id
         self.content = content
-        let item = content.item
 
-        name.stringValue = item.name
-        name.toolTip = item.url.path
-        let mark = content.isMarked ? item.mark : nil
-        caption.stringValue = item.jobFailure ?? [item.caption, mark].compactMap { $0 }.joined(separator: "\n")
+        let words = [file.caption, file.mark ?? ""].filter { !$0.isEmpty }
+        name.stringValue = file.displayName
+        name.toolTip = file.path
+        caption.stringValue = words.joined(separator: "\n")
         caption.toolTip = caption.stringValue
-        number.number = content.number
+        number.number = file.number.map(Int.init)
 
-        var isBad = item.jobFailure != nil
-        var isLocked = false
-        switch item.state {
-        case .failed:
-            isBad = true
-            page.setSymbol("doc.questionmark")
-        case .locked:
-            isLocked = true
-            page.setSymbol("lock.fill")
-        case .checking, .pdf, .image:
-            page.setSymbol(nil)
+        switch file.state {
+        case .failed: page.setSymbol("doc.questionmark")
+        case .locked: page.setSymbol("lock.fill")
+        case .checking, .ready: page.setSymbol(nil)
         }
-        let document = content.isMarked ? item.document : nil
-        warning.isHidden = !isBad && document?.damaged != true
-        signature.isHidden = document?.signed != true
-        page.pageSize = item.firstPage.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
-        page.setAngle(content.angle, animated: isSame)
-        unlockButton.isHidden = !isLocked || content.unlock == nil
+        warning.isHidden = !file.hasWarning
+        signature.isHidden = !file.isSigned
+        page.pageSize = file.size?.cgSize
+        if page.image !== image { page.image = image }
+        page.setAngle(Int(file.angle), animated: isSame)
+        unlockButton.isHidden = file.state != .locked || content.unlock == nil
         unlockButton.onAction { content.unlock?() }
         removeButton.onAction { content.remove?() }
         if content.remove == nil { removeButton.isHidden = true }
 
-        let position = content.number.map { "\($0). " } ?? ""
-        let words = caption.stringValue.replacingOccurrences(of: "\n", with: ", ")
-        setAccessibilityLabel("\(position)\(item.name), \(words)")
+        let position = file.number.map { "\($0). " } ?? ""
+        setAccessibilityLabel(position + ([file.displayName] + words).joined(separator: ", "))
         setAccessibilityCustomActions(content.actions)
-
-        loadImage(thumbnails)
         needsLayout = true
     }
-
-    private func loadImage(_ thumbnails: Thumbnails) {
-        guard let item = content?.item, item.firstPage != nil else { return }
-        let length = max(bounds.width, bounds.height - DeskGrid.captionHeight) * (window?.backingScaleFactor ?? 2)
-        let pixels = Thumbnails.pixels(for: length)
-        guard bounds.width > 1, loaded?.id != item.id || loaded?.version != item.version || loaded?.pixels != pixels else { return }
-        loaded = (item.id, item.version, pixels)
-        loading?.cancel()
-        loading = thumbnails.image(of: item, length: length) { [weak self] image in
-            guard let self, self.content?.item.id == item.id else { return }
-            let isFirst = self.page.image == nil
-            self.page.image = image
-            guard isFirst, !Motion.isReduced else { return }
-            let fade = CATransition()
-            fade.type = .fade
-            fade.duration = 0.15
-            self.page.layer?.add(fade, forKey: "appear")
-        }
-    }
-
-    /// The window has become larger: the image may need more pixels.
-    func resized(_ thumbnails: Thumbnails) { loadImage(thumbnails) }
 
     override func layout() {
         super.layout()

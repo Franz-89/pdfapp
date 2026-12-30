@@ -7,7 +7,6 @@ import PdfappCore
 @MainActor
 final class DeskController: NSViewController, NSCollectionViewDataSource, NSCollectionViewDelegate {
     private let workspace: Workspace
-    private let thumbnails: Thumbnails
     private let drop: DropHandler
     private let layout = DeskLayout()
     private let scroll = NSScrollView()
@@ -17,15 +16,14 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
     private let mark = InsertionMark()
     private let roof = RoofView()
     /// The documents in the collection view.
-    private var ids: [UUID] = []
+    private var ids: [UInt32] = []
+    /// A file removed with the pointer leaves the selection as it is.
+    private var isSelectionKept = false
 
-    /// Asks for the password of a file.
-    var onUnlock: ((DocumentItem) -> Void)?
     var onChooseFiles: (() -> Void)?
 
-    init(workspace: Workspace, thumbnails: Thumbnails, drop: DropHandler) {
+    init(workspace: Workspace, drop: DropHandler) {
         self.workspace = workspace
-        self.thumbnails = thumbnails
         self.drop = drop
         empty = EmptyDeskView()
         super.init(nibName: nil, bundle: nil)
@@ -53,6 +51,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         collection.keys = self
 
         collection.dataSource = self
+        layout.onChange = { [weak self] in self?.wantPictures() }
 
         collection.addSubview(mark)
         collection.onDragLeft = { [weak self] in self?.mark.isHidden = true }
@@ -101,31 +100,72 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
             scroll.scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
             layout.invalidateLayout()
         }
-        for case let cell as DocumentCell in collection.visibleItems() {
-            (cell.view as? DocumentCellView)?.resized(thumbnails)
-        }
+        wantPictures()
     }
+
+    private var desk: Desk { workspace.desk }
 
     var firstResponder: NSView { collection }
 
-    @objc private func scrolled() { roof.isScrolled = scroll.contentView.bounds.minY > 1 }
+    @objc private func scrolled() {
+        roof.isScrolled = scroll.contentView.bounds.minY > 1
+        wantPictures()
+    }
+
+    // MARK: Pictures
+
+    private func request(_ id: UInt32) -> PreviewRequest {
+        let cell = layout.grid.cell
+        let side = max(cell.width, cell.height - layout.caption)
+        let pixels = previewPixels(longestSide: side * (view.window?.backingScaleFactor ?? 2))
+        return PreviewRequest(file: id, page: 0, pixels: pixels)
+    }
+
+    /// Asks for the pictures of what is in sight, then of what is just around, in the size they have now.
+    private func wantPictures() {
+        // The pages of a document may be here instead.
+        guard view.window != nil, desk.pageGrid() == nil else { return }
+        // A cell filled when the sheets had another size would wait for a picture that nobody asks for any more.
+        for path in collection.indexPathsForVisibleItems() {
+            guard let id = id(at: path), let cell = collection.item(at: path) as? DocumentCell else { continue }
+            if cell.cell.content?.request != request(id) { fill(cell, id: id) }
+        }
+        let sight = scroll.contentView.bounds
+        let around = layout.grid.range(in: sight.insetBy(dx: 0, dy: -sight.height * 0.75))
+        let places = Range.bySight(layout.grid.range(in: sight), around: around)
+        workspace.pictures.want(places.filter(ids.indices.contains).map { request(ids[$0]) })
+    }
+
+    private func showDrawn() {
+        for case let item as DocumentCell in collection.visibleItems() {
+            if let request = item.cell.content?.request { workspace.showDrawn(request, on: item.cell.page) }
+        }
+    }
 
     // MARK: Showing the documents
 
     private func update(_ change: Workspace.Change) {
         if !change.isDisjoint(with: [.files, .stage]) { reload(animated: view.window != nil) }
         if !change.isDisjoint(with: [.files, .stage, .details]) { fitRows() }
-        if !change.isDisjoint(with: [.files, .stage, .details, .options]) { refresh() }
+        if !change.isDisjoint(with: [.files, .stage, .details, .options]) {
+            // The sheets take their new size before their pictures are asked for.
+            collection.layoutSubtreeIfNeeded()
+            refresh()
+            wantPictures()
+        }
+        if change.contains(.previews) { showDrawn() }
     }
 
     private func reload(animated: Bool) {
-        let ids = workspace.shown.map(\.id)
+        let ids = desk.shown()
         empty.isHidden = !ids.isEmpty
         scroll.isHidden = ids.isEmpty
-        empty.accepts = workspace.tool.map { ($0.acceptsPdf, $0.acceptsImages) } ?? (true, true)
+        let kinds = desk.acceptedKinds()
+        empty.accepts = (kinds.pdf, kinds.images)
         guard self.ids != ids else { return }
         // Loading again forgets the selection.
-        let selected = workspace.returned.isEmpty ? selection : workspace.returned
+        let next = isSelectionKept ? [] : Set(desk.filesToSelect())
+        let selected = next.isEmpty ? selection : next
         let spoken = collection.spoken.flatMap { self.ids.indices.contains($0) ? ($0, self.ids[$0]) : nil }
         self.ids = ids
         collection.reloadSoftly(animated)
@@ -142,20 +182,17 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         return cell
     }
 
-    private func id(at path: IndexPath) -> UUID? { ids.indices.contains(path.item) ? ids[path.item] : nil }
+    private func id(at path: IndexPath) -> UInt32? { ids.indices.contains(path.item) ? ids[path.item] : nil }
 
-    private func restore(_ selected: Set<UUID>) {
+    private func restore(_ selected: Set<UInt32>) {
         let paths = Set(ids.indices.filter { selected.contains(ids[$0]) }.map { IndexPath(item: $0, section: 0) })
         if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
     }
 
     private func fitRows() {
         // A file not known yet counts as a portrait page, the most common.
-        let aspects = workspace.shown.map { item in
-            item.firstPage.map { CGFloat($0.height / max($0.width, 1)) } ?? DeskGrid.aspects.upperBound
-        }
         let limits = DeskGrid.aspects
-        let tallest = min(max(aspects.max() ?? limits.upperBound, limits.lowerBound), limits.upperBound)
+        let tallest = min(max(desk.tallestFile() ?? limits.upperBound, limits.lowerBound), limits.upperBound)
         guard tallest != layout.aspect else { return }
         layout.aspect = tallest
         layout.invalidateLayout()
@@ -168,23 +205,18 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         }
     }
 
-    private func fill(_ cell: DocumentCell?, id: UUID) {
-        guard let cell, let index = workspace.shown.firstIndex(where: { $0.id == id }) else { return }
-        let item = workspace.shown[index]
-        let isEditable = canEdit
-        var content = DocumentCellView.Content(item: item)
-        content.isMarked = workspace.stage != .results
-        content.number = isEditable && isOrdered && workspace.files.count > 1 ? index + 1 : nil
-        content.angle = workspace.previewAngle(of: item)
-        if isEditable {
-            content.remove = { [weak self] in self?.workspace.remove([id]) }
-            content.unlock = { [weak self] in self?.onUnlock?(item) }
-            content.actions = actions(for: item, at: index)
+    private func fill(_ cell: DocumentCell?, id: UInt32) {
+        guard let cell, let file = desk.file(id: id) else { return }
+        var content = DocumentCellView.Content(file: file, request: request(id))
+        if desk.canEditFiles() {
+            content.remove = { [weak self] in self?.removeInPlace(id) }
+            content.unlock = { [weak self] in self?.workspace.act { $0.askPassword(file: id) } }
+            content.actions = actions(for: file)
         }
-        cell.show(content, thumbnails: thumbnails)
+        cell.show(content, image: workspace.pictures.image(content.request))
     }
 
-    private func actions(for item: DocumentItem, at index: Int) -> [NSAccessibilityCustomAction] {
+    private func actions(for file: DeskFile) -> [NSAccessibilityCustomAction] {
         func action(_ key: String, _ run: @escaping () -> Void) -> NSAccessibilityCustomAction {
             NSAccessibilityCustomAction(name: text(key)) { [weak self] in
                 guard let self else { return false }
@@ -194,65 +226,65 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
                 return true
             }
         }
-        var actions = [action("app.action.remove") { [weak self] in self?.remove([item.id]) }]
-        if item.isFailed { actions.append(action("app.action.retry") { [workspace] in workspace.retry { $0 === item } }) }
-        if isOrdered {
-            actions.append(action("app.action.earlier") { [weak self] in self?.shift([item.id], by: -1) })
-            actions.append(action("app.action.later") { [weak self] in self?.shift([item.id], by: 1) })
+        var actions = [action("app.action.remove") { [weak self] in self?.remove([file.id]) }]
+        if file.state == .failed {
+            actions.append(action("app.action.retry") { [workspace] in workspace.act { $0.retryFile(id: file.id) } })
+        }
+        if desk.canOrderFiles() {
+            actions.append(action("app.action.earlier") { [weak self] in self?.shift([file.id], later: false) })
+            actions.append(action("app.action.later") { [weak self] in self?.shift([file.id], later: true) })
         }
         return actions
     }
 
-    private var canEdit: Bool { workspace.stage == .tools || workspace.stage == .options }
-
-    /// The files make one result, so their order can be changed.
-    private var isOrdered: Bool { workspace.tool?.together ?? false }
-
     // MARK: Selection
 
-    var selection: Set<UUID> {
+    var selection: Set<UInt32> {
         Set(collection.selectionIndexPaths.compactMap(id))
     }
 
-    private var selectedItems: [DocumentItem] {
-        let ids = selection
-        return workspace.shown.filter { ids.contains($0.id) }
-    }
-
     /// What the menu commands work on: the selected documents, or the only one there is.
-    var target: [DocumentItem] {
-        selectedItems.isEmpty && workspace.shown.count == 1 ? workspace.shown : selectedItems
+    var target: [DeskFile] {
+        let ids = selection
+        let shown = desk.shown()
+        let chosen = ids.isEmpty && shown.count == 1 ? shown : shown.filter(ids.contains)
+        return chosen.compactMap { desk.file(id: $0) }
     }
 
-    var canRemove: Bool { canEdit && !selection.isEmpty }
+    var hasTarget: Bool { !collection.selectionIndexPaths.isEmpty || desk.shown().count == 1 }
+
+    var canRemove: Bool { desk.canEditFiles() && !collection.selectionIndexPaths.isEmpty }
 
     func removeSelection() {
         if canRemove { remove(selection) }
     }
 
     /// Removes some files and goes on from the one that takes their place.
-    private func remove(_ ids: Set<UUID>) {
-        let first = self.ids.firstIndex { ids.contains($0) } ?? 0
-        workspace.remove(ids)
-        select(min(first, workspace.shown.count - 1))
+    private func remove(_ ids: Set<UInt32>) {
+        workspace.act { $0.remove(ids: Array(ids)) }
+        if let next = desk.filesToSelect().first, let index = self.ids.firstIndex(of: next) { select(index) }
     }
 
-    var canShift: Bool { canEdit && isOrdered && !selection.isEmpty }
+    /// With the pointer: it is not going through the files, and what is selected has nothing to do with it.
+    private func removeInPlace(_ id: UInt32) {
+        isSelectionKept = true
+        workspace.act { $0.remove(ids: [id]) }
+        isSelectionKept = false
+    }
 
-    func shiftSelection(by offset: Int) { if canShift { shift(selection, by: offset) } }
+    var canShift: Bool { desk.canOrderFiles() && !collection.selectionIndexPaths.isEmpty }
 
-    private func shift(_ ids: Set<UUID>, by offset: Int) {
-        let places = workspace.files.indices.filter { ids.contains(workspace.files[$0].id) }
-        guard let first = places.first, let last = places.last else { return }
-        workspace.move(ids, to: offset < 0 ? max(0, first - 1) : min(workspace.files.count, last + 2))
-        if let index = workspace.files.firstIndex(where: { ids.contains($0.id) }) {
-            collection.speak(index)
-            announce(text("app.announce.position", (index + 1).formatted(), workspace.files.count.formatted()))
-        }
+    func shiftSelection(later: Bool) { if canShift { shift(selection, later: later) } }
+
+    private func shift(_ ids: Set<UInt32>, later: Bool) {
+        let said = workspace.act { $0.shift(ids: Array(ids), later: later) }
+        guard let said, let index = self.ids.firstIndex(where: ids.contains) else { return }
+        collection.speak(index)
+        announce(said)
     }
 
     private func select(_ index: Int) {
-        guard index >= 0, index < workspace.shown.count else { return }
+        guard index >= 0, index < ids.count else { return }
         let path = IndexPath(item: index, section: 0)
         collection.selectionIndexPaths = [path]
         collection.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
@@ -271,13 +303,11 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
     func collectionView(_ view: NSCollectionView, pasteboardWriterForItemAt path: IndexPath)
         -> NSPasteboardWriting?
     {
-        guard let id = id(at: path),
-            let item = workspace.shown.first(where: { $0.id == id })
-        else { return nil }
-        if workspace.stage == .results { return item.url as NSURL }
-        guard canEdit, isOrdered else { return nil }
+        guard let id = id(at: path), let file = desk.file(id: id) else { return nil }
+        if desk.stage() == .results { return file.url as NSURL }
+        guard desk.canOrderFiles() else { return nil }
         let writer = NSPasteboardItem()
-        writer.setString(id.uuidString, forType: .deskItem)
+        writer.setString(String(id), forType: .deskItem)
         return writer
     }
 
@@ -286,7 +316,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         proposedIndexPath path: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
         dropOperation operation: UnsafeMutablePointer<NSCollectionView.DropOperation>
     ) -> NSDragOperation {
-        guard info.draggingSource as? NSCollectionView === view, canEdit, isOrdered else { return [] }
+        guard info.draggingSource as? NSCollectionView === view, desk.canOrderFiles() else { return [] }
         operation.pointee = .before
         let point = view.convert(info.draggingLocation, from: nil)
         let gap = layout.grid.gap(at: point)
@@ -301,8 +331,8 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
     ) -> Bool {
         mark.isHidden = true
         let ids = (info.draggingPasteboard.pasteboardItems ?? [])
-            .compactMap { $0.string(forType: .deskItem).flatMap(UUID.init) }
-        workspace.move(Set(ids), to: indexPath.item)
+            .compactMap { $0.string(forType: .deskItem).flatMap(UInt32.init) }
+        workspace.act { $0.moveTo(ids: ids, position: UInt32(indexPath.item)) }
         return !ids.isEmpty
     }
 }
@@ -354,12 +384,12 @@ extension DeskController: DeskKeys {
         let menu = NSMenu()
         menu.addItem(withTitle: text("app.menu.open"), action: #selector(MainWindowController.openDocuments), keyEquivalent: "")
         menu.addItem(withTitle: text("app.menu.reveal"), action: #selector(MainWindowController.revealDocuments), keyEquivalent: "")
-        if canEdit {
+        if desk.canEditFiles() {
             menu.addItem(.separator())
-            if target.contains(where: \.isFailed) {
+            if target.contains(where: { $0.state == .failed }) {
                 menu.addItem(withTitle: text("app.action.retry"), action: #selector(MainWindowController.retryFiles), keyEquivalent: "")
             }
-            if isOrdered {
+            if desk.canOrderFiles() {
                 menu.addItem(withTitle: text("app.action.earlier"), action: #selector(MainWindowController.moveEarlier), keyEquivalent: "")
                 menu.addItem(withTitle: text("app.action.later"), action: #selector(MainWindowController.moveLater), keyEquivalent: "")
             }
@@ -369,10 +399,12 @@ extension DeskController: DeskKeys {
     }
 
     func doubleClicked(_ path: IndexPath) {
-        guard let id = id(at: path),
-            let item = workspace.shown.first(where: { $0.id == id })
-        else { return }
-        if item.state == .locked, canEdit { onUnlock?(item) } else { NSWorkspace.shared.open(item.url) }
+        guard let id = id(at: path), let file = desk.file(id: id) else { return }
+        if file.state == .locked, desk.canEditFiles() {
+            workspace.act { $0.askPassword(file: id) }
+        } else {
+            NSWorkspace.shared.open(file.url)
+        }
     }
 }
 

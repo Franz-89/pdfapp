@@ -1,0 +1,136 @@
+import AppKit
+
+/// Keeps the app out of sight while a program drives it: the tests, the rehearsal and the measures. Whoever is
+/// working on the computer sees no window and no icon in the Dock, and keeps the keyboard.
+///
+/// The windows are real: AppKit lays them out and draws them. They are transparent, take no click, and stand beyond
+/// the edge of every screen. No sound is played. `PDFAPP_SEEN=1` in the environment shows them, for who wants to look.
+@MainActor
+enum Unseen {
+    static let isOn: Bool = {
+        let process = ProcessInfo.processInfo
+        if process.environment["PDFAPP_SEEN"] == "1" { return false }
+        let isDriven = process.arguments.contains("--rehearse")
+            || process.environment.keys.contains { $0.hasPrefix("PDFAPP_MEASURE_") }
+        return isDriven || NSClassFromString("XCTestCase") != nil
+    }()
+
+    /// For the measures: a window that nobody sees costs less.
+    static var remark: String { isOn ? " (out of sight: PDFAPP_SEEN=1 for a real window)" : "" }
+
+    /// To call before the first window, and in an app before `NSApplication.shared`.
+    static func prepareIfNeeded() { _ = prepared }
+
+    private static let prepared: Void = {
+        guard isOn else { return }
+        // Read when the process presents itself to the system: later the icon would already be in the Dock.
+        let about = unsafeBitCast(CFBundleGetInfoDictionary(CFBundleGetMainBundle()), to: CFMutableDictionary.self)
+        (about as NSMutableDictionary)["LSBackgroundOnly"] = "1"
+        NSApplication.shared.setActivationPolicy(.prohibited)
+
+        for (original, replacement) in [
+            (#selector(NSWindow.orderFront(_:)), #selector(NSWindow.unseenOrderFront(_:))),
+            (#selector(NSWindow.orderBack(_:)), #selector(NSWindow.unseenOrderBack(_:))),
+            (#selector(NSWindow.orderFrontRegardless), #selector(NSWindow.unseenOrderFrontRegardless)),
+            (#selector(NSWindow.makeKeyAndOrderFront(_:)), #selector(NSWindow.unseenMakeKeyAndOrderFront(_:))),
+            (#selector(NSWindow.order(_:relativeTo:)), #selector(NSWindow.unseenOrder(_:relativeTo:))),
+            (#selector(NSWindow.beginSheet(_:completionHandler:)), #selector(NSWindow.unseenBeginSheet(_:completionHandler:))),
+            (#selector(NSWindow.setFrame(_:display:)), #selector(NSWindow.unseenSetFrame(_:display:))),
+            (#selector(NSWindow.setFrame(_:display:animate:)), #selector(NSWindow.unseenSetFrame(_:display:animate:))),
+            (#selector(NSWindow.setFrameOrigin(_:)), #selector(NSWindow.unseenSetFrameOrigin(_:))),
+            (#selector(NSWindow.setFrameTopLeftPoint(_:)), #selector(NSWindow.unseenSetFrameTopLeftPoint(_:))),
+            (#selector(NSWindow.constrainFrameRect(_:to:)), #selector(NSWindow.unseenConstrain(_:to:))),
+            (#selector(setter: NSWindow.alphaValue), #selector(NSWindow.unseenSetAlphaValue(_:))),
+            (#selector(NSWindow.noResponder(for:)), #selector(NSWindow.unseenNoResponder(for:))),
+        ] {
+            guard let one = class_getInstanceMethod(NSWindow.self, original),
+                let other = class_getInstanceMethod(NSWindow.self, replacement)
+            else { fatalError("no \(original)") }
+            method_exchangeImplementations(one, other)
+        }
+    }()
+
+    /// For a picture of a window: a transparent one has nothing to show. It stays beyond the screens.
+    static func withoutTransparency<Answer>(_ window: NSWindow, _ take: () -> Answer) -> Answer {
+        guard isOn else { return take() }
+        window.unseenSetAlphaValue(1)
+        defer { window.unseenSetAlphaValue(0) }
+        CATransaction.flush()
+        return take()
+    }
+
+    /// The same rectangle, moved beyond the left edge of every screen, and below, unless it is already there.
+    fileprivate static func away(_ frame: NSRect) -> NSRect {
+        let all = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+        guard frame.maxX > all.minX - 10_000 || frame.maxY > all.minY - 10_000 else { return frame }
+        return NSRect(origin: NSPoint(x: all.minX - 20_000, y: all.minY - 20_000), size: frame.size)
+    }
+}
+
+/// Each calls what it takes the place of, which has its name once they are exchanged.
+extension NSWindow {
+    fileprivate func hideFromSight() {
+        unseenSetAlphaValue(0)
+        ignoresMouseEvents = true
+        animationBehavior = .none
+        unseenSetFrameOrigin(Unseen.away(frame).origin)
+    }
+
+    @objc dynamic fileprivate func unseenOrderFront(_ sender: Any?) {
+        hideFromSight()
+        unseenOrderFront(sender)
+    }
+
+    @objc dynamic fileprivate func unseenOrderBack(_ sender: Any?) {
+        hideFromSight()
+        unseenOrderBack(sender)
+    }
+
+    @objc dynamic fileprivate func unseenOrderFrontRegardless() {
+        hideFromSight()
+        unseenOrderFrontRegardless()
+    }
+
+    @objc dynamic fileprivate func unseenMakeKeyAndOrderFront(_ sender: Any?) {
+        hideFromSight()
+        unseenMakeKeyAndOrderFront(sender)
+    }
+
+    @objc dynamic fileprivate func unseenOrder(_ place: NSWindow.OrderingMode, relativeTo other: Int) {
+        if place != .out { hideFromSight() }
+        unseenOrder(place, relativeTo: other)
+    }
+
+    @objc dynamic fileprivate func unseenBeginSheet(_ sheet: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)?) {
+        sheet.hideFromSight()
+        unseenBeginSheet(sheet, completionHandler: completionHandler)
+    }
+
+    // To show a sheet whole, AppKit slides its window towards the screen.
+
+    @objc dynamic fileprivate func unseenSetFrame(_ frame: NSRect, display: Bool) {
+        unseenSetFrame(Unseen.away(frame), display: display)
+    }
+
+    @objc dynamic fileprivate func unseenSetFrame(_ frame: NSRect, display: Bool, animate: Bool) {
+        unseenSetFrame(Unseen.away(frame), display: display, animate: false)
+    }
+
+    @objc dynamic fileprivate func unseenSetFrameOrigin(_ origin: NSPoint) {
+        unseenSetFrameOrigin(Unseen.away(NSRect(origin: origin, size: frame.size)).origin)
+    }
+
+    @objc dynamic fileprivate func unseenSetFrameTopLeftPoint(_ point: NSPoint) {
+        let wanted = NSRect(x: point.x, y: point.y - frame.height, width: frame.width, height: frame.height)
+        let away = Unseen.away(wanted)
+        unseenSetFrameTopLeftPoint(NSPoint(x: away.minX, y: away.maxY))
+    }
+
+    /// AppKit would bring it back on the screen.
+    @objc dynamic fileprivate func unseenConstrain(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+
+    @objc dynamic fileprivate func unseenSetAlphaValue(_ alpha: CGFloat) { unseenSetAlphaValue(0) }
+
+    /// AppKit would play a sound for a key that nobody wants.
+    @objc dynamic fileprivate func unseenNoResponder(for selector: Selector) {}
+}

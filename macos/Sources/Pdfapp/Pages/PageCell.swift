@@ -31,20 +31,10 @@ final class PageCell: NSCollectionViewItem {
 
 final class PageCellView: NSView {
     struct Content {
-        var key: PagePreviews.Key
-        var size: CGSize?
-        /// The place in the document, from 1.
-        var number: Int
-        /// Where it comes from, or in which file it goes.
-        var detail: String?
-        /// Tells the files apart at a glance.
-        var tint: NSColor?
-        var angle = 0
-        /// Not in the result.
-        var isLeftOut = false
-        /// The document is cut before this page. `nil` when it cannot be.
-        var cut: (isCut: Bool, toggle: () -> Void)?
-        var label = ""
+        let page: DeskPage
+        let request: PreviewRequest
+        /// Cuts the document before this page, or joins it again.
+        var toggleCut: () -> Void = {}
         var actions: [NSAccessibilityCustomAction] = []
     }
 
@@ -88,7 +78,7 @@ final class PageCellView: NSView {
     var isLifted = false { didSet { alpha() } }
 
     private func alpha() {
-        sheet.alphaValue = isLifted ? 0.35 : content?.isLeftOut == true ? 0.4 : 1
+        sheet.alphaValue = isLifted ? 0.35 : content?.page.isLeftOut == true ? 0.4 : 1
         detail.alphaValue = isLifted ? 0.35 : 1
     }
 
@@ -101,36 +91,30 @@ final class PageCellView: NSView {
     }
 
     func show(_ next: Content, image: CGImage?) {
-        let isSame = content?.key.file == next.key.file && content?.key.page == next.key.page
-            && content?.key.version == next.key.version
+        let isSame = content?.page.tile == next.page.tile
         content = next
-        sheet.pageSize = next.size
+        let page = next.page
+        sheet.pageSize = page.size?.cgSize
         if sheet.image !== image { sheet.image = image }
-        sheet.setAngle(next.angle, animated: isSame)
-        number.text = next.number.formatted(.number.grouping(.never))
-        detail.stringValue = next.detail ?? ""
-        detail.isHidden = next.detail == nil
-        dot.isHidden = next.tint == nil || next.detail == nil
-        dot.layer?.backgroundColor = next.tint?.cgColor
-        cut.isCut = next.cut?.isCut ?? false
-        cut.isHidden = next.cut == nil || !(cut.isCut || isHovered)
-        cut.onAction { next.cut?.toggle() }
-        setAccessibilityLabel(next.label)
+        sheet.setAngle(Int(page.angle), animated: isSame)
+        number.text = String(page.number)
+        detail.stringValue = page.detail ?? ""
+        detail.isHidden = page.detail == nil
+        dot.isHidden = page.tint == nil || page.detail == nil
+        dot.layer?.backgroundColor = page.tint.map { Self.tints[Int($0) % Self.tints.count].cgColor }
+        cut.isCut = page.cut?.isMade ?? false
+        cut.isHidden = page.cut == nil || !(cut.isCut || isHovered)
+        cut.onAction { next.toggleCut() }
+        setAccessibilityLabel(page.label)
         setAccessibilityCustomActions(next.actions)
         alpha()
         needsLayout = true
     }
 
-    /// The page has just been drawn.
-    func received(_ image: CGImage) {
-        let isFirst = sheet.image == nil
-        sheet.image = image
-        guard isFirst, !Motion.isReduced else { return }
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = 0.12
-        sheet.layer?.add(fade, forKey: "appear")
-    }
+    /// To tell apart files that are next to each other, not to say anything by themselves.
+    private static let tints: [NSColor] = [
+        .systemTeal, .systemOrange, .systemIndigo, .systemPink, .systemBrown, .systemBlue,
+    ]
 
     override func layout() {
         super.layout()
@@ -154,7 +138,7 @@ final class PageCellView: NSView {
     // MARK: The button that cuts, shown under the pointer
 
     private var isHovered = false {
-        didSet { cut.isHidden = content?.cut == nil || !(cut.isCut || isHovered) }
+        didSet { cut.isHidden = content?.page.cut == nil || !(cut.isCut || isHovered) }
     }
 
     override func updateTrackingAreas() {

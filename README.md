@@ -300,14 +300,14 @@ virtual machine, with the mouse, the keyboard alone and the text of the Orca scr
 ```
    Mac app           Windows app      Linux app        command line
    macos/            windows/         linux/           pdfapp-cli
-      |                   \             /                  |
-      |                     pdfapp-desk                    |
-      |                          |                         |
-      +--------------------- pdfapp-core ------------------+
-                                 |
-                       pdfapp-worker processes
-                                 |
-                          pdfapp-engine            qpdf, PDFium
+       \                  |                /              |
+        +------------ pdfapp-desk --------+               |
+                          |                               |
+                     pdfapp-core -------------------------+
+                          |
+                pdfapp-worker processes
+                          |
+                    pdfapp-engine            qpdf, PDFium
 ```
 
 - `pdfapp-core` is what every interface shares: the tools, their options, the jobs, the names of the
@@ -319,8 +319,7 @@ virtual machine, with the mouse, the keyboard alone and the text of the Orca scr
 - `pdfapp-engine` holds the tools, on top of [qpdf](https://qpdf.org/) and
   [PDFium](https://pdfium.googlesource.com/pdfium/).
 - `pdfapp-desk` is what a window is doing, without the window: files, options, pages, jobs. The
-  Windows and Linux apps use it. The Mac app does not yet: it has this logic in Swift, and reaches
-  the core through `macos/ffi`.
+  three apps draw what it says. The Mac app is in Swift, and reaches it through `macos/ffi`.
 
 To work on it, see [CONTRIBUTING.md](CONTRIBUTING.md). Speed measures and other notes are in
 [docs](docs/README.md).

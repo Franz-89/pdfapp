@@ -5,16 +5,16 @@ measured. Nothing here is estimated: a target that cannot be measured yet says s
 
 ## The three apps side by side
 
-Taken on 2026-12-28 on very different machines: **do not compare the columns as if they were one
+Taken on 2026-12-28, those of the pages of the Mac app on 2026-12-30, on very different machines: **do not compare the columns as if they were one
 computer**. Only the Mac is a real computer with a graphics card. The details are further down.
 
 | | Mac app | Windows app | Linux app | Target |
 |---|---|---|---|---|
 | Machine | Apple M4 Pro, macOS 27.3 | GitHub's **virtual** machines, **no graphics card**: x64 (Windows Server 2025) and ARM64 (Windows 11) | **Virtual machine, no graphics card**: Fedora 45 ARM64, 4 processors, 4 GB, on the M4 Pro | |
 | Start to usable window | about 190 ms | x64 94–105 ms, ARM64 59–68 ms | 280 ms | under 300 ms |
-| First page of a 100 page PDF | 26 ms (engine alone, no window) | x64 66–70 ms, ARM64 93–110 ms | x64 65 ms, ARM64 51 ms (GitHub's machines) | under 200 ms |
-| Scrolling 1,000 pages, time of a frame | not measured | x64 2.0 ms middle, 3.2 ms 99%, longest 6.6 ms; ARM64 3.5, 4.5, 8.1 ms | 13.3 ms middle, 14.0 ms 99% at 1600 × 1000; 101 ms middle on a 4K screen at 200%, whole screen | no frame over 33 ms |
-| Memory, app and workers | not measured | x64 38 MB empty, 85 MB with 300 PDFs; ARM64 43 and 90 MB | 229 MB empty, 282–328 MB with 300 PDFs | none set |
+| First page of a 100 page PDF | 26 ms (engine alone, no window); 99 ms in the window, of 1,000 pages | x64 66–70 ms, ARM64 93–110 ms | x64 65 ms, ARM64 51 ms (GitHub's machines) | under 200 ms |
+| Scrolling 1,000 pages, time of a frame | 7.0 ms middle, 11.3 ms 99%, longest 15.3 ms | x64 2.0 ms middle, 3.2 ms 99%, longest 6.6 ms; ARM64 3.5, 4.5, 8.1 ms | 13.3 ms middle, 14.0 ms 99% at 1600 × 1000; 101 ms middle on a 4K screen at 200%, whole screen | no frame over 33 ms |
+| Memory, app and workers | 28 MB empty (app alone), about 236 MB after scrolling 1,000 pages | x64 38 MB empty, 85 MB with 300 PDFs; ARM64 43 and 90 MB | 229 MB empty, 282–328 MB with 300 PDFs | none set |
 
 The Linux time between frames is that of the screen (75 Hz) when nothing is late; the Windows
 figures are those of the app's own measure, `PDFAPP_MEASURE_PAGES=1`.
@@ -50,7 +50,8 @@ other heavy programs first.
   includes starting the workers and writing the result on disk. Compress uses the recommended
   level. Merge copies the pages as they are, without recompressing.
 - **Start to usable window:** measured by each app itself, not by `cargo xtask bench`: started
-  with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits.
+  with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits. The Mac app also needs
+  `PDFAPP_SEEN=1`, or its window stays out of sight.
 
 The file cache of the system is warm: the documents are not read from a cold disk.
 
@@ -71,6 +72,27 @@ and a virtual machine (load average 3.6 to 7.4).
 
 The Mac app opens in about 190 ms (median of 20 launches). The first launch after a build takes
 500 to 780 ms and misses the target.
+
+#### The pages in the window
+
+2026-12-30, the same Mac, load average 3 to 5: median of 5 runs, taken in turn with those of the app as it was
+before it used `pdfapp-desk`. `PDFAPP_MEASURE_PAGES=file.pdf` puts the file in a window of 1200 × 800 points with
+"organize", waits for the first page, and scrolls to the end a quarter of the window at every frame. The document
+has 1,000 pages of text with a coloured rectangle.
+
+| Measure | With its own Swift logic | On `pdfapp-desk` |
+|---|---|---|
+| Start to usable window (20 launches) | 170 ms | 169 ms |
+| From adding the file to its first page on screen | 93 ms (93–96) | 99 ms (96–100) |
+| Work of the app for a frame: middle | 7.4 ms | 7.0 ms |
+| 99% | 11.0 ms | 11.3 ms |
+| the longest of 222, in the median run | 16.4 ms | 13.4 ms |
+| Memory of the app with an empty window | 35 MB | 28 MB |
+| Memory of the app after scrolling | 271 MB (258–345) | 206 MB (204–240) |
+| Workers left running, each 9 to 12 MB | 4 | 3 |
+
+The first page comes some milliseconds later, less than a frame of the screen. The likely reason, not measured by
+itself: looking whether a file is a folder, which can wait for a disk, is now done away from the main thread.
 
 The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold
 disk. For Windows and Linux there are only the measures of their apps below, on virtual machines.

@@ -9,22 +9,22 @@ private func launch() throws {
         return try AppIcon.write(to: URL(fileURLWithPath: arguments[index + 1]))
     }
 
+    Unseen.prepareIfNeeded()
     // The engine starts in the background, while the window is being made.
-    let service = EngineService.bundled()
-    service.prepare()
+    let shared = DeskApp.ofThisUser()
+    shared.prepare()
 
     let app = NSApplication.shared
-    let delegate = AppDelegate(service: service)
+    let delegate = AppDelegate(shared)
     app.delegate = delegate
-    app.setActivationPolicy(.regular)
+    if !Unseen.isOn { app.setActivationPolicy(.regular) }
     // The window does not wait for the rest of the launch; the menu comes right after.
     let first = delegate.openWindow()
     MainMenu.install()
     LaunchTime.reportIfAsked()
+    PagesTime.reportIfAsked(first)
     #if DEBUG
         Rehearsal.beginIfAsked(first)
-    #else
-        _ = first
     #endif
     // The application does not keep its delegate alive.
     withExtendedLifetime(delegate) { app.run() }
