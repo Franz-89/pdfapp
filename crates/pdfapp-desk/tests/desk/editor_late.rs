@@ -8,7 +8,7 @@ use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
 use pdfapp_desk::{LeaveAnswer, Stage};
-use pdfapp_page::{Content, Family, MAX_OBJECTS, PageKey, Point, Rect};
+use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, PageKey, Point, Rect};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -156,6 +156,157 @@ fn the_words_that_arrive_during_a_highlight_change_it() {
 // ------------------------------------------------------------------- an image on its way
 
 /// Adds an image that is still being read.
+fn words(top: f64) -> PageText {
+    PageText {
+        lines: vec![line_of_text("the first line", 100.0, top)],
+        complete: true,
+    }
+}
+
+/// A highlight over the line at 300, when nothing is known of the words yet.
+fn early_highlight() -> Bench {
+    let service = FakeService::with(&[("a.pdf", document(3))]);
+    service.says().texts.insert(0, words(300.0));
+    let mut bench = open_with(service);
+    let editor = |bench: &mut Bench, work: &dyn Fn(&mut Editor)| {
+        bench.desk.edit(|editor| work(editor));
+    };
+    editor(&mut bench, &|editor| editor.choose_tool(Tool::Highlight));
+    let (start, end) = (
+        bench.pointer(100.0, 306.0, NONE, 1),
+        bench.pointer(200.0, 306.0, NONE, 1),
+    );
+    editor(&mut bench, &|editor| editor.press(start));
+    editor(&mut bench, &|editor| editor.moved(end));
+    // Straight, and there is something to see.
+    let marks = bench.editor().marks_on(PageKey(0));
+    let Some(Mark::Object { look, .. }) = marks.last() else {
+        panic!()
+    };
+    assert_eq!(look.bounds.unwrap().size().height, 16.0);
+    editor(&mut bench, &|editor| editor.release(end));
+    let id = bench.editor().objects()[0].id;
+    assert_eq!(bench.bounds(id), [100.0, 298.0, 200.0, 314.0]);
+    bench
+}
+
+#[test]
+fn a_highlight_made_before_the_words_follows_them_when_they_come() {
+    let on_words = [100.0, 300.0, 200.0, 312.0];
+    let mut bench = early_highlight();
+    let id = bench.editor().objects()[0].id;
+    bench.settle();
+    assert_eq!(bench.bounds(id), on_words);
+    // It is one thing done, and it is right wherever it comes back.
+    bench.desk.undo();
+    assert!(bench.added().is_empty());
+    assert_eq!(bench.desk.undo_name(), None);
+    bench.desk.redo();
+    assert_eq!(bench.bounds(id), on_words);
+
+    // Also when the tool is put away and the page leaves the window, and with another colour.
+    let mut bench = early_highlight();
+    bench.desk.edit(|editor| {
+        editor.choose_tool(Tool::Select);
+        editor.focus(id);
+        editor.change(Change::Color(Color::BLACK));
+        editor.run(Command::Delete);
+        editor.go_to(PageKey(2));
+    });
+    bench.settle();
+    bench.desk.undo();
+    assert_eq!(bench.bounds(id), on_words);
+    assert_eq!(
+        bench.editor().properties().color,
+        Shared::Same(Color::BLACK)
+    );
+    bench.desk.undo();
+    assert_eq!(bench.bounds(id), on_words);
+    bench.desk.undo();
+    assert!(bench.added().is_empty());
+}
+
+/// Lost with a worker, when nothing else needs them any more.
+#[test]
+fn the_words_for_an_early_highlight_are_asked_again() {
+    let mut bench = early_highlight();
+    let id = bench.editor().objects()[0].id;
+    bench.desk.edit(|editor| {
+        editor.choose_tool(Tool::Select);
+        editor.go_to(PageKey(2));
+    });
+    bench.service.says().loses = usize::MAX;
+    bench.settle();
+    assert_eq!(bench.bounds(id), [100.0, 298.0, 200.0, 314.0]);
+    bench.service.says().loses = 0;
+    bench.rest();
+    assert_eq!(bench.bounds(id), [100.0, 300.0, 200.0, 312.0]);
+}
+
+#[test]
+fn a_highlight_made_before_the_words_stays_where_a_person_puts_it() {
+    let mut bench = early_highlight();
+    let id = bench.editor().objects()[0].id;
+    bench.desk.edit(|editor| {
+        editor.focus(id);
+        editor.run(Command::Nudge(50.0, 0.0));
+    });
+    bench.settle();
+    assert_eq!(bench.bounds(id), [150.0, 298.0, 250.0, 314.0]);
+}
+
+#[test]
+fn a_highlight_without_words_is_as_high_as_a_line() {
+    // They never come.
+    let mut bench = early_highlight();
+    let id = bench.editor().objects()[0].id;
+    bench.service.says().loses = usize::MAX;
+    bench.rest();
+    assert_eq!(bench.bounds(id), [100.0, 298.0, 200.0, 314.0]);
+
+    // There are none under it, and at the edges of the page it stays inside.
+    let mut bench = open(1);
+    bench.tool(Tool::Highlight);
+    for (from, to, made) in [
+        ((50.0, 500.0), (150.0, 500.0), [50.0, 492.0, 150.0, 508.0]),
+        ((50.0, 1.0), (150.0, 1.0), [50.0, 0.0, 150.0, 16.0]),
+        ((50.0, 841.0), (150.0, 841.0), [50.0, 826.0, 150.0, 842.0]),
+        ((400.0, 100.0), (400.0, 300.0), [392.0, 100.0, 408.0, 300.0]),
+        ((50.0, 600.0), (90.0, 640.0), [50.0, 600.0, 90.0, 640.0]),
+    ] {
+        bench.drag(from, to);
+        let id = bench.editor().objects().last().unwrap().id;
+        let last = bench.editor().objects().iter().map(|one| one.id).max();
+        assert_eq!(bench.bounds(last.unwrap_or(id)), made);
+    }
+}
+
+/// What is saved is what is seen: it does not change after it.
+#[test]
+fn a_highlight_saved_before_the_words_stays_as_it_was_saved() {
+    let mut bench = early_highlight();
+    let id = bench.editor().objects()[0].id;
+    bench.desk.start();
+    bench.settle();
+    bench.tell(made("a-edited.pdf"));
+    bench.finish(false);
+    assert_eq!(bench.bounds(id), [100.0, 298.0, 200.0, 314.0]);
+    assert!(!bench.desk.has_unsaved_edits());
+}
+
+#[test]
+fn the_words_are_asked_when_the_tool_is_chosen() {
+    let service = FakeService::with(&[("a.pdf", document(3))]);
+    service.says().texts.insert(0, words(300.0));
+    let mut bench = open_with(service);
+    bench.tool(Tool::Highlight);
+    // From now on nothing more is answered.
+    bench.service.says().loses = usize::MAX;
+    bench.drag((100.0, 306.0), (200.0, 306.0));
+    let id = bench.editor().objects()[0].id;
+    assert_eq!(bench.bounds(id), [100.0, 300.0, 200.0, 312.0]);
+}
+
 fn image_on_its_way(bench: &mut Bench) {
     let path = image(bench, "logo.png");
     bench

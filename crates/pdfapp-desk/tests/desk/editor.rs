@@ -1175,8 +1175,22 @@ fn everything_can_be_reached_and_done_with_the_keys() {
         assert!(matches!(&bench.said()[..], [Event::Say(words)] if words.ends_with("selected")));
     }
     assert_eq!(tab(&mut bench, NONE), Answer::Ignored, "the focus goes on");
-    assert_eq!(tab(&mut bench, SHIFT), Answer::Done);
+    // To the panel, which is about the object still selected; and it is there when it comes back.
     assert_eq!(bench.editor().selected(), [order[3]]);
+    assert!(!bench.editor().properties().opacity.is_absent());
+    assert_eq!(tab(&mut bench, SHIFT), Answer::Done);
+    assert_eq!(bench.editor().selected(), [order[2]]);
+    bench.run(Command::Previous);
+    bench.run(Command::Previous);
+    assert_eq!(tab(&mut bench, SHIFT), Answer::Ignored, "before the first");
+    assert_eq!(bench.editor().selected(), [order[0]]);
+    // It has gone meanwhile: from the page in sight again.
+    bench.run(Command::Delete);
+    assert_eq!(tab(&mut bench, NONE), Answer::Done);
+    assert_eq!(bench.editor().selected(), [order[1]]);
+    bench.run(Command::Escape);
+    assert!(bench.editor().selected().is_empty());
+    tab(&mut bench, NONE);
     // Its place is said, in millimeters.
     bench.said();
     bench.edit(|editor| editor.key(Key::Right, SHIFT));

@@ -345,6 +345,7 @@ impl Desk {
         };
         editor.finish();
         editor.tell_lost();
+        editor.waits_no_more();
         let (list, images) = editor.to_save();
         self.saving = Some((editor.number(), editor.revision()));
         if let Some(form) = &mut self.form {

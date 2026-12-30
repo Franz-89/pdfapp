@@ -436,6 +436,8 @@
   "app.editor.pages": "Pagine del documento",
   "app.editor.signature.new": "Nuova firma…",
   "app.editor.signature.new@windows": "Nuova firma…",
+  "app.editor.signature.undo": "Togli l'ultimo tratto",
+  "app.editor.signature.undo@windows": "Togli l'ultimo tratto",
   "app.editor.signature.clear": "Cancella",
   "app.editor.unsaved.title": "Salvare ciò che hai aggiunto a “{0}”?",
   "app.editor.unsaved.detail": "Non è ancora stato salvato in un file. Se non lo salvi, andrà perso.",

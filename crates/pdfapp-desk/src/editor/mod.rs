@@ -220,8 +220,13 @@
 //! parts, [`Editor::text_quads`] where they are, [`Editor::text_at`] what is under a point.
 //!
 //! Everything can be done with the keys: a tool and [`Command::Insert`] put something in the middle of what
-//! is in sight, Tab goes from an object to the next and then out of the canvas, the arrows move, with ⌘
-//! or Ctrl they resize, with Alt they turn, Enter writes in a text.
+//! is in sight, Tab goes from an object to the next, the arrows move, with ⌘ or Ctrl they resize, with Alt
+//! they turn, Enter writes in a text.
+//!
+//! After the last object Tab is [`Answer::Ignored`], and so is Shift+Tab before the first: the focus goes on
+//! to the panel, or to what is before the canvas. The object stays selected, so the panel is about it and its
+//! colours and buttons can be reached. When the focus comes back the same object is selected, if it is still
+//! there: the app selects nothing by itself. Escape is what deselects.
 //!
 //! # When something goes wrong
 //!
@@ -333,7 +338,7 @@ pub(crate) use work::{Lost, Work};
 use crate::FileId;
 use crate::history::History;
 use crate::words::text;
-use acting::Action;
+use acting::{Action, Early};
 use looks::Looks;
 use pieces::Pieces;
 use state::State;
@@ -476,6 +481,8 @@ pub struct Editor {
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
+    /// The highlights that will follow the words of their page when they come.
+    waiting_for_words: Vec<Early>,
     signature: Option<Clip>,
 
     looks: Looks,
@@ -538,6 +545,7 @@ impl Editor {
             writing: None,
             images: Vec::new(),
             loading: 0,
+            waiting_for_words: Vec::new(),
             signature: None,
             looks: Looks::default(),
             told_covered: HashSet::new(),
@@ -706,6 +714,12 @@ impl Editor {
         self.state.revision
     }
 
+    /// What is on the pages is about to be saved: nothing changes it but the person from now on, or
+    /// the file would not have what is seen.
+    pub(crate) fn waits_no_more(&mut self) {
+        self.waiting_for_words.clear();
+    }
+
     /// These changes are in a file.
     pub(crate) fn was_saved(&mut self, revision: u64) {
         self.saved = revision;
@@ -751,6 +765,7 @@ impl Editor {
         self.pieces.clear();
         self.known.layers.give_up(|_| true);
         self.known.texts.give_up(|_| true);
+        self.waiting_for_words.clear();
         self.known = Known::default();
         self.looks.forget_covered();
         self.leave_lost_page();

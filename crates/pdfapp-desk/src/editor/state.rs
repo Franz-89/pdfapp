@@ -6,16 +6,23 @@ use std::sync::Arc;
 
 use pdfapp_page::{Object, ObjectId, PageKey, Rect, bounds_of};
 
+/// The objects of a page. The states where they are the same share it.
+type OnPage = Arc<Vec<Arc<Object>>>;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     /// Only the pages with something. From the back to the front.
-    pages: BTreeMap<PageKey, Arc<Vec<Arc<Object>>>>,
+    pages: BTreeMap<PageKey, OnPage>,
     /// All on one page.
     pub selected: Vec<ObjectId>,
     pub page: PageKey,
     /// Tells it from every other, to know whether it is the one that was saved.
     pub revision: u64,
 }
+
+/// The pages already changed by [`State::change_everywhere`], before and after.
+#[derive(Default)]
+pub(crate) struct Again(Vec<(OnPage, OnPage)>);
 
 impl State {
     pub fn on(&self, page: PageKey) -> &[Arc<Object>] {
@@ -138,6 +145,35 @@ impl State {
             }
         }
         self.selected.retain(|id| !ids.contains(id));
+    }
+
+    /// Changes an object of a page without making another state of it: for something that is found
+    /// out later about it. The states that share the page go on sharing it.
+    pub fn change_everywhere(
+        &mut self,
+        page: PageKey,
+        change: &impl Fn(&Object) -> Option<Object>,
+        again: &mut Again,
+    ) -> bool {
+        let Some(objects) = self.pages.get_mut(&page) else {
+            return false;
+        };
+        let before = objects.clone();
+        let known = again.0.iter().find(|(old, _)| Arc::ptr_eq(old, &before));
+        let now = known.map(|(_, now)| now.clone()).unwrap_or_else(|| {
+            let one = |object: &Arc<Object>| change(object).map_or(object.clone(), Arc::new);
+            let changed = before.iter().any(|object| change(object).is_some());
+            let now = if changed {
+                Arc::new(before.iter().map(one).collect())
+            } else {
+                before.clone()
+            };
+            again.0.push((before.clone(), now.clone()));
+            now
+        });
+        let is_changed = !Arc::ptr_eq(&before, &now);
+        *objects = now;
+        is_changed
     }
 
     /// Puts the objects of a page in another order.

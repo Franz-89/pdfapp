@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Guide, Handle, Hit, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Shape, ShapeKind,
-    Size, Turning, align, bounds_of, hit, keep_on_page, move_objects, resize, resize_objects,
-    rotate, rotate_objects,
+    Content, Guide, Handle, Hit, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Shape,
+    ShapeKind, Size, Turning, align, bounds_of, hit, keep_on_page, move_objects, resize,
+    resize_objects, rotate, rotate_objects,
 };
 
+use super::state::Again;
 use super::{Editor, KEPT_ON_PAGE, Merge, Modifiers, Tool, centered, fonts, is_text, lines};
 
 /// Where the pointer is, in the window.
@@ -58,6 +59,24 @@ const EDGE: f64 = 24.0;
 /// Units in a second for each unit past the start of the band.
 const SPEED: f64 = 15.0;
 const FASTEST: f64 = 2400.0;
+
+/// A highlight made before the words of its page were known, as it was then.
+pub(super) struct Early {
+    made: Arc<Object>,
+    from: Point,
+    to: Point,
+    /// How near to the words it had to start.
+    reach: f64,
+}
+
+impl Early {
+    pub fn page(&self) -> u32 {
+        self.made.page.0
+    }
+}
+
+/// The least height of a highlight that follows no words, in points: about a line of text.
+pub(super) const BAND: f64 = 16.0;
 
 /// What is going on between a press of the pointer and its release.
 pub(super) enum Action {
@@ -762,7 +781,7 @@ impl Editor {
         held: Modifiers,
     ) -> Option<Object> {
         if self.tool == Tool::Highlight {
-            return self.highlight_between(page, from, to);
+            return self.highlight_between(page, from, to, self.reach());
         }
         let kind = match self.tool {
             Tool::Rectangle => ShapeKind::Rectangle,
@@ -811,18 +830,91 @@ impl Editor {
         )
     }
 
-    /// Over the lines of the page when it starts on them, or else a rectangle.
-    fn highlight_between(&self, page: PageKey, from: Point, to: Point) -> Option<Object> {
-        let color = self.styles.highlight;
+    /// Over the lines of the page when it starts on them, or else a rectangle: also while the words
+    /// are not known yet.
+    fn highlight_between(
+        &self,
+        page: PageKey,
+        from: Point,
+        to: Point,
+        reach: f64,
+    ) -> Option<Object> {
         let text = self.known.texts.get(page.0);
-        let on_text = text.filter(|text| lines::starts_on_text(text, from, self.reach()));
-        let places = match on_text {
-            Some(text) => lines::between(text, from, to),
-            None => vec![Quad::from(Rect::around([from, to])?)],
-        };
-        let mut made = Object::highlight(UNBORN, page, &places, color).ok()?;
+        let on_text = text.filter(|text| lines::starts_on_text(text, from, reach));
+        match on_text {
+            Some(text) => self.highlight(page, &lines::between(text, from, to)),
+            None => self.highlight(page, &[self.band(page, from, to).into()]),
+        }
+    }
+
+    pub(super) fn highlight(&self, page: PageKey, places: &[Quad]) -> Option<Object> {
+        let mut made = Object::highlight(UNBORN, page, places, self.styles.highlight).ok()?;
         made.opacity = self.styles.highlight_opacity;
         Some(made)
+    }
+
+    /// What is between two points, and never thinner than a line of text: a hand that goes straight
+    /// would leave nothing to see.
+    fn band(&self, page: PageKey, from: Point, to: Point) -> Rect {
+        let size = self.page_size(page);
+        let along = |one: f64, other: f64, whole: f64| {
+            let (start, end) = (one.min(other), one.max(other));
+            let missing = (BAND.min(whole) - (end - start)).max(0.0) / 2.0;
+            let start = start - missing;
+            // On the page, when it is at its edge.
+            let inside = start.clamp(0.0, (whole - BAND).max(0.0));
+            let by = if missing > 0.0 { inside - start } else { 0.0 };
+            (start + by, end + missing + by)
+        };
+        let (left, right) = along(from.x, to.x, size.width);
+        let (top, bottom) = along(from.y, to.y, size.height);
+        Rect::new(left, top, right, bottom)
+    }
+
+    /// The words of a page have come: the highlights made before them follow them now, as if they
+    /// had been there. It is not another thing done, so it is in no step of its own, and undo and
+    /// redo find them as they are now.
+    pub(super) fn follow_words(&mut self, page: PageKey) {
+        let waiting = std::mem::take(&mut self.waiting_for_words);
+        let (here, others) = waiting.into_iter().partition(|one| one.made.page == page);
+        self.waiting_for_words = others;
+        for one in here {
+            if let Some(now) = self.highlight_between(page, one.from, one.to, one.reach) {
+                self.shape_again(&one.made, &now);
+            }
+        }
+    }
+
+    /// Gives a highlight another shape wherever it still has the first one. Its colour may be
+    /// another one meanwhile. One that was moved by hand stays where it was put.
+    fn shape_again(&mut self, before: &Object, now: &Object) {
+        let quads = |object: &Object| match &object.content {
+            Content::Highlight(highlight) => Some(highlight.quads.clone()),
+            _ => None,
+        };
+        let (old, new) = (quads(before), quads(now));
+        let change = |object: &Object| {
+            let is_same = object.id == before.id
+                && object.placement == before.placement
+                && quads(object) == old;
+            let mut changed = is_same.then(|| object.clone())?;
+            changed.placement = now.placement;
+            if let (Content::Highlight(highlight), Some(new)) = (&mut changed.content, &new) {
+                highlight.quads.clone_from(new);
+            }
+            Some(changed)
+        };
+        let mut again = Again::default();
+        let mut is_changed = self
+            .state
+            .change_everywhere(before.page, &change, &mut again);
+        for state in self.history.states_mut() {
+            is_changed |= state.change_everywhere(before.page, &change, &mut again);
+        }
+        if is_changed {
+            self.look_after();
+            self.tell_covered();
+        }
     }
 
     fn create(
@@ -849,7 +941,17 @@ impl Editor {
             None => self.made_at(page, from),
         };
         let Some(made) = made else { return };
+        let is_early = self.tool == Tool::Highlight && self.known.texts.get(page.0).is_none();
+        let count = self.state.on(page).len();
         self.add_made(page, made);
+        if let Some(made) = self.state.on(page).get(count).filter(|_| is_early) {
+            self.waiting_for_words.push(Early {
+                made: made.clone(),
+                from,
+                to,
+                reach: self.reach(),
+            });
+        }
     }
 
     /// As large as is usual, for who only clicks and for the keyboard.
@@ -901,7 +1003,6 @@ impl Editor {
 
 /// Whether the sides change together when a corner is dragged, without Shift.
 fn keeps_shape(object: &Object) -> bool {
-    use pdfapp_page::Content;
     matches!(object.content, Content::Image(_) | Content::Signature(_))
 }
 

@@ -10,7 +10,7 @@ use pdfapp_page::{PageKey, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
 use super::pieces::{Key, SMALL, Sheet};
-use super::{Editor, Tool};
+use super::{Early, Editor, Tool};
 use crate::service::Service;
 
 pub(crate) enum Work {
@@ -229,6 +229,15 @@ impl<T> Asked<T> {
         }
     }
 
+    /// It is known, or it will never be.
+    fn is_over(&self, page: u32) -> bool {
+        match self.0.get(&page) {
+            Some(Answer::Known(_)) => true,
+            Some(Answer::Lost(lost)) => lost.are_too_many(),
+            Some(Answer::Waiting { .. }) | None => false,
+        }
+    }
+
     pub fn give_up(&mut self, is_gone: impl Fn(u32) -> bool) {
         for (&page, answer) in &self.0 {
             if let Answer::Waiting { query, .. } = answer
@@ -275,9 +284,11 @@ impl Editor {
         if let Some(work) = self.ask_layers(|editor, page| editor.pieces.has_some(page)) {
             return Some(work);
         }
-        if self.tool == Tool::Highlight
-            && let Some((page, query)) = self.known.texts.ask(self.view.visible())
-        {
+        // From when the tool is chosen, and not when a page is touched.
+        let is_marking = self.tool == Tool::Highlight;
+        let in_sight = self.view.visible().filter(|_| is_marking);
+        let early = self.waiting_for_words.iter().map(Early::page);
+        if let Some((page, query)) = self.known.texts.ask(early.chain(in_sight)) {
             let visible = self.view.visible();
             self.known
                 .texts
@@ -428,6 +439,9 @@ impl Editor {
         let pause = self.pause_after(&text);
         let text = text.map(|text| text.map(Arc::new));
         self.known.texts.answer(page, text, pause);
+        if self.known.texts.is_over(page) {
+            self.follow_words(PageKey(page));
+        }
         // A highlight already started may follow the words now.
         if let Some(pointer) = self.pointer {
             self.moved(pointer);
