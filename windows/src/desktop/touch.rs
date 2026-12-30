@@ -6,7 +6,8 @@ use windows::Win32::UI::Input::Pointer::{
     GetPointerInfo, GetPointerType, POINTER_FLAG_SECONDBUTTON, POINTER_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP,
+    POINTER_INPUT_TYPE, POINTER_MESSAGE_FLAG_INCONTACT, PT_PEN, PT_TOUCH, WM_POINTERCAPTURECHANGED,
+    WM_POINTERDOWN, WM_POINTERUP,
 };
 
 use super::keyboard::held;
@@ -49,6 +50,10 @@ impl Shell {
                 view.finger_down(number, at, held(), (is_soon, kind == PT_PEN))
             }
             WM_POINTERUP => self.view.borrow_mut().finger_up(number, at, held()),
+            // Over the screen without touching it: when it was, its going up was lost.
+            _ if wparam.0 as u32 >> 16 & POINTER_MESSAGE_FLAG_INCONTACT == 0 => {
+                self.view.borrow_mut().finger_gone(number, held())
+            }
             _ => self.view.borrow_mut().finger_moved(number, at, held()),
         };
         if !is_ours {

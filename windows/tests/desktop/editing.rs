@@ -8,8 +8,9 @@ use pdfapp_core::{InputFile, Lang, ToolId, texts};
 use pdfapp_desk::{EngineService, Service};
 use pdfapp_testkit::{Page, PdfBuilder};
 use pdfapp_windows::ui::palette::Color;
-use windows::Win32::Foundation::{POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
+use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ScreenToClient};
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Pointer::{
@@ -19,7 +20,8 @@ use windows::Win32::UI::Input::Pointer::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-    SetCursorPos, SetWindowPos, WM_APP,
+    SetCursorPos, SetWindowPos, WA_ACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE,
 };
 
 use crate::found::Found;
@@ -740,7 +742,95 @@ fn draw_and_move_quickly(desktop: &Desktop, file: &PathBuf) {
         app.press_with(&CTRL, VK_Z);
         wait_objects(&app, time);
     }
+    // The window recovers by itself: it is told, or nobody would know how often it happens.
+    let lost = app.lost_releases();
+    if lost > 0 {
+        println!("releases of the button that never came: {lost}");
+    }
     app.close();
+}
+
+/// The messages of a mouse, of which some are missing: the real one does not lose them when asked.
+struct FalseMouse<'a>(&'a App<'a>);
+
+impl FalseMouse<'_> {
+    fn tell(&self, message: u32, buttons: usize, at: (i32, i32)) {
+        let mut at = POINT { x: at.0, y: at.1 };
+        let _ = unsafe { ScreenToClient(self.0.window, &mut at) };
+        let place = LPARAM(((at.y as isize) << 16) | (at.x as isize & 0xFFFF));
+        unsafe { SendMessageW(self.0.window, message, Some(WPARAM(buttons)), Some(place)) };
+    }
+
+    /// Up to where the button is still down.
+    fn drag(&self, from: (i32, i32), to: (i32, i32)) {
+        const DOWN: usize = MK_LBUTTON.0 as usize;
+        self.tell(WM_LBUTTONDOWN, DOWN, from);
+        let middle = ((from.0 + to.0) / 2, (from.1 + to.1) / 2);
+        for at in [middle, to] {
+            self.tell(WM_MOUSEMOVE, DOWN, at);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_release_that_never_comes_is_noticed() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    let mouse = FalseMouse(&app);
+    let next: [(&str, &dyn Fn()); 4] = [
+        // It is not where the pointer is now, but where the button was last down.
+        ("a movement without the button", &|| {
+            mouse.tell(WM_MOUSEMOVE, 0, on.at(400.0, 600.0));
+        }),
+        ("nothing", &|| {}),
+        ("the mouse taken away", &|| {
+            unsafe { SendMessageW(app.window, WM_CAPTURECHANGED, None, None) };
+        }),
+        ("the window in front again", &|| {
+            let active = WPARAM(WA_ACTIVE as usize);
+            unsafe { SendMessageW(app.window, WM_ACTIVATE, Some(active), None) };
+        }),
+    ];
+    for (number, (what, then)) in next.into_iter().enumerate() {
+        let y = 60.0 + number as f64 * 90.0;
+        let (from, to) = (on.at(100.0, y), on.at(220.0, y + 60.0));
+        choose_shape(&app, Lang::En, "rectangle");
+        mouse.drag(from, to);
+        then();
+        let place = wait_objects(&app, number + 1).remove(number).place();
+        let far = [
+            place.left - from.0,
+            place.top - from.1,
+            place.right - to.0,
+            place.bottom - to.1,
+        ];
+        // The line is half outside.
+        assert!(
+            far.iter().all(|far| far.abs() <= 4),
+            "after {what}: {place:?}, and not from {from:?} to {to:?}"
+        );
+        assert_eq!(app.lost_releases(), number + 1, "after {what}");
+    }
+
+    // With the button still down it was not lost: somebody else has the mouse, and nothing is drawn.
+    choose_shape(&app, Lang::En, "rectangle");
+    app.come_to_front();
+    let (from, to) = (on.at(300.0, 60.0), on.at(420.0, 120.0));
+    move_to(from.0, from.1);
+    let held = HeldButton::press();
+    move_to((from.0 + to.0) / 2, (from.1 + to.1) / 2);
+    move_to(to.0, to.1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    unsafe { SendMessageW(app.window, WM_CAPTURECHANGED, None, None) };
+    drop(held);
+    still(&app);
+    assert_eq!(objects(&app).len(), 4, "given up");
+    app.close_without_saving();
 }
 
 #[test]

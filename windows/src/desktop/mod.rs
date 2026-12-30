@@ -21,6 +21,7 @@ mod messages;
 mod native;
 mod open;
 mod painter;
+mod release;
 mod system;
 mod taskbar;
 mod tasks;
@@ -180,6 +181,10 @@ pub struct Shell {
     is_drag_timed: Cell<bool>,
     /// When the button of the mouse was last pressed, on the clock of the messages.
     pressed_at: Cell<Option<u32>>,
+    /// The button of the mouse has gone down on the window, and its release has not come. How many times
+    /// in a row it was found up.
+    is_mouse_held: Cell<bool>,
+    looks_without: Cell<u8>,
     /// Where the mouse was last, on the screen.
     mouse_at: Cell<POINT>,
     /// What was copied from here, for as long as it is in the clipboard.
@@ -265,6 +270,8 @@ impl Shell {
             is_rebuilding: Cell::default(),
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
+            is_mouse_held: Cell::default(),
+            looks_without: Cell::default(),
             mouse_at: Cell::default(),
             copied: RefCell::default(),
             told_text: RefCell::default(),
