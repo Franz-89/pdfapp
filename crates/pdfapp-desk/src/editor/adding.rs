@@ -9,7 +9,7 @@ use super::acting::{UNBORN, owned};
 use super::commands::COPY_STEP;
 use super::images::{Clip, Image, NotLoaded, Source, set_image};
 use super::looks::fitting;
-use super::work::{Arrival, Load, Loaded, Use, Work};
+use super::work::{Arrival, Load, Loaded, Moment, Use, Work};
 use super::{Editor, Merge, Tool, centered};
 
 impl Editor {
@@ -29,11 +29,15 @@ impl Editor {
         self.load(vec![Source::Bytes(bytes)], at);
     }
 
+    /// What comes now was not pasted.
+    pub(crate) fn forget_paste(&mut self) {
+        self.pasting = None;
+    }
+
     fn load(&mut self, sources: Vec<Source>, at: Option<Point>) {
         if sources.is_empty() {
             return;
         }
-        self.finish_writing();
         // Of now: the person can scroll meanwhile.
         let (page, at) = self.place_for(at);
         self.start_load(Load::Images(sources), Use::OnPage { page, at });
@@ -62,8 +66,10 @@ impl Editor {
         let taken = taken.sum();
         let then = Arrival {
             then,
-            selection: self.selections,
+            number: self.asked,
+            since: self.pasting.take().unwrap_or_else(|| self.moment()),
         };
+        self.asked += 1;
         self.orders.push_back(Work::Load { load, taken, then });
         self.changed();
     }
@@ -73,13 +79,21 @@ impl Editor {
     /// It comes when it can, and the person is doing something else meanwhile: a text being written, a
     /// drag, a tool just chosen, another selection stay as they are. Only when nothing has been
     /// touched since what was added is selected.
+    ///
+    /// One that was asked for earlier, and takes longer to be read, goes on its page before.
     pub(crate) fn loaded(&mut self, loaded: Loaded, arrival: Arrival) {
+        self.early_arrivals
+            .insert(arrival.number, (loaded, arrival));
+        while let Some((loaded, arrival)) = self.early_arrivals.remove(&self.arrives) {
+            self.arrives += 1;
+            self.arrived(loaded, arrival);
+        }
+    }
+
+    fn arrived(&mut self, loaded: Loaded, arrival: Arrival) {
         self.loading -= 1;
         self.changed();
-        let selects = arrival.selection == self.selections
-            && self.tool == Tool::Select
-            && self.writing.is_none()
-            && !self.action.is_going_on();
+        let selects = self.is_untouched(arrival.since);
         match (loaded, arrival.then) {
             (Loaded::Images(images), Use::OnPage { page, at }) => {
                 self.place_images(images, page, at, selects);
@@ -112,6 +126,11 @@ impl Editor {
             (Loaded::Images(_), Use::InPlace { .. })
             | (Loaded::Clip(_), Use::AsSignature { .. }) => {}
         }
+    }
+
+    /// Nothing has been done since, and nothing is going on: what comes can be selected.
+    fn is_untouched(&self, since: Moment) -> bool {
+        since == self.moment() && self.writing.is_none() && !self.action.is_going_on()
     }
 
     fn only_loaded(&mut self, images: Vec<Result<Arc<Image>, NotLoaded>>) -> Vec<Arc<Image>> {
@@ -230,17 +249,17 @@ impl Editor {
 
     /// Pastes objects on the page in sight, where they were on their page, or around a point of the
     /// window. Pasted twice in the same place they are moved a little, to see both.
+    /// They are selected if nothing was touched since [`Answer::Paste`](super::Answer::Paste).
     pub fn paste(&mut self, clip: &Clip, at: Option<Point>) {
-        self.give_up_action();
-        self.finish_writing();
+        let since = self.pasting.take().unwrap_or_else(|| self.moment());
+        let selects = self.is_untouched(since);
         let (page, place) = self.place_for(at);
-        self.add_clip(clip, page, at.map(|_| place), "app.editor.did.paste");
+        let at = at.map(|_| place);
+        self.add_clip_as(clip, page, at, "app.editor.did.paste", selects);
     }
 
     /// The same from the bytes of [`Clip::to_bytes`], read in the background.
     pub fn paste_bytes(&mut self, bytes: Vec<u8>, at: Option<Point>) {
-        self.give_up_action();
-        self.finish_writing();
         let (page, place) = self.place_for(at);
         let then = match at {
             Some(_) => Use::OnPage { page, at: place },
@@ -251,6 +270,7 @@ impl Editor {
 
     /// Pastes a text: in the text being written, or as a new one in the middle of what is in sight.
     pub fn paste_text(&mut self, text: &str) {
+        self.pasting = None;
         self.give_up_action();
         if text.trim().is_empty() && self.writing.is_none() {
             return;

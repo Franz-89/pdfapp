@@ -247,7 +247,9 @@
 //!   [`Editor::lost_text`] is among the notes of the panel with the button of [`Command::BringBack`], which puts
 //!   it on the last page. Until then it is not saved, and leaving the document asks.
 //! - An image arrives while the person is writing or dragging: it goes on its page, and nothing else changes.
-//!   It is selected only when nothing was touched meanwhile.
+//!   It is selected only when nothing was touched since it was asked for. For one that is pasted that is since
+//!   [`Answer::Paste`], so the app can look in the clipboard away from the thread of the interface. Many arrive
+//!   in the order in which they were asked for, each with its step of undo.
 //! - A highlight is made before the words of its page have come: it is what was drawn, or a band as high as a
 //!   line when the hand went straight, and it follows the words if they come within three seconds from the
 //!   release. It stays as it is seen from when the person selects it, undoes it or saves, also when the saving is
@@ -348,6 +350,7 @@ pub(crate) use images::{Image, write_private};
 pub(crate) use pieces::simplified;
 pub(crate) use styles::Styles;
 use work::Asked;
+use work::{Arrival, Loaded, Moment};
 pub(crate) use work::{Lost, Work};
 
 use crate::FileId;
@@ -502,6 +505,16 @@ pub struct Editor {
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
+    /// The number of the next one to be asked for, and that of the next one to be put on its page.
+    asked: u64,
+    arrives: u64,
+    /// Those that have been read before one asked for earlier.
+    early_arrivals: HashMap<u64, (Loaded, Arrival)>,
+    /// Counts what the person does: presses, keys, commands, tools, words.
+    touches: u64,
+    /// When the person asked to paste. The app looks in the clipboard away from the thread of the
+    /// interface, and may bring what it finds later.
+    pasting: Option<Moment>,
     /// The highlights that will follow the words of their page when they come.
     waiting_for_words: Vec<Early>,
     /// Counts them.
@@ -571,6 +584,11 @@ impl Editor {
             writing: None,
             images: Vec::new(),
             loading: 0,
+            asked: 0,
+            arrives: 0,
+            early_arrivals: HashMap::new(),
+            touches: 0,
+            pasting: None,
             waiting_for_words: Vec::new(),
             early: 0,
             signature: None,
@@ -908,6 +926,7 @@ impl Editor {
 
     /// Chooses what the pointer does. What was being done ends; a text being written stays.
     pub fn choose_tool(&mut self, tool: Tool) {
+        self.touched();
         self.give_up_action();
         self.finish_writing();
         if tool != Tool::Select {
@@ -919,6 +938,7 @@ impl Editor {
             Tool::Image => {
                 // The place is asked for afterwards: they go in the middle of the page.
                 self.tool = Tool::Select;
+                self.pasting = None;
                 self.events.push(Event::ChooseImages);
             }
             // With one already it is put with a click; the panel has the button for another.
@@ -928,6 +948,18 @@ impl Editor {
             _ => {}
         }
         self.changed();
+    }
+
+    /// The person has done something.
+    fn touched(&mut self) {
+        self.touches += 1;
+    }
+
+    fn moment(&self) -> Moment {
+        Moment {
+            selections: self.selections,
+            touches: self.touches,
+        }
     }
 
     /// An object is on the page.

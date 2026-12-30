@@ -65,11 +65,22 @@ pub(crate) enum Use {
     },
 }
 
+/// How much a person has done, to know whether they have done anything since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Moment {
+    /// See `Editor::selections`.
+    pub selections: u64,
+    /// See `Editor::touches`.
+    pub touches: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Arrival {
     pub then: Use,
-    /// What was selected when it was asked for: see `Editor::selections`.
-    pub selection: u64,
+    /// Those asked for before it have lower numbers, and are put on the pages before it.
+    pub number: u64,
+    /// What the person had done when they asked for it.
+    pub since: Moment,
 }
 
 impl Load {

@@ -407,7 +407,10 @@ impl Desk {
         if !others.is_empty() || has_no_page {
             self.tell_one_document();
         }
-        self.edit(|editor| editor.add_images(images, None));
+        self.edit(|editor| {
+            editor.forget_paste();
+            editor.add_images(images, None);
+        });
     }
 
     pub(super) fn tell_one_document(&mut self) {
