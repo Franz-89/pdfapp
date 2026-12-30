@@ -12,6 +12,13 @@ import PdfappCore
 final class Painter {
     nonisolated static let colors = CGColorSpace(name: CGColorSpace.sRGB)!
 
+    #if DEBUG
+        /// Paints what the annotations tint as if it covered: for the test that looks whether the tests would see it.
+        nonisolated(unsafe) static var isFaulty = false
+    #else
+        nonisolated static let isFaulty = false
+    #endif
+
     private let canvas: Canvas
     private var pictures: [UInt64: Kept<PaintedPicture>] = [:]
     private var looks: [UInt64: Kept<PaintedLook>] = [:]
@@ -41,6 +48,15 @@ final class Painter {
             file = canvas.file()
             images = [:]
         }
+    }
+
+    /// How many pictures and shapes are kept.
+    var kept: Int { pictures.count + looks.count + images.count }
+
+    func clear() {
+        pictures = [:]
+        looks = [:]
+        images = [:]
     }
 
     // MARK: What the numbers stand for
@@ -141,7 +157,7 @@ enum PaintedPicture {
     func paint(from: CGRect, to: CGRect, multiplies: Bool, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        if multiplies { context.setBlendMode(.multiply) }
+        if multiplies, !Painter.isFaulty { context.setBlendMode(.multiply) }
         // Two pieces beside each other would both be faint on the pixel they share.
         context.setShouldAntialias(false)
         switch self {

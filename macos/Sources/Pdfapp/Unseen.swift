@@ -48,6 +48,9 @@ enum Unseen {
         // A menu follows the pointer over everything, and waits until something is chosen.
         exchange(
             NSMenu.self, #selector(NSMenu.popUp(positioning:at:in:)), #selector(NSMenu.unseenPopUp(positioning:at:in:)))
+        let ofClass: AnyClass = object_getClass(NSMenu.self)!
+        exchange(
+            ofClass, #selector(NSMenu.popUpContextMenu(_:with:for:)), #selector(NSMenu.unseenPopUpContext(_:with:for:)))
         exchange(
             NSApplication.self, #selector(NSApplication.orderFrontCharacterPalette(_:)),
             #selector(NSApplication.unseenCharacterPalette(_:)))
@@ -151,6 +154,12 @@ extension NSMenu {
     @objc dynamic fileprivate func unseenPopUp(positioning item: NSMenuItem?, at place: NSPoint, in view: NSView?) -> Bool {
         MainActor.assumeIsolated { Unseen.menu = self }
         return false
+    }
+}
+
+extension NSMenu {
+    @objc dynamic fileprivate class func unseenPopUpContext(_ menu: NSMenu, with event: NSEvent, for view: NSView) {
+        MainActor.assumeIsolated { Unseen.menu = menu }
     }
 }
 

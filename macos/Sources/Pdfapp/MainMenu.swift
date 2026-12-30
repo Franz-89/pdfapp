@@ -45,7 +45,7 @@ enum MainMenu {
         guard let first = menus.first else { return edit() }
         let made = NSMenu(title: first.label)
         let usual = edit().items
-        made.items = first.entries.map { entry in
+        made.items = EditorToolbar.usable(first.entries).map { entry in
             let action: Selector? =
                 switch entry?.command {
                 case .undo: Selector(("undo:"))

@@ -18,6 +18,10 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
     private var count = 0
     /// The page in sight is being marked: nobody has chosen it here.
     private var isFollowing = false
+    /// The document may have been opened again, with pages of other sizes.
+    var isOld = false
+    /// The person has finished here.
+    var onDone: (() -> Void)?
 
     init(workspace: Workspace, painter: Painter) {
         self.workspace = workspace
@@ -63,8 +67,8 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
 
     func refresh(current: Int) {
         let (file, count) = (workspace.canvas.file(), Int(workspace.canvas.pageCount()))
-        if file != self.file || count != self.count {
-            (self.file, self.count) = (file, count)
+        if isOld || file != self.file || count != self.count {
+            (self.file, self.count, isOld) = (file, count, false)
             table.reloadData()
         }
         if current != table.selectedRow, current < count {
@@ -101,6 +105,12 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
         guard !isFollowing, table.selectedRow >= 0 else { return }
         let page = UInt32(table.selectedRow)
         workspace.edit { $0.goTo(page: page) }
+        onDone?()
+    }
+
+    func clear() {
+        (file, count) = (nil, 0)
+        table.reloadData()
     }
 
     private func request(_ page: Int) -> PreviewRequest {

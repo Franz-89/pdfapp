@@ -8,30 +8,45 @@ final class SpokenPages {
     private unowned let view: CanvasView
     /// The same object is always the same element, or who is listening would lose their place.
     private var objects: [UInt64: SpokenObject] = [:]
-    private var sheets: [UInt32: NSAccessibilityElement] = [:]
+    private var sheets: [UInt32: SpokenSheet] = [:]
     private var focusedObject: UInt64?
+    /// As they are in the frame on screen: who reads the screen asks for many of them, one at a time.
+    private var known: [EditorObject]?
 
     init(_ view: CanvasView) { self.view = view }
 
     private var canvas: Canvas { view.workspace.canvas }
 
+    /// Another frame is on screen.
+    func forget() { known = nil }
+
+    private func found() -> [EditorObject] {
+        let found = known ?? canvas.objects()
+        known = found
+        return found
+    }
+
+    func object(_ id: UInt64) -> EditorObject? { found().first { $0.id == id } }
+
+    fileprivate func place(of page: UInt32) -> CGRect {
+        if let there = view.frameShown?.pages.first(where: { $0.page == page }) { return there.place.cgRect }
+        return found().filter { $0.page == page }.map(\.place.cgRect).reduce(CGRect.null) { $0.union($1) }
+    }
+
     /// Those in sight, and those with something added.
     func pages() -> [NSAccessibilityElement] {
-        let found = canvas.objects()
+        let found = found()
         objects = objects.filter { id, _ in found.contains { $0.id == id } }
-        let places = Dictionary(uniqueKeysWithValues: (view.frameShown?.pages ?? []).map { ($0.page, $0.place.cgRect) })
         let count = Int(canvas.pageCount())
-        let numbers = Set(places.keys).union(found.map(\.page)).sorted()
+        let numbers = Set((view.frameShown?.pages ?? []).map(\.page)).union(found.map(\.page)).sorted()
         sheets = sheets.filter { numbers.contains($0.key) }
         return numbers.map { page in
-            let sheet = sheets[page] ?? NSAccessibilityElement()
+            let sheet = sheets[page] ?? SpokenSheet(view, page: page)
             sheets[page] = sheet
             let inside = found.filter { $0.page == page }.map { element($0, in: sheet) }
             sheet.setAccessibilityRole(.group)
             sheet.setAccessibilityLabel(text("app.editor.page-of", number(Int(page) + 1), number(count)))
             sheet.setAccessibilityParent(view)
-            let around = inside.map { $0.object.place.cgRect }.reduce(CGRect.null) { $0.union($1) }
-            sheet.setAccessibilityFrame(view.onScreen(places[page] ?? around))
             sheet.setAccessibilityChildren(inside)
             return sheet
         }
@@ -61,18 +76,40 @@ final class SpokenPages {
 
     /// Takes who listens to what has just been selected.
     func follow() {
-        let selected = canvas.objects().filter { $0.isSelected || $0.isWriting }.map(\.id)
-        guard selected.first != focusedObject else { return }
-        focusedObject = selected.first
-        if let element = focused() { NSAccessibility.post(element: element, notification: .focusedUIElementChanged) }
+        let found = found()
+        let gone = objects.filter { id, _ in !found.contains { $0.id == id } }
+        for (id, element) in gone {
+            NSAccessibility.post(element: element, notification: .uiElementDestroyed)
+            objects[id] = nil
+        }
+        let selected = found.first { $0.isSelected || $0.isWriting }?.id
+        guard selected != focusedObject else { return }
+        focusedObject = selected
+        // With nothing selected who listens is back on the pages.
+        NSAccessibility.post(element: focused() ?? view, notification: .focusedUIElementChanged)
     }
 }
 
 extension NSView {
-    fileprivate func onScreen(_ rect: CGRect) -> NSRect {
+    func onScreen(_ rect: CGRect) -> NSRect {
         guard !rect.isNull, let window else { return .zero }
         return window.convertToScreen(convert(rect, to: nil))
     }
+}
+
+/// A page. Where it is depends on the scroll and on the zoom, and is looked at when it is asked.
+@MainActor
+final class SpokenSheet: NSAccessibilityElement {
+    private unowned let view: CanvasView
+    private let page: UInt32
+
+    init(_ view: CanvasView, page: UInt32) {
+        self.view = view
+        self.page = page
+        super.init()
+    }
+
+    override func accessibilityFrame() -> NSRect { view.onScreen(view.spoken.place(of: page)) }
 }
 
 /// Something added to a page.
@@ -94,8 +131,6 @@ final class SpokenObject: NSAccessibilityElement {
         setAccessibilityLabel(object.name)
         setAccessibilityHelp(object.isCovered ? text("app.editor.covered") : nil)
         setAccessibilityParent(sheet)
-        setAccessibilityFrame(view.onScreen(object.place.cgRect))
-        setAccessibilitySelected(object.isSelected)
         setAccessibilityCustomActions(actions())
     }
 
@@ -104,7 +139,12 @@ final class SpokenObject: NSAccessibilityElement {
         view.workspace.edit { _ = $0.focus(id: object.id) }
     }
 
-    override func isAccessibilityFocused() -> Bool { object.isSelected || object.isWriting }
+    /// As it is now: who reads the screen keeps the element it is on. `nil` when it has been deleted.
+    private var now: EditorObject? { view.spoken.object(object.id) }
+
+    override func accessibilityFrame() -> NSRect { now.map { view.onScreen($0.place.cgRect) } ?? .zero }
+    override func isAccessibilitySelected() -> Bool { now?.isSelected ?? false }
+    override func isAccessibilityFocused() -> Bool { now.map { $0.isSelected || $0.isWriting } ?? false }
     override func setAccessibilityFocused(_ isFocused: Bool) { if isFocused { focus() } }
 
     override func accessibilityPerformPress() -> Bool {

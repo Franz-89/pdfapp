@@ -91,9 +91,14 @@ final class CanvasView: NSView {
         }
         let before = frameShown
         frameShown = frame
+        spoken.forget()
         pages.show(frame, screen: bounds.size, pixels: pixels, isStretching: isZooming)
         over.show(frame.over)
         painter.sweep()
+        sweeping?.cancel()
+        let sweep = DispatchWorkItem { [weak self] in self?.painter.sweep() }
+        sweeping = sweep
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: sweep)
         if let window, before?.over != frame.over || before?.pages.map(\.place) != frame.pages.map(\.place) {
             window.invalidateCursorRects(for: self)
         }
@@ -102,6 +107,16 @@ final class CanvasView: NSView {
 
     /// Where a scroll past the end has taken the pages.
     var shift: CGPoint { content.position }
+
+    /// Nothing of it is on screen any more: the memory of what was painted goes back.
+    func leave() {
+        settling?.cancel()
+        isZooming = false
+        frameShown = nil
+        pages.clear()
+        over.show([])
+        painter.clear()
+    }
 
     /// How far a scroll has gone past the end.
     func setOverscroll(_ by: CGPoint) {
@@ -116,6 +131,8 @@ final class CanvasView: NSView {
     /// The size is changing under the fingers: what is painted is stretched until they stop.
     private(set) var isZooming = false
     private var settling: DispatchWorkItem?
+    /// The pictures of a quick scroll are let go also when nothing else is painted.
+    private var sweeping: DispatchWorkItem?
 
     func zoom(_ command: (Canvas) -> Void) {
         isZooming = true
@@ -145,7 +162,8 @@ final class CanvasView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard event.modifierFlags.contains(.command) else {
+        // What a hand threw goes on by itself: a ⌘ pressed meanwhile is for a shortcut.
+        guard event.modifierFlags.contains(.command), event.momentumPhase.isEmpty else {
             // A page as wide as the window has no bar below: the editor says when a hand really wants to go sideways.
             let (x, y) = (event.scrollingDeltaX, event.scrollingDeltaY)
             if frameShown?.isFitted == true, abs(x) > abs(y) { return workspace.edit { $0.scrollBy(x: -x, y: -y) } }
@@ -269,19 +287,18 @@ final class CanvasView: NSView {
         answer(workspace.edit { $0.key(key: key, held: held) })
     }
 
-    func run(_ command: EditorCommand) {
-        _ = answer(workspace.edit { $0.run(command: command) })
+    /// `at` is where a menu was opened: what is pasted goes there.
+    func run(_ command: EditorCommand, at: EditorPoint? = nil) {
+        _ = answer(workspace.edit { $0.run(command: command) }, at: at)
     }
 
     @objc func runItem(_ sender: NSMenuItem) {
         guard let command = sender.representedObject as? EditorCommand else { return }
-        menuPlace = sender.menu === shownMenu ? menuPlace : nil
-        run(command)
-        menuPlace = nil
+        run(command, at: (sender as? PlacedMenuItem)?.place)
     }
 
     /// The clipboard is of the app: see "The clipboard" in the guide of the editor.
-    private func answer(_ answer: EditorAnswer) -> Bool {
+    private func answer(_ answer: EditorAnswer, at: EditorPoint? = nil) -> Bool {
         switch answer {
         case .ignored: return false
         case .done: break
@@ -290,7 +307,6 @@ final class CanvasView: NSView {
             ObjectClipboard.copy(canvas)
             workspace.edit { $0.cut() }
         case .paste:
-            let at = menuPlace
             workspace.edit { ObjectClipboard.paste(into: $0, at: at) }
         }
         return true
@@ -306,16 +322,9 @@ final class CanvasView: NSView {
 
     // MARK: The menu of the right button
 
-    /// Where it was opened: what is pasted goes there.
-    private var menuPlace: EditorPoint?
-    private weak var shownMenu: NSMenu?
-
     override func menu(for event: NSEvent) -> NSMenu? {
         window?.makeFirstResponder(self)
-        let at = place(event)
-        let menu = contextMenu(at)
-        menuPlace = at
-        return menu
+        return contextMenu(place(event))
     }
 
     private func contextMenu(_ at: EditorPoint?) -> NSMenu? {
@@ -323,16 +332,14 @@ final class CanvasView: NSView {
         let menu = NSMenu()
         menu.autoenablesItems = false
         // The keys are said in the menu bar.
-        menu.items = found.entries.map { NSMenuItem.of($0, target: self, action: #selector(runItem), hasKeys: false) }
+        menu.items = found.entries.map { .of($0, target: self, action: #selector(runItem), hasKeys: false, at: at) }
         menuCorner = found.at.cgPoint
-        shownMenu = menu
         return menu
     }
 
     private var menuCorner = CGPoint.zero
 
     override func accessibilityPerformShowMenu() -> Bool {
-        menuPlace = nil
         guard let menu = contextMenu(nil) else { return false }
         menu.popUp(positioning: nil, at: menuCorner, in: self)
         return true
@@ -340,7 +347,7 @@ final class CanvasView: NSView {
 
     // MARK: Without seeing the screen
 
-    private lazy var spoken = SpokenPages(self)
+    private(set) lazy var spoken = SpokenPages(self)
 
     override func accessibilityChildren() -> [Any]? { spoken.pages() }
     override var accessibilityFocusedUIElement: Any? { spoken.focused() ?? self }
@@ -353,11 +360,19 @@ final class CanvasView: NSView {
     }
 }
 
+/// An entry that knows where its menu was opened. The menu can be closed without choosing any.
+final class PlacedMenuItem: NSMenuItem {
+    var place: EditorPoint?
+}
+
 extension NSMenuItem {
     /// An entry of a menu of the editor. `nil` is a line.
-    static func of(_ entry: EditorItem?, target: AnyObject?, action: Selector, hasKeys: Bool = true) -> NSMenuItem {
+    static func of(
+        _ entry: EditorItem?, target: AnyObject?, action: Selector, hasKeys: Bool = true, at: EditorPoint? = nil
+    ) -> NSMenuItem {
         guard let entry else { return .separator() }
-        let item = NSMenuItem(title: entry.label, action: action, keyEquivalent: "")
+        let item = PlacedMenuItem(title: entry.label, action: action, keyEquivalent: "")
+        item.place = at
         item.target = target
         item.representedObject = entry.command
         item.isEnabled = entry.isEnabled
@@ -379,6 +394,8 @@ enum ObjectClipboard {
     static var board: NSPasteboard = .general
     /// The last thing copied, to paste it without reading its images again.
     private static var last: (change: Int, clip: Clip)?
+
+    static var hasSomething: Bool { board.availableType(from: [type]) != nil }
 
     static func copy(_ canvas: Canvas) {
         guard let clip = canvas.copy() else { return }
@@ -530,6 +547,7 @@ extension CanvasView: NSMenuItemValidation {
             case #selector(selectAll(_:)): .selectAll
             default: nil
             }
+        if command == .paste, !ObjectClipboard.hasSomething { return false }
         return command.map { workspace.canvas.can(command: $0) } ?? true
     }
 }

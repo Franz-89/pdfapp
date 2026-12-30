@@ -16,7 +16,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private(set) lazy var editor = EditorController(workspace: workspace, drop: drop)
     private(set) lazy var editorBar: EditorToolbar = {
         let bar = EditorToolbar(workspace)
-        bar.onDone = { [weak self] in self?.editor.focus() }
+        bar.onDone = { [weak self] in self?.editor.focusAfterPointer() }
         return bar
     }()
     private let toolbar = NSToolbar(identifier: "main")
@@ -95,7 +95,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NotificationCenter.default.addObserver(
             self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: window)
         area.editor = { [unowned self] in self.editor }
-        panel.onEditorDone = { [weak self] in self?.editor.focus() }
+        panel.onEditor = { [weak self] panel in
+            panel.onDone = { self?.editor.focusAfterPointer() }
+            panel.onTyped = { self?.editor.focus() }
+            panel.onBack = { self?.goBack(nil) }
+        }
         workspace.onEditorEvent = { [weak self] in self?.answer($0) }
         let skipped = workspace.onSkipped
         workspace.onSkipped = { [weak self] message in
@@ -285,7 +289,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The passwords that are missing are asked for first.
     @objc func start(_ sender: Any?) { workspace.act { $0.start() } }
     @objc func stop(_ sender: Any?) { workspace.act { $0.stop() } }
-    @objc func goBack(_ sender: Any?) { workspace.act { $0.goBack() } }
+    @objc func goBack(_ sender: Any?) {
+        guard area.isEditing else { return workspace.act { $0.goBack() } }
+        // What is in the hand is put down before the pages go.
+        editor.canvas.giveUp()
+        // From beside a new file there would be a step to where one already is.
+        if workspace.desk.stage() == .results { workspace.act { $0.goBack() } }
+        workspace.act { $0.goBack() }
+    }
 
     @objc func findTool(_ sender: Any?) { search.beginSearchInteraction() }
 
@@ -318,9 +329,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if let pages { pages.perform(.later) } else { desk.shiftSelection(later: true) }
     }
 
+    // The Edit menu, when the keyboard is on something around the pages that has no use for it.
+    @objc func copy(_ sender: Any?) { if area.isEditing { editor.canvas.copy(sender) } }
+    @objc func cut(_ sender: Any?) { if area.isEditing { editor.canvas.cut(sender) } }
+    @objc func paste(_ sender: Any?) { if area.isEditing { editor.canvas.paste(sender) } }
+    override func selectAll(_ sender: Any?) { if area.isEditing { editor.canvas.selectAll(sender) } }
+
     @objc func delete(_ sender: Any?) {
         // Not a document that is out of sight.
-        guard !area.isEditing else { return }
+        guard !area.isEditing else { return editor.canvas.delete(sender) }
         if let pages { pages.perform(.delete) } else { desk.removeSelection() }
     }
 
@@ -336,11 +353,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 let tools = workspace.canvas.tools().flatMap(\.tools)
                 item.state = tools.first { $0.tool == item.representedObject as? EditorTool }?.isChosen == true ? .on : .off
                 return true
-            case #selector(delete(_:)), #selector(moveEarlier), #selector(moveLater): return false
+            case #selector(copy(_:)), #selector(cut(_:)), #selector(paste(_:)), #selector(delete(_:)), #selector(selectAll(_:)):
+                return editor.canvas.validateMenuItem(item)
+            case #selector(moveEarlier), #selector(moveLater): return false
             default: break
             }
         }
         switch item.action {
+        case #selector(copy(_:)), #selector(cut(_:)), #selector(paste(_:)), #selector(selectAll(_:)): return false
         case #selector(addFiles): return workspace.desk.canAddFiles()
         case #selector(start): return workspace.desk.canRun()
         case #selector(stop): return workspace.desk.stage() == .running

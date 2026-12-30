@@ -18,6 +18,7 @@ final class ResultStrip: NSView {
     private var waiting: DispatchWorkItem?
     private weak var bar: NSProgressIndicator?
     private weak var stop: NSButton?
+    private var actions: [NSButton] = []
     private var empty: NSLayoutConstraint!
 
     init(_ workspace: Workspace) {
@@ -37,6 +38,16 @@ final class ResultStrip: NSView {
     override func updateLayer() {
         layer?.backgroundColor = NSColor.panel.cgColor
         line.backgroundColor = NSColor.separatorColor.cgColor
+    }
+
+    /// Below this the buttons go under the words.
+    private static let narrow: CGFloat = 640
+
+    override func setFrameSize(_ size: NSSize) {
+        let wasNarrow = frame.width < Self.narrow
+        super.setFrameSize(size)
+        // Not from inside the layout that is going on.
+        if wasNarrow != (size.width < Self.narrow), !isHidden { DispatchQueue.main.async { [weak self] in self?.show() } }
     }
 
     override func layout() {
@@ -75,6 +86,7 @@ final class ResultStrip: NSView {
         isHidden = shown == .nothing
         empty.isActive = isHidden
         guard !isHidden else { return }
+        actions = []
         let row = NSStackView()
         row.spacing = 10
         row.alignment = .centerY
@@ -86,7 +98,22 @@ final class ResultStrip: NSView {
         case .outdated(let text): showOutdated(text, row)
         case .result(let summary): showResult(summary, row)
         }
-        row.fill(self, insets: NSEdgeInsets(top: 9, left: 16, bottom: 10, right: 10))
+        let isNarrow = bounds.width < Self.narrow
+        let buttons = NSStackView(views: actions)
+        buttons.spacing = 8
+        let whole = NSStackView.vertical([], spacing: 8)
+        if isNarrow, !actions.isEmpty {
+            whole.addFullWidth(row)
+            whole.addArrangedSubview(buttons)
+            // Under the words, and not under the symbol.
+            buttons.edgeInsets.left = 26
+        } else {
+            actions.enumerated().forEach { row.insertArrangedSubview($1, at: min(2 + $0, row.arrangedSubviews.count)) }
+            whole.addFullWidth(row)
+        }
+        // Words are shortened before the window has to grow.
+        whole.setClippingResistancePriority(.init(499), for: .horizontal)
+        whole.fill(self, insets: NSEdgeInsets(top: 9, left: 16, bottom: 10, right: 10))
         window?.recalculateKeyViewLoop()
     }
 
@@ -115,8 +142,10 @@ final class ResultStrip: NSView {
 
     private func showOutdated(_ message: String, _ row: NSStackView) {
         row.addArrangedSubview(symbolView("exclamationmark.triangle.fill", size: 14, color: .systemOrange))
-        row.addArrangedSubview(Label(message, font: .systemFont(ofSize: 12)))
-        row.addArrangedSubview(button(text("app.editor.outdated.accept")) { [workspace] in workspace.act { $0.acceptNewDocument() } })
+        let words = Label(message, font: .systemFont(ofSize: 12))
+        words.setContentHuggingPriority(.init(1), for: .horizontal)
+        row.addArrangedSubview(words)
+        actions = [button(text("app.editor.outdated.accept")) { [workspace] in workspace.act { $0.acceptNewDocument() } }]
     }
 
     private func showResult(_ summary: JobSummary, _ row: NSStackView) {
@@ -138,9 +167,11 @@ final class ResultStrip: NSView {
         row.addArrangedSubview(column)
         if isGood {
             let created = summary.created.map { URL(fileURLWithPath: $0) }
-            row.addArrangedSubview(button(text("app.menu.reveal")) { NSWorkspace.shared.activateFileViewerSelecting(created) })
-            row.addArrangedSubview(button(text("app.menu.open")) { created.forEach { NSWorkspace.shared.open($0) } })
-            row.addArrangedSubview(button(text("app.action.continue")) { [workspace] in workspace.act { $0.continueWithResults() } })
+            actions = [
+                button(text("app.menu.reveal")) { NSWorkspace.shared.activateFileViewerSelecting(created) },
+                button(text("app.menu.open")) { created.forEach { NSWorkspace.shared.open($0) } },
+                button(text("app.action.continue")) { [workspace] in workspace.act { $0.continueWithResults() } },
+            ]
         }
         let close = NSButton()
         close.isBordered = false
