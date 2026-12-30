@@ -980,6 +980,11 @@ impl App<'_> {
         self.wait_end();
     }
 
+    /// How many times the window has found out that the button had gone up without a word.
+    pub fn lost_releases(&self) -> usize {
+        errors().matches("the release was lost").count()
+    }
+
     /// Closes the window as a person does: the program must end well.
     pub fn close(mut self) {
         unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();

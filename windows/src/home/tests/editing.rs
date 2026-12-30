@@ -918,3 +918,27 @@ fn the_pages_have_the_keyboard_after_a_button_that_goes_away() {
     window.settle();
     use_it(&mut window, "editor.accept");
 }
+
+#[test]
+fn a_finger_that_is_gone_ends_where_it_was() {
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    let (from, to) = (
+        window.home.on_page(100.0, 100.0),
+        window.home.on_page(200.0, 150.0),
+    );
+    assert!(!window.view.finger_gone(7, NONE), "it was never there");
+    window.view.finger_down(7, from, NONE, (false, false));
+    window.settle();
+    window.view.finger_moved(7, to, NONE);
+    window.settle();
+    assert!(window.view.finger_gone(7, NONE));
+    window.settle();
+    assert_eq!(window.objects().len(), 1);
+    let id = window.editor().selected()[0];
+    let size = window.editor().object(id).unwrap().placement.size;
+    assert!((size.width - 100.0).abs() < 1.0 && (size.height - 50.0).abs() < 1.0);
+    // And another can begin.
+    assert!(!window.view.finger_gone(7, NONE));
+    assert!(window.view.finger_down(8, to, NONE, (false, false)));
+}

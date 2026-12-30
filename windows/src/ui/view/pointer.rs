@@ -95,6 +95,11 @@ impl View {
         }
     }
 
+    /// Where the pointer was last.
+    pub fn last_pointer(&self) -> Point {
+        self.pointer
+    }
+
     /// To be read by who looks for a click that did nothing.
     #[cfg(debug_assertions)]
     pub fn pointer_state(&self) -> String {

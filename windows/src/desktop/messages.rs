@@ -106,7 +106,10 @@ impl Shell {
                         self.set_timer(TIMER_REST, None);
                         self.view.borrow_mut().rested();
                     }
-                    TIMER_DRAG => self.change(|view| view.drag_further(held())),
+                    TIMER_DRAG => {
+                        self.look_while_dragging();
+                        self.change(|view| view.drag_further(held()));
+                    }
                     TIMER_PAINT_AGAIN => {
                         self.set_timer(TIMER_PAINT_AGAIN, None);
                         self.redraw();
@@ -178,6 +181,7 @@ impl Shell {
             }
             WM_ACTIVATE => {
                 if wparam.0 as u32 & 0xFFFF != WA_INACTIVE {
+                    self.look_at_button();
                     self.tell(Event::CameToFront);
                 }
                 // Windows gives the keyboard back.
@@ -259,6 +263,7 @@ impl Shell {
             }
 
             WM_MOUSEMOVE => {
+                self.look_at_movement(wparam);
                 let mut leave = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -288,6 +293,7 @@ impl Shell {
                 // SAFETY: a window of ours; it gets the pointer until the button goes up.
                 unsafe { SetCapture(self.window()) };
                 let is_soon = self.is_pressed_again();
+                self.press_begins();
                 self.change(|view| {
                     let at = self.pointer(lparam);
                     if is_soon {
@@ -302,6 +308,7 @@ impl Shell {
                 // SAFETY: as above.
                 unsafe { SetCapture(self.window()) };
                 self.is_pressed_again();
+                self.press_begins();
                 self.change(|view| view.pointer_twice(self.pointer(lparam), held()));
                 DONE
             }
@@ -322,12 +329,15 @@ impl Shell {
                 DONE
             }
             WM_LBUTTONUP => {
+                self.press_ends();
                 self.change(|view| view.pointer_up(self.pointer(lparam), held()));
                 // SAFETY: only gives the pointer back.
                 let _ = unsafe { ReleaseCapture() };
                 DONE
             }
             WM_CAPTURECHANGED => {
+                self.look_at_button();
+                self.press_ends();
                 self.change(|view| {
                     view.pointer_cancelled();
                 });
