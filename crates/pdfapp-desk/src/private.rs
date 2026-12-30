@@ -137,4 +137,17 @@ mod tests {
         assert!(at("pdfapp-private-new").exists(), "it may be being made");
         assert!(at("other").exists());
     }
+
+    /// The Mac app once made them without a lock, with the number of its process in the name.
+    #[cfg(unix)]
+    #[test]
+    fn folders_of_an_older_mac_app_are_removed() {
+        let parent = tempfile::tempdir().unwrap();
+        let old = parent.path().join("pdfapp-private-4321-6F1C2B3A");
+        fs::create_dir(&old).unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(4000);
+        File::open(&old).unwrap().set_modified(long_ago).unwrap();
+        remove_abandoned(parent.path());
+        assert!(!old.exists());
+    }
 }

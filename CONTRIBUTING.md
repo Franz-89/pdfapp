@@ -113,6 +113,10 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
 (cd macos/ffi && cargo deny check licenses)
 ```
 
+- `macos/ffi` also gives Swift the desk of `pdfapp-desk`, which the app does not use yet. It stays on the main
+  thread: used on another, or from inside one of its own calls, it stops the app. `Model/Bridge.swift` has the
+  Swift ends: waking the main thread, pictures without copying their pixels, and the photos that only macOS
+  reads.
 - The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
   a symbol in `Model/Catalogue.swift`.
 - What a window does is in `Model/Workspace.swift`, without views, and has the tests.

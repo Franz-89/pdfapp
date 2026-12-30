@@ -15,6 +15,13 @@ enum Photos {
     /// Of what the photo says about itself only how to turn it and its colours are kept: where it was taken
     /// must not end up in a PDF that will be sent to someone.
     static func convert(_ url: URL, to folder: URL) throws -> URL {
+        let target = folder.appendingPathComponent(url.deletingPathExtension().lastPathComponent + ".jpg")
+        try write(url, asJpeg: target)
+        return target
+    }
+
+    /// The same, in a file with any name.
+    static func write(_ url: URL, asJpeg target: URL) throws {
         func damaged() -> CoreError {
             let message = "\(url.lastPathComponent): \(text("error.damaged-image"))"
             return .Failed(failure: Failure(kind: .other, code: "damaged-image", message: message))
@@ -24,8 +31,6 @@ enum Photos {
         guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { throw damaged() }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
 
-        let name = url.deletingPathExtension().lastPathComponent + ".jpg"
-        let target = folder.appendingPathComponent(name)
         let type = UTType.jpeg.identifier as CFString
         guard let destination = CGImageDestinationCreateWithURL(target as CFURL, type, 1, nil) else {
             throw CocoaError(.fileWriteUnknown)
@@ -36,7 +41,19 @@ enum Photos {
         ]
         CGImageDestinationAddImage(destination, image, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
-        return target
+    }
+
+    /// How large an image is as displayed, from what it says about itself. Blocks.
+    static func size(of url: URL) -> PageSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Double,
+            let height = properties[kCGImagePropertyPixelHeight] as? Double
+        else { return nil }
+        // From 5 to 8 the photo is lying on its side.
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        let isTurned = (5...8).contains(orientation)
+        return PageSize(width: Float(isTurned ? height : width), height: Float(isTurned ? width : height))
     }
 
     /// A document with an image as its only page, as "merge" would make it. Blocks.
