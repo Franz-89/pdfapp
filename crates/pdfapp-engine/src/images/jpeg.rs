@@ -1,4 +1,4 @@
-//! JPEG files go into the PDF as they are: only their headers are read.
+//! JPEG files go into the PDF without being compressed again: only their headers are read.
 
 use pdfapp_core::PdfError;
 use qpdf::{QPdf, QPdfObjectLike};
@@ -46,12 +46,9 @@ pub(super) struct Exif {
     pub dpi: Option<(f64, f64)>,
 }
 
+/// Puts in a document the picture of the file, without its private notes.
 pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
-    load_as(pdf, bytes, bytes)
-}
-
-/// Puts `written` in the document, which is the same picture as `bytes` with fewer notes.
-pub(super) fn load_as(pdf: &QPdf, bytes: &[u8], written: &[u8]) -> Result<Image, PdfError> {
+    // The orientation is in what is removed.
     let header = header(bytes)?;
     check_size(header.width, header.height)?;
 
@@ -69,7 +66,7 @@ pub(super) fn load_as(pdf: &QPdf, bytes: &[u8], written: &[u8]) -> Result<Image,
              /Filter /DCTDecode{decode}",
             header.width, header.height
         ),
-        written,
+        &without_private_data(bytes).ok_or_else(|| damaged("the JPEG is cut short"))?,
     )?;
     xobject.get_dictionary().set("/ColorSpace", space);
 
@@ -213,10 +210,51 @@ pub(super) fn exif(tiff: &[u8]) -> Exif {
     found
 }
 
-/// Copies only the segments that a reader needs to draw the picture. `None` when it has no end.
+/// The same picture without what its file says besides it: where and when it was taken, with which
+/// camera, by whom, the small copies, the comments, and all that follows its end. The compressed
+/// pixels are the same bytes, and the color profile stays. `None` when it is cut before them.
 pub(super) fn without_private_data(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = bytes.get(..2)?.to_vec();
     let mut at = 2;
+    let mut has_pixels = false;
+    while let Some((marker, segment, next)) = segment(bytes, at) {
+        at = next;
+        let data = segment.get(2..).unwrap_or_default();
+        match marker {
+            // Phones put other pictures after the end, with all their notes.
+            0xd9 => break,
+            // The header may have a small copy of the picture after its 12 fixed bytes.
+            0xe0 if data.starts_with(b"JFIF\0") && data.len() >= 14 => {
+                out.extend([0xff, 0xe0, 0, 16]);
+                out.extend(&data[..12]);
+                out.extend([0, 0]);
+                continue;
+            }
+            0xe2 if data.starts_with(b"ICC_PROFILE\0") => {}
+            // How the colors are stored.
+            0xee if data.starts_with(b"Adobe") => {}
+            // The other notes of programs, and comments.
+            0xe0..=0xef | 0xfe => continue,
+            _ => {}
+        }
+        out.extend([0xff, marker]);
+        out.extend(segment);
+        if marker == 0xda {
+            has_pixels = true;
+            let length = pixels(&bytes[at..]);
+            out.extend(&bytes[at..at + length]);
+            at += length;
+        }
+    }
+    // Where a mistake in the file stops this, it stops the readers too: they show what comes before.
+    has_pixels.then(|| {
+        out.extend([0xff, 0xd9]);
+        out
+    })
+}
+
+/// The next segment: its marker, its bytes from the length on, and where it ends.
+fn segment(bytes: &[u8], mut at: usize) -> Option<(u8, &[u8], usize)> {
     loop {
         // What is not a marker here is a mistake of whoever wrote the file.
         at += bytes.get(at..)?.iter().position(|&byte| byte == 0xff)?;
@@ -226,52 +264,24 @@ pub(super) fn without_private_data(bytes: &[u8]) -> Option<Vec<u8>> {
         let marker = bytes[at];
         at += 1;
         match marker {
-            0xd9 => {
-                // Phones put other pictures after the end, with all their notes.
-                out.extend([0xff, 0xd9]);
-                return Some(out);
+            0xd9 => return Some((marker, &[], at)),
+            0x00 | 0x01 | 0xd0..=0xd8 => {}
+            _ => {
+                let length = bytes.get(at..at + 2)?;
+                let length = usize::from(u16::from_be_bytes([length[0], length[1]])).max(2);
+                return Some((marker, bytes.get(at..at + length)?, at + length));
             }
-            0x00 | 0x01 | 0xd0..=0xd8 => continue,
-            _ => {}
-        }
-        let length = bytes.get(at..at + 2)?;
-        let length = usize::from(u16::from_be_bytes([length[0], length[1]])).max(2);
-        let segment = bytes.get(at..at + length)?;
-        let data = &segment[2..];
-        at += length;
-        match marker {
-            // The header may have a small copy of the picture after its 12 fixed bytes.
-            0xe0 if data.starts_with(b"JFIF\0") && data.len() >= 14 => {
-                out.extend([0xff, 0xe0, 0, 16]);
-                out.extend(&data[..12]);
-                out.extend([0, 0]);
-            }
-            0xe2 if data.starts_with(b"ICC_PROFILE\0") => {}
-            // How the colors are stored.
-            0xee if data.starts_with(b"Adobe") => {}
-            // The other notes of programs, and comments.
-            0xe0..=0xef | 0xfe => continue,
-            _ => {}
-        }
-        if marker != 0xe0 {
-            out.extend([0xff, marker]);
-            out.extend(segment);
-        }
-        if marker == 0xda {
-            // The pixels, up to a marker that does not belong to them. A progressive picture has
-            // more than one part.
-            let start = at;
-            loop {
-                at += bytes.get(at..)?.iter().position(|&byte| byte == 0xff)?;
-                match *bytes.get(at + 1)? {
-                    0x00 | 0xd0..=0xd7 => at += 2,
-                    0xff => at += 1,
-                    _ => break,
-                }
-            }
-            out.extend(&bytes[start..at]);
         }
     }
+}
+
+/// How many bytes of compressed pixels there are, up to a marker that can follow them: a progressive
+/// picture has more than one part. Other markers are mistakes, which the readers go over.
+fn pixels(bytes: &[u8]) -> usize {
+    let follows = |pair: &[u8]| {
+        pair[0] == 0xff && matches!(pair[1], 0xc4 | 0xcc | 0xd9..=0xdd | 0xe0..=0xef | 0xfe)
+    };
+    bytes.windows(2).position(follows).unwrap_or(bytes.len())
 }
 
 /// Rewrites the segments before the pixels: the profile goes after the JFIF and EXIF ones,
@@ -323,5 +333,33 @@ pub(super) fn with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
             out.extend(&bytes[at..]);
             return Some(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mistake_in_the_pixels_or_after_them_keeps_the_picture() {
+        // A table, the start of the pixels, and pixels with an escaped 0xff and a stray marker.
+        let picture = b"\xff\xd8\xff\xdb\0\x03\x01\xff\xda\0\x03\x01\x10\xff\0\x20\xff\x05\x30";
+        let whole = [&picture[..], b"\xff\xd9"].concat();
+        assert_eq!(without_private_data(&whole).as_ref(), Some(&whole));
+        for rest in [
+            &b"\xff\xfe\0\x08secret\xff\xd9"[..],
+            // A comment that says it is longer than the file.
+            b"\xff\xfe\x70\0secret\xff\xd9",
+            b"\xff\xd9\xff\xd8secret",
+            b"",
+        ] {
+            let file = [&picture[..], rest].concat();
+            assert_eq!(
+                without_private_data(&file).as_ref(),
+                Some(&whole),
+                "{rest:?}"
+            );
+        }
+        assert_eq!(without_private_data(b"\xff\xd8\xff\xe1\0\x08Exif"), None);
     }
 }

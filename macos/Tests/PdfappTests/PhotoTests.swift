@@ -89,13 +89,38 @@ final class PhotoTests: DeskTestCase {
         XCTAssertGreaterThan(size.height, size.width, "still standing")
         XCTAssertEqual(try leftovers(), [])
 
-        // The engine puts a JPEG in the document as it is: nothing in it says where it was taken.
+        // Nothing in the picture says where it was taken, nor how to turn it: the page does.
         let document = try Data(contentsOf: made.url)
         let start = try XCTUnwrap(document.range(of: Data([0xff, 0xd8, 0xff])))
         let jpeg = try XCTUnwrap(CGImageSourceCreateWithData(document[start.lowerBound...] as CFData, nil))
         let kept = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(jpeg, 0, nil) as? [CFString: Any])
         XCTAssertNil(kept[kCGImagePropertyGPSDictionary])
-        XCTAssertEqual(kept[kCGImagePropertyOrientation] as? Int, 6)
+        XCTAssertNil(kept[kCGImagePropertyOrientation])
+        let (above, below) = try colorsAroundTheMiddle(of: made.url)
+        XCTAssertGreaterThan(above.redComponent, 0.9)
+        XCTAssertLessThan(above.blueComponent, 0.3)
+        XCTAssertGreaterThan(below.blueComponent, 0.9)
+    }
+
+    /// Ten points above and below the middle of the first page, drawn without a window.
+    private func colorsAroundTheMiddle(of document: URL) throws -> (above: NSColor, below: NSColor) {
+        let page = try XCTUnwrap(CGPDFDocument(document as CFURL)?.page(at: 1))
+        let box = page.getBoxRect(.cropBox)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: Int(box.width), height: Int(box.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(.white)
+        context.fill(CGRect(origin: .zero, size: box.size))
+        context.translateBy(x: -box.minX, y: -box.minY)
+        context.drawPDFPage(page)
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        let color = { (y: Int) in
+            try XCTUnwrap(bitmap.colorAt(x: Int(box.width) / 2, y: y)?.usingColorSpace(.sRGB))
+        }
+        let middle = Int(box.height) / 2
+        return (try color(middle - 10), try color(middle + 10))
     }
 
     func testAPhotoThatCannotBeReadStopsTheStartAndLeavesNothing() throws {

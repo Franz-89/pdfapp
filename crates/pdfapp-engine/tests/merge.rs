@@ -981,3 +981,15 @@ fn nothing_is_left_of_what_was_not_copied() {
     });
     assert_eq!(beads.count(), 0);
 }
+
+#[test]
+fn a_photo_among_the_files_leaves_its_private_notes_behind() {
+    let bench = Bench::new();
+    let plain = pictures::jpeg_at(40, 20, 72);
+    let (photo, expected) = pictures::with_private_notes(&plain, 1);
+    let inputs = [bench.file("a.pdf", numbered(1)), bench.file("b.jpg", photo)];
+    let ran = bench.run(ToolId::Merge, &inputs, Options::new()).unwrap();
+    let bytes = std::fs::read(ran.only()).unwrap();
+    assert!(!bytes.windows(6).any(|part| part == b"secret"));
+    assert!(bytes.windows(expected.len()).any(|part| part == expected));
+}

@@ -1,6 +1,7 @@
 //! Image files as PDF pages, and pixels as image files.
 //!
-//! A JPEG goes into the PDF byte for byte and a PNG keeps its samples, so nothing is lost.
+//! The compressed pixels of a JPEG go into the PDF as they are and a PNG keeps its samples, so nothing
+//! of the picture is lost. What the file says besides it, such as where a photo was taken, stays out.
 
 mod jpeg;
 mod png_source;
@@ -131,14 +132,6 @@ pub(crate) fn jpeg_is_cut(bytes: &[u8]) -> bool {
 /// `None` when the profile is too large for a JPEG.
 pub(crate) fn jpeg_with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
     jpeg::with_profile(bytes, profile)
-}
-
-/// The same JPEG without what it says besides the picture: where and when it was taken, with which
-/// camera, by whom, the small copies, the comments, and all that follows its end. The compressed
-/// pixels are the same bytes, and the color profile stays. The orientation goes too: read it first,
-/// with [`jpeg_info`] or by loading the original.
-pub(crate) fn without_private_data(bytes: &[u8]) -> Result<Vec<u8>, PdfError> {
-    jpeg::without_private_data(bytes).ok_or_else(|| damaged("the JPEG is cut short"))
 }
 
 /// Whether an ICC profile is one for images with so many channels.
@@ -305,15 +298,9 @@ pub(crate) struct Embedded {
     pub version: &'static str,
 }
 
-/// Puts an image in a document, from the bytes of its file and without what the file says of the
-/// person: see [`without_private_data`].
+/// Puts an image in a document, from the bytes of its file.
 pub(crate) fn embed(pdf: &QPdf, bytes: &[u8]) -> Result<Embedded, PdfError> {
-    let image = match Kind::of(bytes)? {
-        // The orientation is in what is removed.
-        Kind::Jpeg => jpeg::load_as(pdf, bytes, &without_private_data(bytes)?)?,
-        // Only the pixels and the colors of a PNG are used.
-        Kind::Png => png_source::load(pdf, bytes)?,
-    };
+    let image = load(pdf, bytes)?;
     let entries = QPdfStream::from(image.xobject.clone()).get_dictionary();
     let is_deep = entries.get("/BitsPerComponent").and_then(document::number) == Some(16.0);
     Ok(Embedded {
@@ -585,7 +572,7 @@ pub(crate) fn write_png(path: &Path, raster: &Raster, dpi: Option<f64>) -> Resul
     });
     encoder.set_compression(png::Compression::Balanced);
     if let Some(dpi) = dpi {
-        let per_meter = (dpi / 0.0254).round() as u32;
+        let per_meter = ((dpi / 0.0254).round() as u32).max(1);
         encoder.set_pixel_dims(Some(png::PixelDimensions {
             xppu: per_meter,
             yppu: per_meter,

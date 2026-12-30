@@ -1,5 +1,6 @@
 //! Drawing pages with PDFium.
 
+use std::cell::OnceCell;
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -14,7 +15,7 @@ use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
 use crate::images;
 use crate::open::{self, qpdf_error};
-use crate::sheet::Views;
+use crate::sheet::{self, Views};
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
 pub(crate) const MAX_SIDE: u32 = pdfapp_core::area::MAX_AREA_SIDE;
@@ -35,6 +36,8 @@ struct OpenDocument {
     /// To notice that the file has changed.
     stamp: Option<Stamp>,
     document: PdfDocument<'static>,
+    /// How many points one unit of each page is, which PDFium does not tell. Read when needed.
+    units: OnceCell<Vec<f64>>,
 }
 
 impl Renderer {
@@ -50,8 +53,8 @@ impl Renderer {
         page: u32,
         max_px: u32,
     ) -> Result<Bitmap, PdfError> {
-        self.draw(input, page, |width, height| {
-            max_px as f32 / width.max(height)
+        self.draw(input, page, 1.0, |width, height| {
+            f64::from(max_px) / width.max(height)
         })
     }
 
@@ -62,7 +65,8 @@ impl Renderer {
         page: u32,
         dpi: u32,
     ) -> Result<Bitmap, PdfError> {
-        self.draw(input, page, |_, _| dpi as f32 / 72.0)
+        let unit = self.unit(input, page)?;
+        self.draw(input, page, unit, |_, _| f64::from(dpi) / 72.0)
     }
 
     /// Draws a page, 0-based, at `dpi`, or as sharp as `max_pixels` allow when the page is
@@ -75,13 +79,13 @@ impl Renderer {
         max_pixels: u64,
     ) -> Result<(Bitmap, f64), PdfError> {
         let mut used = f64::from(dpi);
-        let bitmap = self.draw(input, page, |width, height| {
-            let (width, height) = (f64::from(width), f64::from(height));
+        let unit = self.unit(input, page)?;
+        let bitmap = self.draw(input, page, unit, |width, height| {
             let scale = (f64::from(dpi) / 72.0)
                 .min((max_pixels as f64 / (width * height)).sqrt())
                 .min(f64::from(MAX_SIDE) / width.max(height));
             used = scale * 72.0;
-            scale as f32
+            scale
         })?;
         Ok((bitmap, used))
     }
@@ -90,11 +94,22 @@ impl Renderer {
         Ok(self.document(input)?.pages().len() as u32)
     }
 
+    /// The points in one unit of a page. When qpdf cannot read the document, one.
+    fn unit(&mut self, input: &InputFile, page: u32) -> Result<f64, PdfError> {
+        self.document(input)?;
+        let open = self.open.as_ref().expect("just opened");
+        let units = open.units.get_or_init(|| sheet::user_units(input));
+        Ok(units.get(page as usize).copied().unwrap_or(1.0))
+    }
+
+    /// `scale` gives the pixels for each point from the size of the page, which has `unit` points for
+    /// each of its units.
     fn draw(
         &mut self,
         input: &InputFile,
         page: u32,
-        scale: impl FnOnce(f32, f32) -> f32,
+        unit: f64,
+        scale: impl FnOnce(f64, f64) -> f64,
     ) -> Result<Bitmap, PdfError> {
         let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
 
@@ -115,11 +130,12 @@ impl Renderer {
         }
 
         // The size after the rotation of the page.
-        let (width, height) = (page.width().value, page.height().value);
+        let points = |units: f32| f64::from(units) * unit;
+        let (width, height) = (points(page.width().value), points(page.height().value));
         let scale = scale(width, height);
-        let side = |points: f32| (points * scale).round().max(1.0);
+        let side = |points: f64| (points * scale).round().max(1.0);
         let (width, height) = (side(width), side(height));
-        if !(width <= MAX_SIDE as f32 && height <= MAX_SIDE as f32) {
+        if !(width <= f64::from(MAX_SIDE) && height <= f64::from(MAX_SIDE)) {
             return Err(PdfError::new(
                 ErrorCode::RenderFailed,
                 format!("{width} x {height} pixels are too many"),
@@ -225,6 +241,7 @@ impl Renderer {
                 document: load(input)?,
                 input: input.clone(),
                 stamp,
+                units: OnceCell::new(),
             });
         }
         Ok(&self.open.as_ref().expect("just opened").document)

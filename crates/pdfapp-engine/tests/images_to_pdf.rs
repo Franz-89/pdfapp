@@ -238,6 +238,31 @@ fn photos_are_turned_as_their_camera_says() {
 }
 
 #[test]
+fn a_photo_leaves_behind_where_and_when_it_was_taken() {
+    let plain = jpeg(64, 32, ColorType::Rgb, &quarters(64, 32));
+    let (photo, expected) = with_private_notes(&plain, 6);
+    let (_bench, ran) = one("a.jpg", photo);
+    check(ran.only(), None);
+    assert_eq!(raw(&image(&open(ran.only(), None), 0)), expected);
+    let bytes = std::fs::read(ran.only()).unwrap();
+    assert!(!bytes.windows(6).any(|part| part == b"secret"));
+    let page = render(ran.only(), 0, 64);
+    assert_eq!((page.width, page.height), (32, 64), "still upright");
+}
+
+#[test]
+fn what_follows_the_end_of_a_png_stays_out() {
+    let whole = Png::new(8, 8, png::ColorType::Rgb, 8)
+        .pixels(|x, _| vec![x as u16 * 30, 0, 200])
+        .build();
+    let (_bench, plain) = one("a.png", whole.clone());
+    let more = [whole, chunk(b"IDAT", b"secret")].concat();
+    let (_bench, ran) = one("a.png", more);
+    let stored = |ran: &Ran| raw(&image(&open(ran.only(), None), 0));
+    assert_eq!(stored(&ran), stored(&plain));
+}
+
+#[test]
 fn png_of_every_depth_keeps_its_grays() {
     for depth in [1, 2, 4, 8, 16] {
         let max = ((1u32 << depth) - 1) as u16;
