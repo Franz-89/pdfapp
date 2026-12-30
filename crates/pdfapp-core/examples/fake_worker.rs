@@ -6,12 +6,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
-use pdfapp_core::ToolId;
 use pdfapp_core::error::{ErrorCode, PdfError};
 use pdfapp_core::job::{DocInfo, PageSize};
 use pdfapp_core::naming::Suffix;
 use pdfapp_core::notice::Notice;
 use pdfapp_core::protocol::{ProducedFile, Request, Response, RunRequest, read_frame, write_frame};
+use pdfapp_core::{PageLayers, ToolId};
 
 fn main() {
     // A copy with this name stands for a worker that the system cannot run.
@@ -56,6 +56,14 @@ fn main() {
                     &pixels,
                 );
             }
+            Request::PageLayers { .. } => answer(
+                &Response::Layers(PageLayers {
+                    multiply: false,
+                    above: true,
+                    exact: true,
+                }),
+                &[],
+            ),
             Request::TextLines { .. } => answer(&Response::Lines(Vec::new()), &[]),
         }
     }

@@ -164,6 +164,10 @@ fn answer(renderer: &mut Renderer, request: &Request) -> Result<(Response, Vec<u
             } = renderer.render_area(input, *area)?;
             Ok((Response::Bitmap { width, height }, rgba))
         }
+        Request::PageLayers { input, page } => {
+            let layers = renderer.page_layers(input, *page)?;
+            Ok((Response::Layers(layers), Vec::new()))
+        }
         Request::TextLines { input, page } => {
             let lines = renderer.text_lines(input, *page)?;
             Ok((Response::Lines(lines), Vec::new()))

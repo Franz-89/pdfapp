@@ -5,16 +5,29 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// The two pictures of a page. What a person adds is drawn between them, as it will be in the
-/// saved file.
+/// The pictures of a page, from the bottom. What a person adds is drawn between the first and
+/// the others, as it will be in the saved file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layer {
-    /// The content of the page, on white. An annotation that only looks right when it is mixed
-    /// with what is under it, such as most highlights, is here too, with the annotations that it
-    /// covers.
+    /// The content of the page, on white.
     Page,
-    /// The other annotations and the form fields, on a transparent background.
+    /// What the annotations tint, such as highlights: on white, to be drawn with the multiply
+    /// blend mode.
+    Multiply,
+    /// What annotations and form fields cover, on a transparent background.
     Above,
+}
+
+/// What an editor needs to know of a page before it asks for the layers over its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageLayers {
+    /// [`Layer::Multiply`] changes something. When not, it is white and need not be asked for.
+    pub multiply: bool,
+    /// [`Layer::Above`] shows something. When not, it is empty and need not be asked for.
+    pub above: bool,
+    /// The layers put together are the page. When not, an annotation mixes with what is under
+    /// it in a way they cannot say, such as darken or screen, and they only come near.
+    pub exact: bool,
 }
 
 /// A rectangle of a page as it is displayed (rotated and cropped), in pixels at `scale`,

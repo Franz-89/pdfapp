@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::area::{Area, TextLine};
+use crate::area::{Area, PageLayers, TextLine};
 use crate::catalog::ToolId;
 use crate::error::PdfError;
 use crate::job::{DocInfo, InputFile, Secret};
@@ -50,6 +50,12 @@ pub enum Request {
         area: Area,
     },
     TextLines {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+        /// 0-based.
+        page: u32,
+    },
+    PageLayers {
         #[serde(with = "wire::input")]
         input: InputFile,
         /// 0-based.
@@ -90,6 +96,7 @@ pub enum Response {
     },
     Info(DocInfo),
     Lines(Vec<TextLine>),
+    Layers(PageLayers),
     /// The body has `width * height * 4` bytes.
     Bitmap {
         width: u32,

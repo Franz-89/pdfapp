@@ -483,6 +483,7 @@ fn questions_about_a_document() {
     let bitmap = engine.render_area(&file("a.pdf"), area).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (3, 2));
     assert!(engine.text_lines(&file("a.pdf"), 0).unwrap().is_empty());
+    assert!(engine.page_layers(&file("a.pdf"), 0).unwrap().above);
 
     let code = |name: &str| engine.render(&file(name), 0, 100).unwrap_err().code;
     assert_eq!(code("crash.pdf"), ErrorCode::WorkerCrashed);

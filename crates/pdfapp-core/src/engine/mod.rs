@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::APP_NAME;
-use crate::area::{Area, TextLine};
+use crate::area::{Area, PageLayers, TextLine};
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
 use crate::protocol::{Request, Response};
@@ -164,7 +164,7 @@ impl Engine {
         self.bitmap(file, &request)
     }
 
-    /// Draws a rectangle of a page, in one of its two layers. The pixels are RGBA with
+    /// Draws a rectangle of a page, in one of its layers. The pixels are RGBA with
     /// straight (not premultiplied) alpha; what is outside the page is transparent. Blocks: do
     /// not call it from the thread that draws.
     pub fn render_area(&self, file: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
@@ -173,6 +173,19 @@ impl Engine {
             area,
         };
         self.bitmap(file, &request)
+    }
+
+    /// Which layers of a page have something, 0-based, and whether they are exact. Blocks: do
+    /// not call it from the thread that draws.
+    pub fn page_layers(&self, file: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        let request = Request::PageLayers {
+            input: file.clone(),
+            page,
+        };
+        match self.query(file, &request)? {
+            (Response::Layers(layers), _) => Ok(layers),
+            _ => Err(unexpected()),
+        }
     }
 
     /// Where the lines of text of a page are, 0-based. None for a page without text, such as a

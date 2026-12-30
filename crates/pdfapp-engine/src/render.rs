@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, PdfError, TextLine, pages};
+use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, PageLayers, PdfError, TextLine, pages};
 use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
@@ -145,7 +145,12 @@ impl Renderer {
         })
     }
 
-    /// Draws a rectangle of a page, in one of its two layers, with straight alpha. What is
+    /// Which layers of a page have something, 0-based.
+    pub fn page_layers(&mut self, input: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        self.sheets(input)?.layers(page)
+    }
+
+    /// Draws a rectangle of a page, in one of its layers, with straight alpha. What is
     /// outside the page is transparent.
     pub fn render_area(&mut self, input: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
         self.sheets(input)?.render(area)

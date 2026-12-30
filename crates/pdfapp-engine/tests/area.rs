@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, Layer, Point, Quad, TextLine};
+use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, Layer, PageLayers, Point, Quad, TextLine};
 use pdfapp_engine::Renderer;
 use pdfapp_testkit::{Page, PdfBuilder};
 
@@ -59,19 +59,25 @@ fn pixel(bitmap: &Bitmap, x: u32, y: u32) -> [u8; 4] {
     bitmap.rgba[at..at + 4].try_into().unwrap()
 }
 
-/// `Above` over `Page`.
-fn together(page: &Bitmap, above: &Bitmap) -> Bitmap {
+/// As an editor puts the layers together: `multiply` multiplies what is under it, then `above`
+/// covers it by its alpha.
+fn together(page: &Bitmap, multiply: &Bitmap, above: &Bitmap) -> Bitmap {
     let mut rgba = page.rgba.clone();
-    for (under, over) in rgba
+    for ((under, factor), over) in rgba
         .as_chunks_mut::<4>()
         .0
         .iter_mut()
+        .zip(multiply.rgba.as_chunks::<4>().0)
         .zip(above.rgba.as_chunks::<4>().0)
     {
         let alpha = u32::from(over[3]);
         for c in 0..3 {
-            under[c] = ((u32::from(over[c]) * alpha + u32::from(under[c]) * (255 - alpha) + 127)
-                / 255) as u8;
+            let tinted = if factor[3] == 0 {
+                u32::from(under[c])
+            } else {
+                (u32::from(under[c]) * u32::from(factor[c]) + 127) / 255
+            };
+            under[c] = ((u32::from(over[c]) * alpha + tinted * (255 - alpha) + 127) / 255) as u8;
         }
     }
     Bitmap {
@@ -80,16 +86,19 @@ fn together(page: &Bitmap, above: &Bitmap) -> Bitmap {
     }
 }
 
-#[track_caller]
-fn alike(left: &Bitmap, right: &Bitmap, tolerance: u8) {
+fn worst(left: &Bitmap, right: &Bitmap) -> u8 {
     assert_eq!((left.width, left.height), (right.width, right.height));
-    let worst = left
-        .rgba
+    left.rgba
         .iter()
         .zip(&right.rgba)
         .map(|(a, b)| a.abs_diff(*b))
         .max()
-        .unwrap();
+        .unwrap()
+}
+
+#[track_caller]
+fn alike(left: &Bitmap, right: &Bitmap, tolerance: u8) {
+    let worst = worst(left, right);
     assert!(worst <= tolerance, "{worst} apart");
 }
 
@@ -127,35 +136,243 @@ fn busy() -> Page {
     Page::new("busy").size(200, 200).entry(RESOURCES).draw(BUSY)
 }
 
-/// A page with a highlight that multiplies over the label, a half transparent square partly
-/// under it and another one away from it, and a form field.
+/// The appearance of an annotation: a square of 100, stretched to its rectangle.
+fn appearance(pdf: &mut PdfBuilder, entries: &str, operators: &str) -> usize {
+    let entries = format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] {entries}");
+    pdf.stream(&entries, operators.as_bytes())
+}
+
+fn blending(pdf: &mut PdfBuilder, mode: &str, alpha: f32, operators: &str) -> usize {
+    let entries = format!("/Resources << /ExtGState << /M << /BM /{mode} /ca {alpha} >> >> >>");
+    appearance(pdf, &entries, &format!("/M gs {operators}"))
+}
+
+fn annotation(pdf: &mut PdfBuilder, kind: &str, rect: [u32; 4], appearance: usize) -> usize {
+    let [a, b, c, d] = rect;
+    pdf.object(format!(
+        "<< /Type /Annot /Subtype /{kind} /Rect [{a} {b} {c} {d}] /F 4 \
+         /AP << /N {appearance} 0 R >> >>"
+    ))
+}
+
+const YELLOW: &str = "1 1 0 rg 0 0 100 100 re f";
+const BLUE: &str = "0 0 1 rg 0 0 100 100 re f";
+
+/// The annotations of one page of 200 points, over its label and two grey and red squares.
+struct Case {
+    name: &'static str,
+    annots: fn(&mut PdfBuilder) -> Vec<usize>,
+}
+
+fn case(case: &Case, extra: &str) -> Doc {
+    let mut pdf = PdfBuilder::new();
+    let annots: String = (case.annots)(&mut pdf)
+        .iter()
+        .map(|number| format!("{number} 0 R "))
+        .collect();
+    let page = Page::new("WORD")
+        .size(200, 200)
+        .entry(&format!("/Annots [{annots}]"))
+        .draw("0.5 g 100 40 40 40 re f 0.8 0.1 0.1 rg 40 100 60 40 re f")
+        .draw(extra);
+    doc(pdf.page(page).build())
+}
+
+/// What three layers can give exactly.
+const EXACT: [Case; 6] = [
+    Case {
+        name: "a highlight",
+        annots: |pdf| {
+            let yellow = blending(pdf, "Multiply", 1.0, YELLOW);
+            vec![annotation(pdf, "Highlight", [30, 30, 180, 120], yellow)]
+        },
+    },
+    Case {
+        name: "a half transparent highlight",
+        annots: |pdf| {
+            let yellow = blending(pdf, "Multiply", 0.5, YELLOW);
+            vec![annotation(pdf, "Highlight", [30, 30, 180, 120], yellow)]
+        },
+    },
+    Case {
+        name: "a square under a highlight",
+        annots: |pdf| {
+            let blue = blending(pdf, "Normal", 0.5, BLUE);
+            let green = appearance(pdf, "", "0 0.6 0 rg 0 0 100 100 re f");
+            let yellow = blending(pdf, "Multiply", 1.0, YELLOW);
+            vec![
+                annotation(pdf, "Square", [100, 30, 180, 120], blue),
+                annotation(pdf, "Square", [40, 60, 110, 110], green),
+                annotation(pdf, "Highlight", [30, 30, 150, 100], yellow),
+            ]
+        },
+    },
+    Case {
+        name: "a square over a highlight",
+        annots: |pdf| {
+            let yellow = blending(pdf, "Multiply", 1.0, YELLOW);
+            let blue = blending(pdf, "Normal", 0.5, BLUE);
+            vec![
+                annotation(pdf, "Highlight", [30, 30, 150, 100], yellow),
+                annotation(pdf, "Square", [100, 30, 180, 120], blue),
+            ]
+        },
+    },
+    Case {
+        name: "two highlights",
+        annots: |pdf| {
+            let yellow = blending(pdf, "Multiply", 1.0, YELLOW);
+            let pink = blending(pdf, "Multiply", 0.7, "1 0.4 0.7 rg 0 0 100 100 re f");
+            vec![
+                annotation(pdf, "Highlight", [30, 30, 150, 100], yellow),
+                annotation(pdf, "Highlight", [80, 60, 180, 140], pink),
+            ]
+        },
+    },
+    Case {
+        name: "a group that multiplies inside and as a whole",
+        annots: |pdf| {
+            let inner = blending(pdf, "Multiply", 0.8, "0 1 1 rg 20 20 60 60 re f");
+            let group = appearance(
+                pdf,
+                &format!(
+                    "/Group << /S /Transparency >> /Resources << /XObject << /I {inner} 0 R >> \
+                     /ExtGState << /M << /BM /Multiply >> >> >>"
+                ),
+                "1 1 0 rg 0 0 60 60 re f /M gs /I Do",
+            );
+            vec![annotation(pdf, "Stamp", [30, 30, 180, 140], group)]
+        },
+    },
+];
+
+/// What they can only come near to.
+const NEAR: [Case; 2] = [
+    Case {
+        name: "a mark that darkens",
+        annots: |pdf| {
+            let yellow = blending(pdf, "Darken", 1.0, "0.9 0.9 0.3 rg 0 0 100 100 re f");
+            vec![annotation(pdf, "Stamp", [30, 30, 180, 120], yellow)]
+        },
+    },
+    Case {
+        name: "a mark that screens",
+        annots: |pdf| {
+            let yellow = blending(pdf, "Screen", 1.0, "0.9 0.9 0.1 rg 0 0 100 100 re f");
+            vec![annotation(pdf, "Stamp", [30, 30, 180, 120], yellow)]
+        },
+    },
+];
+
+fn layers(doc: &mut Doc) -> PageLayers {
+    doc.renderer.page_layers(&doc.input, 0).unwrap()
+}
+
+fn all(doc: &mut Doc) -> (Bitmap, Bitmap, Bitmap) {
+    (
+        doc.area(2.0, 0, 0, 400, 400, Layer::Page),
+        doc.area(2.0, 0, 0, 400, 400, Layer::Multiply),
+        doc.area(2.0, 0, 0, 400, 400, Layer::Above),
+    )
+}
+
+#[test]
+fn the_three_layers_are_the_whole_page() {
+    for this in &EXACT {
+        let mut doc = case(this, "");
+        let whole = doc.renderer.render(&doc.input, 0, 400).unwrap();
+        let (page, multiply, above) = all(&mut doc);
+        let worst = worst(&together(&page, &multiply, &above), &whole);
+        assert!(worst <= 2, "{}: {worst} apart", this.name);
+        assert!(layers(&mut doc).exact, "{}", this.name);
+    }
+}
+
+/// Light and white objects, where a highlight drawn under them would show.
+const OBJECTS: &str = "1 g 50 50 40 40 re f 0.6 0.9 1 rg 95 65 50 30 re f";
+
+#[test]
+fn what_is_added_looks_under_the_annotations_as_in_the_saved_file() {
+    for this in &EXACT {
+        let mut doc = case(this, "");
+        let (mut page, multiply, above) = all(&mut doc);
+        // The same objects as an app would draw them over the content, in pixels at 200%.
+        for (left, top, width, height, color) in [
+            (100, 220, 80, 80, [255, 255, 255]),
+            (190, 210, 100, 60, [153, 230, 255]),
+        ] {
+            for y in top..top + height {
+                for x in left..left + width {
+                    let at = (y * 400 + x) as usize * 4;
+                    page.rgba[at..at + 3].copy_from_slice(&color);
+                }
+            }
+        }
+        let mut saved = case(this, OBJECTS);
+        let whole = saved.renderer.render(&saved.input, 0, 400).unwrap();
+        let worst = worst(&together(&page, &multiply, &above), &whole);
+        assert!(worst <= 2, "{}: {worst} apart", this.name);
+    }
+}
+
+#[test]
+fn a_page_says_when_the_layers_only_come_near() {
+    for this in &NEAR {
+        let mut doc = case(this, "");
+        assert!(!layers(&mut doc).exact, "{}", this.name);
+    }
+}
+
+#[test]
+fn the_page_layer_is_the_content_alone() {
+    let mut with = case(&EXACT[2], "");
+    let mut without = case(
+        &Case {
+            name: "none",
+            annots: |_| Vec::new(),
+        },
+        "",
+    );
+    alike(
+        &with.area(2.0, 0, 0, 400, 400, Layer::Page),
+        &without.area(2.0, 0, 0, 400, 400, Layer::Page),
+        0,
+    );
+}
+
+#[test]
+fn a_page_says_which_layers_have_something() {
+    let has = |multiply, above| PageLayers {
+        multiply,
+        above,
+        exact: true,
+    };
+    // In the order of `EXACT`: the highlights only multiply.
+    assert_eq!(layers(&mut case(&EXACT[0], "")), has(true, false));
+    assert_eq!(layers(&mut case(&EXACT[2], "")), has(true, true));
+    assert_eq!(layers(&mut one(busy())), has(false, false));
+    let square = Case {
+        name: "a square",
+        annots: |pdf| {
+            let blue = blending(pdf, "Normal", 0.5, BLUE);
+            vec![annotation(pdf, "Square", [100, 30, 180, 120], blue)]
+        },
+    };
+    let mut doc = case(&square, "");
+    assert_eq!(layers(&mut doc), has(false, true));
+    let multiply = doc.area(1.0, 0, 0, 200, 200, Layer::Multiply);
+    assert!(multiply.rgba.iter().all(|&byte| byte == 255));
+}
+
+/// A page with a highlight, squares and a form field, for tiles.
 fn annotated() -> Vec<u8> {
     let mut pdf = PdfBuilder::new();
-    let form = |pdf: &mut PdfBuilder, resources: &str, operators: &str| {
-        let entries = format!(
-            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {resources} >>"
-        );
-        pdf.stream(&entries, operators.as_bytes())
-    };
-    let yellow = form(
-        &mut pdf,
-        "/ExtGState << /M << /BM /Multiply >> >>",
-        "/M gs 1 1 0 rg 0 0 100 100 re f",
-    );
-    let blue = form(
-        &mut pdf,
-        "/ExtGState << /H << /ca 0.5 >> >>",
-        "/H gs 0 0 1 rg 0 0 100 100 re f",
-    );
-    let green = form(&mut pdf, "", "0 0.6 0 rg 0 0 100 100 re f");
-    let annot = |pdf: &mut PdfBuilder, kind: &str, rect: &str, ap: usize| {
-        pdf.object(format!(
-            "<< /Type /Annot /Subtype /{kind} /Rect [{rect}] /F 4 /AP << /N {ap} 0 R >> >>"
-        ))
-    };
-    let under = annot(&mut pdf, "Square", "100 30 140 120", blue);
-    let highlight = annot(&mut pdf, "Highlight", "30 30 120 90", yellow);
-    let apart = annot(&mut pdf, "Square", "150 150 190 190", blue);
+    let yellow = blending(&mut pdf, "Multiply", 1.0, YELLOW);
+    let blue = blending(&mut pdf, "Normal", 0.5, BLUE);
+    let green = appearance(&mut pdf, "", "0 0.6 0 rg 0 0 100 100 re f");
+    let under = annotation(&mut pdf, "Square", [100, 30, 140, 120], blue);
+    let highlight = annotation(&mut pdf, "Highlight", [30, 30, 120, 90], yellow);
+    let apart = annotation(&mut pdf, "Square", [150, 150, 190, 190], blue);
     let field = pdf.object(format!(
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (n) /Rect [20 150 80 180] /F 4 \
          /AP << /N {green} 0 R >> >>"
@@ -168,31 +385,16 @@ fn annotated() -> Vec<u8> {
 }
 
 #[test]
-fn a_whole_area_of_both_layers_is_the_whole_page() {
+fn fields_and_plain_annotations_are_above_with_their_alpha() {
     let mut doc = doc(annotated());
-    let whole = doc.renderer.render(&doc.input, 0, 400).unwrap();
-    let page = doc.area(2.0, 0, 0, 400, 400, Layer::Page);
-    let above = doc.area(2.0, 0, 0, 400, 400, Layer::Above);
-    alike(&together(&page, &above), &whole, 3);
-}
-
-#[test]
-fn what_blends_and_what_it_covers_is_in_the_page_and_the_rest_above_it() {
-    let mut doc = doc(annotated());
-    let page = doc.area(1.0, 0, 0, 200, 200, Layer::Page);
     let above = doc.area(1.0, 0, 0, 200, 200, Layer::Above);
-    // y counts from the top: the highlight, over white.
-    assert_eq!(pixel(&page, 90, 120), [255, 255, 0, 255]);
-    assert_eq!(pixel(&above, 90, 120), [0; 4]);
-    // The square under the highlight stays under it.
-    assert_eq!(pixel(&above, 130, 100), [0; 4]);
-    assert_ne!(pixel(&page, 130, 100), [255; 4]);
-    // The other square and the field are above, and not in the page.
     let [r, g, b, a] = pixel(&above, 170, 30);
     assert!(r == 0 && g == 0 && b == 255 && a.abs_diff(128) <= 2);
-    assert_eq!(pixel(&page, 170, 30), [255; 4]);
     assert_eq!(pixel(&above, 50, 35), [0, 153, 0, 255]);
-    assert_eq!(pixel(&page, 50, 35), [255; 4]);
+    // The highlight, over white, is all in the layer that multiplies.
+    assert_eq!(pixel(&above, 90, 120), [0; 4]);
+    let multiply = doc.area(1.0, 0, 0, 200, 200, Layer::Multiply);
+    assert_eq!(pixel(&multiply, 90, 120), [255, 255, 0, 255]);
 }
 
 #[test]
@@ -231,11 +433,13 @@ fn tiles_have_the_pixels_of_the_whole_page_turned_and_cropped() {
 }
 
 #[test]
-fn tiles_of_the_layer_above_have_the_pixels_of_the_whole_one() {
+fn tiles_of_the_layers_of_annotations_have_the_pixels_of_the_whole_one() {
     let mut doc = doc(annotated());
-    let whole = doc.area(3.7, 0, 0, 740, 740, Layer::Above);
-    let parts = tiled(&mut doc, 3.7, (740, 740), (113, 89), Layer::Above);
-    alike(&parts, &whole, 0);
+    for layer in [Layer::Multiply, Layer::Above] {
+        let whole = doc.area(3.7, 0, 0, 740, 740, layer);
+        let parts = tiled(&mut doc, 3.7, (740, 740), (113, 89), layer);
+        alike(&parts, &whole, 0);
+    }
 }
 
 #[test]
@@ -466,12 +670,13 @@ fn a_field_of_a_document_without_a_form_shows_as_on_the_whole_page() {
     let mut doc = doc(pdf.page(page).build());
     let whole = doc.renderer.render(&doc.input, 0, 100).unwrap();
     let page = doc.area(1.0, 0, 0, 100, 100, Layer::Page);
+    let multiply = doc.area(1.0, 0, 0, 100, 100, Layer::Multiply);
     let above = doc.area(1.0, 0, 0, 100, 100, Layer::Above);
-    alike(&together(&page, &above), &whole, 3);
+    alike(&together(&page, &multiply, &above), &whole, 2);
 }
 
 #[test]
-fn hundreds_of_annotations_that_blend_keep_the_fields_above() {
+fn hundreds_of_annotations_and_a_field_are_put_together() {
     let mut pdf = PdfBuilder::new();
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
     let yellow = pdf.stream(
@@ -503,7 +708,8 @@ fn hundreds_of_annotations_that_blend_keep_the_fields_above() {
     let mut doc = doc(pdf.page(page).build());
     let whole = doc.renderer.render(&doc.input, 0, 200).unwrap();
     let under = doc.area(1.0, 0, 0, 200, 200, Layer::Page);
+    let multiply = doc.area(1.0, 0, 0, 200, 200, Layer::Multiply);
     let above = doc.area(1.0, 0, 0, 200, 200, Layer::Above);
-    alike(&together(&under, &above), &whole, 3);
+    alike(&together(&under, &multiply, &above), &whole, 2);
     assert_eq!(pixel(&above, 50, 35), [0, 153, 0, 255]);
 }

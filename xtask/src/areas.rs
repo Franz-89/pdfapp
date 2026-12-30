@@ -1,4 +1,4 @@
-//! What an editor asks of a page, checked on the files of the corpus: the two layers put together
+//! What an editor asks of a page, checked on the files of the corpus: the layers put together
 //! look like the whole page, the tiles of a page have the pixels of the whole of it, and the
 //! lines of text have a box for each character.
 
@@ -14,7 +14,7 @@ const TILED: u32 = 1400;
 const TILE: (u32, u32) = (333, 257);
 
 /// How far a shade of the two layers may be from the whole page: each drawing rounds, and
-/// taking the alpha out of the layer above rounds again.
+/// splitting the annotations into two layers rounds again.
 const SHADE: u8 = 8;
 
 /// The part of the pixels that may be further than that: edges of half transparent shapes.
@@ -52,21 +52,37 @@ pub fn check(engine: &Engine, input: &InputFile, page: u32, size: PageSize) -> R
     let whole = engine
         .render(input, page, LAYERED)
         .map_err(|error| fail("the whole page", error))?;
+    let layers = engine
+        .page_layers(input, page)
+        .map_err(|error| fail("the layers", error))?;
     let under = draw(area(LAYERED, Layer::Page))?;
+    let multiply = draw(area(LAYERED, Layer::Multiply))?;
     let above = draw(area(LAYERED, Layer::Above))?;
+    // What a page says of its layers is what they show.
+    if !layers.multiply
+        && multiply
+            .rgba
+            .chunks(4)
+            .any(|p| p[3] != 0 && p[..3] != [255; 3])
+    {
+        return Err(format!("page {}: says that nothing multiplies", page + 1));
+    }
+    if !layers.above && above.rgba.iter().any(|&byte| byte != 0) {
+        return Err(format!("page {}: says that nothing is above", page + 1));
+    }
     // The two may round the shorter side differently by one pixel.
-    if (under.width, under.height) == (whole.width, whole.height) {
-        let apart = apart(&under, &above, &whole);
+    if layers.exact && (under.width, under.height) == (whole.width, whole.height) {
+        let apart = apart(&under, &multiply, &above, &whole);
         if apart > STRAY {
             return Err(format!(
-                "page {}: the two layers differ from the whole page in {:.2}% of the pixels",
+                "page {}: the layers differ from the whole page in {:.2}% of the pixels",
                 page + 1,
                 apart * 100.0
             ));
         }
     }
 
-    for layer in [Layer::Page, Layer::Above] {
+    for layer in [Layer::Page, Layer::Multiply, Layer::Above] {
         let all = area(TILED, layer);
         let whole = draw(all)?;
         for y in (0..all.height).step_by(TILE.1 as usize) {
@@ -104,21 +120,22 @@ pub fn check(engine: &Engine, input: &InputFile, page: u32, size: PageSize) -> R
     Ok(())
 }
 
-/// The part of the pixels where `above` over `under` is not what `whole` shows.
-fn apart(under: &Bitmap, above: &Bitmap, whole: &Bitmap) -> f64 {
+/// The part of the pixels where the layers put together are not what `whole` shows.
+fn apart(under: &Bitmap, multiply: &Bitmap, above: &Bitmap, whole: &Bitmap) -> f64 {
     let pixels = under
         .rgba
         .as_chunks::<4>()
         .0
         .iter()
+        .zip(multiply.rgba.as_chunks::<4>().0)
         .zip(above.rgba.as_chunks::<4>().0)
         .zip(whole.rgba.as_chunks::<4>().0);
     let far = pixels
-        .filter(|((under, above), whole)| {
+        .filter(|(((under, factor), above), whole)| {
             let alpha = u32::from(above[3]);
             (0..3).any(|c| {
-                let shade =
-                    (u32::from(above[c]) * alpha + u32::from(under[c]) * (255 - alpha) + 127) / 255;
+                let tinted = (u32::from(under[c]) * u32::from(factor[c]) + 127) / 255;
+                let shade = (u32::from(above[c]) * alpha + tinted * (255 - alpha) + 127) / 255;
                 (shade as u8).abs_diff(whole[c]) > SHADE
             })
         })

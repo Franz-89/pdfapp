@@ -19,7 +19,7 @@ pub mod settings;
 mod stamp;
 pub mod texts;
 
-pub use area::{Area, Layer, Point, Quad, TextLine};
+pub use area::{Area, Layer, PageLayers, Point, Quad, TextLine};
 pub use catalog::{Accepts, Grouping, OptionKind, OptionSpec, ToolId, ToolSpec, When, tools};
 pub use engine::{Engine, EngineConfig, JobHandle};
 pub use error::{ErrorCode, PdfError};

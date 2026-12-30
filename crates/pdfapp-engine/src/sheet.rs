@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use pdfapp_core::area::MAX_AREA_PIXELS;
 use pdfapp_core::{
-    Area, Bitmap, ErrorCode, InputFile, Layer, PdfError, Point, Quad, TextLine, pages,
+    Area, Bitmap, ErrorCode, InputFile, Layer, PageLayers, PdfError, Point, Quad, TextLine, pages,
 };
 use pdfium_render::prelude::*;
 
@@ -28,12 +28,12 @@ use crate::{document, images, open};
 const ANNOT: c_int = 0x01;
 const RGBA_ORDER: c_int = 0x10;
 const BGRA: c_int = 4;
-const HIDDEN: c_int = 1 << 1;
-const POPUP: c_int = 16;
-const WIDGET: c_int = 20;
 const WHITE: u32 = 0xffff_ffff;
 const BLACK: u32 = 0xff00_0000;
 const GRAY: u32 = 0xff80_8080;
+/// Pure red in the pictures, which are RGBA: PDFium fills them as if they were BGRA. A mode
+/// that mixes the channels shows on a colour, and not on grays.
+const RED: u32 = 0xff00_00ff;
 const PASSWORD_ERROR: c_ulong = 4;
 const SECURITY_ERROR: c_ulong = 5;
 
@@ -53,14 +53,12 @@ const KEPT_CELLS: usize = 48;
 
 /// Past these a document is not one that a person edits.
 const MAX_CHARS: c_int = 200_000;
-const MAX_ANNOTATIONS_TRIED: usize = 200;
 
-/// Longest side of the drawing that tells which annotations blend.
+/// Longest side of the drawing that tells what the layers of a page hold.
 const TRIAL: f64 = 1000.0;
 
-/// What an annotation draws around its rectangle, in pixels of the trial: borders and note
-/// icons.
-const AROUND: f64 = 32.0;
+/// An alpha or a tint this faint comes from rounding.
+const FAINT: u32 = 2;
 
 /// How far apart two shades may be and still be the same: each drawing rounds.
 const ROUNDING: i32 = 6;
@@ -87,8 +85,8 @@ struct Sheet {
     content: FPDF_PAGE,
     /// The same page without its content: only the annotations and fields are left.
     above: Option<FPDF_PAGE>,
-    /// The annotations that belong to [`Layer::Page`], found when first needed.
-    under: Option<Vec<usize>>,
+    /// What the layers hold, found when first asked.
+    layers: Option<PageLayers>,
     /// The cells drawn last, the most recently used at the end.
     cells: Vec<(CellKey, Vec<u8>)>,
     /// As displayed, in points.
@@ -114,16 +112,14 @@ struct Rect {
     height: u32,
 }
 
-/// How to draw: which page, on what, with which annotations.
-struct Pass<'a> {
+/// How to draw: which page, on what.
+struct Pass {
     page: FPDF_PAGE,
     /// The size in pixels of the whole page.
     size: (c_int, c_int),
     background: u32,
     flags: c_int,
     form: bool,
-    /// Tells whether to leave out the annotation with this number.
-    hide: &'a dyn Fn(usize) -> bool,
 }
 
 impl Sheets {
@@ -222,18 +218,23 @@ impl Sheets {
             let used = sheet.cells.remove(at);
             sheet.cells.push(used);
         } else {
-            let pixels = self.draw_cell(key)?;
+            // The two layers of annotations come from the same drawings, so both are kept.
+            let drawn = self.draw_cell(key)?;
             let cells = &mut self.page.as_mut().expect("a page is loaded").cells;
-            if cells.len() >= KEPT_CELLS {
-                cells.remove(0);
+            for (key, pixels) in drawn {
+                cells.retain(|(kept, _)| *kept != key);
+                if cells.len() >= KEPT_CELLS {
+                    cells.remove(0);
+                }
+                cells.push((key, pixels));
             }
-            cells.push((key, pixels));
         }
         let sheet = self.page.as_ref().expect("a page is loaded");
         Ok(&sheet.cells.last().expect("just added").1)
     }
 
-    fn draw_cell(&mut self, key: CellKey) -> Result<Vec<u8>, PdfError> {
+    /// Draws a cell, with its companion when one drawing gives both: the one asked for last.
+    fn draw_cell(&mut self, key: CellKey) -> Result<Vec<(CellKey, Vec<u8>)>, PdfError> {
         let (left, top) = (key.column * CELL, key.row * CELL);
         let width = CELL.min(key.size.0 as u32 - left);
         let height = CELL.min(key.size.1 as u32 - top);
@@ -243,31 +244,50 @@ impl Sheets {
             width: width + left.min(MARGIN),
             height: height + top.min(MARGIN),
         };
-        let under = self.under()?;
-        let pixels = match key.layer {
-            Layer::Page => {
-                let content = self.page.as_ref().expect("a page is loaded").content;
-                self.draw(
-                    &Pass {
-                        page: content,
-                        size: key.size,
-                        background: WHITE,
-                        flags: if under.is_empty() { 0 } else { ANNOT },
-                        form: false,
-                        hide: &|index| !under.contains(&index),
-                    },
-                    drawn,
-                )?
-            }
-            Layer::Above => self.above_pixels(key.size, drawn, &|index| under.contains(&index))?,
+        let cut = |pixels: Vec<u8>| -> Vec<u8> {
+            let (stride, skip) = (drawn.width as usize * 4, (left - drawn.left) as usize * 4);
+            pixels
+                .chunks_exact(stride)
+                .skip((top - drawn.top) as usize)
+                .flat_map(|row| &row[skip..])
+                .copied()
+                .collect()
         };
-        let (stride, skip) = (drawn.width as usize * 4, (left - drawn.left) as usize * 4);
-        Ok(pixels
-            .chunks_exact(stride)
-            .skip((top - drawn.top) as usize)
-            .flat_map(|row| &row[skip..])
-            .copied()
-            .collect())
+        if key.layer == Layer::Page {
+            let content = self.page.as_ref().expect("a page is loaded").content;
+            let pixels = self.draw(
+                &Pass {
+                    page: content,
+                    size: key.size,
+                    background: WHITE,
+                    flags: 0,
+                    form: false,
+                },
+                drawn,
+            )?;
+            return Ok(vec![(key, cut(pixels))]);
+        }
+        let (multiply, above) = self.annotation_pixels(key.size, drawn)?;
+        let mut both = vec![
+            (
+                CellKey {
+                    layer: Layer::Multiply,
+                    ..key
+                },
+                cut(multiply),
+            ),
+            (
+                CellKey {
+                    layer: Layer::Above,
+                    ..key
+                },
+                cut(above),
+            ),
+        ];
+        if key.layer == Layer::Multiply {
+            both.swap(0, 1);
+        }
+        Ok(both)
     }
 
     /// Loads the page, unless it is the one loaded already.
@@ -306,7 +326,7 @@ impl Sheets {
                 index,
                 content,
                 above: None,
-                under: None,
+                layers: None,
                 cells: Vec::new(),
                 width: f64::from(width) * unit,
                 height: f64::from(height) * unit,
@@ -376,198 +396,109 @@ impl Sheets {
         Ok(above)
     }
 
-    /// The annotations and fields of a rectangle, with the alpha that gives, over the content,
-    /// what the whole page shows. It comes from drawing them over black and over white: PDFium
-    /// mixes them with nothing on a transparent background, which hides what they should tint.
-    fn above_pixels(
-        &mut self,
+    /// The annotations and fields of a rectangle drawn over one colour.
+    fn annotations_on(
+        &self,
+        page: FPDF_PAGE,
         size: (c_int, c_int),
         rect: Rect,
-        hide: &dyn Fn(usize) -> bool,
+        background: u32,
     ) -> Result<Vec<u8>, PdfError> {
-        if self.annotation_count() == 0 {
-            return Ok(vec![0; rect.width as usize * rect.height as usize * 4]);
-        }
-        let page = self.above_page()?;
-        let pass = |background| Pass {
+        let pass = Pass {
             page,
             size,
             background,
             flags: ANNOT,
             form: true,
-            hide,
         };
-        let mut black = self.draw(&pass(BLACK), rect)?;
-        let white = self.draw(&pass(WHITE), rect)?;
-        for (pixel, white) in black
+        self.draw(&pass, rect)
+    }
+
+    /// [`Layer::Multiply`] and [`Layer::Above`] of a rectangle, from the annotations and fields
+    /// drawn over black and over white: see [`split`].
+    fn annotation_pixels(
+        &mut self,
+        size: (c_int, c_int),
+        rect: Rect,
+    ) -> Result<(Vec<u8>, Vec<u8>), PdfError> {
+        let length = rect.width as usize * rect.height as usize * 4;
+        if self.annotation_count() == 0 {
+            return Ok((vec![255; length], vec![0; length]));
+        }
+        let page = self.above_page()?;
+        let mut above = self.annotations_on(page, size, rect, BLACK)?;
+        let mut multiply = self.annotations_on(page, size, rect, WHITE)?;
+        for (black, white) in above
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
-            .zip(white.as_chunks::<4>().0)
+            .zip(multiply.as_chunks_mut::<4>().0)
         {
-            let through: i32 = (0..3)
-                .map(|c| i32::from(white[c]) - i32::from(pixel[c]))
-                .sum::<i32>()
-                / 3;
-            let alpha = (255 - through).clamp(0, 255) as u32;
-            // Where it changes nothing there is no colour to take out.
-            let restored = pixel.map(|shade| {
-                (u32::from(shade) * 255 + alpha / 2)
-                    .checked_div(alpha)
-                    .map_or(0, |shade| shade.min(255) as u8)
-            });
-            *pixel = [restored[0], restored[1], restored[2], alpha as u8];
+            (*white, *black) = split(*black, *white);
         }
-        Ok(black)
+        Ok((multiply, above))
     }
 
-    /// The annotations that go into [`Layer::Page`]: those that one picture with alpha cannot
-    /// reproduce, and those below them that they cover, which must stay below.
-    fn under(&mut self) -> Result<Vec<usize>, PdfError> {
-        let sheet = self.page.as_ref().expect("a page is loaded");
-        if let Some(under) = &sheet.under {
-            return Ok(under.clone());
+    /// What the layers of a page hold, and whether they can show it exactly. It is told by
+    /// drawing the whole page small.
+    pub(crate) fn layers(&mut self, page: u32) -> Result<PageLayers, PdfError> {
+        let sheet = self.sheet(page)?;
+        if let Some(layers) = sheet.layers {
+            return Ok(layers);
         }
-        let under = self.find_under()?;
-        self.page.as_mut().expect("a page is loaded").under = Some(under.clone());
-        Ok(under)
-    }
-
-    fn find_under(&mut self) -> Result<Vec<usize>, PdfError> {
-        let count = self.annotation_count();
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let sheet = self.page.as_ref().expect("a page is loaded");
-        let (width, height, content) = (sheet.width, sheet.height, sheet.content);
-        let scale = TRIAL / width.max(height).max(1.0);
-        let size = (
-            (width * scale).round().max(1.0) as c_int,
-            (height * scale).round().max(1.0) as c_int,
-        );
-        let whole = Rect {
-            left: 0,
-            top: 0,
-            width: size.0 as u32,
-            height: size.1 as u32,
+        let (width, height) = (sheet.width, sheet.height);
+        let mut layers = PageLayers {
+            multiply: false,
+            above: false,
+            exact: true,
         };
-        if self.mixes_plainly(size, whole, &|_| false)? {
-            return Ok(Vec::new());
-        }
-        let bindings = self.library.bindings();
-        // SAFETY: the page is loaded, and the annotation is closed after use.
-        let kind = |index: usize| unsafe {
-            let annotation = bindings.FPDFPage_GetAnnot(content, index as c_int);
-            let kind = bindings.FPDFAnnot_GetSubtype(annotation) as c_int;
-            bindings.FPDFPage_CloseAnnot(annotation);
-            kind
-        };
-        // Fields are drawn after everything else, by the form, so they always stay above.
-        // Too many annotations to try one at a time: all the others in the page looks right.
-        if count > MAX_ANNOTATIONS_TRIED {
-            return Ok((0..count).filter(|&index| kind(index) != WIDGET).collect());
-        }
-        let mut places = Vec::with_capacity(count);
-        let mut blending = vec![false; count];
-        for (index, blends) in blending.iter_mut().enumerate() {
-            let mut rect = FS_RECTF {
-                left: 0.0,
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
+        if self.annotation_count() > 0 {
+            let scale = TRIAL / width.max(height).max(1.0);
+            let size = (
+                (width * scale).round().max(1.0) as c_int,
+                (height * scale).round().max(1.0) as c_int,
+            );
+            let whole = Rect {
+                left: 0,
+                top: 0,
+                width: size.0 as u32,
+                height: size.1 as u32,
             };
-            // SAFETY: the page is loaded, and the annotation is closed after use.
-            unsafe {
-                let annotation = bindings.FPDFPage_GetAnnot(content, index as c_int);
-                bindings.FPDFAnnot_GetRect(annotation, &mut rect);
-                bindings.FPDFPage_CloseAnnot(annotation);
-            }
-            places.push((
-                rect.left.min(rect.right),
-                rect.bottom.min(rect.top),
-                rect.left.max(rect.right),
-                rect.bottom.max(rect.top),
-            ));
-            if ![POPUP, WIDGET].contains(&kind(index)) {
-                // Only where it is: the whole page for each would take seconds.
-                let around = self.around(places[index], scale, size);
-                *blends = !self.mixes_plainly(size, around, &|other| other != index)?;
+            let page = self.above_page()?;
+            let black = self.annotations_on(page, size, whole, BLACK)?;
+            let white = self.annotations_on(page, size, whole, WHITE)?;
+            let gray = self.annotations_on(page, size, whole, GRAY)?;
+            let red = self.annotations_on(page, size, whole, RED)?;
+            for (((black, white), gray), red) in black
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(white.as_chunks::<4>().0)
+                .zip(gray.as_chunks::<4>().0)
+                .zip(red.as_chunks::<4>().0)
+            {
+                let (factor, over) = split(*black, *white);
+                layers.multiply |= factor[..3] != [255; 3];
+                layers.above |= over[3] != 0;
+                // What the layers give over black, a gray and red against what PDFium gives.
+                layers.exact &= [
+                    (*black, [0, 0, 0]),
+                    (*gray, [128, 128, 128]),
+                    (*red, [255, 0, 0]),
+                ]
+                .iter()
+                .all(|&(seen, under)| {
+                    (0..3).all(|c| {
+                        let alpha = i32::from(over[3]);
+                        let tinted = i32::from(factor[c]) * under[c] / 255;
+                        let shown = (i32::from(over[c]) * alpha + tinted * (255 - alpha)) / 255;
+                        (shown - i32::from(seen[c])).abs() <= ROUNDING
+                    })
+                });
             }
         }
-        let mut under: Vec<usize> = Vec::new();
-        for index in (0..count).rev() {
-            let covered = || {
-                let a = places[index];
-                under.iter().any(|&other| {
-                    let b = places[other];
-                    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
-                })
-            };
-            if blending[index] || (kind(index) != WIDGET && covered()) {
-                under.push(index);
-            }
-        }
-        Ok(under)
-    }
-
-    /// The part of the trial drawing where an annotation with this rectangle shows.
-    fn around(&self, place: (f32, f32, f32, f32), scale: f64, size: (c_int, c_int)) -> Rect {
-        let sheet = self.page.as_ref().expect("a page is loaded");
-        let display = Display::new(self.library.bindings(), sheet);
-        let (left, bottom, right, top) = place;
-        let a = display.point(left.into(), bottom.into());
-        let b = display.point(right.into(), top.into());
-        let span = |from: f64, to: f64, length: c_int| {
-            let length = length as u32;
-            let start = (from.min(to) * scale - AROUND).max(0.0) as u32;
-            let start = start.min(length - 1);
-            let end = (from.max(to) * scale + AROUND).max(0.0).ceil() as u32;
-            (start, end.clamp(start + 1, length) - start)
-        };
-        let (left, width) = span(a.x, b.x, size.0);
-        let (top, height) = span(a.y, b.y, size.1);
-        Rect {
-            left,
-            top,
-            width,
-            height,
-        }
-    }
-
-    /// Whether the annotations shown change what is under them as a picture with alpha does:
-    /// by the same amount for every colour, in a straight line.
-    fn mixes_plainly(
-        &mut self,
-        size: (c_int, c_int),
-        rect: Rect,
-        hide: &dyn Fn(usize) -> bool,
-    ) -> Result<bool, PdfError> {
-        let page = self.above_page()?;
-        let pass = |background| Pass {
-            page,
-            size,
-            background,
-            flags: ANNOT,
-            form: true,
-            hide,
-        };
-        let black = self.draw(&pass(BLACK), rect)?;
-        let gray = self.draw(&pass(GRAY), rect)?;
-        let white = self.draw(&pass(WHITE), rect)?;
-        let pixels = black
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(gray.as_chunks::<4>().0)
-            .zip(white.as_chunks::<4>().0);
-        Ok(pixels.into_iter().all(|((black, gray), white)| {
-            let through = |c: usize| i32::from(white[c]) - i32::from(black[c]);
-            (0..3).all(|c| {
-                let straight = i32::from(black[c]) + through(c) * 128 / 255;
-                (through(c) - through(1)).abs() <= ROUNDING
-                    && (i32::from(gray[c]) - straight).abs() <= ROUNDING
-            })
-        }))
+        self.page.as_mut().expect("a page is loaded").layers = Some(layers);
+        Ok(layers)
     }
 
     /// The pixels of a rectangle within a page.
@@ -589,17 +520,10 @@ impl Sheets {
         if bitmap.is_null() {
             return Err(refused("PDFium does not make a bitmap"));
         }
-        // SAFETY: the page and the bitmap are alive until the bitmap is destroyed; the
-        // annotations get their flags back.
+        // SAFETY: the page and the bitmap are alive until the bitmap is destroyed.
         unsafe {
-            // White and black read the same in both byte orders, and so does gray.
             bindings.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, pass.background as _);
             let flags = pass.flags | RGBA_ORDER;
-            let hidden = if pass.flags & ANNOT != 0 {
-                self.hide(pass.page, pass.hide)
-            } else {
-                Vec::new()
-            };
             let (full_width, full_height) = pass.size;
             bindings.FPDF_RenderPageBitmap(
                 bitmap,
@@ -624,45 +548,9 @@ impl Sheets {
                     flags,
                 );
             }
-            self.restore(pass.page, &hidden);
             bindings.FPDFBitmap_Destroy(bitmap);
         }
         Ok(rgba)
-    }
-
-    /// Marks annotations as hidden in memory, and returns the flags they had.
-    ///
-    /// # Safety
-    /// The page is loaded.
-    unsafe fn hide(&self, page: FPDF_PAGE, hide: &dyn Fn(usize) -> bool) -> Vec<(c_int, c_int)> {
-        let bindings = self.library.bindings();
-        let mut before = Vec::new();
-        unsafe {
-            for index in 0..bindings.FPDFPage_GetAnnotCount(page) {
-                if !hide(index as usize) {
-                    continue;
-                }
-                let annotation = bindings.FPDFPage_GetAnnot(page, index);
-                let flags = bindings.FPDFAnnot_GetFlags(annotation);
-                bindings.FPDFAnnot_SetFlags(annotation, flags | HIDDEN);
-                bindings.FPDFPage_CloseAnnot(annotation);
-                before.push((index, flags));
-            }
-        }
-        before
-    }
-
-    /// # Safety
-    /// `hidden` comes from [`Sheets::hide`] on the same page.
-    unsafe fn restore(&self, page: FPDF_PAGE, hidden: &[(c_int, c_int)]) {
-        let bindings = self.library.bindings();
-        unsafe {
-            for &(index, flags) in hidden {
-                let annotation = bindings.FPDFPage_GetAnnot(page, index);
-                bindings.FPDFAnnot_SetFlags(annotation, flags);
-                bindings.FPDFPage_CloseAnnot(annotation);
-            }
-        }
     }
 
     pub(crate) fn text_lines(&mut self, page: u32) -> Result<Vec<TextLine>, PdfError> {
@@ -953,6 +841,41 @@ fn around(quads: &[Quad]) -> Quad {
             x: a * x + d * down_x,
             y: a * y + d * down_y,
         }),
+    )
+}
+
+/// What one pixel of annotations does to any colour under it, as a factor and a picture with
+/// alpha, from what it gives over `black` and over `white`. Every mix of plain and multiplying
+/// annotations gives `under * through + color`: the factor tints, and the picture covers as
+/// little as it can. Returns the pixel of each, the factor first.
+fn split(black: [u8; 4], white: [u8; 4]) -> ([u8; 4], [u8; 4]) {
+    let color = [0, 1, 2].map(|c| u32::from(black[c]));
+    let through = [0, 1, 2].map(|c| u32::from(white[c].saturating_sub(black[c])));
+    let most = |of: [u32; 3]| of[0].max(of[1]).max(of[2]);
+    let mut alpha = (255 - most(through)).max(most(color));
+    // Each drawing rounds: what is that close to nothing is nothing.
+    if alpha <= FAINT {
+        alpha = 0;
+    }
+    let open = 255 - alpha;
+    let factor = through.map(|through| {
+        let factor = (through * 255 + open / 2)
+            .checked_div(open)
+            .map_or(255, |factor| factor.min(255));
+        if factor + FAINT >= 255 { 255 } else { factor }
+    });
+    // From what shows on white, so that it is right there also for what only comes near.
+    let over = [0, 1, 2].map(|c| {
+        let shown = u32::from(white[c]) * 255;
+        shown
+            .saturating_sub(factor[c] * open)
+            .saturating_add(alpha / 2)
+            .checked_div(alpha)
+            .map_or(0, |over| over.min(255) as u8)
+    });
+    (
+        [factor[0] as u8, factor[1] as u8, factor[2] as u8, 255],
+        [over[0], over[1], over[2], alpha as u8],
     )
 }
 
