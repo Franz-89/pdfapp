@@ -1,0 +1,105 @@
+//! What a person adds to the pages of a PDF: text, images, highlights, shapes, lines drawn by hand
+//! and signatures. This crate knows where they are, how their text is laid out, what they look like
+//! and what is under the pointer. It has no interface and never opens a PDF.
+//!
+//! **What is seen is what is saved.** [`draw()`] turns an object into a list of [`Draw`]. The apps
+//! paint that list and the engine writes the same list in the PDF. Neither of them computes the
+//! shape of anything, nor where a line of text wraps.
+//!
+//! # Measures
+//!
+//! PDF points on the page as it is seen, with its rotation and its crop already applied: the origin
+//! is the top left corner, y goes down, angles are in degrees, clockwise.
+//!
+//! # The JSON format
+//!
+//! The list of the objects is also a file that a person can write, with [`EditFile`]:
+//!
+//! ```
+//! let file = pdfapp_page::EditFile::from_json(r##"{
+//!   "version": 1,
+//!   "images": ["stamp.png"],
+//!   "objects": [
+//!     {
+//!       "page": 1,
+//!       "placement": {
+//!         "center": { "x": 200, "y": 100 },
+//!         "size": { "width": 300, "height": 40 }
+//!       },
+//!       "content": { "text": { "text": "Approved\nMario Rossi", "size": 14, "bold": true } }
+//!     },
+//!     {
+//!       "page": 1,
+//!       "placement": {
+//!         "center": { "x": 400, "y": 700 },
+//!         "size": { "width": 120, "height": 60 },
+//!         "angle": 350
+//!       },
+//!       "opacity": 0.8,
+//!       "content": { "image": 0 }
+//!     }
+//!   ]
+//! }"##).unwrap();
+//! assert_eq!(file.edits.objects.len(), 2);
+//! ```
+//!
+//! - `version` is always 1. Another one is refused, and so is every field that is not listed here.
+//! - `images` are the paths of the images. They are used by their place in this list, from 0.
+//! - `objects` go from the back to the front.
+//!
+//! Every object has:
+//!
+//! | Field | Meaning | When left out |
+//! |---|---|---|
+//! | `id` | a number from 1, not used by another object | a free one |
+//! | `page` | the page of the original document, from 1 | required |
+//! | `placement` | `center` (`x`, `y`) and `size` (`width`, `height`) of its box in points, and its `angle` in degrees, clockwise around the center | the angle is 0 |
+//! | `opacity` | from 0, invisible, to 1 | 1 |
+//! | `content` | one of those below, by its name | required |
+//!
+//! | Content | Fields |
+//! |---|---|
+//! | `text` | `text`, and if needed `font` (`sans`, `serif`, `mono`), `bold`, `italic`, `size` (12), `color` (`#000000`), `align` (`left`, `center`, `right`), `line_spacing` (1). It starts at the top of the box and wraps at its width; what is taller than the box goes on below it |
+//! | `image` | the index of the image, which fills the box |
+//! | `highlight` | if needed `color` (`#ffe600`) and `quads`, lists of four corners `[x, y]` as parts of the box from 0 to 1. Without them, the whole box |
+//! | `shape` | `kind` (`rectangle`, `ellipse`, `line`, `arrow`), and `stroke` (`color`, `width`), `fill` (a color) or both. A line and an arrow go from the middle of the left side of the box to the middle of the right one, and have only a `stroke` |
+//! | `ink` | `strokes`, lists of points `[x, y]` as parts of the box from 0 to 1, `width` in points, and if needed `color` |
+//! | `signature` | `{"image": 0}`, or `{"drawn": …}` with `strokes`, `relative_width`, as a part of the width of the box, and if needed `color` |
+//!
+//! Colors are written `"#rrggbb"`.
+//!
+//! ## Adding to the format
+//!
+//! Edits to what is already on a page (a line of text, an image of the original) will point to a
+//! piece of the original content, not to an object: they need a list of their own beside `objects`.
+//! See [`EditList::VERSION`] for how to add it without breaking the lists already saved.
+//!
+//! # The fonts
+//!
+//! Liberation Sans, Serif and Mono, in four styles, are inside the program: see `fonts/README.md`.
+//! [`Fonts::missing`] says which characters they cannot write.
+
+mod draw;
+mod edits;
+mod fonts;
+mod geometry;
+mod ink;
+mod object;
+mod pointer;
+mod text;
+
+pub use draw::{Blend, Cap, Draw, Join, Paint, draw, drawn_bounds, glyph_to_page};
+pub use edits::{
+    EditFile, EditList, EditsError, Invalid, MAX_LENGTH, MAX_POINTS, MAX_TEXT, MAX_THICKNESS,
+    MIN_LENGTH, Problem,
+};
+pub use fonts::{Family, FontId, Fonts};
+pub use geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};
+pub use object::{
+    Align, Color, Content, DrawnSignature, Highlight, ImageRef, Ink, Object, ObjectId, PageKey,
+    Placement, Shape, ShapeKind, Signature, Stroke, TextBox,
+};
+pub use pointer::{
+    Aligned, Guide, Handle, Hit, Turning, align, handles, hit, keep_on_page, resize, rotate,
+};
+pub use text::{Caret, Line, PlacedGlyph, TextLayout, TextPosition};

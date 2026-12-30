@@ -1,0 +1,337 @@
+{
+  "version": 1,
+  "images": [
+    "stamp.png",
+    "firma.jpg"
+  ],
+  "objects": [
+    {
+      "id": 1,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 12.3
+      },
+      "opacity": 0.3,
+      "content": {
+        "text": {
+          "text": "One\n\"two\" è €",
+          "font": "sans",
+          "bold": false,
+          "italic": false,
+          "size": 12.0,
+          "color": "#000000",
+          "align": "left",
+          "line_spacing": 1.0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "page": 42,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "text": {
+          "text": "",
+          "font": "mono",
+          "bold": true,
+          "italic": true,
+          "size": 9.7,
+          "color": "#010203",
+          "align": "right",
+          "line_spacing": 1.25
+        }
+      }
+    },
+    {
+      "id": 3,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "image": 0
+      }
+    },
+    {
+      "id": 4,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 55.0,
+          "y": 27.0
+        },
+        "size": {
+          "width": 70.0,
+          "height": 14.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "highlight": {
+          "color": "#ffe600",
+          "quads": [
+            [
+              [
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.1428571
+              ],
+              [
+                1.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.8571429
+              ]
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "shape": {
+          "kind": "rectangle",
+          "stroke": {
+            "color": "#ff007f",
+            "width": 1.1
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "shape": {
+          "kind": "ellipse",
+          "fill": "#090909"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "shape": {
+          "kind": "line",
+          "stroke": {
+            "color": "#ff007f",
+            "width": 1.1
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "shape": {
+          "kind": "arrow",
+          "stroke": {
+            "color": "#ff007f",
+            "width": 1.1
+          }
+        }
+      }
+    },
+    {
+      "id": 9,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 14.6,
+          "y": 5.425
+        },
+        "size": {
+          "width": 29.2,
+          "height": 10.85
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "ink": {
+          "strokes": [
+            [
+              [
+                0.0,
+                0.0
+              ],
+              [
+                0.25,
+                1.0
+              ],
+              [
+                0.5,
+                0.0230415
+              ],
+              [
+                0.75,
+                1.0
+              ],
+              [
+                1.0,
+                0.0
+              ]
+            ]
+          ],
+          "color": "#ff007f",
+          "width": 1.1
+        }
+      }
+    },
+    {
+      "id": 10,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 14.6,
+          "y": 5.425
+        },
+        "size": {
+          "width": 29.2,
+          "height": 10.85
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "signature": {
+          "drawn": {
+            "strokes": [
+              [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.25,
+                  1.0
+                ],
+                [
+                  0.5,
+                  0.0230415
+                ],
+                [
+                  0.75,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ]
+              ]
+            ],
+            "color": "#ff007f",
+            "relative_width": 0.037671232876712334
+          }
+        }
+      }
+    },
+    {
+      "id": 11,
+      "page": 1,
+      "placement": {
+        "center": {
+          "x": 160.25,
+          "y": 40.0
+        },
+        "size": {
+          "width": 299.5,
+          "height": 40.0
+        },
+        "angle": 0.0
+      },
+      "opacity": 1.0,
+      "content": {
+        "signature": {
+          "image": 1
+        }
+      }
+    }
+  ]
+}

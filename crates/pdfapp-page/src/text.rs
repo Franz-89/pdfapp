@@ -1,0 +1,545 @@
+//! Laying out the text of a box: which glyphs, where the lines wrap, where the caret goes.
+//!
+//! Measures here are in the box, whose top left corner is (0, 0) before it is turned. Places in the
+//! text are indexes of bytes, as everywhere in Rust.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use harfrust::{Buffer, BufferFlags, Direction, ShapeOptions, ShaperFont, shape};
+use unicode_normalization::char::is_combining_mark;
+
+use crate::fonts::{Face, FontId, Fonts, SCRIPTS};
+use crate::geometry::Point;
+use crate::object::{Align, TextBox};
+
+/// A glyph with the origin of its shape at `at`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedGlyph {
+    pub glyph: u16,
+    pub at: Point,
+    /// The part of the text it stands for, to copy and search. When several glyphs are needed for
+    /// it, as for a letter with an accent the font does not have together, the first one has it all
+    /// and the others an empty range.
+    pub text: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLayout {
+    /// At least one, also without text: the caret needs a place.
+    pub lines: Vec<Line>,
+    /// Of the widest line, without the spaces at its end.
+    pub width: f64,
+    pub height: f64,
+    /// The characters that cannot be written, each once, in the order found. There is nothing in
+    /// their place: whoever shows or saves the text must say it.
+    pub missing: Vec<char>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// Its part of the text, with the spaces at its end and without the character that ends it.
+    pub text: Range<usize>,
+    pub top: f64,
+    pub baseline: f64,
+    /// Where the lowest letters end.
+    pub bottom: f64,
+    /// Where its first glyph starts.
+    pub left: f64,
+    /// Without the spaces at its end, which can go out of the box.
+    pub width: f64,
+    pub glyphs: Vec<PlacedGlyph>,
+    /// The places where the caret can stop, from the start of the line to its end.
+    stops: Vec<(usize, f64)>,
+}
+
+/// A place between two characters. Where a line wraps, the end of it and the start of the next one
+/// are the same place in the text but not on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextPosition {
+    pub index: usize,
+    pub at_line_end: bool,
+}
+
+/// A vertical line in the box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    pub line: usize,
+    pub x: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// What is never split: a character with its accents. Measures in font units.
+struct Cluster {
+    text: Range<usize>,
+    glyphs: Range<usize>,
+    advance: i64,
+    is_space: bool,
+    is_tab: bool,
+}
+
+struct Glyph {
+    glyph: u16,
+    x: i64,
+    y: i64,
+}
+
+/// A paragraph after shaping, before it is divided in lines.
+#[derive(Default)]
+struct Shaped {
+    clusters: Vec<Cluster>,
+    glyphs: Vec<Glyph>,
+    missing: Vec<char>,
+    /// The distance between the places where tabs stop.
+    tab: i64,
+}
+
+/// Characters, each once, in the order found.
+#[derive(Default)]
+struct Missing {
+    order: Vec<char>,
+    known: HashSet<char>,
+}
+
+impl Missing {
+    fn add(&mut self, more: Vec<char>) {
+        for c in more {
+            if self.known.insert(c) {
+                self.order.push(c);
+            }
+        }
+    }
+}
+
+impl Fonts {
+    /// Divides the text in lines at most this wide. With an infinite width only at the ends of
+    /// line in the text.
+    pub fn layout(&self, text: &TextBox, width: f64) -> TextLayout {
+        let face = self.face(text.font_id());
+        let scale = text.size / face.units_per_em;
+        // A hundredth of a unit is far less than anything visible, and forgives the rounding of a
+        // box as wide as its text.
+        let limit = width / scale + 0.01;
+
+        let mut lines = Vec::new();
+        let mut missing = Missing::default();
+        let mut buffer = Some(Buffer::new());
+        for paragraph in paragraphs(&text.text) {
+            let shaped = shape_paragraph(face, &text.text, paragraph.clone(), &mut buffer);
+            divide(&text.text, paragraph, &shaped, limit, scale, &mut lines);
+            missing.add(shaped.missing);
+        }
+
+        let widest = lines
+            .iter()
+            .fold(0.0, |widest: f64, line| widest.max(line.width));
+        let box_width = if width.is_finite() { width } else { widest };
+        let metrics = face.line;
+        let advance = metrics.advance * text.size * text.line_spacing;
+        for (i, line) in lines.iter_mut().enumerate() {
+            let free = box_width - line.width;
+            line.left = match text.align {
+                Align::Left => 0.0,
+                Align::Center => free / 2.0,
+                Align::Right => free,
+            };
+            line.top = i as f64 * advance;
+            line.baseline = line.top + metrics.ascent * text.size;
+            line.bottom = line.baseline + metrics.descent * text.size;
+            let origin = Point::new(line.left, line.baseline);
+            for glyph in &mut line.glyphs {
+                glyph.at = glyph.at + origin;
+            }
+            for stop in &mut line.stops {
+                stop.1 += line.left;
+            }
+        }
+        TextLayout {
+            width: widest,
+            height: lines.len() as f64 * advance,
+            lines,
+            missing: missing.order,
+        }
+    }
+
+    /// The characters of a text that a font cannot write, each once, in the order found: those it
+    /// does not have, those of scripts written from right to left, and control characters.
+    pub fn missing(&self, font: FontId, text: &str) -> Vec<char> {
+        let face = self.face(font);
+        let mut buffer = Some(Buffer::new());
+        let mut missing = Missing::default();
+        for paragraph in paragraphs(text) {
+            missing.add(shape_paragraph(face, text, paragraph, &mut buffer).missing);
+        }
+        missing.order
+    }
+}
+
+/// As in a terminal.
+const TAB_SPACES: f64 = 8.0;
+
+/// The parts between the ends of line, which all systems and Unicode write in their own way.
+fn paragraphs(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = Some(0);
+    std::iter::from_fn(move || {
+        let start = next?;
+        let rest = &text[start..];
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}'));
+        Some(match end {
+            Some((at, c)) => {
+                let length = if rest[at..].starts_with("\r\n") {
+                    2
+                } else {
+                    c.len_utf8()
+                };
+                next = Some(start + at + length);
+                start..start + at
+            }
+            None => {
+                next = None;
+                start..text.len()
+            }
+        })
+    })
+}
+
+/// Written from right to left. Some of the fonts have the letters of Hebrew, but putting them in
+/// the right order next to the others is not done: better to say so than to write them backwards.
+fn is_right_to_left(c: char) -> bool {
+    matches!(c,
+        '\u{590}'..='\u{8ff}'
+        | '\u{fb1d}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{fefe}'
+        | '\u{10800}'..='\u{10fff}'
+        | '\u{1e800}'..='\u{1efff}')
+}
+
+/// Characters that are never seen by themselves, such as those that join an emoji.
+fn is_ignorable(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Spaces where a line can be divided. Those that are not here hold two words together.
+fn is_space(c: char) -> bool {
+    matches!(c,
+        ' ' | '\t' | '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200b}' | '\u{205f}'
+        | '\u{3000}')
+}
+
+/// The script, as an index in [`SCRIPTS`]. `None` for what every script uses.
+fn script(c: char) -> Option<usize> {
+    match c {
+        'a'..='z' | 'A'..='Z' => Some(0),
+        '\0'..='\x7f' => None,
+        _ if is_combining_mark(c) => None,
+        '\u{370}'..='\u{3ff}' | '\u{1f00}'..='\u{1fff}' => Some(1),
+        '\u{400}'..='\u{52f}' | '\u{1c80}'..='\u{1c8f}' | '\u{a640}'..='\u{a69f}' => Some(2),
+        _ if c.is_alphabetic() => Some(0),
+        _ => None,
+    }
+}
+
+fn shape_paragraph(
+    face: &Face,
+    text: &str,
+    paragraph: Range<usize>,
+    buffer: &mut Option<Buffer>,
+) -> Shaped {
+    let mut shaped = Shaped {
+        tab: (TAB_SPACES * face.space.1 * face.units_per_em) as i64,
+        ..Shaped::default()
+    };
+    let mut run = paragraph.start..paragraph.start;
+    let mut run_script = None;
+    for (at, c) in text[paragraph.clone()].char_indices() {
+        let at = paragraph.start + at;
+        let after = at + c.len_utf8();
+        let is_refused = is_right_to_left(c) && !is_ignorable(c);
+        if c.is_control() || is_refused {
+            shape_run(face, text, run, run_script, buffer, &mut shaped);
+            (run, run_script) = (after..after, None);
+            let is_tab = c == '\t';
+            if !is_tab {
+                shaped.missing.push(c);
+            }
+            shaped.add_special(face, at..after, is_tab);
+            continue;
+        }
+        let this = script(c);
+        if this.is_some() && run_script.is_some() && this != run_script {
+            shape_run(face, text, run, run_script, buffer, &mut shaped);
+            run = at..at;
+        }
+        run_script = this.or(run_script);
+        run.end = after;
+    }
+    shape_run(face, text, run, run_script, buffer, &mut shaped);
+    shaped
+}
+
+impl Shaped {
+    /// A tab, whose width depends on where it is, or a character that is not shown.
+    fn add_special(&mut self, face: &Face, text: Range<usize>, is_tab: bool) {
+        let start = self.glyphs.len();
+        if is_tab {
+            self.glyphs.push(Glyph {
+                glyph: face.space.0,
+                x: 0,
+                y: 0,
+            });
+        }
+        self.clusters.push(Cluster {
+            text,
+            glyphs: start..self.glyphs.len(),
+            advance: 0,
+            is_space: is_tab,
+            is_tab,
+        });
+    }
+}
+
+/// Turns characters of one script in glyphs.
+fn shape_run(
+    face: &Face,
+    text: &str,
+    run: Range<usize>,
+    script: Option<usize>,
+    kept: &mut Option<Buffer>,
+    shaped: &mut Shaped,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let script = script.unwrap_or(0);
+    let mut buffer = kept.take().unwrap_or_default();
+    buffer.clear();
+    buffer.push_str(&text[run.clone()]);
+    buffer.set_direction(Direction::LeftToRight);
+    buffer.set_script(Some(SCRIPTS[script]));
+    buffer.set_flags(
+        BufferFlags::BEGINNING_OF_TEXT
+            | BufferFlags::END_OF_TEXT
+            | BufferFlags::REMOVE_DEFAULT_IGNORABLES,
+    );
+    let options = ShapeOptions::new().plan(Some(face.plan(script)));
+    let done = shape(&ShaperFont::new(&face.font), &mut buffer, options);
+    debug_assert!(done.is_ok(), "{done:?}");
+
+    let (infos, positions) = (buffer.glyph_infos(), buffer.glyph_positions());
+    if infos.is_empty() {
+        // Only characters that are never seen: they are still a part of the text.
+        shaped.clusters.push(Cluster {
+            text: run.clone(),
+            glyphs: 0..0,
+            advance: 0,
+            is_space: true,
+            is_tab: false,
+        });
+    }
+    let mut i = 0;
+    while i < infos.len() {
+        let cluster = infos[i].cluster;
+        let count = infos[i..]
+            .iter()
+            .take_while(|info| info.cluster == cluster)
+            .count();
+        let next = infos.get(i + count).map(|info| info.cluster as usize);
+        // What comes before the first cluster has no glyph: it goes with the first one.
+        let start = if i == 0 { 0 } else { cluster as usize };
+        let place = run.start + start..run.start + next.unwrap_or(run.len());
+        let characters = &text[place.clone()];
+
+        let first_glyph = shaped.glyphs.len();
+        let mut advance = 0;
+        // An accent alone, without its letter, would say something else.
+        let has_letter = infos[i].glyph_id != 0;
+        for (info, position) in infos[i..i + count].iter().zip(&positions[i..]) {
+            if info.glyph_id != 0 && has_letter {
+                shaped.glyphs.push(Glyph {
+                    glyph: info.glyph_id as u16,
+                    x: advance + i64::from(position.x_offset),
+                    y: i64::from(position.y_offset),
+                });
+                advance += i64::from(position.x_advance);
+            }
+        }
+        if infos[i..i + count].iter().any(|info| info.glyph_id == 0) {
+            let charmap = face.font.charmap();
+            let lacking = characters
+                .chars()
+                .filter(|&c| !is_ignorable(c) && charmap.map_unicode(c).is_none());
+            let before = shaped.missing.len();
+            shaped.missing.extend(lacking);
+            if shaped.missing.len() == before {
+                shaped.missing.extend(characters.chars().next());
+            }
+        }
+        shaped.clusters.push(Cluster {
+            is_space: characters.chars().all(|c| is_space(c) || is_ignorable(c)),
+            is_tab: false,
+            text: place,
+            glyphs: first_glyph..shaped.glyphs.len(),
+            advance,
+        });
+        i += count;
+    }
+    *kept = Some(buffer);
+}
+
+/// Whether a line can end between two characters. Languages with other rules are not in the fonts.
+fn can_divide(before: &str, after: char) -> bool {
+    let mut back = before.chars().rev();
+    let Some(last) = back.next() else {
+        return false;
+    };
+    if is_space(last) {
+        return !is_space(after);
+    }
+    let is_dash = matches!(last, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}');
+    // Not in "-5", "--option" or "2024-12".
+    is_dash && after.is_alphabetic() && back.next().is_some_and(char::is_alphanumeric)
+}
+
+fn divide(
+    text: &str,
+    paragraph: Range<usize>,
+    shaped: &Shaped,
+    limit: f64,
+    scale: f64,
+    lines: &mut Vec<Line>,
+) {
+    let clusters = &shaped.clusters;
+    let advance = |cluster: &Cluster, x: i64| {
+        if cluster.is_tab {
+            shaped.tab - x.rem_euclid(shaped.tab)
+        } else {
+            cluster.advance
+        }
+    };
+    let mut line = |of: Range<usize>, place: Range<usize>| {
+        let mut x = 0;
+        let mut width = 0;
+        let mut glyphs = Vec::new();
+        let mut stops = Vec::with_capacity(of.len() + 1);
+        for cluster in &clusters[of] {
+            stops.push((cluster.text.start, x as f64 * scale));
+            for (i, glyph) in shaped.glyphs[cluster.glyphs.clone()].iter().enumerate() {
+                let end = if i == 0 {
+                    cluster.text.end
+                } else {
+                    cluster.text.start
+                };
+                glyphs.push(PlacedGlyph {
+                    glyph: glyph.glyph,
+                    at: Point::new((x + glyph.x) as f64, -glyph.y as f64) * scale,
+                    text: cluster.text.start..end,
+                });
+            }
+            x += advance(cluster, x);
+            if !cluster.is_space {
+                width = x;
+            }
+        }
+        stops.push((place.end, x as f64 * scale));
+        lines.push(Line {
+            text: place,
+            top: 0.0,
+            baseline: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+            width: width as f64 * scale,
+            glyphs,
+            stops,
+        });
+    };
+
+    let (mut start, mut i, mut x) = (0, 0, 0);
+    let mut last_place = None;
+    while i < clusters.len() {
+        let cluster = &clusters[i];
+        let after = x + advance(cluster, x);
+        if !cluster.is_space && i > start && after as f64 > limit {
+            // A word longer than the box is divided where the box ends.
+            let end = last_place.take().unwrap_or(i);
+            line(
+                start..end,
+                clusters[start].text.start..clusters[end].text.start,
+            );
+            (start, i, x) = (end, end, 0);
+            continue;
+        }
+        x = after;
+        i += 1;
+        if let Some(next) = clusters.get(i)
+            && let Some(c) = text[next.text.clone()].chars().next()
+            && can_divide(&text[paragraph.start..next.text.start], c)
+        {
+            last_place = Some(i);
+        }
+    }
+    let first = clusters
+        .get(start)
+        .map_or(paragraph.start, |c| c.text.start);
+    line(start..clusters.len(), first..paragraph.end);
+}
+
+impl TextLayout {
+    /// Where the caret is drawn. An index inside a character counts as the start of it, one after
+    /// the text as its end.
+    pub fn caret(&self, at: TextPosition) -> Caret {
+        let next = self
+            .lines
+            .partition_point(|line| line.text.start <= at.index);
+        let mut line = next.saturating_sub(1);
+        if at.at_line_end && line > 0 && self.lines[line - 1].text.end == at.index {
+            line -= 1;
+        }
+        let found = &self.lines[line];
+        let stop = found.stops.partition_point(|&(index, _)| index <= at.index);
+        Caret {
+            line,
+            x: found.stops[stop.saturating_sub(1)].1,
+            top: found.top,
+            bottom: found.bottom,
+        }
+    }
+
+    /// The place between two characters nearest to a point of the box, also when it is out of the
+    /// text.
+    pub fn position(&self, at: Point) -> TextPosition {
+        let below = self.lines.partition_point(|line| line.top <= at.y);
+        let number = below.saturating_sub(1);
+        let line = &self.lines[number];
+        let after = line.stops.partition_point(|&(_, x)| x <= at.x);
+        let index = match (line.stops.get(after.wrapping_sub(1)), line.stops.get(after)) {
+            (Some(left), Some(right)) if at.x - left.1 > right.1 - at.x => right.0,
+            (Some(left), _) => left.0,
+            (None, Some(right)) => right.0,
+            (None, None) => line.text.start,
+        };
+        let next = self.lines.get(number + 1);
+        TextPosition {
+            index,
+            at_line_end: next.is_some_and(|next| next.text.start == index),
+        }
+    }
+
+    /// The character under a point of the box, with its accents.
+    pub fn character(&self, at: Point) -> Option<Range<usize>> {
+        let line = self
+            .lines
+            .iter()
+            .find(|line| line.top <= at.y && at.y < line.bottom)?;
+        let pair = line
+            .stops
+            .windows(2)
+            .find(|pair| pair[0].1 <= at.x && at.x < pair[1].1)?;
+        Some(pair[0].0..pair[1].0)
+    }
+}

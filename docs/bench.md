@@ -145,6 +145,27 @@ desktop above, where GTK draws in another way.
 | With one PDF of 100 pages: app + workers | 113 + 11 MB | 136 + 12 MB |
 | With 300 PDFs of 2 pages: app + workers | 123 + 34 MB | 141 + 35 MB |
 
+### What is added to a page
+
+`cargo run --release -p pdfapp-page --example speed`: the work an app does at every frame of the page
+editor, without painting. 2026-12-30, Apple M4 Pro, one run of 200 times each, with other builds
+going on (load average about 8). A frame of a 60 Hz screen lasts 16 ms.
+
+| Action | Median | Longest |
+|---|---|---|
+| Laying out 2,000 characters in a box | 0.07 ms | 0.15 ms |
+| The same with accents, mixed scripts and missing letters | 0.19 ms | 0.29 ms |
+| Drawing 500 objects of every kind, one in five a text | 0.27 ms | 0.36 ms |
+| Finding what is under the pointer among 500 objects | 0.01 ms | 0.03 ms |
+| Alignment guides against 500 objects | 0.01 ms | 0.02 ms |
+| Reading a list of 500 objects from JSON | 0.44 ms | 0.55 ms |
+| First text, reading the font | 0.01 ms | 0.38 ms |
+
+The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
+compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
+The start does not change: an empty program with all this inside starts in 2.3 ms like one without
+(median of 300, on the Mac; not measured on Windows and Linux).
+
 ### Compression levels
 
 2026-12-28, same computer, with a load average of about 9 from other programs: `cargo xtask bench
