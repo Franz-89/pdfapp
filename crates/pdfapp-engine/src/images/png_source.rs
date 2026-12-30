@@ -278,13 +278,17 @@ fn zlib(error: std::io::Error) -> PdfError {
     PdfError::internal(format!("zlib: {error}"))
 }
 
-/// The zlib data of a PNG, which is split among its `IDAT` chunks.
+/// The zlib data of a PNG, which is split among its `IDAT` chunks. What follows the end of the
+/// picture is not a part of it.
 fn compressed(bytes: &[u8]) -> Vec<u8> {
     let mut data = Vec::new();
     let mut at = 8;
     while let Some(head) = bytes.get(at..at + 8) {
         let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let start = at + 8;
+        if &head[4..] == b"IEND" {
+            break;
+        }
         if &head[4..] == b"IDAT"
             && let Some(chunk) = bytes.get(start..start.saturating_add(length))
         {

@@ -251,6 +251,18 @@ fn a_photo_leaves_behind_where_and_when_it_was_taken() {
 }
 
 #[test]
+fn what_follows_the_end_of_a_png_stays_out() {
+    let whole = Png::new(8, 8, png::ColorType::Rgb, 8)
+        .pixels(|x, _| vec![x as u16 * 30, 0, 200])
+        .build();
+    let (_bench, plain) = one("a.png", whole.clone());
+    let more = [whole, chunk(b"IDAT", b"secret")].concat();
+    let (_bench, ran) = one("a.png", more);
+    let stored = |ran: &Ran| raw(&image(&open(ran.only(), None), 0));
+    assert_eq!(stored(&ran), stored(&plain));
+}
+
+#[test]
 fn png_of_every_depth_keeps_its_grays() {
     for depth in [1, 2, 4, 8, 16] {
         let max = ((1u32 << depth) - 1) as u16;
