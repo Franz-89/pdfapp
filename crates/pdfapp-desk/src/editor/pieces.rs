@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pdfapp_core::{Area, Bitmap, Layer, Query};
 use pdfapp_page::Rect;
 
-use super::work::{Failures, Lost};
+use super::work::{self, Failures, Lost};
 
 /// The side of a piece, in pixels.
 pub(crate) const SIDE: u32 = 512;
@@ -199,36 +199,71 @@ impl Pieces {
 
     /// The next one to ask for, if there is room for one more.
     pub fn next(&mut self) -> Option<(Key, Query)> {
+        let next = self.first(false);
         if self.drawing.len() >= AT_ONCE {
+            if next.is_some() {
+                // One that takes long gives its place, and begins again when nothing else waits.
+                let late = self
+                    .drawing
+                    .iter()
+                    .filter(|(key, _)| self.is_late(key.sheet.page));
+                late.for_each(|(_, query)| query.cancel());
+            }
             return None;
         }
+        let is_one_late = self.drawing.keys().any(|key| self.is_late(key.sheet.page));
+        let next = next.or_else(|| self.first(true).filter(|_| !is_one_late))?;
+        let query = work::query(self.is_late(next.sheet.page));
+        self.drawing.insert(next, query.clone());
+        Some((next, query))
+    }
+
+    /// The most urgent that can be asked for now, among those of the pages that take long or among
+    /// the others.
+    ///
+    /// One at a time for each page: the engine gives a page to one worker, so a second piece would
+    /// only wait there, in the place of another page.
+    fn first(&self, is_late: bool) -> Option<Key> {
         // When all that is wanted does not fit, the first are drawn and the others wait: otherwise
         // they would push each other out for ever.
         let mut room = self.limit;
-        let next = self.wanted.iter().find(|key| {
-            if room == 0 || !self.is_time_for(key.sheet.page) {
+        let mut wanted = self.wanted.iter();
+        let next = wanted.find(|key| {
+            let page = key.sheet.page;
+            if room == 0 || self.is_late(page) != is_late || !self.is_time_for(page) {
                 return false;
             }
             let ready = self.find(key).map(Ready::cost);
             let cost = ready.unwrap_or_else(|| key.expected_cost());
             let fits = cost <= room || room == self.limit;
             room = if fits { room.saturating_sub(cost) } else { 0 };
-            fits && ready.is_none() && !self.drawing.contains_key(key)
+            fits && ready.is_none() && !self.is_drawing(page)
         });
-        let next = *next?;
-        let query = Query::new();
-        self.drawing.insert(next, query.clone());
-        Some((next, query))
+        next.copied()
     }
 
-    /// Not for a page given up, nor for one of which something has just failed. After that only one
-    /// piece of it is drawn at a time: if it is the page, the others have a place left.
+    fn is_drawing(&self, page: u32) -> bool {
+        self.drawing.keys().any(|key| key.sheet.page == page)
+    }
+
+    /// Not for a page given up, nor for one of which something has just failed.
     fn is_time_for(&self, page: u32) -> bool {
-        self.failures.get(&page).is_none_or(|failures| {
-            !failures.are_too_many()
-                && !failures.is_resting()
-                && self.drawing.keys().all(|key| key.sheet.page != page)
-        })
+        let failures = self.failures.get(&page);
+        failures.is_none_or(|failures| !failures.are_too_many() && !failures.is_resting())
+    }
+
+    fn is_late(&self, page: u32) -> bool {
+        self.failures.get(&page).is_some_and(Failures::is_late)
+    }
+
+    /// A question about this page would wait for a worker that may not answer soon.
+    pub fn is_stuck(&self, page: u32) -> bool {
+        self.is_drawing(page) && (self.is_late(page) || !self.has_some(page))
+    }
+
+    /// Nobody is drawing this page, and nothing is wrong with it so far.
+    pub fn is_free(&self, page: u32) -> bool {
+        !self.is_drawing(page) && !self.failures.contains_key(&page)
     }
 
     /// The pause with this number is over.
@@ -263,7 +298,12 @@ impl Pieces {
             }
             Some(Ok(bitmap)) => bitmap,
         };
-        self.try_again(page);
+        if let Some(failures) = self.failures.get_mut(&page) {
+            failures.end();
+            if !failures.is_late() {
+                self.failures.remove(&page);
+            }
+        }
         let ready = Ready {
             picture: bitmap.map(Picture::new),
             used: Cell::new(self.tick()),
@@ -550,15 +590,17 @@ mod tests {
     #[test]
     fn a_few_at_a_time_and_those_no_longer_wanted_are_given_up() {
         let mut pieces = Pieces::default();
-        let keys = all_of(sheet(0, 1200));
-        pieces.want(keys.clone());
+        let keys = [0, 1, 2].map(|page| all_of(sheet(page, 1200)));
+        pieces.want(keys.concat());
         let started: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
-        assert_eq!(started.len(), AT_ONCE);
-        assert_eq!(started[0].0, keys[0]);
-        pieces.want(vec![keys[1], keys[5]]);
+        // Of two pages: a page has one worker, and a second piece would only wait for it.
+        let first: Vec<Key> = started.iter().map(|(key, _)| *key).collect();
+        assert_eq!(first, [keys[0][0], keys[1][0]]);
+        assert_eq!(first.len(), AT_ONCE);
+        pieces.want(vec![keys[1][0], keys[1][5], keys[2][5]]);
         assert!(started[0].1.is_cancelled() && !started[1].1.is_cancelled());
         assert!(!pieces.done(started[0].0, None, 0), "nothing new");
-        assert_eq!(pieces.next().unwrap().0, keys[5]);
+        assert_eq!(pieces.next().unwrap().0, keys[2][5]);
     }
 
     #[test]
@@ -620,20 +662,16 @@ mod tests {
     fn a_page_that_fails_is_not_tried_for_ever() {
         let mut pieces = Pieces::default();
         pieces.want(all_of(sheet(3, 1024)));
-        // A worker that dies takes both that were being drawn: it is one death, and it may not be the
-        // fault of the page.
-        let both: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
-        assert_eq!(both.len(), AT_ONCE);
-        for (pause, (key, _)) in (0..).zip(both) {
-            assert!(!pieces.done(key, Some(Err(Lost::Worker)), pause));
-        }
+        // It may be a worker that died for another reason.
+        let (key, _) = pieces.next().unwrap();
+        assert!(!pieces.done(key, Some(Err(Lost::Worker)), 0));
         for pause in 1..4 {
             assert!(pieces.next().is_none(), "a pause");
             // That of another does not end it.
             pieces.rested(100);
             assert!(pieces.next().is_none());
             pieces.rested(pause - 1);
-            // One at a time from now on, and the page beside has its place.
+            // The page beside does not wait.
             pieces.want([all_of(sheet(3, 1024)), all_of(sheet(4, 1024))].concat());
             let (key, _) = pieces.next().unwrap();
             let (other, _) = pieces.next().unwrap();
@@ -646,6 +684,49 @@ mod tests {
         assert!(pieces.has_failed(3) && pieces.next().is_none());
         pieces.try_again(3);
         assert_eq!(draw_all(&mut pieces).len(), 4);
+    }
+
+    #[test]
+    fn a_page_that_takes_long_goes_last_and_gives_its_place() {
+        let mut pieces = Pieces::default();
+        let of = |page| all_of(sheet(page, 1024));
+        let page = |next: &Option<(Key, Query)>| next.as_ref().map(|(key, _)| key.sheet.page);
+        pieces.want([of(0), of(1)].concat());
+        let slow = pieces.next().unwrap().0;
+        assert_eq!(page(&pieces.next()), Some(1));
+        assert!(!pieces.done(slow, Some(Err(Lost::Time)), 1));
+        pieces.rested(1);
+        // There is a place, and nothing else to put there.
+        let late = pieces.next();
+        assert_eq!(page(&late), Some(0));
+        let (key, query) = late.unwrap();
+        assert!(!query.is_cancelled());
+        // Something else comes.
+        pieces.want([of(0), of(1), of(2)].concat());
+        assert!(pieces.next().is_none() && query.is_cancelled());
+        pieces.done(key, None, 0);
+        assert_eq!(page(&pieces.next()), Some(2), "that is before it");
+        pieces.drawing.clear();
+        // All the rest, and then it. Only one of these at a time.
+        pieces.failures.insert(3, pieces.failures[&0]);
+        pieces.want([of(3), of(0), of(1), of(2)].concat());
+        let mut order = Vec::new();
+        for _ in 0..8 {
+            let (key, _) = pieces.next().unwrap();
+            order.push(key.sheet.page);
+            pieces.done(key, Some(Ok(Some(picture(&key)))), 0);
+        }
+        assert!(order.iter().all(|page| [1, 2].contains(page)), "{order:?}");
+        let (key, _) = pieces.next().unwrap();
+        assert_eq!(key.sheet.page, 3);
+        assert!(pieces.next().is_none());
+        // When it does come, it is no failure; but it is still slow.
+        assert!(pieces.done(key, Some(Ok(Some(picture(&key)))), 0));
+        assert!(pieces.is_late(3) && !pieces.has_failed(3));
+        // The second time it is given up.
+        pieces.want(of(0));
+        let (key, _) = pieces.next().unwrap();
+        assert!(pieces.done(key, Some(Err(Lost::Time)), 2) && pieces.has_failed(0));
     }
 
     /// The answers about the document of before never come here.

@@ -945,6 +945,21 @@ fn a_dropped_request_is_answered_at_once() {
 }
 
 #[test]
+fn a_request_can_have_a_shorter_limit() {
+    let desk = Desk::new(&["hang.pdf", "a.pdf"]);
+    let engine = engine(1);
+    let file = InputFile::new(desk.at("hang.pdf"));
+    let start = Instant::now();
+    let query = Query::new().within(Duration::from_millis(300));
+    let error = engine.render_area_for(&file, dot(0), &query).unwrap_err();
+    assert_eq!(error.code, ErrorCode::TimedOut);
+    // Its worker is ended, and there is room for another.
+    let file = InputFile::new(desk.at("a.pdf"));
+    engine.render_area_for(&file, dot(0), &query).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn a_worker_that_is_not_looking_any_more_ends() {
     let desk = Desk::new(&["slow.pdf"]);
     let engine = Engine::new(EngineConfig {
