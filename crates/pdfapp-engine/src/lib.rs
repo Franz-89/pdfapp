@@ -7,6 +7,7 @@
 //! a complete example and `tests/rotate.rs` for its tests.
 
 pub mod assemble;
+mod cells;
 pub mod damage;
 pub mod document;
 pub mod images;
@@ -17,8 +18,10 @@ pub mod render;
 pub mod run;
 pub mod save;
 mod sheet;
+mod text;
 pub mod tools;
 
+pub use cells::CACHED_CELLS;
 pub use inspect::inspect;
 pub use render::Renderer;
 pub use run::{Outcome, Produced, RunCx, Tool, run};

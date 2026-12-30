@@ -9,16 +9,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::APP_NAME;
-use crate::area::{Area, PageLayers, TextLine};
+use crate::area::{Area, PageLayers, PageText};
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
 use crate::protocol::{Request, Response};
+use crate::query::Query;
 use crate::sandbox::Sandbox;
+use crate::stamp::Stamp;
 use crate::texts::Lang;
 
 pub use job::JobHandle;
 
-use pool::{Lane, Pool};
+use pool::{Lane, Pool, View};
 use worker::Limit;
 
 #[derive(Clone, Debug)]
@@ -161,58 +163,91 @@ impl Engine {
             page,
             max_px,
         };
-        self.bitmap(file, &request)
+        match self.query(file, &request)? {
+            (Response::Bitmap { width, height }, rgba) => bitmap(width, height, rgba),
+            _ => Err(unexpected()),
+        }
     }
 
-    /// Draws a rectangle of a page, in one of its layers. The pixels are RGBA with
-    /// straight (not premultiplied) alpha; what is outside the page is transparent. Blocks: do
-    /// not call it from the thread that draws.
+    /// Draws a rectangle of a page, in one of its layers. The pixels are RGBA with straight
+    /// (not premultiplied) alpha; what is outside the page is transparent. Blocks: do not call
+    /// it from the thread that draws.
+    ///
+    /// It draws the file as it is now: several rectangles put together must be asked for with
+    /// [`Engine::render_area_for`] and a [`Query`] that expects one state of the file.
     pub fn render_area(&self, file: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
+        self.render_area_for(file, area, &Query::new())?
+            .ok_or_else(unexpected)
+    }
+
+    /// Like [`Engine::render_area`], but `None` when the request was dropped.
+    pub fn render_area_for(
+        &self,
+        file: &InputFile,
+        area: Area,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        area.check()?;
         let request = Request::RenderArea {
             input: file.clone(),
             area,
         };
-        self.bitmap(file, &request)
+        match self.view(file, area.page, &request, query)? {
+            Some((Response::Bitmap { width, height }, rgba)) => {
+                bitmap(width, height, rgba).map(Some)
+            }
+            None => Ok(None),
+            Some(_) => Err(unexpected()),
+        }
     }
 
     /// Which layers of a page have something, 0-based, and whether they are exact. Blocks: do
     /// not call it from the thread that draws.
     pub fn page_layers(&self, file: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        self.page_layers_for(file, page, &Query::new())?
+            .ok_or_else(unexpected)
+    }
+
+    /// Like [`Engine::page_layers`], but `None` when the request was dropped.
+    pub fn page_layers_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageLayers>, PdfError> {
         let request = Request::PageLayers {
             input: file.clone(),
             page,
         };
-        match self.query(file, &request)? {
-            (Response::Layers(layers), _) => Ok(layers),
-            _ => Err(unexpected()),
+        match self.view(file, page, &request, query)? {
+            Some((Response::Layers(layers), _)) => Ok(Some(layers)),
+            None => Ok(None),
+            Some(_) => Err(unexpected()),
         }
     }
 
     /// Where the lines of text of a page are, 0-based. None for a page without text, such as a
     /// scan or an image. Blocks: do not call it from the thread that draws.
-    pub fn text_lines(&self, file: &InputFile, page: u32) -> Result<Vec<TextLine>, PdfError> {
+    pub fn text_lines(&self, file: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        self.text_lines_for(file, page, &Query::new())?
+            .ok_or_else(unexpected)
+    }
+
+    /// Like [`Engine::text_lines`], but `None` when the request was dropped.
+    pub fn text_lines_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageText>, PdfError> {
         let request = Request::TextLines {
             input: file.clone(),
             page,
         };
-        match self.query(file, &request)? {
-            (Response::Lines(lines), _) => Ok(lines),
-            _ => Err(unexpected()),
-        }
-    }
-
-    fn bitmap(&self, file: &InputFile, request: &Request) -> Result<Bitmap, PdfError> {
-        match self.query(file, request)? {
-            (Response::Bitmap { width, height }, rgba)
-                if rgba.len() as u64 == u64::from(width) * u64::from(height) * 4 =>
-            {
-                Ok(Bitmap {
-                    width,
-                    height,
-                    rgba,
-                })
-            }
-            _ => Err(unexpected()),
+        match self.view(file, page, &request, query)? {
+            Some((Response::Text(text), _)) => Ok(Some(text)),
+            None => Ok(None),
+            Some(_) => Err(unexpected()),
         }
     }
 
@@ -228,11 +263,69 @@ impl Engine {
 
     fn query(&self, file: &InputFile, request: &Request) -> Result<(Response, Vec<u8>), PdfError> {
         check_seen(&self.config.sandbox, &file.path)?;
+        let view = View::of(&file.path);
         let mut lease = self
             .pool
-            .lease(Lane::Interactive, Some(&file.path), None)?
+            .lease(Lane::Interactive, Some(view), None, None)?
             .ok_or_else(|| PdfError::internal("a query was cancelled"))?;
-        lease.ask(request, Limit::Answer(self.config.query_timeout), |_, _| {})
+        let limit = Limit::Answer(self.config.query_timeout);
+        lease.ask(request, limit, None, |_, _| {})
+    }
+
+    /// A request about one page, which can be dropped. One page is drawn by one worker at a
+    /// time: a second request for it waits, and then finds it drawn.
+    fn view(
+        &self,
+        file: &InputFile,
+        page: u32,
+        request: &Request,
+        query: &Query,
+    ) -> Result<Option<(Response, Vec<u8>)>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        check_unchanged(file, query)?;
+        check_seen(&self.config.sandbox, &file.path)?;
+        let view = View {
+            file: &file.path,
+            page: Some(page),
+        };
+        let lease = self
+            .pool
+            .lease(Lane::Interactive, Some(view), None, Some(query))?;
+        let Some(mut lease) = lease else {
+            return Ok(None);
+        };
+        let limit = Limit::Answer(self.config.query_timeout);
+        let answer = lease.ask(request, limit, Some(query), |_, _| {});
+        // Looked at again: the file may have changed while it was read.
+        check_unchanged(file, query)?;
+        Ok(match answer? {
+            (Response::Cancelled, _) => None,
+            _ if query.is_cancelled() => None,
+            answer => Some(answer),
+        })
+    }
+}
+
+fn bitmap(width: u32, height: u32, rgba: Vec<u8>) -> Result<Bitmap, PdfError> {
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(unexpected());
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn check_unchanged(file: &InputFile, query: &Query) -> Result<(), PdfError> {
+    match query.expected {
+        Some(expected) if Stamp::of(&file.path) != Some(expected) => Err(PdfError::new(
+            ErrorCode::FileChanged,
+            "the file is not in the expected state",
+        )),
+        _ => Ok(()),
     }
 }
 

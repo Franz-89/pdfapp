@@ -11,7 +11,7 @@ use pdfapp_core::job::{DocInfo, PageSize};
 use pdfapp_core::naming::Suffix;
 use pdfapp_core::notice::Notice;
 use pdfapp_core::protocol::{ProducedFile, Request, Response, RunRequest, read_frame, write_frame};
-use pdfapp_core::{PageLayers, ToolId};
+use pdfapp_core::{PageLayers, PageText, ToolId};
 
 fn main() {
     // A copy with this name stands for a worker that the system cannot run.
@@ -46,16 +46,25 @@ fn main() {
                     &pixels,
                 );
             }
-            Request::RenderArea { area, .. } => {
-                let pixels = vec![7; area.width as usize * area.height as usize * 4];
+            Request::RenderArea { input, area } => {
+                misbehave(&input.path);
+                let pixels = area.width as usize * area.height as usize;
+                // Which process drew it, and slowly, so that requests meet.
+                let rgba = if stem(&input.path) == "slow" {
+                    thread::sleep(Duration::from_millis(500));
+                    process::id().to_le_bytes().repeat(pixels)
+                } else {
+                    vec![7; pixels * 4]
+                };
                 answer(
                     &Response::Bitmap {
                         width: area.width,
                         height: area.height,
                     },
-                    &pixels,
+                    &rgba,
                 );
             }
+            Request::Cancel => {}
             Request::PageLayers { .. } => answer(
                 &Response::Layers(PageLayers {
                     multiply: false,
@@ -64,7 +73,13 @@ fn main() {
                 }),
                 &[],
             ),
-            Request::TextLines { .. } => answer(&Response::Lines(Vec::new()), &[]),
+            Request::TextLines { .. } => answer(
+                &Response::Text(PageText {
+                    lines: Vec::new(),
+                    complete: true,
+                }),
+                &[],
+            ),
         }
     }
 }

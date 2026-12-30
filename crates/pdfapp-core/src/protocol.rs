@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::area::{Area, PageLayers, TextLine};
+use crate::area::{Area, PageLayers, PageText};
 use crate::catalog::ToolId;
 use crate::error::PdfError;
 use crate::job::{DocInfo, InputFile, Secret};
@@ -55,6 +55,9 @@ pub enum Request {
         /// 0-based.
         page: u32,
     },
+    /// Gives up the request being answered, which then ends in [`Response::Cancelled`] if it
+    /// is not done yet. It has no answer of its own.
+    Cancel,
     PageLayers {
         #[serde(with = "wire::input")]
         input: InputFile,
@@ -95,7 +98,8 @@ pub enum Response {
         notices: Vec<Notice>,
     },
     Info(DocInfo),
-    Lines(Vec<TextLine>),
+    Text(PageText),
+    Cancelled,
     Layers(PageLayers),
     /// The body has `width * height * 4` bytes.
     Bitmap {

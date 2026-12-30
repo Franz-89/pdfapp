@@ -2,19 +2,17 @@
 //! look like the whole page, the tiles of a page have the pixels of the whole of it, and the
 //! lines of text have a box for each character.
 
-use pdfapp_core::{Area, Bitmap, Engine, InputFile, Layer, PageSize, PdfError};
+use pdfapp_core::{Area, Bitmap, Engine, InputFile, Layer, PageSize, PdfError, TextLine};
 
-/// Longest side of the layers put together: within one cell, so drawn exactly as a whole page is.
-const LAYERED: u32 = 512;
-
-/// Longest side of the page cut into tiles.
+/// Longest side of the page put together and cut into tiles: over several cells, whose seams
+/// show against the whole page drawn at once.
 const TILED: u32 = 1400;
 
 /// Not a fraction of any side the engine draws by.
 const TILE: (u32, u32) = (333, 257);
 
-/// How far a shade of the two layers may be from the whole page: each drawing rounds, and
-/// splitting the annotations into two layers rounds again.
+/// How far a shade of the layers may be from the whole page: each drawing rounds, and
+/// splitting the annotations into layers rounds again.
 const SHADE: u8 = 8;
 
 /// The part of the pixels that may be further than that: edges of half transparent shapes.
@@ -50,14 +48,14 @@ pub fn check(engine: &Engine, input: &InputFile, page: u32, size: PageSize) -> R
     };
 
     let whole = engine
-        .render(input, page, LAYERED)
+        .render(input, page, TILED)
         .map_err(|error| fail("the whole page", error))?;
     let layers = engine
         .page_layers(input, page)
         .map_err(|error| fail("the layers", error))?;
-    let under = draw(area(LAYERED, Layer::Page))?;
-    let multiply = draw(area(LAYERED, Layer::Multiply))?;
-    let above = draw(area(LAYERED, Layer::Above))?;
+    let under = draw(area(TILED, Layer::Page))?;
+    let multiply = draw(area(TILED, Layer::Multiply))?;
+    let above = draw(area(TILED, Layer::Above))?;
     // What a page says of its layers is what they show.
     if !layers.multiply
         && multiply
@@ -106,7 +104,13 @@ pub fn check(engine: &Engine, input: &InputFile, page: u32, size: PageSize) -> R
 
     let lines = engine
         .text_lines(input, page)
-        .map_err(|error| fail("the lines of text", error))?;
+        .map_err(|error| fail("the lines of text", error))?
+        .lines;
+    let glued = lines.iter().filter(|line| two_rows(line)).count();
+    // Formulas have some: a few in a page, not one line in twenty.
+    if glued > 3 && glued * 20 > lines.len() {
+        return Err(format!("page {}: {glued} lines hold two rows", page + 1));
+    }
     if let Some(line) = lines
         .iter()
         .find(|line| line.chars.len() != line.text.chars().count())
@@ -141,6 +145,16 @@ fn apart(under: &Bitmap, multiply: &Bitmap, above: &Bitmap, whole: &Bitmap) -> f
         })
         .count();
     far as f64 / (f64::from(whole.width) * f64::from(whole.height))
+}
+
+/// Whether a level line has a character that starts below the bottom of its first one.
+fn two_rows(line: &TextLine) -> bool {
+    let [left, right, ..] = line.quad.0;
+    let level = (right.y - left.y).abs() < 0.01 * (right.x - left.x);
+    let Some(first) = line.chars.first() else {
+        return false;
+    };
+    level && line.chars.iter().any(|quad| quad.0[0].y > first.0[3].y)
 }
 
 fn cut_from(tile: &Bitmap, whole: &Bitmap, x: u32, y: u32) -> bool {

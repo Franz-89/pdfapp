@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::{
     Area, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec,
-    Lang, Layer, Notice, Options, Sandbox, Secret, ToolId,
+    Lang, Layer, Notice, Options, Query, Sandbox, Secret, Stamp, ToolId,
 };
 use tempfile::TempDir;
 
@@ -482,7 +482,13 @@ fn questions_about_a_document() {
     };
     let bitmap = engine.render_area(&file("a.pdf"), area).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (3, 2));
-    assert!(engine.text_lines(&file("a.pdf"), 0).unwrap().is_empty());
+    assert!(
+        engine
+            .text_lines(&file("a.pdf"), 0)
+            .unwrap()
+            .lines
+            .is_empty()
+    );
     assert!(engine.page_layers(&file("a.pdf"), 0).unwrap().above);
 
     let code = |name: &str| engine.render(&file(name), 0, 100).unwrap_err().code;
@@ -729,4 +735,139 @@ fn a_worker_that_cannot_start_does_not_blame_the_files() {
         .inspect(&InputFile::new(desk.at("a.pdf")))
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::WorkerUnavailable, "{}", error.detail);
+}
+
+/// An area of one pixel of a page.
+fn dot(page: u32) -> Area {
+    Area {
+        page,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        layer: Layer::Page,
+    }
+}
+
+#[test]
+fn numbers_that_mean_nothing_are_refused_before_any_worker() {
+    // The worker would end on this file.
+    let desk = Desk::new(&["crash.pdf"]);
+    let engine = engine(1);
+    let file = InputFile::new(desk.at("crash.pdf"));
+    let bad = [
+        Area {
+            scale: f64::NAN,
+            ..dot(0)
+        },
+        Area {
+            scale: f64::INFINITY,
+            ..dot(0)
+        },
+        Area {
+            scale: 0.0,
+            ..dot(0)
+        },
+        Area {
+            scale: -2.0,
+            ..dot(0)
+        },
+        Area { width: 0, ..dot(0) },
+        Area {
+            width: 20_000,
+            ..dot(0)
+        },
+        Area {
+            width: 10_000,
+            height: 10_000,
+            ..dot(0)
+        },
+    ];
+    for area in bad {
+        let error = engine.render_area(&file, area).unwrap_err();
+        assert_eq!(error.code, ErrorCode::RenderFailed, "{area:?}");
+    }
+}
+
+#[test]
+fn a_request_that_is_dropped_before_its_turn_is_never_sent() {
+    let desk = Desk::new(&["crash.pdf"]);
+    let engine = engine(1);
+    let file = InputFile::new(desk.at("crash.pdf"));
+    let query = Query::new();
+    query.cancel();
+    assert_eq!(engine.render_area_for(&file, dot(0), &query), Ok(None));
+    assert_eq!(engine.page_layers_for(&file, 0, &query), Ok(None));
+    assert!(matches!(engine.text_lines_for(&file, 0, &query), Ok(None)));
+}
+
+#[test]
+fn a_waiting_request_is_dropped_without_waiting_longer() {
+    let desk = Desk::new(&["slow.pdf"]);
+    let engine = engine(1);
+    let file = InputFile::new(desk.at("slow.pdf"));
+    let query = Query::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| engine.render_area(&file, dot(0)).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        let waiting = scope.spawn(|| engine.render_area_for(&file, dot(1), &query));
+        std::thread::sleep(Duration::from_millis(50));
+        let dropped = Instant::now();
+        query.cancel();
+        assert_eq!(waiting.join().unwrap(), Ok(None));
+        assert!(dropped.elapsed() < Duration::from_millis(250));
+    });
+}
+
+#[test]
+fn a_file_that_is_not_as_expected_is_told() {
+    let desk = Desk::new(&["a.pdf", "slow.pdf"]);
+    let engine = engine(1);
+    let file = InputFile::new(desk.at("a.pdf"));
+    let query = Query::new().expecting(Stamp::of(&file.path).unwrap());
+    assert!(
+        engine
+            .render_area_for(&file, dot(0), &query)
+            .unwrap()
+            .is_some()
+    );
+    fs::write(&file.path, b"another version").unwrap();
+    let error = engine.render_area_for(&file, dot(0), &query).unwrap_err();
+    assert_eq!(error.code, ErrorCode::FileChanged);
+
+    // Changed while the worker was drawing it.
+    let file = InputFile::new(desk.at("slow.pdf"));
+    let query = Query::new().expecting(Stamp::of(&file.path).unwrap());
+    std::thread::scope(|scope| {
+        let drawing = scope.spawn(|| engine.render_area_for(&file, dot(0), &query));
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(&file.path, b"another version").unwrap();
+        let error = drawing.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::FileChanged);
+    });
+}
+
+#[test]
+fn one_page_has_one_worker_and_each_page_returns_to_its_own() {
+    let desk = Desk::new(&["slow.pdf"]);
+    let engine = engine(4);
+    let file = InputFile::new(desk.at("slow.pdf"));
+    // The fake worker answers with its process number.
+    let who = |page| engine.render_area(&file, dot(page)).unwrap().rgba;
+    let together = |first: u32, second: u32| {
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| who(first));
+            std::thread::sleep(Duration::from_millis(50));
+            let b = scope.spawn(|| who(second));
+            (a.join().unwrap(), b.join().unwrap())
+        })
+    };
+    let (a, b) = together(0, 0);
+    assert_eq!(a, b, "a second worker would draw the same page again");
+    let (first, second) = together(0, 1);
+    assert_ne!(first, second, "another page does not wait");
+    assert_eq!(who(0), first);
+    assert_eq!(who(1), second);
+    assert_eq!(who(0), first);
 }

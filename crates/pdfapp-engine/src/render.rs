@@ -3,18 +3,19 @@
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
 
-use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, PageLayers, PdfError, TextLine, pages};
+use pdfapp_core::{
+    Area, Bitmap, ErrorCode, InputFile, PageLayers, PageText, PdfError, Stamp, pages,
+};
 use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
 use crate::images;
 use crate::open::{self, qpdf_error};
-use crate::sheet::Sheets;
+use crate::sheet::Views;
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
-pub(crate) const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_SIDE: u32 = pdfapp_core::area::MAX_AREA_SIDE;
 
 /// Folder of the PDFium library, before every other place.
 const FOLDER_VARIABLE: &str = "PDFAPP_PDFIUM_DIR";
@@ -23,16 +24,15 @@ const FOLDER_VARIABLE: &str = "PDFAPP_PDFIUM_DIR";
 #[derive(Default)]
 pub struct Renderer {
     open: Option<OpenDocument>,
+    /// For areas and lines of text.
+    views: Views,
 }
 
 struct OpenDocument {
     input: InputFile,
     /// To notice that the file has changed.
-    version: Option<(u64, SystemTime)>,
-    /// For whole pages.
-    document: Option<PdfDocument<'static>>,
-    /// For areas and lines of text, which keep the page loaded.
-    sheets: Option<Sheets>,
+    stamp: Option<Stamp>,
+    document: PdfDocument<'static>,
 }
 
 impl Renderer {
@@ -147,66 +147,67 @@ impl Renderer {
 
     /// Which layers of a page have something, 0-based.
     pub fn page_layers(&mut self, input: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
-        self.sheets(input)?.layers(page)
+        self.views.layers(input, page)
     }
 
-    /// Draws a rectangle of a page, in one of its layers, with straight alpha. What is
-    /// outside the page is transparent.
+    /// Draws a rectangle of a page, in one of its layers, with straight alpha. What is outside
+    /// the page is transparent.
     pub fn render_area(&mut self, input: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
-        self.sheets(input)?.render(area)
+        let drawn = self.views.render(input, area, &mut || false)?;
+        Ok(drawn.expect("nobody drops it"))
+    }
+
+    /// Like [`Renderer::render_area`], but asks `dropped` before each drawing, and gives up
+    /// with `None` when it says so.
+    pub fn render_area_while(
+        &mut self,
+        input: &InputFile,
+        area: Area,
+        dropped: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.views.render(input, area, dropped)
     }
 
     /// Where the lines of text of a page are, 0-based.
-    pub fn text_lines(&mut self, input: &InputFile, page: u32) -> Result<Vec<TextLine>, PdfError> {
-        self.sheets(input)?.text_lines(page)
+    pub fn text_lines(&mut self, input: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        self.views.text_lines(input, page)
+    }
+
+    /// How many times areas have drawn: what is kept is not drawn again.
+    pub fn drawings(&self) -> u64 {
+        self.views.drawings()
+    }
+
+    /// The bytes of the pixels of areas that are kept.
+    pub fn cached_bytes(&self) -> usize {
+        self.views.cached_bytes()
     }
 
     fn document(&mut self, input: &InputFile) -> Result<&PdfDocument<'static>, PdfError> {
-        let open = self.open(input);
-        if open.document.is_none() {
-            open.document = Some(load(input)?);
-        }
-        Ok(open.document.as_ref().expect("just loaded"))
-    }
-
-    fn sheets(&mut self, input: &InputFile) -> Result<&mut Sheets, PdfError> {
-        let open = self.open(input);
-        if open.sheets.is_none() {
-            open.sheets = Some(Sheets::load(input)?);
-        }
-        Ok(open.sheets.as_mut().expect("just loaded"))
-    }
-
-    /// What is open of this file, after letting go of any other one.
-    fn open(&mut self, input: &InputFile) -> &mut OpenDocument {
-        let version = input
-            .path
-            .metadata()
-            .ok()
-            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-        let same = |open: &OpenDocument| {
-            version.is_some() && open.version == version && open.input == *input
-        };
+        let stamp = Stamp::of(&input.path);
+        let same =
+            |open: &OpenDocument| stamp.is_some() && open.stamp == stamp && open.input == *input;
         if !self.open.as_ref().is_some_and(same) {
-            // Closed first, so that there are never two files in memory.
+            // Closed first, so that there are never two in memory.
             self.open = None;
+            self.open = Some(OpenDocument {
+                document: load(input)?,
+                input: input.clone(),
+                stamp,
+            });
         }
-        self.open.get_or_insert_with(|| OpenDocument {
-            input: input.clone(),
-            version,
-            document: None,
-            sheets: None,
-        })
+        Ok(&self.open.as_ref().expect("just opened").document)
     }
 
     /// Whether a document is kept open.
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() || !self.views.is_empty()
     }
 
     /// Closes the document, to free the memory and the file.
     pub fn close(&mut self) {
         self.open = None;
+        self.views.clear();
     }
 }
 

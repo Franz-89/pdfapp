@@ -77,16 +77,25 @@ disk. For Windows and Linux there are only the measures of their apps below, on 
 
 ### Areas of a page
 
-2026-12-30, same computer, `cargo xtask bench --runs 9` (load average 3 to 7).
+2026-12-30, same computer, `cargo xtask bench --runs 9` (load average 6 to 10).
 
 | Action | Median | Range | Target | |
 |---|---|---|---|---|
-| Area of 2,000 × 1,400 pixels at 800%, with worker start, 100 pages | 50 ms | 49–53 ms | under 200 ms | met |
-| The same in a document of 1,000 pages | 56 ms | 55–58 ms | under 200 ms | met |
-| Another area of the same page | 29 ms | 29–32 ms | under 200 ms | met |
+| Area of 2,000 × 1,400 pixels at 800%, with worker start, 100 pages | 41 ms | 41–42 ms | under 200 ms | met |
+| The same in a document of 1,000 pages | 48 ms | 46–96 ms | under 200 ms | met |
+| Another area of the same page | 18 ms | 18 ms | under 200 ms | met |
 
-The area of the 100 page document has the photo page; the pages are simple ones, so a heavy page
-takes longer the first time. Windows and Linux were not measured.
+The same day, with a temporary tool that is not in the repository, on made documents of scans
+(one JPEG for each A4 page), load average about 8:
+
+| Action | Median |
+|---|---|
+| 600 dpi scan, 5 MB: 1,190 × 1,400 pixels at 200%, with worker start | 86 ms |
+| The same, 17 MB JPEG | 106 ms |
+| 600 dpi scan, 5 MB: the whole page, 4,000 pixels high | 227 ms |
+| Scroll step of 4 px with 1, 2 or 3 pages on the screen: text, 300 and 600 dpi scans | 0.7–1.6 ms |
+
+Windows and Linux were not measured.
 
 ### The Windows app
 

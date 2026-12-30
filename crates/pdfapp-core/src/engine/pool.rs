@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use crate::error::PdfError;
 use crate::protocol::{Request, Response};
+use crate::query::Query;
 
 use super::lock;
 use super::worker::{Broken, Limit, Process, Worker};
@@ -27,6 +29,19 @@ pub struct Pool {
     changed: Condvar,
 }
 
+/// What a lease is for: a file, and a page of it for the requests about one page.
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub file: &'a Path,
+    pub page: Option<u32>,
+}
+
+impl<'a> View<'a> {
+    pub fn of(file: &'a Path) -> View<'a> {
+        View { file, page: None }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The one used last is at the end.
@@ -35,11 +50,12 @@ struct State {
     interactive_waiting: usize,
     next_view: u64,
     /// The files that busy workers are drawing, by lease.
-    views: HashMap<u64, View>,
+    views: HashMap<u64, Drawn>,
 }
 
-struct View {
+struct Drawn {
     file: PathBuf,
+    page: Option<u32>,
     /// Asked to let the file go: the worker ends as soon as it has answered.
     released: bool,
 }
@@ -59,34 +75,60 @@ impl Pool {
         self.limit.saturating_sub(1).max(1)
     }
 
-    /// Waits for a worker. `None` means that `cancel` was cancelled first.
+    /// Waits for a worker. `None` means that `cancel` was cancelled, or `query` dropped,
+    /// first. A page that a worker is drawing waits for that worker: another one would only
+    /// draw it a second time.
     pub fn lease(
         self: &Arc<Self>,
         lane: Lane,
-        file: Option<&Path>,
+        view: Option<View>,
         cancel: Option<&CancelToken>,
+        query: Option<&Query>,
     ) -> Result<Option<Lease>, PdfError> {
         let mut state = lock(&self.state);
-        if lane == Lane::Interactive {
-            state.interactive_waiting += 1;
-        }
+        // Counted while it waits for a place, not for its page.
+        let mut waiting = false;
         let cancelled = loop {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(CancelToken::is_cancelled)
+                || query.is_some_and(Query::is_cancelled)
+            {
                 break true;
             }
+            let taken = view.filter(|view| view.page.is_some()).is_some_and(|view| {
+                let same = |drawn: &Drawn| drawn.file == view.file && drawn.page == view.page;
+                state.views.values().any(same)
+            });
             let free = match lane {
-                Lane::Interactive => state.busy < self.limit,
+                Lane::Interactive => !taken && state.busy < self.limit,
                 Lane::Job => state.busy < self.job_limit() && state.interactive_waiting == 0,
             };
             if free {
                 break false;
             }
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let wants_place = lane == Lane::Interactive && !taken;
+            if wants_place != waiting {
+                waiting = wants_place;
+                if waiting {
+                    state.interactive_waiting += 1;
+                } else {
+                    state.interactive_waiting -= 1;
+                }
+            }
+            // Whoever drops a query does not wake anybody, so it is looked at now and then.
+            state = match query {
+                Some(_) => {
+                    self.changed
+                        .wait_timeout(state, Duration::from_millis(10))
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .0
+                }
+                None => self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            };
         };
-        if lane == Lane::Interactive {
+        if waiting {
             state.interactive_waiting -= 1;
             self.changed.notify_all();
         }
@@ -94,22 +136,29 @@ impl Pool {
             return Ok(None);
         }
         state.busy += 1;
-        let view = file.map(|file| {
+        let id = view.map(|view| {
             state.next_view += 1;
             let id = state.next_view;
-            let view = View {
-                file: file.to_owned(),
+            let drawn = Drawn {
+                file: view.file.to_owned(),
+                page: view.page,
                 released: false,
             };
-            state.views.insert(id, view);
+            state.views.insert(id, drawn);
             id
         });
         let mut dead = Vec::new();
         let ready = loop {
-            let index = file
-                .and_then(|file| {
-                    let has_it = |worker: &Worker| worker.last_file.as_deref() == Some(file);
-                    state.idle.iter().position(has_it)
+            // The worker that has the page, else one that has the file, else the last used.
+            let index = view
+                .and_then(|view| {
+                    let has = |worker: &Worker| worker.holds_page(view.file, view.page);
+                    let has_file = |worker: &Worker| worker.holds_under(view.file);
+                    state
+                        .idle
+                        .iter()
+                        .rposition(has)
+                        .or_else(|| state.idle.iter().rposition(has_file))
                 })
                 .or(state.idle.len().checked_sub(1));
             let Some(index) = index else { break None };
@@ -126,7 +175,7 @@ impl Pool {
         let mut lease = Lease {
             pool: self.clone(),
             worker: ready,
-            view,
+            view: id,
             broken: false,
         };
         if lease.worker.is_none() {
@@ -141,10 +190,7 @@ impl Pool {
         for view in state.views.values_mut() {
             view.released |= view.file.starts_with(path);
         }
-        let holds = |worker: &mut Worker| {
-            let file = worker.last_file.as_ref();
-            file.is_some_and(|file| file.starts_with(path))
-        };
+        let holds = |worker: &mut Worker| worker.holds_under(path);
         let released: Vec<Worker> = state.idle.extract_if(.., holds).collect();
         drop(state);
         // Waits for the processes to end, so the files are closed when this returns.
@@ -173,19 +219,21 @@ impl Lease {
         &mut self,
         request: &Request,
         limit: Limit,
+        query: Option<&Query>,
         on_progress: impl FnMut(u32, u32),
     ) -> Result<(Response, Vec<u8>), PdfError> {
         let worker = self.worker.as_mut().expect("a lease has a worker");
         match request {
-            Request::Render { input, .. }
-            | Request::RenderArea { input, .. }
-            | Request::PageLayers { input, .. }
-            | Request::TextLines { input, .. } => worker.last_file = Some(input.path.clone()),
-            Request::Run(_) => worker.last_file = None,
-            // Does not change what is open for drawing.
-            Request::Inspect { .. } => {}
+            Request::Render { input, .. } => worker.hold(&input.path, None),
+            Request::RenderArea { input, area } => worker.hold(&input.path, Some(area.page)),
+            Request::PageLayers { input, page } | Request::TextLines { input, page } => {
+                worker.hold(&input.path, Some(*page));
+            }
+            Request::Run(_) => worker.hold_nothing(),
+            // Do not change what is open for drawing.
+            Request::Inspect { .. } | Request::Cancel => {}
         }
-        match worker.ask(request, limit, on_progress) {
+        match worker.ask(request, limit, query, on_progress) {
             Ok((Response::Failed(error), _)) => Err(error),
             Ok(answer) => Ok(answer),
             Err(Broken(error)) => {
@@ -209,7 +257,7 @@ impl Lease {
             .expect("a lease has a worker")
             .process();
         let id = cancel.register(process)?;
-        let answer = self.ask(request, limit, on_progress);
+        let answer = self.ask(request, limit, None, on_progress);
         if cancel.unregister(id) {
             Some(answer)
         } else {

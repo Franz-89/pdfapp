@@ -1,9 +1,11 @@
-//! What an editor asks to see of a page: rectangles of it at any scale, in two layers, and where
+//! What an editor asks to see of a page: rectangles of it at any scale, in layers, and where
 //! its lines of text are.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::error::{ErrorCode, PdfError};
 
 pub use pdfapp_page::{Point, Quad};
 
@@ -68,5 +70,40 @@ impl fmt::Debug for TextLine {
     }
 }
 
+/// The lines of the text of a page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageText {
+    pub lines: Vec<TextLine>,
+    /// Not so for a page with more text than is read: the rest is left out.
+    pub complete: bool,
+}
+
 /// The most pixels of one [`Area`]: a screen of 8K, four bytes each.
 pub const MAX_AREA_PIXELS: u64 = 8192 * 4320;
+
+/// The longest side of an [`Area`], and of any picture of a page.
+pub const MAX_AREA_SIDE: u32 = 16_384;
+
+impl Area {
+    /// Refuses numbers that mean nothing and areas too large to draw, before anything is asked
+    /// of a worker: what is not a number cannot even be sent to it.
+    pub fn check(&self) -> Result<(), PdfError> {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let sound = self.scale.is_finite()
+            && self.scale > 0.0
+            && pixels > 0
+            && pixels <= MAX_AREA_PIXELS
+            && self.width <= MAX_AREA_SIDE
+            && self.height <= MAX_AREA_SIDE;
+        if sound {
+            return Ok(());
+        }
+        Err(PdfError::new(
+            ErrorCode::RenderFailed,
+            format!(
+                "an area of {} x {} pixels at a scale of {}",
+                self.width, self.height, self.scale
+            ),
+        ))
+    }
+}

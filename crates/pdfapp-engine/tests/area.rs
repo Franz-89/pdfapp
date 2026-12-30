@@ -1,10 +1,10 @@
-//! Rectangles of pages in two layers, and the lines of their text.
+//! Rectangles of pages in layers, and the lines of their text.
 
 use std::fs;
 
 use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, Layer, PageLayers, Point, Quad, TextLine};
 use pdfapp_engine::Renderer;
-use pdfapp_testkit::{Page, PdfBuilder};
+use pdfapp_testkit::{Page, PdfBuilder, RawPdf};
 
 struct Doc {
     _folder: tempfile::TempDir,
@@ -50,7 +50,7 @@ impl Doc {
     }
 
     fn lines(&mut self) -> Vec<TextLine> {
-        self.renderer.text_lines(&self.input, 0).unwrap()
+        self.renderer.text_lines(&self.input, 0).unwrap().lines
     }
 }
 
@@ -712,4 +712,219 @@ fn hundreds_of_annotations_and_a_field_are_put_together() {
     let above = doc.area(1.0, 0, 0, 200, 200, Layer::Above);
     alike(&together(&under, &multiply, &above), &whole, 2);
     assert_eq!(pixel(&above, 50, 35), [0, 153, 0, 255]);
+}
+
+#[test]
+fn a_line_that_ends_with_a_hyphen_ends_there() {
+    let rows = "BT /F1 12 Tf 20 150 Td (The report explains the differ-) Tj ET \
+        BT /F1 12 Tf 20 134 Td (ences between the two offices) Tj ET \
+        BT /F1 12 Tf 20 118 Td (in the last year.) Tj ET";
+    let mut doc = one(Page::new(" ").size(300, 200).draw(rows));
+    let lines = doc.lines();
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "The report explains the differ-",
+            "ences between the two offices",
+            "in the last year."
+        ]
+    );
+    for line in &lines {
+        assert!(line.quad.0[3].y - line.quad.0[0].y < 16.0, "{line:?}");
+    }
+}
+
+#[test]
+fn columns_written_row_by_row_are_separate_lines() {
+    let rows: String = (0..3)
+        .map(|row| {
+            let y = 250 - row * 14;
+            format!(
+                "BT /F1 10 Tf 20 {y} Td (left words here) Tj ET \
+                 BT /F1 10 Tf 160 {y} Td (right words there) Tj ET\n"
+            )
+        })
+        .collect();
+    let mut doc = one(Page::new(" ").size(300, 300).draw(&rows));
+    let texts: Vec<String> = doc.lines().into_iter().map(|line| line.text).collect();
+    let both = ["left words here", "right words there"];
+    assert_eq!(texts, [both, both, both].concat());
+}
+
+#[test]
+fn a_wide_space_alone_in_its_line_does_not_split_it() {
+    let rows = "BT /F1 10 Tf 20 150 Td (name) Tj 100 0 Td (value) Tj ET \
+        BT /F1 10 Tf 20 136 Td (a whole line of words under it, with no gap at all) Tj ET";
+    let mut doc = one(Page::new(" ").size(300, 200).draw(rows));
+    assert_eq!(doc.lines().len(), 2);
+}
+
+/// Text whose letters read as Hebrew, so that PDFium takes it from right to left.
+fn right_to_left() -> Vec<u8> {
+    let mut pdf = RawPdf::new();
+    let catalog = pdf.reserve();
+    let pages = pdf.reserve();
+    let map = pdf.add_stream(
+        "",
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+          1 begincodespacerange <00> <FF> endcodespacerange \
+          1 beginbfrange <61> <7A> <05D0> endbfrange \
+          endcmap CMapName currentdict /CMap defineresource pop end end",
+    );
+    let font = pdf.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {map} 0 R >>"
+    ));
+    let content = pdf.add_stream(
+        "",
+        b"BT /F1 20 Tf 40 100 Td (abcd) Tj ET BT /F1 20 Tf 120 100 Td (efgh) Tj ET",
+    );
+    let page = pdf.add(format!(
+        "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 300 200] /Contents {content} 0 R \
+         /Resources << /Font << /F1 {font} 0 R >> >> >>"
+    ));
+    pdf.set(
+        pages,
+        format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+    );
+    pdf.set(catalog, format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.finish(catalog)
+}
+
+#[test]
+fn a_space_in_text_from_right_to_left_fills_the_gap() {
+    let lines = doc(right_to_left()).lines();
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    let at = line.text.chars().position(|c| c == ' ').expect("a space");
+    let Quad(space) = line.chars[at];
+    assert!(space[1].x >= space[0].x, "{space:?}");
+    for (index, Quad(letter)) in line.chars.iter().enumerate() {
+        let apart = space[1].x <= letter[0].x + 0.1 || space[0].x >= letter[1].x - 0.1;
+        assert!(index == at || apart, "{space:?} covers {letter:?}");
+    }
+}
+
+#[test]
+fn text_that_is_cut_short_says_so() {
+    let row = format!("({}) Tj 0 -1 Td\n", "a".repeat(1000));
+    let long = format!("BT /F1 1 Tf 0 800 Td {} ET", row.repeat(201));
+    let mut doc = one(Page::new(" ").size(900, 900).draw(&long));
+    assert!(!doc.renderer.text_lines(&doc.input, 0).unwrap().complete);
+    let mut doc = one(Page::new("short"));
+    assert!(doc.renderer.text_lines(&doc.input, 0).unwrap().complete);
+}
+
+#[test]
+fn a_mode_that_mixes_channels_over_the_content_is_told() {
+    for mode in ["Hue", "Saturation"] {
+        let mut pdf = PdfBuilder::new();
+        let red = blending(&mut pdf, mode, 1.0, "1 0 0 rg 0 0 100 100 re f");
+        let stamp = annotation(&mut pdf, "Stamp", [50, 50, 150, 150], red);
+        let page = Page::new(" ")
+            .size(200, 200)
+            .entry(&format!("/Annots [{stamp} 0 R]"))
+            .draw("0 0.7 0.2 rg 0 0 200 100 re f 0.2 0.3 0.9 rg 0 100 200 100 re f");
+        let mut doc = doc(pdf.page(page).build());
+        assert!(!layers(&mut doc).exact, "{mode}");
+    }
+}
+
+fn of_page(doc: &mut Doc, page: u32, scale: f64, width: u32, height: u32, layer: Layer) {
+    let area = Area {
+        page,
+        scale,
+        x: 0,
+        y: 0,
+        width,
+        height,
+        layer,
+    };
+    doc.renderer.render_area(&doc.input, area).unwrap();
+}
+
+#[test]
+fn several_pages_of_several_documents_stay_drawn() {
+    let mut first = doc(PdfBuilder::new().numbered(3).build());
+    let second = doc(PdfBuilder::new().numbered(2).build());
+    let inputs = [first.input.clone(), second.input.clone()];
+    let mut look = || {
+        for input in &inputs {
+            first.input = input.clone();
+            for page in 0..2 {
+                of_page(&mut first, page, 2.0, 1190, 700, Layer::Page);
+            }
+        }
+        first.renderer.drawings()
+    };
+    let drawn = look();
+    assert!(drawn > 0);
+    assert_eq!(look(), drawn, "everything was kept");
+}
+
+#[test]
+fn a_large_view_with_every_layer_is_kept_whole_within_the_limit() {
+    let mut pdf = PdfBuilder::new();
+    let yellow = blending(&mut pdf, "Multiply", 1.0, YELLOW);
+    let highlight = annotation(&mut pdf, "Highlight", [30, 700, 300, 730], yellow);
+    let page = Page::new("large").entry(&format!("/Annots [{highlight} 0 R]"));
+    let mut doc = doc(pdf.page(page).numbered(1).build());
+    let look = |doc: &mut Doc| {
+        for layer in [Layer::Page, Layer::Multiply, Layer::Above] {
+            // 5,120 wide is more than this page at 800%.
+            of_page(doc, 0, 8.0, 4760, 2880, layer);
+        }
+        doc.renderer.drawings()
+    };
+    let drawn = look(&mut doc);
+    assert_eq!(look(&mut doc), drawn, "everything was kept");
+    // Many more pages and sizes than can be kept.
+    for scale in [6.0, 7.0, 9.0, 10.0, 11.0, 12.0] {
+        of_page(&mut doc, 1, scale, 4760, 2880, Layer::Page);
+    }
+    assert!(doc.renderer.cached_bytes() <= pdfapp_engine::CACHED_CELLS);
+}
+
+#[test]
+fn a_page_with_a_large_picture_is_drawn_in_one_go() {
+    let mut pdf = PdfBuilder::new();
+    let photo = pdf.stream(
+        "/Type /XObject /Subtype /Image /Width 2500 /Height 2500 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8",
+        &vec![90; 2500 * 2500],
+    );
+    let page = Page::new(" ")
+        .entry(&format!("/Resources << /XObject << /I {photo} 0 R >> >>"))
+        .draw("q 595 0 0 842 0 0 cm /I Do Q");
+    let mut doc = doc(pdf.page(page).build());
+    of_page(&mut doc, 0, 2.0, 1190, 1400, Layer::Page);
+    assert_eq!(doc.renderer.drawings(), 1);
+    // The cells beside it came with it.
+    of_page(&mut doc, 0, 2.0, 1190, 1684, Layer::Page);
+    assert_eq!(doc.renderer.drawings(), 1);
+}
+
+#[test]
+fn drawing_stops_between_cells_when_nobody_wants_it() {
+    let mut doc = one(busy());
+    let area = Area {
+        page: 0,
+        scale: 16.0,
+        x: 0,
+        y: 0,
+        width: 3200,
+        height: 3200,
+        layer: Layer::Page,
+    };
+    let mut asked = 0;
+    let dropped = doc.renderer.render_area_while(&doc.input, area, &mut || {
+        asked += 1;
+        asked > 2
+    });
+    assert_eq!(dropped.unwrap(), None);
+    let done = doc.renderer.drawings();
+    assert!(done < 10, "{done}");
+    // What was drawn is not drawn again.
+    doc.renderer.render_area(&doc.input, area).unwrap();
+    assert_eq!(doc.renderer.drawings(), 49);
 }
