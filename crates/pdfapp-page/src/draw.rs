@@ -8,7 +8,7 @@ use crate::ink;
 use crate::object::{
     Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, TextBox,
 };
-use crate::text::PlacedGlyph;
+use crate::text::{PlacedGlyph, is_line_end};
 
 /// One thing to draw. They are painted in order, each over the one before. Everything is on the
 /// page, in points, with y going down.
@@ -33,7 +33,8 @@ pub enum Draw {
         size: f64,
         glyphs: Vec<PlacedGlyph>,
         /// What the line says, and the glyphs say which part of it they stand for. A character
-        /// that cannot be written is still in it, without a glyph.
+        /// that cannot be written is still in it, without a glyph. Where a paragraph ends there is
+        /// a space.
         text: String,
         to_page: Matrix,
         paint: Paint,
@@ -162,11 +163,28 @@ fn write(text: &TextBox, placement: &Placement, fonts: &Fonts) -> Vec<Draw> {
                 let Range { start: from, end } = glyph.text;
                 glyph.text = from - start..end - start;
             }
+            let mut says = text.text[line.text.clone()].replace('\t', " ");
+            // Between the last word of a paragraph and the first of the next there is no space:
+            // without this one, which nobody sees, some readers copy them as one word. Not after a
+            // long word that goes on below.
+            let ends_here = text.text[line.text.end..]
+                .chars()
+                .next()
+                .is_none_or(is_line_end);
+            if let Some(last) = glyphs.last().filter(|_| ends_here && !says.ends_with(' ')) {
+                let after = last.at.x + fonts.advance(text.font_id(), last.glyph) * text.size;
+                glyphs.push(PlacedGlyph {
+                    glyph: fonts.space(text.font_id()),
+                    at: Point::new(after, line.baseline),
+                    text: says.len()..says.len() + 1,
+                });
+                says.push(' ');
+            }
             Draw::Glyphs {
                 font: text.font_id(),
                 size: text.size,
                 glyphs,
-                text: text.text[line.text].replace('\t', " "),
+                text: says,
                 to_page: placement.to_page(),
                 paint: plain(text.color),
             }

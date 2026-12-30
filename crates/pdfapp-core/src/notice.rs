@@ -41,6 +41,11 @@ pub enum Notice {
     ImagesSkipped(u32),
     /// This many pages were too large to be drawn at the resolution asked for.
     ResolutionReduced(u32),
+    /// The document has accessibility tags, which stay, and none for what was added.
+    AddedNotDescribed,
+    /// This many of the objects added are under a form field or an annotation, which hides a
+    /// part of them.
+    ObjectsCovered(u32),
 }
 
 impl Notice {
@@ -62,6 +67,8 @@ impl Notice {
         Notice::PagesRecovered(2),
         Notice::ImagesSkipped(2),
         Notice::ResolutionReduced(2),
+        Notice::AddedNotDescribed,
+        Notice::ObjectsCovered(2),
     ];
 
     /// The stable name, used in `--json` and as the key of the message.
@@ -83,6 +90,8 @@ impl Notice {
             Notice::PagesRecovered(_) => "pages-recovered",
             Notice::ImagesSkipped(_) => "images-skipped",
             Notice::ResolutionReduced(_) => "resolution-reduced",
+            Notice::AddedNotDescribed => "added-not-described",
+            Notice::ObjectsCovered(_) => "objects-covered",
         }
     }
 
@@ -94,7 +103,8 @@ impl Notice {
             | Notice::AttachmentsRemoved(n)
             | Notice::PagesRecovered(n)
             | Notice::ImagesSkipped(n)
-            | Notice::ResolutionReduced(n) => Some(*n),
+            | Notice::ResolutionReduced(n)
+            | Notice::ObjectsCovered(n) => Some(*n),
             _ => None,
         }
     }
@@ -113,7 +123,8 @@ impl Notice {
             | (Notice::AttachmentsRemoved(sum), Notice::AttachmentsRemoved(n))
             | (Notice::PagesRecovered(sum), Notice::PagesRecovered(n))
             | (Notice::ImagesSkipped(sum), Notice::ImagesSkipped(n))
-            | (Notice::ResolutionReduced(sum), Notice::ResolutionReduced(n)) => {
+            | (Notice::ResolutionReduced(sum), Notice::ResolutionReduced(n))
+            | (Notice::ObjectsCovered(sum), Notice::ObjectsCovered(n)) => {
                 *sum = sum.saturating_add(n);
             }
             _ => {}

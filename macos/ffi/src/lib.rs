@@ -165,6 +165,7 @@ fn tool_option(lang: core::Lang, tool: core::ToolId, option: &core::OptionSpec) 
             initial: default.map(str::to_owned),
         },
         core::OptionKind::PageList => OptionKind::PageList,
+        core::OptionKind::Edits => unreachable!("only for the tools that are not in the list"),
     };
     ToolOption {
         key: option.key.to_owned(),
@@ -595,7 +596,9 @@ impl SettingsStore {
                     core::OptionValue::Text(text) => OptionValue::Text { text: text.clone() },
                     core::OptionValue::Int(number) => OptionValue::Number { number: *number },
                     core::OptionValue::Bool(flag) => OptionValue::Flag { flag: *flag },
-                    core::OptionValue::Password(_) | core::OptionValue::Pages(_) => return None,
+                    core::OptionValue::Password(_)
+                    | core::OptionValue::Pages(_)
+                    | core::OptionValue::Edits(_) => return None,
                 };
                 Some(NamedValue {
                     key: key.to_owned(),

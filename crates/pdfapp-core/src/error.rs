@@ -78,6 +78,9 @@ error_codes! {
     PageRangeReversed => "page-range-reversed",
     /// A page that the document does not have, or page 0.
     PageOutOfRange => "page-out-of-range",
+    /// A text to add has characters that the included fonts do not. They are only in the
+    /// values for the message, which is for the person who wrote them: never in the detail.
+    MissingCharacters => "missing-characters",
 
     // Writing the result.
     DestinationNotFound => "destination-not-found",

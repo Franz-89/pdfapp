@@ -26,9 +26,12 @@ const GROUPS: [&str; 3] = ["app.group.pages", "app.group.files", "app.group.safe
 /// A new tool does not compile until it has a group.
 fn group_of(tool: ToolId) -> &'static str {
     match tool {
-        ToolId::Merge | ToolId::Split | ToolId::Organize | ToolId::Extract | ToolId::Rotate => {
-            GROUPS[0]
-        }
+        ToolId::Merge
+        | ToolId::Split
+        | ToolId::Organize
+        | ToolId::Extract
+        | ToolId::Rotate
+        | ToolId::Edit => GROUPS[0],
         ToolId::Compress | ToolId::ImagesToPdf | ToolId::PdfToImages => GROUPS[1],
         ToolId::Protect | ToolId::Unlock | ToolId::Repair => GROUPS[2],
     }

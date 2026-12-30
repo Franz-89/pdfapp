@@ -69,6 +69,8 @@ pub const fn of_tool(tool: ToolId) -> Icon {
         ToolId::Protect => Icon::Protect,
         ToolId::Unlock => Icon::Unlock,
         ToolId::Repair => Icon::Repair,
+        // No list shows it yet.
+        ToolId::Edit => Icon::Page,
     }
 }
 

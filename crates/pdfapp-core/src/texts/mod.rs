@@ -176,7 +176,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::catalog::{OptionKind, tools};
+    use crate::catalog::{OptionKind, all_tools};
     use crate::error::ErrorCode;
 
     fn placeholders(text: &str) -> BTreeSet<&str> {
@@ -258,7 +258,7 @@ mod tests {
     fn everything_in_the_catalogue_has_a_text() {
         for &lang in Lang::ALL {
             let has = |key: String| assert!(find(lang, &key).is_some(), "{lang:?} {key}");
-            for spec in tools() {
+            for spec in all_tools() {
                 let tool = spec.id;
                 for part in ["name", "description", "suffix"] {
                     has(format!("tool.{tool}.{part}"));
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn suffixes_can_be_part_of_a_file_name() {
         for &lang in Lang::ALL {
-            for spec in tools() {
+            for spec in all_tools() {
                 let suffix = tool_suffix(lang, spec.id);
                 assert!(
                     suffix.chars().all(|c| c.is_alphanumeric() || c == '-'),

@@ -126,7 +126,7 @@ fn text_is_drawn_line_by_line_with_what_it_says() {
         assert_eq!(&by_glyph, text);
         said.push(text.as_str());
     }
-    assert_eq!(said, ["one ", "two", "three"]);
+    assert_eq!(said, ["one ", "two ", "three "]);
     // Turned clockwise, the text goes down and its lines go to the left.
     let bounds: Vec<Rect> = draws
         .iter()

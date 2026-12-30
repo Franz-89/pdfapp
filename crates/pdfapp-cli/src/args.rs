@@ -1,14 +1,19 @@
 //! The command line, built from the catalogue: a new tool or option appears by itself.
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use clap::builder::ValueRange;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use pdfapp_core::texts;
 use pdfapp_core::{
-    APP_NAME, ErrorCode, Lang, OptionKind, OptionSpec, Options, PdfError, ToolId, ToolSpec, tools,
+    APP_NAME, ErrorCode, Lang, OptionKind, OptionSpec, Options, PdfError, ToolId, ToolSpec,
+    all_tools,
 };
+use pdfapp_page::{EditFile, EditList};
 
 /// What was asked, before reading any password.
 pub struct Request {
@@ -89,7 +94,17 @@ pub fn command(lang: Lang) -> Command {
                 .help(text("cli.lang"))
                 .help_heading(options),
         );
-    for spec in tools() {
+    for spec in all_tools() {
+        // The images that it uses are named in the edits.
+        let is_alone = spec
+            .options
+            .iter()
+            .any(|option| option.kind == OptionKind::Edits);
+        let (count, files): (ValueRange, _) = if is_alone {
+            (1.into(), text("cli.file"))
+        } else {
+            ((1..).into(), text("cli.files"))
+        };
         let mut tool = Command::new(spec.id.as_str())
             .about(texts::tool_description(lang, spec.id))
             .help_template(format!("{{about}}\n\n{usage} {{usage}}\n\n{{all-args}}"))
@@ -97,10 +112,10 @@ pub fn command(lang: Lang) -> Command {
             .arg(
                 Arg::new("files")
                     .value_name("FILE")
-                    .num_args(1..)
+                    .num_args(count)
                     .required(true)
                     .value_parser(value_parser!(PathBuf))
-                    .help(text("cli.files"))
+                    .help(files)
                     .help_heading(options),
             );
         for option in spec.options {
@@ -185,6 +200,12 @@ fn option_args(lang: Lang, tool: &ToolSpec, option: &OptionSpec) -> Vec<Arg> {
             vec![value("PAGES".into()).help(help)]
         }
         OptionKind::PageList => vec![value("PAGES".into()).help(help)],
+        OptionKind::Edits => vec![
+            value("JSON".into())
+                .value_parser(value_parser!(PathBuf))
+                .required(option.required)
+                .help(help),
+        ],
         OptionKind::Bool { .. } => vec![
             Arg::new(option.key)
                 .long(option.key)
@@ -252,8 +273,14 @@ pub fn complaint(lang: Lang, error: &clap::Error) -> Option<String> {
             }
             message
         }
-        // The only arguments that are required are the files.
-        ErrorKind::MissingRequiredArgument => text("cli.no-files").to_owned(),
+        ErrorKind::MissingRequiredArgument => {
+            let missing = option(ContextKind::InvalidArg);
+            if missing.starts_with("--") {
+                say("error.missing-option", &[&missing])
+            } else {
+                text("cli.no-files").to_owned()
+            }
+        }
         ErrorKind::MissingSubcommand => text("cli.bad-command").to_owned(),
         ErrorKind::InvalidValue if one(ContextKind::InvalidValue).is_empty() => {
             say("cli.no-value", &[&option(ContextKind::InvalidArg)])
@@ -324,6 +351,11 @@ pub fn request(lang: Lang, matches: &ArgMatches) -> Result<Request, Mistake> {
     let (name, matches) = matches.subcommand().expect("clap requires a tool");
     let tool: ToolId = name.parse().expect("clap accepts only our tools");
     let spec = tool.spec();
+    let mut files: Vec<PathBuf> = matches
+        .get_many::<PathBuf>("files")
+        .expect("clap requires a file")
+        .cloned()
+        .collect();
     let mut secrets = Vec::new();
     let mut options = Options::new();
     for option in spec.options {
@@ -340,6 +372,13 @@ pub fn request(lang: Lang, matches: &ArgMatches) -> Result<Request, Mistake> {
                     secrets.push((option.key, Source::Terminal));
                 }
             }
+            OptionKind::Edits => {
+                if let Some(path) = matches.get_one::<PathBuf>(option.key) {
+                    let (list, images) = read_edits(lang, path)?;
+                    options.set(option.key, list);
+                    files.extend(images);
+                }
+            }
             _ => {
                 if let Some(text) = matches.get_one::<String>(option.key) {
                     let value = option
@@ -354,17 +393,45 @@ pub fn request(lang: Lang, matches: &ArgMatches) -> Result<Request, Mistake> {
     apply_conditions(lang, spec, &mut options)?;
     Ok(Request {
         tool,
-        files: matches
-            .get_many::<PathBuf>("files")
-            .expect("clap requires a file")
-            .cloned()
-            .collect(),
+        files,
         options,
         output: matches.get_one::<PathBuf>("output").cloned(),
         json: matches.get_flag("json"),
         password_stdin: matches.get_flag("password-stdin"),
         secrets,
     })
+}
+
+/// The edits in a file, and the images that it names: their paths start from its folder.
+fn read_edits(lang: Lang, path: &Path) -> Result<(EditList, Vec<PathBuf>), Mistake> {
+    /// Far more than a person can draw, and what fits in a request to the worker.
+    const LARGEST: u64 = 64 << 20;
+    let name = path.display().to_string();
+    let refused = |why: &str| Mistake(texts::format(lang, "cli.bad-edits", &[&name, why]));
+    let unread = |error: &std::io::Error| {
+        let message = PdfError::reading(error).message(lang);
+        Mistake(format!("{name}: {message}"))
+    };
+    let mut json = String::new();
+    let file = File::open(path).map_err(|error| unread(&error))?;
+    let read = file.take(LARGEST + 1).read_to_string(&mut json);
+    match read {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(refused("it is not written in UTF-8"));
+        }
+        Err(error) => return Err(unread(&error)),
+        Ok(read) if read as u64 > LARGEST => {
+            let message = texts::format(lang, "cli.edits-too-large", &[&name]);
+            return Err(Mistake(message));
+        }
+        Ok(_) => {}
+    }
+    // Some editors on Windows put it at the start of every file.
+    let json = json.strip_prefix('\u{feff}').unwrap_or(&json);
+    let edits = EditFile::from_json(json).map_err(|error| refused(&error.to_string()))?;
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let images = edits.images.iter().map(|image| folder.join(image));
+    Ok((edits.edits, images.collect()))
 }
 
 /// `--every 3` is enough to mean `--mode every --every 3`, while `--mode ranges --every 3` is
@@ -431,7 +498,7 @@ mod tests {
     #[test]
     fn every_option_of_the_catalogue_has_its_argument() {
         let command = command(Lang::En);
-        for spec in tools() {
+        for spec in all_tools() {
             let tool = command.find_subcommand(spec.id.as_str()).unwrap();
             for option in spec.options {
                 assert!(

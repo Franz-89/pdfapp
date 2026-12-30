@@ -18,7 +18,9 @@ pub mod settings;
 mod stamp;
 pub mod texts;
 
-pub use catalog::{Accepts, Grouping, OptionKind, OptionSpec, ToolId, ToolSpec, When, tools};
+pub use catalog::{
+    Accepts, Grouping, OptionKind, OptionSpec, ToolId, ToolSpec, When, all_tools, tools,
+};
 pub use engine::{Engine, EngineConfig, JobHandle};
 pub use error::{ErrorCode, PdfError};
 pub use job::{Bitmap, DocInfo, FileOutcome, InputFile, JobEvent, JobSpec, PageSize, Secret};
@@ -26,6 +28,7 @@ pub use naming::Suffix;
 pub use notice::Notice;
 pub use options::{OptionValue, Options};
 pub use pages::PageRef;
+pub use pdfapp_page::EditList;
 pub use sandbox::{OWN_PREFIX, Sandbox};
 pub use settings::Settings;
 pub use stamp::Stamp;

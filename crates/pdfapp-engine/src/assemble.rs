@@ -9,7 +9,7 @@ mod destinations;
 mod form;
 mod labels;
 mod layers;
-mod object;
+pub(crate) mod object;
 mod outline;
 mod resources;
 mod source;

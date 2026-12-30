@@ -174,7 +174,7 @@ fn the_help_lists_every_tool() {
     let desk = Desk::new();
     let said = desk.run("--help", "");
     assert_eq!(said.code, 0);
-    for spec in pdfapp_core::tools() {
+    for spec in pdfapp_core::all_tools() {
         assert!(said.out.contains(spec.id.as_str()), "{}", spec.id);
     }
 }
