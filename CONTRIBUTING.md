@@ -10,7 +10,7 @@ of the project.
 | What a tool does | `crates/pdfapp-engine/src/tools` | [Adding or changing a tool](#adding-or-changing-a-tool) |
 | Its options, its texts | `crates/pdfapp-core` | the same |
 | The command line | `crates/pdfapp-cli` | |
-| What the Windows and Linux apps do | `crates/pdfapp-desk` | [What the Windows and Linux apps share](#what-the-windows-and-linux-apps-share) |
+| What the apps do, whatever the system | `crates/pdfapp-desk` | [What the apps share](#what-the-apps-share) |
 | The Mac app | `macos` | [The Mac app](#the-mac-app) |
 | The Linux app | `linux` | [The Linux app](#the-linux-app) |
 | The Windows app | `windows` | [The Windows app](#the-windows-app) |
@@ -85,13 +85,13 @@ else, Markdown aside, starts them all, and so does a merge into the main branche
 
 A tool may panic or crash on a hostile file: only that file fails. It must not loop for ever.
 
-## What the Windows and Linux apps share
+## What the apps share
 
-`crates/pdfapp-desk` is what a window does, without the window, for the apps in Rust. The Mac app
-has this logic in Swift. The documentation of the crate says how an app uses it:
+`crates/pdfapp-desk` is what a window does, without the window. The Windows and Linux apps use it as it is;
+the Mac app through a bridge, in `macos/ffi`. The documentation of the crate says how an app uses it:
 `cargo doc -p pdfapp-desk --open`.
 
-- It knows no interface: no GTK and no Windows. A rule that both apps need goes there, as a reading they
+- It knows no interface: no GTK, no Windows, no AppKit. A rule that the apps need goes there, as a reading they
   can draw.
 - It never waits on the thread of the interface, not even to ask whether a file is there. Work for the
   engine goes through `Desk::slowly`, and questions to the disk through `Desk::ask_disk`, which has threads
@@ -113,22 +113,29 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
 (cd macos/ffi && cargo deny check licenses)
 ```
 
-- `macos/ffi` also gives Swift the desk of `pdfapp-desk`, which the app does not use yet. It stays on the main
-  thread: used on another, or from inside one of its own calls, it stops the app. `Model/Bridge.swift` has the
-  Swift ends: waking the main thread, pictures without copying their pixels, and the photos that only macOS
-  reads.
+- What a window does is in `pdfapp-desk`: a rule never goes in Swift. `macos/ffi` gives Swift the same desk, with
+  the same names: a new reading or command needs a method in `src/desk.rs`, and what it gives a record in
+  `src/records.rs`.
+- The desk stays on the main thread. Used on another, or from inside one of its own calls, it stops the app.
+- `Model/Workspace.swift` is one desk and the views that draw it. A command goes through `act`, which then tells
+  the views what changed; a reading is asked of `desk` whenever it is needed, and no copy is kept.
+- `Model/Pictures.swift` has the pictures in sight. Their pixels are those of the desk, not a copy: see `Picture`
+  in `Model/Bridge.swift`.
+- Swift keeps what only a Mac does: photos in HEIC (`Model/Photos.swift`), folders as Finder shows them, names as
+  Finder shows them, the width of the pages in the settings of the system.
+- The tests of the app have the real worker, with the background done by hand: see `DeskTestCase`. There is no false
+  engine in Swift, because the bridge would carry it into the app. What a desk does is tested in Rust.
 - The panel of a tool is drawn from the catalogue: a new tool or option needs no Swift code, apart from
   a symbol in `Model/Catalogue.swift`.
-- What a window does is in `Model/Workspace.swift`, without views, and has the tests.
 - The command line is in `Contents/Helpers` of the bundle, with the worker of the app.
   `Model/CommandLineTool.swift` links it and `Views/CommandLineSheet.swift` says what happened.
-- The pages one by one are in `Pages/`. `PageEdits.swift` is the open document as a list of changes: a new
-  kind of change is a new case of `PageChange`, and undo works without knowing it.
-- Nothing that waits runs on the main thread: it goes through `Executor`.
+- The pages one by one are in `Pages/`.
+- Nothing that waits runs on the main thread.
 - A debug build can be brought to a state without clicking, for a screenshot. The steps are in
   `Rehearsal.swift`:
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
+  `PDFAPP_MEASURE_PAGES=file.pdf` prints how long its pages take to be drawn and to scroll.
 
 ## The Linux app
 

@@ -21,10 +21,9 @@ private func launch() throws {
     let first = delegate.openWindow()
     MainMenu.install()
     LaunchTime.reportIfAsked()
+    PagesTime.reportIfAsked(first)
     #if DEBUG
         Rehearsal.beginIfAsked(first)
-    #else
-        _ = first
     #endif
     // The application does not keep its delegate alive.
     withExtendedLifetime(delegate) { app.run() }
