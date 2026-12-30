@@ -436,6 +436,8 @@
   "app.editor.pages": "Pages of the document",
   "app.editor.signature.new": "New Signature…",
   "app.editor.signature.new@windows": "New signature…",
+  "app.editor.signature.undo": "Remove Last Stroke",
+  "app.editor.signature.undo@windows": "Remove last stroke",
   "app.editor.signature.clear": "Clear",
   "app.editor.unsaved.title": "Save what you added to “{0}”?",
   "app.editor.unsaved.detail": "It is in no file yet. If you do not save it, it is lost.",

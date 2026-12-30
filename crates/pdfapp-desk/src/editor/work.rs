@@ -10,7 +10,7 @@ use pdfapp_page::{PageKey, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
 use super::pieces::{Key, Pieces, SMALL, Sheet};
-use super::{Editor, Tool};
+use super::{Early, Editor, Tool};
 use crate::service::Service;
 
 pub(crate) enum Work {
@@ -23,6 +23,8 @@ pub(crate) enum Work {
     Settle(u64),
     /// Wait so long, and look whether something is taking long, with [`Editor::looked_at_time`].
     Look(Duration),
+    /// Wait so long, and then [`Editor::let_go`] of this early highlight.
+    LetGo(u64, Duration),
     /// Wait so long before asking again for what was lost. Then [`Editor::rested`].
     Rest(u64, Duration),
     Load {
@@ -268,6 +270,15 @@ impl<T> Asked<T> {
         }
     }
 
+    /// It is known, or it will never be.
+    fn is_over(&self, page: u32) -> bool {
+        match self.0.get(&page) {
+            Some(Answer::Known(_)) => true,
+            Some(Answer::Lost(lost)) => lost.are_too_many(),
+            Some(Answer::Waiting { .. }) | None => false,
+        }
+    }
+
     pub fn give_up(&mut self, is_gone: impl Fn(u32) -> bool) {
         for (&page, answer) in &self.0 {
             if let Answer::Waiting { query, .. } = answer
@@ -346,13 +357,14 @@ impl Editor {
         {
             return Some(work);
         }
-        if self.tool == Tool::Highlight
-            && let Some((page, query)) = {
-                let pages = self.view.visible();
-                let pages = pages.filter(|&page| !self.pieces.is_stuck(page));
-                self.known.texts.ask(pages)
-            }
-        {
+        // From when the tool is chosen, and not when a page is touched. Those of a page that is stuck
+        // would keep the others waiting.
+        let is_marking = self.tool == Tool::Highlight;
+        let in_sight = self.view.visible().filter(|_| is_marking);
+        let early = self.waiting_for_words.iter().map(Early::page);
+        let pages = early.chain(in_sight);
+        let pages = pages.filter(|&page| !self.pieces.is_stuck(page));
+        if let Some((page, query)) = self.known.texts.ask(pages) {
             let visible = self.view.visible();
             self.known
                 .texts
@@ -503,6 +515,9 @@ impl Editor {
         let pause = self.pause_after(&text);
         let text = text.map(|text| text.map(Arc::new));
         self.known.texts.answer(page, text, pause);
+        if self.known.texts.is_over(page) {
+            self.follow_words(PageKey(page));
+        }
         // A highlight already started may follow the words now.
         if let Some(pointer) = self.pointer {
             self.moved(pointer);
