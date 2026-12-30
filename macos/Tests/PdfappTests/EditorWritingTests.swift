@@ -65,6 +65,9 @@ final class EditorWritingTests: EditorTestCase {
             ("moveToEndOfDocument:", NSRange(location: 13, length: 0)),
             ("moveToBeginningOfDocumentAndModifySelection:", NSRange(location: 0, length: 13)),
             ("moveToRightEndOfLine:", NSRange(location: 13, length: 0)),
+            // The keys Home and End.
+            ("scrollToBeginningOfDocument:", NSRange(location: 0, length: 0)),
+            ("scrollToEndOfDocument:", NSRange(location: 13, length: 0)),
         ] {
             does(command)
             XCTAssertEqual(canvas.selectedRange(), selected, command)
@@ -151,6 +154,11 @@ final class EditorWritingTests: EditorTestCase {
         XCTAssertEqual(canvas.characterIndex(for: NSPoint(x: last.minX + 1, y: last.midY)), 6)
         XCTAssertEqual(canvas.attributedSubstring(forProposedRange: NSRange(location: 6, length: 99), actualRange: &actual)?.string, "Rossi")
         XCTAssertEqual(actual, NSRange(location: 6, length: 5))
+        // Over two lines the rectangle is of the first, and it says so.
+        canvas.insertText("\nMilano", replacementRange: NSRange(location: 11, length: 0))
+        _ = canvas.firstRect(forCharacterRange: NSRange(location: 6, length: 9), actualRange: &actual)
+        XCTAssertEqual(NSIntersectionRange(actual, NSRange(location: 12, length: 6)).length, 0, "\(actual)")
+        XCTAssertEqual(actual.location, 6)
         // With the pointer: a word with two clicks.
         let at = canvas.convert(controller.window!.convertPoint(fromScreen: NSPoint(x: last.midX, y: last.midY)), from: nil)
         for clicks in 1...2 {
@@ -167,12 +175,11 @@ final class EditorWritingTests: EditorTestCase {
         XCTAssertFalse(canvas.caret.layer.isHidden)
         XCTAssertNotNil(canvas.caret.layer.animation(forKey: "blink"))
         controller.window?.makeFirstResponder(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        XCTAssertTrue(canvas.caret.layer.isHidden, "the keys go elsewhere")
+        // The keys go elsewhere.
+        settle { self.canvas.caret.layer.isHidden }
         XCTAssertTrue(editor.isWriting(), "but the text goes on")
         controller.window?.makeFirstResponder(canvas)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        XCTAssertFalse(canvas.caret.layer.isHidden)
+        settle { !self.canvas.caret.layer.isHidden }
     }
 
     func testTheClipboardOfAText() throws {
@@ -312,6 +319,56 @@ final class EditorWritingTests: EditorTestCase {
         _ = try save()
     }
 
+    func testAPictureOfAnotherKindFromAFile() throws {
+        let scan = try image("scan.tiff", .tiff, size: CGSize(width: 300, height: 200))
+        try open(try contract())
+        let board = ObjectClipboard.board
+        board.clearContents()
+        board.writeObjects([scan as NSURL])
+        XCTAssertTrue(canvas.drop(board, at: EditorPoint(canvas.convert(try place(0, 300, 250), from: nil))))
+        settle { self.objects.count == 1 }
+        XCTAssertEqual(try box(objects[0]).midX, 300, accuracy: 1)
+        canvas.paste(nil)
+        settle { self.objects.count == 2 }
+        _ = try save()
+        // One that is not what its name says is told, and not lost in silence.
+        let fake = folder.appendingPathComponent("fake.tiff")
+        try Data("not a picture".utf8).write(to: fake)
+        canvas.addImages([fake], at: nil)
+        let toast = try XCTUnwrap(descendants(controller.editor.view, of: ToastView.self).first)
+        settle { !toast.isHidden }
+        XCTAssertEqual(objects.count, 2)
+    }
+
+    func testNothingIsCutWithoutTheClipboard() throws {
+        try open(try contract())
+        try make(.ellipse, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let free = ObjectClipboard.board
+        let busy = NSPasteboard(name: .init("pdfapp-tests-busy-\(getpid())"))
+        object_setClass(busy, BusyPasteboard.self)
+        ObjectClipboard.board = busy
+        canvas.cut(nil)
+        XCTAssertEqual(objects.count, 1, "it would be nowhere")
+        let toast = try XCTUnwrap(descendants(controller.editor.view, of: ToastView.self).first)
+        XCTAssertFalse(toast.isHidden)
+        try startWriting(at: CGPoint(x: 100, y: 300))
+        canvas.insertText("Mario", replacementRange: nowhere)
+        canvas.selectAll(nil)
+        canvas.cut(nil)
+        XCTAssertEqual(written, "Mario")
+
+        ObjectClipboard.board = free
+        canvas.cut(nil)
+        XCTAssertEqual(written, "")
+        XCTAssertEqual(free.string(forType: .string), "Mario")
+        canvas.run(.escape)
+        workspace.edit { _ = $0.focus(id: $0.objects()[0].id) }
+        canvas.cut(nil)
+        XCTAssertEqual(objects.count, 0)
+        controller.window?.undoManager?.undo()
+        XCTAssertEqual(objects.count, 1, "the cut is one step")
+    }
+
     func testWhatIsNotAPictureIsTold() throws {
         let fake = folder.appendingPathComponent("false.png")
         try Data("not a picture".utf8).write(to: fake)
@@ -359,4 +416,9 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
         options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
         searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
     ) {}
+}
+
+/// Another program is keeping it.
+private final class BusyPasteboard: NSPasteboard {
+    override func setString(_ string: String, forType type: NSPasteboard.PasteboardType) -> Bool { false }
 }

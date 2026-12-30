@@ -116,7 +116,7 @@ impl Editor {
             remember: text("app.editor.signature.remember"),
             kept: text("app.editor.signature.kept"),
             use_image: text("app.editor.signature.image"),
-            undo: text("app.menu.undo"),
+            undo: text("app.editor.signature.undo"),
             clear: text("app.editor.signature.clear"),
             cancel: text("app.action.cancel"),
             sign: text("app.editor.signature.use"),

@@ -30,6 +30,7 @@ final class RealInputTests: EditorTestCase {
         NSApp.finishLaunching()
         try open(try contract(pages: 6))
         controller.window?.setFrameOrigin(NSPoint(x: 0, y: 0))
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
         controller.window?.makeKeyAndOrderFront(nil)
         let end = Date().addingTimeInterval(10)

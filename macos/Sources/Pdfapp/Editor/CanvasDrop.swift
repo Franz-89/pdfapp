@@ -1,5 +1,6 @@
 import AppKit
 import PdfappCore
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Pictures from other programs: dropped on a page, pasted, or chosen among the files.
@@ -12,6 +13,52 @@ extension CanvasView {
 
     static func isImage(_ url: URL) -> Bool {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
+    }
+
+    /// A picture that the Mac reads and a PDF does not hold, such as a TIFF.
+    static func isOtherImage(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) else { return false }
+        return ![UTType.jpeg, .png, .heic, .heif].contains { type.conforms(to: $0) }
+            && (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).contains(type.identifier)
+    }
+
+    /// The same picture as a PNG, the right way up. Slow with a large one.
+    nonisolated static func converted(_ url: URL) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = about[kCGImagePropertyPixelWidth] as? Int, let height = about[kCGImagePropertyPixelHeight] as? Int,
+            let image = CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+                ] as [CFString: Any] as CFDictionary)
+        else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    }
+
+    /// Pictures of any kind that the Mac reads.
+    func addImages(_ files: [URL], at: EditorPoint?) {
+        let others = files.filter(Self.isOtherImage)
+        let usual = files.filter { !others.contains($0) }
+        if !usual.isEmpty { workspace.edit { $0.addImages(paths: usual.map(\.path), at: at) } }
+        for file in others {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let bytes = Self.converted(file)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.workspace.edit { canvas in
+                            // One that cannot be read is told as every other: by its name.
+                            if let bytes {
+                                canvas.addImageBytes(bytes: bytes, at: at)
+                            } else {
+                                canvas.addImages(paths: [file.path], at: at)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Dropped
@@ -27,7 +74,9 @@ extension CanvasView {
         guard workspace.desk.canAddFiles() else { return [] }
         let files = files(info.draggingPasteboard)
         // With files the names say what they are, and not the picture that some programs put beside them.
-        guard files.isEmpty else { return workspace.desk.couldDrop(paths: files.map(\.path)) ? .copy : [] }
+        guard files.isEmpty else {
+            return files.contains(where: Self.isOtherImage) || workspace.desk.couldDrop(paths: files.map(\.path)) ? .copy : []
+        }
         return info.draggingPasteboard.availableType(from: Self.droppedTypes) != nil ? .copy : []
     }
 
@@ -43,7 +92,7 @@ extension CanvasView {
         if !files.isEmpty {
             let images = files.filter(Self.isImage)
             let others = files.filter { !Self.isImage($0) }
-            if !images.isEmpty { workspace.edit { $0.addImages(paths: images.map(\.path), at: at) } }
+            if !images.isEmpty { addImages(images, at: at) }
             if !others.isEmpty { workspace.add(others) }
             return true
         }
@@ -86,10 +135,10 @@ extension CanvasView {
         guard let window, window.attachedSheet == nil else { return }
         let picker = NSOpenPanel()
         picker.allowsMultipleSelection = true
-        picker.allowedContentTypes = [.jpeg, .png, .heic, .heif]
+        picker.allowedContentTypes = [.jpeg, .png, .heic, .heif, .tiff]
         picker.beginSheetModal(for: window) { [weak self] answer in
             guard let self, answer == .OK else { return }
-            self.workspace.edit { $0.addImages(paths: picker.urls.map(\.path), at: nil) }
+            self.addImages(picker.urls, at: nil)
             self.window?.makeFirstResponder(self)
         }
     }
