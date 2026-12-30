@@ -215,6 +215,10 @@
 //! buttons for another and to delete the one kept, [`Command::NewSignature`] and [`Command::ForgetSignature`].
 //! Above them show the signature itself: [`Editor::signature_look`].
 //!
+//! A new signature takes the place of the one before in every way. With the box to remember it, it is the one
+//! that will be there the next time; without, nothing is kept and the file of the one kept before is deleted.
+//! [`SigningWords::kept`] says so: show it under the box also while the box is off.
+//!
 //! # Without seeing the screen, and without the pointer
 //!
 //! [`Editor::objects`] is the list of what was added, with a name, a place in the window and a state, in the
@@ -318,6 +322,7 @@ mod pieces;
 mod signature;
 mod state;
 mod styles;
+mod told;
 mod view;
 mod words;
 mod work;
@@ -365,6 +370,7 @@ use acting::{Action, Early};
 use looks::Looks;
 use pieces::Pieces;
 use state::State;
+use told::Events;
 use writing::Writing;
 
 /// The fonts of the texts, for the shapes of their letters: see [`Fonts::outline`].
@@ -536,7 +542,7 @@ pub struct Editor {
     selections: u64,
     has_unfinished_input: bool,
     orders: VecDeque<Work>,
-    events: Vec<Event>,
+    events: Events,
     is_changed: bool,
 }
 
@@ -604,7 +610,7 @@ impl Editor {
             selections: 0,
             has_unfinished_input: false,
             orders: VecDeque::new(),
-            events: Vec::new(),
+            events: Events::default(),
             is_changed: true,
         }
     }
@@ -713,15 +719,15 @@ impl Editor {
 
     /// What the app must do or tell, once. To look at together with the changes of the desk.
     pub fn take_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+        self.events.take()
     }
 
     fn say(&mut self, words: String) {
-        self.events.push(Event::Say(words));
+        self.events.add(Event::Say(words));
     }
 
     fn tell(&mut self, words: String) {
-        self.events.push(Event::Tell(words));
+        self.events.add(Event::Tell(words));
     }
 
     /// Something is to be painted again.
@@ -730,7 +736,8 @@ impl Editor {
     }
 
     pub(crate) fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.is_changed)
+        let has_events = self.events.take_new();
+        std::mem::take(&mut self.is_changed) || has_events
     }
 
     /// What was being done with the pointer is given up, and a text being written is on its page.
@@ -790,8 +797,14 @@ impl Editor {
         self.changed();
     }
 
-    pub(crate) fn tell_signature_not_kept(&mut self) {
-        self.tell(self.text("app.editor.signature.not-kept", &[]));
+    /// The settings could not be written. `is_deleting` when there was one to delete.
+    pub(crate) fn tell_signature_not_kept(&mut self, is_deleting: bool) {
+        let key = if is_deleting {
+            "app.editor.signature.not-deleted"
+        } else {
+            "app.editor.signature.not-kept"
+        };
+        self.tell(self.text(key, &[]));
         self.changed();
     }
 
@@ -944,11 +957,11 @@ impl Editor {
                 // The place is asked for afterwards: they go in the middle of the page.
                 self.tool = Tool::Select;
                 self.pasting = None;
-                self.events.push(Event::ChooseImages);
+                self.events.add(Event::ChooseImages);
             }
             // With one already it is put with a click; the panel has the button for another.
             Tool::Signature if self.signature.is_none() => {
-                self.events.push(Event::MakeSignature);
+                self.events.add(Event::MakeSignature);
             }
             _ => {}
         }

@@ -172,7 +172,10 @@ impl Desk {
                 Clip::from_bytes(service, &bytes)
             },
             |desk, found: Option<Clip>| {
-                let Some(found) = found else { return };
+                // Read before the person made another one, or deleted it.
+                let Some(found) = found.filter(|_| !desk.has_new_signature) else {
+                    return;
+                };
                 if let Some(editor) = &mut desk.editor {
                     editor.has_found_signature(found.clone());
                 }
@@ -348,13 +351,16 @@ impl Desk {
                 },
             ),
             Work::Remember(signature) => {
-                if signature.is_none() {
-                    self.signature = None;
-                }
+                // What this window has for the next document is that of the editor, when it closes.
+                self.signature = None;
+                self.has_new_signature = true;
+                let is_deleting = signature.is_none();
                 let outbox = self.outbox.clone();
                 let failed = move || {
                     let tell = move |desk: &mut Desk| {
-                        desk.answer_editor(number, Editor::tell_signature_not_kept);
+                        desk.answer_editor(number, |editor| {
+                            editor.tell_signature_not_kept(is_deleting);
+                        });
                     };
                     outbox.send(Box::new(tell));
                 };

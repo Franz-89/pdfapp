@@ -1390,4 +1390,52 @@ fn a_signature_that_cannot_be_kept_is_told() {
     assert!(bench.said().contains(&Event::Tell(words)));
     assert_eq!(bench.added().len(), 1);
     assert_eq!(bench.desk.stage(), Stage::Options);
+    // Nor can what is there be deleted, which is another thing to know.
+    for forget in [false, true] {
+        bench.edit(|editor| match forget {
+            true => editor.forget_signature(),
+            false => editor.sign_with(a_signature(), false),
+        });
+        bench.preferences.flush();
+        bench.settle();
+        let words = text("app.editor.signature.not-deleted", &[]);
+        assert!(bench.said().contains(&Event::Tell(words)));
+    }
+}
+
+/// The one kept is read in the background: it must not come back after the person has made another
+/// one, or has deleted it.
+#[test]
+fn a_signature_kept_that_is_read_late_does_not_come_back() {
+    let mut first = open(1);
+    first.edit(|editor| editor.sign_with(a_signature(), true));
+    first.preferences.flush();
+    let kept = first.folder.path().join("signature");
+    for is_forgotten in [true, false] {
+        let mut bench = Bench::with(FakeService::default());
+        std::fs::copy(&kept, bench.folder.path().join("signature")).unwrap();
+        bench.add(&["a.pdf"]);
+        bench.desk.choose(ToolId::Edit);
+        while bench.desk.editor().is_none() {
+            bench.background.run_next();
+            bench.desk.pump();
+        }
+        assert!(!bench.editor().has_signature(), "not read yet");
+        bench.desk.edit(|editor| match is_forgotten {
+            true => editor.forget_signature(),
+            false => editor.sign_with(a_signature(), false),
+        });
+        bench.preferences.flush();
+        bench.settle();
+        assert_eq!(bench.editor().has_signature(), !is_forgotten);
+        // Nor in the next document of this window.
+        bench.run(Command::SelectAll);
+        bench.run(Command::Delete);
+        let file = bench.desk.shown()[0];
+        bench.desk.remove(&[file].into());
+        bench.add(&["b.pdf"]);
+        bench.choose(ToolId::Edit);
+        assert_eq!(bench.editor().has_signature(), !is_forgotten);
+        assert!(!bench.folder.path().join("signature").exists());
+    }
 }

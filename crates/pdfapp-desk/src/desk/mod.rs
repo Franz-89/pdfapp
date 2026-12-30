@@ -138,6 +138,8 @@ pub struct Desk {
     styles: Styles,
     signature: Option<Clip>,
     has_looked_for_signature: bool,
+    /// The person has made one, or deleted the one there was: the one kept in the settings is old.
+    has_new_signature: bool,
     /// The editor and the changes that the job is saving.
     saving: Option<(u64, u64)>,
     could_save: bool,
@@ -229,6 +231,7 @@ impl Desk {
             styles: Styles::default(),
             signature: None,
             has_looked_for_signature: false,
+            has_new_signature: false,
             saving: None,
             could_save: false,
             accepts_new: false,
