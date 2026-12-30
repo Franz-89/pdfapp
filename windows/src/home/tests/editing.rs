@@ -854,7 +854,10 @@ fn the_style_of_a_text_has_its_signs() {
     let style = |window: &Window| window.editor().typing().unwrap().text_box().clone();
     window.press("property.bold");
     window.press("property.align.2");
-    window.does(Event::Picked("property.font".into(), 1));
+    assert_eq!(window.name("property.font"), "Font: Sans serif");
+    window.press("property.font");
+    window.pick(text("app.editor.font.serif"));
+    assert_eq!(window.name("property.font"), "Font: Serif");
     let now = style(&window);
     assert!(now.bold && !now.italic);
     assert_eq!(now.align, pdfapp_page::Align::Right);

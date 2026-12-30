@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
 };
 
-use super::{Shell, TIMER_CARET, automation};
+use super::{Shell, TIMER_CARET, TIMER_FOLLOW, automation};
 use crate::ui::board::from_page;
 use crate::ui::{Event, Id, Rect, Typed, rect};
 
@@ -105,7 +105,9 @@ impl Shell {
     /// The keyboard goes elsewhere: what an input method was composing stays.
     pub(super) fn stop_composing(&self) {
         if self.is_writing() {
-            self.type_on_board(Typed::Kept);
+            self.give(Event::Typed(Typed::Kept));
+            // Not now: the keyboard is on its way elsewhere, and nothing may move it.
+            self.set_timer(TIMER_FOLLOW, Some(10));
         }
     }
 

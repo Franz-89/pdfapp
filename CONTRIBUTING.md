@@ -310,6 +310,11 @@ CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_p
   The files are as large as they can be, the single pages as wide as the person wants: `Sheets` says which.
 - The pages one by one are in `src/home/pages.rs`. How many are in a row, and where something would be
   dropped, is in `pdfapp-desk`, the same for every app.
+- The document being edited is in `src/home/editor/`, and its large pages are a `Node::board`. What is on
+  them and what the pointer and the keys do there comes from `pdfapp_desk::editor`: read its guide first.
+  While something moves only the board is drawn again, and what is around it follows a moment later:
+  `App::has_only_board_news` says when. What is beside the board is `shy`: the mouse uses it and leaves the
+  keyboard on the pages.
 - The icon is drawn by `python3 windows/tools/icon.py`: run it after changing it, and commit the result.
 - `pdfapp-desktop --gallery`, in a debug build, shows every element in every state, and `--gallery-grid` a
   grid of thousands. Add new elements there.

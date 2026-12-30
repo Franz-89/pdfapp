@@ -1,7 +1,7 @@
 //! The menus: which commands are in each, and how they are called.
 
 use pdfapp_desk::PageChooser;
-use pdfapp_desk::editor::{self, Property, Tool};
+use pdfapp_desk::editor::{self, Change, Property, Tool};
 
 use super::commands::Command;
 use super::{Home, under};
@@ -20,6 +20,7 @@ pub enum MenuAction {
     Edit(editor::Command),
     Tool(Tool),
     Number(Property, f64),
+    Change(Change),
 }
 
 impl Home {
@@ -212,6 +213,7 @@ impl Home {
             MenuAction::Edit(command) => self.command_on_board(command),
             MenuAction::Tool(tool) => self.choose_tool(tool),
             MenuAction::Number(property, value) => self.set_number(property, value),
+            MenuAction::Change(change) => self.change(change),
             MenuAction::ChooseFolder => {
                 let start = self.desk.folder_to_start_from();
                 let button = self.text("app.destination.use").to_owned();
