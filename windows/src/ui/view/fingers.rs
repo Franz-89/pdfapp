@@ -124,6 +124,13 @@ impl View {
         true
     }
 
+    /// It is no longer there, and nobody has said that it went up: it did where it was last.
+    pub fn finger_gone(&mut self, number: u32, held: Held) -> bool {
+        let last = self.fingers.down.iter().find(|(one, _)| *one == number);
+        let last = last.map(|(_, at)| *at);
+        last.is_some_and(|at| self.finger_up(number, at, held))
+    }
+
     /// Windows has taken them all, such as when another window comes.
     pub fn fingers_lost(&mut self) {
         if !std::mem::take(&mut self.fingers.down).is_empty() {
