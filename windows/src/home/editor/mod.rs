@@ -198,6 +198,7 @@ impl Home {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
             // It would wait for an answer, unseen.
+            self.under = None;
             if matches!(self.dialog, Some(Dialog::Sign(..))) {
                 self.dialog = None;
             }

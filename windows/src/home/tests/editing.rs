@@ -1423,3 +1423,39 @@ fn what_cannot_be_copied_is_not_removed() {
     window.on_board(editor::Key::Character('x'), CTRL);
     assert_eq!(window.written(), "");
 }
+
+#[test]
+fn a_signature_that_is_being_drawn_waits_under_a_question() {
+    let signing = || {
+        let mut window = editing(1000.0);
+        window.add_rectangle();
+        window.press("editor.tool.signature");
+        window.sign_on_pad();
+        window.press("dialog.remember");
+        App::close(&mut window.home);
+        window.settle();
+        assert!(window.has("dialog.save") && !window.has("dialog.pad"));
+        window
+    };
+    let mut window = signing();
+    // Asked twice, there is still one question.
+    App::close(&mut window.home);
+    window.settle();
+    window.press("dialog.cancel");
+    let pad = window.element("dialog.pad").expect("it is back").content();
+    assert!(matches!(pad, Content::Pad { marks: Some(_) }));
+    window.press("dialog.sign");
+    assert!(!window.has("dialog"));
+    let is_signed = |element: &&Element| element.name().starts_with("Signature");
+    assert!(window.objects().iter().any(is_signed));
+
+    let mut window = signing();
+    window.press("dialog.save");
+    assert!(!window.has("dialog.pad"), "nobody signs while it is saved");
+    window.finish_job();
+    assert!(window.tasks.contains(&Task::Leave));
+
+    let mut window = signing();
+    window.press("dialog.discard");
+    assert!(window.tasks.contains(&Task::Leave) && !window.has("dialog"));
+}
