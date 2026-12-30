@@ -19,9 +19,9 @@ TOLERANCE = 24
 def difference(one, other, to):
     """The largest difference between two pictures, in any color, after mixing near pixels."""
     mixed = ["(", str(one), str(other), "-blur", "0x1", ")"]
-    command = ["convert", *mixed, "-compose", "difference", "-composite", str(to)]
+    command = ["magick", *mixed, "-compose", "difference", "-composite", str(to)]
     subprocess.run(command, check=True)
-    command = ["convert", str(to), "-format", "%[fx:maxima*255]", "info:"]
+    command = ["magick", str(to), "-format", "%[fx:maxima*255]", "info:"]
     return float(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
 
 
@@ -43,7 +43,10 @@ class Pixels(Case):
         file = self.make(kind, "a.pdf", 1)
         app = self.edit(file, "app", zooms[0], **looks)
         draw(app)
-        app.key("Escape", "Escape")
+        app.key("Escape")
+        # A passing message is over the pages, and the new file has no reason for it.
+        covered = app.text("app.editor.covered")
+        wait("no message", lambda: not app.is_shown("label", covered))
         wait("nothing selected", lambda: app.chosen() == [])
         seen = self.look(app, zooms, "app")
         app.click("app.editor.unsaved.save")
@@ -52,13 +55,22 @@ class Pixels(Case):
         app.find("button", app.text("app.action.continue"))
         self.assertQuiet(app)
         app.stop()
-        saved = self.look(self.edit(new, "engine", zooms[0], **looks), zooms, "engine")
-        plain = self.look(self.edit(file, "plain", zooms[0], **looks), zooms, "plain")
+        saved = self.reopened(new, zooms, "engine", looks)
+        plain = self.reopened(file, zooms, "plain", looks)
         for zoom in zooms:
             to = SHOTS / f"{self.id().rsplit('.', 1)[-1]}-{zoom}-difference.png"
             # Something was drawn, or all would be the same.
             self.assertGreater(difference(seen[zoom], plain[zoom], to), 60)
-            self.assertLess(difference(seen[zoom], saved[zoom], to), TOLERANCE, f"at {zoom}%")
+            found = difference(seen[zoom], saved[zoom], to)
+            print(f"{self.id().rsplit('.', 1)[-1]} at {zoom}%: {found:.1f} of 255")
+            self.assertLess(found, TOLERANCE, f"at {zoom}%")
+
+    def reopened(self, file, zooms, name, looks):
+        """As the engine draws it. One at a time: a second start only wakes up the first."""
+        app = self.edit(file, name, zooms[0], **looks)
+        pictures = self.look(app, zooms, name)
+        app.stop()
+        return pictures
 
     def look(self, app, zooms, name):
         pictures = {}
@@ -96,6 +108,17 @@ class Pixels(Case):
         def draw(app):
             self.shapes(app)
             app.key("ctrl+a", *["alt+shift+Right"] * 2, *["alt+Right"] * 3)
+
+        self.compare("lease", draw)
+
+    def test_shapes_moved(self):
+        """After a move they start anywhere in a pixel."""
+
+        def draw(app):
+            self.shapes(app)
+            app.key("ctrl+a", "Right", "Right", "Right", "Down")
+            app.key("Escape")
+            app.pull((63, 95), (90, 112), held=["ctrl"])
 
         self.compare("lease", draw)
 

@@ -401,7 +401,7 @@ mod imp {
             let sheet = gtk::Snapshot::new();
             sheet.append_color(&gdk::RGBA::WHITE, &place);
             if let Some((_, picture)) = &*self.picture.borrow() {
-                sheet.append_scaled_texture(picture, gsk::ScalingFilter::Trilinear, &place);
+                sheet.append_texture(picture, &place);
             }
             snapshot.push_clip(&place);
             if let (Some(below), Some(painter), Some(pictures)) =
@@ -412,7 +412,9 @@ mod imp {
                     d: size.1 / on_paper.height,
                     ..Matrix::IDENTITY
                 };
-                painter.paint_marks(snapshot, &below, &self.marks.borrow(), to_window, pictures);
+                let pixels = f64::from(thumb.scale_factor());
+                let marks = self.marks.borrow();
+                painter.paint_marks(snapshot, &below, &marks, to_window, pixels, pictures);
             }
             snapshot.pop();
             // White on a light panel still has an edge.

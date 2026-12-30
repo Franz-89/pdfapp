@@ -203,14 +203,10 @@ impl Window {
     fn show_title(&self) {
         let (title, detail) = self.session.read(|desk| {
             let (title, detail) = desk.title();
-            // There is one, and its name says more than how many they are.
-            let editor = desk.editor();
-            let edited = editor.and_then(|editor| Some(desk.file(editor.file())?.name));
-            let title = match edited {
-                // As the text editors of this desktop do.
-                Some(name) if desk.has_unsaved_edits() => format!("• {name}"),
-                Some(name) => name,
-                None => title,
+            // As the text editors of this desktop do.
+            let title = match desk.has_unsaved_edits() {
+                true => format!("• {title}"),
+                false => title,
             };
             (title, detail)
         });

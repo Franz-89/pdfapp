@@ -307,7 +307,7 @@ fn tick(view: &Weak<EditorView>, clock: &gdk::FrameClock) -> glib::ControlFlow {
     if hand.is_pressed.get() {
         let by = view.session.read(|desk| {
             let editor = desk.editor();
-            editor.map_or(Point::default(), Editor::drag_scroll)
+            editor.map_or(Point::default(), |editor| editor.drag_scroll_in(seconds))
         });
         if by != Point::default() {
             view.edit(|editor| editor.scroll_by(by.x, by.y));

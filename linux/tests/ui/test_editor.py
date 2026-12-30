@@ -147,7 +147,8 @@ class Editor(Case):
 
     def test_the_properties_change_what_is_selected(self):
         app = self.with_shape()
-        x, y = app.on_screen(1, 180, 120)
+        # Inside the border, beside the outline of what is selected and its handles.
+        x, y = app.on_screen(1, 145, 122.5)
 
         def shade():
             command = ["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"]
@@ -164,7 +165,7 @@ class Editor(Case):
         fill = app.find("grouping", app.text("app.editor.property.fill"))
         blue = next(n for n in fill if n is not None and n.name == app.text("app.editor.color.blue"))
         app.press(blue)
-        x, y = app.on_screen(1, 180, 160)
+        x, y = app.on_screen(1, 145, 160)
         wait("a blue fill", lambda: shade() == (0x1A, 0x3F, 0xB8))
         wait("the button pressed", lambda: has_state(blue, pyatspi.STATE_PRESSED))
         app.key("ctrl+z")

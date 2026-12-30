@@ -111,7 +111,11 @@ class Editing:
 
     def pages_in_sight(self, path):
         """What is on the screen where the pages are, without the bars that scroll."""
-        canvas = next(n for n in self.all("scroll pane") if self.has_pages(n))
+
+        def pane():
+            return next((n for n in self.all("scroll pane") if self.has_pages(n)), None)
+
+        canvas = wait("the pages", pane)
         x, y, width, height = self.bounds(canvas)
         self.wait_until_still(x, y, width - 20, height - 20)
         self.save_part(path, x, y, width - 20, height - 20)
@@ -125,20 +129,25 @@ class Editing:
         """The sharp pieces of the pages come one after the other."""
         crop = f"{width}x{height}+{x}+{y}"
         command = ["import", "-window", "root", "-crop", crop, "-depth", "8", "rgb:-"]
-        before = [None]
+        before, since = [None], [0.0]
 
         def still():
             now = subprocess.run(command, capture_output=True, check=True).stdout
-            is_same, before[0] = now == before[0], now
-            time.sleep(0.3)
-            return is_same
+            if now != before[0]:
+                before[0], since[0] = now, time.monotonic()
+            # Before them there is a stretched picture, which does not move either.
+            return time.monotonic() - since[0] > 1.5
 
         wait("the pages to be still", still)
 
     def zoom_to(self, percent):
         """With the menu below the pages."""
         name = f"{percent}%"
-        menu = next(n for n in self.all("button") if n.name.endswith("%"))
+
+        def button():
+            return next((n for n in self.all("button") if n.name.endswith("%")), None)
+
+        menu = wait("the button of the zoom", button)
         if menu.name != name:
             self.press(menu.getChildAtIndex(0))
             self.press(self.find("menu item", name))
