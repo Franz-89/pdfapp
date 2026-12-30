@@ -160,6 +160,23 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
         see(&app, &format!("pages-{tool}"));
         app.use_it("back");
     }
+    app.use_it("tool.edit");
+    app.by_id("editor.board");
+    see(&app, "editor");
+    app.use_it("editor.shapes");
+    app.pick(text("app.editor.tool.rectangle"));
+    app.use_it("property.do.Insert");
+    app.by_id("property.fill.other");
+    see(&app, "editor-shape");
+    app.press(VK_F1);
+    app.by_id("dialog.title");
+    see(&app, "editor-shortcuts");
+    app.press(VK_ESCAPE);
+    app.wait_gone("dialog");
+    app.use_it("start");
+    app.by_id("result.title");
+    see(&app, "editor-saved");
+    app.use_it("back");
     app.use_it("tool.compress");
     app.use_it("start");
     app.by_id("result.detail");

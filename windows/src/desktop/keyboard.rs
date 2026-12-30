@@ -68,7 +68,8 @@ impl Shell {
 
     fn is_shortcut(&self, which: VIRTUAL_KEY, in_field: bool, is_repeated: bool) -> bool {
         let Some(key) = shortcut_key(which) else {
-            return false;
+            // Such as the space bar, and the marks of the keyboards of each country.
+            return !in_field && self.key_on_board(which, is_repeated);
         };
         let shortcut = Shortcut {
             key,
@@ -86,6 +87,9 @@ impl Shell {
         }
         if key == ShortcutKey::Escape && self.view.borrow_mut().pointer_cancelled() {
             self.settle();
+            return true;
+        }
+        if !in_field && self.key_on_board(which, is_repeated) {
             return true;
         }
         let takes = self.app.borrow().takes(shortcut);

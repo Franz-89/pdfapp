@@ -20,6 +20,8 @@ use crate::tools::{args, run, with_tool};
 
 /// Left for who measures the final program.
 const THOUSAND: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/thousand.pdf");
+/// For the editor of the pages.
+const HUNDRED: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/hundred.pdf");
 pub const GRID: &str = "desk.pages";
 const MOVE: [VIRTUAL_KEY; 2] = [VK_MENU, VK_SHIFT];
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
@@ -528,6 +530,7 @@ fn organize_later(desktop: &Desktop, file: PathBuf) -> App<'_> {
 #[ignore = "leaves a document"]
 fn a_thousand_pages_to_measure() {
     std::fs::write(THOUSAND, report_of(1000)).unwrap();
+    std::fs::write(HUNDRED, report_of(100)).unwrap();
     // Those for the first page and the memory.
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/measure");
     pdfapp_testkit::to_measure(std::path::Path::new(folder));

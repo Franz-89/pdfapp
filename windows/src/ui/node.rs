@@ -2,13 +2,15 @@
 
 use pdfapp_core::Secret;
 
+use super::board::Board;
 use super::element::{
     Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Page, Picture, Slider, Surface,
     TextStyle, Tone,
 };
-use super::geometry::{Size, size};
+use super::geometry::{Rect, Size, size};
 use super::grid::Grid;
 use super::icons::Icon;
+use super::palette::Color;
 
 /// Where the texts are on a line, or what is inside a container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +77,10 @@ pub(super) enum Kind {
     Grid,
     /// With its buttons.
     Cell(Vec<(Slot, Node)>),
+    /// The things on it have their place, from its corner.
+    Board(Vec<(Rect, Node)>),
+    /// Only one of them, the first that is not too wide, or else the last.
+    First(Vec<Node>),
 }
 
 /// Where a button of a [`Node::cell`] is.
@@ -87,6 +93,9 @@ pub enum Slot {
     /// Between the sheet and the one before, as tall as they can be.
     Before,
 }
+
+/// Between two colours.
+pub const SWATCH_GAP: f32 = 4.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -123,6 +132,7 @@ impl Node {
             enabled: true,
             content,
             is_aside: false,
+            is_shy: false,
             is_entrance: false,
             is_patient: false,
             is_silent: false,
@@ -210,6 +220,32 @@ impl Node {
         Node::element(id, name, Content::Choice, stack)
     }
 
+    /// Some colours, one of which can be the one that is used, so many on a line. The name says what
+    /// they are for: it is not drawn.
+    pub fn colors<I: Into<Id>, N: Into<String>>(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        colors: impl IntoIterator<Item = (I, N, Option<Color>, bool)>,
+        on_line: usize,
+    ) -> Node {
+        let swatch = |(id, name, color, selected): (I, N, Option<Color>, bool)| {
+            let name = name.into();
+            let content = Content::Swatch { color, selected };
+            Node::element(id, name.clone(), content, Kind::Leaf).tip(name)
+        };
+        let swatches: Vec<Node> = colors.into_iter().map(swatch).collect();
+        let lines = swatches.chunks(on_line.max(1));
+        let lines = lines.map(|line| Node::line(line.to_vec()).spacing(SWATCH_GAP));
+        let mut stack = Stack::new(Axis::Vertical);
+        stack.spacing = SWATCH_GAP;
+        Node::element(
+            id,
+            name,
+            Content::Choice,
+            Kind::Stack(stack, lines.collect()),
+        )
+    }
+
     pub fn progress(id: impl Into<Id>, name: impl Into<String>, done: Option<f32>) -> Node {
         let done = done.map(|done| done.clamp(0.0, 1.0));
         Node::element(id, name, Content::Progress { done }, Kind::Leaf).width(Length::Fill)
@@ -295,6 +331,34 @@ impl Node {
         Node::element(id, name, Content::Page(Box::new(page)), Kind::Cell(buttons))
     }
 
+    /// The large pages of a document, with the places of what is on them.
+    pub fn board(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        board: Board,
+        things: Vec<(Rect, Node)>,
+    ) -> Node {
+        Node::element(id, name, Content::Board(board), Kind::Board(things))
+            .width(Length::Fill)
+            .height(Length::Fill)
+    }
+
+    /// A page of a [`Node::board`]. Its things have their place on the board.
+    pub fn leaf(id: impl Into<Id>, name: impl Into<String>, things: Vec<(Rect, Node)>) -> Node {
+        Node::element(id, name, Content::Leaf, Kind::Board(things))
+    }
+
+    /// Something added to a page.
+    pub fn object(id: impl Into<Id>, name: impl Into<String>, selected: bool) -> Node {
+        Node::element(id, name, Content::Object { selected }, Kind::Leaf)
+    }
+
+    /// The same content in several forms, from the widest: the first that fits is there.
+    pub fn first_that_fits(forms: Vec<Node>) -> Node {
+        debug_assert!(!forms.is_empty(), "there is nothing to choose from");
+        Node::new(Kind::First(forms), None).width(Length::Fill)
+    }
+
     /// One above the other, each with all the room.
     pub fn layers(layers: Vec<Node>) -> Node {
         Node::new(Kind::Layers(layers), None)
@@ -372,6 +436,11 @@ impl Node {
                 let all = std::mem::take(buttons).into_iter();
                 *buttons = all.map(|(slot, node)| (slot, change(node))).collect();
             }
+            Kind::First(forms) => *forms = std::mem::take(forms).into_iter().map(change).collect(),
+            Kind::Board(things) => {
+                let all = std::mem::take(things).into_iter();
+                *things = all.map(|(place, node)| (place, change(node))).collect();
+            }
             // What is in a grid is asked for later.
             Kind::Leaf | Kind::Picture(..) | Kind::Grid => {}
         }
@@ -387,6 +456,12 @@ impl Node {
     /// Tab does not stop here: there is another way with the keyboard.
     pub fn aside(self) -> Node {
         self.with(|element| element.is_aside = true)
+    }
+
+    /// For what is beside a board: the mouse uses it, and the keyboard goes to the board.
+    pub fn shy(self) -> Node {
+        self.each_inside(Node::shy)
+            .with(|element| element.is_shy = true)
     }
 
     /// Gets the keyboard when what had it is gone, instead of what took its place.
@@ -462,6 +537,14 @@ impl Node {
         self
     }
 
+    /// A colour in the place of the symbol of a button.
+    pub fn sample(mut self, color: Color) -> Node {
+        if let Some(Content::Button(button)) = self.content_mut() {
+            button.sample = Some(color);
+        }
+        self
+    }
+
     /// The button opens a menu.
     pub fn opens_menu(mut self) -> Node {
         if let Some(Content::Button(button)) = self.content_mut() {
@@ -476,6 +559,15 @@ impl Node {
             button.is_on = Some(is_on);
         }
         self
+    }
+
+    /// The button turns something on and off, and says which it is.
+    pub fn toggles(self, is_on: bool) -> Node {
+        let mut node = self.stays_down(is_on);
+        if let Some(Content::Button(button)) = node.content_mut() {
+            button.toggles = true;
+        }
+        node
     }
 
     /// The field has a number, which the arrows change.
@@ -522,6 +614,11 @@ impl Node {
             *is_one_line = true;
         }
         self
+    }
+
+    /// A text on a sheet of paper.
+    pub fn on_paper(self) -> Node {
+        self.tone(Tone::OnPaper)
     }
 
     pub fn secondary(self) -> Node {

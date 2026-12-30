@@ -192,6 +192,29 @@ worker the first time. Two runs each; the documents were already in the file cac
 | With one PDF of 100 pages: app + workers | 41 + 11 MB | 45 + 13 MB |
 | With 300 PDFs of 2 pages: app + workers | 52 + 33 MB | 56 + 34 MB |
 
+#### A document being edited
+
+2026-12-30, on the same kind of machines, with the measure of the app itself (`PDFAPP_MEASURE_EDITOR`, see
+[CONTRIBUTING.md](../CONTRIBUTING.md)): a document of 100 pages in the window as it opens, 20 ellipses on
+the page, one of which is dragged in circles for 5 seconds; then the page is made larger and smaller 6
+times, and the document scrolls for 5 seconds. One run each.
+
+| Measure | x64 | ARM64 | Target |
+|---|---|---|---|
+| From choosing the tool to seeing the page, sharp | 48 ms | 46 ms | under 200 ms |
+| Dragging: from a frame to the next, middle | 1.3 ms | 1.3 ms | |
+| 99% within | 4.9 ms | 5.6 ms | |
+| Longest | 23.0 ms | 13.7 ms | no frame over 33 ms |
+| Scrolling: from a frame to the next, middle | 2.2 ms | 2.6 ms | |
+| 99% within | 3.9 ms | 3.6 ms | |
+| Longest | 5.9 ms | 6.0 ms | no frame over 33 ms |
+| Made larger, until it answers, longest of 6 | 6.7 ms | 7.9 ms | |
+| Until it is sharp, longest of 6 | 143 ms | 142 ms | under 200 ms |
+
+Of the 6 times only the first draws new pictures: for the others they are still there, and it takes 5 ms.
+In that run the app started in 77 to 87 ms on x64 and 89 to 103 ms on ARM64. Before the editor the same
+kind of machines took 80 to 95 ms and 56 to 104 ms, so it does not start later.
+
 ### The Linux app
 
 2026-12-28, in a **virtual machine without a graphics card**: Fedora 45 for ARM64 with GNOME 51 on

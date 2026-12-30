@@ -203,7 +203,7 @@ impl Home {
         Node::column(rows).spacing(6.0).width(Length::Fill)
     }
 
-    fn destination_view(&self) -> Node {
+    pub(super) fn destination_view(&self) -> Node {
         let label = self.text("app.destination");
         let chosen = self.desk.destination();
         let name = match &chosen {
@@ -263,7 +263,11 @@ impl Home {
         match id.strip_prefix("option.") {
             Some(key) => self.step(key, is_up),
             None if id == "search" && !is_up => self.focus_first_tool(),
-            None => {}
+            None => {
+                if let Some((property, "")) = super::editor::property_of(id) {
+                    self.step_property(property, is_up);
+                }
+            }
         }
     }
 

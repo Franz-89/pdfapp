@@ -6,6 +6,7 @@
 //! assistive programs.
 
 pub mod app;
+pub mod board;
 pub mod element;
 pub mod geometry;
 pub mod grid;
@@ -21,9 +22,10 @@ pub use app::{
     App, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Room, Shortcut, ShortcutKey,
     Sight, Sweep, Task,
 };
+pub use board::{Board, Hand, Seen};
 pub use element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Mood, Page, Picture, Role,
-    Shared, Sheet, Slider, Surface, TextStyle, Tone,
+    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Marks, Mood, Page, Picture,
+    Role, Shared, Sheet, Slider, Surface, TextStyle, Tone,
 };
 pub use geometry::{Point, Rect, Size, point, rect, size};
 pub use grid::{Dragging, Grid, GridPlan, Keys, Sheets};

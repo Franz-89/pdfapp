@@ -5,6 +5,7 @@
 //! So nothing stays borrowed during a call that can send messages.
 
 mod automation;
+mod board;
 mod choose;
 mod drawing;
 mod drop;
@@ -13,17 +14,20 @@ pub mod inbox;
 pub mod instance;
 mod keyboard;
 mod measure;
+mod measure_board;
 mod menu;
 mod messages;
 mod native;
 mod open;
 mod painter;
+mod release;
 mod system;
 mod taskbar;
 mod tasks;
 mod text_size;
 mod tips;
 mod told;
+mod touch;
 #[cfg(debug_assertions)]
 mod trace;
 
@@ -46,11 +50,12 @@ use windows::core::{PCWSTR, Result};
 use crate::home::{LEAST_WINDOW, WINDOW};
 use crate::identity::WINDOW_CLASS;
 use crate::ui::{
-    App, Color, Content, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
+    App, Color, Content, Element, Event, Id, Palette, Point, Rect, Room, Task, View, point, size,
 };
 use first_page::FirstPage;
 use inbox::Inbox;
 use measure::Measured;
+use measure_board::MeasuredBoard;
 use native::{Natives, Wants};
 use painter::Painter;
 use system::LaunchTime;
@@ -80,6 +85,11 @@ const WM_USE_WAITING: u32 = WM_APP;
 #[cfg(debug_assertions)]
 const WM_LOSE_DEVICE: u32 = WM_APP + 1;
 
+/// Sent by the tests to a debug build: from now on the large pages are drawn with the mistake that has
+/// this number.
+#[cfg(debug_assertions)]
+const WM_DRAW_WRONG: u32 = WM_APP + 7;
+
 /// The background has something to say, or there is something in the inbox.
 const WM_WAKE: u32 = WM_APP + 2;
 /// Does what is in `Shell::pending`.
@@ -103,6 +113,10 @@ const TIMER_TELL: usize = 6;
 const TIMER_TIP: usize = 7;
 /// The next thing to do, while the program measures itself.
 const TIMER_MEASURE: usize = 8;
+/// Until what is on the board has been still for a moment: then the rest follows it.
+const TIMER_FOLLOW: usize = 9;
+/// Until a finger has stayed still for long enough.
+const TIMER_FINGER: usize = 10;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -135,6 +149,7 @@ pub struct Shell {
     title: RefCell<String>,
     launch: RefCell<Option<LaunchTime>>,
     measured: RefCell<Option<Measured>>,
+    measured_board: RefCell<Option<MeasuredBoard>>,
     first_page: RefCell<Option<FirstPage>>,
     painted: Cell<bool>,
     has_timer: Cell<bool>,
@@ -156,8 +171,15 @@ pub struct Shell {
     is_drag_timed: Cell<bool>,
     /// When the button of the mouse was last pressed, on the clock of the messages.
     pressed_at: Cell<Option<u32>>,
+    /// The button of the mouse has gone down on the window, and its release has not come. How many times
+    /// in a row it was found up.
+    is_mouse_held: Cell<bool>,
+    looks_without: Cell<u8>,
     /// Where the mouse was last, on the screen.
     mouse_at: Cell<POINT>,
+    /// What we have asked to draw again, and whether it is all of the window.
+    parts_wanted: RefCell<Vec<Rect>>,
+    wants_all: Cell<bool>,
     /// Windows shows why it cannot end the program.
     is_blocking_end: Cell<bool>,
 }
@@ -212,6 +234,7 @@ impl Shell {
             title: RefCell::new(title.clone()),
             launch: RefCell::new(launch),
             measured: RefCell::new(Measured::if_asked()),
+            measured_board: RefCell::new(MeasuredBoard::if_asked()),
             first_page: RefCell::new(FirstPage::if_asked()),
             painted: Cell::new(false),
             has_timer: Cell::new(false),
@@ -230,7 +253,11 @@ impl Shell {
             is_rebuilding: Cell::default(),
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
+            is_mouse_held: Cell::default(),
+            looks_without: Cell::default(),
             mouse_at: Cell::default(),
+            parts_wanted: RefCell::default(),
+            wants_all: Cell::new(true),
             is_blocking_end: Cell::new(false),
         });
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -370,7 +397,7 @@ impl Shell {
         for event in events {
             self.give(event);
         }
-        self.rebuild();
+        self.follow();
     }
 
     /// Gives something to the app that does not come from the view.
@@ -387,6 +414,7 @@ impl Shell {
     }
 
     fn rebuild(&self) {
+        self.set_timer(TIMER_FOLLOW, None);
         // Who listens hears where the keyboard is at the end, and then what has happened.
         let is_inside = self.is_rebuilding.replace(true);
         self.show();
@@ -428,6 +456,7 @@ impl Shell {
             let mut view = self.view.borrow_mut();
             let mut show = |app: &dyn App| {
                 painter.start_round();
+                view.set_scale(self.scale());
                 view.show(app, room.size, &mut *painter);
                 view.in_sight(self.scale())
             };
@@ -438,6 +467,13 @@ impl Shell {
             if has_news {
                 show(&**app);
             }
+            // Where it is depends on the rest, and what is on it on where it is.
+            let place = view.board_place();
+            if place.is_some_and(|place| app.fit_board(place, self.scale())) {
+                painter.start_round();
+                view.show(&**app, room.size, &mut *painter);
+            }
+            view.see(app.board());
         }
         let title = self.app.borrow().title();
         if *self.title.borrow() != title {
@@ -469,9 +505,7 @@ impl Shell {
         self.arrange_natives();
         self.place_keyboard();
         self.announce();
-        if self.view.borrow_mut().take_redraw() {
-            self.redraw();
-        }
+        self.draw_what_changed();
         if self.view.borrow_mut().take_jump() {
             // SAFETY: only reads.
             let moment = unsafe { GetDoubleClickTime() };
@@ -505,8 +539,12 @@ impl Shell {
     /// Near an edge a grid scrolls also when the pointer does not move.
     fn keep_dragging(&self) {
         let is_dragging = self.view.borrow().is_dragging();
-        if is_dragging != self.is_drag_timed.replace(is_dragging) {
-            self.set_timer(TIMER_DRAG, is_dragging.then_some(30));
+        // On a board something can always be just out of sight.
+        let is_on_board = self.view.borrow().is_on_board();
+        let is_timed = is_dragging || is_on_board;
+        if is_timed != self.is_drag_timed.replace(is_timed) {
+            let pause = if is_on_board { 16 } else { 30 };
+            self.set_timer(TIMER_DRAG, is_timed.then_some(pause));
         }
     }
 
@@ -567,6 +605,7 @@ impl Shell {
     }
 
     fn redraw(&self) {
+        self.wants_all.set(true);
         // SAFETY: a window of ours.
         let _ = unsafe { InvalidateRect(Some(self.window()), None, false) };
     }

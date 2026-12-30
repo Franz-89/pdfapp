@@ -24,7 +24,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, BSTR, Interface};
+use windows::core::{BOOL, BSTR, Interface, PCWSTR, w};
 
 use crate::ears::{Ears, Handler};
 use crate::found::Found;
@@ -63,6 +63,24 @@ pub struct Desktop {
     _turn: MutexGuard<'static, ()>,
 }
 
+/// The program that runs the jobs of GitHub has its console on the desktop. When another window closes,
+/// Windows may bring it in front, and the keys would go to it.
+fn put_consoles_away() {
+    let mut last = None;
+    // SAFETY: only looks for a window and makes it small. A window that is gone is not found.
+    unsafe {
+        while let Ok(window) = FindWindowExW(
+            None,
+            last,
+            w!("CASCADIA_HOSTING_WINDOW_CLASS"),
+            PCWSTR::null(),
+        ) {
+            let _ = ShowWindow(window, SW_SHOWMINNOACTIVE);
+            last = Some(window);
+        }
+    }
+}
+
 impl Desktop {
     pub fn take() -> Desktop {
         static TURN: Mutex<()> = Mutex::new(());
@@ -75,6 +93,9 @@ impl Desktop {
             unsafe {
                 SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).unwrap()
             };
+            if std::env::var_os("GITHUB_ACTIONS").is_some() {
+                put_consoles_away();
+            }
         });
         let automation = unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
@@ -182,7 +203,7 @@ fn command(habits: &TempDir) -> Command {
 }
 
 /// Cargo does not say where the worker is. It is beside some folder with this test.
-fn worker() -> PathBuf {
+pub fn worker() -> PathBuf {
     let program = std::env::current_exe().unwrap();
     let mut folders = program.ancestors().skip(1);
     let worker = folders.find_map(|folder| {
@@ -685,6 +706,21 @@ impl App<'_> {
         send(&keys);
     }
 
+    /// Enter in a field that has been given a text.
+    pub fn press_enter_in(&self, id: &str) {
+        let field = self.by_id(id);
+        self.focus(&field);
+        self.wait_for_focus(id);
+        self.press(VK_RETURN);
+    }
+
+    /// Does something while a key is held down.
+    pub fn press_down(&self, which: VIRTUAL_KEY, does: impl FnOnce()) {
+        self.come_to_front();
+        let _held = HeldKey::press(which);
+        does();
+    }
+
     pub fn write(&self, text: &str) {
         self.come_to_front();
         send(&letters(text));
@@ -937,6 +973,18 @@ impl App<'_> {
         image.save(name);
     }
 
+    /// The same, when something was added to a document and is not wanted.
+    pub fn close_without_saving(self) {
+        self.ask_to_close();
+        self.use_it("dialog.discard");
+        self.wait_end();
+    }
+
+    /// How many times the window has found out that the button had gone up without a word.
+    pub fn lost_releases(&self) -> usize {
+        errors().matches("the release was lost").count()
+    }
+
     /// Closes the window as a person does: the program must end well.
     pub fn close(mut self) {
         unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
@@ -976,7 +1024,23 @@ impl Drop for App<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let status = self.process.try_wait();
-            println!("the app: {status:x?}\n{}", errors());
+            // SAFETY: a message that does nothing, and the state of a button.
+            let (answers, is_down) = unsafe {
+                let time = 2000;
+                let how = SMTO_ABORTIFHUNG;
+                let sent = SendMessageTimeoutW(
+                    self.window,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    how,
+                    time,
+                    None,
+                );
+                (sent.0 != 0, GetAsyncKeyState(VK_LBUTTON.0.into()) < 0)
+            };
+            println!("the app: {status:x?}, it answers: {answers}, the button is down: {is_down}");
+            println!("{}", errors());
         }
         // Only when the test has failed: after `close` there is nothing to stop.
         let _ = self.process.kill();

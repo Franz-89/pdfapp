@@ -48,11 +48,11 @@ enum Stage {
     Done,
 }
 
-fn milliseconds(time: Duration) -> f64 {
+pub(super) fn milliseconds(time: Duration) -> f64 {
     time.as_secs_f64() * 1e3
 }
 
-fn told(lines: &mut String, name: &str, mut times: Vec<f64>) {
+pub(super) fn told(lines: &mut String, name: &str, mut times: Vec<f64>) {
     times.sort_by(f64::total_cmp);
     if times.is_empty() {
         return;
@@ -127,6 +127,9 @@ impl Shell {
     }
 
     pub(super) fn next_frame(&self) {
+        if self.next_board_frame() {
+            return;
+        }
         let start = match self.measured.borrow().as_ref().map(|one| &one.stage) {
             Some(Stage::Waiting) => None,
             Some(Stage::Scrolling { start, .. }) => Some(*start),
