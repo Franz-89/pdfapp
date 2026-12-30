@@ -172,9 +172,17 @@ fn a_merge_that_fails_shows_which_file_is_to_blame() {
         ..outcome(&at("a.pdf"), &[])
     }));
     bench.finish(false);
-    assert_eq!(bench.desk.summary().unwrap().problems()[0].file, "b.pdf");
+    let why = error(ErrorCode::DamagedPdf);
+    let problems = bench.desk.summary().unwrap().problems();
+    let told: Vec<_> = problems
+        .iter()
+        .map(|problem| (problem.file.as_str(), &problem.message))
+        .collect();
+    assert_eq!(told, [("b.pdf", &why)]);
     assert_eq!(bench.names(), files);
     let views = files.map(|name| bench.desk.file(bench.id(name)).unwrap());
+    let captions = views.each_ref().map(|view| view.caption == why);
+    assert_eq!(captions, [false, true, false], "why, under its name");
     assert_eq!(views.map(|view| view.has_warning), [false, true, false]);
     // Going back, the mistake of before says nothing any more.
     bench.desk.go_back();

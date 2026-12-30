@@ -80,10 +80,32 @@ pub(crate) fn remove_abandoned(parent: &Path) {
         let is_ours = entry.file_name().to_string_lossy().starts_with(PREFIX);
         // Not a link: somebody else may have put it there.
         let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if is_ours && is_folder && is_abandoned(&entry.path()) {
+        if !is_ours || !is_folder {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        let is_abandoned = |folder: &Path| match process_in(&entry.file_name()) {
+            Some(process) => !is_running(process),
+            None => is_abandoned(folder),
+        };
+        if is_abandoned(&entry.path()) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// The Mac app once made these folders without a lock, with the number of its process in the name:
+/// `pdfapp-private-4321-6F1C…`. One of those may still be open beside this program.
+#[cfg(target_os = "macos")]
+fn process_in(name: &std::ffi::OsStr) -> Option<rustix::process::Pid> {
+    let (process, _) = name.to_str()?.strip_prefix(PREFIX)?.split_once('-')?;
+    rustix::process::Pid::from_raw(process.parse().ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn is_running(process: rustix::process::Pid) -> bool {
+    // Any other answer, such as that it belongs to somebody else, means that it is there.
+    rustix::process::test_kill_process(process) != Err(rustix::io::Errno::SRCH)
 }
 
 fn is_abandoned(folder: &Path) -> bool {
@@ -136,5 +158,41 @@ mod tests {
         assert!(!at("pdfapp-private-gone").exists());
         assert!(at("pdfapp-private-new").exists(), "it may be being made");
         assert!(at("other").exists());
+    }
+
+    /// They have no lock, and may be of a program that is still open.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folders_of_an_older_mac_app_are_removed_when_it_has_ended() {
+        let parent = tempfile::tempdir().unwrap();
+        let make = |process: u32, age: u64| {
+            let name = format!("pdfapp-private-{process}-6F1C2B3A-{age}");
+            let folder = parent.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            let made = std::time::SystemTime::now() - Duration::from_secs(age);
+            File::open(&folder).unwrap().set_modified(made).unwrap();
+            folder
+        };
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let (of_other, recent) = (make(other.id(), 9000), make(other.id(), 1));
+        let of_the_system = make(1, 9000);
+        // No process has a number this high.
+        let of_nobody = [make(99_999_999, 9000), make(99_999_999, 1)];
+        remove_abandoned(parent.path());
+        assert!(
+            of_other.exists() && recent.exists(),
+            "it may have a document open"
+        );
+        assert!(of_the_system.exists(), "somebody else's is there too");
+        assert!(of_nobody.iter().all(|folder| !folder.exists()));
+
+        other.kill().unwrap();
+        other.wait().unwrap();
+        remove_abandoned(parent.path());
+        assert!(!of_other.exists() && !recent.exists());
+        assert!(of_the_system.exists());
     }
 }

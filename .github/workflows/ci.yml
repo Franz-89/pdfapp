@@ -164,8 +164,8 @@ jobs:
         working-directory: macos/ffi
         run: |
           for target in '' '--target aarch64-apple-darwin' '--target x86_64-apple-darwin'; do
-            cargo clean $target -p pdfapp-core
-            cargo clean $target --release -p pdfapp-core
+            cargo clean $target -p pdfapp-core -p pdfapp-desk
+            cargo clean $target --release -p pdfapp-core -p pdfapp-desk
           done
 
       - id: pdfium-cache

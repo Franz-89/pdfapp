@@ -9,16 +9,17 @@ use std::time::Duration;
 use pdfapp_core::{Accepts, ToolSpec};
 
 use super::{Desk, Stage};
-use crate::catalogue::is_known;
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item};
 use crate::pages::{PageChooser, PageId, move_together, shifted};
-use crate::scan::files_in;
+use crate::scan::{Found, files_in, only_files};
 use crate::words::{counted, number};
 
 /// Some files given by the person, not on the desk yet.
 pub(super) struct Adding {
     paths: Vec<PathBuf>,
+    /// The app has already looked inside the folders.
+    has_only_files: bool,
     place: Place,
     is_given_up: Arc<AtomicBool>,
     /// It is taking long enough to say it.
@@ -45,12 +46,6 @@ enum Place {
     BeforePage(PageId),
 }
 
-impl Item {
-    pub(super) fn path_is_taken_by(&self, tool: &ToolSpec) -> bool {
-        tool.accepts.path(&self.path)
-    }
-}
-
 /// The pages on screen have their own undo: it never reaches the files under them.
 enum Undoes {
     Pages,
@@ -70,9 +65,9 @@ impl Desk {
         match self.tool {
             // Among the pages of a document there can be images too.
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
-                tool.accepts.path(path)
+                self.kinds().are_taken_by(tool, path)
             }
-            _ => is_known(path),
+            _ => self.kinds().have(path),
         }
     }
 
@@ -85,14 +80,16 @@ impl Desk {
                 .iter()
                 .any(|kind| extension.eq_ignore_ascii_case(kind))
         };
-        let may_be_a_folder = |path: &PathBuf| !is_known(path) && !is_other(path);
+        let kinds = self.kinds();
+        let may_be_a_folder = |path: &PathBuf| !kinds.have(path) && !is_other(path);
         self.can_add_files()
             && paths
                 .iter()
                 .any(|path| self.can_add(path) || may_be_a_folder(path))
     }
 
-    /// The kinds of file to offer in a dialog for adding files.
+    /// The kinds of file to offer in a dialog for adding files. With a
+    /// [`PhotoConverter`](crate::PhotoConverter) its photos are among the images.
     pub fn accepted_kinds(&self) -> Accepts {
         match self.tool {
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
@@ -106,10 +103,21 @@ impl Desk {
     }
 
     /// Adds some files at a position, or at the end: among the files, or among the pages when
-    /// they are on screen. Folders give the files inside them.
+    /// they are on screen. Folders give the files inside them, but not those of the folders that
+    /// are only linked there: these are told among what is left out.
     ///
     /// They appear later: looking whether they are folders already waits for the disk.
     pub fn add(&mut self, paths: Vec<PathBuf>, position: Option<usize>) {
+        self.add_all(paths, false, position);
+    }
+
+    /// Like [`add`](Self::add), for an app that looks inside the folders by itself. A folder still
+    /// among the files, such as one that is only linked, is not opened: it is left out, and told.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>, position: Option<usize>) {
+        self.add_all(paths, true, position);
+    }
+
+    fn add_all(&mut self, paths: Vec<PathBuf>, has_only_files: bool, position: Option<usize>) {
         if self.stage == Stage::Running || paths.is_empty() {
             return;
         }
@@ -131,6 +139,7 @@ impl Desk {
             .collect();
         self.adding.push_back(Adding {
             paths,
+            has_only_files,
             place,
             is_given_up: Arc::default(),
             is_slow: false,
@@ -147,6 +156,7 @@ impl Desk {
             return;
         };
         let paths = std::mem::take(&mut next.paths);
+        let has_only_files = next.has_only_files;
         let outbox = self.outbox.clone();
         let (is_given_up, this) = (next.is_given_up.clone(), next.is_given_up.clone());
         let is_first = move |desk: &Desk| {
@@ -158,7 +168,10 @@ impl Desk {
             paths.first().cloned().unwrap_or_default(),
             move || {
                 let is_over = || outbox.is_closed() || is_given_up.load(Ordering::Relaxed);
-                files_in(&paths, &is_over)
+                match has_only_files {
+                    true => only_files(paths, &is_over),
+                    false => files_in(&paths, &is_over),
+                }
             },
             move |desk, found| {
                 if !is_first(desk) {
@@ -205,7 +218,7 @@ impl Desk {
         self.changed(Changes::OPTIONS);
     }
 
-    fn insert(&mut self, paths: Vec<PathBuf>, place: Place) {
+    fn insert(&mut self, found: Found, place: Place) {
         if self.stage == Stage::Running {
             return;
         }
@@ -214,10 +227,10 @@ impl Desk {
                 Place::BeforePage(page) => Some(page),
                 _ => None,
             };
-            return self.insert_pages(paths, next);
+            return self.insert_pages(found, next);
         }
         if self.stage == Stage::Results {
-            self.start_over(&paths);
+            self.start_over(&found.files);
         }
 
         // The same file twice makes sense only when putting files together.
@@ -228,8 +241,8 @@ impl Desk {
             .collect();
         let mut accepted = Vec::new();
         let mut again: HashSet<PathBuf> = HashSet::new();
-        let mut refused = 0;
-        for path in paths {
+        let mut refused = found.left_out;
+        for path in found.files {
             if !self.can_add(&path) {
                 refused += 1;
             } else if allows_repeats || present.insert(path.clone()) {
@@ -275,7 +288,8 @@ impl Desk {
         self.leave_results();
         let before = std::mem::take(&mut self.files);
         self.start_afresh(&before);
-        let is_taken = |tool: &ToolSpec| paths.iter().any(|path| tool.accepts.path(path));
+        let kinds = self.kinds();
+        let is_taken = |tool: &ToolSpec| paths.iter().any(|path| kinds.are_taken_by(tool, path));
         if self.tool.is_some_and(is_taken) {
             self.stage = Stage::Options;
         } else {
@@ -459,7 +473,7 @@ impl Desk {
         let Some(mut next) = files else { return };
         // The tool may have been chosen after: it cannot get files it does not take.
         if let Some(tool) = self.tool {
-            next.retain(|id| self.items[id].path_is_taken_by(tool));
+            next.retain(|&id| self.is_taken_by(tool, id));
         }
         let present: HashSet<FileId> = self.files.iter().copied().collect();
         let returned = next.iter().filter(|id| !present.contains(id));

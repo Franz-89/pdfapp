@@ -9,6 +9,7 @@ use pdfapp_core::{
     Lang, Options, PdfError, ToolId,
 };
 
+use crate::photos::{PhotoConverter, readable};
 use crate::private::{PrivateFolder, remove_abandoned};
 
 /// What a desk asks of the engine. [`EngineService`] is the real one; tests put a false one in
@@ -34,6 +35,11 @@ pub trait Service: Send + Sync + 'static {
 
     /// Closes a file that was drawn: the engine keeps it open for a while.
     fn release(&self, path: &Path);
+
+    /// What reads the photos that the engine does not, if there is something.
+    fn photos(&self) -> Option<&dyn PhotoConverter> {
+        None
+    }
 }
 
 /// A job in progress. Letting it go does not stop it.
@@ -53,6 +59,7 @@ impl RunningJob for JobHandle {
 pub struct EngineService {
     worker: Option<PathBuf>,
     lang: Lang,
+    photos: Option<Box<dyn PhotoConverter>>,
     engine: Mutex<Option<Arc<Engine>>>,
 }
 
@@ -63,6 +70,7 @@ impl EngineService {
         EngineService {
             worker: None,
             lang,
+            photos: None,
             engine: Mutex::default(),
         }
     }
@@ -72,6 +80,14 @@ impl EngineService {
         EngineService {
             worker: Some(worker),
             ..Self::new(lang)
+        }
+    }
+
+    /// With the photos that the system of the computer reads.
+    pub fn with_photos(self, photos: impl PhotoConverter) -> EngineService {
+        EngineService {
+            photos: Some(Box::new(photos)),
+            ..self
         }
     }
 
@@ -134,6 +150,10 @@ impl Service for EngineService {
             engine.release(path);
         }
     }
+
+    fn photos(&self) -> Option<&dyn PhotoConverter> {
+        self.photos.as_deref()
+    }
 }
 
 /// A document with an image as its only page, as "merge" would make it, in a folder of its own.
@@ -143,10 +163,11 @@ pub(crate) fn page_of_image(
     image: &Path,
 ) -> Result<(PathBuf, PrivateFolder), PdfError> {
     let folder = PrivateFolder::new().map_err(|error| PdfError::writing(&error))?;
+    let readable = readable(service, image, folder.path())?;
     let (sender, events) = mpsc::channel();
     let job = JobSpec {
         tool: ToolId::ImagesToPdf,
-        inputs: vec![InputFile::new(image)],
+        inputs: vec![InputFile::new(readable)],
         options: Options::new(),
         dest: Some(folder.path().to_owned()),
     };

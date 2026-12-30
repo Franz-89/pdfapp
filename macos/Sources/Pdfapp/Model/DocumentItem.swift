@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 import PdfappCore
 
 /// A file on the desk of the window: one that was added, or a result.
@@ -97,18 +96,10 @@ final class DocumentItem {
 extension DocumentItem.State {
     /// How an image is, read by the system. Blocks.
     static func ofImage(at url: URL) -> DocumentItem.State {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Double,
-            let height = properties[kCGImagePropertyPixelHeight] as? Double
-        else {
+        guard let size = Photos.size(of: url) else {
             return .failed(
                 Failure(kind: .other, code: "damaged-image", message: text("error.damaged-image")))
         }
-        // From 5 to 8 the photo is lying on its side.
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        let isTurned = (5...8).contains(orientation)
-        return .image(
-            PageSize(width: Float(isTurned ? height : width), height: Float(isTurned ? width : height)))
+        return .image(size)
     }
 }
