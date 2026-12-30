@@ -10,12 +10,15 @@ publish.workspace = true
 
 [dependencies]
 pdfapp-core.workspace = true
+pdfapp-page.workspace = true
 qpdf.workspace = true
 stringprep.workspace = true
 unicode-normalization.workspace = true
 flate2.workspace = true
 jpeg-encoder.workspace = true
 png.workspace = true
+# Takes from a font only the letters that a document uses.
+subsetter = { version = "0.2", default-features = false }
 # The library under `qpdf`, for the text of its warnings (src/damage.rs).
 qpdf-sys = "0.4"
 # `thread_safe` only makes the library handle storable in a static: a worker has one thread.
@@ -30,6 +33,8 @@ mozjpeg-rs = "0.10"
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
+# Draws what the apps would, to compare it with the pages that were saved.
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 # Older protections, for documents that readers disagree on.
 qpdf = { workspace = true, features = ["legacy"] }
 tempfile.workspace = true

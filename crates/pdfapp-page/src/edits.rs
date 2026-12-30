@@ -7,6 +7,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::geometry::{Point, Quad};
+use crate::object;
 use crate::object::{
     Content, DrawnSignature, Highlight, ImageRef, Ink, Object, ObjectId, Placement, Shape,
     Signature, Stroke, TextBox,
@@ -240,7 +241,10 @@ pub enum EditsError {
     Json {
         line: usize,
         column: usize,
+        /// For developers.
         reason: String,
+        /// For who shows it in the language of the person.
+        problem: JsonProblem,
     },
     /// Written for another version of the format: the number found.
     Version(serde_json::Number),
@@ -261,17 +265,89 @@ pub enum EditsError {
     },
 }
 
+/// What is wrong in the JSON of a list. The names are those of the format, never what was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonProblem {
+    /// It is not JSON from there on.
+    Syntax,
+    Missing(String),
+    /// A field or a kind that does not exist: those that do.
+    Unknown(Vec<String>),
+    Twice(String),
+    /// A value of another kind.
+    NotANumber,
+    NotAWholeNumber,
+    NotAText,
+    NotAFlag,
+    NotAList,
+    /// An object with these fields.
+    NotAnObject(Vec<String>),
+    Page,
+    Image,
+    Color,
+    Placement,
+    /// Another value that cannot be there.
+    Value,
+}
+
+impl JsonProblem {
+    /// From the message of serde, which has no other form.
+    fn of(message: &str) -> JsonProblem {
+        let known = [
+            (object::PAGE_NUMBER, JsonProblem::Page),
+            (object::IMAGE_PLACE, JsonProblem::Image),
+            (object::COLOR_CODE, JsonProblem::Color),
+            (object::PLACEMENT_FIELDS, JsonProblem::Placement),
+        ];
+        if let Some((_, problem)) = known.into_iter().find(|(text, _)| *text == message) {
+            return problem;
+        }
+        let named = |text: &str, mark: char| -> Vec<String> {
+            text.split(mark)
+                .skip(1)
+                .step_by(2)
+                .map(Into::into)
+                .collect()
+        };
+        let first = |text| named(text, '`').into_iter().next().unwrap_or_default();
+        if message.starts_with("missing field ") {
+            return JsonProblem::Missing(first(message));
+        }
+        if message.starts_with("duplicate field ") {
+            return JsonProblem::Twice(first(message));
+        }
+        let expected = message
+            .rsplit_once(", expected ")
+            .map(|(_, expected)| expected);
+        let is_about = |start: &str| message.starts_with(start);
+        match expected {
+            Some(expected) if is_about("unknown ") => JsonProblem::Unknown(named(expected, '`')),
+            Some(expected) if is_about("invalid ") => match expected {
+                "f32" | "f64" => JsonProblem::NotANumber,
+                "u8" | "u32" | "u64" | "usize" => JsonProblem::NotAWholeNumber,
+                "a string" => JsonProblem::NotAText,
+                "a boolean" => JsonProblem::NotAFlag,
+                "a sequence" => JsonProblem::NotAList,
+                _ if expected.contains('"') => JsonProblem::NotAnObject(named(expected, '"')),
+                _ => JsonProblem::Value,
+            },
+            _ if is_about("invalid type") || is_about("invalid value") => JsonProblem::Value,
+            _ => JsonProblem::Syntax,
+        }
+    }
+}
+
 impl EditsError {
     fn json(error: serde_json::Error) -> EditsError {
         let (line, column) = (error.line(), error.column());
         let reason = error.to_string();
         let position = format!(" at line {line} column {column}");
         let reason = reason.strip_suffix(&position).unwrap_or(&reason);
-        let reason = without_typed_text(reason);
         EditsError::Json {
             line,
             column,
-            reason,
+            reason: without_typed_text(reason),
+            problem: JsonProblem::of(reason),
         }
     }
 }
@@ -300,6 +376,7 @@ impl fmt::Display for EditsError {
                 line,
                 column,
                 reason,
+                ..
             } => write!(f, "line {line}, column {column}: {reason}"),
             EditsError::Version(found) => write!(
                 f,

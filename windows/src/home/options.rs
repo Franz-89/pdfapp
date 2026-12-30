@@ -178,7 +178,10 @@ impl Home {
                 let line = Node::line(vec![entrance(described(field)), eye]).spacing(4.0);
                 rows.extend([label, line.width(Length::Fill)]);
             }
-            OptionKind::Text | OptionKind::PageRange { .. } | OptionKind::PageList => {
+            OptionKind::Text
+            | OptionKind::PageRange { .. }
+            | OptionKind::PageList
+            | OptionKind::Edits => {
                 let field = Node::edit(id.clone(), option.label, text)
                     .hint(option.placeholder.unwrap_or_default());
                 rows.extend([label, entrance(described(field))]);

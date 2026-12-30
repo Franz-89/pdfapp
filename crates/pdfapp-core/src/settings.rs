@@ -16,7 +16,7 @@ use crate::catalog::{OptionKind, ToolId};
 use crate::options::{OptionValue, Options};
 use crate::protocol::wire;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     /// The folder for the results. `None` puts them next to each original.
     pub destination: Option<PathBuf>,
@@ -177,7 +177,7 @@ fn to_json(value: &OptionValue) -> Option<Value> {
         OptionValue::Int(number) => Some((*number).into()),
         OptionValue::Bool(flag) => Some((*flag).into()),
         // `remember` never keeps these.
-        OptionValue::Password(_) | OptionValue::Pages(_) => None,
+        OptionValue::Password(_) | OptionValue::Pages(_) | OptionValue::Edits(_) => None,
     }
 }
 

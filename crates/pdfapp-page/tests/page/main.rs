@@ -5,6 +5,7 @@ mod hostile;
 mod looks;
 mod pictures;
 mod pointer;
+mod raster;
 mod text;
 
 use pdfapp_page::{Content, Object, ObjectId, PageKey, Placement, Rect};

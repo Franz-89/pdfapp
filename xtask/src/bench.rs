@@ -9,12 +9,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::{
-    Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Options,
-    ToolId,
+    EditList, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang,
+    Options, ToolId,
 };
+use pdfapp_page::ObjectId;
 
 use crate::inputs::{self, Inputs};
-use crate::{NOT_YET, corpus, worker};
+use crate::{NOT_YET, corpus, edited, worker};
 
 const USAGE: &str = "Usage: cargo xtask bench [--runs <n>] [--save <file>] [--baseline <file>]";
 
@@ -68,7 +69,7 @@ struct Measure {
     target_ms: f64,
 }
 
-const MEASURES: [Measure; 3] = [
+const MEASURES: [Measure; 4] = [
     Measure {
         key: "first-page",
         name: "first page of 100, with worker start",
@@ -83,6 +84,11 @@ const MEASURES: [Measure; 3] = [
         key: "compress",
         name: "compress 100 scanned pages",
         target_ms: 5000.0,
+    },
+    Measure {
+        key: "edit",
+        name: "write 20 objects on each of 100 pages",
+        target_ms: 1000.0,
     },
 ];
 
@@ -193,6 +199,33 @@ fn compress(program: &Path, inputs: &Inputs, beside: &Path) -> Result<Duration, 
     Ok(took)
 }
 
+fn edit(program: &Path, inputs: &Inputs, beside: &Path) -> Result<Duration, Failure> {
+    const ON_EACH: usize = 20;
+    let broken = |e: pdfapp_core::PdfError| Failure::Broken(format!("{e:?}"));
+    let info = engine(program)?
+        .inspect(&InputFile::new(&inputs.text))
+        .map_err(broken)?;
+    let mut objects = Vec::new();
+    for (page, &size) in (0..).zip(&info.pages) {
+        let some = edited::objects(page, size);
+        objects.extend(some.into_iter().cycle().take(ON_EACH));
+    }
+    for (object, id) in objects.iter_mut().zip(1..) {
+        object.id = ObjectId(id);
+    }
+    let (took, outcome, _dest) = job(
+        program,
+        ToolId::Edit,
+        std::slice::from_ref(&inputs.text),
+        Options::new().with("edits", EditList::new(objects)),
+        beside,
+    )?;
+    if outcome.bytes_after <= outcome.bytes_before {
+        return Err(Failure::Broken("nothing was added".into()));
+    }
+    Ok(took)
+}
+
 fn megabytes(bytes: u64) -> f64 {
     bytes as f64 / 1_000_000.0
 }
@@ -276,6 +309,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         let once = || match measure.key {
             "first-page" => first_page(&program, &inputs),
             "merge" => merge(&program, &inputs, &beside),
+            "edit" => edit(&program, &inputs, &beside),
             _ => compress(&program, &inputs, &beside),
         };
         let times: Result<Vec<Duration>, Failure> = (0..settings.runs).map(|_| once()).collect();
