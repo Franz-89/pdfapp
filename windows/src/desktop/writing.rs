@@ -34,6 +34,8 @@ pub struct Told {
     selection: Range<usize>,
     /// Where the caret is in the window, in pixels.
     caret: Option<RECT>,
+    /// Whether the input methods are on. `None` before anything was said: Windows has them on.
+    takes_input: Option<bool>,
     /// The caret of Windows is there, which nobody sees.
     has_caret: bool,
     /// The first half of a letter that takes two units.
@@ -170,8 +172,9 @@ impl Shell {
             self.app.borrow_mut().input_has_finished();
             self.is_finishing.set(false);
         }
-        let was = self.told_text.borrow().of.clone();
-        if was.is_some() != now.of.is_some() {
+        let takes = Some(now.of.is_some());
+        let had = std::mem::replace(&mut self.told_text.borrow_mut().takes_input, takes);
+        if had != takes {
             self.take_input_methods(now.of.is_some());
         }
         self.follow_caret(&now);
@@ -270,12 +273,28 @@ impl Shell {
             return;
         };
         if before != Some(caret) {
+            // One that the person has made wide goes beyond what has changed in the text.
+            for caret in before.into_iter().chain([caret]) {
+                let scale = self.scale();
+                let units = |pixels: i32| pixels as f32 / scale;
+                let width = units(caret.right - caret.left).max(self.wide_caret());
+                self.invalidate(
+                    rect(
+                        units(caret.left),
+                        units(caret.top),
+                        width,
+                        units(caret.bottom - caret.top),
+                    )
+                    .inset(-2.0),
+                );
+            }
             let height = caret.bottom - caret.top;
             let is_other = before.is_none_or(|before| before.bottom - before.top != height);
             // SAFETY: about the caret of our window, and its input method.
             unsafe {
                 if !had_caret || is_other {
-                    let _ = CreateCaret(self.window(), None, 1, height);
+                    let width = self.caret_width.get() as i32;
+                    let _ = CreateCaret(self.window(), None, width, height);
                 }
                 let _ = SetCaretPos(caret.left, caret.top);
             }
@@ -315,6 +334,11 @@ impl Shell {
         }
     }
 
+    /// How wide the caret is, in the units of the window: at least as the lines of the window are.
+    pub(super) fn wide_caret(&self) -> f32 {
+        (self.caret_width.get() as f32 / self.scale()).max(1.0)
+    }
+
     pub(super) fn blink(&self) {
         self.is_caret_seen.set(!self.is_caret_seen.get());
         let place = {
@@ -326,13 +350,14 @@ impl Shell {
                 _ => None,
             });
             caret.zip(view.board_place()).map(|(caret, board)| {
-                let caret = from_page(caret).inset(-2.0);
+                let caret = from_page(caret);
                 rect(
                     caret.x + board.x,
                     caret.y + board.y,
-                    caret.width,
+                    caret.width.max(self.wide_caret()),
                     caret.height,
                 )
+                .inset(-2.0)
             })
         };
         if let Some(place) = place {

@@ -1209,3 +1209,30 @@ fn how_to_save_is_among_the_keys_of_a_document() {
     let mut window = Window::new(&["a.pdf"]);
     assert!(!keys(&mut window).contains(&"Ctrl+S".to_owned()));
 }
+
+/// Another program can have the clipboard, for as long as it likes.
+#[test]
+fn what_cannot_be_copied_is_not_removed() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    let cannot = text("app.editor.cannot-copy");
+    window.is_clipboard_held = true;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert_eq!(window.objects().len(), 1);
+    assert_eq!(window.name("desk.toast"), cannot);
+    window.is_clipboard_held = false;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert!(window.objects().is_empty() && window.copied.is_some());
+
+    // The same with a part of a text.
+    window.write_on_page("Mario");
+    window.on_board(editor::Key::Character('a'), CTRL);
+    window.is_clipboard_held = true;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert_eq!(window.written(), "Mario");
+    window.on_board(editor::Key::Character('c'), CTRL);
+    assert_eq!(window.name("desk.toast"), cannot);
+    window.is_clipboard_held = false;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert_eq!(window.written(), "");
+}

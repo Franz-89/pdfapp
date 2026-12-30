@@ -2,7 +2,7 @@
 //! from another program.
 
 use pdfapp_core::{Lang, texts};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -10,7 +10,9 @@ use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SendMessageW, WM_APP, WM_INPUTLANGCHANGEREQUEST,
+    PostMessageW, SPI_GETCARETWIDTH, SPI_SETCARETWIDTH, SPIF_SENDCHANGE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW, WM_APP,
+    WM_INPUTLANGCHANGEREQUEST,
 };
 use windows::core::{PCWSTR, w};
 
@@ -203,6 +205,9 @@ fn a_word_composed_in_japanese() {
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
     let app = editing(&desktop, &file);
+    // Until a text is written the keys are shortcuts, and no input method may keep them.
+    let opens = || unsafe { SendMessageW(app.window, WM_APP + 6, None, None) }.0 != 0;
+    assert!(!opens(), "an input method is on before any text");
     let field = begin(&app);
     // The app itself opens it: from another program it stays closed.
     let has_opened = unsafe { SendMessageW(app.window, WM_APP + 6, None, None) };
@@ -418,4 +423,122 @@ fn writing_quickly_again_and_again() {
         println!("written {time}");
     }
     app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn nothing_is_lost_while_another_program_has_the_clipboard() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let field = begin(&app);
+    app.write("Mario");
+    wait_written(&field, "Mario");
+    app.press(VK_ESCAPE);
+    let held = Clipboard::open();
+    app.press_with(&CTRL, VK_X);
+    app.wait_name("desk.toast", text("app.editor.cannot-copy"));
+    assert_eq!(objects(&app).len(), 1, "it is still on the page");
+    drop(held);
+    app.press_with(&CTRL, VK_X);
+    wait_objects(&app, 0);
+    app.press_with(&CTRL, VK_V);
+    let back = wait_objects(&app, 1).remove(0);
+    assert!(back.name().contains("Mario"), "{}", back.name());
+    app.close_without_saving();
+}
+
+/// Who uses only the keyboard begins to write at once, also with a space or a new line.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_first_keys_of_a_text_are_in_it() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    for first in [VK_SPACE, VK_RETURN] {
+        let app = editing(&desktop, &file);
+        app.use_it("editor.tool.text");
+        app.focus(&app.by_id("property.do.Insert"));
+        app.wait_for_focus("property.do.Insert");
+        app.press(VK_RETURN);
+        let field = wait("the text with the keyboard", || {
+            app.focused()
+                .filter(|found| found.id().starts_with("editor.object."))
+        });
+        app.press(first);
+        app.press(VK_A);
+        let expected = if first == VK_SPACE { " a" } else { "\na" };
+        wait_written(&field, expected);
+        app.close_without_saving();
+    }
+}
+
+/// How wide the caret is in all of Windows, until the end of the test.
+struct CaretWidth(u32);
+
+impl CaretWidth {
+    fn set(width: u32) -> CaretWidth {
+        let mut before = 1_u32;
+        let place = Some((&raw mut before).cast());
+        let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+        unsafe { SystemParametersInfoW(SPI_GETCARETWIDTH, 0, place, flags) }.unwrap();
+        CaretWidth::put(width);
+        CaretWidth(before)
+    }
+
+    fn put(width: u32) {
+        let value = Some(std::ptr::without_provenance_mut(width as usize));
+        unsafe { SystemParametersInfoW(SPI_SETCARETWIDTH, 0, value, SPIF_SENDCHANGE) }.unwrap();
+    }
+}
+
+impl Drop for CaretWidth {
+    fn drop(&mut self) {
+        CaretWidth::put(self.0);
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_caret_is_as_wide_as_the_person_wants() {
+    const WIDE: i32 = 9;
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    // The longest line of ink across the middle of the text.
+    let widest = |place: RECT| {
+        let (image, corner) = (app.client(), app.corner());
+        let y = (place.top + place.bottom) / 2 - corner.1;
+        let inks = (place.left..place.right).map(|x| image.at(x - corner.0, y).red < 60);
+        let (mut now, mut most) = (0, 0);
+        for is_ink in inks {
+            now = if is_ink { now + 1 } else { 0 };
+            most = most.max(now);
+        }
+        most
+    };
+    let field = begin(&app);
+    app.write("i");
+    wait_written(&field, "i");
+    let place = field.place();
+    let before = widest(place);
+    assert!(before < WIDE - 2, "as thin as always, and not {before}");
+    // Also while the text is being written.
+    let _wide = CaretWidth::set(WIDE as u32);
+    wait("a wide caret", || {
+        ((WIDE - 1)..=(WIDE + 1))
+            .contains(&widest(place))
+            .then_some(())
+    });
+    // Moved, it leaves nothing behind.
+    app.press(VK_HOME);
+    app.press(VK_END);
+    app.write("i");
+    wait_written(&field, "ii");
+    wait("one caret", || (widest(place) <= WIDE + 2).then_some(()));
+    app.close_without_saving();
 }

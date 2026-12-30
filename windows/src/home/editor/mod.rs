@@ -297,16 +297,23 @@ impl Home {
             Answer::Ignored | Answer::Done => {}
             Answer::Copy | Answer::Cut => {
                 if let Some(copied) = self.edit(copied).flatten() {
-                    self.tasks.push(Task::Copy(copied));
-                    if answer == Answer::Cut {
-                        self.edit(Editor::cut);
-                    }
+                    let cuts = answer == Answer::Cut;
+                    self.tasks.push(Task::Copy { copied, cuts });
                 }
             }
             Answer::Paste => {
                 let only_text = self.desk.editor().is_some_and(Editor::is_writing);
                 self.tasks.push(Task::Paste { only_text });
             }
+        }
+    }
+
+    /// What was to be cut is removed only when it is in the clipboard, which another program may hold.
+    pub(super) fn copied(&mut self, cuts: bool, is_done: bool) {
+        if !is_done {
+            self.say(self.text("app.editor.cannot-copy").to_owned());
+        } else if cuts {
+            self.edit(Editor::cut);
         }
     }
 

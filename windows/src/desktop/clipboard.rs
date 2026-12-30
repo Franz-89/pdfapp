@@ -38,7 +38,7 @@ struct Open;
 impl Open {
     /// Another program can have it for a moment.
     fn of(shell: &Shell) -> Option<Open> {
-        const TIMES: usize = 10;
+        const TIMES: usize = 20;
         for _ in 0..TIMES {
             // SAFETY: a window of ours.
             if unsafe { OpenClipboard(Some(shell.window())) }.is_ok() {
@@ -117,9 +117,10 @@ fn text_of(bytes: &[u8]) -> String {
 }
 
 impl Shell {
-    pub(super) fn copy(&self, copied: Copied) {
+    /// Returns whether all of it is there now: what is cut may be removed only then.
+    pub(super) fn copy(&self, copied: Copied) -> bool {
         let Some(_open) = Open::of(self) else {
-            return;
+            return false;
         };
         let text: Vec<u8> = copied
             .text
@@ -134,7 +135,7 @@ impl Shell {
         // empty now.
         unsafe {
             if EmptyClipboard().is_err() {
-                return;
+                return false;
             }
             // Without the data: they are asked for later.
             if has_objects {
@@ -145,10 +146,9 @@ impl Shell {
                 let _ = SetClipboardData(IMAGE, None);
             }
         }
-        if has_text {
-            let _ = put(TEXT, &text);
-        }
+        let is_there = !has_text || put(TEXT, &text).is_ok();
         self.copied.replace(Some(copied));
+        is_there
     }
 
     /// Somebody wants what was copied, in a format in which it is not there yet. The clipboard is open.
@@ -221,9 +221,9 @@ impl Shell {
             if let Some(bytes) = has(IMAGE).then(|| take(IMAGE)).flatten() {
                 let inbox = self.inbox.clone();
                 std::thread::spawn(move || {
-                    if let Some(image) = png_of(&bytes) {
-                        inbox.send(Event::Pasted(Pasted::Image(image)));
-                    }
+                    // Without a byte it is not an image, and the person is told.
+                    let image = png_of(&bytes).unwrap_or_default();
+                    inbox.send(Event::Pasted(Pasted::Image(image)));
                 });
                 return;
             }
@@ -307,44 +307,120 @@ fn dib_of(picture: &Picture) -> Vec<u8> {
     bytes
 }
 
-/// Where the pixels start in an image of the clipboard, after its header and its colours.
-fn start_of_pixels(header: &BITMAPINFOHEADER) -> usize {
-    const OLD_HEADER: u32 = size_of::<BITMAPINFOHEADER>() as u32;
-    let colors = match (header.biClrUsed, header.biBitCount) {
-        (0, bits @ 1..=8) => 1 << bits,
-        (used, _) => used as usize,
-    };
-    // The newer headers have the masks inside.
-    let has_masks = header.biSize == OLD_HEADER && header.biCompression == BI_BITFIELDS.0;
-    let masks = if has_masks { 12 } else { 0 };
-    header.biSize as usize + masks + colors * 4
+/// What is known of an image of the clipboard, every number of which was checked against its bytes.
+struct Dib<'a> {
+    width: i32,
+    /// Below zero when the first row is that above.
+    height: i32,
+    bits: u16,
+    /// Where each colour is in a pixel, when it is said.
+    masks: Option<[u32; 3]>,
+    /// Blue, green, red and nothing, for the images that have few.
+    colors: Vec<[u8; 4]>,
+    /// All the rows, and no byte more.
+    pixels: &'a [u8],
 }
 
-/// An image of the clipboard as a PNG. Windows itself reads it, whatever it is made of.
-fn png_of(dib: &[u8]) -> Option<Vec<u8>> {
-    /// More pixels than any screen or camera has.
-    const MOST: i64 = 200_000_000;
-    if dib.len() < size_of::<BITMAPINFOHEADER>() {
-        return None;
+impl Dib<'_> {
+    /// `None` when it is not one, when a byte is missing, and for those that are packed: nobody can say
+    /// how much is read of those, and no program puts them there today.
+    fn read(bytes: &[u8]) -> Option<Dib<'_>> {
+        /// More pixels than any screen or camera has.
+        const MOST: u64 = 200_000_000;
+        // The one of always, and those that begin with the same numbers. The oldest one of all has
+        // others in their places.
+        const HEADERS: [u32; 5] = [40, 52, 56, 108, 124];
+        let word = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+        let half = |at: usize| Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+        let size = word(0).filter(|size| HEADERS.contains(size))?;
+        let (width, height) = (word(4)? as i32, word(8)? as i32);
+        let (bits, how, used) = (half(14)?, word(16)?, word(32)?);
+        let rows = height.unsigned_abs();
+        let is_real = width > 0 && height != 0 && height != i32::MIN;
+        if !is_real || u64::from(width.unsigned_abs()) * u64::from(rows) > MOST {
+            return None;
+        }
+        let has_masks = how == BI_BITFIELDS.0;
+        let is_known = match bits {
+            1 | 4 | 8 | 24 => how == BI_RGB.0,
+            16 | 32 => how == BI_RGB.0 || has_masks,
+            _ => false,
+        };
+        if !is_known {
+            return None;
+        }
+        let mut start = size as usize;
+        // They are after the oldest of the headers, and in the same place inside the others.
+        let masks = match has_masks {
+            true => Some([word(40)?, word(44)?, word(48)?]),
+            false => None,
+        };
+        if has_masks && size == 40 {
+            start += 12;
+        }
+        let most = if bits <= 8 { 1 << bits } else { 256 };
+        let count = if bits <= 8 && used == 0 { most } else { used };
+        if count > most {
+            return None;
+        }
+        let table = bytes.get(start..)?.get(..count as usize * 4)?;
+        let colors = table.as_chunks::<4>().0.to_vec();
+        start += table.len();
+        let row = (width as usize * usize::from(bits)).div_ceil(32) * 4;
+        let pixels = bytes.get(start..)?.get(..row * rows as usize)?;
+        Some(Dib {
+            width,
+            height,
+            bits,
+            masks,
+            colors,
+            pixels,
+        })
     }
-    // SAFETY: there are enough bytes, and any numbers are good. They may not be aligned.
-    let known = unsafe { dib.as_ptr().cast::<BITMAPINFOHEADER>().read_unaligned() };
-    let (width, height) = (known.biWidth, known.biHeight.checked_abs()?);
-    let start = start_of_pixels(&known);
-    let is_real = width > 0 && height > 0 && i64::from(width) * i64::from(height) <= MOST;
-    let row = (width as usize).checked_mul(usize::from(known.biBitCount))?;
-    let row = row.div_ceil(32) * 4;
-    let is_packed = known.biCompression != BI_RGB.0 && known.biCompression != BI_BITFIELDS.0;
-    let is_whole = is_packed || dib.len() >= start.checked_add(row * height as usize)?;
-    if !is_real || !is_whole || start > dib.len() {
-        return None;
+}
+
+/// What Windows is told of an image: made here, and never what another program has written.
+#[repr(C)]
+struct Known {
+    header: BITMAPINFOHEADER,
+    /// Colours, or the three masks. There is room for all that a header can speak of.
+    table: [[u8; 4]; 256],
+}
+
+impl Known {
+    fn of(dib: &Dib) -> Known {
+        let mut known = Known {
+            header: header(dib.width, dib.height),
+            table: [[0; 4]; 256],
+        };
+        known.header.biBitCount = dib.bits;
+        if let Some(masks) = dib.masks {
+            known.header.biCompression = BI_BITFIELDS.0;
+            for (place, mask) in known.table.iter_mut().zip(masks) {
+                *place = mask.to_le_bytes();
+            }
+        } else if dib.bits <= 8 {
+            // Those that are not said are black: a pixel can name any of them.
+            for (place, color) in known.table.iter_mut().zip(&dib.colors) {
+                *place = *color;
+            }
+        }
+        known
     }
+}
+
+/// An image of the clipboard as a PNG. Windows reads the pixels, however they are made.
+fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
+    let dib = Dib::read(bytes)?;
+    let known = Known::of(&dib);
+    let (width, height) = (dib.width, dib.height.abs());
     let info = BITMAPINFO {
         bmiHeader: header(width, -height),
         ..Default::default()
     };
-    // SAFETY: the pixels that are read are all there, checked above, and those that are written have
-    // the size that is asked for. What is made is deleted.
+    // SAFETY: the header is ours, and its table has room for every colour. The pixels are all the rows
+    // that it speaks of, checked in `Dib::read`. Those that are written have the size that is asked for.
+    // What is made is deleted.
     let mut pixels = unsafe {
         let context = CreateCompatibleDC(None);
         let mut place = std::ptr::null_mut();
@@ -364,8 +440,8 @@ fn png_of(dib: &[u8]) -> Option<Vec<u8>> {
             0,
             width,
             height,
-            Some(dib[start..].as_ptr().cast()),
-            dib.as_ptr().cast(),
+            Some(dib.pixels.as_ptr().cast()),
+            (&raw const known).cast(),
             DIB_RGB_COLORS,
             SRCCOPY,
         );
@@ -389,6 +465,10 @@ fn png_of(dib: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
+    };
+
     use super::*;
 
     /// Two pixels wide and three high, from below: a red one in the corner.
@@ -432,6 +512,186 @@ mod tests {
             assert_eq!(pixels[4..8], [30, 20, 10, 255], "{bits}");
             assert_eq!(pixels.len(), 2 * 3 * 4);
         }
+    }
+
+    /// The same image with another header, whose numbers are where they are always.
+    fn with(bytes: &[u8], at: usize, number: u32) -> Vec<u8> {
+        let mut other = bytes.to_vec();
+        other[at..at + 4].copy_from_slice(&number.to_le_bytes());
+        other
+    }
+
+    #[test]
+    fn an_image_with_few_colors_and_one_with_masks() {
+        // Two pixels of eight bits: the second colour and the first.
+        let mut few = with(&sample(32)[..40], 8, 1);
+        few[14..16].copy_from_slice(&8_u16.to_le_bytes());
+        few[32..36].copy_from_slice(&2_u32.to_le_bytes());
+        few.extend([10, 20, 30, 0, 0, 0, 255, 0]);
+        few.extend([1, 0, 0, 0]);
+        let pixels = read(&png_of(&few).unwrap());
+        assert_eq!(pixels, [255, 0, 0, 255, 30, 20, 10, 255]);
+        // A pixel that names a colour that is not said is black, and nothing else is read.
+        let last = few.len() - 4;
+        few[last] = 200;
+        assert_eq!(read(&png_of(&few).unwrap())[..4], [0, 0, 0, 255]);
+
+        // Red and blue change places.
+        let whole = with(&sample(32), 16, BI_BITFIELDS.0);
+        let masks = [0xFF_u32, 0xFF00, 0xFF_0000].map(u32::to_le_bytes);
+        let masked = [&whole[..40], masks.as_flattened(), &whole[40..]].concat();
+        assert_eq!(read(&png_of(&masked).unwrap())[..4], [0, 0, 255, 255]);
+        assert!(png_of(&masked[..masked.len() - 1]).is_none());
+    }
+
+    /// What another program writes there is not to be believed.
+    #[test]
+    fn no_header_makes_windows_read_what_is_not_there() {
+        let whole = sample(32);
+        assert!(png_of(&whole).is_some());
+        // Packed, with more bytes than there are.
+        for how in [1, 2, 4, 5, 6, u32::MAX] {
+            let packed = with(&with(&whole, 16, how), 20, 1 << 30);
+            assert!(png_of(&packed).is_none(), "{how}");
+        }
+        // Headers of other sizes, of which the oldest has its numbers elsewhere.
+        for size in [0, 12, 16, 39, 41, 64, 125, u32::MAX] {
+            assert!(png_of(&with(&whole, 0, size)).is_none(), "{size}");
+        }
+        // A newer one, which is not all there.
+        assert!(png_of(&with(&whole, 0, 124)).is_none());
+        for used in [257, 1 << 20, u32::MAX] {
+            assert!(png_of(&with(&whole, 32, used)).is_none(), "{used}");
+        }
+        for bits in [0_u16, 2, 5, 8, 12, 48, 64, u16::MAX] {
+            let mut other = whole.clone();
+            other[14..16].copy_from_slice(&bits.to_le_bytes());
+            assert!(png_of(&other).is_none(), "{bits}");
+        }
+        // The size that is said of the pixels is not used.
+        assert!(png_of(&with(&whole, 20, u32::MAX)).is_some());
+    }
+
+    /// Some bytes just before memory that nobody can touch: to read one more ends the program.
+    struct Guarded(*mut u8, usize);
+
+    impl Guarded {
+        const PAGE: usize = 4096;
+
+        fn new() -> Guarded {
+            // SAFETY: new memory, of which the second half is closed.
+            unsafe {
+                let place = VirtualAlloc(None, 2 * Self::PAGE, MEM_COMMIT, PAGE_READWRITE);
+                let mut before = PAGE_READWRITE;
+                let closed = place.byte_add(Self::PAGE);
+                VirtualProtect(closed, Self::PAGE, PAGE_NOACCESS, &mut before).unwrap();
+                Guarded(place.cast(), 0)
+            }
+        }
+
+        fn holds(&mut self, bytes: &[u8]) -> &[u8] {
+            assert!(bytes.len() <= Self::PAGE);
+            self.1 = bytes.len();
+            // SAFETY: up to the end of the half that can be used.
+            unsafe {
+                let place = self.0.add(Self::PAGE - bytes.len());
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), place, bytes.len());
+                std::slice::from_raw_parts(place, bytes.len())
+            }
+        }
+    }
+
+    /// Whatever another program writes in a header, Windows reads only what is there: headers of every
+    /// size and kind, few and many colours, rows from above and from below, and bytes that are missing.
+    #[test]
+    fn whatever_the_header_says_only_what_is_there_is_read() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |most: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % most
+        };
+        let mut guarded = Guarded::new();
+        let (mut images, mut kinds) = (0, std::collections::BTreeSet::new());
+        for _ in 0..60_000 {
+            let bits = [0, 1, 4, 8, 16, 24, 32, 12, 64][next(9) as usize] as u16;
+            let how = next(8) as u32;
+            // Most of the times one of those that exist.
+            let size = match next(3) {
+                0 => 12 + next(113) as u32,
+                _ => [12, 40, 52, 56, 64, 108, 124][next(7) as usize],
+            };
+            let (width, height) = (next(9) as i32, next(17) as i32 - 8);
+            let used = match next(4) {
+                0 => 0,
+                1 => next(1 << 32) as u32,
+                _ => next(258) as u32,
+            };
+            let mut bytes: Vec<u8> = (0..size.max(40)).map(|_| next(256) as u8).collect();
+            let mut write = |at: usize, value: &[u8]| {
+                bytes[at..at + value.len()].copy_from_slice(value);
+            };
+            write(0, &size.to_le_bytes());
+            write(4, &width.to_le_bytes());
+            write(8, &height.to_le_bytes());
+            write(14, &bits.to_le_bytes());
+            write(16, &how.to_le_bytes());
+            write(20, &(next(1 << 32) as u32).to_le_bytes());
+            write(32, &used.to_le_bytes());
+            // As many as an image like this has, or a few less or more.
+            let row = (width.unsigned_abs() as usize * usize::from(bits)).div_ceil(32) * 4;
+            let table = if bits <= 8 && used == 0 {
+                1 << bits
+            } else {
+                used.min(256) as usize
+            };
+            let masks = if how == 3 && size == 40 { 12 } else { 0 };
+            let rest = masks + table * 4 + row * height.unsigned_abs() as usize;
+            let rest = match next(3) {
+                0 => rest.saturating_sub(next(5) as usize),
+                1 => rest,
+                _ => rest + next(5) as usize,
+            };
+            bytes.extend((0..rest).map(|_| next(256) as u8));
+            // Windows does not take any masks: these are the usual ones, at the end of the oldest header.
+            if how == 3 && bytes.len() >= 52 {
+                let masks = match bits {
+                    16 => [0xF800_u32, 0x07E0, 0x001F],
+                    _ => [0xFF_0000, 0xFF00, 0xFF],
+                };
+                let masks = masks.map(u32::to_le_bytes);
+                bytes[40..52].copy_from_slice(masks.as_flattened());
+            }
+            let held = guarded.holds(&bytes);
+            if let Some(dib) = Dib::read(held) {
+                let end = dib.pixels.as_ptr_range().end;
+                assert!(end <= held.as_ptr_range().end);
+                assert_eq!(dib.pixels.len(), row * height.unsigned_abs() as usize);
+            }
+            if png_of(held).is_some() {
+                images += 1;
+                kinds.insert((bits, how, height < 0));
+            }
+        }
+        // Or it would say nothing.
+        assert!(images > 500, "only {images} were images");
+        let wanted = [1, 4, 8, 24].map(|bits| (bits, 0));
+        let wanted = wanted
+            .into_iter()
+            .chain([(16, 0), (16, 3), (32, 0), (32, 3)]);
+        for (bits, how) in wanted {
+            for from_above in [false, true] {
+                assert!(
+                    kinds.contains(&(bits, how, from_above)),
+                    "{bits} {how} {from_above}"
+                );
+            }
+        }
+        assert!(
+            kinds.iter().all(|(_, how, _)| [0, 3].contains(how)),
+            "{kinds:?}"
+        );
     }
 
     #[test]

@@ -60,8 +60,11 @@ impl Shell {
         // The keyboard has just come here by itself: who presses Enter twice on a button does not
         // want anything here.
         let is_sudden = self.view.borrow().is_sudden();
-        // With Alt it is for the menu of the window.
-        if is_sudden && !held().alt && matches!(key, Key::Enter | Key::Character(' ')) {
+        // With Alt it is for the menu of the window. In a text that has just begun they are letters like
+        // the others: only a key that is still down from before is not.
+        let is_for_text = self.is_writing() && !is_repeated;
+        let is_too_soon = is_sudden && !held().alt && !is_for_text;
+        if is_too_soon && matches!(key, Key::Enter | Key::Character(' ')) {
             return true;
         }
         if key == Key::Escape && is_repeated {
