@@ -285,6 +285,7 @@ impl Window {
             .split
             .bind_property("show-sidebar", &self.show_panel, "active");
         show.bidirectional().sync_create().build();
+        crate::editor::stay_where_there_is_room(&self.split);
         let split = self.split.downgrade();
         self.desk.editor.when_the_panel_is_left(move || {
             if let Some(split) = split.upgrade().filter(|split| split.is_collapsed()) {

@@ -167,6 +167,11 @@ impl Thumbs {
         self.is_following.set(true);
         self.pages.remove_all();
         self.is_following.set(false);
+        // The rows are kept for the next document, and their pictures are large.
+        for (_, row) in &*self.rows.borrow() {
+            row.thumb.set_picture(None);
+            row.thumb.imp().marks.take();
+        }
     }
 
     /// Follows the page in sight, and what was added to each.

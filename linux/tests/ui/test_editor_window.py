@@ -157,6 +157,27 @@ class Around(Case):
         app.find("list item", app.text("tool.merge.name"))
         self.assertQuiet(app)
 
+    def test_a_button_pressed_while_the_window_grows(self):
+        """What it hides would have nothing to bring it back."""
+        app = self.with_shape()
+        for name, what in (
+            (app.text("app.editor.pages"), ("list", app.text("app.editor.pages"))),
+            (app.text("app.editor.panel"), ("spin button", app.text("app.editor.property.opacity"))),
+        ):
+            app.resize(660, 600)
+            toggle = app.find("toggle button", name)
+            wait("it is away", lambda: not app.is_shown(*what))
+            app.press(toggle)
+            app.find(*what)
+            # GTK clicks a moment after, when the window is large.
+            app.press(toggle)
+            app.resize(1200, 800)
+            wait("the button away", lambda: not app.is_shown("toggle button", name))
+            app.find(*what)
+            app.screenshot()
+            self.assertTrue(app.is_shown(*what), name)
+        self.assertQuiet(app)
+
     def test_the_keyboard_and_a_panel_over_the_pages(self):
         app = self.with_shape()
         app.resize(660, 600)

@@ -144,6 +144,7 @@ impl EditorView {
             on_change: RefCell::default(),
             on_leaving: RefCell::default(),
         });
+        stay_where_there_is_room(&view.split);
         view.follow_the_canvas();
         pointer::follow(&view);
         keys::follow(&view);
@@ -524,4 +525,14 @@ impl EditorView {
     fn is_running(session: &Session) -> bool {
         session.read(|desk| Some(desk.stage())) == Some(Stage::Running)
     }
+}
+
+/// What is beside the pages can go away only where a button brings it back, which is where it is over them. A
+/// button pressed while the window was becoming larger would hide it for good.
+pub fn stay_where_there_is_room(split: &adw::OverlaySplitView) {
+    split.connect_show_sidebar_notify(|split| {
+        if !split.is_collapsed() && !split.shows_sidebar() {
+            split.set_show_sidebar(true);
+        }
+    });
 }
