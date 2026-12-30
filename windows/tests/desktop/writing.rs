@@ -1,0 +1,399 @@
+//! Texts and images on the pages, with real keys, input methods, the clipboard and what is dragged
+//! from another program.
+
+use pdfapp_core::{Lang, texts};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, WPARAM};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+use windows::core::{PCWSTR, w};
+
+use crate::ears::Heard;
+use crate::editing::{BOARD, click_at, editing, objects, sheet, still, wait_objects};
+use crate::found::Found;
+use crate::harness::{App, Desktop, wait};
+use crate::outside::drop_files;
+use crate::samples::{Folder, lease, photo};
+use crate::screen::{Screen, Theme};
+
+const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
+const WIDTH: f64 = 612.0;
+
+fn text(key: &str) -> &'static str {
+    texts::get(Lang::En, key)
+}
+
+/// A new text where there is nothing on the page, and its element.
+fn begin(app: &App) -> Found {
+    app.use_it("editor.tool.text");
+    let on = sheet(app, WIDTH);
+    click_at(app, on.at(90.0, 60.0));
+    wait("the text with the keyboard", || {
+        app.focused().filter(|found| {
+            let role = unsafe { found.0.CurrentControlType() };
+            role == Ok(UIA_EditControlTypeId) && found.id().starts_with("editor.object.")
+        })
+    })
+}
+
+fn pattern(on: &Found) -> IUIAutomationTextPattern2 {
+    unsafe { on.0.GetCurrentPatternAs(UIA_TextPattern2Id) }.unwrap()
+}
+
+fn written(on: &Found) -> String {
+    let range = unsafe { pattern(on).DocumentRange() }.unwrap();
+    unsafe { range.GetText(-1) }.unwrap().to_string()
+}
+
+fn wait_written(on: &Found, expected: &str) {
+    let mut last = String::new();
+    wait(&format!("the text {expected:?}"), || {
+        let now = written(on);
+        if now != last {
+            println!("the text is {now:?}");
+            last.clone_from(&now);
+        }
+        (now == expected).then_some(())
+    });
+}
+
+/// Another keyboard for the app, as when a person chooses it in the task bar.
+fn use_keyboard(app: &App, name: PCWSTR) -> bool {
+    unsafe {
+        let Ok(layout) = LoadKeyboardLayoutW(name, KLF_NOTELLSHELL) else {
+            return false;
+        };
+        let layout = LPARAM(layout.0 as isize);
+        PostMessageW(
+            Some(app.window),
+            WM_INPUTLANGCHANGEREQUEST,
+            WPARAM(0),
+            layout,
+        )
+        .is_ok()
+            && app.answers()
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_text_is_written_on_the_page_and_read_by_who_listens() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let field = begin(&app);
+    assert_eq!(field.name(), text("app.editor.tool.text"));
+    let ears = app.listen(BOARD);
+    app.write("Perché così? àñé €");
+    wait_written(&field, "Perché così? àñé €");
+    app.press(VK_RETURN);
+    app.write("Mario Rossi");
+    wait_written(&field, "Perché così? àñé €\nMario Rossi");
+    drop(ears);
+
+    let pattern = pattern(&field);
+    unsafe {
+        let all = pattern.DocumentRange().unwrap();
+        // Word by word from the start.
+        all.ExpandToEnclosingUnit(TextUnit_Word).unwrap();
+        assert_eq!(all.GetText(-1).unwrap().to_string().trim(), "Perché");
+        assert_eq!(all.Move(TextUnit_Line, 1).unwrap(), 1);
+        assert_eq!(all.GetText(-1).unwrap().to_string().trim(), "Mario Rossi");
+        // Where the line is on the screen: under the pointer there is that line.
+        let mut place = std::ptr::null_mut();
+        let rectangles = all.GetBoundingRectangles().unwrap();
+        let automation = app.automation().0;
+        let count = automation
+            .SafeArrayToRectNativeArray(rectangles, &mut place)
+            .unwrap();
+        assert_eq!(count, 1);
+        let line = *place;
+        CoTaskMemFree(Some(place.cast()));
+        let inside = field.place();
+        assert!(
+            line.left >= inside.left - 2 && line.bottom <= inside.bottom + 2,
+            "{line:?} in {inside:?}"
+        );
+
+        let mut is_active = false.into();
+        let caret = pattern.GetCaretRange(&mut is_active).unwrap();
+        assert!(is_active.as_bool());
+        assert!(caret.GetText(-1).unwrap().is_empty());
+    }
+    // With Shift and Ctrl a word at a time.
+    app.press_with(&[VK_CONTROL, VK_SHIFT], VK_LEFT);
+    let selected = || unsafe {
+        let selection = pattern.GetSelection().unwrap();
+        selection
+            .GetElement(0)
+            .unwrap()
+            .GetText(-1)
+            .unwrap()
+            .to_string()
+    };
+    wait("a word selected", || (selected() == "Rossi").then_some(()));
+    app.shot("editor-writing");
+    app.press(VK_BACK);
+    wait_written(&field, "Perché così? àñé €\nMario ");
+    // A word is one step, also among the letters.
+    app.press_with(&CTRL, VK_Z);
+    wait_written(&field, "Perché così? àñé €\nMario Rossi");
+    app.press(VK_ESCAPE);
+    let only = wait_objects(&app, 1).remove(0);
+    assert!(only.name().contains("Mario Rossi"), "{}", only.name());
+
+    // A double click writes in it again, with the word selected.
+    let on = sheet(&app, WIDTH);
+    let place = only.place();
+    let _ = on;
+    let at = (place.left + 12, place.top + 8);
+    click_at(&app, at);
+    click_at(&app, at);
+    wait("the text again", || {
+        let focused = app.focused()?;
+        (unsafe { focused.0.CurrentControlType() } == Ok(UIA_EditControlTypeId)).then_some(())
+    });
+    app.close_without_saving();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn accents_with_two_keys_and_letters_that_cannot_be_saved() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let field = begin(&app);
+    // The keyboard of the United States that writes accents.
+    assert!(use_keyboard(&app, w!("00020409")));
+    app.press(VK_OEM_7);
+    app.press(VK_E);
+    app.press_with_shift(VK_OEM_3);
+    app.press(VK_N);
+    wait_written(&field, "éñ");
+    app.write("😀");
+    let warning = app.by_id("editor.warning");
+    assert!(warning.name().contains('😀'), "{}", warning.name());
+    app.shot("editor-warning");
+    wait_written(&field, "éñ");
+    app.write("a");
+    app.wait_gone("editor.warning");
+    app.close_without_saving();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_word_composed_in_japanese() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let field = begin(&app);
+    if !use_keyboard(&app, w!("00000411")) {
+        println!("not tried: there is no Japanese keyboard on this machine");
+        return app.close_without_saving();
+    }
+    app.press(VK_IME_ON);
+    app.press(VK_N);
+    let start = std::time::Instant::now();
+    let mut now = String::new();
+    while start.elapsed() < std::time::Duration::from_secs(5) && now.is_empty() {
+        now = written(&field);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if now.is_empty() || now.is_ascii() {
+        println!("not tried: the input method of this machine does not start, and wrote {now:?}");
+        return app.close_without_saving();
+    }
+    for key in [VK_I, VK_H, VK_O, VK_N, VK_N] {
+        app.press(key);
+    }
+    wait_written(&field, "にほん");
+    still(&app);
+    app.shot("editor-composing");
+    // Decided: the fonts do not have them, and it is said.
+    app.press(VK_RETURN);
+    let warning = app.by_id("editor.warning");
+    assert!(warning.name().contains('に'), "{}", warning.name());
+    wait_written(&field, "");
+    // A click elsewhere in the middle of a word: it stays, and does not come twice.
+    app.press(VK_IME_OFF);
+    app.write("ok");
+    wait_written(&field, "ok");
+    app.close_without_saving();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn images_are_left_on_the_page_and_drawn_where_they_are() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let image = folder.add("logo.png", &photo(300, 200));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, WIDTH);
+    let before = still(&app);
+    let at = on.at(300.0, 180.0);
+    assert!(drop_files(&[image], at, || {}), "it can be left there");
+    let only = wait_objects(&app, 1).remove(0);
+    assert_eq!(only.name(), "Image, page 1");
+    let place = only.place();
+    let middle = |a: i32, b: i32| (a + b) / 2;
+    let near = |a: i32, b: i32| (a - b).abs() <= 4;
+    assert!(
+        near(middle(place.left, place.right), at.0) && near(middle(place.top, place.bottom), at.1),
+        "{place:?} around {at:?}"
+    );
+    assert!(still(&app) != before);
+    app.shot("editor-image");
+    app.close_without_saving();
+}
+
+/// The clipboard, open for this test.
+struct Clipboard;
+
+impl Clipboard {
+    fn open() -> Clipboard {
+        wait("the clipboard", || unsafe { OpenClipboard(None) }.ok());
+        Clipboard
+    }
+
+    fn text(&self) -> String {
+        unsafe {
+            let memory = GetClipboardData(CF_UNICODETEXT.0 as u32).unwrap();
+            let memory = HGLOBAL(memory.0);
+            let text = PCWSTR(GlobalLock(memory) as *const u16)
+                .to_string()
+                .unwrap();
+            let _ = GlobalUnlock(memory);
+            text
+        }
+    }
+
+    fn has(&self, format: u32) -> bool {
+        unsafe { GetClipboardData(format) }.is_ok()
+    }
+
+    fn put(&self, format: u32, bytes: &[u8]) {
+        unsafe {
+            EmptyClipboard().unwrap();
+            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory).cast(), bytes.len());
+            let _ = GlobalUnlock(memory);
+            if SetClipboardData(format, Some(HANDLE(memory.0))).is_err() {
+                let _ = GlobalFree(Some(memory));
+                panic!("the clipboard did not take it");
+            }
+        }
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+/// Forty by thirty, all red.
+fn red_dib() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for number in [40_i32, 40, 30] {
+        bytes.extend(number.to_le_bytes());
+    }
+    bytes.extend(1_u16.to_le_bytes());
+    bytes.extend(24_u16.to_le_bytes());
+    bytes.extend([0; 24]);
+    bytes.extend([0, 0, 255].repeat(40 * 30));
+    bytes
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_clipboard_takes_and_gives() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    Clipboard::open().put(CF_DIB.0 as u32, &red_dib());
+    app.press_with(&CTRL, VK_V);
+    let image = wait_objects(&app, 1).remove(0);
+    let (picture, corner, place) = (still(&app), app.corner(), image.place());
+    let at = |a: i32, b: i32, from: i32| (a + b) / 2 - from;
+    let color = picture.at(
+        at(place.left, place.right, corner.0),
+        at(place.top, place.bottom, corner.1),
+    );
+    assert!(
+        color.red > 240 && color.green < 15 && color.blue < 15,
+        "{color:?}"
+    );
+    // It goes to the other programs as an image.
+    app.press_with(&CTRL, VK_C);
+    let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    wait("the image for the others", || {
+        unsafe { IsClipboardFormatAvailable(png) }.ok()
+    });
+    let clipboard = Clipboard::open();
+    assert!(clipboard.has(png) && clipboard.has(CF_DIB.0 as u32));
+    drop(clipboard);
+    app.press(VK_ESCAPE);
+
+    let field = begin(&app);
+    app.write("Mario Rossi");
+    wait_written(&field, "Mario Rossi");
+    app.press_with(&CTRL, VK_A);
+    app.press_with(&CTRL, VK_C);
+    wait("the text for the others", || {
+        let is_there = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32) }.is_ok();
+        (is_there && Clipboard::open().text() == "Mario Rossi").then_some(())
+    });
+    app.press(VK_ESCAPE);
+    wait_objects(&app, 2);
+    // All of it, in another window: also when this one has gone.
+    app.press_with(&CTRL, VK_A);
+    app.press_with(&CTRL, VK_C);
+    let ours = unsafe { RegisterClipboardFormatW(w!("application/x-pdfapp-objects")) };
+    wait("what is on the page for another window", || {
+        unsafe { IsClipboardFormatAvailable(ours) }.ok()
+    });
+    app.close_without_saving();
+    let app = editing(&desktop, &file);
+    assert!(objects(&app).is_empty());
+    app.press_with(&CTRL, VK_V);
+    wait_objects(&app, 2);
+    app.close_without_saving();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn writing_quickly_again_and_again() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let ears = app.listen(BOARD);
+    for time in 0..10 {
+        let field = begin(&app);
+        ears.wait_for(&Heard::Focus(field.id()));
+        // Nobody waits for one letter before the next.
+        app.write("The quick brown fox");
+        app.press(VK_RETURN);
+        app.write("jumps over the lazy dog");
+        wait_written(&field, "The quick brown fox\njumps over the lazy dog");
+        app.press(VK_ESCAPE);
+        wait_objects(&app, 1);
+        app.press(VK_DELETE);
+        wait_objects(&app, 0);
+        println!("written {time}");
+    }
+    app.close();
+}

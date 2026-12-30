@@ -28,6 +28,7 @@ mod screen;
 mod shots;
 mod tools;
 mod way;
+mod writing;
 
 use std::time::Instant;
 

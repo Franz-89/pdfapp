@@ -22,7 +22,8 @@ use crate::found::Found;
 use crate::harness::{App, Desktop, wait};
 use crate::image::Image;
 use crate::input::{HeldButton, HeldKey, key, move_to, send};
-use crate::samples::{Folder, lease};
+use crate::outside::drop_files;
+use crate::samples::{Folder, lease, photo};
 use crate::screen::{Screen, Theme};
 use crate::tools::args;
 
@@ -41,7 +42,7 @@ pub fn edit(app: &App) {
     still(app);
 }
 
-fn editing<'a>(desktop: &'a Desktop, file: &PathBuf) -> App<'a> {
+pub fn editing<'a>(desktop: &'a Desktop, file: &PathBuf) -> App<'a> {
     let app = desktop.open(args(std::slice::from_ref(file)));
     app.resize(1180, 860);
     app.wait_files(1);
@@ -101,7 +102,7 @@ pub fn drag(app: &App, from: (i32, i32), to: (i32, i32)) {
     }
 }
 
-fn click_at(app: &App, at: (i32, i32)) {
+pub fn click_at(app: &App, at: (i32, i32)) {
     app.come_to_front();
     move_to(at.0, at.1);
     drop(HeldButton::press());
@@ -112,14 +113,14 @@ pub fn choose_shape(app: &App, lang: Lang, shape: &str) {
     app.pick(texts::get(lang, &format!("app.editor.tool.{shape}")));
 }
 
-fn objects(app: &App) -> Vec<Found> {
+pub fn objects(app: &App) -> Vec<Found> {
     let Some(_) = app.look("editor.page.1") else {
         return Vec::new();
     };
     app.inside("editor.page.1", UIA_ListItemControlTypeId)
 }
 
-fn wait_objects(app: &App, count: usize) -> Vec<Found> {
+pub fn wait_objects(app: &App, count: usize) -> Vec<Found> {
     wait(&format!("{count} things on the page"), || {
         let found = objects(app);
         (found.len() == count).then_some(found)
@@ -214,6 +215,16 @@ fn what_is_seen_is_what_is_saved() {
                 app.by_id("property.fill.5").select();
             }
         }
+        // A text and an image are the same too.
+        app.use_it("editor.tool.text");
+        click_at(&app, sheet(&app, width).at(across(0.1), down(0.44)));
+        app.write("Così è: AV To 12,50 €");
+        app.press(VK_ESCAPE);
+        wait_objects(&app, 5);
+        let image = folder.add("logo.png", &photo(90, 60));
+        let at = sheet(&app, width).at(across(0.75), down(0.75));
+        assert!(drop_files(&[image], at, || {}));
+        wait_objects(&app, 6);
         app.press(VK_ESCAPE);
         wait("nothing selected", || {
             let is_free = objects(&app).iter().all(|object| !object.is_selected());

@@ -952,6 +952,13 @@ impl App<'_> {
         image.save(name);
     }
 
+    /// The same, when something was added to a document and is not wanted.
+    pub fn close_without_saving(self) {
+        self.ask_to_close();
+        self.use_it("dialog.discard");
+        self.wait_end();
+    }
+
     /// Closes the window as a person does: the program must end well.
     pub fn close(mut self) {
         unsafe { PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
