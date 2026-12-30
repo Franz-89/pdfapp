@@ -12,7 +12,7 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
 
     private let workspace: Workspace
     private let painter: Painter
-    private let table = NSTableView()
+    private let table = ThumbnailTable()
     private let scroll = NSScrollView()
     private var file: UInt32?
     private var count = 0
@@ -22,6 +22,7 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
     var isOld = false
     /// The person has finished here.
     var onDone: (() -> Void)?
+    var onEscape: (() -> Void)?
 
     init(workspace: Workspace, painter: Painter) {
         self.workspace = workspace
@@ -41,6 +42,11 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
         table.allowsEmptySelection = true
         table.dataSource = self
         table.delegate = self
+        // Also a click on the page that is already marked.
+        table.target = self
+        table.action = #selector(clicked)
+        table.onPointer = { [weak self] in self?.onEscape?() }
+        table.onEscape = { [weak self] in self?.onEscape?() }
         table.setAccessibilityLabel(text("app.editor.pages"))
         scroll.documentView = table
         scroll.drawsBackground = false
@@ -108,6 +114,8 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
         onDone?()
     }
 
+    @objc private func clicked() { onDone?() }
+
     func clear() {
         (file, count) = (nil, 0)
         table.reloadData()
@@ -145,6 +153,32 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
         eachInSight { page, cell in
             if workspace.drawn.contains(.init(file: file ?? 0, page: UInt32(page))) { fill(cell, page) }
         }
+    }
+}
+
+/// The keyboard comes here with the keyboard only. A click chooses a page and leaves the keys where they were: AppKit
+/// would take them after telling which page it is, and what is selected on the pages could not be moved nor deleted.
+private final class ThumbnailTable: NSTableView {
+    var onEscape: (() -> Void)?
+    var onPointer: (() -> Void)?
+
+    private var isPointer: Bool {
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .pressure: true
+        default: false
+        }
+    }
+
+    override var acceptsFirstResponder: Bool { !isPointer && super.acceptsFirstResponder }
+
+    /// Also when it is given the keyboard without being asked whether it wants it.
+    override func becomeFirstResponder() -> Bool {
+        if isPointer { DispatchQueue.main.async { [weak self] in self?.onPointer?() } }
+        return super.becomeFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, let onEscape { onEscape() } else { super.keyDown(with: event) }
     }
 }
 

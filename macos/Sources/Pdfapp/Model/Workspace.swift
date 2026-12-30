@@ -84,6 +84,9 @@ final class Workspace {
     /// There is a document in the editor, and it is what the window shows.
     var isEditing: Bool { canvas.file() != nil }
 
+    /// Before what a person asks for: something may be written in a field, and not confirmed.
+    var confirmTyped: () -> Void = {}
+
     /// What the editor wants the app to do or tell.
     var onEditorEvent: ((EditorEvent) -> Void)?
 
@@ -158,6 +161,7 @@ final class Workspace {
     /// program that never answers is waited for only some seconds. What was added to a document and not saved is asked
     /// about first: `stayed` is called when the person changes their mind, or it cannot be saved.
     func stop(then done: @escaping () -> Void, stayed: @escaping () -> Void = {}) {
+        confirmTyped()
         waiting.append(done)
         staying.append(stayed)
         act { $0.close() }

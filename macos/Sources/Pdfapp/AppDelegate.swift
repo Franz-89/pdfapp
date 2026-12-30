@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// With jobs in progress it asks once, and quits when all of them have removed their temporary files.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windows.forEach { $0.workspace.confirmTyped() }
         let busy = windows.filter { $0.workspace.desk.mustAskToClose() }
         guard let first = busy.first else { return leaveEdits(sender) ? .terminateLater : .terminateNow }
         first.askToStop { [weak self] isStopping in

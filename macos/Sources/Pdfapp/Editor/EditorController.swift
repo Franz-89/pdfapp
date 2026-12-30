@@ -63,6 +63,8 @@ final class EditorController: NSViewController {
             toast.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -16),
             toast.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
         ])
+        thumbnails.onEscape = { [weak self] in self?.focus() }
+        strip.onDone = { [weak self] in self?.focusAfterPointer() }
         thumbnails.onDone = { [weak self] in self?.focusAfterPointer() }
         bar.onDone = { [weak self] in self?.focusAfterPointer() }
         bar.onTyped = { [weak self] in self?.focus() }
@@ -91,9 +93,17 @@ final class EditorController: NSViewController {
     /// back to the pages, and what was done with the keyboard leaves it where it is, for the next press.
     func focusAfterPointer() {
         switch NSApp.currentEvent?.type {
-        case .keyDown, .keyUp: break
+        case .keyDown, .keyUp: focusIfNobody()
         default: focus()
         }
+    }
+
+    /// A control that goes away, such as a button for something that is no longer selected, leaves the keyboard to
+    /// nobody: it goes to the pages.
+    func focusIfNobody() {
+        guard let window = view.window, window.attachedSheet == nil else { return }
+        let isLost = window.firstResponder === window || (window.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor == true
+        if isLost { focus() }
     }
 
     override func viewDidDisappear() {
@@ -112,6 +122,7 @@ final class EditorController: NSViewController {
             if !workspace.canvas.isDragging() { followFrame() }
         }
         if change.contains(.previews) { thumbnails.showDrawn() }
+        if !change.isDisjoint(with: [.stage, .progress]) { focusIfNobody() }
     }
 
     private func refresh() {

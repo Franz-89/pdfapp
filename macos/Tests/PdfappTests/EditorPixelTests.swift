@@ -164,16 +164,23 @@ final class EditorPixelTests: EditorTestCase {
         controller.window?.orderOut(nil)
     }
 
-    /// Over words, over the blue box, under what tints and under what covers.
+    /// Over words, over the blue box, under what tints and under what covers, on both pages.
     private func shapes(_ page: Int) throws {
-        for (tool, place) in [
-            (EditorTool.rectangle, CGRect(x: 80, y: 70, width: 120, height: 90)),
-            (.ellipse, CGRect(x: 230, y: 90, width: 150, height: 60)),
-            (.line, CGRect(x: 90, y: 200, width: 200, height: 70)),
-            (.arrow, CGRect(x: 60, y: 300, width: 180, height: 90)),
-            (.rectangle, CGRect(x: 280, y: 410, width: 70, height: 60)),
-        ] {
+        let places: [(EditorTool, CGRect)] = page == 0
+            ? [
+                (.rectangle, CGRect(x: 80, y: 70, width: 120, height: 90)), (.ellipse, CGRect(x: 230, y: 90, width: 150, height: 60)),
+                (.line, CGRect(x: 90, y: 200, width: 200, height: 70)), (.arrow, CGRect(x: 60, y: 300, width: 180, height: 90)),
+                (.rectangle, CGRect(x: 280, y: 410, width: 70, height: 60)),
+            ]
+            : [
+                (.rectangle, CGRect(x: 690, y: 70, width: 90, height: 120)), (.ellipse, CGRect(x: 640, y: 230, width: 90, height: 150)),
+                (.line, CGRect(x: 90, y: 200, width: 200, height: 70)), (.arrow, CGRect(x: 350, y: 60, width: 180, height: 90)),
+                (.rectangle, CGRect(x: 360, y: 280, width: 90, height: 70)),
+            ]
+        for (tool, place) in places {
             try make(tool, page, from: place.origin, to: CGPoint(x: place.maxX, y: place.maxY))
+            // Filled, so that nothing over or under it could be taken for something else.
+            if tool == .rectangle { change(.fill(color: Self.yellow)) }
         }
     }
 
@@ -188,10 +195,13 @@ final class EditorPixelTests: EditorTestCase {
     }
 
     func testColoursAndTransparency() throws {
-        try compare("colours", page: 0) {
-            try make(.rectangle, from: CGPoint(x: 70, y: 80), to: CGPoint(x: 300, y: 460))
-            change(.fill(color: Self.yellow), .border(color: Self.green), .width(points: 9), .opacity(part: 0.5))
-            canvas.run(.turn(degrees: 15))
+        for page in [0, 1] {
+            try compare("colours", page: UInt32(page)) {
+                let end = page == 0 ? CGPoint(x: 300, y: 460) : CGPoint(x: 520, y: 330)
+                try make(.rectangle, page, from: CGPoint(x: 70, y: 80), to: end)
+                change(.fill(color: Self.yellow), .border(color: Self.green), .width(points: 9), .opacity(part: 0.5))
+                canvas.run(.turn(degrees: 15))
+            }
         }
     }
 

@@ -93,12 +93,22 @@ final class EditorPanelController: PanelPageController {
 
     private func button(_ item: EditorItem) -> NSButton {
         let button = largeButton(item.label) { [weak self] in
+            self?.confirmTyped()
             self?.workspace.edit { _ = $0.run(command: item.command) }
             self?.onDone?()
         }
         button.isEnabled = item.isEnabled
         return button
     }
+
+    /// What is written in a field and not confirmed yet is taken as it is: before saving, and before anything else is done.
+    func confirmTyped() { rows.forEach { $0.confirmTyped() } }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { onTyped?() } else { super.keyDown(with: event) }
+    }
+
+    override func cancelOperation(_ sender: Any?) { onTyped?() }
 
     func change(_ change: EditorChange?, isDone: Bool = true) {
         guard let change else { return }
@@ -327,7 +337,9 @@ final class PropertyRow: NSStackView, NSComboBoxDelegate {
         }
     }
 
-    func controlTextDidEndEditing(_ notification: Notification) { if isTyping { commit(isDone: false) } }
+    func controlTextDidEndEditing(_ notification: Notification) { confirmTyped() }
+
+    func confirmTyped() { if isTyping { commit(isDone: false) } }
 
     func comboBoxSelectionDidChange(_ notification: Notification) {
         guard !isFollowing, let number, let value = number.objectValueOfSelectedItem as? String else { return }

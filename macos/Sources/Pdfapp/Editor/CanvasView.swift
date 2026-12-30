@@ -293,6 +293,7 @@ final class CanvasView: NSView {
 
     /// `at` is where a menu was opened: what is pasted goes there.
     func run(_ command: EditorCommand, at: EditorPoint? = nil) {
+        workspace.confirmTyped()
         _ = answer(workspace.edit { $0.run(command: command) }, at: at)
     }
 
