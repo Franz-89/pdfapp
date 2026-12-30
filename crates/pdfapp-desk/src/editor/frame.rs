@@ -5,7 +5,7 @@ use std::sync::Arc;
 use pdfapp_page::{Color, Handle, Matrix, ObjectId, PageKey, Point, Quad, Rect};
 
 use super::looks::Look;
-use super::pieces::Piece;
+use super::pieces::{Picture, Piece};
 use super::view::Screen;
 
 /// All that is seen at a moment. Making one is cheap: make a new one at every change, and keep the
@@ -116,6 +116,27 @@ pub enum Damage {
 }
 
 impl Frame {
+    /// The picture with this number, when it is in this frame: for a program in another language,
+    /// where only the numbers cross at every frame.
+    pub fn picture(&self, id: u64) -> Option<&Arc<Picture>> {
+        let marks = self.pages.iter().flat_map(|page| &page.marks);
+        let mut pictures = marks.filter_map(|mark| match mark {
+            Mark::Piece(piece) | Mark::Multiply(piece) => Some(&piece.picture),
+            _ => None,
+        });
+        pictures.find(|picture| picture.id == id)
+    }
+
+    /// The same for a look.
+    pub fn look(&self, id: u64) -> Option<&Arc<Look>> {
+        let marks = self.pages.iter().flat_map(|page| &page.marks);
+        let mut looks = marks.filter_map(|mark| match mark {
+            Mark::Object { look, .. } => Some(look),
+            _ => None,
+        });
+        looks.find(|look| look.id == id)
+    }
+
     /// What to paint again when `before` was the last frame painted.
     pub fn changes_from(&self, before: &Frame) -> Damage {
         let is_in_place = |(one, other): (&PageFrame, &PageFrame)| {

@@ -104,6 +104,14 @@ impl Editor {
         self.text(key, &[])
     }
 
+    /// What it is, without what it says.
+    pub(super) fn kind(&self, object: &Object) -> String {
+        match &object.content {
+            Content::Text(_) => self.text("app.editor.tool.text", &[]),
+            _ => self.name(object),
+        }
+    }
+
     fn name_on_page(&self, object: &Object) -> String {
         let page = (u64::from(object.page.0) + 1).to_string();
         self.text("app.editor.object.on-page", &[&self.name(object), &page])

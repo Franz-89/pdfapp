@@ -9,6 +9,7 @@
 //! - `inserting`: other files among the pages of a document;
 //! - `editing`: the document in the editor of the pages;
 //! - `job`: starting, stopping, results;
+//! - `leaving`: the question before something that loses what was added to a document;
 //! - `advice`: what is missing and what to know before starting;
 //! - `cells`: the files and the pages as an interface shows them.
 
@@ -19,6 +20,7 @@ mod editing;
 mod files;
 mod inserting;
 mod job;
+mod leaving;
 mod opening;
 mod passwords;
 mod stages;
@@ -32,6 +34,7 @@ use pdfapp_core::{Bitmap, InputFile, Lang, ToolSpec};
 pub use advice::{Advice, AdviceKind};
 pub use arranging::{PageCommand, PageSet};
 pub use cells::{Cut, Destination, FileView, PageTile, PageView};
+pub use leaving::{LeaveAnswer, LeaveQuestion};
 pub use stages::Stage;
 
 use crate::background::{Background, Outbox, Urgency, Wake};
@@ -140,6 +143,7 @@ pub struct Desk {
     could_save: bool,
     /// The person goes on with the document as it is now on the disk.
     accepts_new: bool,
+    leaving: Option<leaving::Leaving>,
 }
 
 impl Desk {
@@ -228,6 +232,7 @@ impl Desk {
             saving: None,
             could_save: false,
             accepts_new: false,
+            leaving: None,
         };
         desk.look_at_destination();
         desk
@@ -250,6 +255,7 @@ impl Desk {
         }
         self.draw_previews();
         self.follow_editor();
+        self.go_on_leaving();
     }
 
     /// What changed since the last call, to draw only that. To look at after [`pump`](Self::pump)
@@ -422,6 +428,7 @@ impl Desk {
         let mut known: HashSet<FileId> = HashSet::with_capacity(self.items.len());
         known.extend(&self.files);
         known.extend(&self.results);
+        known.extend(self.editor.iter().map(|editor| editor.file()));
         known.extend(self.undo.states().flatten());
         known.extend(self.job.iter().flat_map(|job| &job.files));
         known.extend(self.arranged.iter().flat_map(|one| one.editor.sources()));

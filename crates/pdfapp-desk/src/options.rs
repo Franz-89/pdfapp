@@ -11,7 +11,7 @@ use crate::words::text;
 
 /// The options of a tool while they are being filled in. It knows nothing of the single tools:
 /// everything comes from the catalogue.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OptionsForm {
     tool: &'static ToolSpec,
     values: HashMap<&'static str, OptionValue>,

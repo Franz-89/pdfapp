@@ -210,7 +210,10 @@ fn play(seed: u64) {
     bench.background.advance(Duration::from_secs(1));
     bench.settle();
     // All the way back, and all the way forward again.
-    let editor = |bench: &mut Bench, command| bench.desk.edit(|editor| editor.run(command));
+    let editor = |bench: &mut Bench, command| {
+        let answer = bench.desk.edit(|editor| editor.run(command));
+        answer.map(Answer::is_for_us)
+    };
     editor(&mut bench, Command::Escape);
     editor(&mut bench, Command::Escape);
     while editor(&mut bench, Command::Redo) == Some(true) {}

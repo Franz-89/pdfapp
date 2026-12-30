@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pdfapp_core::{Accepts, ToolSpec};
 
+use super::leaving::without;
 use super::{Desk, Stage};
 use crate::changes::{Changes, DeskEvent};
 use crate::editor::Command;
@@ -235,6 +236,10 @@ impl Desk {
             return self.insert_pages(found, next);
         }
         if self.stage == Stage::Results {
+            if self.editor.is_some() && self.has_unsaved_edits() {
+                self.asks_first(move |desk| desk.insert(found, place));
+                return;
+            }
             self.start_over(&found.files);
         }
 
@@ -338,8 +343,11 @@ impl Desk {
         if !self.can_edit_files() {
             return;
         }
-        let mut next = self.files.clone();
-        next.retain(|id| !ids.contains(id));
+        let next = without(&self.files, ids);
+        let these = ids.clone();
+        if self.asks_before_losing(&next, move |desk| desk.remove(&these)) {
+            return;
+        }
         self.did("app.action.remove");
         self.arrange(next);
         // Going on from the one that takes their place.
@@ -468,6 +476,10 @@ impl Desk {
             Undoes::Pages => self.edit_pages(|editor| editor.undo()),
             Undoes::Choice => self.change_choice(PageChooser::undo),
             Undoes::Files => {
+                let next = self.undo.undo_state().cloned();
+                if self.asks_before_going_to(next) {
+                    return;
+                }
                 let before = self.undo.undo(self.files.clone());
                 self.bring_back(before);
             }
@@ -481,11 +493,22 @@ impl Desk {
             Undoes::Pages => self.edit_pages(|editor| editor.redo()),
             Undoes::Choice => self.change_choice(PageChooser::redo),
             Undoes::Files => {
+                let next = self.undo.redo_state().cloned();
+                if self.asks_before_going_to(next) {
+                    return;
+                }
                 let after = self.undo.redo(self.files.clone());
                 self.bring_back(after);
             }
             Undoes::Nothing => {}
         }
+    }
+
+    /// Saving forgets what could be undone: these files are remembered here.
+    fn asks_before_going_to(&mut self, next: Option<Vec<FileId>>) -> bool {
+        let Some(next) = next else { return false };
+        let files = next.clone();
+        self.asks_before_losing(&next, move |desk| desk.bring_back(Some(files)))
     }
 
     fn bring_back(&mut self, files: Option<Vec<FileId>>) {

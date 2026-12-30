@@ -39,10 +39,12 @@ impl Desk {
         answer
     }
 
-    /// There is something in the editor that no file has: ask before closing the window, and before
-    /// taking away the document.
+    /// There is something in the editor that no file has, or an image on its way to it: for the mark
+    /// in the title of the window. An app does not ask anything because of it: the desk does, with
+    /// [`leave_question`](Self::leave_question).
     pub fn has_unsaved_edits(&self) -> bool {
-        self.editor.as_ref().is_some_and(Editor::is_unsaved)
+        let editor = self.editor.as_ref();
+        editor.is_some_and(|editor| editor.is_unsaved() || editor.is_loading())
     }
 
     /// The document has changed on the disk: goes on with the new one, as soon as it has been read,
@@ -77,7 +79,14 @@ impl Desk {
             && !self.files.contains(&editor.file())
             && self.stage != Stage::Running
         {
-            self.close_editor();
+            // Every command that takes a document away asks before. One that does not is a mistake,
+            // which must not cost anybody their work: it is asked now.
+            if self.has_unsaved_edits() {
+                debug_assert!(self.leaving.is_some(), "a document left without asking");
+                self.asks_first_and_stays(Desk::update_editor);
+            } else {
+                self.close_editor();
+            }
         }
         if !self.shows_editor() || self.is_reopening() {
             return;

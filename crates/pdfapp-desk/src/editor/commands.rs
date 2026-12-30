@@ -7,7 +7,7 @@ use pdfapp_page::{
 };
 
 use super::acting::owned;
-use super::keys::{Key, KeyDone, Meaning, Modifiers, meaning};
+use super::keys::{Answer, Focus, Key, Meaning, Modifiers, meaning};
 use super::{Editor, Event, Fit, Merge, Tool, fonts, is_text};
 use crate::history::History;
 
@@ -25,6 +25,10 @@ pub enum Order {
 pub enum Command {
     Undo,
     Redo,
+    /// The clipboard is of the app: [`Editor::run`] answers what it has to do.
+    Cut,
+    Copy,
+    Paste,
     /// All the text, while writing; otherwise all that was added to the page in sight.
     SelectAll,
     /// Gives up what is going on: a drag, then writing, then the tool, then the selection.
@@ -50,14 +54,24 @@ pub enum Command {
     Insert,
     ZoomIn,
     ZoomOut,
+    /// To this zoom, 1 being 100%.
+    Zoom(f64),
+    /// Asks the app for a signature in the place of the one there is, with
+    /// [`Event::MakeSignature`].
+    NewSignature,
+    /// Deletes the signature kept. Those on the pages stay.
+    ForgetSignature,
     /// 100%.
     ActualSize,
     FitPage,
     FitWidth,
 }
 
-/// From one zoom to the next.
-const ZOOM_STEP: f64 = 1.25;
+/// Where the buttons for more and less zoom stop.
+pub(super) const ZOOMS: [f64; 20] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0,
+    7.0, 8.0,
+];
 /// How far a copy is from its original, in points.
 pub(super) const COPY_STEP: f64 = 12.0;
 
@@ -68,6 +82,11 @@ impl Editor {
         match command {
             Command::Undo => self.undo_key().is_some(),
             Command::Redo => self.redo_key().is_some(),
+            // Pasting nothing does nothing. Asking the clipboard before is slow on some systems,
+            // and on others it warns the person.
+            Command::Paste | Command::NewSignature => true,
+            Command::ForgetSignature => self.has_signature(),
+            Command::Zoom(zoom) => zoom.is_finite() && zoom != self.view.zoom(),
             Command::SelectAll => {
                 self.writing.is_some() || !self.state.on(self.view.current_page()).is_empty()
             }
@@ -77,7 +96,7 @@ impl Editor {
                     || selects
                     || self.tool != Tool::Select
             }
-            Command::Delete => match &self.writing {
+            Command::Cut | Command::Copy | Command::Delete => match &self.writing {
                 Some(writing) => !writing.typing.selection().is_empty(),
                 None => selects,
             },
@@ -96,8 +115,25 @@ impl Editor {
         }
     }
 
-    /// Returns whether it did something.
-    pub fn run(&mut self, command: Command) -> bool {
+    /// Does it, if it can be done now.
+    pub fn run(&mut self, command: Command) -> Answer {
+        match command {
+            Command::Cut | Command::Copy | Command::Paste => {
+                self.give_up_action();
+                self.confirm();
+                match command {
+                    _ if !self.can(command) => Answer::Ignored,
+                    Command::Cut => Answer::Cut,
+                    Command::Copy => Answer::Copy,
+                    _ => Answer::Paste,
+                }
+            }
+            _ if self.does(command) => Answer::Done,
+            _ => Answer::Ignored,
+        }
+    }
+
+    fn does(&mut self, command: Command) -> bool {
         if !matches!(command, Command::Escape) {
             // A menu or a key in the middle of a drag.
             self.give_up_action();
@@ -110,8 +146,20 @@ impl Editor {
             Command::Escape => return self.escape(),
             Command::Next => return self.focus_next(1),
             Command::Previous => return self.focus_next(-1),
-            Command::ZoomIn => self.zoom_by(ZOOM_STEP, self.middle()),
-            Command::ZoomOut => self.zoom_by(1.0 / ZOOM_STEP, self.middle()),
+            Command::ZoomIn => {
+                // A hair more, for a zoom that is on a step but for the rounding.
+                let now = self.view.zoom() * 1.001;
+                let next = ZOOMS.into_iter().find(|&zoom| zoom > now);
+                self.zoom_to(next.unwrap_or(f64::MAX), self.middle());
+            }
+            Command::ZoomOut => {
+                let now = self.view.zoom() / 1.001;
+                let next = ZOOMS.into_iter().rfind(|&zoom| zoom < now);
+                self.zoom_to(next.unwrap_or(0.0), self.middle());
+            }
+            Command::Zoom(zoom) => self.zoom_to(zoom, self.middle()),
+            Command::NewSignature => self.events.push(Event::MakeSignature),
+            Command::ForgetSignature => self.forget_signature(),
             Command::ActualSize => self.zoom_to(1.0, self.middle()),
             Command::FitPage => self.fit(Fit::Page),
             Command::FitWidth => self.fit(Fit::Width),
@@ -136,6 +184,7 @@ impl Editor {
                 self.change(super::Change::Italic(!is_italic));
             }
             Command::Insert => self.insert_in_the_middle(),
+            Command::Cut | Command::Copy | Command::Paste => return false,
         }
         true
     }
@@ -143,38 +192,35 @@ impl Editor {
     /// A key was pressed. While writing with an input method give it to the system first, and here
     /// only what the system does not use. Letters go to [`Editor::type_text`]. The Mac says by
     /// itself what the keys of a text do: then use [`Editor::go`] and [`Editor::delete_to`].
-    pub fn key(&mut self, key: Key, held: Modifiers) -> KeyDone {
-        let done = |is_done: bool| {
-            if is_done {
-                KeyDone::Done
-            } else {
-                KeyDone::Ignored
-            }
-        };
+    pub fn key(&mut self, key: Key, held: Modifiers) -> Answer {
         if self.action.is_going_on() && key != Key::Escape {
             // Nothing else while something is dragged.
-            return KeyDone::Done;
+            return Answer::Done;
         }
-        match meaning(self.system, key, held, self.writing.is_some()) {
-            Meaning::Command(command) => return done(self.run(command)),
-            Meaning::Clipboard(what) => {
-                self.confirm();
-                return what;
-            }
+        let focus = if self.writing.is_some() {
+            Focus::Text
+        } else if self.state.selected.is_empty() {
+            Focus::Pages
+        } else {
+            Focus::Objects
+        };
+        match meaning(self.system, key, held, focus) {
+            Meaning::Command(command) => return self.run(command),
             Meaning::Go(motion, extend) => self.go(motion, extend),
             Meaning::DeleteTo(motion) => self.delete_to(motion),
             Meaning::Write(text) => {
                 self.write_ours(text);
             }
             Meaning::Scroll(part) => self.scroll_by(0.0, part * self.view.screen().height),
+            Meaning::ScrollBy(x, y) => self.scroll_by(x, y),
             Meaning::FirstPage => self.go_to(Default::default()),
             Meaning::LastPage => {
                 let last = self.view.page_count() as u32 - 1;
                 self.go_to(pdfapp_page::PageKey(last));
             }
-            Meaning::Nothing => return KeyDone::Ignored,
+            Meaning::Nothing => return Answer::Ignored,
         }
-        KeyDone::Done
+        Answer::Done
     }
 
     fn middle(&self) -> Point {

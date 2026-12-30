@@ -92,14 +92,17 @@ impl Desk {
             self.events.push(DeskEvent::Skipped { message });
             return;
         }
-        if self.stage == Stage::Results {
-            self.leave_results();
-        }
         let spec = tool.spec();
         let (kept, left): (Vec<FileId>, Vec<FileId>) = self
             .files
             .iter()
             .partition(|&&id| self.is_taken_by(spec, id));
+        if self.asks_before_losing(&kept, move |desk| desk.choose(tool)) {
+            return;
+        }
+        if self.stage == Stage::Results {
+            self.leave_results();
+        }
         self.files = kept;
         self.tool = Some(spec);
         self.start_failure = None;
@@ -146,6 +149,9 @@ impl Desk {
     pub fn continue_with_results(&mut self) {
         let Some(summary) = &self.summary else { return };
         if self.stage != Stage::Results || summary.created().is_empty() {
+            return;
+        }
+        if self.asks_first_and_stays(Desk::continue_with_results) {
             return;
         }
         // Not the originals that failed: they may be beside the results.

@@ -8,7 +8,7 @@ use pdfapp_core::{
     ToolId,
 };
 use pdfapp_desk::editor::*;
-use pdfapp_desk::{Changes, DeskEvent, Stage};
+use pdfapp_desk::{Changes, DeskEvent, LeaveAnswer, Stage};
 use pdfapp_page::{
     Color, Content, EditList, Family, Handle, Motion, ObjectId, PageKey, Point, Quad, Rect,
     Signature,
@@ -16,7 +16,7 @@ use pdfapp_page::{
 
 use crate::bench::*;
 
-const SCREEN: Screen = Screen {
+pub const SCREEN: Screen = Screen {
     width: 1000.0,
     height: 800.0,
     pixels: 2.0,
@@ -24,11 +24,11 @@ const SCREEN: Screen = Screen {
 };
 
 /// An editor open on a document of A4 pages, at 100%, with the first page from its top.
-fn open(pages: usize) -> Bench {
+pub fn open(pages: usize) -> Bench {
     open_with(FakeService::with(&[("a.pdf", document(pages))]))
 }
 
-fn open_with(service: FakeService) -> Bench {
+pub fn open_with(service: FakeService) -> Bench {
     let mut bench = Bench::on(service, ToolId::Edit, &["a.pdf"]);
     bench.edit(|editor| {
         editor.set_screen(SCREEN);
@@ -39,17 +39,17 @@ fn open_with(service: FakeService) -> Bench {
     bench
 }
 
-const SHIFT: Modifiers = Modifiers {
+pub const SHIFT: Modifiers = Modifiers {
     shift: true,
     primary: false,
     alt: false,
 };
-const PRIMARY: Modifiers = Modifiers {
+pub const PRIMARY: Modifiers = Modifiers {
     shift: false,
     primary: true,
     alt: false,
 };
-const NONE: Modifiers = Modifiers {
+pub const NONE: Modifiers = Modifiers {
     shift: false,
     primary: false,
     alt: false,
@@ -57,23 +57,23 @@ const NONE: Modifiers = Modifiers {
 
 impl Bench {
     /// What an app does with a command, until there is nothing more to do.
-    fn edit<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> T {
+    pub fn edit<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> T {
         let answer = self.desk.edit(work).expect("a document in the editor");
         self.settle();
         answer
     }
 
-    fn editor(&self) -> &Editor {
+    pub fn editor(&self) -> &Editor {
         self.desk.editor().expect("a document in the editor")
     }
 
     /// Where a point of the first page is in the window.
-    fn at(&self, x: f64, y: f64) -> Point {
+    pub fn at(&self, x: f64, y: f64) -> Point {
         let to_window = self.editor().view().to_window(PageKey(0));
         to_window.apply(Point::new(x, y))
     }
 
-    fn pointer(&self, x: f64, y: f64, held: Modifiers, clicks: u32) -> Pointer {
+    pub fn pointer(&self, x: f64, y: f64, held: Modifiers, clicks: u32) -> Pointer {
         Pointer {
             at: self.at(x, y),
             held,
@@ -81,21 +81,21 @@ impl Bench {
         }
     }
 
-    fn click(&mut self, x: f64, y: f64) {
+    pub fn click(&mut self, x: f64, y: f64) {
         self.click_with(x, y, NONE);
     }
 
-    fn click_with(&mut self, x: f64, y: f64, held: Modifiers) {
+    pub fn click_with(&mut self, x: f64, y: f64, held: Modifiers) {
         let pointer = self.pointer(x, y, held, 1);
         self.edit(|editor| editor.press(pointer));
         self.edit(|editor| editor.release(pointer));
     }
 
-    fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
+    pub fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
         self.drag_with(from, to, NONE);
     }
 
-    fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), held: Modifiers) {
+    pub fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), held: Modifiers) {
         let start = self.pointer(from.0, from.1, held, 1);
         let middle = self.pointer((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, held, 1);
         let end = self.pointer(to.0, to.1, held, 1);
@@ -105,34 +105,34 @@ impl Bench {
         self.edit(|editor| editor.release(end));
     }
 
-    fn tool(&mut self, tool: Tool) {
+    pub fn tool(&mut self, tool: Tool) {
         self.edit(|editor| editor.choose_tool(tool));
     }
 
-    fn run(&mut self, command: Command) -> bool {
-        self.edit(|editor| editor.run(command))
+    pub fn run(&mut self, command: Command) -> bool {
+        self.edit(|editor| editor.run(command)).is_for_us()
     }
 
     /// A rectangle between two corners, which stays selected.
-    fn rectangle(&mut self, from: (f64, f64), to: (f64, f64)) -> ObjectId {
+    pub fn rectangle(&mut self, from: (f64, f64), to: (f64, f64)) -> ObjectId {
         self.tool(Tool::Rectangle);
         self.edit(|editor| editor.change(Change::Fill(Some(Color::BLACK))));
         self.drag_with(from, to, PRIMARY);
         self.editor().selected()[0]
     }
 
-    fn bounds(&self, id: ObjectId) -> [f64; 4] {
+    pub fn bounds(&self, id: ObjectId) -> [f64; 4] {
         let bounds = self.editor().object(id).unwrap().bounds();
         let sides = [bounds.left, bounds.top, bounds.right, bounds.bottom];
         sides.map(|side| (side * 10.0).round() / 10.0)
     }
 
-    fn added(&self) -> Vec<String> {
+    pub fn added(&self) -> Vec<String> {
         let objects = self.editor().objects().into_iter();
         objects.map(|object| object.name).collect()
     }
 
-    fn write(&mut self, x: f64, y: f64, words: &str) {
+    pub fn write(&mut self, x: f64, y: f64, words: &str) {
         self.tool(Tool::Text);
         self.click(x, y);
         for letter in words.chars() {
@@ -140,12 +140,12 @@ impl Bench {
         }
     }
 
-    fn said(&mut self) -> Vec<Event> {
+    pub fn said(&mut self) -> Vec<Event> {
         self.edit(|editor| editor.take_events())
     }
 
     /// The list given to the engine by the last job.
-    fn saved(&self) -> EditList {
+    pub fn saved(&self) -> EditList {
         let says = self.service.says();
         says.job.as_ref().unwrap().options.edits("edits").clone()
     }
@@ -361,9 +361,9 @@ fn a_drag_is_one_step_and_can_be_given_up() {
     // Escape, and the focus lost, in the middle of another.
     type GiveUp = fn(&mut Editor);
     let ways: [GiveUp; 3] = [
-        |editor| assert!(editor.run(Command::Escape)),
+        |editor| assert_eq!(editor.run(Command::Escape), Answer::Done),
         |editor| editor.give_up(),
-        |editor| assert_eq!(editor.key(Key::Escape, NONE), KeyDone::Done),
+        |editor| assert_eq!(editor.key(Key::Escape, NONE), Answer::Done),
     ];
     for give_up in ways {
         let (start, end) = (
@@ -526,7 +526,7 @@ fn the_arrows_move_and_all_of_it_is_one_step() {
     let id = bench.rectangle((100.0, 100.0), (200.0, 150.0));
     let key = |bench: &mut Bench, key, held| bench.edit(|editor| editor.key(key, held));
     for _ in 0..3 {
-        assert_eq!(key(&mut bench, Key::Right, NONE), KeyDone::Done);
+        assert_eq!(key(&mut bench, Key::Right, NONE), Answer::Done);
     }
     key(&mut bench, Key::Down, SHIFT);
     assert_eq!(bench.bounds(id), [103.0, 110.0, 203.0, 160.0]);
@@ -857,7 +857,7 @@ fn lines_drawn_by_hand_are_one_step_each() {
 
 // ----------------------------------------------------------------------- images and signatures
 
-fn image(bench: &Bench, name: &str) -> PathBuf {
+pub fn image(bench: &Bench, name: &str) -> PathBuf {
     let path = bench.folder.path().join(name);
     std::fs::write(&path, b"\x89PNG").unwrap();
     path
@@ -932,7 +932,7 @@ fn the_same_image_is_saved_once_and_those_not_used_are_not() {
     list.validate_images(1).unwrap();
 }
 
-fn signed() -> SignatureSource {
+pub fn a_signature() -> SignatureSource {
     let mut signing = Signing::default();
     signing.press(10.0, 10.0);
     signing.moved(100.0, 60.0);
@@ -947,7 +947,7 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
     let mut bench = open(1);
     bench.tool(Tool::Signature);
     assert_eq!(bench.said(), [Event::MakeSignature]);
-    bench.edit(|editor| editor.sign_with(signed(), false));
+    bench.edit(|editor| editor.sign_with(a_signature(), false));
     assert_eq!(bench.added(), ["Signature, page 1"]);
     bench.tool(Tool::Signature);
     bench.click(200.0, 700.0);
@@ -962,7 +962,7 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
     bench.preferences.flush();
     assert!(!kept.exists());
 
-    bench.edit(|editor| editor.sign_with(signed(), true));
+    bench.edit(|editor| editor.sign_with(a_signature(), true));
     bench.preferences.flush();
     assert!(kept.is_file());
     #[cfg(unix)]
@@ -987,7 +987,7 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
 
 // ------------------------------------------------------------------------------------- saving
 
-fn made(name: &str) -> JobEvent {
+pub fn made(name: &str) -> JobEvent {
     JobEvent::File(outcome(&at("a.pdf"), &[name]))
 }
 
@@ -1134,6 +1134,7 @@ fn going_back_to_the_tools_keeps_the_edits_and_another_file_does_not() {
     assert_eq!(bench.added().len(), 1);
     let id = bench.desk.shown()[0];
     bench.desk.remove(&[id].into());
+    bench.desk.answer_leaving(LeaveAnswer::Discard);
     bench.settle();
     assert!(!bench.desk.has_unsaved_edits());
     // The colours are those used last.
@@ -1174,7 +1175,7 @@ fn what_goes_under_a_field_is_told_once() {
 fn everything_can_be_reached_and_done_with_the_keys() {
     let mut bench = open(2);
     let tab = |bench: &mut Bench, held| bench.edit(|editor| editor.key(Key::Tab, held));
-    assert_eq!(tab(&mut bench, NONE), KeyDone::Ignored, "nothing here");
+    assert_eq!(tab(&mut bench, NONE), Answer::Ignored, "nothing here");
     bench.tool(Tool::Text);
     assert!(bench.run(Command::Insert));
     bench.edit(|editor| editor.type_text("in the middle"));
@@ -1189,12 +1190,12 @@ fn everything_can_be_reached_and_done_with_the_keys() {
     bench.run(Command::Escape);
     bench.said();
     for id in &order {
-        assert_eq!(tab(&mut bench, NONE), KeyDone::Done);
+        assert_eq!(tab(&mut bench, NONE), Answer::Done);
         assert_eq!(bench.editor().selected(), [*id]);
         assert!(matches!(&bench.said()[..], [Event::Say(words)] if words.ends_with("selected")));
     }
-    assert_eq!(tab(&mut bench, NONE), KeyDone::Ignored, "the focus goes on");
-    assert_eq!(tab(&mut bench, SHIFT), KeyDone::Done);
+    assert_eq!(tab(&mut bench, NONE), Answer::Ignored, "the focus goes on");
+    assert_eq!(tab(&mut bench, SHIFT), Answer::Done);
     assert_eq!(bench.editor().selected(), [order[3]]);
     // Its place is said, in millimeters.
     bench.said();
@@ -1284,7 +1285,6 @@ fn properties_of_many_are_shared_or_mixed() {
         bench.edit(|editor| editor.change(Change::Color(Color(shade, 0, 0))));
     }
     bench.edit(|editor| editor.change(Change::Opacity(f32::NAN)));
-    bench.edit(|editor| editor.change(Change::TextSize(-1.0)));
     bench.desk.undo();
     let found = bench.editor().properties();
     assert_eq!(found.color, Shared::Same(Color::BLACK));

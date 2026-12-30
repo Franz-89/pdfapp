@@ -3,7 +3,9 @@
 //!
 //! An app has three things to do: **pass on** the pointer, the keys and the text; **paint** the
 //! [`Frame`] it is given; **tell** the [`Event`]s. No rule is in the app: not what a press takes, nor
-//! where a line wraps, nor what Escape does.
+//! where a line wraps, nor what Escape does. Nor is any word: every label, tooltip, title and message comes
+//! from here, in the language of the person. If something seems to be missing, it is to be added here, and not
+//! in one app.
 //!
 //! # From the start to the end
 //!
@@ -18,17 +20,28 @@
 //!    keep no copy of them.
 //! 5. After every command, and after every [`Desk::pump`], look at [`Desk::take_changes`]. With
 //!    [`Changes::EDITOR`]: ask for [`Editor::frame`], paint it, look at [`Editor::take_events`], and
-//!    enable the buttons with [`Editor::can`].
+//!    refresh what is around the pages: see "Around the pages". With [`Changes::QUESTION`] see "Leaving".
 //! 6. To save, [`Desk::start`], as for every tool: the button is enabled by [`Desk::can_run`], and what is
-//!    missing is in [`Desk::what_is_missing`]. The stage becomes [`Stage::Running`] and then
-//!    [`Stage::Results`], with [`Desk::progress`], [`Desk::stop`] and [`Desk::summary`]; the editor stays there
-//!    all the time and can be used: show the progress and the results over the canvas, or beside it.
-//!    [`Desk::go_back`] takes the results away. Saving again makes another file.
-//! 7. Before closing the window, going on with the results in another tool or removing the document:
-//!    when [`Desk::has_unsaved_edits`], ask (`app.editor.unsaved.title` and those after it). Going back to
-//!    the tools loses nothing.
+//!    missing is in [`Desk::what_is_missing`]. Its key is S with ⌘ or Ctrl. The stage becomes
+//!    [`Stage::Running`] and then [`Stage::Results`], with [`Desk::progress`], [`Desk::stop`] and
+//!    [`Desk::summary`]; the editor stays there all the time and can be used. Show the progress in the place
+//!    of the button, and the results in a strip above the pages, with the button of [`Desk::go_back`] to
+//!    take it away. Saving again makes another file.
 //!
 //! `examples/editor.rs` plays all of this without a window.
+//!
+//! # Leaving
+//!
+//! **There is one question, and the desk asks it.** Whatever the person does that would lose what they added
+//! (closing the window, removing the document, undoing its addition at the tools, going on with the results in
+//! another tool, dropping new files after another job) is not done: [`Desk::leave_question`] has something to
+//! ask, with [`Changes::QUESTION`]. Show it as a dialog with its three buttons, the first being the usual one, and
+//! answer with [`Desk::answer_leaving`]. The desk then saves if it has to, and does what was asked. When the
+//! question is `None` again the dialog goes away. An app asks nothing by itself: it calls the command, such
+//! as [`Desk::close`], and waits for [`DeskEvent::CanClose`]. Images still being read count as something to lose.
+//!
+//! [`Desk::has_unsaved_edits`] is only for the mark in the title of the window, such as the dot of the Mac.
+//! Going back to the tools loses nothing and asks nothing.
 //!
 //! # Coordinates
 //!
@@ -56,10 +69,35 @@
 //!   `by` is different, so a frame costs nothing but the painting. For the letters of
 //!   [`Draw::Glyphs`] see [`fonts`]; for the pixels of [`Draw::Image`], [`Editor::picture`].
 //! - [`Mark::Multiply`]: with the multiply blend mode, over what is already there.
-//! - The colours of the selection, the caret, the handles and the guides are those of the system.
+//! - A caret is one unit wide, in the colour of the text, and blinks as the system does.
+//!
+//! What is over the pages is not in the saved file, and has the accent colour of the system:
+//!
+//! | | |
+//! |---|---|
+//! | [`Over::Outline`], [`Over::Around`] | a line one unit wide |
+//! | [`Over::Handle`] | a white circle of 8 units, with a line of one unit and a half around it. The one of [`Handle::Rotate`](pdfapp_page::Handle::Rotate) is full of the accent colour |
+//! | [`Over::Guide`] | a line one pixel wide |
+//! | [`Over::Sweep`] | a line one unit wide, filled with 15% of the colour |
+//! | [`Mark::SelectedText`] | the colour of the selected text of the system |
+//! | [`Mark::Underline`] | one unit wide, in the colour of the text |
+//!
+//! The background around the pages is that of a document window of the system, darker than a sheet, and the
+//! sheets have no shadow.
 //!
 //! [`Frame::changes_from`] says what to paint again. [`SheetState::Failed`] is a page that cannot be drawn:
 //! write [`Editor::failed_page_text`] on it, with a button for [`Editor::try_page_again`].
+//!
+//! ## Through a bridge to another language
+//!
+//! A frame crosses the bridge at every movement, so only numbers cross: for a piece the [`Picture::id`], `from`,
+//! `to` and whether it multiplies; for an object the [`Look::id`] and `by`; the rest as it is, which is short.
+//! The bridge keeps the last frame. When the other side meets a number that it does not know, it asks for the
+//! thing itself, once: [`Frame::picture`] for the pixels, [`Frame::look`] for the draws. It keeps what it made
+//! of them for as long as some frame of the last two seconds had them. [`Editor::picture`] is asked for by the
+//! number of the image and does not change either. Everything else (the menus, the panel, the list of the
+//! objects) crosses only when it is shown again, and never while something is dragged:
+//! [`Editor::is_dragging`] says so.
 //!
 //! For the small pictures of the pages beside the canvas there is [`Desk::want_previews`] with
 //! [`Editor::file`]; paint [`Editor::marks_on`] over them.
@@ -73,12 +111,22 @@
 //! pressed, at every frame, scroll by [`Editor::drag_scroll`].
 //!
 //! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
-//! pointer. A bar that scrolls has [`View::content`] and [`View::scroll`].
+//! pointer. For a wheel [`Editor::wheel`] does all of it. A bar that scrolls has [`View::content`] and
+//! [`View::scroll`].
+//!
+//! - The right button, or a long press of a finger, is [`Editor::open_menu`] with the point, and the key of the
+//!   menus the same without a point: show the entries it gives. [`Editor::press`] is not called.
+//! - A pen, and one finger, do what the main button does. Two fingers scroll and zoom; when the second comes,
+//!   [`Editor::give_up`].
+//! - Files dropped on the pages: images to [`Editor::add_images`] with the point; everything else to
+//!   [`Desk::add`], which says what it does not take.
 //!
 //! # The keys and the text
 //!
 //! While nothing is being written every key goes to [`Editor::key`], which knows the shortcuts of each
-//! system and says when a key is for somebody else. The commands of the menus go to [`Editor::run`].
+//! system and says when a key is for somebody else. With nothing selected the arrows, the space bar, Page
+//! Up and Down, Home and End scroll: an app does not scroll by itself. The commands of the menus go to
+//! [`Editor::run`]. On the Mac the menu bar takes the keys with ⌘ first: they are in [`Item::shortcut`].
 //!
 //! While [`Editor::is_writing`]:
 //!
@@ -106,7 +154,35 @@
 //! [`Editor::warning`] is a line to show for as long as it is there, near the text: characters that the
 //! fonts do not have and were left out, or a text that is full.
 //!
-//! # Images, the clipboard, the signature
+//! # Around the pages
+//!
+//! All of it is asked again with every [`Changes::EDITOR`], but not while [`Editor::is_dragging`]; menus, when
+//! they are opened.
+//!
+//! - **The bar above**: [`Editor::tools`], in groups; then undo and redo, with [`Editor::item`]; then the button
+//!   that saves. The tooltip of a tool is its `hint`.
+//! - **The menus**: [`Editor::menus`]. Every [`Item`] has its words, its key, whether it is enabled and checked.
+//!   Choosing it is [`Editor::run`].
+//! - **The panel on the right**: [`Editor::panel`] has the title, the notes, the fields with their kind of control,
+//!   values and limits, and the buttons. A field is changed with [`Editor::change`], also many times while a
+//!   colour is being chosen or a slider moves: it is one step of undo. What is typed for a number goes to
+//!   [`Editor::typed_number`] when the person presses Enter or leaves the field. A field without one value
+//!   shows [`Panel::mixed`]. After a change with a button the focus goes back to the pages; from a field that
+//!   is typed in, with Enter.
+//! - **The zoom**, below on the right: [`Command::ZoomOut`], a button with [`Editor::zoom_words`] that opens
+//!   [`Editor::zoom_menu`], [`Command::ZoomIn`].
+//! - **The pages on the left**: the small pictures, 140 units wide; a click is [`Editor::go_to`]. Below them
+//!   [`Editor::page_words`]; a click on it makes a field of it, for [`Editor::go_to_typed`].
+//! - [`Editor::warning`] is among the notes of the panel; while a text is written show it below the text too.
+//! - [`Event::Tell`] is a passing message, over the bottom of the pages for six seconds, one at a time.
+//!
+//! When the window is narrow the panel goes first, below 900 units, and then the small pictures, below 700; each
+//! with a button to show it over the pages.
+//!
+//! # The clipboard
+//!
+//! [`Editor::run`] and [`Editor::key`] answer [`Answer::Copy`], [`Answer::Cut`] or [`Answer::Paste`]: the
+//! clipboard is of the app, which then does what follows.
 //!
 //! - Images are given as files or as bytes, dropped, pasted or chosen: [`Editor::add_images`],
 //!   [`Editor::add_image_bytes`]. They are read in the background. [`Desk::add`] does the same with files dropped
@@ -117,15 +193,14 @@
 //!   Cut is a copy and then [`Editor::cut`].
 //! - Paste, in this order: our own objects with [`Editor::paste`] or [`Editor::paste_bytes`], unless a text is
 //!   being written; then an image, with the same exception; then a text, with [`Editor::paste_text`].
-//! - [`Event::MakeSignature`]: show a sheet where to sign. [`Signing`] has the lines; [`Editor::sign_with`] takes
-//!   it, or an image. Show there `app.editor.signature.note`, and beside the box to remember it
-//!   `app.editor.signature.kept`. [`Editor::forget_signature`] deletes the one kept.
 //!
-//! # The panel of the properties
+//! # The signature
 //!
-//! [`Editor::properties`] says which properties to show and their values: of what is selected or being
-//! written, or of what the tool will make. [`Editor::change`] changes one, also many times while a
-//! colour is being chosen: it is one step of undo.
+//! [`Event::MakeSignature`]: show a sheet of 480 by 180 units where to sign, with [`Editor::signing_words`].
+//! [`Signing`] has the lines; [`Editor::sign_with`] takes it, or an image, and puts it on the page. The button to
+//! sign is enabled when there is a line. From then on a click with the tool puts the same one; the panel has the
+//! buttons for another and to delete the one kept, [`Command::NewSignature`] and [`Command::ForgetSignature`].
+//! Above them show the signature itself: [`Editor::signature_look`].
 //!
 //! # Without seeing the screen, and without the pointer
 //!
@@ -182,6 +257,11 @@
 //! [`Draw::Image`]: pdfapp_page::Draw::Image
 //! [`Typing::to_utf16`]: pdfapp_page::Typing::to_utf16
 //! [`Typing::from_utf16`]: pdfapp_page::Typing::from_utf16
+//! [`Desk::leave_question`]: crate::Desk::leave_question
+//! [`Desk::answer_leaving`]: crate::Desk::answer_leaving
+//! [`Desk::close`]: crate::Desk::close
+//! [`Changes::QUESTION`]: crate::Changes::QUESTION
+//! [`DeskEvent::CanClose`]: crate::DeskEvent::CanClose
 //! [`Counted`]: pdfapp_page::Counted
 
 mod acting;
@@ -192,6 +272,7 @@ mod images;
 mod keys;
 mod lines;
 mod looks;
+mod offers;
 mod painting;
 mod pieces;
 mod signature;
@@ -215,10 +296,14 @@ pub use acting::{Cursor, Pointer};
 pub use commands::{Command, Order};
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
-pub use keys::{Key, KeyDone, Modifiers, System};
+pub use keys::{Answer, Key, Modifiers, Shortcut, System};
 pub use looks::Look;
+pub use offers::{
+    Choice, ColorChoice, ContextMenu, Control, Entry, Field, Item, Menu, Number, Panel, Property,
+    ToolGroup, ToolItem,
+};
 pub use pieces::{Picture, Piece};
-pub use signature::{SignatureSource, Signing};
+pub use signature::{SignatureSource, Signing, SigningWords};
 pub use styles::{Change, Properties, Shared};
 pub use view::{Fit, Screen, View};
 pub use words::ObjectView;
@@ -458,8 +543,7 @@ impl Editor {
         text(self.lang, key, values)
     }
 
-    /// There is something that no saved file has: ask before closing the window or leaving the
-    /// document.
+    /// There is something that no saved file has. The question before losing it is of the desk.
     pub fn is_unsaved(&self) -> bool {
         self.state.revision != self.saved && !self.state.is_empty() || self.is_writing_something()
     }
@@ -467,6 +551,11 @@ impl Editor {
     /// Nothing has been added: there is nothing to save.
     pub fn is_empty(&self) -> bool {
         self.state.is_empty() && !self.is_writing_something()
+    }
+
+    /// Something is being dragged or drawn: only the frame has to follow.
+    pub fn is_dragging(&self) -> bool {
+        self.action.is_going_on()
     }
 
     /// Images are being read, to be added.
@@ -632,6 +721,20 @@ impl Editor {
         self.zoom_to(self.view.zoom() * factor, around);
     }
 
+    /// The wheel, or two fingers on a touchpad, at a point of the window: `x` and `y` are how much
+    /// to scroll to the right and down, in units of the window. With ⌘ or Ctrl held it is the zoom;
+    /// with Shift a wheel goes sideways. For a wheel with notches a notch is 60 units, whatever the
+    /// system says of lines.
+    pub fn wheel(&mut self, x: f64, y: f64, at: Point, held: Modifiers) {
+        if held.primary {
+            self.zoom_by((-y / 600.0).exp(), at);
+        } else if held.shift && x == 0.0 {
+            self.scroll_by(y, 0.0);
+        } else {
+            self.scroll_by(x, y);
+        }
+    }
+
     /// 1 for 100%.
     pub fn zoom_to(&mut self, zoom: f64, around: Point) {
         let before = self.view.zoom();
@@ -680,6 +783,7 @@ impl Editor {
                 self.tool = Tool::Select;
                 self.events.push(Event::ChooseImages);
             }
+            // With one already it is put with a click; the panel has the button for another.
             Tool::Signature if self.signature.is_none() => {
                 self.events.push(Event::MakeSignature);
             }

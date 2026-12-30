@@ -66,8 +66,10 @@
 //!   both, with [`Desk::with_background`].
 //! - To close a window: when [`Desk::must_ask_to_close`] says so, ask first. Then call
 //!   [`Desk::close`], wait for [`DeskEvent::CanClose`] while going on as usual, and drop the
-//!   desk.
-//! - To quit, after closing the windows, call [`Preferences::flush`] and
+//!   desk. Meanwhile there can be a [`Desk::leave_question`]: see below.
+//! - To quit close the windows in this way, one after the other. If one stays open, which is when
+//!   [`Desk::is_leaving`] is false again and [`DeskEvent::CanClose`] has not come, the person has
+//!   changed their mind. After closing them all, call [`Preferences::flush`] and
 //!   [`remove_temporary_files`].
 //! - When a window comes to the front call [`Desk::look_again`]: another program may have
 //!   changed the files.
@@ -107,8 +109,8 @@ pub use background::{Background, Wake};
 pub use catalogue::{ToolGroup, ToolView};
 pub use changes::{Changes, DeskEvent};
 pub use desk::{
-    Advice, AdviceKind, Cut, Desk, Destination, FileView, PageCommand, PageSet, PageTile, PageView,
-    Stage,
+    Advice, AdviceKind, Cut, Desk, Destination, FileView, LeaveAnswer, LeaveQuestion, PageCommand,
+    PageSet, PageTile, PageView, Stage,
 };
 pub use item::{FileId, FileState};
 pub use layout::{Gap, PageLayout, Place, gap};

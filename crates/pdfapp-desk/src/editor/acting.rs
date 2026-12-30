@@ -253,6 +253,51 @@ impl Editor {
         start(page, on)
     }
 
+    /// The right button: what is under the point is selected, and nothing else happens.
+    pub(super) fn point_at(&mut self, at: Point) {
+        if self.is_in_text(at) {
+            return;
+        }
+        self.finish_writing();
+        let page = self.view.page_near(at);
+        let on_page = self.view.to_page(page, at);
+        match hit(
+            self.state.on(page),
+            page,
+            &[],
+            on_page,
+            self.reach(),
+            fonts(),
+        ) {
+            Some(Hit::Object(id)) => {
+                if !(page == self.state.page && self.state.is_selected(id)) {
+                    self.select(page, vec![id]);
+                    self.say_selected();
+                }
+            }
+            _ => self.deselect(),
+        }
+    }
+
+    /// Where a menu opened with the keys goes: beside what it is about.
+    pub(super) fn menu_place(&self) -> Point {
+        let caret = self.typing().map(|typing| typing.head().index);
+        let near = match caret.and_then(|caret| self.text_quads(caret..caret).first().copied()) {
+            Some(Quad([_, _, below, _])) => Some(below),
+            None => self.state.bounds_of_chosen().map(|bounds| {
+                let to_window = self.view.to_window(self.state.page);
+                to_window.apply(bounds.center())
+            }),
+        };
+        let screen = self.view.screen();
+        let middle = Point::new(screen.width / 2.0, screen.height / 2.0);
+        let near = near.unwrap_or(middle);
+        Point::new(
+            near.x.clamp(0.0, screen.width),
+            near.y.clamp(0.0, screen.height),
+        )
+    }
+
     /// The pointer moved, pressed or not.
     pub fn moved(&mut self, pointer: Pointer) {
         if !pointer.at.is_finite() || !self.action.is_going_on() {

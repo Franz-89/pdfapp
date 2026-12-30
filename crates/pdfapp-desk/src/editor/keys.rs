@@ -36,17 +36,126 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
-/// What came of a key.
+/// What came of a key or of a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyDone {
+pub enum Answer {
     /// It means nothing here: it is for somebody else, such as the menus or, for a Tab, the next
     /// thing in the window.
     Ignored,
     Done,
-    /// The app has the clipboard: it calls [`Editor::copy`](super::Editor::copy) and the like.
+    /// The app has the clipboard: now it does what the documentation of the [module](super) says
+    /// under "The clipboard". For a cut that is a copy and then [`Editor::cut`](super::Editor::cut).
     Copy,
     Cut,
     Paste,
+}
+
+impl Answer {
+    /// Something was done, or the app has to do it.
+    pub fn is_for_us(self) -> bool {
+        self != Answer::Ignored
+    }
+}
+
+/// The key of a command. A menu bar that takes the keys by itself has them here; the other apps show
+/// only the words, and give every key to [`Editor::key`](super::Editor::key).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub key: Key,
+    pub held: Modifiers,
+    /// As people write it on this system, such as "⇧⌘Z" or "Ctrl+Shift+Z".
+    pub words: String,
+}
+
+impl Shortcut {
+    /// With the words.
+    pub(super) fn in_words(mut self, editor: &super::Editor) -> Shortcut {
+        let is_mac = editor.system == System::Mac;
+        let text = |key: &str| editor.text(key, &[]);
+        let key = match self.key {
+            Key::Character(c) => c.to_uppercase().to_string(),
+            Key::Delete if !is_mac => text("app.key.delete"),
+            Key::Enter if !is_mac => text("app.key.enter"),
+            Key::Backspace | Key::Delete => "⌫".to_owned(),
+            Key::Enter => "↩".to_owned(),
+            Key::Escape => "Esc".to_owned(),
+            Key::PageUp if is_mac => "⇞".to_owned(),
+            Key::PageDown if is_mac => "⇟".to_owned(),
+            Key::PageUp => text("app.key.page-up"),
+            Key::PageDown => text("app.key.page-down"),
+            other => format!("{other:?}"),
+        };
+        let held = self.held;
+        self.words = if is_mac {
+            let signs = [(held.alt, "⌥"), (held.shift, "⇧"), (held.primary, "⌘")];
+            let signs = signs.iter().filter(|(is_held, _)| *is_held);
+            signs.map(|(_, sign)| *sign).collect::<String>() + &key
+        } else {
+            let names = [
+                (held.primary, "Ctrl".to_owned()),
+                (held.alt, "Alt".to_owned()),
+                (held.shift, text("app.key.shift")),
+            ];
+            let names = names.into_iter().filter(|(is_held, _)| *is_held);
+            let all: Vec<String> = names.map(|(_, name)| name).chain([key]).collect();
+            all.join("+")
+        };
+        self
+    }
+}
+
+pub(super) fn shortcut_of(command: Command, system: System) -> Option<Shortcut> {
+    let is_mac = system == System::Mac;
+    let plain = Modifiers::default();
+    let primary = Modifiers {
+        primary: true,
+        ..plain
+    };
+    let both = Modifiers {
+        shift: true,
+        ..primary
+    };
+    let (key, held) = match command {
+        Command::Undo => (Key::Character('z'), primary),
+        Command::Redo if system == System::Windows => (Key::Character('y'), primary),
+        Command::Redo => (Key::Character('z'), both),
+        Command::Cut => (Key::Character('x'), primary),
+        Command::Copy => (Key::Character('c'), primary),
+        Command::Paste => (Key::Character('v'), primary),
+        Command::SelectAll => (Key::Character('a'), primary),
+        Command::Duplicate => (Key::Character('d'), primary),
+        Command::Delete if is_mac => (Key::Backspace, plain),
+        Command::Delete => (Key::Delete, plain),
+        Command::EditText => (Key::Enter, plain),
+        Command::Escape => (Key::Escape, plain),
+        Command::Bold => (Key::Character('b'), primary),
+        Command::Italic => (Key::Character('i'), primary),
+        Command::ZoomIn => (Key::Character('+'), primary),
+        Command::ZoomOut => (Key::Character('-'), primary),
+        Command::ActualSize => (Key::Character('0'), primary),
+        Command::FitPage => (Key::Character('1'), primary),
+        Command::FitWidth => (Key::Character('2'), primary),
+        // The brackets of other programs are not on every keyboard.
+        Command::Arrange(Order::Forward) => (Key::PageUp, primary),
+        Command::Arrange(Order::Backward) => (Key::PageDown, primary),
+        Command::Arrange(Order::Front) => (Key::PageUp, both),
+        Command::Arrange(Order::Back) => (Key::PageDown, both),
+        _ => return None,
+    };
+    Some(Shortcut {
+        key,
+        held,
+        words: String::new(),
+    })
+}
+
+/// Who gets the keys that are not shortcuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Focus {
+    Text,
+    Objects,
+    /// Nothing is selected.
+    Pages,
 }
 
 /// The habits of a system.
@@ -79,26 +188,39 @@ impl System {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Meaning {
     Command(Command),
-    Clipboard(KeyDone),
     /// The keys of a text.
     Go(Motion, bool),
     DeleteTo(Motion),
     Write(&'static str),
     /// Up or down, as a part of the height of the window.
     Scroll(f64),
+    /// In units of the window.
+    ScrollBy(f64, f64),
     FirstPage,
     LastPage,
     Nothing,
 }
 
-pub(crate) fn meaning(system: System, key: Key, held: Modifiers, is_writing: bool) -> Meaning {
-    if let Key::Character(c) = key {
-        return shortcut(c, held);
-    }
-    if is_writing {
-        while_writing(system, key, held)
-    } else {
-        on_objects(key, held)
+pub(crate) fn meaning(system: System, key: Key, held: Modifiers, focus: Focus) -> Meaning {
+    match (key, focus) {
+        (Key::Character(' '), Focus::Objects | Focus::Pages) if !held.primary && !held.alt => {
+            Meaning::Scroll(if held.shift { -PAGE } else { PAGE })
+        }
+        (Key::Character(c), _) => shortcut(c, held),
+        (_, Focus::Text) => while_writing(system, key, held),
+        (Key::Left | Key::Right | Key::Up | Key::Down, Focus::Pages) => {
+            if held.primary || held.alt {
+                return Meaning::Nothing;
+            }
+            let step = if held.shift { 5.0 * LINE } else { LINE };
+            match key {
+                Key::Left => Meaning::ScrollBy(-step, 0.0),
+                Key::Right => Meaning::ScrollBy(step, 0.0),
+                Key::Up => Meaning::ScrollBy(0.0, -step),
+                _ => Meaning::ScrollBy(0.0, step),
+            }
+        }
+        _ => on_objects(key, held),
     }
 }
 
@@ -108,9 +230,9 @@ fn shortcut(c: char, held: Modifiers) -> Meaning {
     }
     let command = match (c.to_ascii_lowercase(), held.shift) {
         ('a', false) => Command::SelectAll,
-        ('c', false) => return Meaning::Clipboard(KeyDone::Copy),
-        ('x', false) => return Meaning::Clipboard(KeyDone::Cut),
-        ('v', _) => return Meaning::Clipboard(KeyDone::Paste),
+        ('c', false) => Command::Copy,
+        ('x', false) => Command::Cut,
+        ('v', _) => Command::Paste,
         ('d', false) => Command::Duplicate,
         ('z', false) => Command::Undo,
         ('z', true) | ('y', false) => Command::Redo,
@@ -170,6 +292,8 @@ fn while_writing(system: System, key: Key, held: Modifiers) -> Meaning {
 
 /// Something of what was in sight stays there.
 const PAGE: f64 = 0.9;
+/// What an arrow scrolls, in units of the window.
+const LINE: f64 = 40.0;
 
 fn on_objects(key: Key, held: Modifiers) -> Meaning {
     let step = if held.shift { 10.0 } else { 1.0 };
@@ -196,6 +320,10 @@ fn on_objects(key: Key, held: Modifiers) -> Meaning {
         Key::Tab if held.primary || held.alt => return Meaning::Nothing,
         Key::Tab if held.shift => Command::Previous,
         Key::Tab => Command::Next,
+        Key::PageUp if held.primary && held.shift => Command::Arrange(Order::Front),
+        Key::PageDown if held.primary && held.shift => Command::Arrange(Order::Back),
+        Key::PageUp if held.primary => Command::Arrange(Order::Forward),
+        Key::PageDown if held.primary => Command::Arrange(Order::Backward),
         Key::PageUp => return Meaning::Scroll(-PAGE),
         Key::PageDown => return Meaning::Scroll(PAGE),
         Key::Home => return Meaning::FirstPage,
@@ -225,7 +353,7 @@ mod tests {
 
     #[test]
     fn words_and_lines_have_the_keys_of_each_system() {
-        let writing = |system, key, held| meaning(system, key, held, true);
+        let writing = |system, key, held| meaning(system, key, held, Focus::Text);
         let go = |motion| Meaning::Go(motion, false);
         let mac = System::Mac;
         assert_eq!(writing(mac, Key::Left, ALT), go(Motion::WordLeft));
@@ -243,15 +371,67 @@ mod tests {
     #[test]
     fn the_same_key_moves_an_object_or_the_caret() {
         let nudge = Meaning::Command(Command::Nudge(1.0, 0.0));
-        assert_eq!(meaning(System::Mac, Key::Right, NONE, false), nudge);
+        assert_eq!(
+            meaning(System::Mac, Key::Right, NONE, Focus::Objects),
+            nudge
+        );
         let right = Meaning::Go(Motion::Right, false);
-        assert_eq!(meaning(System::Mac, Key::Right, NONE, true), right);
+        assert_eq!(meaning(System::Mac, Key::Right, NONE, Focus::Text), right);
         // A letter alone is to be written: it is not a shortcut.
-        for is_writing in [true, false] {
-            let letter = meaning(System::Linux, Key::Character('a'), NONE, is_writing);
+        for focus in [Focus::Text, Focus::Objects, Focus::Pages] {
+            let letter = meaning(System::Linux, Key::Character('a'), NONE, focus);
             assert_eq!(letter, Meaning::Nothing);
         }
-        let undo = meaning(System::Linux, Key::Character('Z'), PRIMARY, true);
+        let undo = meaning(System::Linux, Key::Character('Z'), PRIMARY, Focus::Text);
         assert_eq!(undo, Meaning::Command(Command::Undo));
+    }
+
+    /// What a menu shows is what the key does.
+    #[test]
+    fn the_shortcuts_shown_do_what_they_say() {
+        let commands = [
+            Command::Undo,
+            Command::Redo,
+            Command::Cut,
+            Command::Copy,
+            Command::Paste,
+            Command::SelectAll,
+            Command::Duplicate,
+            Command::Delete,
+            Command::EditText,
+            Command::Escape,
+            Command::Bold,
+            Command::Italic,
+            Command::ZoomIn,
+            Command::ZoomOut,
+            Command::ActualSize,
+            Command::FitPage,
+            Command::FitWidth,
+            Command::Arrange(Order::Front),
+            Command::Arrange(Order::Forward),
+            Command::Arrange(Order::Backward),
+            Command::Arrange(Order::Back),
+        ];
+        for system in [System::Mac, System::Windows, System::Linux] {
+            for command in commands {
+                let Shortcut { key, held, .. } = shortcut_of(command, system).unwrap();
+                let found = meaning(system, key, held, Focus::Objects);
+                assert_eq!(found, Meaning::Command(command), "{system:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn with_nothing_selected_the_keys_scroll() {
+        let on_pages = |key, held| meaning(System::Windows, key, held, Focus::Pages);
+        assert_eq!(on_pages(Key::Down, NONE), Meaning::ScrollBy(0.0, 40.0));
+        assert_eq!(on_pages(Key::Left, SHIFT), Meaning::ScrollBy(-200.0, 0.0));
+        assert_eq!(on_pages(Key::Character(' '), NONE), Meaning::Scroll(0.9));
+        assert_eq!(on_pages(Key::Character(' '), SHIFT), Meaning::Scroll(-0.9));
+        assert_eq!(on_pages(Key::PageDown, NONE), Meaning::Scroll(0.9));
+        assert_eq!(on_pages(Key::End, NONE), Meaning::LastPage);
+        // It is a letter of a text.
+        let space = meaning(System::Mac, Key::Character(' '), NONE, Focus::Text);
+        assert_eq!(space, Meaning::Nothing);
     }
 }

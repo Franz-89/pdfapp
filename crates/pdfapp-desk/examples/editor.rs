@@ -182,7 +182,7 @@ pub fn session(worker: &Path, folder: &Path) -> PathBuf {
         marks.any(|mark| matches!(mark, Mark::Caret { .. }))
     };
     assert!(app.frame.as_ref().is_some_and(has_caret));
-    assert!(app.edit(|editor| editor.run(Command::Escape)));
+    assert!(app.edit(|editor| editor.run(Command::Escape)).is_for_us());
 
     // The words of the page are highlighted: the tool asks where they are.
     app.edit(|editor| editor.choose_tool(Tool::Highlight));
@@ -202,7 +202,7 @@ pub fn session(worker: &Path, folder: &Path) -> PathBuf {
     app.edit(|editor| editor.choose_tool(Tool::Rectangle));
     app.edit(|editor| editor.change(Change::Fill(Some(Color(200, 0, 0)))));
     app.drag((100.0, 500.0), (200.0, 550.0));
-    assert!(app.edit(|editor| editor.run(Command::Undo)));
+    assert!(app.edit(|editor| editor.run(Command::Undo)).is_for_us());
 
     let editor = app.desk.editor().expect("a document in the editor");
     let names: Vec<String> = editor.objects().into_iter().map(|one| one.name).collect();

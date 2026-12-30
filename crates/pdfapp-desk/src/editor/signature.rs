@@ -79,6 +79,25 @@ impl Signing {
     }
 }
 
+/// What is written on the sheet where a person signs, in their language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigningWords {
+    pub title: String,
+    /// In the empty sheet, until the first line.
+    pub draw_here: String,
+    /// Under the sheet: what a signature like this is not.
+    pub note: String,
+    /// The box to remember it, which is off at first, and what is under it.
+    pub remember: String,
+    pub kept: String,
+    /// The buttons: an image instead, take away the last line, all of them, and the end.
+    pub use_image: String,
+    pub undo: String,
+    pub clear: String,
+    pub cancel: String,
+    pub sign: String,
+}
+
 /// Where a signature comes from.
 #[derive(Debug)]
 pub enum SignatureSource {
@@ -88,6 +107,22 @@ pub enum SignatureSource {
 }
 
 impl Editor {
+    pub fn signing_words(&self) -> SigningWords {
+        let text = |key: &str| self.text(key, &[]);
+        SigningWords {
+            title: text("app.editor.signature.title"),
+            draw_here: text("app.editor.signature.draw"),
+            note: text("app.editor.signature.note"),
+            remember: text("app.editor.signature.remember"),
+            kept: text("app.editor.signature.kept"),
+            use_image: text("app.editor.signature.image"),
+            undo: text("app.menu.undo"),
+            clear: text("app.editor.signature.clear"),
+            cancel: text("app.action.cancel"),
+            sign: text("app.editor.signature.use"),
+        }
+    }
+
     /// Signs with a new signature: it is put in the middle of what is in sight, and it is the one
     /// that [`Tool::Signature`] puts from now on. With `remember` it is kept for the next times, in a
     /// file in the folder of the settings that only this user can read, and that is not encrypted.

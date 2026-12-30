@@ -2,7 +2,7 @@
 
 use pdfapp_page::{Align, Color, Content, Family, Object, ShapeKind, Signature, Stroke, TextBox};
 
-use super::{Editor, Merge, Tool};
+use super::{Editor, Merge, Property, Tool};
 
 /// A property of what is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -79,6 +79,46 @@ pub enum Change {
 }
 
 impl Change {
+    /// A new value for a property that is a number, in the units of its field: hundredths for the
+    /// opacity. `None` for the other properties.
+    pub fn number(property: Property, value: f64) -> Option<Change> {
+        Some(match property {
+            Property::TextSize => Change::TextSize(value),
+            Property::LineSpacing => Change::LineSpacing(value),
+            Property::Width => Change::Width(value),
+            Property::Opacity => Change::Opacity((value / 100.0) as f32),
+            _ => return None,
+        })
+    }
+
+    /// A new colour, or none. `None` for the properties that are not a colour, and for no colour
+    /// where there must be one.
+    pub fn color(property: Property, color: Option<Color>) -> Option<Change> {
+        Some(match (property, color) {
+            (Property::Color, Some(color)) => Change::Color(color),
+            (Property::Border, color) => Change::Border(color),
+            (Property::Fill, color) => Change::Fill(color),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn of_color(property: Property, color: Option<Color>) -> Change {
+        Change::color(property, color).unwrap_or(Change::Color(Color::BLACK))
+    }
+
+    /// A number out of its limits becomes the nearest inside. `None` for what is not a number.
+    fn within_limits(self) -> Option<Change> {
+        let (property, value) = match self {
+            Change::TextSize(size) => (Property::TextSize, size),
+            Change::LineSpacing(spacing) => (Property::LineSpacing, spacing),
+            Change::Width(width) => (Property::Width, width),
+            Change::Opacity(opacity) => (Property::Opacity, f64::from(opacity) * 100.0),
+            _ => return Some(self),
+        };
+        let limits = property.limits().filter(|_| !value.is_nan())?;
+        Change::number(property, value.clamp(limits.least, limits.most))
+    }
+
     /// The same for changes of the same property.
     fn kind(&self) -> u8 {
         match self {
@@ -371,14 +411,15 @@ impl Editor {
 
     /// Changes a property of what is selected or being written, or of what the tool makes. What is
     /// made next will be the same. A colour or a size that changes many times while it is being
-    /// chosen is one step of undo. A value that makes no sense changes nothing.
+    /// chosen is one step of undo. A number out of its limits, which are those of
+    /// [`Editor::panel`], becomes the nearest inside.
     pub fn change(&mut self, change: Change) {
+        let Some(change) = change.within_limits() else {
+            return;
+        };
         if self.writing.is_some() {
             self.confirm();
             if let Change::Opacity(opacity) = change {
-                if !(0.0..=1.0).contains(&opacity) {
-                    return;
-                }
                 if let Some(writing) = &mut self.writing {
                     writing.object.opacity = opacity;
                 }

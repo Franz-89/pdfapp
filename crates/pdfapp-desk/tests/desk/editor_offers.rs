@@ -1,0 +1,380 @@
+//! What the apps show around the pages: tools, menus, the panel. The same on every system.
+
+use pdfapp_core::{Lang, texts};
+use pdfapp_desk::editor::*;
+use pdfapp_page::{Color, Family, Point};
+
+use crate::bench::*;
+use crate::editor::*;
+
+fn items(entries: &[Entry]) -> Vec<&Item> {
+    let items = entries.iter().filter_map(|entry| match entry {
+        Entry::Item(item) => Some(item),
+        Entry::Line => None,
+    });
+    items.collect()
+}
+
+fn enabled(entries: &[Entry]) -> Vec<String> {
+    let items = items(entries).into_iter().filter(|item| item.is_enabled);
+    items.map(|item| item.label.clone()).collect()
+}
+
+fn field(bench: &Bench, wanted: Property) -> Option<Control> {
+    let fields = bench.editor().panel().fields.into_iter();
+    let mut found = fields.filter(|field| field.property == wanted);
+    found.next().map(|field| field.control)
+}
+
+fn number(bench: &Bench, wanted: Property) -> Number {
+    match field(bench, wanted) {
+        Some(Control::Number(number)) => number,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A key without a text would stop the app of whoever meets it first.
+#[test]
+fn everything_shown_has_its_words_in_every_language() {
+    let mut bench = open(3);
+    for tool in Tool::ALL {
+        bench.tool(tool);
+        let panel = bench.editor().panel();
+        assert!(
+            !panel.title.is_empty() && !panel.notes.is_empty(),
+            "{tool:?}"
+        );
+        assert!(panel.fields.iter().all(|field| !field.label.is_empty()));
+        for command in [Command::Insert, Command::Escape] {
+            bench.run(command);
+        }
+        bench.edit(|editor| editor.open_menu(None));
+    }
+    let editor = bench.editor();
+    let tools = editor.tools();
+    let all: Vec<Tool> = tools
+        .iter()
+        .flat_map(|group| group.tools.iter().map(|item| item.tool))
+        .collect();
+    assert_eq!(all, Tool::ALL);
+    let menus = editor.menus();
+    let labels: Vec<&str> = menus.iter().map(|menu| &*menu.label).collect();
+    assert_eq!(labels, ["Edit", "Arrange", "View"]);
+    for menu in &menus {
+        assert!(
+            items(&menu.entries)
+                .iter()
+                .all(|item| !item.label.is_empty())
+        );
+    }
+    assert_eq!(items(&editor.zoom_menu()).len(), 12);
+    assert_eq!(editor.page_words(), "Page 1 of 3");
+    let words = editor.signing_words();
+    assert!(!words.clear.is_empty() && !words.note.is_empty());
+    for command in [
+        Command::Next,
+        Command::Previous,
+        Command::NewSignature,
+        Command::ForgetSignature,
+        Command::Nudge(1.0, 0.0),
+        Command::Grow(1.0, 0.0),
+        Command::Turn(1.0),
+        Command::Zoom(1.5),
+        Command::Insert,
+    ] {
+        assert!(!editor.item(command).label.is_empty());
+    }
+    assert!(!texts::get(Lang::It, "app.editor.pages").is_empty());
+}
+
+#[test]
+fn what_can_be_done_now() {
+    let mut bench = open(1);
+    let edit = |bench: &Bench| enabled(&bench.editor().menus()[0].entries);
+    assert_eq!(edit(&bench), ["Paste"]);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let all = [
+        "Undo: add",
+        "Cut",
+        "Copy",
+        "Paste",
+        "Duplicate",
+        "Delete",
+        "Select All",
+    ];
+    let same = |found: Vec<String>, wanted: &[&str]| {
+        let lower = |words: &[String]| {
+            words
+                .iter()
+                .map(|one| one.to_lowercase())
+                .collect::<Vec<_>>()
+        };
+        let wanted: Vec<String> = wanted.iter().map(|one| one.to_lowercase()).collect();
+        assert_eq!(lower(&found), wanted);
+    };
+    same(edit(&bench), &all);
+    bench.write(300.0, 300.0, "uno");
+    same(
+        edit(&bench),
+        &["Undo: write", "Paste", "Select All", "Bold", "Italic"],
+    );
+    bench.run(Command::SelectAll);
+    same(
+        edit(&bench),
+        &[
+            "Undo: write",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Delete",
+            "Select All",
+            "Bold",
+            "Italic",
+        ],
+    );
+    // The clipboard is of the app.
+    assert_eq!(bench.edit(|editor| editor.run(Command::Copy)), Answer::Copy);
+    assert_eq!(bench.edit(|editor| editor.run(Command::Cut)), Answer::Cut);
+    bench.edit(|editor| editor.go(pdfapp_page::Motion::Left, false));
+    assert_eq!(
+        bench.edit(|editor| editor.run(Command::Copy)),
+        Answer::Ignored
+    );
+    assert_eq!(
+        bench.edit(|editor| editor.run(Command::Paste)),
+        Answer::Paste
+    );
+    bench.run(Command::Bold);
+    assert_eq!(bench.editor().item(Command::Bold).is_checked, Some(true));
+}
+
+#[test]
+fn the_right_button_selects_what_is_under_it() {
+    let mut bench = open(1);
+    let one = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let two = bench.rectangle((300.0, 100.0), (400.0, 150.0));
+    let at = bench.at(150.0, 125.0);
+    let menu = bench.edit(|editor| editor.open_menu(Some(at)));
+    assert_eq!((menu.at, bench.editor().selected()), (at, &[one][..]));
+    assert!(enabled(&menu.entries).contains(&"Duplicate".to_owned()));
+    // Those selected already stay.
+    bench.run(Command::SelectAll);
+    bench.edit(|editor| editor.open_menu(Some(at)));
+    assert_eq!(bench.editor().selected(), [one, two]);
+    // Where there is nothing.
+    let nothing = bench.at(300.0, 500.0);
+    let menu = bench.edit(|editor| editor.open_menu(Some(nothing)));
+    assert!(bench.editor().selected().is_empty());
+    assert_eq!(items(&menu.entries)[0].command, Command::Paste);
+    // While writing the text stays as it is, and its selection too.
+    bench.write(100.0, 300.0, "ciao");
+    bench.run(Command::SelectAll);
+    let inside = bench.at(110.0, 300.0);
+    let menu = bench.edit(|editor| editor.open_menu(Some(inside)));
+    assert!(bench.editor().is_writing());
+    assert_eq!(bench.editor().typing().unwrap().selected_text(), "ciao");
+    assert_eq!(items(&menu.entries)[0].command, Command::Cut);
+    // With the key it goes beside the caret.
+    let menu = bench.edit(|editor| editor.open_menu(None));
+    let (near, at) = (bench.at(100.0, 300.0), menu.at);
+    assert!(
+        (at.x - near.x).abs() < 40.0 && (at.y - near.y).abs() < 20.0,
+        "{at:?}"
+    );
+}
+
+#[test]
+fn the_panel_has_the_fields_of_what_is_selected() {
+    let mut bench = open(1);
+    let fields = |bench: &Bench| {
+        let fields = bench.editor().panel().fields.into_iter();
+        fields
+            .map(|field| field.property)
+            .collect::<Vec<Property>>()
+    };
+    assert!(fields(&bench).is_empty());
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let of_shape = [
+        Property::Border,
+        Property::Fill,
+        Property::Width,
+        Property::Opacity,
+    ];
+    assert_eq!(fields(&bench), of_shape);
+    let panel = bench.editor().panel();
+    assert_eq!(panel.title, "Rectangle");
+    let buttons: Vec<Command> = panel.buttons.iter().map(|item| item.command).collect();
+    assert_eq!(buttons, [Command::Duplicate, Command::Delete]);
+    let Some(Control::Color { value, choices }) = field(&bench, Property::Fill) else {
+        panic!()
+    };
+    assert_eq!(value, Shared::Same(Some(Color::BLACK)));
+    assert_eq!((choices[0].color, &*choices[0].label), (None, "None"));
+    assert_eq!(choices.iter().filter(|one| one.is_chosen).count(), 1);
+
+    bench.write(100.0, 300.0, "uno");
+    let of_text = [
+        Property::Font,
+        Property::TextSize,
+        Property::Bold,
+        Property::Italic,
+        Property::Align,
+        Property::LineSpacing,
+        Property::Color,
+        Property::Opacity,
+    ];
+    assert_eq!(fields(&bench), of_text);
+    let Some(Control::Choices(fonts)) = field(&bench, Property::Font) else {
+        panic!()
+    };
+    assert_eq!(fonts[0].change, Change::Font(Family::Sans));
+    assert!(fonts[0].is_chosen && !fonts[1].is_chosen);
+    let press = Control::Switch {
+        is_on: Some(false),
+        press: Change::Bold(true),
+    };
+    assert_eq!(field(&bench, Property::Bold), Some(press));
+    bench.run(Command::Bold);
+    bench.run(Command::Escape);
+
+    // Many: without one value there is none.
+    bench.write(100.0, 400.0, "due");
+    bench.run(Command::Bold);
+    bench.edit(|editor| editor.change(Change::TextSize(20.0)));
+    bench.run(Command::Escape);
+    bench.run(Command::SelectAll);
+    assert_eq!(bench.editor().panel().title, "3 objects");
+    let press = Control::Switch {
+        is_on: None,
+        press: Change::Bold(true),
+    };
+    assert_eq!(field(&bench, Property::Bold), Some(press));
+    let size = number(&bench, Property::TextSize);
+    assert_eq!((size.value, &*size.words), (None, ""));
+    // The colours under words are light.
+    bench.run(Command::Escape);
+    bench.tool(Tool::Highlight);
+    let Some(Control::Color { choices, .. }) = field(&bench, Property::Color) else {
+        panic!()
+    };
+    assert_eq!(choices.len(), 5);
+}
+
+#[test]
+fn numbers_are_typed_and_stay_within_their_limits() {
+    let mut bench = open(1);
+    bench.write(100.0, 100.0, "uno");
+    let size = number(&bench, Property::TextSize);
+    assert_eq!(
+        (size.value, &*size.words, size.step),
+        (Some(12.0), "12 pt", 1.0)
+    );
+    assert!(
+        size.usual
+            .iter()
+            .all(|usual| (size.least..=size.most).contains(usual))
+    );
+    for (property, typed, expected) in [
+        (Property::TextSize, "20", "20 pt"),
+        (Property::TextSize, " 10,5 pt", "10.5 pt"),
+        (Property::TextSize, "0", "1 pt"),
+        (Property::TextSize, "20000", "500 pt"),
+        (Property::Opacity, "50%", "50%"),
+        (Property::Opacity, "0", "5%"),
+        (Property::LineSpacing, "1.5", "1.5"),
+    ] {
+        let change = bench.editor().typed_number(property, typed).unwrap();
+        bench.edit(|editor| editor.change(change));
+        assert_eq!(number(&bench, property).words, expected, "{typed}");
+    }
+    for typed in ["", "abc", "inf", "NaN", "1 2"] {
+        let found = bench.editor().typed_number(Property::TextSize, typed);
+        assert_eq!(found, None, "{typed}");
+    }
+    assert_eq!(bench.editor().typed_number(Property::Bold, "1"), None);
+}
+
+#[test]
+fn the_zoom_stops_at_the_usual_ones() {
+    let mut bench = open(12);
+    bench.run(Command::ZoomIn);
+    assert_eq!(bench.editor().zoom_words(), "110%");
+    bench.run(Command::ZoomOut);
+    bench.run(Command::ZoomOut);
+    assert_eq!(bench.editor().zoom_words(), "90%");
+    bench.run(Command::Zoom(4.0));
+    assert!(bench.editor().item(Command::Zoom(4.0)).is_checked == Some(true));
+    for _ in 0..30 {
+        bench.run(Command::ZoomIn);
+    }
+    assert_eq!(bench.editor().zoom_words(), "800%");
+    assert!(!bench.editor().can(Command::ZoomIn));
+    // A page by its number, and only one that is there.
+    assert!(bench.edit(|editor| editor.go_to_typed(" 12 ")));
+    assert_eq!(bench.editor().page_words(), "Page 12 of 12");
+    for wrong in ["0", "13", "", "x", "-1"] {
+        assert!(!bench.edit(|editor| editor.go_to_typed(wrong)), "{wrong}");
+    }
+}
+
+#[test]
+fn with_nothing_selected_the_keys_and_the_wheel_scroll() {
+    let mut bench = open(5);
+    let y = |bench: &Bench| bench.editor().view().scroll().y;
+    let start = y(&bench);
+    for (key, held, by) in [
+        (Key::Down, NONE, 40.0),
+        (Key::Up, NONE, -40.0),
+        (Key::Character(' '), NONE, 720.0),
+        (Key::Character(' '), SHIFT, -720.0),
+    ] {
+        let before = y(&bench);
+        assert_eq!(bench.edit(|editor| editor.key(key, held)), Answer::Done);
+        assert!((y(&bench) - before - by).abs() < 1e-6, "{key:?}");
+    }
+    let at = Point::new(500.0, 400.0);
+    bench.edit(|editor| editor.wheel(0.0, 60.0, at, NONE));
+    assert!((y(&bench) - start - 60.0).abs() < 1e-6);
+    bench.edit(|editor| editor.wheel(0.0, -60.0, at, PRIMARY));
+    assert!((bench.editor().view().zoom() - 1.105).abs() < 0.001);
+}
+
+#[test]
+fn another_signature_takes_the_place_of_the_one_there_is() {
+    let mut bench = open(1);
+    bench.edit(|editor| editor.sign_with(a_signature(), true));
+    bench.said();
+    let buttons = |bench: &Bench| {
+        let buttons = bench.editor().panel().buttons.into_iter();
+        buttons.map(|item| item.command).collect::<Vec<Command>>()
+    };
+    bench.tool(Tool::Signature);
+    assert!(bench.said().is_empty(), "a click puts the one there is");
+    assert!(buttons(&bench).ends_with(&[Command::NewSignature, Command::ForgetSignature]));
+    bench.run(Command::NewSignature);
+    assert_eq!(bench.said(), [Event::MakeSignature]);
+    bench.edit(|editor| editor.sign_with(a_signature(), false));
+    assert_eq!(bench.added().len(), 2);
+    bench.run(Command::ForgetSignature);
+    assert!(!bench.editor().has_signature());
+}
+
+#[test]
+fn a_program_in_another_language_gets_things_by_their_numbers() {
+    let mut bench = open(1);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let frame = bench.editor().frame();
+    for mark in &frame.pages[0].marks {
+        match mark {
+            Mark::Piece(piece) => {
+                assert_eq!(
+                    frame.picture(piece.picture.id).unwrap().id,
+                    piece.picture.id
+                );
+            }
+            Mark::Object { look, .. } => assert_eq!(frame.look(look.id), Some(look)),
+            _ => panic!(),
+        }
+    }
+    assert!(frame.picture(u64::MAX).is_none() && frame.look(0).is_none());
+}

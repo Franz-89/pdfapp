@@ -66,6 +66,15 @@ impl<T> History<T> {
         self.forward.clear();
     }
 
+    /// What [`undo`](Self::undo) would go back to.
+    pub fn undo_state(&self) -> Option<&T> {
+        self.back.last().map(|(_, state)| state)
+    }
+
+    pub fn redo_state(&self) -> Option<&T> {
+        self.forward.last().map(|(_, state)| state)
+    }
+
     /// Everything that could come back.
     pub fn states(&self) -> impl Iterator<Item = &T> {
         self.back
