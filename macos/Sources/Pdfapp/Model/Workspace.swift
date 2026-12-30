@@ -97,16 +97,17 @@ final class Workspace {
     func pageSelectionChanged() { observers.forEach { $0(.pageSelection) } }
 
     /// Adds the files at a position, or at the end. Folders give the files inside them, as Finder shows them: what
-    /// looks like a file there, such as an app, is not opened.
+    /// looks like a file there, such as an app, is not opened. The desk leaves out the folders that are only linked,
+    /// and says so.
     func add(_ urls: [URL], at position: Int? = nil) {
         let position = position.map(UInt32.init)
         guard urls.contains(where: \.hasDirectoryPath) else {
-            return act { $0.add(paths: urls.map(\.path), position: position) }
+            return act { $0.addFiles(paths: urls.map(\.path), position: position) }
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let files = urls.flatMap(Self.filesInside)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.act { $0.add(paths: files.map(\.path), position: position) } }
+                MainActor.assumeIsolated { self?.act { $0.addFiles(paths: files.map(\.path), position: position) } }
             }
         }
     }

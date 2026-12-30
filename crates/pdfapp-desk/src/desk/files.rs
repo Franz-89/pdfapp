@@ -12,12 +12,14 @@ use super::{Desk, Stage};
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item};
 use crate::pages::{PageChooser, PageId, move_together, shifted};
-use crate::scan::files_in;
+use crate::scan::{Found, files_in, only_files};
 use crate::words::{counted, number};
 
 /// Some files given by the person, not on the desk yet.
 pub(super) struct Adding {
     paths: Vec<PathBuf>,
+    /// The app has already looked inside the folders.
+    has_only_files: bool,
     place: Place,
     is_given_up: Arc<AtomicBool>,
     /// It is taking long enough to say it.
@@ -101,10 +103,21 @@ impl Desk {
     }
 
     /// Adds some files at a position, or at the end: among the files, or among the pages when
-    /// they are on screen. Folders give the files inside them.
+    /// they are on screen. Folders give the files inside them, but not those of the folders that
+    /// are only linked there: these are told among what is left out.
     ///
     /// They appear later: looking whether they are folders already waits for the disk.
     pub fn add(&mut self, paths: Vec<PathBuf>, position: Option<usize>) {
+        self.add_all(paths, false, position);
+    }
+
+    /// Like [`add`](Self::add), for an app that looks inside the folders by itself. A folder still
+    /// among the files, such as one that is only linked, is not opened: it is left out, and told.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>, position: Option<usize>) {
+        self.add_all(paths, true, position);
+    }
+
+    fn add_all(&mut self, paths: Vec<PathBuf>, has_only_files: bool, position: Option<usize>) {
         if self.stage == Stage::Running || paths.is_empty() {
             return;
         }
@@ -126,6 +139,7 @@ impl Desk {
             .collect();
         self.adding.push_back(Adding {
             paths,
+            has_only_files,
             place,
             is_given_up: Arc::default(),
             is_slow: false,
@@ -142,6 +156,7 @@ impl Desk {
             return;
         };
         let paths = std::mem::take(&mut next.paths);
+        let has_only_files = next.has_only_files;
         let outbox = self.outbox.clone();
         let (is_given_up, this) = (next.is_given_up.clone(), next.is_given_up.clone());
         let is_first = move |desk: &Desk| {
@@ -153,7 +168,10 @@ impl Desk {
             paths.first().cloned().unwrap_or_default(),
             move || {
                 let is_over = || outbox.is_closed() || is_given_up.load(Ordering::Relaxed);
-                files_in(&paths, &is_over)
+                match has_only_files {
+                    true => only_files(paths, &is_over),
+                    false => files_in(&paths, &is_over),
+                }
             },
             move |desk, found| {
                 if !is_first(desk) {
@@ -200,7 +218,7 @@ impl Desk {
         self.changed(Changes::OPTIONS);
     }
 
-    fn insert(&mut self, paths: Vec<PathBuf>, place: Place) {
+    fn insert(&mut self, found: Found, place: Place) {
         if self.stage == Stage::Running {
             return;
         }
@@ -209,10 +227,10 @@ impl Desk {
                 Place::BeforePage(page) => Some(page),
                 _ => None,
             };
-            return self.insert_pages(paths, next);
+            return self.insert_pages(found, next);
         }
         if self.stage == Stage::Results {
-            self.start_over(&paths);
+            self.start_over(&found.files);
         }
 
         // The same file twice makes sense only when putting files together.
@@ -223,8 +241,8 @@ impl Desk {
             .collect();
         let mut accepted = Vec::new();
         let mut again: HashSet<PathBuf> = HashSet::new();
-        let mut refused = 0;
-        for path in paths {
+        let mut refused = found.left_out;
+        for path in found.files {
             if !self.can_add(&path) {
                 refused += 1;
             } else if allows_repeats || present.insert(path.clone()) {
