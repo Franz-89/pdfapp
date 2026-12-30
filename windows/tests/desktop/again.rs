@@ -329,3 +329,79 @@ fn a_destination_on_a_network_that_is_gone() {
     app.close();
     assert_eq!(names_in(folder.path()), ["a.pdf"]);
 }
+
+/// Every window of the app: class, whether it is seen, whether it can be used.
+fn windows_of(process: u32) -> Vec<(HWND, String, bool, bool)> {
+    struct Search(u32, Vec<(HWND, String, bool, bool)>);
+    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == search.0 {
+            let is_seen = unsafe { IsWindowVisible(window) }.as_bool();
+            let is_free = unsafe { IsWindowEnabled(window) }.as_bool();
+            search.1.push((window, class_of(window), is_seen, is_free));
+        }
+        true.into()
+    }
+    let mut search = Search(process, Vec::new());
+    let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
+    search.1
+}
+
+#[test]
+#[ignore = "uses the desktop"]
+fn trial_of_dialogs() {
+    let patient = |time: u64, look: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(time) {
+            if look() {
+                return Some(start.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    };
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.numbered("a.pdf", 1);
+    for round in 0..10 {
+        for mode in ["queue", "later", "at once"] {
+            unsafe { std::env::set_var("PDFAPP_TRIAL", mode) };
+            let app = desktop.open(args(&[file.clone()]));
+            app.wait_files(1);
+            let dialog = || app.window_of_class("#32770");
+            app.press_with(&[VK_CONTROL], VK_O);
+            if patient(15, &mut || dialog().is_some()).is_none() {
+                println!("TRIAL {mode} {round}: not even the first");
+                continue;
+            }
+            for time in 1..=3 {
+                let Some(open) = dialog() else { break };
+                unsafe { PostMessageW(Some(open), WM_COMMAND, WPARAM(2), LPARAM(0)) }.unwrap();
+                patient(10, &mut || dialog().is_none());
+                app.press_with(&[VK_CONTROL], VK_O);
+                let seen = patient(8, &mut || dialog().is_some());
+                if let Some(seen) = seen {
+                    println!("TRIAL {mode} {round}.{time}: seen after {seen:?}");
+                    continue;
+                }
+                let all = windows_of(app.process());
+                println!("TRIAL {mode} {round}.{time}: FAULT, there are {all:?}");
+                let hidden = all.iter().find(|one| one.1 == "#32770");
+                if let Some(hidden) = hidden {
+                    let later = patient(12, &mut || dialog().is_some());
+                    println!("TRIAL {mode} {round}.{time}: it comes later: {later:?}");
+                    if later.is_none() {
+                        unsafe { PostMessageW(Some(hidden.0), WM_COMMAND, WPARAM(2), LPARAM(0)) }
+                            .unwrap();
+                        let free =
+                            patient(5, &mut || unsafe { IsWindowEnabled(app.window) }.as_bool());
+                        println!("TRIAL {mode} {round}.{time}: closed blindly, free: {free:?}");
+                    }
+                }
+                break;
+            }
+        }
+    }
+}

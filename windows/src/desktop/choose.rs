@@ -82,23 +82,36 @@ fn ask(
     let Some(first) = inbox.begin_asking(Box::new(question)) else {
         return;
     };
-    let owner = Owner(owner);
+    run(Owner(owner), inbox, first);
+}
+
+fn run(owner: Owner, inbox: Arc<Inbox>, first: (u64, super::inbox::Question)) {
     std::thread::spawn(move || {
         let owner = owner;
         // SAFETY: COM is closed on the same thread, after the dialogs have gone.
         unsafe {
             let is_ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let is_queue = super::inbox::mode() == "queue";
             let mut next = Some(first);
-            while let Some(question) = next {
+            let mut last = 0;
+            while let Some((id, question)) = next {
+                last = id;
                 // When the person gives up there is an error, which is not one. The answer does not
                 // wait for the rest, which can take seconds on a slow computer.
                 if let Ok(event) = question(owner.0) {
                     inbox.send(event);
                 }
-                next = inbox.next_question();
+                next = if is_queue {
+                    inbox.next_question(id)
+                } else {
+                    None
+                };
             }
             if is_ready {
                 CoUninitialize();
+            }
+            if !is_queue && let Some(next) = inbox.next_question(last) {
+                run(owner, inbox, next);
             }
         }
     });

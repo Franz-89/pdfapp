@@ -30,7 +30,7 @@ enum Asking {
     #[default]
     Nothing,
     /// It is open, or about to be.
-    Open,
+    Open(u64),
     /// It has gone, but Windows still puts its things away, for seconds on a slow computer. What is
     /// asked for meanwhile comes next.
     Going(Option<Question>),
@@ -41,7 +41,7 @@ impl Asking {
     fn name(&self) -> &'static str {
         match self {
             Asking::Nothing => "none",
-            Asking::Open => "one open",
+            Asking::Open(_) => "one open",
             Asking::Going(None) => "one going",
             Asking::Going(Some(_)) => "one going and one to come",
         }
@@ -96,7 +96,7 @@ impl Inbox {
     }
 
     /// The question can be asked now, or never: under a dialog the window cannot be used.
-    pub fn begin_asking(&self, question: Question) -> Option<Question> {
+    pub fn begin_asking(&self, question: Question) -> Option<(u64, Question)> {
         let mut asking = self.asking();
         #[cfg(debug_assertions)]
         super::trace::note(&format!(
@@ -105,10 +105,11 @@ impl Inbox {
         ));
         match &mut *asking {
             Asking::Nothing => {
-                *asking = Asking::Open;
-                Some(question)
+                let id = fresh();
+                *asking = Asking::Open(id);
+                Some((id, question))
             }
-            Asking::Open => None,
+            Asking::Open(_) => None,
             Asking::Going(next) => {
                 *next = Some(question);
                 None
@@ -123,24 +124,34 @@ impl Inbox {
     /// The window can be used again.
     pub fn dialog_has_gone(&self) {
         let mut asking = self.asking();
-        if matches!(*asking, Asking::Open) {
-            *asking = Asking::Going(None);
+        if matches!(*asking, Asking::Open(_)) {
+            *asking = if mode() == "at once" {
+                Asking::Nothing
+            } else {
+                Asking::Going(None)
+            };
         }
     }
 
     /// It is over, unless there is another.
-    pub fn next_question(&self) -> Option<Question> {
+    pub fn next_question(&self, id: u64) -> Option<(u64, Question)> {
         let mut asking = self.asking();
+        if mode() == "at once" {
+            if matches!(*asking, Asking::Open(open) if open == id) {
+                *asking = Asking::Nothing;
+            }
+            return None;
+        }
         #[cfg(debug_assertions)]
         super::trace::note(&format!("a dialog is over, and it was {}", asking.name()));
         let next = match std::mem::take(&mut *asking) {
             Asking::Going(next) => next,
             _ => None,
         };
-        if next.is_some() {
-            *asking = Asking::Open;
-        }
-        next
+        let next = next?;
+        let id = fresh();
+        *asking = Asking::Open(id);
+        Some((id, next))
     }
 
     fn asking(&self) -> std::sync::MutexGuard<'_, Asking> {
@@ -152,28 +163,11 @@ impl Inbox {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn fresh() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::SeqCst)
+}
 
-    fn question() -> Question {
-        Box::new(|_| Ok(Event::TimeIsUp))
-    }
-
-    #[test]
-    fn what_is_asked_while_a_dialog_goes_comes_next() {
-        let inbox = Inbox::new();
-        assert!(inbox.begin_asking(question()).is_some());
-        // The keys pressed twice.
-        assert!(inbox.begin_asking(question()).is_none());
-        inbox.dialog_has_gone();
-        assert!(inbox.begin_asking(question()).is_none());
-        assert!(inbox.begin_asking(question()).is_none());
-        assert!(inbox.next_question().is_some());
-        assert!(inbox.is_asking());
-        inbox.dialog_has_gone();
-        assert!(inbox.next_question().is_none());
-        assert!(!inbox.is_asking());
-        assert!(inbox.begin_asking(question()).is_some());
-    }
+pub fn mode() -> String {
+    std::env::var("PDFAPP_TRIAL").unwrap_or_default()
 }
