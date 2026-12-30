@@ -6,7 +6,6 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::accessible::Property as Said;
 use gtk::{gdk, gio, glib};
-use pdfapp_core::Lang;
 use pdfapp_desk::editor::{
     Change, Choice, ColorChoice, Control, Field, Number, Panel, Property, Shared,
 };
@@ -109,6 +108,7 @@ impl Value {
 
 /// A button that is pressed changes something, and the keyboard goes back to the pages.
 fn change(view: &EditorView, change: Change) {
+    view.confirm_typed();
     view.edit(|editor| editor.change(change));
     view.take_the_keyboard();
 }
@@ -295,7 +295,7 @@ impl Typed {
                 return glib::Propagation::Proceed;
             };
             field.update();
-            view.take_the_keyboard();
+            view.leave_the_panel();
             glib::Propagation::Stop
         });
         field.add_controller(keys);
@@ -382,11 +382,8 @@ fn value_of(change: Change) -> Option<f64> {
 /// The button that opens the list of the usual numbers.
 fn usual(view: &Rc<EditorView>, about: &Field, number: &Number) -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    for value in &number.usual {
-        let item = gio::MenuItem::new(
-            Some(&in_words(view.session.lang, *value, number.unit)),
-            None,
-        );
+    for (value, words) in number.usual.iter().zip(&number.usual_words) {
+        let item = gio::MenuItem::new(Some(words), None);
         item.set_action_and_target_value(Some("value.set"), Some(&value.to_variant()));
         menu.append_item(&item);
     }
@@ -412,17 +409,6 @@ fn usual(view: &Rc<EditorView>, about: &Field, number: &Number) -> gtk::MenuButt
     button.update_property(&[Said::Label(&about.label)]);
     button.insert_action_group("value", Some(&actions));
     button
-}
-
-fn in_words(lang: Lang, value: f64, unit: &str) -> String {
-    let words = match lang {
-        Lang::It => value.to_string().replace('.', ","),
-        _ => value.to_string(),
-    };
-    match unit {
-        "" | "%" => words + unit,
-        unit => format!("{words} {unit}"),
-    }
 }
 
 // ------------------------------------------------------------------------------------- a colour

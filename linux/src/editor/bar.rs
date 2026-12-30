@@ -157,6 +157,7 @@ impl Bar {
         let (this, tool) = (Rc::downgrade(view), item.tool);
         button.connect_clicked(move |button| {
             let Some(view) = this.upgrade() else { return };
+            view.confirm_typed();
             view.edit(|editor| editor.choose_tool(tool));
             if let Some(menu) = button.ancestor(gtk::Popover::static_type()) {
                 menu.downcast::<gtk::Popover>().unwrap().popdown();

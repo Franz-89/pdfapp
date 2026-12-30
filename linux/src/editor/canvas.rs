@@ -118,11 +118,17 @@ impl Canvas {
             return;
         }
         imp.frame.replace(Some(frame));
+        imp.shown.set(imp.shown.get() + 1);
         // GTK compares what it paints with the last time, and paints only what is different.
         self.queue_draw();
         if damage == Damage::Everything && imp.has_children() && !self.is_being_placed() {
             self.queue_allocate();
         }
+    }
+
+    /// How many frames were different from the one before.
+    pub fn shown(&self) -> u64 {
+        self.imp().shown.get()
     }
 
     pub fn has_frame(&self) -> bool {
@@ -224,6 +230,7 @@ mod imp {
         pub frame: RefCell<Option<Frame>>,
         pub painter: Rc<Painter>,
         pub is_being_placed: Cell<bool>,
+        pub shown: Cell<u64>,
         /// The bars follow the editor, and not the person.
         is_following: Cell<bool>,
         bars: RefCell<[Option<(gtk::Adjustment, glib::SignalHandlerId)>; 2]>,
@@ -344,7 +351,8 @@ mod imp {
                 (&bars[1], scroll.y, content.height, screen.height),
             ] {
                 if let Some(bar) = bar {
-                    let all = all.max(seen);
+                    // As large as the window but for the rounding: there is nothing to scroll.
+                    let all = if all < seen + 0.5 { seen } else { all };
                     bar.configure(at, 0.0, all, seen * 0.1, seen * 0.9, seen);
                 }
             }

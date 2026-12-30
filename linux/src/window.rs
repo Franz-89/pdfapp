@@ -246,13 +246,22 @@ impl Window {
     /// In the editor there is a third thing beside the pages and the panel: where there is no room for all,
     /// the panel goes away first and then the small pictures, each with a button to show it over the pages.
     fn follow_the_width(self: &Rc<Self>) {
-        // Larger text needs more room.
-        let at = |width: f64| {
-            let unit = adw::LengthUnit::Sp;
+        fn at(width: f64) -> adw::BreakpointCondition {
             let kind = adw::BreakpointConditionLengthType::MaxWidth;
-            adw::Breakpoint::new(adw::BreakpointCondition::new_length(kind, width, unit))
-        };
-        let (narrow, narrower) = (at(PANEL_FROM), at(PICTURES_FROM));
+            adw::BreakpointCondition::new_length(kind, width, adw::LengthUnit::Px)
+        }
+        // With larger text only the panel is wider, and by so much there must be more room.
+        let with_the_panel = || at(PANEL_FROM + PANEL_WIDTH * (style::text_scale().max(1.0) - 1.0));
+        let narrow = adw::Breakpoint::new(with_the_panel());
+        let narrower = adw::Breakpoint::new(at(PICTURES_FROM));
+        if let Some(settings) = gtk::Settings::default() {
+            let narrow = narrow.downgrade();
+            settings.connect_gtk_xft_dpi_notify(move |_| {
+                if let Some(narrow) = narrow.upgrade() {
+                    narrow.set_condition(Some(&with_the_panel()));
+                }
+            });
+        }
         for (breakpoint, are_pictures_away) in [(&narrow, false), (&narrower, true)] {
             for is_there in [true, false] {
                 let this = Rc::downgrade(self);
@@ -276,6 +285,12 @@ impl Window {
             .split
             .bind_property("show-sidebar", &self.show_panel, "active");
         show.bidirectional().sync_create().build();
+        let split = self.split.downgrade();
+        self.desk.editor.when_the_panel_is_left(move || {
+            if let Some(split) = split.upgrade().filter(|split| split.is_collapsed()) {
+                split.set_show_sidebar(false);
+            }
+        });
         let this = Rc::downgrade(self);
         self.split.connect_show_sidebar_notify(move |_| {
             if let Some(window) = this.upgrade() {
@@ -344,6 +359,7 @@ impl Window {
 
     /// It really closes when the job has cleaned up after itself.
     fn close(self: &Rc<Self>) -> glib::Propagation {
+        self.desk.editor.confirm_typed();
         if !self.session.read(|desk| desk.must_ask_to_close()) {
             self.session.run(Desk::close);
         } else if self.stopping.borrow().is_none() {

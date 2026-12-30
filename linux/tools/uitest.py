@@ -301,16 +301,21 @@ class App(Pages, Editing):
         return [node for node in table if node is not None and node.name]
 
     def is_shown(self, wanted_role, name):
-        return any(has_state(n, pyatspi.STATE_SHOWING) for n in self.all(wanted_role, name))
+        def answer():
+            found = self.all(wanted_role, name)
+            # In a list, because "no" is an answer too. Something else can go away while it is looked at.
+            return [any(has_state(node, pyatspi.STATE_SHOWING) for node in found)]
+
+        return wait(f"an answer about {name!r}", answer)[0]
 
     def can_press(self, key):
         buttons = self.all("button", self.text(key))
         return any(has_state(button, pyatspi.STATE_SENSITIVE) for button in buttons)
 
-    def reach(self, wanted, key="Tab"):
+    def reach(self, wanted, key="Tab", steps=20):
         """Takes the keyboard to an element, or inside it, one step after the other."""
 
-        for _ in range(20):
+        for _ in range(steps):
             if self.is_in(wanted):
                 return
             before = self.focused()

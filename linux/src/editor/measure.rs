@@ -82,8 +82,12 @@ async fn measure(view: &Rc<EditorView>) {
             from.x + turn.sin() * 150.0 + step as f64 * 0.3,
             from.y + turn * 20.0,
         );
+        let before = view.canvas.shown();
         view.edit(|editor| editor.moved(pointer(to)));
-        next(&painted).await;
+        // A guide can hold it where it is: then there is nothing to paint, and nothing to wait for.
+        if view.canvas.shown() != before {
+            next(&painted).await;
+        }
     }
     tell("dragging", &painted);
     view.edit(Editor::give_up);

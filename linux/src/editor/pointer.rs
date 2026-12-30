@@ -145,11 +145,14 @@ fn follow_the_press(view: &Rc<EditorView>) {
             return;
         };
         stop_scrolling(&view);
+        view.confirm_typed();
         view.take_the_keyboard();
         view.hand.at.set((x, y));
-        if clicks == 2 && is_finger(click) && is_free(&view, x, y) {
+        if clicks == 2 && is_finger(click) {
             let at = view.canvas.to_editor(x, y);
-            return view.edit(|editor| editor.smart_zoom(at));
+            if view.edit(|editor| editor.double_tap(at)) {
+                return;
+            }
         }
         view.hand.is_pressed.set(true);
         let pressed = Pointer {
@@ -200,13 +203,6 @@ fn is_finger(gesture: &impl IsA<gtk::EventController>) -> bool {
     device.is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
 }
 
-/// A press here takes nothing and draws nothing.
-fn is_free(view: &EditorView, x: f64, y: f64) -> bool {
-    let at = view.canvas.to_editor(x, y);
-    let cursor = view.session.read(|desk| Some(desk.editor()?.cursor(at)));
-    cursor == Some(Cursor::Arrow)
-}
-
 /// What the pointer was doing goes back to where it was.
 pub fn give_up(view: &EditorView) {
     if view.hand.is_pressed.replace(false) {
@@ -222,6 +218,7 @@ fn open_the_menu(view: &Rc<EditorView>) {
     click.connect_pressed(move |click, _, x, y| {
         if let Some(view) = this.upgrade() {
             click.set_state(gtk::EventSequenceState::Claimed);
+            view.confirm_typed();
             view.take_the_keyboard();
             view.open_menu(Some((x, y)));
         }

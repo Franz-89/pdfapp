@@ -179,8 +179,17 @@ class Editing:
             self.press(self.find("menu item", name))
             wait(f"the zoom {name}", lambda: self.is_shown("button", name))
 
+    def panel(self, is_shown):
+        """Where the window is narrow the panel is away, and a button shows it over the pages."""
+        buttons = self.all("toggle button", self.text("app.editor.panel"))
+        button = next((n for n in buttons if has_state(n, pyatspi.STATE_SHOWING)), None)
+        if button is not None and has_state(button, pyatspi.STATE_PRESSED) != is_shown:
+            self.press(button)
+            wait("the panel", lambda: has_state(button, pyatspi.STATE_PRESSED) == is_shown)
+
     def set_number(self, key, typed):
         """Types in the field of a property, and goes back to the pages."""
+        self.panel(True)
         field = self.field(key)
         self.click_on(field)
         self.wait_for_keyboard(field)
@@ -188,12 +197,15 @@ class Editing:
         subprocess.run(["xdotool", "type", typed], check=True)
         self.key("Return")
         wait("the keyboard on the pages", lambda: not self.is_in(field))
+        self.panel(False)
 
     def set_color(self, key, color):
         """Presses one of the colors of a property."""
+        self.panel(True)
         colors = self.find("grouping", self.text(key))
         name = self.text(color)
         button = next(n for n in colors if n is not None and n.name == name)
         self.press(button)
         # GTK lets a moment pass before the click of a button pressed in this way.
         wait(f"the color {name!r}", lambda: has_state(button, pyatspi.STATE_PRESSED))
+        self.panel(False)

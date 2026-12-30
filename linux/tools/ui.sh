@@ -9,6 +9,8 @@
 #   ui.sh first_page         how long until a document is seen, and the memory
 #   ui.sh scroll [PAGES [SCALE]]
 #                            how long the frames take scrolling over the pages of a long document
+#   ui.sh editor [WIDTH HEIGHT SCALE]
+#                            how soon a page is seen in the editor, and how long its frames take
 # PDFAPP_RENDERER is how GTK paints: cairo, without a graphics card, or gl and vulkan.
 # The app is $PDFAPP_BIN, by default the debug build of check.sh. Pictures and logs: $PDFAPP_SHOTS.
 set -euo pipefail
@@ -46,7 +48,7 @@ export XDG_RUNTIME_DIR="$work" PYTHONPATH="$tools" PYTHONDONTWRITEBYTECODE=1
 unset WAYLAND_DISPLAY
 
 case ${1:-} in
-    shot | gallery | launch | scroll | first_page)
+    shot | gallery | launch | scroll | first_page | editor)
         script=$1
         shift
         dbus-run-session -- python3 "$tools/$script.py" "$@"

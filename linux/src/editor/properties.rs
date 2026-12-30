@@ -68,7 +68,7 @@ impl PropertiesPage {
         keys.connect_key_pressed(move |_, key, _, _| {
             let view = this.upgrade().filter(|_| key == gdk::Key::Escape);
             view.map_or(glib::Propagation::Proceed, |view| {
-                view.take_the_keyboard();
+                view.leave_the_panel();
                 glib::Propagation::Stop
             })
         });
@@ -166,8 +166,8 @@ impl PropertiesPage {
             self.place(&values);
             self.values.replace(values);
             self.made_for.replace(about);
-            if had_keyboard {
-                view.take_the_keyboard();
+            if had_keyboard && !view.take_the_keyboard() {
+                self.page.root.child_focus(gtk::DirectionType::TabForward);
             }
         }
         self.fields.set_visible(!panel.fields.is_empty());
@@ -234,8 +234,8 @@ impl PropertiesPage {
                 (item.command, button)
             };
             self.shown.replace(items.iter().map(button).collect());
-            if had_keyboard {
-                view.take_the_keyboard();
+            if had_keyboard && !view.take_the_keyboard() {
+                self.page.root.child_focus(gtk::DirectionType::TabForward);
             }
         }
         self.buttons.set_visible(!items.is_empty());

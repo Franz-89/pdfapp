@@ -9,6 +9,7 @@
 //! - `menus`: the menus;
 //! - `bar`: the tools and the button that saves, above; `foot`: the page and the zoom, below;
 //! - `thumbs`: the small pictures of the pages;
+//! - `room`: what holds all of it in the window;
 //! - `strip`: what came of saving, and what to know about the document;
 //! - `clipboard`: what is copied;
 //! - `measure`: how fast it is;
@@ -28,6 +29,7 @@ mod menus;
 mod painting;
 mod pointer;
 pub mod properties;
+mod room;
 mod strip;
 mod thumbs;
 mod values;
@@ -51,6 +53,7 @@ use crate::session::Session;
 use bar::Bar;
 use canvas::{Asks, Canvas, PageView};
 use foot::Foot;
+use room::Room;
 use strip::Strip;
 use thumbs::Thumbs;
 
@@ -67,7 +70,7 @@ pub const OFFERED: [Tool; 5] = [
 const TOLD_FOR: u32 = 6;
 
 pub struct EditorView {
-    pub root: gtk::Box,
+    pub root: Room,
     pub(crate) session: Rc<Session>,
     pub(crate) canvas: Canvas,
     /// Around the canvas: the menus and the messages are over it.
@@ -85,6 +88,7 @@ pub struct EditorView {
     is_looking_around: Cell<bool>,
     /// What to do again when something around the pages may be different.
     on_change: RefCell<Vec<Box<dyn Fn()>>>,
+    on_leaving: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
 impl EditorView {
@@ -112,14 +116,15 @@ impl EditorView {
         let bar = Bar::new(session);
         let strip = Strip::new(session);
         let foot = Foot::new(session, &split);
-        let root = gtk::Box::builder()
+        let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
-        root.append(&bar.root);
-        root.append(&strip.root);
-        root.append(&split);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&foot.root);
+        column.append(&bar.root);
+        column.append(&strip.root);
+        column.append(&split);
+        column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        column.append(&foot.root);
+        let root = Room::with(&column);
 
         let view = Rc::new(EditorView {
             root,
@@ -137,6 +142,7 @@ impl EditorView {
             file: Cell::default(),
             is_looking_around: Cell::default(),
             on_change: RefCell::default(),
+            on_leaving: RefCell::default(),
         });
         view.follow_the_canvas();
         pointer::follow(&view);
@@ -218,6 +224,7 @@ impl EditorView {
 
     /// The same from a menu opened at a point of the pages. The point lives as long as the menu.
     fn run_at(self: &Rc<Self>, command: Command, at: Option<Point>) {
+        self.confirm_typed();
         if let Some(answer) = self.edit(|editor| Some(editor.run(command))) {
             self.answer(answer, at);
         }
@@ -235,6 +242,7 @@ impl EditorView {
 
     /// Saves in a new file. When there is no folder for it, it is asked for first.
     pub fn save(&self) {
+        self.confirm_typed();
         if !self.session.read(|desk| desk.can_run()) {
             return;
         }
@@ -248,6 +256,19 @@ impl EditorView {
         }
     }
 
+    /// A number typed in the panel is meant also without Enter. The field changes it only when the keyboard
+    /// leaves it, which is after what makes it leave: so before every command, and before every press on the
+    /// pages, for what is selected until then.
+    pub fn confirm_typed(&self) {
+        let focus = self.session_window().and_then(|window| {
+            let focus = gtk::prelude::GtkWindowExt::focus(&window)?;
+            focus.ancestor(gtk::SpinButton::static_type())
+        });
+        if let Some(field) = focus.and_downcast::<gtk::SpinButton>() {
+            field.update();
+        }
+    }
+
     // ------------------------------------------------------------------------- the keyboard
 
     /// The keyboard is on the pages.
@@ -255,12 +276,25 @@ impl EditorView {
         self.canvas.is_focus() || holder(&self.canvas).is_some()
     }
 
-    /// Puts it on the pages: on what is selected, if something is.
-    pub fn take_the_keyboard(&self) {
-        if !self.has_keyboard() {
-            self.canvas.grab_focus();
+    /// Puts it on the pages: on what is selected, if something is. False when they cannot have it, because the
+    /// panel is over them.
+    pub fn take_the_keyboard(&self) -> bool {
+        if !self.has_keyboard() && !self.canvas.grab_focus() {
+            return false;
         }
         self.follow_the_selection();
+        true
+    }
+
+    /// The person is done with the panel. Where it is over the pages it goes away.
+    pub fn leave_the_panel(&self) {
+        self.on_leaving.borrow().iter().for_each(|run| run());
+        self.take_the_keyboard();
+    }
+
+    /// Does it when the person is done with the panel.
+    pub fn when_the_panel_is_left(&self, run: impl Fn() + 'static) {
+        self.on_leaving.borrow_mut().push(Box::new(run));
     }
 
     /// While the pages have the keyboard, it is on the element of what is selected: a screen reader says it.

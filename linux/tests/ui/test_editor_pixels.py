@@ -17,14 +17,16 @@ TURNED = (842, 595)
 # How different they can be, of 255. Neither is to be made larger to let a test pass.
 # A pixel, after mixing it with those around it: every program draws soft edges in its own way.
 EDGES = 24
-# A small area taken together, where soft edges make no difference: the colors, and what is missing.
+# What is different in at least 3 by 3 pixels: the colors, without the soft edges. Two colors that show
+# through each other are rounded at each step by both programs, which makes 2.
 AREAS = 2.5
 
 
-def difference(one, other, mixing, to):
-    """The largest difference between two pictures, in any color, after mixing near pixels."""
-    both = ["(", str(one), str(other), "-blur", mixing, ")"]
-    command = ["magick", *both, "-compose", "difference", "-composite"]
+def difference(one, other, before, after, to):
+    """The largest difference between two pictures, in any color. Something can be done to them before, and to
+    the difference after."""
+    both = ["(", str(one), str(other), *before, ")"]
+    command = ["magick", *both, "-compose", "difference", "-composite", *after]
     # In 8 bits half a level is lost.
     command += ["-depth", "16", str(to)]
     subprocess.run(command, check=True)
@@ -35,8 +37,8 @@ def difference(one, other, mixing, to):
 def differences(one, other, name):
     """That of the edges, and that of the areas."""
     return [
-        difference(one, other, mixing, SHOTS / f"{name}-{what}.png")
-        for what, mixing in (("edges", "0x1"), ("areas", "0x5"))
+        difference(one, other, ["-blur", "0x1"], [], SHOTS / f"{name}-edges.png"),
+        difference(one, other, [], ["-morphology", "Erode", "Square:1"], SHOTS / f"{name}-areas.png"),
     ]
 
 

@@ -350,6 +350,8 @@ fn run(window: &Rc<Window>, name: &str) {
     let paths = || desk.target().into_iter().map(|file| file.path);
     let on_pages = session.read(|desk| desk.shows_pages());
     let command = COMMANDS.iter().find(|command| command.name == name);
+    // Whatever it is, such as closing the window, which can save.
+    desk.editor.confirm_typed();
     if let Some(does) = command.and_then(|command| command.on_pages) {
         return desk.pages.perform(does);
     }

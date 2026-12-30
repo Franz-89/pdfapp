@@ -53,7 +53,12 @@ impl Strip {
         if let Some(words) = &outdated {
             self.outdated.set_title(words);
         }
+        // Its button goes away with it.
+        let had_keyboard = crate::keyboard::holder(&self.outdated).is_some();
         self.outdated.set_revealed(outdated.is_some());
+        if had_keyboard && outdated.is_none() {
+            view.take_the_keyboard();
+        }
 
         let has_results = session.read(|desk| Some(desk.stage())) == Some(Stage::Results);
         if !has_results {

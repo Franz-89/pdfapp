@@ -1,8 +1,9 @@
 """Where the keys go, and where things are, after something else was used."""
 
+import subprocess
 import unittest
 
-from uitest import Case, pointer, wait
+from uitest import PAPERS, Case, pointer, wait
 
 RECTANGLE = ((100, 120), (260, 200))
 
@@ -73,6 +74,91 @@ class Focus(Case):
         app.point_and_click(menu, padding=18)
         app.press(app.find("menu item", "100%"))
         self.assertKeysAreForThePages("the menu of the zoom")
+
+    def type_width(self, typed):
+        """Types a number and leaves it there, without Enter."""
+        field = self.app.field("app.editor.property.width")
+        self.app.click_on(field)
+        self.app.wait_for_keyboard(field)
+        self.app.key("ctrl+a", *typed)
+
+    def width(self):
+        """How thick the line of the rectangle is on the screen, in pixels."""
+        x, y = self.app.on_screen(1, 150, 105)
+        _, below = self.app.on_screen(1, 150, 135)
+        return self.red(["import", "-window", "root", "-crop", f"1x{below - y}+{x}+{y}"])
+
+    def width_in(self, file):
+        """The same in a file, as the engine draws it: a pixel is a point."""
+        picture = self.folder / "page.ppm"
+        subprocess.run([PAPERS, "draw", str(file), "842", str(picture)], check=True)
+        return self.red(["magick", str(picture), "-crop", "1x30+150+105"])
+
+    def red(self, command):
+        line = subprocess.run([*command, "-depth", "8", "rgb:-"], capture_output=True, check=True)
+        line = line.stdout
+        return sum(line[i : i + 3] == b"\xd6\x2b\x2b" for i in range(0, len(line), 3))
+
+    def test_a_number_typed_is_not_lost(self):
+        """Without Enter, whatever is done next: with the pointer, a shortcut, a button."""
+        app = self.app
+
+        def another():
+            app.click_at(400, 450)
+
+        def tool():
+            app.tool("ellipse")
+            app.tool("select")
+
+        for what, typed, leave in (
+            ("selecting something else", "9", another),
+            ("choosing a tool", "12", tool),
+            ("saving with the keys", "6", lambda: app.key("ctrl+s")),
+            ("saving with the button", "15", lambda: app.click("app.editor.unsaved.save")),
+        ):
+            with self.subTest(what):
+                app.click_at(100, 160)
+                wait("selected", lambda: len(app.chosen()) == 1)
+                self.type_width(typed)
+                files = len(list(self.folder.glob("*.pdf")))
+                leave()
+                if "saving" in what:
+                    wait("the new file", lambda: len(list(self.folder.glob("*.pdf"))) == files + 1)
+                    app.find("button", app.text("app.action.continue"))
+                    app.key("Escape")
+                # 85% and 96 pixels for 72 points, less the soft edge on both sides.
+                wanted = int(typed) * 1.133
+                wait(f"{typed} pt", lambda: abs(self.width() - wanted) <= 2)
+                if "saving" in what:
+                    # What is in the file, and not only on the screen.
+                    new = max(self.folder.glob("*edited*.pdf"), key=lambda path: path.stat().st_mtime)
+                    self.assertAlmostEqual(self.width_in(new), int(typed), delta=2)
+
+    def reach_and_press(self, node):
+        """From the pages, with what is selected on them: Tab alone would leave it."""
+        app = self.app
+        app.key("ctrl+Tab")
+        app.reach(node, steps=60)
+        app.key("Return")
+
+    def test_buttons_that_go_away(self):
+        """Pressed with the keyboard, they leave it to the pages and not to nobody."""
+        app = self.app
+        canvas = app.find("grouping", "contract.pdf")
+        self.reach_and_press(app.button("app.editor.did.duplicate"))
+        wait("a copy", lambda: len(app.added()) == 2)
+        self.reach_and_press(app.button("app.menu.remove"))
+        wait("one less", lambda: len(app.added()) == 1)
+        app.wait_for_keyboard(canvas)
+        app.key("ctrl+s")
+        # The one that sends the results away is after the other three.
+        last = app.find("button", app.text("app.action.continue"))
+        app.reach(last, "shift+Tab")
+        app.key("Tab", "Return")
+        wait("no results", lambda: not app.is_shown("button", app.text("app.action.continue")))
+        app.wait_for_keyboard(canvas)
+        app.key("ctrl+a", "Delete")
+        wait("nothing", lambda: app.added() == [])
 
     def test_pasting_after_a_menu(self):
         """From the menu it goes where the menu was opened. From the keyboard it does not, also when a menu

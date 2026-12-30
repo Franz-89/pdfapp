@@ -1,5 +1,6 @@
 """The editor and what is around it: saving, leaving, a narrow window, and what can go wrong."""
 
+import subprocess
 import unittest
 
 import pyatspi
@@ -28,6 +29,46 @@ class Around(Case):
 
     def is_asking(self, app):
         return app.is_shown("label", app.text("app.editor.unsaved.title", "contract.pdf"))
+
+    def assertAllInTheWindow(self, app):
+        """The bar with the zoom is the last thing of the window: something above it can push it out."""
+        shell = subprocess.run(
+            ["xdotool", "getwindowgeometry", "--shell", app._window_id()], capture_output=True, text=True
+        ).stdout
+        height = int(dict(line.split("=") for line in shell.splitlines())["HEIGHT"])
+        zoom = app.button("app.editor.command.zoom-out")
+
+        def is_inside():
+            _, top, _, tall = app.bounds(zoom)
+            return top + tall <= height
+
+        try:
+            wait("the zoom in the window", is_inside, 3.0)
+        except AssertionError as error:
+            raise AssertionError(f"{error}: it is at {app.bounds(zoom)} of {height}") from None
+
+    def test_nothing_is_pushed_out(self):
+        """By the results, and by the words about a document that has changed."""
+        app = None
+        for size in ((1200, 800), (660, 560)):
+            for text_scale in (1, 1.5):
+                with self.subTest(size=size, text=text_scale):
+                    # A second start would only wake up the first.
+                    if app is not None:
+                        app.stop()
+                    app = self.with_shape(text_scale=text_scale, lang="it")
+                    app.resize(*size)
+                    self.assertAllInTheWindow(app)
+                    app.click("app.editor.unsaved.save")
+                    app.find("button", app.text("app.action.continue"))
+                    self.assertAllInTheWindow(app)
+                    app.press(app.find("button", app.text("app.menu.back")))
+                    again = app.text("app.action.continue")
+                    wait("no results", lambda: not app.is_shown("button", again))
+                    self.make("report", "contract.pdf", 4)
+                    app.leave_and_come_back()
+                    app.find("label", app.text("app.editor.outdated"))
+                    self.assertAllInTheWindow(app)
 
     def test_saving_twice(self):
         original = self.make("lease", "contract.pdf", 3)
@@ -113,6 +154,36 @@ class Around(Case):
         wait("the panel away", lambda: not app.is_shown("spin button", opacity))
         app.click("app.menu.back")
         app.find("list item", app.text("tool.merge.name"))
+        self.assertQuiet(app)
+
+    def test_the_keyboard_and_a_panel_over_the_pages(self):
+        app = self.with_shape()
+        app.resize(660, 600)
+        toggle = app.find("toggle button", app.text("app.editor.panel"))
+        canvas = app.find("grouping", "contract.pdf")
+        for key in ("Return", "Escape"):
+            app.press(toggle)
+            opacity = app.find("spin button", app.text("app.editor.property.opacity"))
+            app.reach(opacity, steps=60)
+            app.key("ctrl+a", "5", "0", key)
+            wait(f"the panel away after {key}", lambda: not app.is_shown("spin button", opacity.name))
+            wait("the keyboard on the pages", lambda: app.is_in(canvas))
+        self.assertTrue(app.is_shown("tool bar", app.text("app.tools")), "it has not left the editor")
+        # A button that goes away leaves it in the panel, which has all of the window that can have it.
+        app.press(toggle)
+        delete = app.button("app.menu.remove")
+        app.reach(delete, steps=60)
+        app.key("Return")
+        wait("nothing", lambda: app.added() == [])
+        wait("somebody has the keyboard", lambda: app.focused() is not None)
+        self.assertQuiet(app)
+
+    def test_large_text_in_a_window_with_room(self):
+        app = self.with_shape(text_scale=1.5)
+        self.assertTrue(app.is_shown("spin button", app.text("app.editor.property.opacity")))
+        app.resize(1000, 700)
+        opacity = app.text("app.editor.property.opacity")
+        wait("the panel away", lambda: not app.is_shown("spin button", opacity))
         self.assertQuiet(app)
 
     def test_the_document_changes_on_the_disk(self):
