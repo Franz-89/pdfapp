@@ -1101,3 +1101,22 @@ fn where_one_signs_fits_in_the_smallest_window() {
         assert_eq!(seen.width, 480.0, "at {scale}");
     }
 }
+
+#[test]
+fn where_one_signs_goes_with_the_document() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    assert!(window.has("dialog.pad"));
+    let file = window.editor().file();
+    window.home.desk.remove(&[file].into());
+    window.settle();
+    assert!(!window.has(BOARD) && !window.has("dialog"));
+    let takes = |window: &Window| {
+        window.home.takes(Shortcut {
+            key: ShortcutKey::Function(1),
+            held: NONE,
+            in_field: false,
+        })
+    };
+    assert!(takes(&window), "no dialog is left waiting");
+}

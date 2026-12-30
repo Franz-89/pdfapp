@@ -191,6 +191,10 @@ impl Home {
     pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
+            // It would wait for an answer, unseen.
+            if matches!(self.dialog, Some(Dialog::Sign(..))) {
+                self.dialog = None;
+            }
             self.editing = Editing {
                 file,
                 ..Editing::default()
