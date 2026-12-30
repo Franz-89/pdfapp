@@ -264,3 +264,87 @@ fn r8_page_words_during_wheel() {
         window.name("editor.page")
     );
 }
+
+#[test]
+fn r10_typed_then_x_then_save() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    window.write("property.width", "12");
+    App::close(&mut window.home);
+    window.settle();
+    println!(
+        "r10 dialog {} focus {:?} width {}",
+        window.has("dialog"),
+        window.view.focus(),
+        width(&window, id)
+    );
+    window.press("dialog.save");
+    println!(
+        "r10 at the saving: width {} job {}",
+        width(&window, id),
+        window.engine.job.lock().unwrap().is_some()
+    );
+}
+
+#[test]
+fn r11_alt_left_and_ctrl_enter() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    window.view.set_focus(&BOARD.into());
+    let alt = Held { alt: true, ..NONE };
+    let used = window.home.board_key(pdfapp_desk::editor::Key::Left, alt);
+    window.settle();
+    println!(
+        "r11 used {used} angle {}",
+        window.editor().object(id).unwrap().placement.angle
+    );
+    window.pressing(ShortcutKey::Escape, NONE);
+    println!("r11 selected {:?}", window.editor().selected());
+    let _ = window
+        .home
+        .board_key(pdfapp_desk::editor::Key::Escape, NONE);
+    window.settle();
+    let used = window.home.board_key(pdfapp_desk::editor::Key::Left, alt);
+    println!("r11 nothing selected: used {used}");
+    window.pressing(ShortcutKey::Left, alt);
+    println!("r11 editing {}", window.has(BOARD));
+}
+
+#[test]
+fn r12_failed_page_while_scrolling() {
+    let mut window = Window::sized(&["100 a.pdf"], size(1000.0, 700.0), 1.0, Lang::En);
+    window.engine.cannot_draw.lock().unwrap().push(1);
+    window.press("tool.edit");
+    window.background.advance(Duration::from_secs(1));
+    window.settle();
+    let at = window.view.board_place().unwrap().center();
+    window.view.wheel_on_board(at, 0.0, 500.0, NONE);
+    window.settle();
+    window.background.advance(Duration::from_secs(1));
+    window.settle();
+    let words = |window: &Window| {
+        window
+            .view
+            .item(&"editor.failed.2".into())
+            .map(|i| i.rect.y)
+    };
+    let page = |window: &Window| {
+        let frame = window.home.board().unwrap().frame;
+        frame
+            .pages
+            .iter()
+            .find(|p| p.page.0 == 1)
+            .map(|p| p.place.top)
+    };
+    println!("r12 before {:?} {:?}", words(&window), page(&window));
+    window.view.wheel_on_board(at, 0.0, 60.0, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    println!(
+        "r12 only board {} words {:?} page {:?}",
+        window.home.has_only_board_news(),
+        words(&window),
+        page(&window)
+    );
+}
