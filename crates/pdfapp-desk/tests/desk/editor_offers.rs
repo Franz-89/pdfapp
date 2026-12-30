@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use pdfapp_core::{Lang, ToolId, texts};
+use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
 use pdfapp_page::{
     Color, Content, Family, ObjectId, PageKey, Point, Quad, Rect, draw, drawn_bounds,
@@ -722,4 +723,86 @@ fn the_pictures_of_far_pages_go_after_a_while() {
     bench.background.advance(Duration::from_secs(10));
     bench.settle();
     assert_eq!(bench.service.says().areas.len(), areas);
+}
+
+/// An event is something to look at by itself, also when nothing on the pages has changed: else a
+/// sheet would open only at the next change.
+#[test]
+fn whatever_adds_an_event_says_that_there_is_something_new() {
+    let commands = [
+        Command::Undo,
+        Command::Redo,
+        Command::SelectAll,
+        Command::Escape,
+        Command::Delete,
+        Command::Duplicate,
+        Command::Arrange(Order::Front),
+        Command::Arrange(Order::Back),
+        Command::Nudge(1.0, 0.0),
+        Command::Grow(1.0, 0.0),
+        Command::Turn(5.0),
+        Command::Next,
+        Command::Previous,
+        Command::EditText,
+        Command::Bold,
+        Command::Italic,
+        Command::Insert,
+        Command::BringBack,
+        Command::NewSignature,
+        Command::ForgetSignature,
+        Command::Cut,
+        Command::Copy,
+        Command::Paste,
+        Command::Zoom(2.0),
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ActualSize,
+        Command::FitPage,
+        Command::FitWidth,
+    ];
+    let mut with_events = Vec::new();
+    for selects in [false, true] {
+        for tool in Tool::ALL.into_iter().map(Some).chain([None]) {
+            for command in commands {
+                let mut bench = open(1);
+                bench.rectangle((100.0, 100.0), (200.0, 150.0));
+                if !selects {
+                    bench.run(Command::Escape);
+                }
+                let mut check = |bench: &mut Bench, what: String, act: &dyn Fn(&mut Editor)| {
+                    bench.desk.take_changes();
+                    bench.desk.edit(Editor::take_events);
+                    bench.desk.take_changes();
+                    bench.desk.edit(act);
+                    let changes = bench.desk.take_changes();
+                    let events = bench.desk.edit(Editor::take_events).unwrap();
+                    if !events.is_empty() {
+                        assert!(changes.contains(Changes::EDITOR), "{what}: {events:?}");
+                        with_events.push(what);
+                    }
+                };
+                if let Some(tool) = tool {
+                    check(&mut bench, format!("{tool:?}"), &|editor| {
+                        editor.choose_tool(tool);
+                    });
+                }
+                check(&mut bench, format!("{command:?}"), &|editor| {
+                    editor.run(command);
+                });
+            }
+        }
+    }
+    for expected in [
+        "NewSignature",
+        "Signature",
+        "Image",
+        "Insert",
+        "Undo",
+        "Delete",
+    ] {
+        assert!(
+            with_events.iter().any(|what| what == expected),
+            "{expected}"
+        );
+    }
 }
