@@ -142,10 +142,12 @@ impl Desk {
                 Clip::from_bytes(service, &bytes)
             },
             |desk, found: Option<Clip>| {
-                if let (Some(found), Some(editor)) = (found, &mut desk.editor) {
-                    editor.has_found_signature(found);
-                    desk.follow_editor();
+                let Some(found) = found else { return };
+                if let Some(editor) = &mut desk.editor {
+                    editor.has_found_signature(found.clone());
                 }
+                desk.signature.get_or_insert(found);
+                desk.follow_editor();
             },
         );
     }
@@ -165,13 +167,10 @@ impl Desk {
         if was_ready != can_save {
             self.changes |= Changes::OPTIONS;
         }
-        while is_shown {
-            let Some(editor) = &mut self.editor else {
-                return;
-            };
-            let Some(work) = editor.next_work() else {
-                return;
-            };
+        if !is_shown {
+            return;
+        }
+        while let Some(work) = self.editor.as_mut().and_then(Editor::next_work) {
             self.do_editor_work(work);
         }
     }
@@ -302,11 +301,17 @@ impl Desk {
         let (images, others): (Vec<_>, Vec<_>) = paths
             .into_iter()
             .partition(|path| kinds.are_taken_by(images, path));
-        if !others.is_empty() {
-            let message = self.text("app.editor.one-file", &[]);
-            self.events.push(crate::DeskEvent::Skipped { message });
+        // Without its password the document has no pages yet.
+        let has_no_page = !images.is_empty() && self.editor().is_none();
+        if !others.is_empty() || has_no_page {
+            self.tell_one_document();
         }
         self.edit(|editor| editor.add_images(images, None));
+    }
+
+    pub(super) fn tell_one_document(&mut self) {
+        let message = self.text("app.editor.one-file", &[]);
+        self.events.push(crate::DeskEvent::Skipped { message });
     }
 
     /// Why what is in the editor cannot be saved now.

@@ -139,7 +139,7 @@ impl Desk {
             .into_iter()
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .collect();
-        if self.is_editing() && self.editor().is_some() {
+        if self.is_editing() && !self.files.is_empty() {
             return self.add_to_editor(paths);
         }
         self.adding.push_back(Adding {
@@ -257,6 +257,14 @@ impl Desk {
             }
         }
 
+        if self.is_editing() {
+            // Also when many come at once.
+            let room = 1_usize.saturating_sub(self.files.len());
+            if accepted.len() > room {
+                accepted.truncate(room);
+                self.tell_one_document();
+            }
+        }
         if !accepted.is_empty() {
             let new: Vec<FileId> = accepted
                 .into_iter()

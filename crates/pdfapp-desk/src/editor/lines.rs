@@ -73,8 +73,8 @@ pub(crate) fn between(text: &PageText, from: Point, to: Point) -> Vec<Quad> {
     };
     let (first, last) = (from.min(to), from.max(to));
     let mut parts = Vec::new();
-    for number in first.line..=last.line {
-        let line = &text.lines[number];
+    let touched = text.lines.iter().enumerate().take(last.line + 1);
+    for (number, line) in touched.skip(first.line) {
         let start = if number == first.line {
             first.character
         } else {

@@ -83,9 +83,7 @@ impl Desk {
             return;
         }
         if tool == ToolId::Edit && self.files.len() > 1 {
-            let message = self.text("app.editor.one-file", &[]);
-            self.events.push(DeskEvent::Skipped { message });
-            return;
+            return self.tell_one_document();
         }
         let is_taken = |id: &FileId| self.is_taken_by(tool.spec(), *id);
         if !self.files.is_empty() && !self.files.iter().any(is_taken) {

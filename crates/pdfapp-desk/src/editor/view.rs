@@ -419,8 +419,8 @@ mod tests {
         view.scroll_by(Point::new(0.0, 5000.0));
         let at = Point::new(480.0, 333.0);
         let page = view.page_near(at);
-        let before = view.to_page(page, at);
         for zoom in [1.1, 2.0, 5.0, 8.0, 3.0] {
+            let before = view.to_page(page, at);
             view.zoom_at(zoom, at);
             let after = view.to_window(page).apply(before);
             // Pages narrower than the window stay in the middle of it.

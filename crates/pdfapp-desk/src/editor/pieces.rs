@@ -132,6 +132,9 @@ impl Key {
     }
 }
 
+/// Those of a page in a size, by column and row.
+type Cells = HashMap<(u32, u32), Ready>;
+
 struct Ready {
     /// Nothing when there is nothing to see in it.
     picture: Option<Arc<Picture>>,
@@ -150,7 +153,7 @@ pub(crate) struct Pieces {
     wanted: Vec<Key>,
     drawing: HashMap<Key, Query>,
     /// By page and layer, for each size drawn.
-    ready: HashMap<(u32, Layer), HashMap<Sheet, HashMap<(u32, u32), Ready>>>,
+    ready: HashMap<(u32, Layer), HashMap<Sheet, Cells>>,
     bytes: usize,
     limit: usize,
     /// Grows at every use.
@@ -340,7 +343,7 @@ impl Pieces {
         };
         let used = self.tick();
         // The nearest in size first, and of two the sharper.
-        let mut others: Vec<(&Sheet, &HashMap<(u32, u32), Ready>)> = sheets
+        let mut others: Vec<(&Sheet, &Cells)> = sheets
             .iter()
             .filter(|(other, _)| **other != sheet)
             .collect();
@@ -436,9 +439,7 @@ fn part_of(picture: &Picture, shows: Rect, part: Rect) -> Rect {
 /// when it is plain, as most of a page is.
 pub(crate) fn simplified(bitmap: Bitmap, layer: Layer) -> Option<Bitmap> {
     let pixels = bitmap.rgba.as_chunks::<4>().0;
-    let Some(first) = pixels.first().copied() else {
-        return None;
-    };
+    let first = pixels.first().copied()?;
     if pixels.iter().any(|pixel| *pixel != first) {
         return Some(bitmap);
     }

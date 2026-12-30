@@ -74,6 +74,11 @@
 //! - At every movement tell the pages in sight with [`Desk::want_previews`]; a picture that is
 //!   ready comes with [`Changes::PREVIEWS`].
 //!
+//! # The editor of the pages
+//!
+//! With the tool "edit" the desk has a document in an editor: its pages on a canvas, and what a
+//! person adds to them. The module [`editor`] is the guide for the canvas of an app.
+//!
 //! # Tests
 //!
 //! With [`Background::by_hand`] nothing happens until the test says so, on its own thread. A

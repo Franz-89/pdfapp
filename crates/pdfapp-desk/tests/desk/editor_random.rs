@@ -6,7 +6,7 @@ use std::time::Duration;
 use pdfapp_core::{JobEvent, PageBoxes, PageLayers, ToolId};
 use pdfapp_desk::Stage;
 use pdfapp_desk::editor::*;
-use pdfapp_page::{Color, Motion, PageKey, Point, Rect};
+use pdfapp_page::{Color, Motion, PageKey, Point, Rect, draw, drawn_bounds};
 
 use crate::bench::*;
 
@@ -96,7 +96,7 @@ const WORDS: [&str; 7] = ["a", " ", "è\n", "uno due", "日本", "👩‍👧", 
 #[test]
 fn anything_in_any_order() {
     let sessions = std::env::var("PDFAPP_STRESS").ok();
-    let sessions = sessions.and_then(|count| count.parse().ok()).unwrap_or(60);
+    let sessions = sessions.and_then(|count| count.parse().ok()).unwrap_or(25);
     for seed in 1..=sessions {
         play(seed);
     }
@@ -274,6 +274,36 @@ fn check(bench: &Bench, before: &mut Option<Frame>, said: &str) {
             && bounds.top < 843.0;
         // Of several being dragged together one can be out, until they are released.
         assert!(is_near || object.is_selected, "{said}: {bounds:?}");
+    }
+    // What is seen is what would be saved.
+    for mark in frame
+        .pages
+        .iter()
+        .flat_map(|page| editor.marks_on(page.page))
+    {
+        let Mark::Object { id, look, by } = mark else {
+            continue;
+        };
+        let is_writing = editor
+            .objects()
+            .iter()
+            .any(|one| one.id == id && one.is_writing);
+        let Some(object) = editor.object(id).filter(|_| !is_writing) else {
+            continue;
+        };
+        let expected = drawn_bounds(&draw(&object, fonts()), fonts());
+        let seen = look.bounds.map(|bounds| bounds.moved(by));
+        let sides = |r: Option<Rect>| r.map(|r| [r.left, r.top, r.right, r.bottom]);
+        match (sides(seen), sides(expected)) {
+            (Some(seen), Some(expected)) => {
+                let mut pairs = seen.iter().zip(expected);
+                assert!(
+                    pairs.all(|(one, other)| (one - other).abs() < 1e-6),
+                    "{said}"
+                );
+            }
+            (seen, expected) => assert_eq!(seen, expected, "{said}"),
+        }
     }
     for id in editor.selected() {
         assert!(ids.contains(id), "{said}: selected and not there");

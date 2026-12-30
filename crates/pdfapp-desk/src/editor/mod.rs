@@ -1,3 +1,189 @@
+//! The editor of the pages of a document, without its interface: this is the guide for who writes
+//! the interface, on any system.
+//!
+//! An app has three things to do: **pass on** the pointer, the keys and the text; **paint** the
+//! [`Frame`] it is given; **tell** the [`Event`]s. No rule is in the app: not what a press takes, nor
+//! where a line wraps, nor what Escape does.
+//!
+//! # From the start to the end
+//!
+//! 1. Once, when the window opens: [`Desk::offer_editor`]. Without it the tool is not among those
+//!    offered, for the apps that have no canvas.
+//! 2. The person chooses the tool: [`Desk::choose`] with [`ToolId::Edit`]. From when the document has
+//!    been read, [`Desk::editor`] gives the [`Editor`]. Before, it is `None`: show what every tool
+//!    shows, with the advice of the desk (a signature that will no longer be valid, a password).
+//! 3. Say how large the canvas is: [`Editor::set_screen`]. Again whenever it changes.
+//! 4. **Commands** go through [`Desk::edit`]: `desk.edit(|editor| editor.press(pointer))`. They return at
+//!    once. **Readings**, such as [`Editor::properties`], are asked of [`Desk::editor`] when needed:
+//!    keep no copy of them.
+//! 5. After every command, and after every [`Desk::pump`], look at [`Desk::take_changes`]. With
+//!    [`Changes::EDITOR`]: ask for [`Editor::frame`], paint it, look at [`Editor::take_events`], and
+//!    enable the buttons with [`Editor::can`].
+//! 6. To save, [`Desk::start`], as for every tool: the button is enabled by [`Desk::can_run`], and what is
+//!    missing is in [`Desk::what_is_missing`]. The stage becomes [`Stage::Running`] and then
+//!    [`Stage::Results`], with [`Desk::progress`], [`Desk::stop`] and [`Desk::summary`]; the editor stays there
+//!    all the time and can be used: show the progress and the results over the canvas, or beside it.
+//!    [`Desk::go_back`] takes the results away. Saving again makes another file.
+//! 7. Before closing the window, going on with the results in another tool or removing the document:
+//!    when [`Desk::has_unsaved_edits`], ask (`app.editor.unsaved.title` and those after it). Going back to
+//!    the tools loses nothing.
+//!
+//! `examples/editor.rs` plays all of this without a window.
+//!
+//! # Coordinates
+//!
+//! | | Unit | Origin |
+//! |---|---|---|
+//! | the window | that of the system: points on the Mac, 96ths of an inch on Windows and Linux | the top left corner of the canvas, y down |
+//! | a page | points, as the page is seen | its top left corner, y down |
+//! | the box of a text | points, before it is turned | its top left corner |
+//!
+//! [`Screen`] says how many pixels are in a unit of the window, and how many units in a point at 100%.
+//! [`View`] turns a point of the window in one of a page and back: nothing else does it, and an app has
+//! no need to. All that an app gives and gets is in units of the window, but for the objects, which are
+//! in points of the page and come with their matrix.
+//!
+//! # Painting
+//!
+//! For each [`PageFrame`], from the first: paint `place` white, cut by it, paint its `marks` in order.
+//! Then, without the cut, [`Frame::over`]. Around the pages there is the background of the window.
+//!
+//! - [`Mark::Piece`]: the part `from` of a picture, stretched over `to`. A picture never changes: keep the
+//!   texture made of it by [`Picture::id`], and let it go when no frame has had it for a while. Stretch
+//!   it smoothly. The pixels are RGBA, not multiplied by their alpha.
+//! - [`Mark::Object`]: paint [`Look::draws`], which are in points of the page, moved by `by`, with
+//!   `to_window`. A look never changes either: keep its paths by [`Look::id`]. While something is dragged only
+//!   `by` is different, so a frame costs nothing but the painting. For the letters of
+//!   [`Draw::Glyphs`] see [`fonts`]; for the pixels of [`Draw::Image`], [`Editor::picture`].
+//! - [`Mark::Multiply`]: with the multiply blend mode, over what is already there.
+//! - The colours of the selection, the caret, the handles and the guides are those of the system.
+//!
+//! [`Frame::changes_from`] says what to paint again. [`SheetState::Failed`] is a page that cannot be drawn:
+//! write [`Editor::failed_page_text`] on it, with a button for [`Editor::try_page_again`].
+//!
+//! For the small pictures of the pages beside the canvas there is [`Desk::want_previews`] with
+//! [`Editor::file`]; paint [`Editor::marks_on`] over them.
+//!
+//! # The pointer
+//!
+//! [`Editor::press`], [`Editor::moved`] and [`Editor::release`], with where it is in the window, also out of the canvas,
+//! the keys held, and for a press the clicks as the system counts them. Movements are to be passed on
+//! only while it is pressed; for the shape of the pointer ask [`Editor::cursor`] at any movement. When the
+//! system takes the pointer away, or the window loses the focus: [`Editor::give_up`]. While it is
+//! pressed, at every frame, scroll by [`Editor::drag_scroll`].
+//!
+//! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
+//! pointer. A bar that scrolls has [`View::content`] and [`View::scroll`].
+//!
+//! # The keys and the text
+//!
+//! While nothing is being written every key goes to [`Editor::key`], which knows the shortcuts of each
+//! system and says when a key is for somebody else. The commands of the menus go to [`Editor::run`].
+//!
+//! While [`Editor::is_writing`]:
+//!
+//! | What comes | On the Mac (`NSTextInputClient`) | On Windows | On GTK |
+//! |---|---|---|---|
+//! | a key | to `interpretKeyEvents`, after the shortcuts with ⌘ | `WM_KEYDOWN` to [`Editor::key`] | to the input method first, then to [`Editor::key`] |
+//! | letters | `insertText` | `WM_CHAR`, `GCS_RESULTSTR` | `commit` |
+//! | ... go to | [`Editor::replace_text`], with the range when it is not `NSNotFound` | [`Editor::type_text`] | [`Editor::type_text`] |
+//! | a composition | `setMarkedText` | `GCS_COMPSTR` | `preedit-changed` |
+//! | ... goes to | [`Editor::compose`], with the range | [`Editor::compose`] | [`Editor::compose`] |
+//! | a command of the text | `doCommandBySelector`: [`Editor::go`], [`Editor::delete_to`], [`Editor::run`] | is a key | is a key |
+//! | delete around the caret | | | `delete-surrounding`: [`Editor::replace_text`] with an empty text |
+//! | where the caret is | [`Editor::text_quads`] | the same | the same |
+//!
+//! The Mac and Windows count the places in UTF-16: [`Typing::to_utf16`] and [`Typing::from_utf16`] of
+//! [`Editor::typing`], and [`Counted`] for a text that is not there yet, such as that of a composition.
+//!
+//! **One rule: after every call, when [`Editor::must_finish_input_method`] is true, tell the input method to
+//! finish, then call [`Editor::input_method_finished`].** It is true also when the text is no longer being
+//! written, because of a click elsewhere. How to tell it on each system, and why, is in the documentation of
+//! `pdfapp_page`, under "A command during a composition".
+//!
+//! When the window loses the focus: [`Editor::confirm`], and the rule. The text goes on being written.
+//!
+//! [`Editor::warning`] is a line to show for as long as it is there, near the text: characters that the
+//! fonts do not have and were left out, or a text that is full.
+//!
+//! # Images, the clipboard, the signature
+//!
+//! - Images are given as files or as bytes, dropped, pasted or chosen: [`Editor::add_images`],
+//!   [`Editor::add_image_bytes`]. They are read in the background. [`Desk::add`] does the same with files dropped
+//!   anywhere on the window. The photos of an iPhone need a [`PhotoConverter`].
+//! - Copy: [`Editor::copy_text`] while writing, otherwise [`Editor::copy`]. Put [`Clip::to_bytes`] in the clipboard
+//!   with the type [`Clip::TYPE`], and [`Clip::text`] as text; with images it reads their files, so do it away
+//!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
+//!   Cut is a copy and then [`Editor::cut`].
+//! - Paste, in this order: our own objects with [`Editor::paste`] or [`Editor::paste_bytes`], unless a text is
+//!   being written; then an image, with the same exception; then a text, with [`Editor::paste_text`].
+//! - [`Event::MakeSignature`]: show a sheet where to sign. [`Signing`] has the lines; [`Editor::sign_with`] takes
+//!   it, or an image. Show there `app.editor.signature.note`, and beside the box to remember it
+//!   `app.editor.signature.kept`. [`Editor::forget_signature`] deletes the one kept.
+//!
+//! # The panel of the properties
+//!
+//! [`Editor::properties`] says which properties to show and their values: of what is selected or being
+//! written, or of what the tool will make. [`Editor::change`] changes one, also many times while a
+//! colour is being chosen: it is one step of undo.
+//!
+//! # Without seeing the screen, and without the pointer
+//!
+//! [`Editor::objects`] is the list of what was added, with a name, a place in the window and a state, in the
+//! order in which it is read. Make of each an element of the accessibility of the system, inside that of its
+//! page, whose action to focus is [`Editor::focus`]. Tell each [`Event::Say`] as an announcement, and do not
+//! write it. The text being written is a text field: [`Editor::typing`] has its text, selection, lines and
+//! parts, [`Editor::text_quads`] where they are, [`Editor::text_at`] what is under a point.
+//!
+//! Everything can be done with the keys: a tool and [`Command::Insert`] put something in the middle of what
+//! is in sight, Tab goes from an object to the next and then out of the canvas, the arrows move, with ⌘
+//! or Ctrl they resize, with Alt they turn, Enter writes in a text.
+//!
+//! # When something goes wrong
+//!
+//! - The worker dies, or a job fails: what was added is here and not there. Nothing to do.
+//! - The document changes on the disk: [`Editor::is_outdated`]. Nothing is drawn or saved until the person
+//!   accepts the new one: show [`Editor::outdated_text`] and a button for [`Desk::accept_new_document`]
+//!   (`app.editor.outdated.accept`).
+//! - Something is under a form field or an annotation, which every program draws over it: it is told once
+//!   with [`Event::Tell`], and [`ObjectView::is_covered`] says it for as long as it is so.
+//!
+//! # Inside
+//!
+//! `view` is where the pages are; `pieces` their pictures; `state` what is on the pages, with cheap copies for
+//! undo; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
+//! `adding`, `images` and `signature` what comes from outside; `looks` and `painting` make the frame; `work` is what
+//! is asked of the background. Until the pointer is released nothing of `state` changes: what is seen
+//! meanwhile is in the action that is going on, and giving it up is forgetting it.
+//!
+//! [`Desk::offer_editor`]: crate::Desk::offer_editor
+//! [`Desk::choose`]: crate::Desk::choose
+//! [`Desk::editor`]: crate::Desk::editor
+//! [`Desk::edit`]: crate::Desk::edit
+//! [`Desk::pump`]: crate::Desk::pump
+//! [`Desk::take_changes`]: crate::Desk::take_changes
+//! [`Desk::start`]: crate::Desk::start
+//! [`Desk::can_run`]: crate::Desk::can_run
+//! [`Desk::what_is_missing`]: crate::Desk::what_is_missing
+//! [`Desk::progress`]: crate::Desk::progress
+//! [`Desk::stop`]: crate::Desk::stop
+//! [`Desk::summary`]: crate::Desk::summary
+//! [`Desk::go_back`]: crate::Desk::go_back
+//! [`Desk::add`]: crate::Desk::add
+//! [`Desk::has_unsaved_edits`]: crate::Desk::has_unsaved_edits
+//! [`Desk::want_previews`]: crate::Desk::want_previews
+//! [`Desk::accept_new_document`]: crate::Desk::accept_new_document
+//! [`Changes::EDITOR`]: crate::Changes::EDITOR
+//! [`Stage::Running`]: crate::Stage::Running
+//! [`Stage::Results`]: crate::Stage::Results
+//! [`PhotoConverter`]: crate::PhotoConverter
+//! [`ToolId::Edit`]: pdfapp_core::ToolId::Edit
+//! [`Draw::Glyphs`]: pdfapp_page::Draw::Glyphs
+//! [`Draw::Image`]: pdfapp_page::Draw::Image
+//! [`Typing::to_utf16`]: pdfapp_page::Typing::to_utf16
+//! [`Typing::from_utf16`]: pdfapp_page::Typing::from_utf16
+//! [`Counted`]: pdfapp_page::Counted
+
 mod acting;
 mod adding;
 mod commands;
@@ -28,7 +214,7 @@ use pdfapp_page::{
 pub use acting::{Cursor, Pointer};
 pub use commands::{Command, Order};
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
-pub use images::{Clip, Image};
+pub use images::Clip;
 pub use keys::{Key, KeyDone, Modifiers, System};
 pub use looks::Look;
 pub use pieces::{Picture, Piece};
@@ -38,7 +224,7 @@ pub use view::{Fit, Screen, View};
 pub use words::ObjectView;
 
 use images::with_only_used;
-pub(crate) use images::write_private;
+pub(crate) use images::{Image, write_private};
 pub(crate) use pieces::simplified;
 pub(crate) use styles::Styles;
 pub(crate) use work::Work;

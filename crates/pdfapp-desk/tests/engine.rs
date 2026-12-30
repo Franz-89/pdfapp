@@ -21,6 +21,9 @@ use pdfapp_desk::{
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, rotations};
 use tempfile::TempDir;
 
+#[path = "../examples/editor.rs"]
+mod editor;
+
 /// `cargo` does not say where the worker is. It is beside some folder with this test.
 fn worker() -> PathBuf {
     let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
@@ -426,4 +429,12 @@ fn a_file_whose_name_is_not_unicode_is_like_the_others() {
     assert_eq!(rotations(&made[0], None), [90, 90]);
     let expected = std::ffi::OsString::from_vec(b"caf\xe9-rotated.pdf".to_vec());
     assert_eq!(made[0].file_name(), Some(expected.as_os_str()));
+}
+
+/// The example of a whole session, which checks the saved file.
+#[test]
+fn a_document_is_edited_and_saved() {
+    needs_pdfium();
+    let folder = tempfile::tempdir().unwrap();
+    assert!(editor::session(&worker(), folder.path()).is_file());
 }

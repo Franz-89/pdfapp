@@ -166,6 +166,13 @@ fn the_tool_opens_one_document() {
     assert_eq!(bench.skipped(), [text("app.editor.one-file", &[])]);
     assert_eq!(bench.desk.shown().len(), 1);
 
+    // Many at once: the first.
+    let mut bench = Bench::with(FakeService::default());
+    bench.choose(ToolId::Edit);
+    bench.add(&["a.pdf", "b.pdf"]);
+    assert_eq!(bench.desk.shown().len(), 1);
+    assert_eq!(bench.skipped(), [text("app.editor.one-file", &[])]);
+
     let mut bench = Bench::with(FakeService::default());
     bench.add(&["a.pdf", "b.pdf"]);
     bench.choose(ToolId::Edit);
@@ -1291,4 +1298,43 @@ fn properties_of_many_are_shared_or_mixed() {
         (found.border, found.fill),
         (Shared::Same(None), Shared::Same(Some(Color::BLACK)))
     );
+}
+
+#[test]
+fn a_photo_goes_through_the_system_and_is_saved_as_a_jpeg() {
+    let service = FakeService {
+        photos: Some(crate::photos::FakePhotos::default()),
+        ..FakeService::with(&[("a.pdf", document(1))])
+    };
+    let mut bench = open_with(service);
+    let photos = ["one.heic", "bad.heic", "late.heic"];
+    let photos = photos.map(|name| image(&bench, name)).to_vec();
+    bench.edit(|editor| editor.add_images(photos, None));
+    assert_eq!(bench.added(), ["Image, page 1"; 2]);
+    bench.start();
+    let says = bench.service.says();
+    let photo = &says.job.as_ref().unwrap().inputs[1].path;
+    assert_eq!(photo.extension().unwrap(), "jpg");
+    drop(says);
+    // Without a system that reads them they are told as what cannot be used.
+    let mut bench = open(1);
+    let photo = image(&bench, "one.heic");
+    bench.edit(|editor| editor.add_images(vec![photo], None));
+    assert!(bench.added().is_empty());
+    assert!(matches!(&bench.said()[..], [Event::Tell(words)] if words.starts_with("one.heic: ")));
+}
+
+/// A worker that dies takes away a piece, and not the page nor what was added.
+#[test]
+fn a_piece_that_fails_once_is_asked_for_again() {
+    let mut bench = open(20);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.service.says().dead_pages.insert(10);
+    bench.desk.edit(|editor| editor.go_to(PageKey(10)));
+    bench.background.run_next();
+    bench.background.run_next();
+    bench.service.says().dead_pages.clear();
+    bench.settle();
+    assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
+    assert_eq!(bench.added().len(), 1);
 }
