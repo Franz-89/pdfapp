@@ -1250,6 +1250,8 @@ fn alt_and_an_arrow_do_not_leave_the_document() {
         editor.key(editor::Key::Escape, editor::Modifiers::default());
     });
     assert!(window.editor().selected().is_empty());
+    // The editor knows on what system it is, and on a Mac the arrows do not go back.
+    #[cfg(windows)]
     assert!(
         window.on_board(editor::Key::Left, alt),
         "nobody else gets it"
@@ -1266,7 +1268,7 @@ fn the_keys_of_the_editor_are_listed_with_and_without_a_document() {
             .map(|id| window.name(&id).to_owned())
             .collect()
     };
-    let mut window = editing(1000.0);
+    let window = editing(1000.0);
     let groups = window.home.desk.editor_shortcuts();
     let rows: Vec<_> = groups.iter().flat_map(|group| &group.rows).collect();
     assert!(rows.len() > 20);
