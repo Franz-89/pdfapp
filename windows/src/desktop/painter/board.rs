@@ -139,6 +139,9 @@ impl Canvas<'_> {
                     if fault == Some(Fault::Moved) && Some(index) == last {
                         to_window = shifted(to_window, (PIXELS / canvas.scale, 0.0));
                     }
+                    if fault == Some(Fault::Page) {
+                        to_window = shifted(to_window, (1.0 / canvas.scale, 0.0));
+                    }
                     canvas.mark_on_page(mark, seen, to_window, corner)?;
                 }
                 Ok(())

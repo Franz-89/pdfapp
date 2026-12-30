@@ -15,6 +15,8 @@ pub enum Fault {
     Missing,
     /// What was added first is above what was added last.
     Order,
+    /// All that is on the page is one pixel away.
+    Page,
 }
 
 /// How far a colour is from the right one, in levels of 256, and a thing in pixels.
@@ -31,6 +33,7 @@ impl Fault {
             Fault::Moved,
             Fault::Missing,
             Fault::Order,
+            Fault::Page,
         ];
         number.checked_sub(1).and_then(|at| all.get(at)).copied()
     }
@@ -52,7 +55,7 @@ impl Fault {
                     marks.swap(*one, *other);
                 }
             }
-            Fault::Covers | Fault::Color | Fault::Moved => {}
+            Fault::Covers | Fault::Color | Fault::Moved | Fault::Page => {}
         }
     }
 }

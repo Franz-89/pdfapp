@@ -220,7 +220,9 @@ impl Home {
     pub(super) fn shortcuts(&self) -> [Vec<(String, String)>; 2] {
         let mut shown: Vec<Command> = Vec::new();
         for (command, ..) in KEYS {
-            if command != Command::Save && !shown.contains(&command) {
+            // Saving is only of a document that is being edited.
+            let is_there = command != Command::Save || self.is_editing();
+            if is_there && !shown.contains(&command) {
                 shown.push(command);
             }
         }

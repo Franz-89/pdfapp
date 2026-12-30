@@ -27,6 +27,8 @@ pub struct Changes {
     pub pages: bool,
     pub previews: bool,
     pub destination: bool,
+    pub editor: bool,
+    pub question: bool,
 }
 
 impl From<desk::Changes> for Changes {
@@ -42,6 +44,8 @@ impl From<desk::Changes> for Changes {
             pages: has(desk::Changes::PAGES),
             previews: has(desk::Changes::PREVIEWS),
             destination: has(desk::Changes::DESTINATION),
+            editor: has(desk::Changes::EDITOR),
+            question: has(desk::Changes::QUESTION),
         }
     }
 }

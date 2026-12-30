@@ -223,6 +223,7 @@ pub fn check_saved(app: &App, saved: &Path, name: &str) {
         "a thing two pixels away",
         "a thing that is missing",
         "another order",
+        "the whole page one pixel away",
     ];
     for (number, fault) in (1..).zip(faults) {
         let draw = |number: usize| unsafe {
@@ -747,6 +748,66 @@ fn draw_and_move_quickly(desktop: &Desktop, file: &PathBuf) {
     if lost > 0 {
         println!("releases of the button that never came: {lost}");
     }
+    app.close();
+}
+
+/// The sheet is white and what is around it is not: who is told where it is finds its first pixels there.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_page_is_told_where_it_is_drawn() {
+    let desktop = Desktop::take();
+    let mut screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("marked.pdf", &marked(0));
+    for scale in [100, 125, 150, 175] {
+        screen.set_scale(scale);
+        let app = editing(&desktop, &file);
+        app.resize(1850, 1000);
+        for key in [ZERO, VK_ADD, VK_SUBTRACT, VK_SUBTRACT] {
+            app.press_with(&CTRL, key);
+            let image = still(&app);
+            let (corner, page) = (app.corner(), app.by_id("editor.page.1").place());
+            let board = app.by_id(BOARD).place();
+            let (middle, below) = ((page.left + page.right) / 2, page.top + 3);
+            let is_paper = |x: i32, y: i32| image.at(x - corner.0, y - corner.1).red == 255;
+            let mut edges = Vec::new();
+            if page.left > board.left {
+                edges.push((is_paper(page.left, below), is_paper(page.left - 1, below)));
+                let last = page.right - 1;
+                edges.push((is_paper(last, below), is_paper(last + 1, below)));
+            }
+            if page.top > board.top {
+                edges.push((is_paper(middle, page.top), is_paper(middle, page.top - 1)));
+            }
+            assert!(!edges.is_empty(), "no edge in sight at {scale}");
+            assert!(
+                edges.iter().all(|edge| *edge == (true, false)),
+                "at {scale}: {page:?} {edges:?}"
+            );
+        }
+        app.close();
+    }
+    screen.set_scale(100);
+}
+
+/// The keyboard has just come to the pages, and Alt and Space are not for them.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_menu_of_the_window_opens_at_once() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = desktop.open(args(std::slice::from_ref(&file)));
+    app.wait_files(1);
+    app.use_it("tool.edit");
+    app.by_id(BOARD);
+    app.press_with(&[VK_MENU], VK_SPACE);
+    wait("the menu of the window", || app.window_of_class("#32768"));
+    app.press(VK_ESCAPE);
+    wait("the menu to have gone", || {
+        app.window_of_class("#32768").is_none().then_some(())
+    });
     app.close();
 }
 

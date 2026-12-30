@@ -5,8 +5,8 @@
 //! both little-endian, then the header and the body. The body carries the pixels of a rendered
 //! page and is otherwise empty.
 //!
-//! The worker answers one request at a time: any number of [`Response::Progress`], then exactly
-//! one other response. When its standard input closes, it stops at once and removes the
+//! The worker answers one request at a time: any number of [`Response::Progress`] and
+//! [`Response::Opened`], then exactly one other response. When its standard input closes, it stops at once and removes the
 //! temporary files of the request it was working on.
 //!
 //! The two programs always come from the same build, so the format is free to change.
@@ -102,6 +102,8 @@ pub enum Response {
     /// Sent once, before any request is read: the worker has started. One that ends without it
     /// could not run at all, whatever it was asked to open.
     Ready,
+    /// The document is open, and the page asked for begins. Only for the requests about one page.
+    Opened,
     Progress {
         done: u32,
         total: u32,

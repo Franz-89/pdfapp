@@ -456,6 +456,8 @@ pub struct Editor {
     /// The zoom has just changed, and may change again at once.
     is_settling: bool,
     settles: u64,
+    /// It will be looked at whether something takes long: once for all that is going on.
+    is_looking_at_time: bool,
     /// Counts the pauses before asking again for what was lost.
     pauses: u64,
 
@@ -523,6 +525,7 @@ impl Editor {
             is_planned: false,
             is_settling: false,
             settles: 0,
+            is_looking_at_time: false,
             pauses: 0,
             state: State::default(),
             history: History::default(),

@@ -15,6 +15,7 @@ mod sheets;
 mod sign;
 mod view;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
-    Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, SignatureSource, Signing,
-    Tool,
+    Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, SheetState, SignatureSource,
+    Signing, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
 use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
@@ -73,6 +74,8 @@ pub struct Editing {
     scale: f32,
     /// What has just happened has only changed the pages.
     has_only_board_news: bool,
+    /// One of the pages in sight, when they were last shown, cannot be drawn.
+    has_failed: Cell<bool>,
     sheets: Rc<Keys>,
     /// The page in sight, as the small pages show it.
     current: Rc<BTreeSet<u32>>,
@@ -165,6 +168,9 @@ impl Home {
         let view = editor.view();
         let (content, scroll) = (view.content(), view.scroll());
         let frame = editor.frame();
+        let mut pages = frame.pages.iter();
+        let has_failed = pages.any(|page| page.sheet == SheetState::Failed);
+        self.editing.has_failed.set(has_failed);
         let marks = frame.pages.iter().flat_map(|page| &page.marks);
         Some(Seen {
             images: Images::of(editor, marks),
@@ -220,7 +226,8 @@ impl Home {
             }
         }
         self.follow_the_page();
-        let is_only_board = changes == Changes::EDITOR;
+        // The words on a page that cannot be drawn go with it, and are not of the board.
+        let is_only_board = changes == Changes::EDITOR && !self.editing.has_failed.get();
         self.editing.has_only_board_news = is_passing && is_only_board && self.tasks.is_empty();
     }
 
@@ -274,7 +281,9 @@ impl Home {
             Hand::ScrollTo(x, y) => editor.scroll_to(x, y),
             Hand::Wait => {
                 let by = editor.drag_scroll_in(passed.min(0.1));
-                editor.scroll_by(by.x, by.y);
+                if (by.x, by.y) != (0.0, 0.0) {
+                    editor.scroll_by(by.x, by.y);
+                }
             }
             Hand::Menu(_) => {}
         });
