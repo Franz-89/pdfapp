@@ -11,6 +11,39 @@
 //! PDF points on the page as it is seen, with its rotation and its crop already applied: the origin
 //! is the top left corner, y goes down, angles are in degrees, clockwise.
 //!
+//! # Writing in a text
+//!
+//! While a person writes in a text box, [`Typing`] has the text, the caret, the selection and undo.
+//! The system only gives keys, and its input method:
+//!
+//! | What the system says | What to call |
+//! |---|---|
+//! | letters typed, pasted, dictated or confirmed; Enter | [`Typing::insert`] |
+//! | the composition of an input method changed, or a dead key was pressed | [`Typing::compose`] |
+//! | the composition stays as it is; the focus was lost | [`Typing::confirm`] |
+//! | arrows, Home, End, with Shift or without | [`Typing::go`] |
+//! | Backspace, Delete, also by words | [`Typing::delete`] |
+//! | the pointer pressed, moved, with the number of clicks | [`Typing::press`], [`Typing::drag`] |
+//!
+//! After each, draw again [`Typing::draw`], [`Typing::rects`] of the selection and of
+//! [`Typing::marked`], and [`Typing::caret`]. Letters that the fonts lack are not drawn there: while
+//! they are composed the app draws [`Typing::stand_ins`] with a font of the system, and once they are
+//! confirmed it says [`Typing::missing`]. The Mac and Windows count the places in the text in
+//! UTF-16: [`Typing::to_utf16`] and [`Typing::from_utf16`].
+//!
+//! ```
+//! use pdfapp_page::{Fonts, Motion, TextBox, Typing, WordStop};
+//!
+//! let fonts = Fonts::new();
+//! let mut typing = Typing::new(TextBox::new("Mario"), 200.0, WordStop::End);
+//! assert_eq!(typing.insert(" Rossi", None), 0);
+//! typing.go(Motion::WordLeft, true, &fonts);
+//! assert_eq!(typing.selected_text(), "Rossi");
+//! assert_eq!(typing.rects(typing.selection(), &fonts).len(), 1);
+//! assert!(typing.undo());
+//! assert_eq!(typing.text(), "Mario");
+//! ```
+//!
 //! # The JSON format
 //!
 //! The list of the objects is also a file that a person can write, with [`EditFile`]:
@@ -92,6 +125,7 @@ mod outline;
 mod pointer;
 mod selection;
 mod text;
+mod typing;
 
 pub use draw::{Blend, Cap, Draw, Join, Paint, draw, drawn_bounds, glyph_to_page};
 pub use edits::{
@@ -108,4 +142,5 @@ pub use pointer::{
     Aligned, Guide, Handle, Hit, Turning, align, handles, hit, keep_on_page, resize, rotate,
 };
 pub use selection::{bounds_of, handles_around, move_objects, resize_objects, rotate_objects};
-pub use text::{Caret, Line, PlacedGlyph, TextLayout, TextPosition};
+pub use text::{Caret, Line, PlacedGlyph, StandIn, TextLayout, TextPosition};
+pub use typing::{Motion, Part, Typing, WordStop};

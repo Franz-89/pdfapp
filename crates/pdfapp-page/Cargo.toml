@@ -16,6 +16,7 @@ serde.workspace = true
 # The numbers of a saved list are read back exactly as they were.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 unicode-normalization.workspace = true
+unicode-segmentation = "1.14"
 
 [dev-dependencies]
 png.workspace = true

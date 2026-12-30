@@ -6,6 +6,7 @@ mod looks;
 mod pictures;
 mod pointer;
 mod text;
+mod typing;
 
 use pdfapp_page::{Content, Object, ObjectId, PageKey, Placement, Rect};
 

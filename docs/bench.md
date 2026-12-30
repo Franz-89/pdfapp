@@ -177,6 +177,7 @@ going on (load average about 9). A frame of a 60 Hz screen lasts 16 ms.
 |---|---|---|
 | Laying out 2,000 characters in a box | 0.07 ms | 0.18 ms |
 | The same with accents, mixed scripts and missing letters | 0.19 ms | 0.28 ms |
+| A key in the longest text there can be, 100,000 bytes: laid out, drawn, the caret | 3.9 ms | 4.8 ms |
 | Drawing 500 objects of every kind, one in five a text | 1.5 ms | 1.6 ms |
 | Finding what is under the pointer among 500 objects | 0.01 ms | 0.04 ms |
 | Alignment guides against 500 objects | 0.01 ms | 0.02 ms |

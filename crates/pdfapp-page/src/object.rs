@@ -531,9 +531,19 @@ impl TextBox {
     /// Puts `with` in place of a part of the text, as typing and pasting do. The text never becomes
     /// longer than [`MAX_TEXT`]: what is too much is left out, and counted.
     pub fn replace(&mut self, range: Range<usize>, with: &str) -> Replaced {
+        self.replace_within(range, with, MAX_TEXT)
+    }
+
+    /// The same with another limit for the text, in bytes.
+    pub(crate) fn replace_within(
+        &mut self,
+        range: Range<usize>,
+        with: &str,
+        most: usize,
+    ) -> Replaced {
         let start = self.text.floor_char_boundary(range.start);
         let end = self.text.floor_char_boundary(range.end).max(start);
-        let room = MAX_TEXT.saturating_sub(self.text.len() - (end - start));
+        let room = most.saturating_sub(self.text.len() - (end - start));
         let mut cut = with.floor_char_boundary(room);
         if cut < with.len() {
             // Not between a letter and its accents, nor in the middle of an end of line.
@@ -634,6 +644,12 @@ impl Object {
             return;
         };
         let height = fonts.layout(text, self.placement.size.width).height;
+        self.fit_height(height);
+    }
+
+    /// The same for a text already laid out, as while it is being written: `height` is that of its
+    /// [`crate::TextLayout`].
+    pub fn fit_height(&mut self, height: f64) {
         let height = height.clamp(MIN_LENGTH, MAX_LENGTH);
         let change = height - self.placement.size.height;
         let down = Matrix::rotation(self.placement.angle).apply(Point::new(0.0, change / 2.0));

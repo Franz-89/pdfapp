@@ -49,8 +49,25 @@ pub struct Line {
     /// Without the spaces at its end, which can go out of the box.
     pub width: f64,
     pub glyphs: Vec<PlacedGlyph>,
+    /// Where the letters of a composition that the font does not have go: see [`StandIn`]. Empty in
+    /// every text that is not being composed.
+    pub stand_ins: Vec<StandIn>,
     /// The places where the caret can stop, from the start of the line to its end.
     stops: Vec<(usize, f64)>,
+}
+
+/// Letters that an input method is composing and that the fonts do not have, as while writing in
+/// Japanese. They cannot be saved, but whoever writes must see them until they are confirmed: the
+/// app draws them in one go with a font of the system. The room is made here, so that nothing else
+/// is under them and the caret goes on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandIn {
+    /// The part of the text, all on one line.
+    pub text: Range<usize>,
+    /// Where they start, on the baseline.
+    pub at: Point,
+    /// The room there is. If the font of the system needs more, make them narrower.
+    pub width: f64,
 }
 
 /// A place between two characters. Where a line wraps, the end of it and the start of the next one
@@ -80,6 +97,8 @@ struct Cluster {
     alone: i64,
     is_space: bool,
     is_tab: bool,
+    /// Has room for letters that the font does not have.
+    is_stand_in: bool,
 }
 
 struct Glyph {
@@ -119,6 +138,17 @@ impl Fonts {
     /// Divides the text in lines at most this wide. With an infinite width only at the ends of
     /// line in the text.
     pub fn layout(&self, text: &TextBox, width: f64) -> TextLayout {
+        self.layout_composing(text, width, 0..0)
+    }
+
+    /// Like [`Fonts::layout`], with room for the letters that the font does not have in a part of the
+    /// text: see [`StandIn`]. Those are not in [`TextLayout::missing`].
+    pub(crate) fn layout_composing(
+        &self,
+        text: &TextBox,
+        width: f64,
+        composed: Range<usize>,
+    ) -> TextLayout {
         let face = self.face(text.font_id());
         let scale = text.size / face.units_per_em;
         // A hundredth of a unit is far less than anything visible, and forgives the rounding of a
@@ -129,7 +159,10 @@ impl Fonts {
         let mut missing = Missing::default();
         let mut buffer = Some(Buffer::new());
         for paragraph in paragraphs(&text.text) {
-            let shaped = shape_paragraph(face, &text.text, paragraph.clone(), &mut buffer);
+            let mut shaped = shape_paragraph(face, &text.text, paragraph.clone(), &mut buffer);
+            if !composed.is_empty() {
+                shaped.make_room(face, &text.text, &composed);
+            }
             divide(&text.text, paragraph, &shaped, limit, scale, &mut lines);
             missing.add(shaped.missing);
         }
@@ -153,6 +186,9 @@ impl Fonts {
             let origin = Point::new(line.left, line.baseline);
             for glyph in &mut line.glyphs {
                 glyph.at = glyph.at + origin;
+            }
+            for stand_in in &mut line.stand_ins {
+                stand_in.at = stand_in.at + origin;
             }
             for stop in &mut line.stops {
                 stop.1 += line.left;
@@ -304,7 +340,50 @@ impl Shaped {
             alone: 0,
             is_space: is_tab,
             is_tab,
+            is_stand_in: false,
         });
+    }
+
+    /// Gives a width to the letters of a composition that have no glyph.
+    fn make_room(&mut self, face: &Face, text: &str, composed: &Range<usize>) {
+        let mut found = HashSet::new();
+        for cluster in &mut self.clusters {
+            let is_composed =
+                composed.start <= cluster.text.start && cluster.text.end <= composed.end;
+            if !is_composed || !cluster.glyphs.is_empty() {
+                continue;
+            }
+            let letters = &text[cluster.text.clone()];
+            let ems: f64 = letters.chars().map(room_of).sum();
+            cluster.advance = (ems * face.units_per_em) as i64;
+            cluster.alone = cluster.advance;
+            cluster.is_stand_in = cluster.advance > 0;
+            found.extend(letters.chars());
+        }
+        // What is missing elsewhere too is still said.
+        if !found.is_empty() {
+            let outside = [&text[..composed.start], &text[composed.end..]];
+            self.missing
+                .retain(|c| !found.contains(c) || outside.iter().any(|part| part.contains(*c)));
+        }
+    }
+}
+
+/// How wide a letter that the fonts do not have is, more or less, where the size of the font is 1.
+/// Chinese, Japanese and Korean letters are exactly as wide as the font is tall.
+fn room_of(c: char) -> f64 {
+    match c {
+        _ if is_ignorable(c) || is_combining_mark(c) || c.is_control() => 0.0,
+        '\u{1100}'..='\u{115f}'
+        | '\u{2e80}'..='\u{a4cf}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}'
+        | '\u{ff00}'..='\u{ff60}'
+        | '\u{ffe0}'..='\u{ffe6}'
+        | '\u{1f000}'..='\u{1faff}'
+        | '\u{20000}'..='\u{3fffd}' => 1.0,
+        _ => 0.6,
     }
 }
 
@@ -345,6 +424,7 @@ fn shape_run(
             alone: 0,
             is_space: true,
             is_tab: false,
+            is_stand_in: false,
         });
     }
     let metrics = face.font.glyph_metrics();
@@ -395,6 +475,7 @@ fn shape_run(
         shaped.clusters.push(Cluster {
             is_space: characters.chars().all(|c| is_space(c) || is_ignorable(c)),
             is_tab: false,
+            is_stand_in: false,
             text: place,
             glyphs: first_glyph..shaped.glyphs.len(),
             advance,
@@ -439,6 +520,7 @@ fn divide(
         let mut x = 0;
         let mut width = 0;
         let mut glyphs = Vec::new();
+        let mut stand_ins: Vec<StandIn> = Vec::new();
         let mut stops = Vec::with_capacity(of.len() + 1);
         for cluster in &clusters[of.clone()] {
             stops.push((cluster.text.start, x as f64 * scale));
@@ -453,6 +535,21 @@ fn divide(
                     at: Point::new((x + glyph.x) as f64, -glyph.y as f64) * scale,
                     text: cluster.text.start..end,
                 });
+            }
+            if cluster.is_stand_in {
+                let room = cluster.advance as f64 * scale;
+                match stand_ins.last_mut() {
+                    // Together, so that letters that change shape beside each other do.
+                    Some(last) if last.text.end == cluster.text.start => {
+                        last.text.end = cluster.text.end;
+                        last.width += room;
+                    }
+                    _ => stand_ins.push(StandIn {
+                        text: cluster.text.clone(),
+                        at: Point::new(x as f64 * scale, 0.0),
+                        width: room,
+                    }),
+                }
             }
             if !cluster.is_space {
                 width = x + cluster.alone;
@@ -471,6 +568,7 @@ fn divide(
             left: 0.0,
             width: width as f64 * scale,
             glyphs,
+            stand_ins,
             stops,
         });
     };

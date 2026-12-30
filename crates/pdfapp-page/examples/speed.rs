@@ -100,6 +100,29 @@ fn main() {
             black_box(fonts.layout(&accents, 300.0));
         },
     );
+    for (name, end) in [
+        ("a key in a text of 100,000 bytes, in one paragraph", " "),
+        ("a key in a text of 100,000 bytes, in many paragraphs", "\n"),
+    ] {
+        let paragraph = words.repeat(8) + end;
+        let mut longest = TextBox::new(paragraph.repeat(MAX_TEXT / paragraph.len()));
+        longest
+            .text
+            .truncate(longest.text.floor_char_boundary(99_000));
+        let place = Rect::new(50.0, 50.0, 350.0, 100.0);
+        let mut object = object(1, place, Content::Text(TextBox::new("")));
+        let mut typing = Typing::new(longest, place.size().width, WordStop::End);
+        typing.select(50_000, 50_000);
+        // All that an app asks after a key: the box, the letters, the caret, and where they are.
+        measure(name, || {
+            assert_eq!(typing.insert("x", None), 0);
+            object.fit_height(typing.layout(&fonts).height);
+            black_box(typing.draw(&object.placement, 1.0, &fonts));
+            let caret = typing.selection();
+            black_box(typing.rects(caret.clone(), &fonts));
+            black_box(typing.to_utf16(caret));
+        });
+    }
     let objects = page_of(500);
     measure("500 objects of every kind drawn", || {
         for object in &objects {
