@@ -293,7 +293,7 @@ final class PropertyRow: NSStackView, NSComboBoxDelegate {
             // Not under the fingers of who is typing.
             if number.currentEditor() == nil || !isTyping { number.stringValue = now.words }
             number.placeholderString = now.value == nil ? mixed : nil
-            let usual = now.usual.map(Self.usual)
+            let usual = now.usualWords
             if number.objectValues as? [String] != usual {
                 number.removeAllItems()
                 number.addItems(withObjectValues: usual)
@@ -301,13 +301,6 @@ final class PropertyRow: NSStackView, NSComboBoxDelegate {
         case .color(let color, let isMixed, let choices):
             colors?.show(choices, color: color, isMixed: isMixed, mixed: mixed, other: other)
         }
-    }
-
-    private static func usual(_ value: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: Texts.language == .italian ? "it" : "en")
-        formatter.maximumFractionDigits = 2
-        return formatter.string(from: value as NSNumber) ?? "\(value)"
     }
 
     // MARK: A number that is typed

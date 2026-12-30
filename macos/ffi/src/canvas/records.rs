@@ -87,6 +87,7 @@ pub enum EditorCommand {
     Insert,
     ZoomIn,
     ZoomOut,
+    BringBack,
     Zoom { zoom: f64 },
     NewSignature,
     ForgetSignature,
@@ -144,6 +145,7 @@ commands!(
     Insert,
     ZoomIn,
     ZoomOut,
+    BringBack,
     NewSignature,
     ForgetSignature,
     ActualSize,
@@ -497,7 +499,8 @@ pub struct EditorNumber {
     pub least: f64,
     pub most: f64,
     pub step: f64,
-    pub usual: Vec<f64>,
+    /// As they are written, with their unit.
+    pub usual_words: Vec<String>,
 }
 
 impl From<ed::Panel> for EditorPanel {
@@ -542,7 +545,7 @@ impl From<ed::Field> for EditorField {
                     least: number.least,
                     most: number.most,
                     step: number.step,
-                    usual: number.usual,
+                    usual_words: number.usual_words,
                 },
             },
             ed::Control::Color { value, choices } => EditorControl::Color {

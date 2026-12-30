@@ -303,8 +303,9 @@ impl Canvas {
     }
 
     /// How much to scroll now, because something is dragged near a side.
-    pub fn drag_scroll(&self) -> EditorPoint {
-        let by = self.read(Editor::drag_scroll);
+    /// `seconds` is the time since the last one.
+    pub fn drag_scroll_in(&self, seconds: f64) -> EditorPoint {
+        let by = self.read(|editor| editor.drag_scroll_in(seconds));
         by.unwrap_or(Point::new(0.0, 0.0)).into()
     }
 

@@ -12,8 +12,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let grid: PageGridController
     private let area: WorkAreaController
     private let panel: PanelController
-    let editor: EditorController
-    let editorBar: EditorToolbar
+    /// Made the first time it is needed: most windows never edit a document, and none has to wait for it.
+    private(set) lazy var editor = EditorController(workspace: workspace, drop: drop)
+    private(set) lazy var editorBar: EditorToolbar = {
+        let bar = EditorToolbar(workspace)
+        bar.onDone = { [weak self] in self?.editor.focus() }
+        return bar
+    }()
     private let toolbar = NSToolbar(identifier: "main")
     private let side: NSSplitViewItem
     /// The question before losing what was added that is on screen.
@@ -33,9 +38,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         self.workspace = workspace
         desk = DeskController(workspace: workspace, drop: drop)
         grid = PageGridController(workspace: workspace, drop: drop)
-        editor = EditorController(workspace: workspace, drop: drop)
-        editorBar = EditorToolbar(workspace)
-        area = WorkAreaController(workspace: workspace, desk: desk, grid: grid, editor: editor)
+        area = WorkAreaController(workspace: workspace, desk: desk, grid: grid)
         panel = PanelController(workspace: workspace, drop: drop, grid: grid)
         side = NSSplitViewItem(inspectorWithViewController: panel)
 
@@ -91,8 +94,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         // A question may have been waiting for another sheet to go.
         NotificationCenter.default.addObserver(
             self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: window)
+        area.editor = { [unowned self] in self.editor }
         panel.onEditorDone = { [weak self] in self?.editor.focus() }
-        editorBar.onDone = { [weak self] in self?.editor.focus() }
         workspace.onEditorEvent = { [weak self] in self?.answer($0) }
         let skipped = workspace.onSkipped
         workspace.onSkipped = { [weak self] message in
@@ -112,11 +115,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         showEditor()
         // The file asked about may have left, or opened by itself.
         if let question, workspace.desk.passwordAskedFor() != question.file { question.leave() }
-        guard let window, !change.isDisjoint(with: [.stage, .files, .details, .pages]) else { return }
+        guard let window, !change.isDisjoint(with: [.stage, .files, .details, .pages, .editor]) else { return }
         // It says what is on the desk: the name of the tool is already in the panel.
         let title = workspace.desk.title()
-        window.title = title.title
-        window.subtitle = title.detail ?? ""
+        if window.title != title.title { window.title = title.title }
+        if window.subtitle != title.detail ?? "" { window.subtitle = title.detail ?? "" }
         let isOpen = workspace.desk.canAddFiles()
         search.searchField.isEnabled = isOpen
         add.isEnabled = isOpen
@@ -133,7 +136,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let isEditing = area.isEditing
         let isEdited = workspace.desk.hasUnsavedEdits()
         if window.isDocumentEdited != isEdited { window.isDocumentEdited = isEdited }
-        guard isEditing != (window.toolbar === editorBar.toolbar) else { return }
+        guard isEditing != (window.toolbar !== toolbar) else { return }
         window.toolbar = isEditing ? editorBar.toolbar : toolbar
         if isEditing { editorBar.refresh() }
         side.canCollapse = isEditing
@@ -441,21 +444,20 @@ final class WorkAreaController: NSViewController {
     private let workspace: Workspace
     private let desk: DeskController
     private let grid: PageGridController
-    let editor: EditorController
+    var editor: (() -> EditorController)?
     private var shown: NSViewController?
 
-    init(workspace: Workspace, desk: DeskController, grid: PageGridController, editor: EditorController) {
+    init(workspace: Workspace, desk: DeskController, grid: PageGridController) {
         self.workspace = workspace
         self.desk = desk
         self.grid = grid
-        self.editor = editor
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     var isShowingPages: Bool { shown === grid }
-    var isEditing: Bool { shown === editor }
+    var isEditing: Bool { shown is EditorController }
 
     override func loadView() {
         view = NSView()
@@ -467,7 +469,8 @@ final class WorkAreaController: NSViewController {
 
     private func update() {
         let pages = workspace.desk.pageGrid()
-        let next: NSViewController = workspace.isEditing ? editor : pages != nil ? grid : desk
+        let editor = workspace.isEditing ? editor?() : nil
+        let next: NSViewController = editor ?? (pages != nil ? grid : desk)
         guard next !== shown else { return }
         let window = view.window
         shown?.view.removeFromSuperview()
@@ -477,7 +480,7 @@ final class WorkAreaController: NSViewController {
         next.view.fill(view)
         // Putting a document together is done on the pages: the arrows work at once.
         if pages?.isArranging == true { window?.makeFirstResponder(grid.firstResponder) }
-        if next === editor { editor.focus() }
+        editor?.focus()
     }
 }
 

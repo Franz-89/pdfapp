@@ -146,6 +146,9 @@ final class CanvasView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         guard event.modifierFlags.contains(.command) else {
+            // A page as wide as the window has no bar below: the editor says when a hand really wants to go sideways.
+            let (x, y) = (event.scrollingDeltaX, event.scrollingDeltaY)
+            if frameShown?.isFitted == true, abs(x) > abs(y) { return workspace.edit { $0.scrollBy(x: -x, y: -y) } }
             // The view that scrolls does it as the system does, with its bars and its end that gives way.
             return super.scrollWheel(with: event)
         }
@@ -161,7 +164,8 @@ final class CanvasView: NSView {
 
     func place(_ event: NSEvent) -> EditorPoint { EditorPoint(convert(event.locationInWindow, from: nil)) }
 
-    private var dragging: Timer?
+    private var dragging: CADisplayLink?
+    private var lastFrame: CFTimeInterval = 0
     private var last: EditorPoint?
 
     override var acceptsFirstResponder: Bool { true }
@@ -174,11 +178,11 @@ final class CanvasView: NSView {
         workspace.edit { $0.press(at: at, held: event.held, clicks: UInt32(max(event.clickCount, 1))) }
         showCursor(at)
         // Near a side the pages go on scrolling, also when the hand is still.
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scrollWhileDragging() }
-        }
-        dragging = timer
-        RunLoop.main.add(timer, forMode: .common)
+        dragging?.invalidate()
+        let link = displayLink(target: self, selector: #selector(scrollAtFrame))
+        lastFrame = 0
+        dragging = link
+        link.add(to: .main, forMode: .common)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -201,8 +205,14 @@ final class CanvasView: NSView {
         last = nil
     }
 
-    private func scrollWhileDragging() {
-        let by = canvas.dragScroll()
+    @objc private func scrollAtFrame(_ link: CADisplayLink) {
+        let seconds = lastFrame == 0 ? link.duration : link.timestamp - lastFrame
+        lastFrame = link.timestamp
+        scrollWhileDragging(seconds)
+    }
+
+    func scrollWhileDragging(_ seconds: Double) {
+        let by = canvas.dragScrollIn(seconds: seconds)
         if by.x != 0 || by.y != 0 { workspace.edit { $0.scrollBy(x: by.x, y: by.y) } }
     }
 

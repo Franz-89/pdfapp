@@ -19,6 +19,7 @@ final class EditorTests: EditorTestCase {
         XCTAssertEqual(page.place.left, canvas.bounds.width - page.place.right, accuracy: 1)
         XCTAssertEqual(clip.bounds.origin, .zero, "\(clip.contentInsets) \(clip.frame) \(canvas.frame) \(clip.documentRect)")
         XCTAssertEqual(canvas.shift, .zero)
+        XCTAssertEqual(controller.window?.title, "contract.pdf")
     }
 
     func testAShapeIsMadeMovedAndTakenBack() throws {
@@ -124,6 +125,45 @@ final class EditorTests: EditorTestCase {
         try press(.home)
         XCTAssertEqual(clip.bounds.minY, 0, accuracy: 0.01)
         XCTAssertEqual(canvas.shift, .zero)
+    }
+
+    private func wheel(_ x: Int32, _ y: Int32, _ held: CGEventFlags = []) throws {
+        let event = try XCTUnwrap(
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+        event.flags = held
+        canvas.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+        // What scrolls does it a little at a time.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    func testTheWheel() throws {
+        try open(try contract())
+        try wheel(0, -200)
+        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).scroll.y, 50)
+        let before = try XCTUnwrap(canvas.frameShown).zoom
+        try wheel(0, 60, .maskCommand)
+        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).zoom, before)
+        settle { !self.canvas.isZooming }
+
+        // Two pages stand up and the one in the middle lies down: it is wider than the window.
+        canvas.run(.fitWidth)
+        workspace.edit { $0.goTo(page: 1) }
+        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).isFitted, true)
+        try wheel(-120, 0)
+        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).isFitted, false, "a hand that goes clearly sideways")
+    }
+
+    func testDraggingPastTheEdgeScrolls() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let from = try place(0, 100, 115)
+        try send(try mouse(.leftMouseDown, from))
+        let below = canvas.convert(NSPoint(x: 100, y: canvas.bounds.maxY + 30), to: nil)
+        try send(try mouse(.leftMouseDragged, below))
+        for _ in 0..<20 { canvas.scrollWhileDragging(1.0 / 60) }
+        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).scroll.y, 10)
+        try send(try mouse(.leftMouseUp, below))
+        XCTAssertEqual(objects.count, 1)
     }
 
     func testZoomStretchesAndThenIsSharp() throws {

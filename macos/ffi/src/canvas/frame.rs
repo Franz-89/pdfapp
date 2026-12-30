@@ -104,6 +104,8 @@ pub struct EditorFrame {
     pub over: Vec<EditorOver>,
     /// 1 for 100%.
     pub zoom: f64,
+    /// The zoom follows the window, and the pages stay in the middle: nothing scrolls sideways.
+    pub is_fitted: bool,
     /// Of all the pages together, for the bars that scroll.
     pub content_width: f64,
     pub content_height: f64,
@@ -240,6 +242,7 @@ pub(super) fn frame(editor: &ed::Editor, frame: &ed::Frame) -> EditorFrame {
         pages: pages.collect(),
         over: frame.over.iter().map(Into::into).collect(),
         zoom: view.zoom(),
+        is_fitted: view.fit().is_some(),
         content_width: content.width,
         content_height: content.height,
         scroll: view.scroll().into(),

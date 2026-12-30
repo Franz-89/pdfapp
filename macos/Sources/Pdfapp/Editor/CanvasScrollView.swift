@@ -58,8 +58,11 @@ final class CanvasScrollView: NSScrollView {
         guard !isFollowing else { return }
         let (at, inside) = (contentView.bounds.origin, inside)
         canvas.setOverscroll(CGPoint(x: at.x - inside.x, y: at.y - inside.y))
-        if let now = canvas.frameShown?.scroll, abs(now.x - inside.x) > 1e-3 || abs(now.y - inside.y) > 1e-3 {
-            canvas.workspace.edit { $0.scrollTo(x: inside.x, y: inside.y) }
+        guard let frame = canvas.frameShown else { return }
+        // While the pages are fitted they are in the middle, wherever that is.
+        let x = frame.isFitted ? frame.scroll.x : inside.x
+        if abs(frame.scroll.x - x) > 1e-3 || abs(frame.scroll.y - inside.y) > 1e-3 {
+            canvas.workspace.edit { $0.scrollTo(x: x, y: inside.y) }
         }
     }
 
@@ -68,12 +71,12 @@ final class CanvasScrollView: NSScrollView {
         isFollowing = true
         defer { isFollowing = false }
         let seen = contentView.bounds.size
-        let size = NSSize(width: max(frame.contentWidth, seen.width), height: max(frame.contentHeight, seen.height))
+        let width = frame.isFitted ? seen.width : max(frame.contentWidth, seen.width)
+        let size = NSSize(width: width, height: max(frame.contentHeight, seen.height))
         if extent.frame.size != size { extent.setFrameSize(size) }
-        let isThere = abs(inside.x - frame.scroll.x) < 1e-3 && abs(inside.y - frame.scroll.y) < 1e-3
-        if !isThere || !isLive, contentView.bounds.origin != frame.scroll.cgPoint {
-            contentView.scroll(to: frame.scroll.cgPoint)
-        }
+        let wanted = CGPoint(x: frame.isFitted ? 0 : frame.scroll.x, y: frame.scroll.y)
+        let isThere = abs(inside.x - wanted.x) < 1e-3 && abs(inside.y - wanted.y) < 1e-3
+        if !isThere || !isLive, contentView.bounds.origin != wanted { contentView.scroll(to: wanted) }
         let at = contentView.bounds.origin
         canvas.setOverscroll(CGPoint(x: at.x - inside.x, y: at.y - inside.y))
         reflectScrolledClipView(contentView)
