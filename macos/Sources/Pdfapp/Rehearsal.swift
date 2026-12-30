@@ -2,19 +2,20 @@
     import AppKit
     import PdfappCore
 
-    /// Brings a window to a certain state from the command line, to look at it without clicking. Only in debug
-    /// builds. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
+    /// Brings a window to a certain state from the command line, without clicking and out of sight: see `Unseen`. Only
+    /// in debug builds. `picture=path.png` writes what the window shows. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
     /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
-    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `cli=folder` (the
+    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `open=path` (as from Finder),
+    /// `windows` (prints them), `cli=folder` (the
     /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
     enum Rehearsal {
         static func beginIfAsked(_ controller: MainWindowController) {
             let arguments = CommandLine.arguments
             guard let index = arguments.firstIndex(of: "--rehearse") else { return }
-            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+            if !Unseen.isOn { DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) } }
             next(Array(arguments[(index + 1)...]), controller)
         }
 
@@ -31,16 +32,18 @@
             var pause = 0.25
             switch parts[0] {
             case "add": workspace.add([URL(fileURLWithPath: value)])
-            case "tool": Catalogue.tool(value).map(workspace.choose)
+            case "tool": workspace.act { $0.choose(tool: value) }
             case "set":
-                set(value, in: workspace.form)
+                set(value, in: workspace)
                 controller.rehearseOptions()
             case "password":
-                workspace.lockedFiles.first.map { workspace.unlock($0, with: value) { _ in } }
-            case "run": workspace.start()
-            case "stop": workspace.stop()
-            case "back": workspace.goBack()
-            case "continue": workspace.continueWithResults()
+                if let locked = workspace.desk.files.first(where: { $0.state == .locked }) {
+                    workspace.act { $0.unlock(file: locked.id, password: value) }
+                }
+            case "run": workspace.act { $0.start() }
+            case "stop": workspace.act { $0.stop() }
+            case "back": workspace.act { $0.goBack() }
+            case "continue": workspace.act { $0.continueWithResults() }
             case "ask": controller.rehearsePassword()
             case "search":
                 controller.rehearseSearch(value)
@@ -76,7 +79,7 @@
             case "scroll": controller.rehearsedGrid.rehearseScroll(to: (Int(value) ?? 1) - 1)
             case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
             case "undo": controller.window?.undoManager?.undo()
-            case "remove": workspace.files.first.map { workspace.remove([$0.id]) }
+            case "remove": workspace.act { $0.remove(ids: Array($0.shown().prefix(1))) }
             case "licenses": (NSApp.delegate as? AppDelegate)?.showLicenses(nil)
             case "size":
                 let sides = value.split(separator: "x").compactMap { Double($0) }
@@ -86,6 +89,15 @@
                     let tool = CommandLineTool.bundled(name: appName(), in: URL(fileURLWithPath: value))
                     CommandLineSheet.show(tool, over: window)
                 }
+            // As Finder does.
+            case "open": (NSApp.delegate as? AppDelegate)?.application(NSApp, open: [URL(fileURLWithPath: value)])
+            case "windows":
+                for window in (NSApp.delegate as? AppDelegate)?.windows ?? [] {
+                    let stage = window.workspace.desk.stage()
+                    print("window: \(window.window?.title ?? "") \(window.window?.subtitle ?? ""), \(stage)")
+                }
+                fflush(stdout)
+            case "picture": picture(value, of: controller.window)
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
             case "light": NSApp.appearance = NSAppearance(named: .aqua)
             case "wait": pause = Double(value) ?? 0
@@ -107,21 +119,45 @@
             }
         }
 
+        /// Writes what the window shows, with its sheet beside it as `name-sheet.png`. The program that takes pictures of
+        /// the screen does not see a window that is out of sight.
+        private static func picture(_ path: String, of window: NSWindow?) {
+            typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            // Swift no longer has the name of this function. It is only for the pictures of our own window.
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else {
+                return print("no picture")
+            }
+            let take = unsafeBitCast(symbol, to: Take.self)
+            for (window, name) in [(window, path), (window?.attachedSheet, path.replacingOccurrences(of: ".png", with: "-sheet.png"))] {
+                guard let window else { continue }
+                window.displayIfNeeded()
+                CATransaction.flush()
+                let image = Unseen.withoutTransparency(window) {
+                    // Only this window, without its shadow, in all its pixels.
+                    take(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue()
+                }
+                guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                else { print("no picture of \(name)"); continue }
+                try? data.write(to: URL(fileURLWithPath: name))
+            }
+        }
+
         private static func press(_ title: String, in view: NSView?) {
             guard let view else { return print("no sheet") }
             if let button = view as? NSButton, button.title == title { return button.performClick(nil) }
             view.subviews.forEach { press(title, in: $0) }
         }
 
-        private static func set(_ value: String, in form: OptionsForm?) {
+        private static func set(_ value: String, in workspace: Workspace) {
             let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
-            guard let form, parts.count == 2, let option = form.tool.options.first(where: { $0.key == parts[0] })
+            guard parts.count == 2, let option = workspace.desk.options().first(where: { $0.key == parts[0] })
             else { return }
-            switch option.kind {
-            case .number: form.set(parts[0], .number(number: Int64(parts[1]) ?? 1))
-            case .flag: form.set(parts[0], .flag(flag: parts[1] == "true"))
-            case .password: form.set(parts[0], .password(password: parts[1]))
-            default: form.set(parts[0], .text(text: parts[1]))
+            workspace.act { desk in
+                switch option.control {
+                case .choice: desk.chooseOption(key: parts[0], value: parts[1])
+                case .flag: desk.switchOption(key: parts[0], isOn: parts[1] == "true")
+                default: desk.typeOption(key: parts[0], typed: parts[1])
+                }
             }
         }
     }

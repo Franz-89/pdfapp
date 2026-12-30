@@ -20,9 +20,9 @@ func text(_ key: String, _ values: String...) -> String {
 
 /// For texts that have one form for a single thing and one for more: `key.one` and `key.many`.
 func counted(_ key: String, _ count: Int) -> String {
-    text(count == 1 ? key + ".one" : key + ".many", count.formatted())
+    countInWords(language: Texts.language, key: key, count: UInt64(count))
 }
 
-func fileSize(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-}
+/// Never `formatted()`, which follows the region of the system: the texts beside it come from the core, in the
+/// language of the app, and the same window would have two ways of writing a number.
+func number(_ number: Int) -> String { numberInWords(language: Texts.language, number: UInt64(number)) }

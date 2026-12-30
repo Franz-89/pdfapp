@@ -6,25 +6,23 @@ import XCTest
 
 /// A second click, or a second Return, that arrives when the window has already changed under it.
 @MainActor
-final class DoublePressTests: XCTestCase {
+final class DoublePressTests: DeskTestCase {
     private var controller: MainWindowController!
-    private var service: FakeService!
     private var workspace: Workspace { controller.workspace }
     private var window: NSWindow { controller.window! }
 
     override func setUp() async throws {
-        service = FakeService()
-        let workspace = try makeWorkspace(service)
-        controller = MainWindowController(
-            workspace: workspace, thumbnails: Thumbnails(service: service, executor: ImmediateExecutor()))
+        try await super.setUp()
+        controller = makeWindow()
         window.makeKeyAndOrderFront(nil)
-        workspace.add(files("a.pdf"))
+        add(try pdfs("a.pdf"), to: workspace)
         wait(0.3)
     }
 
     override func tearDown() async throws {
-        controller.window?.orderOut(nil)
+        controller?.window?.orderOut(nil)
         controller = nil
+        try await super.tearDown()
     }
 
     private func wait(_ seconds: TimeInterval) {
@@ -79,15 +77,15 @@ final class DoublePressTests: XCTestCase {
         wait(0.01)
     }
 
-    /// `after` is the time until the results can be seen.
+    /// The job goes on only now: before, the test does not let the background work. `after` is the time until the
+    /// results can be seen.
     private func finishTheJob(after: TimeInterval = 0.3) {
-        service.listener?.fileDone(outcome: outcome("/files/a.pdf", ["/files/a-rotated.pdf"]))
-        service.listener?.finished(cancelled: false)
+        settle { workspace.stage == .results }
         wait(after)
     }
 
     private func chooseRotate() throws {
-        workspace.choose(try tool("rotate"))
+        workspace.choose("rotate")
         wait(0.4)
     }
 
@@ -100,11 +98,10 @@ final class DoublePressTests: XCTestCase {
         wait(0.35)
         _ = try button(text("app.action.stop"))
         try click(point, count: 2)
-        XCTAssertFalse(workspace.isStoppingJob)
-        XCTAssertFalse(service.job.isCancelled)
+        XCTAssertFalse(workspace.desk.isStopping())
         // A click of its own does stop it.
         try click(point, count: 1)
-        XCTAssertTrue(service.job.isCancelled)
+        XCTAssertTrue(workspace.desk.isStopping())
     }
 
     func testADoubleClickOnStartDoesNotReachTheResults() throws {
@@ -138,11 +135,11 @@ final class DoublePressTests: XCTestCase {
             try click(point, count: 1)
             XCTAssertEqual(workspace.stage, .options, id)
             wait(0.05)
-            let before = workspace.form?.request
+            let before = workspace.desk.options().map { workspace.typed($0.key) }
             try click(point, count: 2)
             XCTAssertEqual(workspace.stage, .options, id)
-            XCTAssertEqual(workspace.tool?.id, id)
-            XCTAssertEqual(workspace.form?.request, before, id)
+            XCTAssertEqual(workspace.desk.tool()?.id, id)
+            XCTAssertEqual(workspace.desk.options().map { workspace.typed($0.key) }, before, id)
         }
     }
 
@@ -151,7 +148,7 @@ final class DoublePressTests: XCTestCase {
         try press("\r")
         XCTAssertEqual(workspace.stage, .running)
         try press("\r")
-        XCTAssertFalse(service.job.isCancelled)
+        XCTAssertFalse(workspace.desk.isStopping())
         // Over within the time of a double press.
         finishTheJob(after: 0.05)
 
@@ -177,7 +174,7 @@ final class DoublePressTests: XCTestCase {
         // Rotate, after the title of the group and four tools: it can start with one file.
         list.selectRowIndexes([5], byExtendingSelection: false)
         try press("\r")
-        XCTAssertEqual(workspace.tool?.id, "rotate")
+        XCTAssertEqual(workspace.desk.tool()?.id, "rotate")
         wait(0.05)
         try press("\r")
         XCTAssertEqual(workspace.stage, .options)

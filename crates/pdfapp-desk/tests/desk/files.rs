@@ -365,6 +365,22 @@ fn the_files_to_know_about_are_marked() {
 }
 
 #[test]
+fn rows_are_as_high_as_the_tallest_file() {
+    let mut slides = document(1);
+    slides.pages[0].height = 300.0;
+    slides.pages[0].width = 600.0;
+    let service = FakeService::with(&[("a.pdf", slides)]).lock(&[("c.pdf", "x")]);
+    let mut bench = Bench::with(service);
+    assert_eq!(bench.desk.tallest_file(), None);
+    bench.add(&["a.pdf"]);
+    assert_eq!(bench.desk.tallest_file(), Some(0.5));
+    bench.add(&["b.pdf"]);
+    assert!(bench.desk.tallest_file().unwrap() > 1.4);
+    bench.add(&["c.pdf"]);
+    assert_eq!(bench.desk.tallest_file(), None, "one is not known");
+}
+
+#[test]
 fn the_title_says_what_is_on_the_desk() {
     let service = FakeService::with(&[("a.pdf", document(1200))]).lock(&[("l.pdf", "x")]);
     let mut bench = Bench::with(service);

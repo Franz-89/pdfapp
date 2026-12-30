@@ -13,12 +13,8 @@ final class PanelController: NSViewController {
     private let tools: ToolListController
     private let grid: PageGridController
     private var current: NSViewController?
-    private var shown: Workspace.Stage?
+    private var shown: Stage?
     private var waiting: DispatchWorkItem?
-
-    /// Starts the job, after asking for the missing passwords.
-    var onStart: (() -> Void)?
-    var onUnlock: (() -> Void)?
 
     init(workspace: Workspace, drop: DropHandler, grid: PageGridController) {
         self.workspace = workspace
@@ -44,22 +40,23 @@ final class PanelController: NSViewController {
 
     private func showStage() {
         waiting?.cancel()
-        guard workspace.stage == .running else { return show(workspace.stage) }
+        let stage = workspace.desk.stage()
+        guard stage == .running else { return show(stage) }
         // Most jobs end before anyone could read a progress bar: it appears only for the others.
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.workspace.stage == .running else { return }
+            guard let self, self.workspace.desk.stage() == .running else { return }
             self.show(.running)
         }
         waiting = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
-    private func show(_ stage: Workspace.Stage) {
+    private func show(_ stage: Stage) {
         // Choosing another tool replaces the options of the previous one, but a job that could not start
         // leaves the same options where they were.
         if stage == shown, stage != .options { return }
-        if stage == .options, let page = current as? OptionsController, page.form === workspace.form { return }
-        let order: [Workspace.Stage] = [.tools, .options, .running, .results]
+        if stage == .options, let page = current as? OptionsController, page.tool == workspace.desk.tool() { return }
+        let order: [Stage] = [.tools, .options, .running, .results]
         let from = shown.flatMap { order.firstIndex(of: $0) }
         let to = order.firstIndex(of: stage)!
         shown = stage
@@ -68,9 +65,7 @@ final class PanelController: NSViewController {
         switch stage {
         case .tools: next = tools
         case .options:
-            next = OptionsController(
-                workspace: workspace, grid: grid, onStart: { [weak self] in self?.onStart?() },
-                onUnlock: { [weak self] in self?.onUnlock?() })
+            next = OptionsController(workspace: workspace, grid: grid)
         case .running: next = ProgressController(workspace: workspace)
         case .results: next = SummaryController(workspace: workspace)
         }
@@ -203,7 +198,7 @@ class PanelPageController: NSViewController, PanelPage {
         button.isBordered = false
         button.contentTintColor = .controlAccentColor
         button.font = .systemFont(ofSize: NSFont.systemFontSize)
-        button.onAction { [workspace] in workspace.goBack() }
+        button.onAction { [workspace] in workspace.act { $0.goBack() } }
         return button
     }
 
@@ -230,17 +225,18 @@ final class ProgressController: PanelPageController {
         super.loadView()
         body.edgeInsets.top = 22
         body.spacing = 10
-        body.addFullWidth(Label(workspace.tool?.name ?? "", font: .systemFont(ofSize: 20, weight: .semibold)))
+        let tool = workspace.desk.tool()?.name ?? ""
+        body.addFullWidth(Label(tool, font: .systemFont(ofSize: 20, weight: .semibold)))
         body.addFullWidth(percent)
         bar.isIndeterminate = false
         bar.minValue = 0
         bar.maxValue = 1
-        bar.setAccessibilityLabel(workspace.tool?.name)
+        bar.setAccessibilityLabel(tool)
         body.addFullWidth(bar)
         body.addFullWidth(
             Label(text("app.progress.originals"), font: .caption, color: .secondaryLabelColor))
 
-        stop = largeButton(text("app.action.stop")) { [workspace] in workspace.stop() }
+        stop = largeButton(text("app.action.stop")) { [workspace] in workspace.act { $0.stop() } }
         stop.keyEquivalent = "\u{1b}"
         footer.addFullWidth(stop)
         workspace.observe { [weak self] in if $0.contains(.progress) { self?.refresh() } }
@@ -248,11 +244,10 @@ final class ProgressController: PanelPageController {
     }
 
     private func refresh() {
-        bar.doubleValue = workspace.progress
-        // Rounded down: 100% must mean that nothing is left.
-        percent.stringValue = workspace.progress.formatted(
-            .percent.precision(.fractionLength(0)).rounded(rule: .down))
-        stop.isEnabled = !workspace.isStoppingJob
-        if workspace.isStoppingJob { stop.title = text("app.progress.stopping") }
+        let (progress, isStopping) = (workspace.desk.progress(), workspace.desk.isStopping())
+        bar.doubleValue = progress
+        percent.stringValue = progressInWords(progress: progress)
+        stop.isEnabled = !isStopping
+        if isStopping { stop.title = text("app.progress.stopping") }
     }
 }

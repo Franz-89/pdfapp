@@ -387,6 +387,9 @@ pub struct PageGrid {
     pub set: PageSet,
     /// The pages can be selected now.
     pub is_open: bool,
+    /// Those selected are what the tool works on. Not with "every so many pages": then there is
+    /// nothing to choose, and the pages selected only show what will be done.
+    pub is_chosen_by_hand: bool,
     /// Each part of what is chosen is a file.
     pub is_splitting: bool,
 }
