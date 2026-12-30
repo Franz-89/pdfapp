@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use pdfapp_page::{EditList, EditsError, JsonProblem, Problem};
+
 use crate::catalog::ToolId;
 use crate::error::PdfError;
 use crate::notice::Notice;
@@ -171,6 +173,58 @@ pub fn notice(lang: Lang, notice: &Notice) -> String {
     format(lang, &format!("notice.{}", notice.code()), &[&count])
 }
 
+/// Why a list of edits was refused, and where. Never repeats what is written in it.
+pub fn edits(lang: Lang, error: &EditsError) -> String {
+    let say = |key: &str, args: &[&dyn ToString]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        format(lang, &format!("edits.{key}"), &args)
+    };
+    match error {
+        EditsError::Json {
+            line,
+            column,
+            problem,
+            ..
+        } => {
+            let what = match problem {
+                JsonProblem::Syntax => say("syntax", &[]),
+                JsonProblem::Missing(name) => say("missing", &[name]),
+                JsonProblem::Unknown(names) => say("unknown", &[&names.join(", ")]),
+                JsonProblem::Twice(name) => say("twice", &[name]),
+                JsonProblem::NotANumber => say("number", &[]),
+                JsonProblem::NotAWholeNumber => say("whole-number", &[]),
+                JsonProblem::NotAText => say("text", &[]),
+                JsonProblem::NotAFlag => say("flag", &[]),
+                JsonProblem::NotAList => say("list", &[]),
+                JsonProblem::NotAnObject(names) => say("fields", &[&names.join(", ")]),
+                JsonProblem::Page => say("page", &[]),
+                JsonProblem::Image => say("image", &[]),
+                JsonProblem::Color => say("color", &[]),
+                JsonProblem::Placement => say("placement", &[]),
+                JsonProblem::Value => say("value", &[]),
+            };
+            say("at", &[line, column, &what])
+        }
+        EditsError::Version(found) => say("version", &[found, &EditList::VERSION]),
+        EditsError::JsonTooLong { max } => say("json-too-long", &[max]),
+        EditsError::TooManyObjects { max } => say("too-many-objects", &[max]),
+        EditsError::TooMuchContent { max } => say("too-much-content", &[max]),
+        EditsError::Object { index, invalid } => {
+            let field = &invalid.field;
+            let what = match &invalid.problem {
+                Problem::NotBetween { min, max } => say("between", &[field, min, max]),
+                Problem::Empty => say("empty", &[field]),
+                Problem::TooLong { max } => say("too-long", &[field, max]),
+                Problem::AlreadyUsed => say("already-used", &[field]),
+                Problem::NoSuchImage { given } => say("no-such-image", &[field, given]),
+                Problem::NoInside => say("no-inside", &[field]),
+            };
+            say("object", &[&(index + 1), &what])
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -178,6 +232,7 @@ mod tests {
     use super::*;
     use crate::catalog::{OptionKind, all_tools};
     use crate::error::ErrorCode;
+    use pdfapp_page::Invalid;
 
     fn placeholders(text: &str) -> BTreeSet<&str> {
         text.split('{')
@@ -305,6 +360,73 @@ mod tests {
         assert!(Notice::PagesRecovered(7).message(Lang::It).contains('7'));
         assert_eq!(fill("{1} {0} {x} {", &["{1}", "b"]), "b {1} {x} {");
         assert_eq!(fill("{0}", &[]), "?");
+    }
+
+    /// A missing text would be a `?`, and a missing value too.
+    #[test]
+    fn every_mistake_in_a_list_of_edits_is_told_in_every_language() {
+        use JsonProblem::*;
+        let name = || "size".to_owned();
+        let in_json = [
+            Syntax,
+            Missing(name()),
+            Unknown(vec![name(), name()]),
+            Twice(name()),
+            NotANumber,
+            NotAWholeNumber,
+            NotAText,
+            NotAFlag,
+            NotAList,
+            NotAnObject(vec![name()]),
+            Page,
+            Image,
+            Color,
+            Placement,
+            Value,
+        ];
+        let in_objects = [
+            Problem::NotBetween { min: 0.0, max: 1.0 },
+            Problem::Empty,
+            Problem::TooLong { max: 9 },
+            Problem::AlreadyUsed,
+            Problem::NoSuchImage { given: 2 },
+            Problem::NoInside,
+        ];
+        let mut errors = vec![
+            EditsError::Version(2.into()),
+            EditsError::JsonTooLong { max: 9 },
+            EditsError::TooManyObjects { max: 9 },
+            EditsError::TooMuchContent { max: 9 },
+        ];
+        errors.extend(in_json.map(|problem| EditsError::Json {
+            line: 12,
+            column: 34,
+            reason: "only for developers".into(),
+            problem,
+        }));
+        errors.extend(in_objects.map(|problem| EditsError::Object {
+            index: 4,
+            invalid: Invalid {
+                field: "f",
+                problem,
+            },
+        }));
+        let told = |lang| -> Vec<String> { errors.iter().map(|e| edits(lang, e)).collect() };
+        let (english, italian) = (told(Lang::En), told(Lang::It));
+        for ((error, one), other) in errors.iter().zip(&english).zip(&italian) {
+            assert_ne!(one, other, "{error:?}");
+            for text in [one, other] {
+                assert!(!text.contains(['?', '{']), "{text}");
+                assert!(!text.contains("developers"), "{text}");
+                match error {
+                    EditsError::Json { .. } => {
+                        assert!(text.contains("12") && text.contains("34"), "{text}");
+                    }
+                    EditsError::Object { .. } => assert!(text.contains('5'), "{text}"),
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]

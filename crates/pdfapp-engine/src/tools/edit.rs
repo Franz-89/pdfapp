@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::io::Read;
 
 use pdfapp_core::{ErrorCode, Notice, PdfError, Suffix};
 use pdfapp_page::Fonts;
 
 use crate::run::{Produced, RunCx, Tool};
-use crate::{document, edits, save};
+use crate::{assemble, document, edits, images, save};
 
 pub struct Edit;
 
@@ -24,28 +23,26 @@ impl Tool for Edit {
         edits::check_characters(list, &fonts)?;
 
         let pdf = cx.open(0)?;
+        assemble::check_real_pages(&pdf)?;
         let traits = document::traits(&pdf);
-        let mut images = BTreeMap::new();
+        let mut files = BTreeMap::new();
         for image in list
             .objects
             .iter()
             .filter_map(|object| object.content.image())
         {
-            if let Entry::Vacant(empty) = images.entry(image) {
+            if let Entry::Vacant(empty) = files.entry(image) {
                 let index = image.0 as usize + 1;
-                let mut bytes = Vec::new();
-                cx.file(index)?
-                    .read_to_end(&mut bytes)
-                    .map_err(|error| PdfError::reading(&error).at_input(index))?;
-                empty.insert(bytes);
+                let bytes = images::read(cx.file(index)?);
+                empty.insert(bytes.map_err(|error| error.at_input(index))?);
             }
         }
-        let written = edits::write(&pdf, list, &fonts, &images, &mut |done, total| {
+        let written = edits::write(&pdf, list, &fonts, &files, &mut |done, total| {
             cx.progress(done, total);
         })?;
 
         cx.notice_changed(&pdf);
-        if written.is_changed {
+        if !written.pages.is_empty() {
             if traits.pdfa {
                 cx.notice(Notice::PdfaLost);
             }
@@ -53,14 +50,21 @@ impl Tool for Edit {
                 cx.notice(Notice::AddedNotDescribed);
             }
         }
-        if written.covered > 0 {
-            cx.notice(Notice::ObjectsCovered(written.covered));
+        for (count, notice) in [
+            (written.covered, Notice::ObjectsCovered as fn(u32) -> Notice),
+            (written.off_page, Notice::ObjectsOffPage),
+            (written.cut_texts, Notice::TextsCut),
+        ] {
+            if count > 0 {
+                cx.notice(notice(count));
+            }
         }
 
         let temp = cx.temp_out("pdf");
         save::save_with(&pdf, &temp, |writer| {
             writer.minimum_pdf_version(written.version);
         })?;
+        edits::check(&temp, cx.input(), &written.pages)?;
         Ok(vec![Produced {
             temp,
             suffix: Suffix::Tool,

@@ -1,13 +1,12 @@
 //! Copies the text that was added, as a person does in a reader.
 
 use std::collections::BTreeMap;
-use std::process::Command;
 
 use pdfapp_core::InputFile;
 use pdfapp_page::{
     Content, EditList, Family, Fonts, Object, ObjectId, PageKey, Placement, Rect, TextBox,
 };
-use pdfapp_testkit::{Page, PdfBuilder};
+use pdfapp_testkit::{Page, PdfBuilder, poppler};
 use pdfium_render::prelude::PdfDocument;
 use qpdf::{QPdf, QPdfDictionary, QPdfStream, StreamDecodeLevel};
 
@@ -55,11 +54,11 @@ fn by_pdfium(folder: &tempfile::TempDir) -> String {
 
 /// `None` where Poppler is not installed.
 fn by_poppler(folder: &tempfile::TempDir) -> Option<String> {
-    let output = Command::new("pdftotext")
-        .args(["a.pdf", "-"])
+    let output = poppler("pdftotext")?
+        .args(["-enc", "UTF-8", "a.pdf", "-"])
         .current_dir(folder.path())
         .output()
-        .ok()?;
+        .unwrap();
     Some(String::from_utf8(output.stdout).unwrap())
 }
 

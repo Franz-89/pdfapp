@@ -20,6 +20,10 @@ use crate::open::{self, qpdf_error};
 /// Larger images are refused: a few bytes of a hostile file can ask for gigabytes of memory.
 pub(crate) const MAX_PIXELS: u64 = 200_000_000;
 
+/// Larger files are refused before they are read. The pixels allowed above take less, also when they
+/// are not compressed at all.
+const MAX_FILE: u64 = 1 << 30;
+
 /// The resolution of an image that does not tell its own, or tells a silly one.
 const DEFAULT_DPI: f64 = 96.0;
 const SANE_DPI: std::ops::RangeInclusive<f64> = 30.0..=4800.0;
@@ -129,6 +133,14 @@ pub(crate) fn jpeg_with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>>
     jpeg::with_profile(bytes, profile)
 }
 
+/// The same JPEG without what it says besides the picture: where and when it was taken, with which
+/// camera, by whom, the small copies, the comments, and all that follows its end. The compressed
+/// pixels are the same bytes, and the color profile stays. The orientation goes too: read it first,
+/// with [`jpeg_info`] or by loading the original.
+pub(crate) fn without_private_data(bytes: &[u8]) -> Result<Vec<u8>, PdfError> {
+    jpeg::without_private_data(bytes).ok_or_else(|| damaged("the JPEG is cut short"))
+}
+
 /// Whether an ICC profile is one for images with so many channels.
 pub(crate) fn profile_fits(profile: &[u8], channels: u8) -> bool {
     let signature: &[u8] = match channels {
@@ -167,7 +179,9 @@ pub(crate) fn as_document(input: &InputFile) -> Result<QPdf, PdfError> {
 /// The size of the page of [`as_document`]. Only the headers are read: unpacking the pixels of
 /// a large PNG takes seconds.
 pub(crate) fn size_as_document(input: &InputFile) -> Result<PageSize, PdfError> {
-    let mut file = BufReader::new(open::file(input)?);
+    let file = open::file(input)?;
+    check_file(&file)?;
+    let mut file = BufReader::new(file);
     let start = file.fill_buf().map_err(|error| PdfError::reading(&error))?;
     let shape = match Kind::of(start)? {
         Kind::Png => png_source::shape(file)?,
@@ -194,11 +208,8 @@ pub fn add_image_page(pdf: &QPdf, input: &InputFile, layout: &Layout) -> Result<
 /// Like [`add_image_page`], for a file a tool has opened with [`RunCx::file`].
 ///
 /// [`RunCx::file`]: crate::RunCx::file
-pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Result<(), PdfError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| PdfError::reading(&error))?;
-    let image = load(pdf, &bytes)?;
+pub fn add_opened_image_page(pdf: &QPdf, file: File, layout: &Layout) -> Result<(), PdfError> {
+    let image = load(pdf, &read(file)?)?;
 
     let placed = place(&image.shape, layout);
     let matrix = oriented(image.shape.orientation, placed.image);
@@ -226,6 +237,35 @@ pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Res
         .map_err(|error| qpdf_error(&error))
 }
 
+fn check_file(file: &File) -> Result<(), PdfError> {
+    let length = file
+        .metadata()
+        .map_err(|error| PdfError::reading(&error))?
+        .len();
+    if length > MAX_FILE {
+        let detail = format!("an image file of {length} bytes");
+        return Err(PdfError::new(ErrorCode::OutOfMemory, detail));
+    }
+    Ok(())
+}
+
+/// The bytes of an image file. Of another kind of file, or of one that is too large, only the start
+/// is read.
+pub(crate) fn read(mut file: File) -> Result<Vec<u8>, PdfError> {
+    const START: u64 = 16;
+    let reading = |error: std::io::Error| PdfError::reading(&error);
+    check_file(&file)?;
+    let mut bytes = Vec::new();
+    let mut start = Read::by_ref(&mut file).take(START);
+    start.read_to_end(&mut bytes).map_err(reading)?;
+    Kind::of(&bytes)?;
+    // It may be growing.
+    file.take(MAX_FILE)
+        .read_to_end(&mut bytes)
+        .map_err(reading)?;
+    Ok(bytes)
+}
+
 /// Where the unit square of an image goes to fill a rectangle (left, bottom, width and height), for
 /// each of the EXIF orientations.
 fn oriented(orientation: u16, [x, y, w, h]: [f64; 4]) -> [f64; 6] {
@@ -251,9 +291,15 @@ pub(crate) struct Embedded {
     pub version: &'static str,
 }
 
-/// Puts an image file in a document, once.
+/// Puts an image in a document, from the bytes of its file and without what the file says of the
+/// person: see [`without_private_data`].
 pub(crate) fn embed(pdf: &QPdf, bytes: &[u8]) -> Result<Embedded, PdfError> {
-    let image = load(pdf, bytes)?;
+    let image = match Kind::of(bytes)? {
+        // The orientation is in what is removed.
+        Kind::Jpeg => jpeg::load_as(pdf, bytes, &without_private_data(bytes)?)?,
+        // Only the pixels and the colors of a PNG are used.
+        Kind::Png => png_source::load(pdf, bytes)?,
+    };
     let entries = QPdfStream::from(image.xobject.clone()).get_dictionary();
     let is_deep = entries.get("/BitsPerComponent").and_then(document::number) == Some(16.0);
     Ok(Embedded {

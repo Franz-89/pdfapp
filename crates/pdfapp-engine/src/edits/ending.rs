@@ -10,6 +10,9 @@ pub struct Ending {
     pub unmatched: Vec<usize>,
     /// What closes all that was left open.
     pub closing: Vec<u8>,
+    /// An image written in the content has fewer bytes than it declares. Some readers take them from
+    /// what comes next, whatever it is: nothing can be added safely.
+    pub takes_what_follows: bool,
 }
 
 /// Reads the content of a page to its end.
@@ -21,9 +24,13 @@ pub fn of(content: &[u8]) -> Ending {
     };
     let mut state = State::default();
     let mut image_end: &[u8] = b"";
+    let mut takes_what_follows = false;
     while let Some((start, word)) = reader.operator() {
         if word == b"BI" {
-            image_end = reader.inline_image();
+            match reader.inline_image() {
+                Some(end) => image_end = end,
+                None => takes_what_follows = true,
+            }
         } else {
             state.after(start, word);
         }
@@ -48,6 +55,7 @@ pub fn of(content: &[u8]) -> Ending {
     Ending {
         unmatched: state.unmatched,
         closing,
+        takes_what_follows,
     }
 }
 
@@ -207,8 +215,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Goes over an image written inside the content, whose bytes can look like anything. Returns
-    /// what it needs to end, when it does not.
-    fn inline_image(&mut self) -> &'static [u8] {
+    /// what it needs to end, when it does not, or `None` when it has too few bytes.
+    fn inline_image(&mut self) -> Option<&'static [u8]> {
         // Only what tells how long the bytes are.
         let (mut width, mut height, mut bits, mut samples) = (0, 0, 1, Some(1));
         let mut filter: &[u8] = b"";
@@ -216,7 +224,7 @@ impl<'a> Reader<'a> {
         let mut in_array = false;
         loop {
             let Some((_, word)) = self.word() else {
-                return b" ID \nEI";
+                return Some(b" ID \nEI");
             };
             let was_in_array = std::mem::replace(&mut in_array, !self.open.is_empty());
             if was_in_array && !in_array {
@@ -248,6 +256,8 @@ impl<'a> Reader<'a> {
         // The arrays of its dictionary are closed, or its bytes would not be found.
         self.open.clear();
         self.at += 1;
+        let start = self.at.min(self.content.len());
+        let mut is_measured = false;
         match (filter, samples) {
             (b"", Some(samples)) => {
                 let row = width
@@ -255,15 +265,26 @@ impl<'a> Reader<'a> {
                     .saturating_mul(bits)
                     .div_ceil(8);
                 let length = row.saturating_mul(height);
-                if length < self.content.len() - self.at.min(self.content.len()) {
-                    self.at += length;
+                if length > self.content.len() - start {
+                    return None;
                 }
+                self.at = start + length;
+                is_measured = true;
             }
             (b"/A85" | b"/ASCII85Decode", _) => self.skip_until(|byte| byte == b'~'),
             (b"/AHx" | b"/ASCIIHexDecode", _) => self.skip_until(|byte| byte == b'>'),
             _ => {}
         }
-        if self.end_of_image() { b"" } else { b"\nEI" }
+        if self.end_of_image() {
+            return Some(b"");
+        }
+        // The end is there, but inside the bytes it declares.
+        self.at = start;
+        if is_measured && self.end_of_image() {
+            return None;
+        }
+        self.at = self.content.len();
+        Some(b"\nEI")
     }
 
     fn end_of_image(&mut self) -> bool {
@@ -338,6 +359,24 @@ mod tests {
     fn a_state_restored_without_being_saved_is_found() {
         check(b"Q 1 0 0 rg q Q Q", &[0, 15], "");
         check(b"q Q(Q)Q", &[6], "");
+    }
+
+    #[test]
+    fn an_image_with_too_few_bytes_is_noticed() {
+        let image = |bytes: usize, after: &str| {
+            let start = b"q BI /W 9 /H 9 /BPC 8 /CS /G ID ".to_vec();
+            let content = [start, vec![7; bytes], after.into()].concat();
+            of(&content).takes_what_follows
+        };
+        assert!(!image(81, " EI Q"));
+        assert!(!image(90, " EI Q"), "too many do no harm");
+        assert!(!image(81, ""), "it only lacks its end");
+        assert!(image(71, " EI Q"));
+        assert!(image(3, ""));
+        assert!(image(
+            40,
+            " EI Q BT (a text that goes on for long enough) Tj ET Q"
+        ));
     }
 
     #[test]

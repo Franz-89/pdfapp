@@ -26,7 +26,7 @@ use qpdf::{
     QPdfWriter, StreamDecodeLevel,
 };
 
-pub use source::Source;
+pub use source::{Source, check_real_pages};
 
 use crate::document::{self, dict, inherited};
 use crate::{open, save};

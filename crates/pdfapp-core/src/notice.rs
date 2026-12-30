@@ -46,6 +46,10 @@ pub enum Notice {
     /// This many of the objects added are under a form field or an annotation, which hides a
     /// part of them.
     ObjectsCovered(u32),
+    /// This many of the objects added are wholly out of their page.
+    ObjectsOffPage(u32),
+    /// This many of the texts added go out of their page.
+    TextsCut(u32),
 }
 
 impl Notice {
@@ -69,6 +73,8 @@ impl Notice {
         Notice::ResolutionReduced(2),
         Notice::AddedNotDescribed,
         Notice::ObjectsCovered(2),
+        Notice::ObjectsOffPage(2),
+        Notice::TextsCut(2),
     ];
 
     /// The stable name, used in `--json` and as the key of the message.
@@ -92,6 +98,8 @@ impl Notice {
             Notice::ResolutionReduced(_) => "resolution-reduced",
             Notice::AddedNotDescribed => "added-not-described",
             Notice::ObjectsCovered(_) => "objects-covered",
+            Notice::ObjectsOffPage(_) => "objects-off-page",
+            Notice::TextsCut(_) => "texts-cut",
         }
     }
 
@@ -104,7 +112,9 @@ impl Notice {
             | Notice::PagesRecovered(n)
             | Notice::ImagesSkipped(n)
             | Notice::ResolutionReduced(n)
-            | Notice::ObjectsCovered(n) => Some(*n),
+            | Notice::ObjectsCovered(n)
+            | Notice::ObjectsOffPage(n)
+            | Notice::TextsCut(n) => Some(*n),
             _ => None,
         }
     }
@@ -124,7 +134,9 @@ impl Notice {
             | (Notice::PagesRecovered(sum), Notice::PagesRecovered(n))
             | (Notice::ImagesSkipped(sum), Notice::ImagesSkipped(n))
             | (Notice::ResolutionReduced(sum), Notice::ResolutionReduced(n))
-            | (Notice::ObjectsCovered(sum), Notice::ObjectsCovered(n)) => {
+            | (Notice::ObjectsCovered(sum), Notice::ObjectsCovered(n))
+            | (Notice::ObjectsOffPage(sum), Notice::ObjectsOffPage(n))
+            | (Notice::TextsCut(sum), Notice::TextsCut(n)) => {
                 *sum = sum.saturating_add(n);
             }
             _ => {}

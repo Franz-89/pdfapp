@@ -2,7 +2,7 @@
 //! place that knows how one becomes the other.
 
 use pdfapp_page::{Matrix, Point, Quad, Rect};
-use qpdf::QPdfDictionary;
+use qpdf::{QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
 use crate::assemble::object::is_name;
 use crate::document::{self, array, dict, number};
@@ -47,6 +47,11 @@ pub fn compose(outer: Matrix, inner: Matrix) -> Matrix {
     }
 }
 
+/// The box around another one, after a matrix.
+pub fn around(by: Matrix, rect: Rect) -> Option<Rect> {
+    Rect::around(Quad::from(rect).0.map(|p| by.apply(p)))
+}
+
 /// The boxes of what is drawn over the content of a page, whatever is added to it: its form fields
 /// and its annotations. On the page as it is seen.
 pub fn boxes_above(page: &QPdfDictionary) -> Vec<Rect> {
@@ -59,24 +64,43 @@ pub fn boxes_above(page: &QPdfDictionary) -> Vec<Rect> {
         .filter_map(|annotation| {
             let sides = annotation.get("/Rect").and_then(array)?;
             let side = |i| sides.get(i).and_then(number);
-            let corners = Quad::from(Rect::new(side(0)?, side(1)?, side(2)?, side(3)?)).0;
-            Rect::around(corners.map(|p| to_view.apply(p)))
+            around(to_view, Rect::new(side(0)?, side(1)?, side(2)?, side(3)?))
         })
         .collect()
 }
 
-/// Whether readers draw something for an annotation.
+/// Whether an annotation can hide what is below it, on the screen or on paper.
 fn is_seen(annotation: &QPdfDictionary) -> bool {
     const HIDDEN: i64 = 1 << 1;
+    const PRINT: i64 = 1 << 2;
     const NO_VIEW: i64 = 1 << 5;
     let flags = annotation.get("/F").and_then(number).unwrap_or(0.0) as i64;
     let is = |kind| is_name(annotation, "/Subtype", kind);
-    let has_look = || {
-        let looks = annotation.get("/AP").and_then(dict);
-        looks.is_some_and(|looks| looks.has("/N"))
-    };
+    let is_drawn = flags & HIDDEN == 0 && (flags & NO_VIEW == 0 || flags & PRINT != 0);
+    // Made to let the words below be read.
+    let is_markup = ["/Highlight", "/Underline", "/Squiggly", "/StrikeOut"]
+        .into_iter()
+        .any(is);
     // A field without a look still has the background that readers give to what can be filled in.
-    flags & (HIDDEN | NO_VIEW) == 0 && !is("/Popup") && (is("/Widget") || has_look())
+    is_drawn && !is("/Popup") && !is_markup && (is("/Widget") || has_look(annotation))
+}
+
+/// Whether an annotation has something to draw, in a box that is not empty.
+fn has_look(annotation: &QPdfDictionary) -> bool {
+    let looks = annotation.get("/AP").and_then(dict);
+    let Some(look) = looks.and_then(|looks| looks.get("/N")) else {
+        return false;
+    };
+    if look.get_type() != QPdfObjectType::Stream {
+        // One look for each of its states.
+        return look.get_type() == QPdfObjectType::Dictionary;
+    }
+    let sides = QPdfStream::from(look).get_dictionary().get("/BBox");
+    let Some(sides) = sides.and_then(array) else {
+        return true;
+    };
+    let side = |i| sides.get(i).and_then(number).unwrap_or(0.0);
+    side(0) != side(2) && side(1) != side(3)
 }
 
 #[cfg(test)]
@@ -117,8 +141,9 @@ mod tests {
 
     #[test]
     fn only_what_is_drawn_over_the_page_counts() {
-        let annotation = |entries| format!("<< /Type /Annot /Rect [50 60 10 20] {entries} >>");
-        let shown = |entries| {
+        let annotation =
+            |entries: &str| format!("<< /Type /Annot /Rect [50 60 10 20] {entries} >>");
+        let shown = |entries: &str| {
             let entry = format!("/Annots [{}]", annotation(entries));
             boxes_above(&first(Page::new("a").size(100, 100).entry(&entry)))
         };
@@ -128,7 +153,21 @@ mod tests {
         assert_eq!(shown("/Subtype /Stamp /AP << /N << >> >>"), there);
         assert_eq!(shown("/Subtype /Widget /F 2"), []);
         assert_eq!(shown("/Subtype /Widget /F 32"), []);
+        assert_eq!(shown("/Subtype /Widget /F 36"), there, "it is on paper");
+        for markup in ["Highlight", "Underline", "Squiggly", "StrikeOut"] {
+            assert_eq!(shown(&format!("/Subtype /{markup} /AP << /N << >> >>")), []);
+        }
         assert_eq!(shown("/Subtype /Link"), []);
         assert_eq!(shown("/Subtype /Popup /AP << /N << >> >>"), []);
+        for (sides, count) in [("0 0 9 9", 1), ("0 0 0 9", 0), ("5 5 5 5", 0)] {
+            let mut builder = PdfBuilder::new();
+            let entries = format!("/Subtype /Form /BBox [{sides}]");
+            let look = builder.stream(&entries, b"0 0 9 9 re f");
+            let stamp = annotation(&format!("/Subtype /Stamp /AP << /N {look} 0 R >>"));
+            let page = Page::new("a").entry(&format!("/Annots [{stamp}]"));
+            let pdf = QPdf::read_from_memory(builder.page(page).build()).unwrap();
+            let above = boxes_above(&pdf.get_page(0).unwrap());
+            assert_eq!(above.len(), count, "{sides}");
+        }
     }
 }

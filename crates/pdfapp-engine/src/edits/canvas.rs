@@ -5,12 +5,14 @@ use std::fmt::Write;
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{
-    Blend, Cap, Color, Draw, FontId, Fonts, ImageRef, Join, Matrix, Paint, Path, PlacedGlyph,
-    Point, Segment, drawn_bounds, glyph_to_page,
+    Blend, Cap, Color, Draw, FontId, Fonts, ImageRef, Join, Matrix, Path, PlacedGlyph, Point,
+    Segment, drawn_bounds, glyph_to_page,
 };
+use pdfium_render::prelude::PdfPageObjectType;
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike};
 
 use super::font::UsedFont;
+use super::look_back::Shown;
 use super::place::compose;
 use crate::assemble::object::{Id, id, is_exact, shallow_copy};
 use crate::document::dict;
@@ -111,6 +113,8 @@ pub struct Resources {
     /// The parts, such as `/Font`, that belong only to this content.
     parts: HashMap<&'static str, QPdfDictionary>,
     names: HashMap<Id, String>,
+    /// The last number given to a name of ours.
+    last: u32,
 }
 
 impl Resources {
@@ -121,6 +125,7 @@ impl Resources {
             all: resources.map_or_else(|| pdf.new_dictionary(), |all| own(&all)),
             parts: HashMap::new(),
             names: HashMap::new(),
+            last: 0,
         }
     }
 
@@ -143,10 +148,14 @@ impl Resources {
             all.set(part, &copy);
             copy
         });
-        let mut free = (1..).map(|n| format!("/Added{n}"));
-        let name = free
-            .find(|name| !part.has(name))
-            .expect("numbers do not end");
+        // From the last one: starting again for every name would take longer and longer.
+        let name = loop {
+            self.last += 1;
+            let name = format!("/Added{}", self.last);
+            if !part.has(&name) {
+                break name;
+            }
+        };
         part.set(&name, object);
         if let Some(id) = id(object) {
             self.names.insert(id, name.clone());
@@ -170,6 +179,9 @@ pub struct Canvas<'a, 'b> {
     shared: &'a mut Shared<'b>,
     resources: Resources,
     out: String,
+    shown: Vec<Shown>,
+    /// Not on the page itself, but in a content that the page draws.
+    is_form: bool,
 }
 
 impl<'a, 'b> Canvas<'a, 'b> {
@@ -178,78 +190,115 @@ impl<'a, 'b> Canvas<'a, 'b> {
             shared,
             resources,
             out: String::new(),
+            shown: Vec::new(),
+            is_form: false,
         }
     }
 
-    pub fn finish(self) -> (String, Resources) {
-        (self.out, self.resources)
+    /// The content, what it uses, and what a reader finds in it, on the page as it is seen.
+    pub fn finish(self) -> (String, Resources, Vec<Shown>) {
+        (self.out, self.resources, self.shown)
+    }
+
+    /// Notes what a reader will find for the operators of these.
+    fn show(&mut self, kind: PdfPageObjectType, draws: &[Draw]) {
+        // Readers measure a text by its lines and a line with its corners, and round the numbers.
+        let place = drawn_bounds(draws, self.shared.fonts).map(|place| {
+            let sides = [place.left, place.top, place.right, place.bottom];
+            let furthest = sides
+                .into_iter()
+                .fold(0.0, |most: f64, v| most.max(v.abs()));
+            place.grown(2.0 + 2.0 * thickest(draws) + furthest * 1e-4)
+        });
+        self.shown.push(Shown { kind, place });
     }
 
     /// The things of a list, each over the one before. Every one sets all that it depends on.
     pub fn draw(&mut self, draws: &[Draw]) -> Result<(), PdfError> {
         for draw in draws {
+            let one = std::slice::from_ref(draw);
             match draw {
-                Draw::Fill { path, paint } => self.with_look(paint, |canvas| {
-                    canvas.color(paint.color, "rg");
-                    canvas.path(path);
-                    canvas.out.push_str("f\n");
-                    Ok(())
-                }),
-                Draw::Stroke {
-                    path,
-                    paint,
-                    width,
-                    cap,
-                    join,
-                } => self.with_look(paint, |canvas| {
-                    canvas.color(paint.color, "RG");
-                    let cap = match cap {
-                        Cap::Butt => 0,
-                        Cap::Round => 1,
-                    };
-                    let join = match join {
-                        Join::Miter => 0,
-                        Join::Round => 1,
-                    };
-                    let width = decimal(*width, 6);
-                    let _ = writeln!(canvas.out, "{width} w {cap} J {join} j");
-                    canvas.path(path);
-                    canvas.out.push_str("S\n");
-                    Ok(())
-                }),
-                Draw::Glyphs {
-                    font,
-                    size,
-                    glyphs,
-                    text,
-                    to_page,
-                    paint,
-                } => self.with_look(paint, |canvas| {
-                    canvas.color(paint.color, "rg");
-                    canvas.line(*font, *size, glyphs, text, *to_page)
-                }),
+                Draw::Group { draws, opacity } => self.group(draws, *opacity)?,
                 Draw::Image {
                     image,
                     to_page,
                     opacity,
-                } => self.image(*image, *to_page, *opacity),
-                Draw::Group { draws, opacity } => self.group(draws, *opacity),
-            }?;
+                } => {
+                    self.show(PdfPageObjectType::Image, one);
+                    self.image(*image, *to_page, *opacity)?;
+                }
+                Draw::Fill { paint, .. }
+                | Draw::Stroke { paint, .. }
+                | Draw::Glyphs { paint, .. } => {
+                    if paint.blend != Blend::Normal && !self.is_form {
+                        self.blended(one)?;
+                        continue;
+                    }
+                    let is_text = matches!(draw, Draw::Glyphs { .. });
+                    self.show(
+                        if is_text {
+                            PdfPageObjectType::Text
+                        } else {
+                            PdfPageObjectType::Path
+                        },
+                        one,
+                    );
+                    let is_plain = paint.opacity == 1.0 && paint.blend == Blend::Normal;
+                    if !is_plain {
+                        self.set_look(paint.opacity, paint.blend)?;
+                    }
+                    self.mark(draw)?;
+                    if !is_plain {
+                        self.out.push_str("Q\n");
+                    }
+                }
+            }
         }
         Ok(())
     }
 
-    fn with_look(
-        &mut self,
-        paint: &Paint,
-        write: impl FnOnce(&mut Self) -> Result<(), PdfError>,
-    ) -> Result<(), PdfError> {
-        if paint.opacity == 1.0 && paint.blend == Blend::Normal {
-            return write(self);
+    /// The operators of what is made of one color.
+    fn mark(&mut self, draw: &Draw) -> Result<(), PdfError> {
+        match draw {
+            Draw::Fill { path, paint } => {
+                self.color(paint.color, "rg");
+                self.path(path);
+                self.out.push_str("f\n");
+            }
+            Draw::Stroke {
+                path,
+                paint,
+                width,
+                cap,
+                join,
+            } => {
+                self.color(paint.color, "RG");
+                let cap = match cap {
+                    Cap::Butt => 0,
+                    Cap::Round => 1,
+                };
+                let join = match join {
+                    Join::Miter => 0,
+                    Join::Round => 1,
+                };
+                let width = decimal(*width, 6);
+                let _ = writeln!(self.out, "{width} w {cap} J {join} j");
+                self.path(path);
+                self.out.push_str("S\n");
+            }
+            Draw::Glyphs {
+                font,
+                size,
+                glyphs,
+                text,
+                to_page,
+                paint,
+            } => {
+                self.color(paint.color, "rg");
+                self.line(*font, *size, glyphs, text, *to_page)?;
+            }
+            Draw::Image { .. } | Draw::Group { .. } => {}
         }
-        self.set_look(paint.opacity, paint.blend)?;
-        write(self)?;
-        self.out.push_str("Q\n");
         Ok(())
     }
 
@@ -313,32 +362,52 @@ impl<'a, 'b> Canvas<'a, 'b> {
         Ok(())
     }
 
+    /// Something whose color mixes with those below. It goes in a content of its own: when the state
+    /// that mixes them is among the resources of the page, and the page declares a space of colors
+    /// such as CMYK for its transparency, Core Graphics (Preview, Safari) puts the whole page in that
+    /// space, and all its colors change.
+    fn blended(&mut self, draws: &[Draw]) -> Result<(), PdfError> {
+        if let Some(name) = self.form(draws, "")? {
+            self.show(PdfPageObjectType::XObjectForm, draws);
+            let _ = writeln!(self.out, "{name} Do");
+        }
+        Ok(())
+    }
+
     /// Things that are transparent together, as if they were one.
     fn group(&mut self, draws: &[Draw], opacity: f32) -> Result<(), PdfError> {
-        let pdf = self.shared.pdf;
-        let Some(bounds) = drawn_bounds(draws, self.shared.fonts) else {
+        // The colors are mixed as on a screen, whatever the page declares for its own.
+        const GROUP: &str = "/Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >>";
+        let Some(name) = self.form(draws, GROUP)? else {
             return Ok(());
         };
+        self.show(PdfPageObjectType::XObjectForm, draws);
+        self.set_look(opacity, Blend::Normal)?;
+        let _ = writeln!(self.out, "{name} Do Q");
+        Ok(())
+    }
+
+    /// Writes things in a content of their own and gives its name. `None` when there is nothing.
+    fn form(&mut self, draws: &[Draw], entries: &str) -> Result<Option<String>, PdfError> {
+        let pdf = self.shared.pdf;
+        let Some(bounds) = drawn_bounds(draws, self.shared.fonts) else {
+            return Ok(None);
+        };
         let mut inside = Canvas::new(self.shared, Resources::copy_of(pdf, None));
+        inside.is_form = true;
         inside.draw(draws)?;
-        let (content, resources) = inside.finish();
+        let (content, resources, _) = inside.finish();
 
         // A little larger, or the softened edges would be cut.
         let bounds = bounds.grown(1.0);
         let sides = [bounds.left, bounds.top, bounds.right, bounds.bottom];
         let sides = sides.map(|side| decimal(side, 5)).join(" ");
-        let entries = format!(
-            "/Type /XObject /Subtype /Form /BBox [{sides}] /Filter /FlateDecode \
-             /Group << /Type /Group /S /Transparency /I true >>"
-        );
+        let entries =
+            format!("/Type /XObject /Subtype /Form /BBox [{sides}] /Filter /FlateDecode {entries}");
         let form = stream(pdf, &entries, &deflate(content.as_bytes())?)?;
         form.get_dictionary()
             .set("/Resources", resources.dictionary());
-
-        self.set_look(opacity, Blend::Normal)?;
-        let name = self.resources.name("/XObject", form.as_object());
-        let _ = writeln!(self.out, "{name} Do Q");
-        Ok(())
+        Ok(Some(self.resources.name("/XObject", form.as_object())))
     }
 
     /// One line of text. Each glyph goes where the layout put it, whatever the font says of the
@@ -392,12 +461,28 @@ impl<'a, 'b> Canvas<'a, 'b> {
         for accent in accents {
             let shape = self.shared.fonts.outline(font, accent.glyph);
             if !shape.is_empty() {
-                self.path(&shape.transformed(glyph_to_page(to_page, size, accent)));
+                let shape = shape.transformed(glyph_to_page(to_page, size, accent));
+                self.path(&shape);
+                self.shown.push(Shown {
+                    kind: PdfPageObjectType::Path,
+                    place: shape.bounds().map(|bounds| bounds.grown(2.0)),
+                });
                 self.out.push_str("f\n");
             }
         }
         Ok(())
     }
+}
+
+/// The size of the largest letters, or the width of the widest line.
+fn thickest(draws: &[Draw]) -> f64 {
+    let sizes = draws.iter().map(|draw| match draw {
+        Draw::Glyphs { size, .. } => *size,
+        Draw::Stroke { width, .. } => *width,
+        Draw::Group { draws, .. } => thickest(draws),
+        Draw::Fill { .. } | Draw::Image { .. } => 0.0,
+    });
+    sizes.fold(0.0, f64::max)
 }
 
 /// A number as written in a PDF, which has no exponents.

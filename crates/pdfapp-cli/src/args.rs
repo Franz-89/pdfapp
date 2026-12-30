@@ -266,6 +266,10 @@ pub fn complaint(lang: Lang, error: &clap::Error) -> Option<String> {
         }
         ErrorKind::UnknownArgument => {
             let unknown = one(ContextKind::InvalidArg);
+            // Without the hyphen it is a file, for a tool that takes only one.
+            if !unknown.starts_with('-') {
+                return Some(say("cli.one-file", &[&unknown]));
+            }
             let mut message = say("cli.unknown-option", &[&unknown]);
             // `-draft.pdf` is read as the option `-d`.
             if unknown.len() == 2 && unknown.starts_with('-') {
@@ -415,14 +419,14 @@ fn read_edits(lang: Lang, path: &Path) -> Result<(EditList, Vec<PathBuf>), Mista
     let read = file.take(MAX_JSON as u64 + 1).read_to_string(&mut json);
     match read {
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            return Err(refused("it is not written in UTF-8"));
+            return Err(refused(texts::get(lang, "edits.syntax")));
         }
         Err(error) => return Err(unread(&error)),
         Ok(_) => {}
     }
     // Some editors on Windows put it at the start of every file.
     let json = json.strip_prefix('\u{feff}').unwrap_or(&json);
-    let edits = EditFile::from_json(json).map_err(|error| refused(&error.to_string()))?;
+    let edits = EditFile::from_json(json).map_err(|error| refused(&texts::edits(lang, &error)))?;
     let folder = path.parent().unwrap_or(Path::new(""));
     let images = edits.images.iter().map(|image| folder.join(image));
     Ok((edits.edits, images.collect()))

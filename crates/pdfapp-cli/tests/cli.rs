@@ -49,8 +49,12 @@ impl Desk {
 
     /// Runs the command in the folder, in English, with this standard input.
     fn run(&self, args: &str, input: &str) -> Said {
+        self.run_in("en", args, input)
+    }
+
+    fn run_in(&self, lang: &str, args: &str, input: &str) -> Said {
         let mut child = Command::new(env!("CARGO_BIN_EXE_pdfapp"))
-            .args(["--lang", "en"])
+            .args(["--lang", lang])
             .args(args.split_whitespace())
             .current_dir(self.0.path())
             .stdin(Stdio::piped())
@@ -183,7 +187,9 @@ fn the_help_lists_every_tool() {
 #[test]
 fn the_edits_of_the_readme_are_written() {
     const README: &str = include_str!("../../../README.md");
-    let (_, after) = README.split_once("```json\n").unwrap();
+    // On Windows git may write the ends of line of that system.
+    let readme = README.replace("\r\n", "\n");
+    let (_, after) = readme.split_once("```json\n").unwrap();
     let (example, _) = after.split_once("```").unwrap();
 
     let desk = Desk::new();
@@ -230,16 +236,16 @@ fn a_mistake_in_the_edits_says_where_it_is_and_not_what_was_written() {
         (
             with(r#"{"text": {"text": "secret", "size": 0}}"#),
             2,
-            "object 1: content.text.size",
+            "object 1: “content.text.size”",
         ),
-        (with(r#"{"image": 0}"#), 2, "object 1: content.image"),
+        (with(r#"{"image": 0}"#), 2, "object 1: “content.image”"),
         (r#"{"version": 2}"#.to_owned(), 2, "version 2"),
         (
             with(r#"{"text": {"text": "secret 漢"}}"#),
             1,
             "漢 (object 1)",
         ),
-        (of_page_9, 1, "Page 9 does not exist"),
+        (of_page_9, 1, "Object 1 is on page 9"),
     ] {
         desk.write("list.json", &list);
         let said = desk.run("edit a.pdf --edits list.json", "");
@@ -251,6 +257,17 @@ fn a_mistake_in_the_edits_says_where_it_is_and_not_what_was_written() {
     let said = desk.run("edit a.pdf --edits missing.json", "");
     assert_eq!(said.code, 2);
     assert!(said.err.contains("missing.json"), "{}", said.err);
+    // The reason is in the language of the person too.
+    desk.write("list.json", with(r#"{"text": {"text": 3}}"#));
+    let said = desk.run_in("it", "edit a.pdf --edits list.json", "");
+    assert!(said.err.contains("qui serve un testo"), "{}", said.err);
+    let said = desk.run("edit a.pdf b.pdf --edits list.json", "");
+    assert_eq!(said.code, 2);
+    assert!(
+        said.err.contains("“b.pdf” is one file too many"),
+        "{}",
+        said.err
+    );
     let said = desk.run("edit a.pdf", "");
     assert_eq!(said.code, 2);
     assert!(said.err.contains("--edits"), "{}", said.err);

@@ -78,6 +78,10 @@ error_codes! {
     PageRangeReversed => "page-range-reversed",
     /// A page that the document does not have, or page 0.
     PageOutOfRange => "page-out-of-range",
+    /// The same for an object to add, with its number in the list.
+    ObjectPageOutOfRange => "object-page-out-of-range",
+    /// The content of a page is broken in a way that would hide what is added to it.
+    PageNotEditable => "page-not-editable",
     /// A text to add has characters that the included fonts do not. They are only in the
     /// values for the message, which is for the person who wrote them: never in the detail.
     MissingCharacters => "missing-characters",

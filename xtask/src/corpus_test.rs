@@ -10,7 +10,7 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, poppler};
 
 use pdfapp_core::{
     Bitmap, DocInfo, EditList, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent,
@@ -60,6 +60,7 @@ const CLEAN: &[ErrorCode] = &[
     ErrorCode::UnsupportedImage,
     ErrorCode::DamagedImage,
     ErrorCode::PageOutOfRange,
+    ErrorCode::PageNotEditable,
     ErrorCode::RenderFailed,
 ];
 
@@ -588,7 +589,7 @@ impl<'a> Subject<'a> {
                         pictures.push(("PDFium", before, after));
                     }
                     let draw = |file| edited::by_poppler(file, *page, password, this.shared.limit);
-                    if edited::has_poppler()
+                    if poppler("pdftoppm").is_some()
                         && let Some(before) = draw(&this.path)
                         && edited::is_of(&before, *size)
                     {
@@ -1516,7 +1517,7 @@ fn report(shared: &Shared, files: usize, took: Duration) -> usize {
             println!("  {file}  {why}");
         }
     }
-    if !edited::has_poppler() {
+    if poppler("pdftoppm").is_none() {
         println!("\nPoppler is not installed: the edited pages were drawn only by PDFium.");
     }
     // One line for each thing wrong with a file, with all the tools that show it.

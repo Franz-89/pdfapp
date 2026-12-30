@@ -55,12 +55,7 @@ impl Source {
         let destinations = Destinations::read(&root, &pages);
         let form = Form::read(&root, &pages);
         let has_xfa = form.as_ref().is_some_and(Form::has_xfa);
-        if has_xfa && is_placeholder(&root, &pages, form.as_ref()) {
-            return Err(PdfError::new(
-                ErrorCode::UnsupportedForm,
-                "dynamic XFA form",
-            ));
-        }
+        check_placeholder(&root, &pages, form.as_ref())?;
         Ok(Source {
             bookmarks: outline::read(&root, &pages, &destinations),
             form,
@@ -117,6 +112,31 @@ impl Source {
     pub fn page_count(&self) -> u32 {
         self.pages.list.len() as u32
     }
+}
+
+/// Fails for a form whose pages are made only by Adobe Reader, from its XFA part. For the tools that
+/// change the pages of a document as they are.
+pub fn check_real_pages(pdf: &QPdf) -> Result<(), PdfError> {
+    let Some(root) = pdf.get_root().filter(|root| root.has("/AcroForm")) else {
+        return Ok(());
+    };
+    let pages = Pages::new(document::pages(pdf)?);
+    let form = Form::read(&root, &pages);
+    check_placeholder(&root, &pages, form.as_ref())
+}
+
+fn check_placeholder(
+    root: &QPdfDictionary,
+    pages: &Pages,
+    form: Option<&Form>,
+) -> Result<(), PdfError> {
+    if form.is_some_and(Form::has_xfa) && is_placeholder(root, pages, form) {
+        return Err(PdfError::new(
+            ErrorCode::UnsupportedForm,
+            "dynamic XFA form",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the only page is the one that says to open the file with Adobe Reader.

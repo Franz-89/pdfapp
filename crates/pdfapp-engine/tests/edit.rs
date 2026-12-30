@@ -13,7 +13,7 @@ use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PdfError, Suffix, ToolI
 use pdfapp_engine::Renderer;
 use pdfapp_page::*;
 use pdfapp_testkit::{
-    Page, PdfBuilder, Permissions, RawPdf, check, encrypt, labels, numbered, open,
+    Page, PdfBuilder, Permissions, RawPdf, check, encrypt, labels, numbered, open, poppler,
 };
 use qpdf::{
     ObjectStreamMode, QPdf, QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream,
@@ -296,11 +296,11 @@ fn a_saved_page_looks_as_in_the_apps_however_it_is_turned_and_cropped() {
 
 /// The same with Poppler, where it is installed.
 fn by_poppler(file: &std::path::Path) -> Option<Seen> {
-    let output = std::process::Command::new("pdftoppm")
+    let output = poppler("pdftoppm")?
         .args(["-r", "144", "-f", "1", "-l", "1"])
         .arg(file)
         .output()
-        .ok()?;
+        .unwrap();
     // "P6", the width, the height and 255, each followed by one white space.
     let mut parts = output.stdout.splitn(5, |byte| byte.is_ascii_whitespace());
     let mut next = || std::str::from_utf8(parts.next()?).ok();
@@ -400,8 +400,195 @@ fn a_content_that_cannot_be_read_is_not_written_on() {
     let page = Page::new("a").entry(&format!("/Contents {content} 0 R"));
     let pdf = builder.page(page).numbered(1).build();
     let error = edit(&bench, &pdf, vec![block(1, 0, 50.0, 50.0, RED)]).unwrap_err();
-    assert_eq!(error.code, ErrorCode::DamagedPdf);
+    assert_eq!(
+        (error.code, &error.args[..]),
+        (ErrorCode::PageNotEditable, &["1".to_owned()][..])
+    );
     edit(&bench, &pdf, vec![block(1, 1, 50.0, 50.0, RED)]).unwrap();
+}
+
+#[test]
+fn nothing_is_added_where_a_reader_would_not_find_it() {
+    let bench = Bench::new();
+    // Some readers take the bytes that an image declares from whatever follows it.
+    let image = |space: &str, bytes: usize, after: &str| {
+        let start = format!("q 90 0 0 90 0 0 cm BI /W 20 /H 20 /BPC 8 /CS {space} ID ");
+        [start.into_bytes(), vec![200; bytes], after.into()].concat()
+    };
+    for (content, is_right) in [
+        (image("/RGB", 1200, "\nEI Q"), true),
+        (image("/RGB", 600, "\nEI Q"), false),
+        (image("/RGB", 3, ""), false),
+        // The space of colors is among the resources: only looking at the result tells.
+        (image("/Named", 1200, "\nEI Q"), true),
+        (image("/Named", 600, "\nEI Q"), false),
+    ] {
+        let mut builder = PdfBuilder::new();
+        let content = builder.stream("", &content);
+        let page = Page::new("a").size(300, 300).entry(&format!(
+            "/Contents {content} 0 R /Resources << /ColorSpace << /Named /DeviceRGB >> >>"
+        ));
+        let words = text(2, 0, Rect::new(100.0, 100.0, 280.0, 130.0), "added");
+        let marks = vec![block(1, 0, 200.0, 50.0, RED), words];
+        match edit(&bench, builder.page(page).build(), marks) {
+            Ok(ran) => {
+                assert!(is_right);
+                let seen = Seen::new(&InputFile::new(ran.only()), 0);
+                assert_eq!(seen.at(210.0, 60.0), RED);
+            }
+            Err(error) => {
+                assert!(!is_right, "{error}");
+                assert_eq!(error.code, ErrorCode::PageNotEditable);
+            }
+        }
+    }
+}
+
+/// Forms that only Adobe Reader can show.
+#[test]
+fn a_form_without_its_real_pages_is_refused() {
+    let bench = Bench::new();
+    for (entries, is_refused) in [
+        (
+            "/AcroForm << /Fields [] /XFA (a) >> /NeedsRendering true",
+            true,
+        ),
+        ("/AcroForm << /Fields [] /XFA (a) >>", true),
+        ("/AcroForm << /Fields [] >>", false),
+    ] {
+        let pdf = PdfBuilder::new().numbered(1).catalog(entries).build();
+        match edit(&bench, pdf, vec![block(1, 0, 50.0, 50.0, RED)]) {
+            Ok(_) => assert!(!is_refused, "{entries}"),
+            Err(error) => {
+                assert!(is_refused, "{entries}: {error}");
+                assert_eq!(error.code, ErrorCode::UnsupportedForm);
+            }
+        }
+    }
+}
+
+/// `/dev/zero` never ends, and a pipe without a writer waits for ever.
+#[cfg(unix)]
+#[test]
+fn only_real_files_are_read_as_images() {
+    let bench = Bench::new();
+    let pipe = bench.file("pipe.png", "");
+    std::fs::remove_file(&pipe.path).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe.path)
+        .status();
+    assert!(made.unwrap().success());
+    // Of what is not an image only the start is read. This one takes no room on the disk.
+    let huge = bench.file("huge.png", four_colors());
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&huge.path)
+        .unwrap();
+    file.set_len(3 << 30).unwrap();
+    let document = bench.file("a.pdf", numbered(1));
+    let place = Rect::new(0.0, 0.0, 9.0, 9.0);
+    for (image, code) in [
+        (InputFile::new("/dev/zero"), ErrorCode::FileNotReadable),
+        (pipe, ErrorCode::FileNotReadable),
+        (huge, ErrorCode::OutOfMemory),
+    ] {
+        // Not through the bench, which reads the inputs to compare them.
+        let error = pdfapp_engine::images::image_to_page(&image, &Default::default());
+        assert_eq!(error.err().unwrap().code, code, "{image:?}");
+        let request = pdfapp_core::protocol::RunRequest {
+            tool: ToolId::Edit,
+            inputs: vec![document.clone(), image],
+            options: edits(vec![object(1, 0, place, Content::Image(ImageRef(0)))]),
+            pages: None,
+            temp_dir: document.path.parent().unwrap().to_owned(),
+            temp_prefix: "0-".into(),
+        };
+        let error = pdfapp_engine::run(&request, &mut |_, _| {}).unwrap_err();
+        assert_eq!((error.code, error.input), (code, Some(1)));
+    }
+}
+
+#[test]
+fn what_is_out_of_the_page_is_told() {
+    let bench = Bench::new();
+    let lines = vec!["line"; 60].join("\n");
+    let marks = vec![
+        block(1, 0, 5000.0, 5000.0, RED),
+        text(2, 0, Rect::new(50.0, 500.0, 250.0, 600.0), &lines),
+        block(3, 0, 50.0, 50.0, RED),
+    ];
+    let ran = edit(&bench, numbered(1), marks).unwrap();
+    assert_eq!(
+        ran.notices,
+        [Notice::ObjectsOffPage(1), Notice::TextsCut(1)]
+    );
+}
+
+/// A segment of a JPEG.
+fn segment(marker: u8, data: &[u8]) -> Vec<u8> {
+    let mut all = vec![0xff, marker];
+    all.extend((data.len() as u16 + 2).to_be_bytes());
+    all.extend(data);
+    all
+}
+
+#[test]
+fn a_photo_leaves_behind_where_and_when_it_was_taken() {
+    let bench = Bench::new();
+    let plain = pictures::jpeg(40, 20, ColorType::Rgb, &pictures::quarters(40, 20));
+    let profile = pictures::profile(b"RGB ");
+    let icc = segment(0xe2, &[b"ICC_PROFILE\0\x01\x01", &profile[..]].concat());
+    // The notes of a phone, with a small copy, and the pictures it puts after the end.
+    let notes = [
+        segment(0xe0, b"JFXX\0\x10secret"),
+        segment(0xe1, b"http://ns.adobe.com/xap/1.0/\0secret"),
+        segment(0xe2, b"MPF\0secret"),
+        icc,
+        segment(0xed, b"Photoshop 3.0\0secret"),
+        segment(0xfe, b"secret"),
+    ];
+    // After the JFIF header, which must stay the first.
+    let header = 2 + 18;
+    assert_eq!(&plain[2..11], b"\xff\xe0\0\x10JFIF\0");
+    let photo = [
+        &plain[..header],
+        &notes.concat(),
+        &plain[header..],
+        b"\xff\xd8secret",
+    ]
+    .concat();
+    let photo = pictures::with_exif(&photo, 6, None);
+    let inputs = [
+        bench.file("a.pdf", numbered(1)),
+        bench.file("a.jpg", &photo),
+    ];
+    let place = Rect::new(100.0, 100.0, 140.0, 180.0);
+    let list = vec![object(1, 0, place, Content::Image(ImageRef(0)))];
+    let ran = bench.run(ToolId::Edit, &inputs, edits(list)).unwrap();
+
+    let stored = embedded_image(&open(ran.only(), None));
+    for note in [&b"secret"[..], b"Exif", b"JFXX", b"MPF"] {
+        assert!(!stored.windows(note.len()).any(|bytes| bytes == note));
+    }
+    // The pixels are the same bytes, and the profile is there.
+    let expected = [&plain[..header], &notes[3], &plain[header..]].concat();
+    assert_eq!(stored, expected);
+    // It is still upright: red, the first quarter, has turned to the right.
+    let seen = Seen::new(&InputFile::new(ran.only()), 0);
+    let Color(r, g, b) = seen.at(130.0, 110.0);
+    pictures::assert_close(&[r, g, b], pictures::RED);
+}
+
+/// The bytes of the only image of a document, as they are in the file.
+fn embedded_image(pdf: &QPdf) -> Vec<u8> {
+    let image = objects(pdf).into_iter().find(|object| {
+        object.get_type() == QPdfObjectType::Stream
+            && QPdfStream::from(object.clone())
+                .get_dictionary()
+                .has("/Width")
+    });
+    let image = QPdfStream::from(image.unwrap());
+    image.get_data(StreamDecodeLevel::None).unwrap().to_vec()
 }
 
 /// The streams of the content of a page, as they are read.
@@ -578,16 +765,7 @@ fn an_image_and_a_font_are_in_the_file_once() {
     assert_eq!(count(&pdf, "/Subtype", "/CIDFontType2"), 1);
     assert_eq!(count(&pdf, "/Type", "/ExtGState"), 1);
     // The bytes of the photo are those of its file.
-    let image = objects(&pdf).into_iter().find(|object| {
-        object.get_type() == QPdfObjectType::Stream
-            && QPdfStream::from(object.clone())
-                .get_dictionary()
-                .has("/Width")
-    });
-    let data = QPdfStream::from(image.unwrap())
-        .get_data(StreamDecodeLevel::None)
-        .unwrap();
-    assert_eq!(data.as_ref(), photo);
+    assert_eq!(embedded_image(&pdf), photo);
     // Only the letters used: a whole font takes hundreds of kilobytes.
     assert!(std::fs::metadata(ran.only()).unwrap().len() < 40_000);
 }
@@ -675,8 +853,8 @@ fn letters_that_cannot_be_written_are_refused_without_being_logged() {
 fn a_page_or_an_image_that_is_not_there_is_an_error() {
     let bench = Bench::new();
     let error = edit(&bench, numbered(2), vec![block(1, 2, 0.0, 0.0, RED)]).unwrap_err();
-    assert_eq!(error.code, ErrorCode::PageOutOfRange);
-    assert_eq!(error.args, ["3", "2"]);
+    assert_eq!(error.code, ErrorCode::ObjectPageOutOfRange);
+    assert_eq!(error.args, ["3", "2", "1"]);
 
     let place = Rect::new(0.0, 0.0, 9.0, 9.0);
     let picture = || edits(vec![object(1, 0, place, Content::Image(ImageRef(1)))]);
@@ -864,4 +1042,262 @@ fn however_the_file_is_stored_the_result_is_sound_and_has_no_leftovers() {
         let again = QPdf::read_from_memory(pdf.writer().write_to_memory().unwrap()).unwrap();
         assert_eq!(objects(&pdf).len(), objects(&again).len());
     }
+}
+
+/// A page whose resources are these, with a red and a green box.
+fn with_group(group: &str) -> Vec<u8> {
+    let page = Page::new("a").size(300, 200).draw(
+        "1 0 0 rg 10 100 80 80 re f 0 1 0 rg 110 100 80 80 re f 1 0 0 0 k 210 100 80 80 re f",
+    );
+    let page = page.entry(&format!("/Group << /S /Transparency {group} >>"));
+    PdfBuilder::new().page(page).build()
+}
+
+/// Over the lower half of the boxes, and one that is only transparent.
+fn transparent_marks() -> Vec<Object> {
+    let whole = vec![Rect::new(0.0, 0.0, 1.0, 1.0).into()];
+    let highlight = Highlight {
+        color: Color(255, 255, 0),
+        quads: whole,
+    };
+    let mut words = text(2, 0, Rect::new(200.0, 150.0, 290.0, 190.0), "faded");
+    words.opacity = 0.5;
+    vec![
+        object(
+            1,
+            0,
+            Rect::new(0.0, 60.0, 300.0, 100.0),
+            Content::Highlight(highlight),
+        ),
+        words,
+    ]
+}
+
+/// The state that mixes the colors must not be among the resources of the page itself: see
+/// `Canvas::blended`.
+#[test]
+fn a_highlight_does_not_put_the_page_in_another_space_of_colors() {
+    let bench = Bench::new();
+    let ran = edit(&bench, with_group("/CS /DeviceCMYK"), transparent_marks()).unwrap();
+    let pdf = open(ran.only(), None);
+    let resources = dict(pdf.get_page(0).unwrap().get("/Resources").unwrap()).unwrap();
+    let states = dict(resources.get("/ExtGState").unwrap()).unwrap();
+    for name in states.keys() {
+        let state = dict(states.get(&name).unwrap()).unwrap();
+        assert_eq!(state.get("/BM").unwrap().as_name(), "/Normal");
+    }
+    let seen = Seen::new(&InputFile::new(ran.only()), 0);
+    assert_eq!(seen.at(150.0, 40.0), Color(0, 255, 0));
+    assert_eq!(seen.at(50.0, 80.0), Color(255, 0, 0));
+    assert_eq!(seen.at(5.0, 80.0), Color(255, 255, 0));
+}
+
+/// What draws in Preview and in Safari, without a window.
+#[cfg(target_os = "macos")]
+mod quartz {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    use super::{SCALE, Seen};
+
+    type Ref = *const c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: Ref,
+            path: *const u8,
+            length: isize,
+            is_folder: u8,
+        ) -> Ref;
+        fn CFRelease(object: Ref);
+        fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPDFDocumentCreateWithURL(url: Ref) -> Ref;
+        fn CGPDFDocumentGetPage(document: Ref, number: usize) -> Ref;
+        fn CGColorSpaceCreateWithName(name: Ref) -> Ref;
+        fn CGBitmapContextCreate(
+            data: *mut c_void,
+            width: usize,
+            height: usize,
+            bits: usize,
+            row: usize,
+            space: Ref,
+            info: u32,
+        ) -> Ref;
+        fn CGContextScaleCTM(context: Ref, x: f64, y: f64);
+        fn CGContextDrawPDFPage(context: Ref, page: Ref);
+        fn CGContextSetInterpolationQuality(context: Ref, quality: c_int);
+    }
+
+    /// The first page, whose box starts at zero.
+    pub fn draw(file: &Path, width: usize, height: usize) -> Seen {
+        const UTF8: u32 = 0x0800_0100;
+        const NO_ALPHA_LAST: u32 = 5;
+        let (width, height) = (width * SCALE as usize, height * SCALE as usize);
+        let mut rgba = vec![255; width * height * 4];
+        let path = file.as_os_str().as_bytes();
+        // SAFETY: every reference is checked and lives until it is released; the pixels are as many
+        // as the context is told, and outlive it.
+        unsafe {
+            let none = std::ptr::null();
+            let url = CFURLCreateFromFileSystemRepresentation(
+                none,
+                path.as_ptr(),
+                path.len() as isize,
+                0,
+            );
+            let document = CGPDFDocumentCreateWithURL(url);
+            let page = CGPDFDocumentGetPage(document, 1);
+            let name = CFStringCreateWithCString(none, c"kCGColorSpaceSRGB".as_ptr(), UTF8);
+            let space = CGColorSpaceCreateWithName(name);
+            let pixels = rgba.as_mut_ptr().cast();
+            let row = width * 4;
+            let context =
+                CGBitmapContextCreate(pixels, width, height, 8, row, space, NO_ALPHA_LAST);
+            assert!(!page.is_null() && !space.is_null() && !context.is_null());
+            CGContextSetInterpolationQuality(context, 1);
+            CGContextScaleCTM(context, SCALE, SCALE);
+            CGContextDrawPDFPage(context, page);
+            for object in [context, space, name, document, url] {
+                CFRelease(object);
+            }
+        }
+        Seen {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_colors_of_a_page_stay_the_same_in_preview() {
+    let bench = Bench::new();
+    let groups = [
+        "/CS /DeviceCMYK",
+        "/CS /DeviceCMYK /I true",
+        "/CS /DeviceGray",
+        "/CS /DeviceRGB",
+        "",
+    ];
+    for group in groups {
+        let input = bench.file("a.pdf", with_group(group));
+        let options = edits(transparent_marks());
+        let ran = bench
+            .run(ToolId::Edit, std::slice::from_ref(&input), options)
+            .unwrap();
+        let before = quartz::draw(&input.path, 300, 200);
+        let after = quartz::draw(ran.only(), 300, 200);
+        assert_eq!(before.at(50.0, 40.0), Color(255, 0, 0), "{group}");
+        let marks = [
+            Rect::new(0.0, 59.0, 300.0, 101.0),
+            Rect::new(199.0, 149.0, 291.0, 191.0),
+        ];
+        assert_eq!(before.changes(&after, &marks), 0, "{group}");
+        assert_eq!(after.at(50.0, 80.0), Color(255, 0, 0), "{group}");
+        assert_eq!(after.at(5.0, 80.0), Color(255, 255, 0), "{group}");
+    }
+}
+
+#[test]
+fn a_transparent_line_and_a_transparent_box_are_seen_through() {
+    let bench = Bench::new();
+    let page = Page::new("a").size(200, 200).entry("/Contents []");
+    let mut line = object(
+        1,
+        0,
+        Rect::new(20.0, 50.0, 180.0, 50.0),
+        shape(ShapeKind::Line, Some(20.0), None),
+    );
+    let mut square = block(2, 0, 100.0, 100.0, RED);
+    (line.opacity, square.opacity) = (0.5, 0.5);
+    let ran = edit(
+        &bench,
+        PdfBuilder::new().page(page).build(),
+        vec![line, square],
+    )
+    .unwrap();
+    let seen = Seen::new(&InputFile::new(ran.only()), 0);
+    let half = |Color(r, g, b): Color| [r, g, b].map(|part| part / 2 + 127);
+    for (at, color) in [((100.0, 50.0), BLUE), ((110.0, 110.0), RED)] {
+        let Color(r, g, b) = seen.at(at.0, at.1);
+        for (found, expected) in [r, g, b].into_iter().zip(half(color)) {
+            assert!(found.abs_diff(expected) <= 2, "{color:?}: {r}, {g}, {b}");
+        }
+    }
+}
+
+/// The widths that the document declares are those of the font inside it: a reader that lays out
+/// the text again uses them.
+#[test]
+fn the_widths_of_the_letters_are_those_of_the_font() {
+    let bench = Bench::new();
+    let place = Rect::new(20.0, 50.0, 500.0, 90.0);
+    let words = text(1, 0, place, "AVATAR fi Wien, mille 1234 Ελλάδα");
+    let ran = edit(&bench, numbered(1), vec![words]).unwrap();
+    let pdf = open(ran.only(), None);
+    let is_inner = |entries: &QPdfDictionary| entries.has("/CIDToGIDMap");
+    let dictionaries = objects(&pdf).into_iter().filter_map(dict);
+    let inner = dictionaries.into_iter().find(is_inner).unwrap();
+    let data = |entries: &QPdfDictionary, key: &str| {
+        let stream = QPdfStream::from(entries.get(key).unwrap());
+        stream.get_data(StreamDecodeLevel::All).unwrap().to_vec()
+    };
+    let descriptor = dict(inner.get("/FontDescriptor").unwrap()).unwrap();
+    let font = data(&descriptor, "/FontFile2");
+    let glyphs = data(&inner, "/CIDToGIDMap");
+    let short = |bytes: &[u8], at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let table = |name: &[u8]| {
+        let record = (0..usize::from(short(&font, 4))).map(|i| 12 + 16 * i);
+        let record = record
+            .into_iter()
+            .find(|&at| &font[at..at + 4] == name)
+            .unwrap();
+        u32::from_be_bytes(font[record + 8..record + 12].try_into().unwrap()) as usize
+    };
+    let (hhea, hmtx) = (table(b"hhea"), table(b"hmtx"));
+    let measured = usize::from(short(&font, hhea + 34));
+    let em = f64::from(short(&font, table(b"head") + 18));
+
+    let widths = QPdfArray::from(inner.get("/W").unwrap());
+    let widths = QPdfArray::from(widths.get(1).unwrap());
+    assert!(widths.len() > 20);
+    for (code, width) in (1..).zip(widths.iter()) {
+        let glyph = usize::from(short(&glyphs, code * 2)).min(measured - 1);
+        let expected = f64::from(short(&font, hmtx + glyph * 4)) * 1000.0 / em;
+        let width = qpdf::QPdfScalar::from(width).as_f64();
+        assert!(
+            (width - expected).abs() <= 0.5,
+            "{code}: {width}, not {expected}"
+        );
+    }
+}
+
+/// Names that are not text, as some programs write in Chinese or Japanese, would be lost in a copy.
+#[test]
+fn a_font_with_a_name_that_is_not_text_is_kept() {
+    let bench = Bench::new();
+    let mut builder = PdfBuilder::new();
+    let content = builder.stream("", b"BT /#cb#ce 60 Tf 20 100 Td (A) Tj ET");
+    let resources = "/Resources << /Font << /#cb#ce 3 0 R >> >>";
+    let page = Page::new("a").size(200, 200);
+    let page = page.entry(&format!("/Contents {content} 0 R {resources}"));
+    let input = bench.file("a.pdf", builder.page(page).build());
+    let place = Rect::new(120.0, 120.0, 190.0, 150.0);
+    let options = edits(vec![text(1, 0, place, "added")]);
+    let ran = bench
+        .run(ToolId::Edit, std::slice::from_ref(&input), options)
+        .unwrap();
+    let before = Seen::new(&input, 0);
+    let after = Seen::new(&InputFile::new(ran.only()), 0);
+    assert!(before.changes(&after, &[]) > 0);
+    assert_eq!(before.changes(&after, &[place]), 0);
+    let bytes = std::fs::read(ran.only()).unwrap();
+    assert!(bytes.windows(7).any(|bytes| bytes == b"/#cb#ce"));
 }

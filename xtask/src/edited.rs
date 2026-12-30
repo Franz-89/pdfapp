@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use pdfapp_page::{
     Color, Content, Draw, Fonts, Highlight, Object, ObjectId, PageKey, Placement, Rect, Shape,
     ShapeKind, Stroke, TextBox, draw, drawn_bounds,
 };
+use pdfapp_testkit::poppler;
 
 /// The longest side of the pictures of Poppler, in pixels.
 const DRAWN: u32 = 800;
@@ -152,16 +153,6 @@ pub fn is_of(picture: &Bitmap, size: PageSize) -> bool {
     width.max(height) == DRAWN as f32 && (width - expected).abs() <= 1.0 + expected * 0.02
 }
 
-/// Whether the other program is installed: `pdftoppm`, of Poppler.
-pub fn has_poppler() -> bool {
-    static THERE: LazyLock<bool> = LazyLock::new(|| {
-        let mut asked = Command::new("pdftoppm");
-        asked.arg("-v").stdout(Stdio::null()).stderr(Stdio::null());
-        asked.status().is_ok_and(|status| status.success())
-    });
-    *THERE
-}
-
 /// A page as Poppler draws it, or `None` when it cannot. The passwords of the corpus are public.
 pub fn by_poppler(
     file: &Path,
@@ -170,7 +161,7 @@ pub fn by_poppler(
     limit: Duration,
 ) -> Option<Bitmap> {
     let (number, longest) = ((page + 1).to_string(), DRAWN.to_string());
-    let mut command = Command::new("pdftoppm");
+    let mut command = poppler("pdftoppm")?;
     command.args([
         "-cropbox",
         "-scale-to",

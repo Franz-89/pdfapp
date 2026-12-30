@@ -15,9 +15,17 @@ use crate::paths;
 
 /// Opens a file for reading, for what is not a PDF.
 pub fn file(input: &InputFile) -> Result<File, PdfError> {
-    // Before opening: for a folder, Windows may answer that it does not exist.
-    if input.path.is_dir() {
-        return Err(PdfError::new(ErrorCode::FileNotReadable, "it is a folder"));
+    // Before opening: for a folder, Windows may answer that it does not exist. A pipe would wait for
+    // ever, and a device such as `/dev/zero` never ends.
+    if let Ok(found) = std::fs::metadata(&input.path)
+        && !found.is_file()
+    {
+        let what = if found.is_dir() {
+            "it is a folder"
+        } else {
+            "it is not a regular file"
+        };
+        return Err(PdfError::new(ErrorCode::FileNotReadable, what));
     }
     File::open(&input.path).map_err(|error| PdfError::reading(&error))
 }
