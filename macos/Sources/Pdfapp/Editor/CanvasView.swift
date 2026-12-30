@@ -353,17 +353,28 @@ final class CanvasView: NSView {
         switch answer {
         case .ignored: return false
         case .done: break
-        case .copy: workspace.edit { ObjectClipboard.copy($0) }
-        case .cut:
-            workspace.edit {
-                ObjectClipboard.copy($0)
-                $0.cut()
+        case .copy:
+            let isCopied = workspace.edit { canvas in
+                canvas.isWriting() ? ObjectClipboard.copy(canvas.copyText()) : ObjectClipboard.copy(canvas.copy())
             }
+            if !isCopied { tellNotCopied() }
+        case .cut:
+            // Taken away only when it is in the clipboard.
+            guard let cut = workspace.edit({ $0.beginCut() }) else { break }
+            guard cut.clip() != nil ? ObjectClipboard.copy(cut.clip()) : ObjectClipboard.copy(cut.text()) else {
+                tellNotCopied()
+                break
+            }
+            workspace.edit { _ = $0.finishCut(cut: cut) }
         case .paste:
-            workspace.edit { ObjectClipboard.paste(into: $0, at: at) }
+            var files: [URL] = []
+            workspace.edit { canvas in ObjectClipboard.paste(into: canvas, at: at) { found, _ in files = found } }
+            if !files.isEmpty { addImages(files, at: at) }
         }
         return true
     }
+
+    private func tellNotCopied() { workspace.onEditorEvent?(.tell(words: text("app.editor.cannot-copy"))) }
 
     // MARK: The Edit menu
 
@@ -455,16 +466,17 @@ enum ObjectClipboard {
         return board.availableType(from: types) != nil
     }
 
-    static func copy(_ canvas: Canvas) {
-        if canvas.isWriting() {
-            guard let text = canvas.copyText() else { return }
-            board.declareTypes([.string], owner: nil)
-            board.setString(text, forType: .string)
-            return
-        }
-        guard let clip = canvas.copy() else { return }
+    /// False when the clipboard did not take it. Nothing to copy is not a fault.
+    static func copy(_ text: String?) -> Bool {
+        guard let text else { return true }
+        board.declareTypes([.string], owner: nil)
+        return board.setString(text, forType: .string)
+    }
+
+    static func copy(_ clip: Clip?) -> Bool {
+        guard let clip else { return true }
         board.declareTypes([type, .string], owner: nil)
-        board.setString(clip.text(), forType: .string)
+        guard board.setString(clip.text(), forType: .string) else { return false }
         last = (board.changeCount, clip)
         // Its images are read from the disk.
         let change = board.changeCount
@@ -476,10 +488,11 @@ enum ObjectClipboard {
                 }
             }
         }
+        return true
     }
 
     /// What was copied here, then a picture, then a text. While a text is written there is only text.
-    static func paste(into canvas: Canvas, at: EditorPoint?) {
+    static func paste(into canvas: Canvas, at: EditorPoint?, add: ([URL], EditorPoint?) -> Void) {
         if canvas.isWriting() {
             if let text = board.string(forType: .string) { canvas.pasteText(text: text) }
         } else if let last, last.change == board.changeCount {
@@ -487,7 +500,7 @@ enum ObjectClipboard {
         } else if let bytes = board.data(forType: type) {
             canvas.pasteBytes(bytes: bytes, at: at)
         } else if !images.isEmpty {
-            canvas.addImages(paths: images.map(\.path), at: at)
+            add(images, at)
         } else if let bytes = CanvasView.picture(board) {
             canvas.addImageBytes(bytes: bytes, at: at)
         } else if let text = board.string(forType: .string) {

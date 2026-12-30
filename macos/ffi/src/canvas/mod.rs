@@ -421,6 +421,21 @@ impl Clip {
     }
 }
 
+/// What is being cut: objects, or a text.
+#[derive(uniffi::Object)]
+pub struct Cut(ed::Cut);
+
+#[uniffi::export]
+impl Cut {
+    pub fn clip(&self) -> Option<Arc<Clip>> {
+        self.0.clip().map(|clip| Arc::new(Clip(clip.clone())))
+    }
+
+    pub fn text(&self) -> Option<String> {
+        self.0.text().map(str::to_owned)
+    }
+}
+
 /// The type of the bytes of a [`Clip`] in the clipboard.
 #[uniffi::export]
 pub fn clip_type() -> String {
@@ -435,8 +450,16 @@ impl Canvas {
         clip.map(|clip| Arc::new(Clip(clip)))
     }
 
-    pub fn cut(&self) {
-        self.edit(Editor::cut);
+    /// What to put in the clipboard for a cut. Nothing is taken away until `finish_cut`.
+    pub fn begin_cut(&self) -> Option<Arc<Cut>> {
+        let cut = self.edit(Editor::begin_cut).flatten();
+        cut.map(|cut| Arc::new(Cut(cut)))
+    }
+
+    /// It is in the clipboard. False when there was nothing to take away.
+    pub fn finish_cut(&self, cut: Arc<Cut>) -> bool {
+        self.edit(|editor| editor.finish_cut(&cut.0))
+            .unwrap_or(false)
     }
 
     /// `at` is where the menu was opened. `None` for the keys.

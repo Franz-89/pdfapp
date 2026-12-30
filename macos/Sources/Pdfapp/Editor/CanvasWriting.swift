@@ -82,7 +82,10 @@ extension CanvasView: @preconcurrency NSTextInputClient {
     /// For the window with the letters to choose from, and for the accents of a key held down.
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let window, let span = EditorSpan(range), let first = canvas.textQuads(span: span).first else { return .zero }
-        actualRange?.pointee = range
+        // The rest is on other lines, and has rectangles of its own.
+        let line = canvas.textLines().map(\.range).last { $0.location <= range.location }
+        let there = line.map { NSIntersectionRange($0, range) } ?? range
+        actualRange?.pointee = there.length > 0 ? there : NSRange(location: range.location, length: 0)
         return window.convertToScreen(convert(first.bounds, to: nil))
     }
 
@@ -136,13 +139,16 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         } else if name == "selectAll:" {
             run(.selectAll)
         } else if let key = Self.pages[name] {
-            _ = pressed(key, EditorHeld(shift: false, primary: false, alt: false))
+            _ = pressed(key, EditorHeld(shift: name.hasSuffix(extending), primary: false, alt: false))
         }
         // The others, such as the one that changes the place of two letters, do nothing and make no noise.
     }
 
     private static let pages: [String: EditorKey] = [
         "scrollPageUp:": .pageUp, "pageUp:": .pageUp, "scrollPageDown:": .pageDown, "pageDown:": .pageDown,
+        "pageUpAndModifySelection:": .pageUp, "pageDownAndModifySelection:": .pageDown,
+        // What the keys Home and End are called: what they do in a text is a rule of the editor.
+        "scrollToBeginningOfDocument:": .home, "scrollToEndOfDocument:": .end,
     ]
 
     // MARK: Services

@@ -392,8 +392,7 @@ final class EditorTests: EditorTestCase {
     private func answer(_ key: String) throws {
         let sheet = try XCTUnwrap(controller.window?.attachedSheet, "no question")
         try XCTUnwrap(descendants(sheet.contentView, of: NSButton.self).first { $0.title == text(key) }).performClick(nil)
-        settle()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        settle { sheet !== self.controller.window?.attachedSheet }
     }
 
     func testClosingAsksOnce() throws {
@@ -555,8 +554,7 @@ final class EditorTests: EditorTestCase {
             table.selectRowIndexes([1], byExtendingSelection: false)
             controller.window?.makeFirstResponder(table)
             table.sendAction(table.action, to: table.target)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            XCTAssertTrue(controller.window?.firstResponder === canvas, "\(String(describing: controller.window?.firstResponder))")
+            settle { self.controller.window?.firstResponder === self.canvas }
         }
         let before = objects[0].place.left
         try press(.rightArrow)
@@ -669,9 +667,7 @@ final class EditorTests: EditorTestCase {
         let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
         _ = try writeWidth("4")
         split.toggleInspector(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertTrue(split.splitViewItems[1].isCollapsed)
-        XCTAssertTrue(controller.window?.firstResponder === canvas)
+        settle { split.splitViewItems[1].isCollapsed && self.controller.window?.firstResponder === self.canvas }
         XCTAssertEqual(try width(), 4)
     }
 
@@ -685,13 +681,25 @@ final class EditorTests: EditorTestCase {
         XCTAssertTrue(objects[0].isSelected)
     }
 
+    /// As its button does, until the panel no longer moves.
+    private func toggle(_ split: NSSplitViewController) {
+        let wasHidden = split.splitViewItems[1].isCollapsed
+        split.toggleInspector(nil)
+        var (last, times) = (CGFloat.nan, 0)
+        settle {
+            let now = split.splitViewItems[0].viewController.view.frame.width
+            times = now == last ? times + 1 : 0
+            last = now
+            return split.splitViewItems[1].isCollapsed != wasHidden && times > 20
+        }
+    }
+
     func testThePanelOpensWhileSomethingIsTold() throws {
         try open(try contract(), size: NSSize(width: 720, height: 540))
         let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
         XCTAssertTrue(split.splitViewItems[1].isCollapsed)
         controller.editor.tell(text("app.editor.covered"))
-        split.toggleInspector(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        toggle(split)
         XCTAssertFalse(split.splitViewItems[1].isCollapsed)
         XCTAssertEqual(controller.window?.frame.width, 720)
     }
@@ -812,12 +820,10 @@ final class EditorTests: EditorTestCase {
             }
             for _ in 0..<2 {
                 // As its button does, with the movement.
-                split.toggleInspector(nil)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+                toggle(split)
                 XCTAssertEqual(controller.window?.frame.width, width, "with the button")
             }
-            split.toggleInspector(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            toggle(split)
             show(controller)
             XCTAssertEqual(controller.window?.frame.width, width, "nor when the panel goes")
             controller.editor.tell(text("app.editor.covered"))
