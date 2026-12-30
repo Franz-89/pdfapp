@@ -15,6 +15,14 @@ pub struct Image {
     pixels: Vec<u8>,
 }
 
+/// How different two pictures of the same thing can be, in levels of 256.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub flat: i32,
+    pub edge: i32,
+    pub around: i32,
+}
+
 impl Image {
     pub fn draw(width: i32, height: i32, draw: impl FnOnce(HDC, HDC)) -> Image {
         let mut pixels = vec![0u8; (width * height * 4) as usize];
@@ -115,36 +123,51 @@ impl Image {
         near.all(|(near_x, near_y)| far(self.at(near_x, near_y), self.at(x, y)) == 0)
     }
 
-    /// The pixels that are not the same in two pictures of a page. Where both have only one colour
-    /// around, it can be `flat` levels away. At an edge, which each program makes soft in its own way, a
-    /// colour can be so far, `tolerance`, from those that the other picture has beside it: an edge can be
-    /// one pixel away, and not two.
-    pub fn different_from(&self, other: &Image, flat: i32, tolerance: i32) -> Vec<(i32, i32)> {
+    /// The colours of a pixel and of those that touch it.
+    fn near(&self, x: i32, y: i32) -> Vec<[i32; 3]> {
+        let all = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)));
+        let near = all.filter(|(x, y)| (0..self.width).contains(x) && (0..self.height).contains(y));
+        let colors = near.map(|(x, y)| self.at(x, y));
+        colors
+            .map(|color| [color.red, color.green, color.blue].map(i32::from))
+            .collect()
+    }
+
+    /// The pixels that are not the same in two pictures of a page.
+    ///
+    /// Where both have only one colour around, it can be `flat` levels away. At an edge, which each
+    /// program makes soft in its own way, a colour can be so far, `edge`, from those that the other
+    /// picture has beside it: an edge can be one pixel away, and not two. The lines of small letters are
+    /// thinner than a pixel, and one program spreads on two what the other has on one: then it is all that
+    /// is around that must be the same, on average, within `around` levels.
+    pub fn different_from(&self, other: &Image, limits: Limits) -> Vec<(i32, i32)> {
         assert_eq!((self.width, self.height), (other.width, other.height));
-        let is_alike = |one: &Image, two: &Image, x: i32, y: i32| {
-            let parts = |color: Color| [color.red, color.green, color.blue].map(i32::from);
-            let near = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)));
-            let near =
-                near.filter(|(x, y)| (0..one.width).contains(x) && (0..one.height).contains(y));
-            let near: Vec<[i32; 3]> = near.map(|(x, y)| parts(two.at(x, y))).collect();
-            let color = parts(one.at(x, y));
+        let is_in_range = |color: [i32; 3], near: &[[i32; 3]]| {
             (0..3).all(|part| {
                 let values = near.iter().map(|color| color[part]);
                 let (least, most) = (values.clone().min(), values.max());
-                least.is_some_and(|least| color[part] >= least - tolerance)
-                    && most.is_some_and(|most| color[part] <= most + tolerance)
+                least.is_some_and(|least| color[part] >= least - limits.edge)
+                    && most.is_some_and(|most| color[part] <= most + limits.edge)
             })
+        };
+        let average = |near: &[[i32; 3]], part: usize| {
+            near.iter().map(|color| color[part]).sum::<i32>() / near.len() as i32
         };
         let all = (0..self.height).flat_map(|y| (0..self.width).map(move |x| (x, y)));
         all.filter(|&(x, y)| {
-            let distance = far(self.at(x, y), other.at(x, y));
-            if distance <= flat {
-                false
-            } else if self.is_flat(x, y) && other.is_flat(x, y) {
-                true
-            } else {
-                !(is_alike(self, other, x, y) && is_alike(other, self, x, y))
+            if far(self.at(x, y), other.at(x, y)) <= limits.flat {
+                return false;
             }
+            if self.is_flat(x, y) && other.is_flat(x, y) {
+                return true;
+            }
+            let (ours, theirs) = (self.near(x, y), other.near(x, y));
+            let parts = |color: Color| [color.red, color.green, color.blue].map(i32::from);
+            let is_alike = is_in_range(parts(self.at(x, y)), &theirs)
+                && is_in_range(parts(other.at(x, y)), &ours);
+            let is_as_much = (0..3)
+                .all(|part| (average(&ours, part) - average(&theirs, part)).abs() <= limits.around);
+            !is_alike && !is_as_much
         })
         .collect()
     }

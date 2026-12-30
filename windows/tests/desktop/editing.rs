@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::found::Found;
 use crate::harness::{App, Desktop, wait, worker};
-use crate::image::Image;
+use crate::image::{Image, Limits};
 use crate::input::{HeldButton, HeldKey, key, move_to, send};
 use crate::outside::drop_files;
 use crate::samples::{Folder, lease, photo};
@@ -185,11 +185,13 @@ fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
     Image::of(&bitmap)
 }
 
-/// How far a colour can be where there is only one, in levels of 256: what is lost in rounding.
-const FLAT: i32 = 2;
-/// The same at an edge, from those that are beside it. The thin lines of small letters are up to 64
-/// levels darker in one of the two drawings.
-const EDGE: i32 = 80;
+/// What is lost in rounding, and what two programs that draw the same make different. The mistakes made
+/// on purpose are far over them.
+const LIMITS: Limits = Limits {
+    flat: 2,
+    edge: 40,
+    around: 48,
+};
 
 /// The page in the window is the saved one, at two sizes. Then it is drawn wrong in all the ways
 /// that a person would mind, and each time that is noticed: or the comparison would be worth
@@ -201,7 +203,7 @@ pub fn check_saved(app: &App, saved: &Path, name: &str) {
         let drawn = page_by_engine(&engine, saved, &seen);
         seen.save(&format!("same-{name}-{what}-seen"));
         drawn.save(&format!("same-{name}-{what}-saved"));
-        seen.different_from(&drawn, FLAT, EDGE)
+        seen.different_from(&drawn, LIMITS)
     };
     for (key, zoom) in [(VK_ADD, "larger"), (ZERO, "whole")] {
         app.press_with(&CTRL, key);

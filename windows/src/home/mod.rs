@@ -634,6 +634,9 @@ impl App for Home {
         };
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
         self.calls_to = None;
+        if is_an_act(&event) {
+            self.use_typed_number(true);
+        }
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
             ref toggled if Home::is_of_signature(toggled) => self.sign_pressed("dialog.remember"),
@@ -748,6 +751,7 @@ impl App for Home {
     }
 
     fn close(&mut self) -> bool {
+        self.use_typed_number(true);
         if self.desk.must_ask_to_close() {
             self.dialog = Some(Dialog::Stop);
         } else {
@@ -759,6 +763,7 @@ impl App for Home {
     }
 
     fn ending(&mut self) -> Ending {
+        self.use_typed_number(true);
         if self.desk.has_unsaved_edits() {
             // As when the person closes the window: the desk asks.
             self.leave();
@@ -786,6 +791,27 @@ impl App for Home {
             Home::flush(&self.preferences);
         }
         self.can_leave
+    }
+}
+
+/// Whether the person has gone on to something else. What was being written in a field, with the
+/// keyboard still there, counts before it: or it would be seen and not saved. Escape gives it up.
+fn is_an_act(event: &Event) -> bool {
+    match event {
+        Event::Pressing(shortcut) => shortcut.key != ShortcutKey::Escape,
+        Event::Board(hand) => !hand.is_passing(),
+        Event::Pressed(_)
+        | Event::Toggled(_)
+        | Event::Selected(_)
+        | Event::Chosen(..)
+        | Event::Opened(_)
+        | Event::MenuAsked(..)
+        | Event::MenuPicked(_)
+        | Event::Dropped(..)
+        | Event::DroppedAt(..)
+        | Event::Pasted(_)
+        | Event::Handed(_) => true,
+        _ => false,
     }
 }
 
