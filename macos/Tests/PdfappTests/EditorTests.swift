@@ -139,7 +139,7 @@ final class EditorTests: EditorTestCase {
     func testTheWheel() throws {
         try open(try contract())
         try wheel(0, -200)
-        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).scroll.y, 50)
+        settle { self.canvas.frameShown!.scroll.y > 50 }
         let before = try XCTUnwrap(canvas.frameShown).zoom
         try wheel(0, 60, .maskCommand)
         XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).zoom, before)
@@ -524,6 +524,8 @@ final class EditorTests: EditorTestCase {
         try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
         XCTAssertTrue(menuBar(#selector(NSText.copy(_:))))
         controller.window?.makeFirstResponder(table)
+        NSApp.postEvent(try mouse(.leftMouseUp, .zero), atStart: true)
+        _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
         table.selectRowIndexes([3], byExtendingSelection: false)
         XCTAssertTrue(controller.window?.firstResponder === canvas, "a click there gives the keys back to the pages")
         XCTAssertTrue(menuBar(#selector(NSText.paste(_:))))
@@ -586,6 +588,9 @@ final class EditorTests: EditorTestCase {
 
     func testARightClickShowsNothingDuringTheTests() throws {
         try open(try contract())
+        Unseen.menu = nil
+        // `rightMouseDown` of AppKit would wait here until something is chosen.
+        try XCTSkipUnless(Unseen.isOn, "PDFAPP_SEEN is set")
         canvas.rightMouseDown(with: try mouse(.rightMouseDown, try place(0, 300, 300)))
         XCTAssertNotNil(Unseen.menu)
         XCTAssertEqual(Self.inSight(), [])
@@ -653,6 +658,19 @@ final class EditorTests: EditorTestCase {
             for button in descendants(strip, of: NSButton.self) {
                 XCTAssertTrue(strip.bounds.contains(button.convert(button.bounds, to: strip)), button.title)
             }
+            for _ in 0..<2 {
+                // As its button does, with the movement.
+                split.toggleInspector(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+                XCTAssertEqual(controller.window?.frame.width, width, "with the button")
+            }
+            split.toggleInspector(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            show(controller)
+            XCTAssertEqual(controller.window?.frame.width, width, "nor when the panel goes")
+            controller.editor.tell(text("app.editor.covered"))
+            show(controller)
+            XCTAssertEqual(controller.window?.frame.width, width, "nor for a message")
             controller.window?.orderOut(nil)
         }
     }
@@ -691,16 +709,15 @@ final class EditorTests: EditorTestCase {
     }
 
     func testAShortcutDuringAFlickDoesNotZoom() throws {
-        try open(try contract())
-        let zoom = try XCTUnwrap(canvas.frameShown).zoom
         let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0))
         event.flags = .maskCommand
+        XCTAssertTrue(CanvasView.isZoom(try XCTUnwrap(NSEvent(cgEvent: event))))
         // The hand has left, and the pages go on by themselves.
         event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2)
         let thrown = try XCTUnwrap(NSEvent(cgEvent: event))
         XCTAssertFalse(thrown.momentumPhase.isEmpty)
-        canvas.scrollWheel(with: thrown)
-        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).zoom, zoom)
+        // Not through the view: a window that is on no screen cannot go on by itself.
+        XCTAssertFalse(CanvasView.isZoom(thrown))
     }
 
     func testLeavingTheEditorGivesTheMemoryBack() throws {

@@ -20,6 +20,12 @@ class EditorTestCase: DeskTestCase {
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
+        // A key must not stay as the event going on: other tests, and AppKit, would believe that one is pressed.
+        let nothing = NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            subtype: 0, data1: 0, data2: 0)
+        nothing.map { NSApp.postEvent($0, atStart: true) }
+        _ = NSApp.nextEvent(matching: .applicationDefined, until: Date(), inMode: .default, dequeue: true)
         try await super.tearDown()
     }
 

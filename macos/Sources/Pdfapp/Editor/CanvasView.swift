@@ -161,9 +161,13 @@ final class CanvasView: NSView {
         workspace.edit { $0.smartZoom(at: at) }
     }
 
+    /// What a hand threw goes on by itself: a ⌘ pressed meanwhile is for a shortcut.
+    static func isZoom(_ event: NSEvent) -> Bool {
+        event.modifierFlags.contains(.command) && event.momentumPhase.isEmpty
+    }
+
     override func scrollWheel(with event: NSEvent) {
-        // What a hand threw goes on by itself: a ⌘ pressed meanwhile is for a shortcut.
-        guard event.modifierFlags.contains(.command), event.momentumPhase.isEmpty else {
+        guard Self.isZoom(event) else {
             // A page as wide as the window has no bar below: the editor says when a hand really wants to go sideways.
             let (x, y) = (event.scrollingDeltaX, event.scrollingDeltaY)
             if frameShown?.isFitted == true, abs(x) > abs(y) { return workspace.edit { $0.scrollBy(x: -x, y: -y) } }

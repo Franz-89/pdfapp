@@ -55,6 +55,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         right.minimumThickness = PanelController.width
         right.maximumThickness = PanelController.width
         right.canCollapse = false
+        // The room comes from the pages, and the window stays as large as the person made it.
+        right.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         left.titlebarSeparatorStyle = .none
         right.titlebarSeparatorStyle = .none
         split.addSplitViewItem(left)

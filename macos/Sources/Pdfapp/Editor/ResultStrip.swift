@@ -112,7 +112,7 @@ final class ResultStrip: NSView {
             whole.addFullWidth(row)
         }
         // Words are shortened before the window has to grow.
-        whole.setClippingResistancePriority(.init(499), for: .horizontal)
+        for stack in [whole, row, buttons] { stack.setClippingResistancePriority(.init(499), for: .horizontal) }
         whole.fill(self, insets: NSEdgeInsets(top: 9, left: 16, bottom: 10, right: 10))
         window?.recalculateKeyViewLoop()
     }
