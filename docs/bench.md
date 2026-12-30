@@ -32,6 +32,7 @@ The command builds itself and the worker in release, then makes its documents in
 `target/bench/v1/` the first time (about 120 MB, the same on every run):
 
 - 100 pages of text, one in five with a photo;
+- the same kind of text, 1,000 pages of it;
 - 100 A4 pages of colour scans at 300 dpi, about 1.1 MB each;
 - the same scans split into 10 files of 10 pages.
 
@@ -42,6 +43,9 @@ other heavy programs first.
 
 - **First page:** from starting the engine (so from starting a new worker process) to having the
   pixels of page 1, drawn 1600 pixels high, of the 100 page text document.
+- **Area at 800%:** from starting the engine to having 2,000 × 1,400 pixels of page 1 at 800%, as
+  an editor zoomed in asks for them; of the 100 page document and of the 1,000 page one. **Another
+  area** is the screen to the right of it, asked next of the same engine.
 - **Merge** and **compress:** from submitting the job to a new engine until it finishes, which
   includes starting the workers and writing the result on disk. Compress uses the recommended
   level. Merge copies the pages as they are, without recompressing.
@@ -101,6 +105,38 @@ itself: looking whether a file is a folder, which can wait for a disk, is now do
 
 The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold
 disk. For Windows and Linux there are only the measures of their apps below, on virtual machines.
+
+### Areas of a page
+
+2026-12-30, same computer, `cargo xtask bench --runs 9` (load average 6 to 10).
+
+| Action | Median | Range | Target | |
+|---|---|---|---|---|
+| Area of 2,000 × 1,400 pixels at 800%, with worker start, 100 pages | 41 ms | 41–42 ms | under 200 ms | met |
+| The same in a document of 1,000 pages | 48 ms | 46–96 ms | under 200 ms | met |
+| Another area of the same page | 18 ms | 18 ms | under 200 ms | met |
+
+The same day, with a temporary tool that is not in the repository, on made documents of scans
+(one JPEG for each A4 page), load average about 8:
+
+| Action | Median |
+|---|---|
+| 600 dpi scan, 5 MB: 1,190 × 1,400 pixels at 200%, with worker start | 86 ms |
+| The same, 17 MB JPEG | 106 ms |
+| 600 dpi scan, 5 MB: the whole page, 4,000 pixels high | 227 ms |
+| Scroll step of 4 px with 1, 2 or 3 pages on the screen: text, 300 and 600 dpi scans | 0.7–1.6 ms |
+
+Memory of the workers, their footprints added up, while looking through whole pages at 200%, three
+in view, three requests at a time (same tool, same day):
+
+| Documents | Highest | 15 s after the last request |
+|---|---|---|
+| Text, 300 pages | 452 MB | 0 |
+| Scans at 300 dpi, 150 pages | 507 MB | 0 |
+| Scans at 600 dpi, 60 pages | 465 MB | 0 |
+| Two documents of 1,000 scans | 642 MB | 0 |
+
+Windows and Linux were not measured.
 
 ### The Windows app
 
