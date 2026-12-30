@@ -133,7 +133,6 @@ pub struct Desk {
     /// The app has where to show it.
     offers_editor: bool,
     editor: Option<Editor>,
-    next_editor: u64,
     /// The colours and the signature of the document edited last, for the next one.
     styles: Styles,
     signature: Option<Clip>,
@@ -227,7 +226,6 @@ impl Desk {
             previews: Previews::default(),
             offers_editor: false,
             editor: None,
-            next_editor: 0,
             styles: Styles::default(),
             signature: None,
             has_looked_for_signature: false,

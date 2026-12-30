@@ -353,6 +353,7 @@ impl Editor {
     pub(super) fn with_typing<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
         let answer = self.typing_does(work)?;
         self.reveal_caret();
+        self.go_on_cutting();
         Some(answer)
     }
 

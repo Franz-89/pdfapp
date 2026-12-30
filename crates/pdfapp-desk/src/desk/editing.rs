@@ -1,6 +1,8 @@
 //! The document open in the editor of the pages: when it opens, how the engine is asked for what
 //! it needs, and how it is saved.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 
 use super::{Desk, Stage};
@@ -131,8 +133,9 @@ impl Desk {
                 }
             }
         } else {
-            self.next_editor += 1;
-            let number = self.next_editor;
+            // Of all the windows: what is cut in one means nothing in another.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
             let mut editor = Editor::new(self.lang, file, number, version, stamp, &document.pages);
             editor.dress(self.styles.clone());
             if let Some(signature) = self.signature.clone() {
