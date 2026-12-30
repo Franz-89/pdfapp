@@ -123,6 +123,9 @@ pixels for a point.
 | Sharp after a change of the zoom | 106 ms (95–116) | 140 ms (137–141) | under 200 ms |
 | A frame through the bridge to Swift | 0.03 ms | 0.10 ms | |
 
+In 8 more runs with other builds going on (load average 8 to 14) one frame, while scrolling, took 43 ms; the longest of
+the others was 24.7 ms.
+
 The start of the app is the same: 175 ms with the editor and 173 ms without, 25 launches of each in turn, out of sight.
 
 The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold

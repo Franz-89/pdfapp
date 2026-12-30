@@ -133,7 +133,10 @@ final class EditorPixelTests: EditorTestCase {
 
     /// Large enough for a whole page in the largest size.
     private func openLarge(_ name: String) throws {
-        try open(try contract("\(name).pdf"), size: NSSize(width: 2400, height: 1960))
+        // On a screen with one pixel for a point, as those of GitHub's machines, it takes twice as many points.
+        let points = 2 / (NSScreen.main?.backingScaleFactor ?? 2)
+        try open(
+            try contract("\(name).pdf"), size: NSSize(width: 1754 * points + 640, height: 1754 * points + 200))
     }
 
     private func compare(_ name: String, page: UInt32, line: UInt = #line, _ edit: () throws -> Void) throws {
