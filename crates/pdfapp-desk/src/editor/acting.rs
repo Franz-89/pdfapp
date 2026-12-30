@@ -321,6 +321,24 @@ impl Editor {
         )
     }
 
+    /// One finger tapped twice at a point of the window. With the tool that selects, where there is
+    /// nothing, it is a [`Editor::smart_zoom`], and this says true. Everywhere else two taps mean
+    /// something else, such as going inside a text or drawing two quick lines: then nothing is done,
+    /// this says false, and the second tap is a press like the others.
+    ///
+    /// To ask when the second tap comes, before giving it to [`Editor::press`].
+    pub fn double_tap(&mut self, at: Point) -> bool {
+        let is_free = self.tool == Tool::Select
+            && self.writing.is_none()
+            && !self.action.is_going_on()
+            && at.is_finite();
+        if !is_free || self.cursor(at) != Cursor::Arrow {
+            return false;
+        }
+        self.smart_zoom(at);
+        true
+    }
+
     /// The pointer moved, pressed or not.
     pub fn moved(&mut self, pointer: Pointer) {
         if !pointer.at.is_finite() || !self.action.is_going_on() {
