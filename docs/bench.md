@@ -3,6 +3,22 @@
 The design sets speed targets on an Apple M4 Pro. This page says how to measure them and what was
 measured. Nothing here is estimated: a target that cannot be measured yet says so.
 
+## The three apps side by side
+
+Taken on 2026-12-28 on very different machines: **do not compare the columns as if they were one
+computer**. Only the Mac is a real computer with a graphics card. The details are further down.
+
+| | Mac app | Windows app | Linux app | Target |
+|---|---|---|---|---|
+| Machine | Apple M4 Pro, macOS 27.3 | GitHub's **virtual** machines, **no graphics card**: x64 (Windows Server 2025) and ARM64 (Windows 11) | **Virtual machine, no graphics card**: Fedora 45 ARM64, 4 processors, 4 GB, on the M4 Pro | |
+| Start to usable window | about 190 ms | x64 94–105 ms, ARM64 59–68 ms | 280 ms | under 300 ms |
+| First page of a 100 page PDF | 26 ms (engine alone, no window) | x64 66–70 ms, ARM64 93–110 ms | x64 65 ms, ARM64 51 ms (GitHub's machines) | under 200 ms |
+| Scrolling 1,000 pages, time of a frame | not measured | x64 2.0 ms middle, 3.2 ms 99%, longest 6.6 ms; ARM64 3.5, 4.5, 8.1 ms | 13.3 ms middle, 14.0 ms 99% at 1600 × 1000; 101 ms middle on a 4K screen at 200%, whole screen | no frame over 33 ms |
+| Memory, app and workers | not measured | x64 38 MB empty, 85 MB with 300 PDFs; ARM64 43 and 90 MB | 229 MB empty, 282–328 MB with 300 PDFs | none set |
+
+The Linux time between frames is that of the screen (75 Hz) when nothing is late; the Windows
+figures are those of the app's own measure, `PDFAPP_MEASURE_PAGES=1`.
+
 ## Running them
 
 ```sh
@@ -29,12 +45,14 @@ other heavy programs first.
 - **Merge** and **compress:** from submitting the job to a new engine until it finishes, which
   includes starting the workers and writing the result on disk. Compress uses the recommended
   level. Merge copies the pages as they are, without recompressing.
-- **Start to usable window:** measured by the Mac app itself, not by `cargo xtask bench`: started
+- **Start to usable window:** measured by each app itself, not by `cargo xtask bench`: started
   with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits.
 
 The file cache of the system is warm: the documents are not read from a cold disk.
 
 ## Results
+
+### The engine and the Mac app
 
 2026-12-28, Apple M4 Pro (14 cores, 24 GB), macOS 27.3, two series of
 `cargo xtask bench --runs 9`, one after the other. The computer was also busy with other builds
@@ -50,8 +68,37 @@ and a virtual machine (load average 3.6 to 7.4).
 The Mac app opens in about 190 ms (median of 20 launches). The first launch after a build takes
 500 to 780 ms and misses the target.
 
-Nothing was measured on Windows or an Intel Mac, or with the documents on a cold disk. For Linux
-there are only the measures of the app below, on a virtual machine.
+The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold
+disk. For Windows and Linux there are only the measures of their apps below, on virtual machines.
+
+### The Windows app
+
+2026-12-28, on the virtual machines that GitHub gives to CI, **without a graphics card**: Windows
+Server 2025 for x64 and Windows 11 for ARM64. They are not all equally fast, so the numbers say
+little about a real computer. Release builds.
+
+| Measure | x64 | ARM64 |
+|---|---|---|
+| Start to the first drawing | 94–105 ms | 59–68 ms |
+| Scrolling 1,000 pages in 30 s: a frame, middle | 2.0 ms | 3.5 ms |
+| 99% of the frames within | 3.2 ms | 4.5 ms |
+| Longest frame | 6.6 ms | 8.1 ms |
+| Frames over 33 ms | 0 of 14,551 | 0 of 8,562 |
+
+In other runs of the same code the middle frame took 2.7 to 4.1 ms on x64 and 3.6 to 5.3 ms on
+ARM64, and the longest one 22.7 ms. Selecting or turning all of the thousand pages took 3 to 7 ms.
+
+The first page is timed from when the file is given to a window that is open and idle until its page 1
+has been painted (`PDFAPP_MEASURE_FIRST_PAGE`, see [CONTRIBUTING.md](../CONTRIBUTING.md)). It starts a
+worker the first time. Two runs each; the documents were already in the file cache.
+
+| Measure | x64 | ARM64 |
+|---|---|---|
+| First page of a 100 page PDF, the first time | 70 and 66 ms | 110 and 93 ms |
+| The four times after | 28–68 ms | 84–86 ms |
+| Memory with an empty desk | 38 MB | 43 MB |
+| With one PDF of 100 pages: app + workers | 41 + 11 MB | 45 + 13 MB |
+| With 300 PDFs of 2 pages: app + workers | 52 + 33 MB | 56 + 34 MB |
 
 ### The Linux app
 
@@ -86,7 +133,19 @@ At 200% on the whole screen it is not smooth: drawing eight million pixels witho
 takes most of the time. Moving a thousand pages took 3 to 19 ms, and they were on screen within
 80 ms.
 
-### Compress
+The first page and the memory were also measured on GitHub's virtual machines, on a screen without a
+monitor (X11) and with GTK drawing by the processor. This memory is not comparable with that of the
+desktop above, where GTK draws in another way.
+
+| Measure | x64 | ARM64 |
+|---|---|---|
+| First page of a 100 page PDF, the first time | 65 ms | 51 ms |
+| The four times after | 62–65 ms | 48–63 ms |
+| Memory with an empty desk | 108 MB | 130 MB |
+| With one PDF of 100 pages: app + workers | 113 + 11 MB | 136 + 12 MB |
+| With 300 PDFs of 2 pages: app + workers | 123 + 34 MB | 141 + 35 MB |
+
+### Compression levels
 
 2026-12-28, same computer, with a load average of about 9 from other programs: `cargo xtask bench
 --runs 7`, then three runs of the command line in release on the same 100 scans (109 MB) for each

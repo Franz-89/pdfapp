@@ -1,14 +1,13 @@
 # pdfapp
 
 Tools for PDF files that work entirely on your own computer: merge, split, compress, protect and
-more, like the websites that do these jobs, without giving your documents to anybody.
+more. They do the jobs of the websites made for this, without giving your documents to anybody.
 
-The name "pdfapp" is provisional and will change before the first release.
+There is an app for the Mac, one for Windows, one for Linux, and a command line for all three. The
+name "pdfapp" is provisional and will change before the first release.
 
-**Status: in development.** There are no releases yet: to use it you build it yourself. All the
-tools below work from the command line on macOS, Windows and Linux. There is also a native app for
-the Mac. Windows and Linux have only the command line and the shared core for now; their apps come
-later.
+**Status: in development. There is no public release yet.** To try it you build it yourself, or
+take a package made by the automatic checks on GitHub: see [Get it](#get-it).
 
 ## The tools
 
@@ -26,6 +25,12 @@ later.
 | `unlock` | Removes the password and the restrictions, if you know the password |
 | `repair` | Recovers what it can from a damaged PDF |
 
+In the three apps you drop files on the window, choose a tool and set its options. For Organize,
+Extract, Rotate and Split you see the pages one by one, and use the mouse or the keyboard. In
+Organize you move, turn, copy and delete them; in the other three you choose pages, or where to
+cut. You can undo. The apps speak English and Italian, and follow the light or
+dark look of the system.
+
 ## Privacy
 
 The programs open no network connection: no uploads, no accounts, no telemetry, no update checks.
@@ -35,65 +40,136 @@ Originals are never changed or overwritten. A result is a new file next to the o
 `document-rotated.pdf`, or in the folder you choose. Passwords are never taken as arguments and
 are not stored.
 
-## The command line
+## Get it
 
-The program is `pdfapp`. It does all the tools above, on macOS, Windows and Linux, from a terminal
-or from a script.
+There is nothing to download from a releases page yet. There are two ways.
 
-### Install it
+- **A package from GitHub.** The automatic checks make the packages. Open a finished run under
+  "Actions" and take the file under "Artifacts". You need to be signed in to GitHub, and the files
+  are kept for 7 days, so there may be none at a given moment.
+- **Build it yourself.** You need [Rust](https://rustup.rs/), a C++ compiler (the Xcode command
+  line tools, the Visual Studio Build Tools or GCC) and Python 3. The Rust version is pinned in
+  `rust-toolchain.toml`. The commands below run in the folder of the repository.
 
-**With the Mac app.** Move the app to Applications, open it and choose **Install Command Line
-Tool…** in the app menu. It makes `/usr/local/bin/pdfapp` point to the program inside the app. When
-only an administrator can write there, it shows the command to copy and run in Terminal: the app
-never asks for your password. The same menu item removes it. It does not touch a `pdfapp` that
-something else put there.
+| System | Run to look in | Artifact |
+|---|---|---|
+| Mac | CI | `mac-app` |
+| Windows | Windows packages | `windows-x64` or `windows-arm64` |
+| Linux | Flatpak | `flatpak-x86_64` or `flatpak-aarch64` |
+| Command line alone | Command line archives | `cli-<system>-<processor>` |
 
-**With the Windows installer** (`…-setup.exe`, for Windows 10 22H2 and 11). Take the one of your
-processor: in Settings, "System", "About", "System type" says whether it is "x64-based" (take `x64`)
-or "ARM-based" (take `arm64`). It installs the app and the command line for you only, without an
-administrator, and adds `pdfapp` to your `PATH` (you can untick this): open a new terminal to use
-it. The app is offered in "Open with" for PDF, JPG and PNG files, without changing your default
-programs. Uninstall from Settings, "Installed apps"; your settings are kept unless you ask to delete
-them.
+The programs are not signed with a paid certificate, so your system may warn you about them.
 
-**With the Windows zip**, without installing: unpack it anywhere and run `pdfapp-desktop.exe`; the
-command line is `bin\pdfapp.exe`. Keep the files together. Settings are kept in the same place as
-with the installer.
+### Mac
 
-There are no releases yet: both are made by the "Windows packages" workflow, or by
-`cargo xtask windows-package` on Windows (it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php);
-the result is in `target/dist`). The programs are not signed with a paid certificate, so Windows
-SmartScreen may warn you that it "protected your PC": it does not know the publisher. If you trust
-where the file comes from, choose "More info", then "Run anyway".
+For macOS 14 or later, Apple Silicon and Intel. The artifact holds a `.dmg`: open it and move the
+app to Applications. To build it instead (this needs Xcode):
+
+```sh
+macos/build.sh              # both processors, the .dmg is in macos/build
+```
+
+The app is not notarized by Apple: the first time, macOS blocks it. Allow it in System Settings,
+"Privacy & Security", with "Open Anyway".
+
+### Windows
+
+For Windows 10 22H2 and Windows 11. Take the package of your processor: in Settings, "System",
+"About", "System type" says whether it is "x64-based" (take `x64`) or "ARM-based" (take `arm64`).
+
+- **Installer** (`…-setup.exe`). It installs the app and the command line for you only, without an
+  administrator. The app is offered in "Open with" for PDF, JPG and PNG files, without changing
+  your default programs. Uninstall from Settings, "Installed apps"; your settings are kept unless
+  you ask to delete them.
+- **Zip.** Unpack it anywhere and run `pdfapp-desktop.exe`. Keep the files together. Settings are
+  kept in the same place as with the installer.
+
+To build both on Windows (this needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```sh
+cargo xtask windows-package     # the result is in target/dist
+```
+
+Windows SmartScreen may warn you that it "protected your PC": it does not know the publisher. If
+you trust where the file comes from, choose "More info", then "Run anyway".
 
 On Windows 11 with **Smart App Control** turned on, unsigned programs can be blocked with no "Run
 anyway": Microsoft says there is [no way to allow a single
 app](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
-The only way then is to turn Smart App Control off, in the Windows Security app, which lowers the
-protection of the whole computer: decide whether this is worth it to you.
+The only way then is to turn Smart App Control off, in the Windows Security app. That lowers the
+protection of the whole computer: decide whether it is worth it to you.
 
-**With the Flatpak** (the Linux app package, x86_64 and ARM64; CONTRIBUTING.md says how to get
-one). The command is in the package as `pdfapp-cli`, because `pdfapp` is the app. It takes paths
-from the folder it is started in and writes the results beside the originals. The alias, in
-`~/.bashrc`, gives it the usual name:
+### Linux
+
+The app is a **Flatpak**, a package that runs on most distributions, inside a sandbox (a closed
+space that sees only what it is allowed to). It is made for x86_64 and ARM64. With the file of the
+artifact:
 
 ```sh
-flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp compress file.pdf
-alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user pdfapp-x86_64.flatpak     # or pdfapp-aarch64.flatpak
+flatpak run io.github.franz_89.Pdfapp
 ```
 
-Its sandbox keeps a few folders to itself, such as `/dev/shm`, `/etc` and `/usr`: the command says
-that it cannot see a file there, and refuses to save there. `/tmp` is that of the system.
+It also downloads the GNOME runtime from Flathub, the libraries it runs on. To build and install it
+yourself instead (this needs `flatpak` and `flatpak-builder`, and the first command above):
 
-**With the archive of the command line alone**, `pdfapp-cli-<version>-<system>-<processor>`
-(`.tar.gz` for macOS and Linux, `.zip` for Windows). There are no releases to download yet: the
-archives are made by the "Command line archives" workflow, or by `cargo xtask cli-archive` on the
-system they are for. Unpack it where you like and keep its files together: the program needs the
-worker and PDFium beside it.
+```sh
+flatpak-builder --user --install --install-deps-from=flathub --force-clean \
+    .flatpak-builder/app linux/flatpak/io.github.franz_89.Pdfapp.yml
+```
 
-- **macOS** (Apple Silicon and Intel, macOS 14 or later): the programs are not notarized by Apple,
-  so macOS blocks them when they were downloaded. If you trust where the archive comes from, remove
-  the mark of the download, then link the program into a folder of your `PATH`:
+What the package may do, and why:
+
+| Permission | Why |
+|---|---|
+| Read and write your files, and `/tmp` and `/var/tmp` | A result is saved beside its original, wherever it is |
+| Show windows (Wayland or X11) and use the graphics card | To draw the app |
+| Ask the file manager to show a file | "Show in File Manager" |
+
+It has **no access to the network**.
+
+The sandbox keeps a few folders to itself, such as `/dev/shm`, `/etc` and `/usr`: the app and the
+command line say that they cannot see a file there, and refuse to save there.
+
+## The command line
+
+The program is `pdfapp`. It does all the tools above from a terminal or from a script.
+
+### Install it
+
+- **Mac, with the app.** Move the app to Applications, open it and choose **Install Command Line
+  Tool…** in the app menu. It makes `/usr/local/bin/pdfapp` point to the program inside the app.
+  When only an administrator can write there, it shows the command to copy and run in Terminal:
+  the app never asks for your password. The same menu item removes it. It does not touch a
+  `pdfapp` that something else put there.
+- **Windows, with the installer.** It adds `pdfapp` to your `PATH` (you can untick this): open a
+  new terminal to use it. With the zip, the program is `bin\pdfapp.exe`.
+- **Linux, with the Flatpak.** The command is in the package as `pdfapp-cli`, because `pdfapp` is
+  the app. This line in `~/.bashrc` gives it the usual name:
+
+  ```sh
+  alias pdfapp='flatpak run --command=pdfapp-cli io.github.franz_89.Pdfapp'
+  ```
+
+  Started in a folder that the sandbox does not have, such as `/var/log`, it runs in your home
+  folder instead, and takes relative paths from there.
+
+#### The command line alone
+
+For a server, or if you do not want the app, there is an archive
+`pdfapp-cli-<version>-<system>-<processor>` (`.tar.gz` for macOS and Linux, `.zip` for Windows).
+Take it from the artifacts above, or make it on the system it is for:
+
+```sh
+cargo xtask cli-archive         # the result is in target/dist
+```
+
+Unpack it where you like and keep its files together. Then:
+
+- **macOS** (Apple Silicon and Intel, macOS 14 or later). macOS blocks a downloaded program that is
+  not notarized. If you trust where the archive comes from, remove the mark of the download, then
+  link the program into a folder of your `PATH`:
 
   ```sh
   xattr -dr com.apple.quarantine pdfapp-cli-0.1.0-macos-universal
@@ -101,17 +177,16 @@ worker and PDFium beside it.
   sudo ln -s "$PWD/pdfapp-cli-0.1.0-macos-universal/pdfapp" /usr/local/bin/pdfapp
   ```
 
-- **Linux** (x86_64 and ARM, with glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and
-  newer). `~/.local/bin` must be in your `PATH`:
+- **Linux** (x86_64 and ARM64, glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and newer).
+  `~/.local/bin` must be in your `PATH`:
 
   ```sh
   mkdir -p ~/.local/bin
   ln -s "$PWD/pdfapp-cli-0.1.0-linux-x86_64/pdfapp" ~/.local/bin/pdfapp
   ```
 
-- **Windows** (x64 and ARM): add the unpacked folder to your `PATH`, in Settings, "Edit
-  environment variables for your account", `Path`, New. Then open a new terminal. Nothing else to
-  install.
+- **Windows** (x64 and ARM64). Add the unpacked folder to your `PATH`: in Settings, "Edit
+  environment variables for your account", `Path`, "New". Then open a new terminal.
 
 ### Use it
 
@@ -150,36 +225,9 @@ if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
 - The exit code is 0 when everything is done, 1 when at least one file failed, 2 for a mistake in
   the command, 130 when cancelled.
 
-## Build it
-
-You need [Rust](https://rustup.rs/) and a C++ compiler (the Xcode command line tools, the Visual
-Studio Build Tools or GCC). The Rust version is pinned in `rust-toolchain.toml`.
-
-```sh
-cargo xtask fetch-pdfium            # once: downloads PDFium, the library that draws pages
-cargo build --release --workspace
-cargo xtask cli-archive             # the archive for this system, in target/dist
-```
-
-The command line built this way is `target/release/pdfapp`. It needs `pdfapp-worker` beside it and
-finds PDFium in `vendor/pdfium`. The archive needs Python 3, for the licence texts.
-
-## The Mac app
-
-It needs macOS 14 or later, and Xcode and Python 3 to build it.
-
-```sh
-macos/build.sh              # Apple Silicon and Intel, with the .dmg, in macos/build
-macos/build.sh debug        # only for this Mac, quicker
-```
-
-Drop files on the window, choose a tool, set its options. Pages are chosen, moved, rotated and
-deleted on a grid of previews, with undo. It speaks English and Italian.
-
-The app is not notarized by Apple: the first time, macOS asks you to allow it in System Settings,
-Privacy & Security, with "Open Anyway".
-
 ## Known limits
+
+Of the tools:
 
 - **No Office files** (Word, Excel, PowerPoint), no OCR, and no editing of the text or images of a
   page yet.
@@ -198,37 +246,79 @@ Privacy & Security, with "Open Anyway".
 - **Merge** of protected files gives a file without a password unless you set a new one. In
   `organize`, two files with different passwords give a result with the first one's, without a
   notice.
-- **Extracting images** skips pictures written inside a page's drawing instructions. HEIC photos
-  are accepted by the Mac app, not by the command line.
-- **Not tried** on a real Intel Mac or on macOS 14. On Windows only the automatic tests have run.
-  With ARM processors they cover the command line, not every tool.
-- **On Linux** the app was tried by hand on one desktop, GNOME 51 on Wayland (Fedora 45, ARM64), in
-  a virtual machine: with the mouse, with the keyboard alone, and reading what the Orca screen
-  reader would say. Not tried: a real computer with its graphics card, a touch screen, two screens,
-  other desktops such as KDE, and other distributions.
+- **Extracting images** skips pictures written inside a page's drawing instructions.
+- **HEIC photos** are accepted by the Mac app only.
+
+Of the apps:
+
+- **Windows:** results cannot be dragged out of the window. A file that arrives while a job is
+  running is added when you go on from the results.
+- **Windows:** in the tests, on a slow ARM machine, the first click after the start was lost twice.
+  The cause is not known; clicking again works.
+- **Linux:** without a graphics card, scrolling pages is not smooth on a 4K screen at 200% with a
+  large window. When you pick a choice in a list with the space bar, the Orca screen reader does not
+  say that it is selected.
+- **Windows and Linux:** if a network disk stops answering, a job that you stop ends only when the
+  disk answers.
+
+## What has not been tried
+
+Much is checked by automatic tests, but these things have not been tried.
+
+**Windows** has run only on GitHub's machines, which are virtual and have no graphics card
+(Windows Server 2025 for x64, Windows 11 for ARM64).
+
+- A real PC, a graphics card, a touch screen or a touchpad.
+- Windows 10.
+- Narrator, NVDA or JAWS listened to by a person: the tests read what they would be given, in every
+  step of a whole way with the keyboard alone, and a free tool by Microsoft (Axe.Windows) finds no
+  fault on 19 screens.
+- The contrast themes chosen in the settings of Windows: they were tried with their colours only.
+- Two screens with different scales, and a screen at 200%.
+- The SmartScreen and Smart App Control warnings, an account that is not an administrator, and an
+  update from an older version.
+- Starting the app by name from the Win+R box.
+
+**Linux** was tried by hand on one desktop only, GNOME 51 on Wayland (Fedora 45, ARM64) in a
+virtual machine, with the mouse, the keyboard alone and the text of the Orca screen reader.
+
+- A real computer with its graphics card, a touch screen, two screens.
+- KDE and other desktops, other distributions, and x86_64 by hand.
+- A desktop with an old file portal (the service that hands files to a sandbox; before version
+  1.19). There the app should ask where to save.
+
+**Mac**
+
+- A real Intel Mac, and macOS 14.
+- The command line archive on a clean Mac: the automatic check for it has not yet had a machine to
+  run on.
+- The warnings of macOS on an app or archive really downloaded.
+- The "Install Command Line Tool…" menu item on the real `/usr/local/bin`.
 
 ## How it is made
 
 ```
-  native apps        command line
-        \               /
-          pdfapp-core            tools, options, jobs, names, texts
-               |
-     pdfapp-worker processes     several at once
-               |
-          pdfapp-engine          qpdf, PDFium
+   Mac app           Windows app      Linux app        command line
+   macos/            windows/         linux/           pdfapp-cli
+      |                   \             /                  |
+      |                     pdfapp-desk                    |
+      |                          |                         |
+      +--------------------- pdfapp-core ------------------+
+                                 |
+                       pdfapp-worker processes
+                                 |
+                          pdfapp-engine            qpdf, PDFium
 ```
 
-- `crates/pdfapp-core`: what every interface shares. It never opens a PDF.
-- `crates/pdfapp-worker`: a process that opens PDFs. If a broken file makes it crash, only that
-  file fails.
-- `crates/pdfapp-engine`: the tools, on top of [qpdf](https://qpdf.org/) and
+- `pdfapp-core` is what every interface shares: the tools, their options, the jobs, the names of the
+  results and the texts. It never opens a PDF.
+- `pdfapp-worker` is a process that opens the PDFs; several run at once. If a broken file makes one
+  crash, only that file fails.
+- `pdfapp-engine` holds the tools, on top of [qpdf](https://qpdf.org/) and
   [PDFium](https://pdfium.googlesource.com/pdfium/).
-- `crates/pdfapp-desk`: what a window is doing, without the window: files, options, pages, jobs. The
-  apps for Windows and Linux will share it.
-- `crates/pdfapp-cli`: the command line, built from the catalogue in the core.
-- `crates/pdfapp-testkit`: PDFs made in code, for the tests.
-- `macos`: the Mac app, in Swift and AppKit. `macos/ffi` joins it to the core.
+- `pdfapp-desk` is what a window is doing, without the window: files, options, pages, jobs. The
+  Windows and Linux apps use it. The Mac app does not yet: it has this logic in Swift, and reaches
+  the core through `macos/ffi`.
 
 To work on it, see [CONTRIBUTING.md](CONTRIBUTING.md). Speed measures and other notes are in
 [docs](docs/README.md).
@@ -239,6 +329,6 @@ The code is [0BSD](LICENSE): do what you want with it, no conditions.
 
 What the programs are built from has its own permissive licences, which ask for their texts to
 travel with the program. `cargo xtask licenses` (it needs Python 3) collects those of the command
-line and the worker into `target/licenses`, and the archives carry them; the Mac app carries its own set inside it, and also
-contains [UniFFI](https://github.com/mozilla/uniffi-rs), under the MPL. This software is based in
-part on the work of the Independent JPEG Group.
+line and the worker into `target/licenses`. Every package carries the texts of what it contains.
+The Mac app also contains [UniFFI](https://github.com/mozilla/uniffi-rs), under the MPL. This
+software is based in part on the work of the Independent JPEG Group.
