@@ -349,7 +349,12 @@ impl Shell {
             );
             self.tell(Event::Pressed("editor.tool.ellipse".into()));
             self.drag_on_board(from, point(from.x + 50.0, from.y + 40.0));
-            last = point(from.x + 25.0, from.y);
+            // Between two handles, and not on one of them: it is moved, and not made larger.
+            last = if std::env::var_os("PDFAPP_R53_MOVES").is_some() {
+                point(from.x + 25.0 + 17.7, from.y + 20.0 + 14.1)
+            } else {
+                point(from.x + 25.0, from.y)
+            };
         }
         self.with_board(|measured| measured.last = Instant::now());
         self.change(|view| view.pointer_down(last, NONE));

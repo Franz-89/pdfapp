@@ -34,7 +34,7 @@ pub const BOARD: &str = "editor.board";
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 const ZERO: VIRTUAL_KEY = VK_0;
 
-fn text(key: &str) -> &'static str {
+pub fn text(key: &str) -> &'static str {
     texts::get(Lang::En, key)
 }
 
@@ -45,7 +45,7 @@ pub fn edit(app: &App) {
     still(app);
 }
 
-fn editing<'a>(desktop: &'a Desktop, file: &PathBuf) -> App<'a> {
+pub fn editing<'a>(desktop: &'a Desktop, file: &PathBuf) -> App<'a> {
     let app = desktop.open(args(std::slice::from_ref(file)));
     app.resize(1180, 860);
     app.wait_files(1);
@@ -105,7 +105,7 @@ pub fn drag(app: &App, from: (i32, i32), to: (i32, i32)) {
     }
 }
 
-fn click_at(app: &App, at: (i32, i32)) {
+pub fn click_at(app: &App, at: (i32, i32)) {
     app.come_to_front();
     move_to(at.0, at.1);
     drop(HeldButton::press());
@@ -116,14 +116,14 @@ pub fn choose_shape(app: &App, lang: Lang, shape: &str) {
     app.pick(texts::get(lang, &format!("app.editor.tool.{shape}")));
 }
 
-fn objects(app: &App) -> Vec<Found> {
+pub fn objects(app: &App) -> Vec<Found> {
     let Some(_) = app.look("editor.page.1") else {
         return Vec::new();
     };
     app.inside("editor.page.1", UIA_ListItemControlTypeId)
 }
 
-fn wait_objects(app: &App, count: usize) -> Vec<Found> {
+pub fn wait_objects(app: &App, count: usize) -> Vec<Found> {
     wait(&format!("{count} things on the page"), || {
         let found = objects(app);
         (found.len() == count).then_some(found)
@@ -164,7 +164,7 @@ fn marked(rotation: i32) -> Vec<u8> {
 }
 
 /// The first page as it is in the window, all of it: the pixels that a person sees.
-fn page_in_window(app: &App) -> Image {
+pub fn page_in_window(app: &App) -> Image {
     let image = still(app);
     let (place, corner) = (app.by_id("editor.page.1").place(), app.corner());
     image.part(RECT {
@@ -176,7 +176,7 @@ fn page_in_window(app: &App) -> Image {
 }
 
 /// The first page of a file drawn by the engine, with no part of the app: as large as the other.
-fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
+pub fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
     let longest = like.width.max(like.height) as u32;
     let bitmap = engine
         .render(&InputFile::new(file), 0, longest)

@@ -15,13 +15,13 @@ use crate::samples::*;
 use crate::screen::HighContrast;
 use crate::tools::{args, text};
 
-struct Audit {
+pub struct Audit {
     program: PathBuf,
     faults: RefCell<Vec<String>>,
 }
 
 impl Audit {
-    fn new() -> Audit {
+    pub fn new() -> Audit {
         let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("axe-windows");
         let program = folder.join("2.4.2/AxeWindowsCLI.exe");
         if !program.is_file() {
@@ -40,7 +40,7 @@ impl Audit {
         }
     }
 
-    fn look(&self, app: &App, screen: &str) {
+    pub fn look(&self, app: &App, screen: &str) {
         let start = Instant::now();
         let output = Command::new(&self.program)
             .args(["--processid", &app.process().to_string()])

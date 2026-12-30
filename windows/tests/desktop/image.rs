@@ -149,6 +149,30 @@ impl Image {
         .collect()
     }
 
+    pub fn count_different(&self, other: &Image) -> usize {
+        if (self.width, self.height) != (other.width, other.height) {
+            return usize::MAX;
+        }
+        let pairs = self.pixels.chunks(3).zip(other.pixels.chunks(3));
+        pairs.filter(|(one, two)| one != two).count()
+    }
+
+    /// Around the pixels of the red of a new shape, but for the panel on the right and the small
+    /// pages on the left.
+    pub fn red_box(&self) -> Option<(i32, i32, i32, i32)> {
+        let mut found: Option<(i32, i32, i32, i32)> = None;
+        for y in 0..self.height {
+            for x in 230..self.width * 3 / 4 {
+                let color = self.at(x, y);
+                if color.red > 190 && color.green < 90 && color.blue < 90 {
+                    let (a, b, c, d) = found.unwrap_or((x, y, x, y));
+                    found = Some((a.min(x), b.min(y), c.max(x + 1), d.max(y + 1)));
+                }
+            }
+        }
+        found
+    }
+
     pub fn is_plain(&self) -> bool {
         let first = &self.pixels[..3];
         self.pixels.chunks(3).all(|pixel| pixel == first)
