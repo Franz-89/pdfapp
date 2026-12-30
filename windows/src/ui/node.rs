@@ -4,8 +4,8 @@ use pdfapp_core::Secret;
 
 use super::board::Board;
 use super::element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Page, Picture, Slider, Surface,
-    TextStyle, Tone,
+    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Marks, Page, Picture, Slider,
+    Surface, TextStyle, Tone,
 };
 use super::geometry::{Rect, Size, size};
 use super::grid::Grid;
@@ -69,6 +69,7 @@ impl Stack {
 pub(super) enum Kind {
     Leaf,
     Picture(Picture, Size),
+    Drawing(Marks),
     Stack(Stack, Vec<Node>),
     Scroll(Box<Node>),
     /// One above the other, in the same place. With a dialog on top the others only look on.
@@ -344,6 +345,26 @@ impl Node {
             .height(Length::Fill)
     }
 
+    /// A sheet to draw on, this large. It has its own size, whatever the size of the texts: the points
+    /// of what is drawn start at its corner. The name is written while it is empty.
+    pub fn pad(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        marks: Option<Marks>,
+        size: Size,
+    ) -> Node {
+        Node::element(id, name, Content::Pad { marks }, Kind::Leaf)
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+    }
+
+    /// Something drawn on a white sheet, this large, only to be looked at.
+    pub fn drawing(marks: Marks, size: Size) -> Node {
+        Node::new(Kind::Drawing(marks), None)
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+    }
+
     /// A page of a [`Node::board`]. Its things have their place on the board.
     pub fn leaf(id: impl Into<Id>, name: impl Into<String>, things: Vec<(Rect, Node)>) -> Node {
         Node::element(id, name, Content::Leaf, Kind::Board(things))
@@ -456,7 +477,7 @@ impl Node {
                 *things = all.map(|(place, node)| (place, change(node))).collect();
             }
             // What is in a grid is asked for later.
-            Kind::Leaf | Kind::Picture(..) | Kind::Grid => {}
+            Kind::Leaf | Kind::Picture(..) | Kind::Drawing(_) | Kind::Grid => {}
         }
         self
     }

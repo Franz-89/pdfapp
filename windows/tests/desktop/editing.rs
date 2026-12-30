@@ -673,3 +673,88 @@ fn the_tool_is_the_first_of_the_list() {
     app.by_id("tool.description");
     app.close();
 }
+
+#[test]
+#[ignore = "needs a desktop"]
+fn lines_a_highlight_and_a_signature_are_saved_as_they_are_seen() {
+    const TOLERANCE: i32 = 40;
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    for rotation in [0, 90] {
+        let folder = Folder::new();
+        let file = folder.add("marked.pdf", &marked(rotation));
+        let (width, height) = if rotation == 0 {
+            (360.0, 260.0)
+        } else {
+            (260.0, 360.0)
+        };
+        let app = editing(&desktop, &file);
+        app.press_with(&CTRL, ZERO);
+        still(&app);
+        let on = sheet(&app, width);
+        let at = |x: f64, y: f64| on.at(width * x, height * y);
+        app.use_it("editor.tool.highlight");
+        drag(&app, at(0.2, 0.62), at(0.8, 0.72));
+        wait("the highlight", || {
+            (!objects(&app).is_empty()).then_some(())
+        });
+        app.use_it("editor.tool.ink");
+        for (from, to) in [((0.1, 0.1), (0.5, 0.3)), ((0.5, 0.1), (0.1, 0.35))] {
+            drag(&app, at(from.0, from.1), at(to.0, to.1));
+        }
+        app.press(VK_ESCAPE);
+        app.use_it("editor.tool.signature");
+        let pad = app.by_id("dialog.pad").place();
+        let inside = |x: i32, y: i32| {
+            let part = |a: i32, b: i32, share: i32| a + (b - a) * share / 100;
+            (part(pad.left, pad.right, x), part(pad.top, pad.bottom, y))
+        };
+        drag(&app, inside(20, 70), inside(45, 25));
+        drag(&app, inside(45, 25), inside(75, 65));
+        app.shot(&format!("editor-signing-{rotation}"));
+        app.use_it("dialog.sign");
+        app.wait_gone("dialog");
+        wait("the signature", || {
+            let mut objects = objects(&app).into_iter();
+            objects
+                .any(|one| one.name().starts_with(text("app.editor.object.signature")))
+                .then_some(())
+        });
+        app.press(VK_ESCAPE);
+        app.press(VK_ESCAPE);
+        wait("nothing selected", || {
+            let is_free = objects(&app).iter().all(|object| !object.is_selected());
+            is_free.then_some(())
+        });
+
+        let before = folder.names();
+        app.press_with(&CTRL, VK_S);
+        app.by_id("result.title");
+        let saved = folder.new_since(&before);
+        app.use_it("result.close");
+        app.wait_gone("result.title");
+        let zooms = [(ZERO, "100"), (VK_ADD, "110")];
+        let seen = zooms.map(|(key, _)| {
+            app.press_with(&CTRL, key);
+            board(&app)
+        });
+        app.close();
+        let app = editing(&desktop, &saved[0]);
+        for ((key, zoom), seen) in zooms.into_iter().zip(seen) {
+            app.press_with(&CTRL, key);
+            let saved = board(&app);
+            let name = format!("same-ink-{rotation}-{zoom}");
+            seen.save(&format!("{name}-seen"));
+            saved.save(&format!("{name}-saved"));
+            let different = seen.different_from(&saved, TOLERANCE);
+            assert!(
+                different.is_empty(),
+                "{name}: {} pixels, such as {:?}",
+                different.len(),
+                &different[..different.len().min(10)]
+            );
+        }
+        app.close();
+    }
+}

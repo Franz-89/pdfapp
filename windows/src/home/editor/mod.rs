@@ -6,11 +6,13 @@
 //! - `view`: the window, and the pages with what is on them;
 //! - `bar`: the tools above, and what is told of the job;
 //! - `panel`: the properties of what is selected;
-//! - `sheets`: the small pages on the left.
+//! - `sheets`: the small pages on the left;
+//! - `sign`: where a signature is made.
 
 mod bar;
 mod panel;
 mod sheets;
+mod sign;
 mod view;
 
 use std::collections::BTreeSet;
@@ -19,11 +21,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
-use pdfapp_desk::editor::{Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, Tool};
+use pdfapp_desk::editor::{
+    Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, SignatureSource, Signing,
+    Tool,
+};
 use pdfapp_desk::{Changes, FileId, Stage};
 use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
 
 use super::Home;
+use super::dialogs::Dialog;
 use super::menus::MenuAction;
 use crate::ui::board::{Images, on_board, screen};
 use crate::ui::view::modifiers;
@@ -44,14 +50,17 @@ const OBJECT: &str = "editor.object.";
 const MESSAGE: Duration = Duration::from_secs(6);
 
 /// Those that this window can use.
-const TOOLS: [Tool; 7] = [
+const TOOLS: [Tool; 10] = [
     Tool::Select,
     Tool::Text,
     Tool::Image,
+    Tool::Highlight,
     Tool::Rectangle,
     Tool::Ellipse,
     Tool::Line,
     Tool::Arrow,
+    Tool::Ink,
+    Tool::Signature,
 ];
 
 /// What the window remembers of the document that is being edited.
@@ -203,8 +212,7 @@ impl Home {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
                 Told::Tell(words) => self.say_for(words, MESSAGE),
                 Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
-                // Of a tool that is not here yet.
-                Told::MakeSignature => {}
+                Told::MakeSignature => self.dialog = Some(Dialog::Sign(Signing::default(), false)),
             }
         }
         self.follow_the_page();
@@ -339,6 +347,13 @@ impl Home {
     }
 
     pub(super) fn images_chosen(&mut self, files: Vec<PathBuf>) {
+        if let Some(Dialog::Sign(_, remembers)) = self.dialog {
+            if let Some(file) = files.into_iter().next() {
+                self.dialog = None;
+                self.sign(SignatureSource::File(file), remembers);
+            }
+            return;
+        }
         self.edit(|editor| editor.add_images(files, None));
         self.tasks.push(Task::Focus(BOARD.into()));
     }

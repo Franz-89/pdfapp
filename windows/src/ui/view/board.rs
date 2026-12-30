@@ -199,14 +199,6 @@ impl View {
     // The pointer.
 
     fn hand(&mut self, hand: Hand) {
-        // Only the last of many movements counts.
-        if let (Hand::Move(_), Some(Event::Board(Hand::Move(last)))) =
-            (hand, self.events.last_mut())
-            && let Hand::Move(now) = hand
-        {
-            *last = now;
-            return;
-        }
         self.events.push(Event::Board(hand));
     }
 

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::{Along, View};
-use crate::ui::app::{Event, Held, Sweep};
+use crate::ui::app::{Event, Held, Pen, Sweep};
 use crate::ui::element::{Element, Id, Sheet};
 use crate::ui::geometry::{Point, Rect, point, rect};
 use crate::ui::grid::{Dragging, Gap};
@@ -20,6 +20,8 @@ pub(super) enum Drag {
     Slider(Id),
     /// What it does is known by the app.
     Board,
+    /// A line on a sheet.
+    Pad(Id),
     BoardBar {
         along: Along,
         grip: f32,
@@ -56,7 +58,7 @@ impl Drag {
     /// Where it goes on. `None` on the board, of which there is only one.
     pub fn area(&self) -> Option<&Id> {
         match self {
-            Drag::Bar { area, .. } | Drag::Slider(area) => Some(area),
+            Drag::Bar { area, .. } | Drag::Slider(area) | Drag::Pad(area) => Some(area),
             Drag::Cells { grid, .. } | Drag::Band { grid, .. } => Some(grid),
             Drag::Board | Drag::BoardBar { .. } => None,
         }
@@ -84,6 +86,13 @@ impl View {
         let at = self.pointer;
         if matches!(self.drag, Some(Drag::Board | Drag::BoardBar { .. })) {
             self.drag_on_board(at);
+            return;
+        }
+        if let Some(Drag::Pad(pad)) = &self.drag {
+            let pad = pad.clone();
+            if let Some(at) = self.on_pad(&pad, at) {
+                self.events.push(Event::Pen(pad, Pen::Moves(at)));
+            }
             return;
         }
         let area = self.drag.as_ref().and_then(|drag| drag.area().cloned());
@@ -137,7 +146,7 @@ impl View {
                 *to = inside;
                 chosen = Some(grid.clone());
             }
-            Some(Drag::Board | Drag::BoardBar { .. }) | None => return,
+            Some(Drag::Board | Drag::BoardBar { .. } | Drag::Pad(_)) | None => return,
         }
         self.redraw = true;
         if let Some(grid) = chosen {
@@ -199,6 +208,9 @@ impl View {
         }
         if matches!(drag, Some(Drag::Board)) {
             self.give_up_board();
+        }
+        if let Some(Drag::Pad(pad)) = &drag {
+            self.events.push(Event::Pen(pad.clone(), Pen::Up));
         }
         let was = drag.is_some() | self.pressed.take().is_some();
         self.redraw |= was;

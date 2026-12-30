@@ -636,6 +636,8 @@ impl App for Home {
         self.calls_to = None;
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
+            ref toggled if Home::is_of_signature(toggled) => self.sign_pressed("dialog.remember"),
+            Event::Pen(_, pen) => self.pen(pen),
             Event::Toggled(id) => {
                 if !self.property_chosen(id.as_str()) {
                     self.option_toggled(id.as_str());

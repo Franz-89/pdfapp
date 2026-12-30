@@ -4,6 +4,7 @@
 //! mouse of them.
 
 use super::View;
+use super::dragging::Drag;
 use crate::ui::app::{Event, Held};
 use crate::ui::board::{Hand, on_board};
 use crate::ui::geometry::{Point, point};
@@ -53,12 +54,13 @@ impl View {
         (is_soon, is_pen): (bool, bool),
     ) -> bool {
         if self.fingers.down.is_empty() {
-            if self.board_at(at).is_none() {
+            if self.board_at(at).is_none() && self.pad_at(at).is_none() {
                 return false;
             }
             let last = std::mem::replace(&mut self.fingers.last, at);
+            let is_on_pad = self.pad_at(at).is_some();
             let is_near = (at.x - last.x).abs().max((at.y - last.y).abs()) <= 2.0 * SHAKE;
-            if is_soon && is_near && !is_pen {
+            if is_soon && is_near && !is_pen && !is_on_pad {
                 self.fingers.doing = Doing::Again { start: at };
             } else {
                 if is_soon {
@@ -157,6 +159,10 @@ impl View {
 
     /// There is a finger that has not moved: it may open the menu if it stays.
     pub fn is_finger_still(&self) -> bool {
+        // On a sheet to sign on it only stays still.
+        if !matches!(self.drag, Some(Drag::Board)) {
+            return false;
+        }
         matches!(
             self.fingers.doing,
             Doing::One {

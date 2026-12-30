@@ -19,8 +19,8 @@ pub mod tip;
 pub mod view;
 
 pub use app::{
-    App, Copied, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Pasted, Room, Shortcut,
-    ShortcutKey, Sight, Sweep, Task, Typed,
+    App, Copied, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Pasted, Pen, Room,
+    Shortcut, ShortcutKey, Sight, Sweep, Task, Typed,
 };
 pub use board::{Board, Hand, Seen};
 pub use element::{
