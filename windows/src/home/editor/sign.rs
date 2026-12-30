@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use pdfapp_desk::editor::{Editor, Look, Mark, SignatureSource, Signing};
+use pdfapp_desk::editor::{Editor, Look, Mark, SignatureSource, Signing, SigningWords};
 use pdfapp_page::{ObjectId, Point as At};
 
 use super::{BOARD, IMAGES};
@@ -32,6 +32,28 @@ fn marks(look: std::sync::Arc<Look>, by: At, images: Images, width: f32) -> Mark
 const EDGES: f32 = 48.0;
 /// The ring around what has the keyboard, where what scrolls would cut it.
 const RING: f32 = 4.0;
+
+/// The image, and what takes away from the drawing: on a line, or on two when the words are long.
+fn small_buttons(words: &SigningWords, is_empty: bool) -> Node {
+    let quiet = |id, name: &str| Node::button(id, name, ButtonKind::Secondary);
+    let gap = || Node::space(0.0, 0.0).width(Length::Fill);
+    let image = || quiet("dialog.image", &words.use_image).entrance();
+    let fewer = || {
+        [
+            quiet("dialog.undo", &words.undo).enabled(!is_empty),
+            quiet("dialog.clear", &words.clear).enabled(!is_empty),
+        ]
+    };
+    let line = |nodes: Vec<Node>| Node::line(nodes).spacing(8.0).width(Length::Fill);
+    let mut one = vec![image(), gap()];
+    one.extend(fewer());
+    let mut below = vec![gap()];
+    below.extend(fewer());
+    let two = Node::column(vec![line(vec![image(), gap()]), line(below)])
+        .spacing(8.0)
+        .width(Length::Fill);
+    Node::first_that_fits(vec![line(one), two]).width(Length::Fill)
+}
 
 impl Home {
     /// Larger words in a low window: what is in the middle scrolls.
@@ -68,15 +90,7 @@ impl Home {
         };
         let body = |text: &str| Node::text("dialog.detail", text, TextStyle::Body);
         // It can be done without drawing: from an image.
-        let image = quiet("dialog.image", &words.use_image).entrance();
-        let small = Node::line(vec![
-            image,
-            Node::space(0.0, 0.0).width(Length::Fill),
-            quiet("dialog.undo", &words.undo).enabled(!is_empty),
-            quiet("dialog.clear", &words.clear).enabled(!is_empty),
-        ])
-        .spacing(8.0)
-        .width(Length::Fill);
+        let small = small_buttons(&words, is_empty);
         let sign = Node::button("dialog.sign", &words.sign, ButtonKind::Primary)
             .width(Length::Fill)
             .enabled(!is_empty);

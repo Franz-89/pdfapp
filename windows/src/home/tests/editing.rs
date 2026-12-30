@@ -1103,6 +1103,21 @@ fn where_one_signs_fits_in_the_smallest_window() {
         assert_eq!((pad.width, pad.height), (480.0, 180.0));
         let seen = window.view.item(&"dialog.pad".into()).unwrap().visible();
         assert_eq!(seen.width, 480.0, "at {scale}");
+        // What is on the sides cannot be reached by scrolling.
+        let dialog = window.view.item(&"dialog".into()).unwrap().rect;
+        for id in ["dialog.image", "dialog.undo", "dialog.clear"] {
+            let item = window.view.item(&id.into()).unwrap();
+            let (place, seen) = (item.rect, item.visible());
+            // One further down is not seen at all yet.
+            assert!(
+                seen.is_empty() || seen.width == place.width,
+                "{id} at {scale}: {place:?} {seen:?}"
+            );
+            assert!(
+                place.x >= dialog.x + 16.0 && place.right() <= dialog.right() - 16.0,
+                "{id} at {scale}: {place:?} {dialog:?}"
+            );
+        }
     }
 }
 
