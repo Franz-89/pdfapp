@@ -84,7 +84,11 @@ impl Home {
         let width = if has_three { 470.0 } else { 420.0 };
         let width = width * (1.0 + (self.room.text_scale - 1.0) * 0.45);
         // The sheet to sign on is always as wide.
-        let width = if is_signing { width.max(540.0) } else { width };
+        let width = if is_signing {
+            width.max(self.least_to_sign())
+        } else {
+            width
+        };
         let width = width.min(self.room.size.width - 48.0);
         let shade = Node::column(vec![dialog.width(Length::Fixed(width))])
             .align(Align::Center, Align::Center)

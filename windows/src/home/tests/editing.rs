@@ -1097,5 +1097,7 @@ fn where_one_signs_fits_in_the_smallest_window() {
         check_places(&window, &format!("signing at {scale}"));
         let pad = window.view.item(&"dialog.pad".into()).unwrap().rect;
         assert_eq!((pad.width, pad.height), (480.0, 180.0));
+        let seen = window.view.item(&"dialog.pad".into()).unwrap().visible();
+        assert_eq!(seen.width, 480.0, "at {scale}");
     }
 }

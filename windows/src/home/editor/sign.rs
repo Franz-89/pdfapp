@@ -10,6 +10,7 @@ use super::{BOARD, IMAGES};
 use crate::home::Home;
 use crate::home::dialogs::{Dialog, many_answers};
 use crate::ui::board::Images;
+use crate::ui::layout::metrics::SCROLL_BAR;
 use crate::ui::{Align, ButtonKind, Event, Length, Marks, Node, Pen, Size, Task, TextStyle, size};
 
 /// Its own units are those of the lines.
@@ -27,7 +28,27 @@ fn marks(look: std::sync::Arc<Look>, by: At, images: Images, width: f32) -> Mark
     }
 }
 
+/// Inside the edge of a dialog, on both sides.
+const EDGES: f32 = 48.0;
+/// The ring around what has the keyboard, where what scrolls would cut it.
+const RING: f32 = 4.0;
+
 impl Home {
+    /// Larger words in a low window: what is in the middle scrolls.
+    fn signs_in_little_room(&self) -> bool {
+        self.room.size.height < 560.0 * self.room.text_scale
+    }
+
+    /// How wide the dialog is at least: the sheet has its size.
+    pub(in crate::home) fn least_to_sign(&self) -> f32 {
+        let beside = if self.signs_in_little_room() {
+            2.0 * RING + SCROLL_BAR
+        } else {
+            0.0
+        };
+        SHEET.width + EDGES + beside
+    }
+
     pub(in crate::home) fn sign_view(&self, signing: &Signing, remembers: bool) -> Option<Node> {
         let words = self.desk.editor()?.signing_words();
         let is_empty = signing.is_empty();
@@ -76,9 +97,9 @@ impl Home {
         .width(Length::Fill);
         let title = Node::text("dialog.title", &words.title, TextStyle::Subtitle);
         let answers = many_answers(vec![sign, cancel], self.room.text_scale);
-        // Larger words in a low window: what is in the middle scrolls.
-        let is_low = self.room.size.height < 560.0 * self.room.text_scale;
+        let is_low = self.signs_in_little_room();
         let content = if is_low {
+            let content = content.padding([RING; 4]);
             Node::scroll("dialog.scroll", &words.title, content)
         } else {
             content
