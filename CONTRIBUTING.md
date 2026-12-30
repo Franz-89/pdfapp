@@ -102,6 +102,8 @@ and the JSON format.
   again to make a test pass.
 - After a change to how something looks, look at it:
   `PDFAPP_PAGE_PICTURES=<folder> cargo test -p pdfapp-page` saves the pictures of the tests there.
+- `tests/page/typing_model.rs` compares writing with a slow model of it, on random actions. After a change to `typing.rs` play
+  more of them: `PDFAPP_STRESS=100000 cargo test --release -p pdfapp-page --test page slow_model`.
 - `cargo run --release -p pdfapp-page --example speed` measures the work of every frame: see
   [docs/bench.md](docs/bench.md).
 - The fonts are in `fonts/`, with their own license and a [README](crates/pdfapp-page/fonts/README.md).

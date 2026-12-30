@@ -297,16 +297,27 @@ fn shape_paragraph(
     };
     let mut run = paragraph.start..paragraph.start;
     let mut run_script = None;
+    let mut refused_until = usize::MAX;
     for (at, c) in text[paragraph.clone()].char_indices() {
         let at = paragraph.start + at;
         let after = at + c.len_utf8();
         let is_refused = is_right_to_left(c) && !is_ignorable(c);
+        // The accent of a letter that is not written is not written either.
+        if refused_until == at && (is_combining_mark(c) || is_ignorable(c)) {
+            if let Some(letter) = shaped.clusters.last_mut() {
+                letter.text.end = after;
+            }
+            refused_until = after;
+            (run, run_script) = (after..after, None);
+            continue;
+        }
         if c.is_control() || is_refused {
             shape_run(face, text, run, run_script, buffer, &mut shaped);
             (run, run_script) = (after..after, None);
             let is_tab = c == '\t';
             if !is_tab {
                 shaped.missing.push(c);
+                refused_until = after;
             }
             shaped.add_special(face, at..after, is_tab);
             continue;

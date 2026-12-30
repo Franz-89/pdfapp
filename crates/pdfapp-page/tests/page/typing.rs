@@ -148,6 +148,7 @@ fn every_command_confirms_the_composition_first() {
         let mut t = typing("ab", 300.0);
         compose(&mut t, "\u{304b}", 3..3, None);
         command(&mut t, &fonts);
+        t.input_method_finished();
         assert_eq!(t.marked(), None);
         assert!(t.stand_ins(&fonts).next().is_none());
         while t.undo() {}
@@ -549,9 +550,13 @@ fn anything_in_any_order() {
                     let _ = t.redo();
                 }
                 _ => {
+                    t.input_method_finished();
                     let from = random(20);
                     let _ = t.insert(word, Some(from..from + random(4)));
                 }
+            }
+            if random(3) > 0 {
+                t.input_method_finished();
             }
             let selection = t.selection();
             assert!(t.text().get(selection.clone()).is_some());
@@ -590,65 +595,85 @@ fn nothing_written_changes_nothing() {
     assert_eq!((t.text(), t.marked()), (" firmato", None));
 }
 
-/// What the three systems do with a composition when a command comes: nothing more, as the Mac when
-/// it is discarded; the same text again, as Windows when it is completed; an empty composition, as
-/// GTK when it is reset, before or after the text. They can do it before the command or after it.
+/// When a command comes during a composition the systems answer nothing, or the text again, or an
+/// empty composition, or a text that is not the one shown, in any order.
 #[test]
-fn a_command_during_a_composition_neither_repeats_nor_loses_it() {
+fn what_an_input_method_answers_after_a_command_is_dropped() {
     type Command = fn(&mut Typing, &Fonts);
-    let commands: [Command; 6] = [
+    let commands: [Command; 7] = [
         |t, f| t.go(Motion::Left, false, f),
         |t, _| t.select_all(),
         |t, f| t.press(Point::new(0.0, 0.0), 1, false, f),
         |t, _| t.select(2, 5),
         |t, _| t.confirm(),
         |t, _| assert!(t.restyle(|text| text.bold = true)),
+        |t, _| assert_eq!(t.insert("", Some(9..12)), 0),
     ];
     type Answer = fn(&mut Typing);
-    let empty: Answer = |t| assert_eq!(t.compose("", 0..0, None), 0);
-    let again: Answer = |t| assert_eq!(t.insert("日本", None), 0);
-    let answers: [&[Answer]; 5] = [&[], &[again], &[empty], &[again, empty], &[empty, again]];
+    let answers: [Answer; 6] = [
+        |t| assert_eq!(t.compose("", 0..0, None), 0),
+        |t| assert_eq!(t.insert("ni'hao", None), 0),
+        |t| assert_eq!(t.insert("nihao", None), 0),
+        |t| assert_eq!(t.insert("你好", Some(0..3)), 0),
+        |t| assert_eq!(t.compose("你", 3..3, Some(0..3)), 0),
+        |t| assert_eq!(t.insert("", Some(0..3)), 0),
+    ];
     let fonts = Fonts::new();
     for command in commands {
-        for answer in answers {
-            let mut t = typing("Contratto ", 300.0);
-            compose(&mut t, "日本", 6..6, None);
-            assert!(!t.must_finish_input_method());
-            command(&mut t, &fonts);
-            let selection = t.selection();
-            assert!(t.must_finish_input_method());
-            answer.iter().for_each(|say| say(&mut t));
-            t.input_method_finished();
-            assert!(!t.must_finish_input_method());
-            assert_eq!((t.text(), t.selection()), ("Contratto 日本", selection));
-            // The same letters written afterwards are written.
-            t.select(0, 0);
-            assert_eq!(t.insert("日本", None), 0);
-            assert_eq!(t.text(), "日本Contratto 日本");
-
-            // The other order: it finishes first, by itself.
-            if answer.len() == 1 && std::ptr::fn_addr_eq(answer[0], again) {
-                let mut t = typing("Contratto ", 300.0);
-                compose(&mut t, "日本", 6..6, None);
-                again(&mut t);
-                command(&mut t, &fonts);
-                assert_eq!(t.text(), "Contratto 日本");
-                assert!(!t.must_finish_input_method());
+        let mut t = typing("Contratto ", 300.0);
+        compose(&mut t, "ni'hao", 6..6, None);
+        assert!(!t.must_finish_input_method());
+        command(&mut t, &fonts);
+        assert!(t.must_finish_input_method());
+        let (text, selection) = (t.text().to_owned(), t.selection());
+        for one in answers {
+            for other in answers {
+                one(&mut t);
+                other(&mut t);
+                assert_eq!((t.text(), t.selection()), (&*text, selection.clone()));
             }
         }
+        t.input_method_finished();
+        assert!(!t.must_finish_input_method());
+        t.select(0, 0);
+        assert_eq!(t.insert("ni'hao", None), 0);
+        assert_eq!(t.text(), format!("ni'hao{text}"));
+
+        // One that ends its composition by itself, before the command, has nothing to be told.
+        let mut t = typing("Contratto ", 300.0);
+        compose(&mut t, "ni'hao", 6..6, None);
+        assert_eq!(t.insert("你好", None), 0);
+        command(&mut t, &fonts);
+        assert!(!t.must_finish_input_method());
     }
 }
 
+/// Undo knows the text without the composition, which is still going on.
 #[test]
-fn a_late_answer_is_not_taken_for_a_new_composition() {
-    let mut t = typing("", 300.0);
-    compose(&mut t, "か", 3..3, None);
+fn a_part_deleted_after_a_composition_comes_back_where_it_was() {
+    let mut t = typing("uno due tre", 200.0);
+    t.select(3, 3);
+    compose(&mut t, "xyz", 1..2, None);
+    assert_eq!(t.insert("", Some(11..14)), 0);
+    assert_eq!((t.text(), t.marked()), ("unoxyz due ", Some(3..6)));
+    assert_eq!(t.selection(), 4..5);
     t.confirm();
-    // It did not say anything, and another composition starts.
-    compose(&mut t, "か", 3..3, None);
-    assert!(!t.must_finish_input_method());
-    assert_eq!(t.insert("か", None), 0);
-    assert_eq!(t.text(), "かか");
+    t.input_method_finished();
+    assert_eq!(undo_all(&mut t), ["uno due ", "uno due tre"]);
+    while t.redo() {}
+    assert_eq!(t.text(), "unoxyz due ");
+
+    // The same with a composition in the place of a selection, longer than it.
+    let mut t = typing("uno dùe tre", 200.0);
+    t.select(4, 8);
+    compose(&mut t, "にほん", 9..9, None);
+    assert_eq!(t.insert("", Some(13..15)), 0);
+    assert_eq!(t.insert("", Some(0..1)), 0);
+    assert_eq!((t.text(), t.marked()), ("no にほんre", Some(3..12)));
+    assert_eq!(t.insert("日", None), 0);
+    assert_eq!(undo_all(&mut t).last().unwrap(), "uno dùe tre");
+    while t.redo() {}
+    assert_eq!(t.text(), "no 日re");
 }
 
 #[test]
@@ -841,4 +866,16 @@ fn places_counted_in_characters_and_in_a_text_not_written_yet() {
     assert_eq!(Counted::Utf16.to_bytes(text, 1..3), 1..5);
     assert_eq!(Counted::Utf16.from_bytes(text, 3..usize::MAX), 1..6);
     assert_eq!(Counted::Characters.to_bytes("", 0..usize::MAX), 0..0);
+}
+
+#[test]
+fn the_accent_of_a_letter_that_is_not_written_goes_with_it() {
+    let fonts = Fonts::new();
+    let layout = fonts.layout(&TextBox::new("aש\u{5b8}\u{301}b"), 300.0);
+    assert_eq!(layout.lines[0].glyphs.len(), 2);
+    let mut t = typing("aש\u{5b8}\u{301}b", 300.0);
+    for x in 0..40 {
+        t.press(Point::new(f64::from(x) / 2.0, 5.0), 1, false, &fonts);
+        assert!([0, 1, 7, 8].contains(&t.head().index));
+    }
 }

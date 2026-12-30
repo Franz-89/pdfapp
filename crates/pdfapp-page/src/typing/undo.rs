@@ -31,7 +31,7 @@ impl Step {
         self.removed.len() + self.added.len() + 200
     }
 
-    fn is_nothing(&self) -> bool {
+    pub fn is_nothing(&self) -> bool {
         self.removed == self.added && self.look.is_none()
     }
 }
