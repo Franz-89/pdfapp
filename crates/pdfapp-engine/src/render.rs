@@ -4,18 +4,19 @@ use std::cell::OnceCell;
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
 
-use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
+use pdfapp_core::{
+    Area, Bitmap, ErrorCode, InputFile, PageLayers, PageText, PdfError, Stamp, pages,
+};
 use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
-use crate::document;
 use crate::images;
 use crate::open::{self, qpdf_error};
+use crate::sheet::{self, Views};
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
-pub(crate) const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_SIDE: u32 = pdfapp_core::area::MAX_AREA_SIDE;
 
 /// Folder of the PDFium library, before every other place.
 const FOLDER_VARIABLE: &str = "PDFAPP_PDFIUM_DIR";
@@ -24,12 +25,14 @@ const FOLDER_VARIABLE: &str = "PDFAPP_PDFIUM_DIR";
 #[derive(Default)]
 pub struct Renderer {
     open: Option<OpenDocument>,
+    /// For areas and lines of text.
+    views: Views,
 }
 
 struct OpenDocument {
     input: InputFile,
     /// To notice that the file has changed.
-    version: Option<(u64, SystemTime)>,
+    stamp: Option<Stamp>,
     document: PdfDocument<'static>,
     /// How many points one unit of each page is, which PDFium does not tell. Read when needed.
     units: OnceCell<Vec<f64>>,
@@ -93,14 +96,7 @@ impl Renderer {
     fn unit(&mut self, input: &InputFile, page: u32) -> Result<f64, PdfError> {
         self.document(input)?;
         let open = self.open.as_ref().expect("just opened");
-        let units = open.units.get_or_init(|| {
-            if images::is_image(input) {
-                return Vec::new();
-            }
-            let pages = open::pdf(input).and_then(|pdf| document::pages(&pdf));
-            let units = pages.map(|pages| pages.iter().map(document::user_unit).collect());
-            units.unwrap_or_default()
-        });
+        let units = open.units.get_or_init(|| sheet::user_units(input));
         Ok(units.get(page as usize).copied().unwrap_or(1.0))
     }
 
@@ -165,22 +161,55 @@ impl Renderer {
         })
     }
 
+    /// Which layers of a page have something, 0-based.
+    pub fn page_layers(&mut self, input: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        self.views.layers(input, page)
+    }
+
+    /// Draws a rectangle of a page, in one of its layers, with straight alpha. What is outside
+    /// the page is transparent.
+    pub fn render_area(&mut self, input: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
+        let drawn = self.views.render(input, area, &mut || false)?;
+        Ok(drawn.expect("nobody drops it"))
+    }
+
+    /// Like [`Renderer::render_area`], but asks `dropped` before each drawing, and gives up
+    /// with `None` when it says so.
+    pub fn render_area_while(
+        &mut self,
+        input: &InputFile,
+        area: Area,
+        dropped: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.views.render(input, area, dropped)
+    }
+
+    /// Where the lines of text of a page are, 0-based.
+    pub fn text_lines(&mut self, input: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        self.views.text_lines(input, page)
+    }
+
+    /// How many times areas have drawn: what is kept is not drawn again.
+    pub fn drawings(&self) -> u64 {
+        self.views.drawings()
+    }
+
+    /// The bytes of the pixels of areas that are kept.
+    pub fn cached_bytes(&self) -> usize {
+        self.views.cached_bytes()
+    }
+
     fn document(&mut self, input: &InputFile) -> Result<&PdfDocument<'static>, PdfError> {
-        let version = input
-            .path
-            .metadata()
-            .ok()
-            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-        let same = |open: &OpenDocument| {
-            version.is_some() && open.version == version && open.input == *input
-        };
+        let stamp = Stamp::of(&input.path);
+        let same =
+            |open: &OpenDocument| stamp.is_some() && open.stamp == stamp && open.input == *input;
         if !self.open.as_ref().is_some_and(same) {
             // Closed first, so that there are never two in memory.
             self.open = None;
             self.open = Some(OpenDocument {
                 document: load(input)?,
                 input: input.clone(),
-                version,
+                stamp,
                 units: OnceCell::new(),
             });
         }
@@ -189,12 +218,13 @@ impl Renderer {
 
     /// Whether a document is kept open.
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() || !self.views.is_empty()
     }
 
     /// Closes the document, to free the memory and the file.
     pub fn close(&mut self) {
         self.open = None;
+        self.views.clear();
     }
 }
 
@@ -233,7 +263,7 @@ pub(crate) fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> 
 }
 
 /// The document without protection.
-fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
+pub(crate) fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
     let mut writer = pdf.writer();
     // Streams are copied as they are: compressing them again would take seconds and several
     // times the size of a large file.
