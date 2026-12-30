@@ -133,6 +133,14 @@ Crate Rust senza interfaccia e senza motori PDF. Contiene:
 
 Annulla e ripeti usano la cronologia già presente in `pdfapp-desk`. Un trascinamento o una parola scritta contano come un passo solo.
 
+### Scrivere il testo
+
+Mentre si scrive, testo e cursore li disegna l'app con il calcolo di `pdfapp-page`, su tutti e tre i sistemi. Il sistema serve solo a ricevere ciò che si digita (accenti, tastiere di altre lingue, emoji) e a informare i lettori di schermo. **[mia, dopo una prova: [risultati](../../typing-on-the-page-findings.md), in inglese]**
+
+- Un campo del sistema sopra la pagina andava a capo in punti diversi: 36 larghezze su 340 su Mac, 60 su 340 in Linux, 118 su 170 in Windows. Confermando, il testo sarebbe saltato. Mostrava anche lettere che i font inclusi non hanno, come se si potessero salvare.
+- Le regole di scrittura (cursore, selezione, movimento per parole, annulla) stanno in Rust, una volta sola.
+- Mentre si compone una parola in una scrittura che i font non hanno, per esempio il giapponese, la si vede con un font del sistema; confermando, l'app dice che cosa manca.
+
 ### Disegnare la pagina
 
 - Una nuova richiesta al processo di lavoro: disegna *questa zona* della pagina a *questa scala*, con il contenuto e i campi e le annotazioni come due immagini separate. Gli oggetti aggiunti stanno in mezzo. Oggi esiste solo la pagina intera, fino a 1.536 punti nelle app.
@@ -222,4 +230,4 @@ Dopo il punto 6 Francesco prova la prima parte prima che si vada avanti con la s
 
 ## Lasciato a chi costruisce
 
-Librerie per font e forme delle lettere, purché con licenza ammessa (candidati: `skrifa`, `harfrust`, `subsetter`); formato del JSON; come il ponte UniFFI espone `pdfapp-desk`; tasti esatti; aspetto delle maniglie; come dividere i passi in PR; se il testo si scrive in un campo del sistema sopra la pagina o in uno nostro, secondo l'esito del punto 3, purché confermando la parola non cambi posto.
+Librerie per font e forme delle lettere, purché con licenza ammessa (candidati: `skrifa`, `harfrust`, `subsetter`); formato del JSON; come il ponte UniFFI espone `pdfapp-desk`; tasti esatti; aspetto delle maniglie; come dividere i passi in PR.
