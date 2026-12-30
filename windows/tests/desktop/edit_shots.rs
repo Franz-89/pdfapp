@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use pdfapp_core::Lang;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use crate::editing::{BOARD, choose_shape, drag, edit, sheet, still};
+use crate::editing::{BOARD, choose_shape, click_at, drag, edit, sheet, still};
 use crate::harness::App;
 use crate::samples::{Folder, lease};
 
@@ -35,6 +35,16 @@ pub fn walk_editor<'a>(
         app.use_it("editor.show-panel");
         app.wait_gone("panel");
     }
+    app.press(VK_ESCAPE);
+    app.use_it("editor.tool.text");
+    click_at(&app, on.at(330.0, 60.0));
+    app.by_id("editor.board");
+    app.write("Così è deciso, a Dublino 😀");
+    app.by_id("editor.warning");
+    app.press_with(&[VK_CONTROL, VK_SHIFT], VK_LEFT);
+    still(&app);
+    shot(&app, "editor-text");
+    app.press(VK_ESCAPE);
     app.press_with(&[VK_CONTROL], VK_S);
     app.by_id("result.title");
     still(&app);
