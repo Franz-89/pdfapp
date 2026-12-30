@@ -8,10 +8,10 @@ use pdfapp_core::Layer;
 /// The side of a cell, in pixels.
 pub(crate) const CELL: u32 = 512;
 
-/// What the cells may hold. A view of 5,120 x 2,880 pixels at any scroll position takes 96
-/// cells of 1 MiB for each of the three layers in the worst case; the layers of annotations are
-/// mostly of one colour, which takes nothing, so this also leaves room to scroll.
-pub const CACHED_CELLS: usize = 320 << 20;
+/// What the cells may hold. Whoever looks at pages keeps the pictures it has: these only serve
+/// requests that overlap, such as the next strip while scrolling, so a screen or two of pages
+/// is plenty. The layers of annotations are mostly of one colour, which takes nothing.
+pub const CACHED_CELLS: usize = 64 << 20;
 
 /// What an entry weighs besides its pixels, so that their number is bounded too.
 const ENTRY: usize = 4096;

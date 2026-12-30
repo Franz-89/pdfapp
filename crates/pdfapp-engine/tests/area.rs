@@ -863,7 +863,7 @@ fn several_pages_of_several_documents_stay_drawn() {
 }
 
 #[test]
-fn a_large_view_with_every_layer_is_kept_whole_within_the_limit() {
+fn a_screen_with_every_layer_is_kept_within_the_limit() {
     let mut pdf = PdfBuilder::new();
     let yellow = blending(&mut pdf, "Multiply", 1.0, YELLOW);
     let highlight = annotation(&mut pdf, "Highlight", [30, 700, 300, 730], yellow);
@@ -871,18 +871,24 @@ fn a_large_view_with_every_layer_is_kept_whole_within_the_limit() {
     let mut doc = doc(pdf.page(page).numbered(1).build());
     let look = |doc: &mut Doc| {
         for layer in [Layer::Page, Layer::Multiply, Layer::Above] {
-            // 5,120 wide is more than this page at 800%.
-            of_page(doc, 0, 8.0, 4760, 2880, layer);
+            of_page(doc, 0, 8.0, 2000, 1400, layer);
         }
         doc.renderer.drawings()
     };
     let drawn = look(&mut doc);
     assert_eq!(look(&mut doc), drawn, "everything was kept");
-    // Many more pages and sizes than can be kept.
-    for scale in [6.0, 7.0, 9.0, 10.0, 11.0, 12.0] {
-        of_page(&mut doc, 1, scale, 4760, 2880, Layer::Page);
+}
+
+#[test]
+fn scrolling_through_many_pages_keeps_within_the_limit() {
+    let mut doc = doc(PdfBuilder::new().numbered(100).build());
+    for first in 0..98 {
+        for page in first..first + 3 {
+            of_page(&mut doc, page, 2.0, 1190, 1684, Layer::Page);
+        }
+        assert!(doc.renderer.cached_bytes() <= pdfapp_engine::CACHED_CELLS);
     }
-    assert!(doc.renderer.cached_bytes() <= pdfapp_engine::CACHED_CELLS);
+    const { assert!(pdfapp_engine::CACHED_CELLS <= 64 << 20) };
 }
 
 #[test]

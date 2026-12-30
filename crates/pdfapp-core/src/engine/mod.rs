@@ -38,6 +38,12 @@ pub struct EngineConfig {
     /// never end. It counts from one page to the next, so a long document has all the time it
     /// needs, and so has everything else a job does, which can be cancelled.
     pub page_timeout: Duration,
+    /// How long a worker that drew areas stays when nothing is asked of it: what it used of the
+    /// memory is only given back when it ends.
+    pub view_idle: Duration,
+    /// What such a worker may take of the memory, in bytes: one that takes more is ended once
+    /// it has answered, and another does the next page.
+    pub view_memory: u64,
     /// The folders that do not reach the computer: nothing is written there, and a file that is
     /// missing there is told as one that cannot be seen.
     pub sandbox: Sandbox,
@@ -52,6 +58,8 @@ impl EngineConfig {
             query_timeout: Duration::from_secs(60),
             // Many times what the largest page takes on a slow computer.
             page_timeout: Duration::from_secs(60),
+            view_idle: Duration::from_secs(12),
+            view_memory: 256 << 20,
             sandbox: Sandbox::of_this_program(),
         }
     }
@@ -119,7 +127,10 @@ impl Engine {
         }
         let limit = config.max_workers.unwrap_or_else(worker_limit);
         Ok(Engine {
-            pool: Arc::new(Pool::new(config.worker.clone(), limit)),
+            pool: Arc::new(
+                Pool::new(config.worker.clone(), limit)
+                    .viewers_within(config.view_idle, config.view_memory),
+            ),
             config,
         })
     }
@@ -325,11 +336,14 @@ impl Engine {
         };
         let limit = Limit::Answer(self.config.query_timeout);
         let answer = lease.ask(request, limit, Some(query), |_, _| {});
+        // At once, even if the worker is still drawing.
+        if query.is_cancelled() {
+            return Ok(None);
+        }
         // Looked at again: the file may have changed while it was read.
         check_unchanged(file, query)?;
         Ok(match answer? {
             (Response::Cancelled, _) => None,
-            _ if query.is_cancelled() => None,
             answer => Some(answer),
         })
     }

@@ -871,3 +871,110 @@ fn one_page_has_one_worker_and_each_page_returns_to_its_own() {
     assert_eq!(who(1), second);
     assert_eq!(who(0), first);
 }
+
+/// Which process of the fake worker drew a page of a slow file.
+fn drawer(engine: &Engine, file: &InputFile, page: u32) -> Vec<u8> {
+    engine.render_area(file, dot(page)).unwrap().rgba
+}
+
+#[test]
+fn looking_at_pages_takes_two_workers_however_many_ask() {
+    let desk = Desk::new(&["slow.pdf"]);
+    let engine = engine(8);
+    let file = InputFile::new(desk.at("slow.pdf"));
+    let mut drawers = HashSet::new();
+    for _ in 0..2 {
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = (0..5)
+                .map(|page| {
+                    let (engine, file) = (&engine, &file);
+                    scope.spawn(move || drawer(engine, file, page))
+                })
+                .collect();
+            drawers.extend(asked.into_iter().map(|thread| thread.join().unwrap()));
+        });
+    }
+    assert_eq!(drawers.len(), 2, "the same two processes, not new ones");
+}
+
+#[test]
+fn what_was_asked_last_is_drawn_first() {
+    let desk = Desk::new(&["slow.pdf"]);
+    let engine = engine(8);
+    let file = InputFile::new(desk.at("slow.pdf"));
+    let answered = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for page in 0..5 {
+            let (engine, file, answered) = (&engine, &file, &answered);
+            scope.spawn(move || {
+                drawer(engine, file, page);
+                answered.lock().unwrap().push(page);
+            });
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    });
+    let answered = answered.into_inner().unwrap();
+    // The first two went straight to a worker; of the others, the newest went first.
+    assert_eq!(answered[4], 2, "{answered:?}");
+}
+
+#[test]
+fn a_dropped_request_is_answered_at_once() {
+    let desk = Desk::new(&["slow.pdf", "hang.pdf", "a.pdf"]);
+    let engine = engine(1);
+    let ask_and_drop = |name: &str| {
+        let file = InputFile::new(desk.at(name));
+        let query = Query::new();
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| engine.render_area_for(&file, dot(0), &query));
+            std::thread::sleep(Duration::from_millis(150));
+            let dropped = Instant::now();
+            query.cancel();
+            assert_eq!(asked.join().unwrap(), Ok(None));
+            let waited = dropped.elapsed();
+            assert!(waited < Duration::from_millis(100), "{name}: {waited:?}");
+        });
+    };
+    ask_and_drop("slow.pdf");
+    // A drawing that does not end: its worker is ended, and the next page is served.
+    ask_and_drop("hang.pdf");
+    let start = Instant::now();
+    let file = InputFile::new(desk.at("a.pdf"));
+    engine.render_area(&file, dot(0)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_worker_that_is_not_looking_any_more_ends() {
+    let desk = Desk::new(&["slow.pdf"]);
+    let engine = Engine::new(EngineConfig {
+        max_workers: Some(2),
+        view_idle: Duration::from_millis(300),
+        ..EngineConfig::new(fake_worker())
+    })
+    .unwrap();
+    let file = InputFile::new(desk.at("slow.pdf"));
+    let first = drawer(&engine, &file, 0);
+    assert_eq!(drawer(&engine, &file, 0), first);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_ne!(drawer(&engine, &file, 0), first);
+}
+
+#[test]
+fn a_worker_that_grew_too_large_is_replaced() {
+    let desk = Desk::new(&["slow.pdf"]);
+    let engine = |view_memory| {
+        Engine::new(EngineConfig {
+            max_workers: Some(1),
+            view_memory,
+            ..EngineConfig::new(fake_worker())
+        })
+        .unwrap()
+    };
+    let file = InputFile::new(desk.at("slow.pdf"));
+    // Any process takes more than a byte.
+    let small = engine(1);
+    assert_ne!(drawer(&small, &file, 0), drawer(&small, &file, 0));
+    let large = engine(u64::MAX);
+    assert_eq!(drawer(&large, &file, 0), drawer(&large, &file, 0));
+}
