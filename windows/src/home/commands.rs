@@ -36,6 +36,8 @@ pub enum Command {
     FindTool,
     Back,
     Start,
+    /// The same, for the document being edited.
+    Save,
     Stop,
     MainMenu,
     Shortcuts,
@@ -61,7 +63,7 @@ const ALT_SHIFT: Held = Held { shift: true, ..ALT };
 
 /// The first keys of a command are the ones that are written. The same keys can have two commands,
 /// one of which is for the pages.
-const KEYS: [(Command, Held, ShortcutKey); 26] = [
+const KEYS: [(Command, Held, ShortcutKey); 27] = [
     (Command::AddFiles, CTRL, ShortcutKey::Letter('O')),
     (Command::Undo, CTRL, ShortcutKey::Letter('Z')),
     (Command::Redo, CTRL, ShortcutKey::Letter('Y')),
@@ -85,6 +87,7 @@ const KEYS: [(Command, Held, ShortcutKey); 26] = [
     (Command::FindTool, CTRL, ShortcutKey::Letter('F')),
     (Command::Back, ALT, ShortcutKey::Left),
     (Command::Start, CTRL, ShortcutKey::Enter),
+    (Command::Save, CTRL, ShortcutKey::Letter('S')),
     (Command::Stop, NONE, ShortcutKey::Escape),
     (Command::MainMenu, NONE, ShortcutKey::Function(10)),
     (Command::Shortcuts, NONE, ShortcutKey::Function(1)),
@@ -110,6 +113,20 @@ impl Command {
     fn is_of_pages(self) -> bool {
         let zooms = matches!(self, Command::LargerPages | Command::SmallerPages);
         zooms || self == Command::CutPages || self.on_pages().is_some()
+    }
+
+    /// It means something also while a document is being edited, which has its own for the rest.
+    fn is_beside_editor(self) -> bool {
+        matches!(
+            self,
+            Command::Undo
+                | Command::Redo
+                | Command::Back
+                | Command::Start
+                | Command::Save
+                | Command::MainMenu
+                | Command::Shortcuts
+        )
     }
 
     /// A field uses the same keys in its own way.
@@ -151,6 +168,7 @@ impl Command {
             Command::FindTool => "app.menu.find-tool",
             Command::Back => "app.menu.back",
             Command::Start => "app.menu.start",
+            Command::Save => "app.editor.unsaved.save",
             Command::Stop => "app.menu.stop",
             Command::MainMenu => "app.menu.main",
             Command::Shortcuts => "app.menu.shortcuts",
@@ -160,9 +178,17 @@ impl Command {
     }
 }
 
+pub fn tip(name: &str, keys: Option<&str>) -> String {
+    match keys {
+        Some(keys) => format!("{name} ({keys})"),
+        None => name.to_owned(),
+    }
+}
+
 impl Home {
     /// The command of some keys now. Enter and Alt+F4 have their own way.
     pub(super) fn command_of(&self, shortcut: Shortcut) -> Option<Command> {
+        let is_editing = self.is_editing();
         let found = |is_of_pages| {
             let mut keys = KEYS.iter();
             let is_it = |(command, held, key): &&(Command, Held, ShortcutKey)| {
@@ -170,6 +196,8 @@ impl Home {
                     && *key == shortcut.key
                     && command.is_of_pages() == is_of_pages
                     && !(command.is_of_field() && shortcut.in_field)
+                    && (!is_editing || command.is_beside_editor())
+                    && (is_editing || *command != Command::Save)
                     && !matches!(command, Command::Open | Command::Exit | Command::Stop)
             };
             keys.find(is_it).map(|(command, ..)| *command)
@@ -192,7 +220,9 @@ impl Home {
     pub(super) fn shortcuts(&self) -> [Vec<(String, String)>; 2] {
         let mut shown: Vec<Command> = Vec::new();
         for (command, ..) in KEYS {
-            if !shown.contains(&command) {
+            // Saving is only of a document that is being edited.
+            let is_there = command != Command::Save || self.is_editing();
+            if is_there && !shown.contains(&command) {
                 shown.push(command);
             }
         }
@@ -244,10 +274,7 @@ impl Home {
 
     /// What appears near the pointer: "Add files (Ctrl+O)".
     pub(super) fn with_keys(&self, name: &str, command: Command) -> String {
-        match self.keys_of(command) {
-            Some(keys) => format!("{name} ({keys})"),
-            None => name.to_owned(),
-        }
+        tip(name, self.keys_of(command).as_deref())
     }
 
     /// The files that a command is about: with the pages on screen, the only document there is.
@@ -301,7 +328,9 @@ impl Home {
             Command::CutPages => self.page_to_cut().is_some(),
             Command::LargerPages | Command::SmallerPages => on_pages,
             Command::Back => self.desk.can_go_back(),
+            Command::Start | Command::Save if self.is_editing() => self.can_save(),
             Command::Start => self.desk.can_run(),
+            Command::Save => false,
             Command::Stop => self.desk.stage() == Stage::Running,
             // Above, with what they do.
             Command::RotateLeft
@@ -321,7 +350,7 @@ impl Home {
 
     pub(super) fn run(&mut self, command: Command) {
         if !self.can(command) {
-            if command == Command::Start {
+            if matches!(command, Command::Start | Command::Save) {
                 self.say_what_is_missing();
             }
             return;
@@ -392,8 +421,9 @@ impl Home {
                 self.tasks.extend(told.map(Task::Say));
             }
             Command::FindTool => self.tasks.push(Task::Focus("search".into())),
+            Command::Back if self.is_editing() => self.leave_editor(),
             Command::Back => self.desk.go_back(),
-            Command::Start => self.desk.start(),
+            Command::Start | Command::Save => self.desk.start(),
             Command::Stop => self.desk.stop(),
             Command::MainMenu => self.main_menu(),
             Command::Shortcuts => self.dialog = Some(Dialog::Shortcuts),

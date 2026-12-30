@@ -67,6 +67,7 @@ impl App for Shelf {
                 angle: 0,
                 picture: None,
                 symbol: None,
+                marks: None,
             },
             title: format!("File {key}"),
             lines: Vec::new(),

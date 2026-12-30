@@ -32,6 +32,8 @@ pub struct Canvas<'a> {
     pub(super) scene: &'a Scene<'a>,
     pub(super) palette: &'a Palette,
     pub(super) scale: f32,
+    /// Of the window: nothing is drawn out of it.
+    pub(super) part: Rect,
 }
 
 impl<'a> Canvas<'a> {
@@ -48,10 +50,22 @@ impl<'a> Canvas<'a> {
             scene,
             palette: scene.palette,
             scale: scene.scale,
+            part: Rect::default(),
         }
     }
 
-    pub fn draw(&mut self) -> Result<()> {
+    /// Draws again a part of the window, as if nothing were there.
+    pub fn draw_part(&mut self, part: Rect) -> Result<()> {
+        self.part = part.outward(self.scale);
+        let desk = color(self.palette.desk);
+        self.inside(self.part, |canvas| {
+            // SAFETY: a call to Direct2D while drawing.
+            unsafe { canvas.target.Clear(Some(&desk)) };
+            canvas.draw()
+        })
+    }
+
+    fn draw(&mut self) -> Result<()> {
         let items = self.scene.view.items();
         // A bar is above what scrolls, and under a dialog that is above all of it.
         let mut bars: HashMap<usize, Vec<&Item>> = HashMap::new();
@@ -59,7 +73,11 @@ impl<'a> Canvas<'a> {
             bars.entry(item.end).or_default().push(item);
         }
         for (index, item) in items.iter().enumerate() {
-            if !item.visible().is_empty() {
+            // Some draw a little around their place.
+            const AROUND: f32 = 16.0;
+            let visible = item.visible();
+            let is_near = !visible.inset(-AROUND).intersect(&self.part).is_empty();
+            if !visible.is_empty() && is_near {
                 self.inside(item.clip, |canvas| canvas.item(item))?;
             }
             for area in bars.remove(&(index + 1)).unwrap_or_default() {

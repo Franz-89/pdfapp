@@ -675,22 +675,33 @@ mod tests {
 
     #[test]
     fn the_keys_are_written_as_people_do() {
-        let words = |lang, system, label: &str| {
+        let words = |lang, system, key: &str| {
+            // Each system writes the labels in its own way.
+            let label = text(lang, key, &[]);
             let rows = key_groups(lang, system)
                 .into_iter()
                 .flat_map(|group| group.rows);
             let mut rows = rows.filter(|row| row.label == label);
-            rows.next().expect(label).keys
+            rows.next().expect(key).keys
         };
         let (mac, windows, linux) = (System::Mac, System::Windows, System::Linux);
-        assert_eq!(words(Lang::En, mac, "Resize by 10 Points"), ["⇧⌘←↑→↓"]);
-        assert_eq!(words(Lang::It, windows, "Ruota di 15°"), ["Alt+Maiusc+←→"]);
-        assert_eq!(words(Lang::En, linux, "Edit Text"), ["Enter", "F2"]);
         assert_eq!(
-            words(Lang::It, linux, "Una schermata in basso"),
+            words(Lang::En, mac, "app.editor.keys.resize-more"),
+            ["⇧⌘←↑→↓"]
+        );
+        assert_eq!(
+            words(Lang::It, windows, "app.editor.keys.turn-more"),
+            ["Alt+Maiusc+←→"]
+        );
+        assert_eq!(
+            words(Lang::En, linux, "app.editor.command.edit-text"),
+            ["Enter", "F2"]
+        );
+        assert_eq!(
+            words(Lang::It, linux, "app.editor.keys.screen-down"),
             ["Spazio", "Pag giù"]
         );
-        assert_eq!(words(Lang::En, mac, "Previous Object"), ["⇧⇥"]);
+        assert_eq!(words(Lang::En, mac, "app.editor.command.previous"), ["⇧⇥"]);
     }
 
     /// Elsewhere on Windows and Linux they go back and forward.

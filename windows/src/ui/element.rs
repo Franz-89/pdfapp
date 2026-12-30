@@ -5,13 +5,17 @@
 //! missing for a screen reader. The other nodes only arrange and decorate.
 
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use pdfapp_core::{Bitmap, Secret};
+use pdfapp_desk::editor::Mark;
 
+use super::board::{Board, Images};
 use super::grid::Grid;
 use super::icons::Icon;
 use super::node::Align;
+use super::palette::Color;
 
 /// Says that an element is the same one from a tree to the next. It is also what tests and
 /// assistive programs see as the automation id. Unique in the window.
@@ -66,6 +70,8 @@ pub enum Role {
     ComboBox,
     Group,
     ScrollArea,
+    /// The large pages of a document.
+    Board,
     /// Takes the keyboard until it is answered.
     Dialog,
 }
@@ -130,6 +136,8 @@ pub enum Tone {
     Secondary,
     /// Something to correct.
     Problem,
+    /// On a sheet, which is white in every theme.
+    OnPaper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +166,11 @@ pub struct Button {
     pub has_menu: bool,
     /// Stays down, when it can.
     pub is_on: Option<bool>,
+    /// What a press does is to turn it on and off: an assistive program says which it is. The others
+    /// that stay down say it with their name.
+    pub toggles: bool,
+    /// A colour to show in the place of the symbol.
+    pub sample: Option<Color>,
 }
 
 impl Button {
@@ -168,6 +181,8 @@ impl Button {
             is_named: true,
             has_menu: false,
             is_on: None,
+            toggles: false,
+            sample: None,
         }
     }
 }
@@ -238,6 +253,16 @@ pub struct Sheet {
     pub picture: Option<Shared>,
     /// In the middle of a page that cannot be drawn.
     pub symbol: Option<Icon>,
+    /// What was added to the page, over its picture.
+    pub marks: Option<Marks>,
+}
+
+/// What was added to a page, in points of the page, and how wide this is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marks {
+    pub marks: Rc<Vec<Mark>>,
+    pub images: Images,
+    pub width: f32,
 }
 
 impl Sheet {
@@ -337,6 +362,11 @@ pub enum Content {
         done: Option<f32>,
     },
     Slider(Slider),
+    /// A colour among others, as a radio button. `None` is no colour at all.
+    Swatch {
+        color: Option<Color>,
+        selected: bool,
+    },
     /// Windows' own field, in a frame drawn here. The text is what the app has.
     Edit {
         text: String,
@@ -368,6 +398,14 @@ pub enum Content {
     Grid(Grid),
     Cell(Box<Cell>),
     Page(Box<Page>),
+    /// The large pages of a document being edited: see [`Board`].
+    Board(Board),
+    /// One of the pages of a board, with what was added to it.
+    Leaf,
+    /// Something added to a page of a board. The board draws it, and has the keyboard for it.
+    Object {
+        selected: bool,
+    },
 }
 
 /// Something with a name and a role. Made only by the constructors of [`Node`].
@@ -388,6 +426,8 @@ pub struct Element {
     pub(super) content: Content,
     /// Tab does not stop here: there is another way with the keyboard.
     pub(super) is_aside: bool,
+    /// The mouse uses it and leaves the keyboard on the board, where the work is.
+    pub(super) is_shy: bool,
     /// Gets the keyboard when what had it is gone.
     pub(super) is_entrance: bool,
     /// Keeps the keyboard while it is disabled, because that is only for a moment.
@@ -483,13 +523,16 @@ impl Element {
             Content::Button(button) if button.kind == ButtonKind::Link => Role::Link,
             Content::Button(_) => Role::Button,
             Content::CheckBox { .. } => Role::CheckBox,
-            Content::Radio { .. } => Role::RadioButton,
-            Content::Row { .. } | Content::Cell(_) | Content::Page(_) => Role::ListItem,
+            Content::Radio { .. } | Content::Swatch { .. } => Role::RadioButton,
+            Content::Row { .. } | Content::Cell(_) | Content::Page(_) | Content::Object { .. } => {
+                Role::ListItem
+            }
             Content::Slider(_) => Role::Slider,
             Content::Progress { .. } => Role::ProgressBar,
             Content::Edit { .. } | Content::Password { .. } => Role::Edit,
             Content::Combo { .. } => Role::ComboBox,
-            Content::List | Content::Grid(_) => Role::List,
+            Content::List | Content::Grid(_) | Content::Leaf => Role::List,
+            Content::Board(_) => Role::Board,
             Content::Choice | Content::Group => Role::Group,
             Content::Scroll => Role::ScrollArea,
             Content::Dialog => Role::Dialog,
@@ -517,6 +560,8 @@ impl Element {
                 Content::Button(_)
                     | Content::CheckBox { .. }
                     | Content::Radio { .. }
+                    | Content::Swatch { .. }
+                    | Content::Board(_)
                     | Content::Row { .. }
                     | Content::Cell(_)
                     | Content::Page(_)
@@ -532,7 +577,9 @@ impl Element {
     /// Chosen among its neighbours, when it is of the kind that can be.
     pub fn is_selected(&self) -> Option<bool> {
         match self.content {
-            Content::Radio { selected } => Some(selected),
+            Content::Radio { selected }
+            | Content::Swatch { selected, .. }
+            | Content::Object { selected } => Some(selected),
             Content::Row { selected, .. } => selected,
             Content::Cell(ref cell) => Some(cell.is_selected),
             Content::Page(ref page) => Some(page.is_selected),
@@ -542,7 +589,10 @@ impl Element {
 
     /// Its content moves when it is taller than its room.
     pub fn scrolls(&self) -> bool {
-        matches!(self.content, Content::Scroll | Content::Grid(_))
+        matches!(
+            self.content,
+            Content::Scroll | Content::Grid(_) | Content::Board(_)
+        )
     }
 
     pub fn as_grid(&self) -> Option<&Grid> {
@@ -550,6 +600,18 @@ impl Element {
             Content::Grid(grid) => Some(grid),
             _ => None,
         }
+    }
+
+    pub fn as_board(&self) -> Option<&Board> {
+        match &self.content {
+            Content::Board(board) => Some(board),
+            _ => None,
+        }
+    }
+
+    /// Is a part of a board, which answers to the pointer in its place.
+    pub fn is_on_board(&self) -> bool {
+        matches!(self.content, Content::Leaf | Content::Object { .. })
     }
 
     /// The sheet of something in a grid.

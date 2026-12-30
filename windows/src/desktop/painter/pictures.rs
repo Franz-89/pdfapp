@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdfapp_core::Bitmap;
+use pdfapp_desk::editor::Picture;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
     D2D1_PIXEL_FORMAT,
@@ -30,15 +31,24 @@ const LIMIT: usize = 96 << 20;
 /// what the app has.
 #[derive(Default)]
 pub struct Pictures {
-    all: HashMap<usize, Kept>,
+    all: HashMap<Key, Kept>,
     bytes: usize,
     /// Of this drawing.
     now: u64,
 }
 
+/// Which picture it is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Key {
+    /// A small page, by its place in memory.
+    Page(usize),
+    /// A part of a large one, or an image, by its number.
+    Piece(u64),
+}
+
 struct Kept {
     /// Keeps the place in memory, which is the key, from being used by another page.
-    _page: Arc<Bitmap>,
+    _page: Option<Arc<Bitmap>>,
     copy: ID2D1Bitmap,
     bytes: usize,
     used: u64,
@@ -46,7 +56,33 @@ struct Kept {
 
 impl Pictures {
     fn copy(&mut self, target: &ID2D1HwndRenderTarget, page: &Shared) -> Result<ID2D1Bitmap> {
-        let key = Arc::as_ptr(&page.0) as usize;
+        let key = Key::Page(Arc::as_ptr(&page.0) as usize);
+        self.copy_of(target, key, &page.0, Some(&page.0))
+    }
+
+    /// Also what can be seen through.
+    pub fn piece(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        picture: &Picture,
+    ) -> Result<ID2D1Bitmap> {
+        self.copy_of(target, Key::Piece(picture.id), &picture.bitmap, None)
+    }
+
+    /// It is in the window, also when it is not drawn this time.
+    pub fn keep(&mut self, picture: &Picture) {
+        if let Some(kept) = self.all.get_mut(&Key::Piece(picture.id)) {
+            kept.used = self.now;
+        }
+    }
+
+    fn copy_of(
+        &mut self,
+        target: &ID2D1HwndRenderTarget,
+        key: Key,
+        bitmap: &Bitmap,
+        page: Option<&Arc<Bitmap>>,
+    ) -> Result<ID2D1Bitmap> {
         if let Some(kept) = self.all.get_mut(&key) {
             kept.used = self.now;
             return Ok(kept.copy.clone());
@@ -55,19 +91,30 @@ impl Pictures {
             width,
             height,
             rgba,
-        } = &*page.0;
+        } = bitmap;
         if *width == 0 || *height == 0 || rgba.len() != (width * height * 4) as usize {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
         // The order that every graphics card takes.
         let mut pixels = rgba.clone();
+        let is_opaque = page.is_some();
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
+            let alpha = pixel[3];
+            if !is_opaque && alpha != 255 {
+                for part in &mut pixel[..3] {
+                    *part = ((u16::from(*part) * u16::from(alpha) + 127) / 255) as u8;
+                }
+            }
         }
         let properties = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                alphaMode: if is_opaque {
+                    D2D1_ALPHA_MODE_IGNORE
+                } else {
+                    D2D1_ALPHA_MODE_PREMULTIPLIED
+                },
             },
             dpiX: 96.0,
             dpiY: 96.0,
@@ -84,7 +131,7 @@ impl Pictures {
         self.all.insert(
             key,
             Kept {
-                _page: Arc::clone(&page.0),
+                _page: page.cloned(),
                 copy: copy.clone(),
                 bytes: pixels.len(),
                 used: self.now,
@@ -96,7 +143,7 @@ impl Pictures {
     /// At the end of a drawing: what was not in it for longest goes, when there is too much.
     pub fn forget_old(&mut self) {
         if self.bytes > LIMIT {
-            let mut old: Vec<(u64, usize)> = self
+            let mut old: Vec<(u64, Key)> = self
                 .all
                 .iter()
                 .filter(|(_, kept)| kept.used < self.now)
@@ -128,6 +175,9 @@ impl Canvas<'_> {
         self.fill(place, 0.0, blank);
         if let Some(page) = &sheet.picture {
             self.page(page, sheet.angle, place)?;
+        }
+        if let Some(marks) = &sheet.marks {
+            self.marks_on_sheet(marks, place)?;
         }
         if palette.is_high_contrast {
             self.outline(place.inset(-1.0), 0.0, 1.0, palette.edge);

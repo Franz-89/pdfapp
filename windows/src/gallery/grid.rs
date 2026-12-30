@@ -93,6 +93,7 @@ impl App for GridGallery {
                 angle: (key % 4 * 90) as u16,
                 picture: Some(self.pictures[(key % PICTURES) as usize].clone()),
                 symbol: None,
+                marks: None,
             },
             number: (index + 1).to_string(),
             detail: Some(self.label(key)),

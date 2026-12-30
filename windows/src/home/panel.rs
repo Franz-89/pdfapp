@@ -236,7 +236,7 @@ impl Home {
 
     pub(super) fn panel_pressed(&mut self, id: &str) {
         if let Some(tool) = id.strip_prefix("tool.") {
-            let tools = pdfapp_core::tools().iter();
+            let tools = pdfapp_core::catalog::all_tools();
             let tool = tools.map(|tool| tool.id).find(|id| id.as_str() == tool);
             if let Some(tool) = tool {
                 self.choose(tool);
@@ -253,7 +253,8 @@ impl Home {
             "desk.redo" => self.run(Command::Redo),
             "desk.menu" => self.main_menu(),
             "desk.stop-adding" => self.desk.stop_adding(),
-            "back" => self.desk.go_back(),
+            "back" if self.is_editing() => self.leave_editor(),
+            "back" | "result.close" => self.desk.go_back(),
             "start" => self.run(Command::Start),
             "stop" => self.run(Command::Stop),
             "notes.unlock" => self.desk.ask_passwords(),

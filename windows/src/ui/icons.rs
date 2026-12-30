@@ -26,10 +26,22 @@ pub enum Icon {
     Protect,
     Unlock,
     Repair,
+    Edit,
+    // Those of the editor of the pages.
+    Pointer,
+    Text,
+    Highlight,
+    Rectangle,
+    Ellipse,
+    Line,
+    Arrow,
+    Ink,
+    Properties,
     // The rest.
     Search,
     Check,
     Add,
+    Minus,
     More,
     Back,
     Down,
@@ -69,13 +81,12 @@ pub const fn of_tool(tool: ToolId) -> Icon {
         ToolId::Protect => Icon::Protect,
         ToolId::Unlock => Icon::Unlock,
         ToolId::Repair => Icon::Repair,
-        // No list shows it yet.
-        ToolId::Edit => Icon::Page,
+        ToolId::Edit => Icon::Edit,
     }
 }
 
 impl Icon {
-    pub const ALL: [Icon; 36] = [
+    pub const ALL: [Icon; 47] = [
         Icon::Merge,
         Icon::Split,
         Icon::Organize,
@@ -87,9 +98,20 @@ impl Icon {
         Icon::Protect,
         Icon::Unlock,
         Icon::Repair,
+        Icon::Edit,
+        Icon::Pointer,
+        Icon::Text,
+        Icon::Highlight,
+        Icon::Rectangle,
+        Icon::Ellipse,
+        Icon::Line,
+        Icon::Arrow,
+        Icon::Ink,
+        Icon::Properties,
         Icon::Search,
         Icon::Check,
         Icon::Add,
+        Icon::Minus,
         Icon::More,
         Icon::Back,
         Icon::Down,
@@ -171,6 +193,32 @@ impl Icon {
                 "M4 10.2 L10.2 4 A3.35 0 1 14.94 4 L16 5.06 A3.35 0 1 16 9.8 L9.8 16 A3.35 0 1 5.06 16 L4 14.94 A3.35 0 1 4 10.2 Z \
                  M7.1 7.1 L12.9 12.9 M10 8.6 L10 8.7 M10 11.3 L10 11.4 M8.6 10 L8.7 10 M11.3 10 L11.4 10"
             }
+            // A sheet with a pen on it.
+            Icon::Edit => {
+                "M15.5 11.5 L15.5 15.5 A1.5 0 1 14 17 L5 17 A1.5 0 1 3.5 15.5 L3.5 4.5 A1.5 0 1 5 3 L9 3 \
+                 M7.5 12.5 L8.2 9.6 L14.6 3.2 A1.55 0 1 16.8 5.4 L10.4 11.8 Z"
+            }
+            Icon::Pointer => "M5 3 L5 15.5 L8.3 12.4 L10.4 17 L12.6 16 L10.5 11.5 L15 11.2 Z",
+            Icon::Text => "M4 6.2 L4 4 L16 4 L16 6.2 M10 4 L10 16 M7.8 16 L12.2 16",
+            // A marker, and the line that it leaves.
+            Icon::Highlight => {
+                "M7 10.2 L12.6 3.6 L16.6 7 L11 13.6 Z M7 10.2 L6 13.4 L7.4 14.6 L11 13.6 M3 17 L13 17"
+            }
+            Icon::Rectangle => "M3 5 L17 5 L17 15 L3 15 Z",
+            Icon::Ellipse => {
+                "M10 4.5 C14 4.5 17 6.9 17 10 C17 13.1 14 15.5 10 15.5 C6 15.5 3 13.1 3 10 C3 6.9 6 4.5 10 4.5 Z"
+            }
+            Icon::Line => "M4 16 L16 4",
+            Icon::Arrow => "M4 16 L16 4 M9.5 4 L16 4 L16 10.5",
+            Icon::Ink => {
+                "M3 14.5 C4.5 7 8 4 9 6 C10 8 5.5 13.5 8 14.5 C10.5 15.5 12 8.5 13.5 9 C15 9.5 12.5 14 14.5 14.2 C15.5 14.3 16.4 13.4 17 12.5"
+            }
+            // Three lines with something to slide on each.
+            Icon::Properties => {
+                "M3 5.5 L11 5.5 M15 5.5 L17 5.5 M13 3.5 A2 0 1 13 7.5 A2 0 1 13 3.5 Z \
+                 M3 14.5 L5 14.5 M9 14.5 L17 14.5 M7 12.5 A2 0 1 7 16.5 A2 0 1 7 12.5 Z"
+            }
+            Icon::Minus => "M3.8 10 L16.2 10",
             Icon::Search => "M8.7 3.5 A5.2 0 1 8.7 13.9 A5.2 0 1 8.7 3.5 Z M12.5 12.5 L16.7 16.7",
             Icon::Check => "M4 10.6 L8 14.6 L16 6",
             Icon::Add => "M10 3.8 L10 16.2 M3.8 10 L16.2 10",

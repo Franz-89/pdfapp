@@ -1,8 +1,10 @@
 //! What changes while a person uses a window: where the keyboard and the pointer are, how far
 //! down each scroll area is. Everything that happens becomes an [`Event`] for the app.
 
+mod board;
 mod cells;
 mod dragging;
+mod fingers;
 mod focus;
 mod keyboard;
 mod pointer;
@@ -13,14 +15,16 @@ use std::collections::{HashMap, HashSet};
 use std::mem::take;
 
 use super::app::{App, Event, Held, Sight};
+use super::board::Seen;
 use super::element::{Content, Element, Id, Look, Role};
-use super::geometry::{Point, Size};
+use super::geometry::{Point, Rect, Size};
 use super::grid::Gap;
 use super::layout::metrics::Metrics;
 use super::layout::{Asks, Item, Measure, layout};
 use dragging::Drag;
 use pointer::Before;
 
+pub use board::{Along, modifiers};
 pub use cells::How;
 pub use dragging::Carried;
 pub use scrolling::ScrollBar;
@@ -110,6 +114,17 @@ pub struct View {
     redraw: bool,
     /// A grid has moved: other things of it can be seen now.
     is_stale: bool,
+    /// Pixels of the screen in a point, when it is known.
+    scale: Option<f32>,
+    /// What is on the board.
+    seen: Option<Seen>,
+    /// What must be drawn again, when it is not all of the window.
+    damage: Vec<Rect>,
+    clicks: board::Clicks,
+    /// Those that touch the board, and a pen.
+    fingers: fingers::Fingers,
+    /// The bar of the board under the pointer.
+    board_bar_hover: Option<Along>,
     /// The point of a grid that stays where it is when the size of its things changes.
     pivot: Option<Point>,
 }
@@ -137,12 +152,16 @@ impl View {
             },
             cell: &|grid, index| app.cell(grid, index),
         };
-        let items = layout(app.view(), window, asks);
+        let mut items = layout(app.view(), window, asks);
+        self.put_board_on_pixels(&mut items);
         debug_assert_eq!(repeated(&items), None, "two elements with the same id");
 
         let had_dialog = self.has_dialog();
         let old = std::mem::replace(&mut self.items, items);
         self.compare(&old);
+        // Beside a board, which changes all the time, the rest is drawn only when it is different.
+        let is_same =
+            self.board().is_some() && self.window == window && board::look_alike(&old, &self.items);
         self.window = window;
         self.is_stale = false;
         self.number_elements();
@@ -157,15 +176,15 @@ impl View {
         if self.pressed.as_ref().is_some_and(|(id, _)| gone(self, id)) {
             self.pressed = None;
         }
-        if self
-            .drag
-            .as_ref()
-            .is_some_and(|drag| gone(self, drag.area()))
-        {
-            self.drag = None;
+        let is_gone = self.drag.as_ref().is_some_and(|drag| {
+            let area = drag.area().or(self.board());
+            area.is_none_or(|area| gone(self, area))
+        });
+        if is_gone {
+            self.pointer_cancelled();
         }
         self.keep_focus(had_dialog, old);
-        self.redraw = true;
+        self.redraw |= !is_same;
     }
 
     fn number_elements(&mut self) {
@@ -209,6 +228,13 @@ impl View {
             self.changes.push(Change::Structure);
         }
         self.compare_selections(old);
+        let current = |items: &[Item]| {
+            let mut boards = items.iter().filter_map(|item| item.element()?.as_board());
+            boards.next().and_then(|board| board.current.clone())
+        };
+        if self.has_keyboard_on_board() && current(old) != current(&self.items) {
+            self.changes.push(Change::Focus(self.focus.clone()));
+        }
         let before: HashMap<&Id, &Element> = old
             .iter()
             .filter_map(|item| item.element().map(|element| (element.id(), element)))
@@ -233,6 +259,9 @@ impl View {
             }
             match (was.content(), element.content()) {
                 (Content::CheckBox { checked: a }, Content::CheckBox { checked: b }) if a != b => {
+                    self.changes.push(Change::Checked(id()));
+                }
+                (Content::Button(a), Content::Button(b)) if b.toggles && a.is_on != b.is_on => {
                     self.changes.push(Change::Checked(id()));
                 }
                 // At every hundredth: more often it would only be noise.
@@ -349,9 +378,18 @@ impl View {
         if let Some((grid, at)) = self.place_in_grid(id) {
             return Some((at, self.element(&grid)?.as_grid()?.keys.len()));
         }
-        let group = self.group_of(self.index(id)?)?;
+        let index = self.index(id)?;
+        let is_object = |element: &Element| matches!(element.content(), Content::Object { .. });
+        let group = if self.items[index].element().is_some_and(is_object) {
+            self.items[index].parent?
+        } else {
+            self.group_of(index)?
+        };
         // Not the titles that may be among them.
-        let is_member = |item: &&Item| item.element().is_some_and(Element::is_control);
+        let is_member = |item: &&Item| {
+            let element = item.element();
+            element.is_some_and(|element| element.is_control() || is_object(element))
+        };
         let group: Vec<&Id> = self
             .items
             .iter()
@@ -407,6 +445,13 @@ impl View {
     /// said on the way in does not have to be said as a change too.
     pub fn take_changes(&mut self) -> Vec<Change> {
         let mut changes = take(&mut self.changes);
+        for change in &mut changes {
+            if let Change::Focus(to) = change
+                && *to == self.focus
+            {
+                *to = self.told_focus().cloned();
+            }
+        }
         let is_focus = |change: &Change| matches!(change, Change::Focus(_));
         let Some(at) = changes.iter().rposition(is_focus) else {
             return changes;
@@ -452,9 +497,12 @@ impl View {
         };
         let id = id.clone();
         let event = match element.content() {
+            Content::Object { .. } => Event::Reached(id),
             Content::Button(_) | Content::Row { selected: None, .. } => Event::Pressed(id),
             Content::CheckBox { .. } => Event::Toggled(id),
-            Content::Radio { .. } | Content::Row { .. } => Event::Selected(id),
+            Content::Radio { .. } | Content::Swatch { .. } | Content::Row { .. } => {
+                Event::Selected(id)
+            }
             _ => return,
         };
         self.events.push(event);
