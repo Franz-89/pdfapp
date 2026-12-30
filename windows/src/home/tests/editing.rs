@@ -10,7 +10,7 @@ use crate::home::editor::BOARD;
 use crate::ui::{Change, Hand, Pasted, Point, Typed};
 
 /// The document "a.pdf" being edited, in a window this wide.
-fn editing(width: f32) -> Window {
+pub fn editing(width: f32) -> Window {
     let mut window = Window::sized(&["a.pdf"], size(width, 700.0), 1.0, Lang::En);
     window.press("tool.edit");
     assert!(window.has(BOARD));
@@ -18,12 +18,12 @@ fn editing(width: f32) -> Window {
 }
 
 impl Window {
-    fn editor(&self) -> &editor::Editor {
+    pub fn editor(&self) -> &editor::Editor {
         self.home.desk.editor().expect("a document is being edited")
     }
 
     /// The keyboard is on the pages, and gets this.
-    fn on_board(&mut self, key: editor::Key, held: Held) -> bool {
+    pub fn on_board(&mut self, key: editor::Key, held: Held) -> bool {
         assert_eq!(self.view.focus(), Some(&BOARD.into()));
         let is_used = self.home.board_key(key, held);
         self.settle();
@@ -31,7 +31,7 @@ impl Window {
     }
 
     /// From one point of the first page to another.
-    fn drag_on_page(&mut self, from: (f64, f64), to: (f64, f64)) {
+    pub fn drag_on_page(&mut self, from: (f64, f64), to: (f64, f64)) {
         let (from, to) = (
             self.home.on_page(from.0, from.1),
             self.home.on_page(to.0, to.1),
@@ -39,7 +39,7 @@ impl Window {
         self.drag(from, to);
     }
 
-    fn drag(&mut self, from: Point, to: Point) {
+    pub fn drag(&mut self, from: Point, to: Point) {
         self.view.pointer_down(from, NONE);
         self.settle();
         let middle = point((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
@@ -51,13 +51,13 @@ impl Window {
         self.settle();
     }
 
-    fn click_page_at(&mut self, x: f64, y: f64) {
+    pub fn click_page_at(&mut self, x: f64, y: f64) {
         let at = self.home.on_page(x, y);
         self.click(at, false);
     }
 
     /// A rectangle on the first page, which is left selected.
-    fn add_rectangle(&mut self) -> ObjectId {
+    pub fn add_rectangle(&mut self) -> ObjectId {
         self.choose_shape("Rectangle");
         self.drag_on_page((100.0, 100.0), (200.0, 150.0));
         let &[only] = self.editor().selected() else {
@@ -66,12 +66,12 @@ impl Window {
         only
     }
 
-    fn choose_shape(&mut self, name: &str) {
+    pub fn choose_shape(&mut self, name: &str) {
         self.press("editor.shapes");
         self.pick(name);
     }
 
-    fn pick(&mut self, name: &str) {
+    pub fn pick(&mut self, name: &str) {
         let menu = self.menu();
         let line = menu.iter().find(|(_, line, _)| line == name);
         let (number, _, is_enabled) = line.unwrap_or_else(|| panic!("no {name}: {menu:?}"));
@@ -80,7 +80,7 @@ impl Window {
     }
 
     /// In points of the page: left, top, width, height.
-    fn box_of(&self, id: ObjectId) -> [i32; 4] {
+    pub fn box_of(&self, id: ObjectId) -> [i32; 4] {
         let placement = self.editor().object(id).expect("it is there").placement;
         let (center, size) = (placement.center, placement.size);
         [
@@ -92,14 +92,14 @@ impl Window {
         .map(|value| value.round() as i32)
     }
 
-    fn objects(&self) -> Vec<&Element> {
+    pub fn objects(&self) -> Vec<&Element> {
         let elements = self.view.items().iter().filter_map(|item| item.element());
         elements
             .filter(|element| matches!(element.content(), Content::Object { .. }))
             .collect()
     }
 
-    fn write(&mut self, id: &str, text: &str) {
+    pub fn write(&mut self, id: &str, text: &str) {
         self.view.set_focus(&id.into());
         self.does(Event::Edited(id.into(), text.to_owned()));
     }
@@ -396,7 +396,7 @@ fn a_small_page_shows_the_large_one() {
 }
 
 impl Window {
-    fn edit(&mut self, work: impl FnOnce(&mut editor::Editor)) {
+    pub fn edit(&mut self, work: impl FnOnce(&mut editor::Editor)) {
         self.home.desk.edit(work);
         self.settle();
     }
@@ -779,14 +779,14 @@ fn a_document_opens_at_its_top() {
 
 impl Window {
     /// A new text on the first page, being written.
-    fn write_on_page(&mut self, words: &str) {
+    pub fn write_on_page(&mut self, words: &str) {
         self.press("editor.tool.text");
         self.click_page_at(100.0, 100.0);
         assert!(self.editor().is_writing());
         self.does(Event::Typed(Typed::Letters(words.to_owned())));
     }
 
-    fn written(&self) -> &str {
+    pub fn written(&self) -> &str {
         self.editor().typing().expect("a text").text()
     }
 }
@@ -994,7 +994,7 @@ fn no_movement_of_a_hand_that_draws_is_lost() {
 }
 
 impl Window {
-    fn sign_on_pad(&mut self) {
+    pub fn sign_on_pad(&mut self) {
         let place = self.view.item(&"dialog.pad".into()).unwrap().rect;
         let at = |x: f32, y: f32| point(place.x + x, place.y + y);
         self.drag(at(60.0, 90.0), at(200.0, 60.0));

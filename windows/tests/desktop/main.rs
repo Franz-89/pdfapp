@@ -23,6 +23,7 @@ mod narrator;
 mod outside;
 mod page_shots;
 mod pages;
+mod review;
 mod samples;
 mod screen;
 mod shots;

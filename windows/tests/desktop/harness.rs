@@ -461,6 +461,10 @@ impl App<'_> {
         window_of(self.process.id(), class)
     }
 
+    pub fn habits_folder(&self) -> PathBuf {
+        self.habits.path().to_owned()
+    }
+
     pub fn process(&self) -> u32 {
         self.process.id()
     }

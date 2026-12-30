@@ -265,6 +265,10 @@ impl Shell {
                 self.redraw();
                 return true;
             }
+            Stage::Opening(_, true) if std::env::var_os("PDFAPP_R56").is_some() => {
+                self.try_speeds();
+                Stage::Done
+            }
             Stage::Opening(_, true) => {
                 self.add_things();
                 Stage::Dragging(Instant::now())
@@ -327,6 +331,77 @@ impl Shell {
 
     fn tell_board(&self, hand: Hand) {
         self.change(|view| view.tell(Event::Board(hand)));
+    }
+
+    /// A letter in a text that grows, and a line that grows: each until it is drawn.
+    fn try_speeds(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::WM_CHAR;
+        let Some(place) = self.view().board_place() else {
+            return;
+        };
+        let middle = place.center();
+        let mut lines = String::new();
+        let drawn = |does: &dyn Fn()| {
+            let begun = Instant::now();
+            does();
+            // SAFETY: a window of ours, of which nothing is borrowed now.
+            let _ = unsafe { UpdateWindow(self.window()) };
+            milliseconds(begun.elapsed())
+        };
+        for length in [100, 1_000, 3_000, 10_000, 50_000, 99_000] {
+            self.tell(Event::Pressed("editor.tool.text".into()));
+            let at = point(middle.x - 200.0, place.y + 60.0);
+            self.change(|view| view.pointer_down(at, NONE));
+            self.change(|view| view.pointer_up(at, NONE));
+            let words = "The quick brown fox jumps over the lazy dog. ".repeat(length / 45 + 1);
+            let text = words[..length].to_owned();
+            let paste = drawn(&|| self.tell(Event::Pasted(crate::ui::Pasted::Text(text.clone()))));
+            let mut times: Vec<f64> = (0..25)
+                .map(|_| {
+                    drawn(&|| {
+                        self.letters(WM_CHAR, WPARAM('a' as usize), LPARAM(0));
+                    })
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let blink = drawn(&|| self.blink());
+            let _ = writeln!(
+                lines,
+                "text of {length}: pasted in {paste:.1} ms, a letter {:.1} ms in the middle, {:.1} at most, a blink {blink:.1} ms",
+                times[12], times[24]
+            );
+            for _ in 0..2 {
+                self.key_on_board(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE,
+                    false,
+                );
+            }
+            self.tell(Event::Pressed("desk.undo".into()));
+        }
+        self.tell(Event::Pressed("editor.tool.ink".into()));
+        self.change(|view| view.pointer_down(middle, NONE));
+        let mut last = 0;
+        for points in [100, 500, 1_000, 3_000, 6_000, 12_000, 19_000] {
+            let mut times = Vec::new();
+            for step in last..points {
+                let turn = step as f32 * 0.11;
+                let far = 10.0 + (step % 1400) as f32 * 0.12;
+                let at = point(middle.x + turn.cos() * far, middle.y + turn.sin() * far);
+                let time = drawn(&|| self.change(|view| view.pointer_moved(at, NONE)));
+                if points - step <= 50 {
+                    times.push(time);
+                }
+            }
+            last = points;
+            times.sort_by(f64::total_cmp);
+            let _ = writeln!(
+                lines,
+                "a line of {points} points: a movement {:.1} ms in the middle, {:.1} at most",
+                times[25], times[49]
+            );
+        }
+        self.change(|view| view.pointer_up(middle, NONE));
+        self.with_board(|measured| measured.lines.push_str(&lines));
     }
 
     fn drag_on_board(&self, from: Point, to: Point) {

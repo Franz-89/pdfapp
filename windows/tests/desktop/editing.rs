@@ -134,7 +134,7 @@ pub fn wait_objects(app: &App, count: usize) -> Vec<Found> {
 }
 
 /// A page with words, and two marks of other programs that tint what is under them.
-fn marked(rotation: i32) -> Vec<u8> {
+pub fn marked(rotation: i32) -> Vec<u8> {
     let mut pdf = PdfBuilder::new();
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
     let tint = |pdf: &mut PdfBuilder, color: &str| {
@@ -167,7 +167,7 @@ fn marked(rotation: i32) -> Vec<u8> {
 }
 
 /// The first page as it is in the window, all of it: the pixels that a person sees.
-fn page_in_window(app: &App) -> Image {
+pub fn page_in_window(app: &App) -> Image {
     let image = still(app);
     let (place, corner) = (app.by_id("editor.page.1").place(), app.corner());
     image.part(RECT {
@@ -179,7 +179,7 @@ fn page_in_window(app: &App) -> Image {
 }
 
 /// The first page of a file drawn by the engine, with no part of the app: as large as the other.
-fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
+pub fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
     let longest = like.width.max(like.height) as u32;
     let bitmap = engine
         .render(&InputFile::new(file), 0, longest)
@@ -189,7 +189,7 @@ fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
 
 /// What is lost in rounding, and what two programs that draw the same make different. The mistakes made
 /// on purpose are far over them.
-const LIMITS: Limits = Limits {
+pub const LIMITS: Limits = Limits {
     flat: 2,
     edge: 40,
     around: 48,

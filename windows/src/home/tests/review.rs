@@ -1,0 +1,370 @@
+//! Tries of a reviewer without a window. They print.
+#![allow(warnings, clippy::all)]
+
+use std::time::Instant;
+
+use pdfapp_desk::editor::{self, Command as Edit, Pointer, Tool};
+use pdfapp_page::{PageKey, Point as At};
+
+use super::bench::{CTRL, NONE, SHIFT, Window, place};
+use super::editing::editing;
+use super::*;
+use crate::home::editor::BOARD;
+use crate::ui::{Hand, Pasted, Pen, Point, Typed};
+
+fn letters(window: &mut Window, text: &str) {
+    window.does(Event::Typed(Typed::Letters(text.to_owned())));
+}
+
+/// As the window does: the input method is told to finish when it has to.
+fn tend(window: &mut Window) {
+    if window.editor().must_finish_input_method() {
+        App::input_has_finished(&mut window.home);
+    }
+}
+
+#[test]
+fn w1_speed_of_a_letter_in_a_long_text() {
+    for length in [100, 5_000, 50_000, 99_000] {
+        let mut window = editing(1000.0);
+        window.write_on_page("");
+        let words = "The quick brown fox jumps over the lazy dog. ".repeat(length / 45 + 1);
+        window
+            .home
+            .handle(Event::Pasted(Pasted::Text(words[..length].to_owned())));
+        window.home.pump();
+        let mut worst = 0.0_f64;
+        let start = Instant::now();
+        for _ in 0..20 {
+            let one = Instant::now();
+            window.home.handle(Event::Typed(Typed::Letters("a".into())));
+            let seen = window.home.board();
+            window.view.see(seen);
+            let text = window.editor().typing().unwrap().text().to_owned();
+            let head = window.editor().typing().unwrap().head().index;
+            let quads = window.editor().text_quads(head..head);
+            worst = worst.max(one.elapsed().as_secs_f64() * 1e3);
+            std::hint::black_box((text, quads));
+        }
+        println!(
+            "w1 {length} letters: {:.1} ms on average, worst {worst:.1}, written {}",
+            start.elapsed().as_secs_f64() * 50.0,
+            window.written().len()
+        );
+        let one = Instant::now();
+        window.show();
+        println!(
+            "w1   the whole window {:.1} ms",
+            one.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
+#[test]
+fn w2_speed_of_a_line() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.ink");
+    let on = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    let start = on(&window, 300.0, 200.0);
+    window.view.pointer_down(start, NONE);
+    window.settle();
+    let mut last = 0;
+    for points in [100, 1_000, 5_000, 10_000, 19_000] {
+        for step in last..points {
+            let turn = step as f32 * 0.05;
+            let far = 20.0 + (step % 700) as f32 * 0.2;
+            let at = point(start.x + turn.cos() * far, start.y + turn.sin() * far);
+            window.view.pointer_moved(at, NONE);
+        }
+        // Without a frame for each: only the last ones are timed.
+        for event in window.view.take_events() {
+            window.home.handle(event);
+        }
+        last = points;
+        let begun = Instant::now();
+        for step in 0..20 {
+            window
+                .view
+                .pointer_moved(point(start.x + step as f32, start.y + 5.0), NONE);
+            for event in window.view.take_events() {
+                window.home.handle(event);
+            }
+            let seen = window.home.board();
+            window.view.see(seen);
+        }
+        println!(
+            "w2 {points} points: {:.2} ms a movement",
+            begun.elapsed().as_secs_f64() * 50.0
+        );
+    }
+}
+
+#[test]
+fn w3_an_image_that_comes_while_writing() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Mario");
+    // Pasted before, and turned into a file meanwhile by the thread of the window.
+    window
+        .home
+        .handle(Event::Pasted(Pasted::Image(b"\x89PNG nothing".to_vec())));
+    println!("w3 still writing {}", window.editor().is_writing());
+}
+
+#[test]
+fn w4_a_dot_for_a_signature() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    let place = window.view.item(&"dialog.pad".into()).unwrap().rect;
+    let at = point(place.x + 100.0, place.y + 80.0);
+    window.click(at, false);
+    let can = window.element("dialog.sign").unwrap().is_enabled();
+    println!("w4 a click: can sign {can}");
+    if can {
+        window.press("dialog.sign");
+    }
+    println!(
+        "w4 dialog {} things {} tool {:?}",
+        window.has("dialog"),
+        window.objects().len(),
+        window.editor().tool()
+    );
+}
+
+#[test]
+fn w5_closing_while_signing() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    App::close(&mut window.home);
+    window.settle();
+    println!(
+        "w5 dialog {:?}",
+        window.element("dialog").map(|d| d.name().to_owned())
+    );
+    window.press("dialog.cancel");
+    println!(
+        "w5 after Cancel: signing {} tool {:?}",
+        window.has("dialog.pad"),
+        window.editor().tool()
+    );
+}
+
+#[test]
+fn w6_signing_with_the_keyboard() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    let mut stops = Vec::new();
+    for _ in 0..8 {
+        stops.push(format!("{:?}", window.view.focus()));
+        window.key(Key::Tab);
+    }
+    println!("w6 {stops:?}");
+    window.sign_on_pad();
+    println!("w6 focus after drawing {:?}", window.view.focus());
+    // Escape in the middle of a line.
+    let place = window.view.item(&"dialog.pad".into()).unwrap().rect;
+    window
+        .view
+        .pointer_down(point(place.x + 50.0, place.y + 50.0), NONE);
+    window.settle();
+    window
+        .view
+        .pointer_moved(point(place.x + 90.0, place.y + 50.0), NONE);
+    window.settle();
+    window.view.pointer_cancelled();
+    window.settle();
+    println!("w6 after giving up a line {}", window.has("dialog.pad"));
+    window.pressing(ShortcutKey::Escape, NONE);
+    println!(
+        "w6 after Escape {} focus {:?} tool {:?}",
+        window.has("dialog"),
+        window.view.focus(),
+        window.editor().tool()
+    );
+}
+
+#[test]
+fn w7_an_input_method_and_commands() {
+    let compose = |window: &mut Window, letters: &str| {
+        window.does(Event::Typed(Typed::Composing(
+            letters.to_owned(),
+            letters.len(),
+        )));
+    };
+    let ctrl = |c| (editor::Key::Character(c), CTRL);
+    let what: Vec<(&str, Box<dyn Fn(&mut Window)>)> = vec![
+        (
+            "undo",
+            Box::new(|w: &mut Window| {
+                w.home.board_key(editor::Key::Character('z'), CTRL);
+                w.settle();
+            }),
+        ),
+        ("bold", Box::new(|w: &mut Window| w.press("property.bold"))),
+        (
+            "select all",
+            Box::new(|w: &mut Window| {
+                w.home.board_key(editor::Key::Character('a'), CTRL);
+                w.settle();
+            }),
+        ),
+        (
+            "paste",
+            Box::new(|w: &mut Window| w.does(Event::Pasted(Pasted::Text("P".into())))),
+        ),
+        ("zoom", Box::new(|w: &mut Window| w.press("editor.zoom-in"))),
+        (
+            "wheel",
+            Box::new(|w: &mut Window| {
+                let at = w.view.board_place().unwrap().center();
+                w.view.wheel_on_board(at, 0.0, 30.0, NONE);
+                w.settle();
+            }),
+        ),
+        (
+            "save",
+            Box::new(|w: &mut Window| w.pressing(ShortcutKey::Letter('S'), CTRL)),
+        ),
+        (
+            "another tool",
+            Box::new(|w: &mut Window| w.press("editor.tool.ink")),
+        ),
+        (
+            "number",
+            Box::new(|w: &mut Window| {
+                w.write("property.size", "20");
+                w.does(Event::Submitted("property.size".into()));
+            }),
+        ),
+        ("back", Box::new(|w: &mut Window| w.press("back"))),
+    ];
+    for (name, does) in what {
+        let mut window = editing(1000.0);
+        window.write_on_page("ab ");
+        compose(&mut window, "xy");
+        does(&mut window);
+        let must = window
+            .home
+            .desk
+            .editor()
+            .map(|e| e.must_finish_input_method());
+        if window.home.desk.editor().is_some() {
+            tend(&mut window);
+        }
+        // What some input methods still say.
+        window.does(Event::Typed(Typed::GivenUp));
+        let text = window
+            .home
+            .desk
+            .editor()
+            .and_then(|e| e.typing().map(|t| t.text().to_owned()));
+        println!(
+            "w7 {name}: must finish {must:?}, text {text:?}, things {:?}",
+            window
+                .objects()
+                .iter()
+                .map(|o| o.name().to_owned())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn w8_undo_in_and_out() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    window.write_on_page("one two");
+    letters(&mut window, " three");
+    let key = |window: &mut Window, c: char| {
+        window.home.board_key(editor::Key::Character(c), CTRL);
+        window.settle();
+        let text = window.editor().typing().map(|t| t.text().to_owned());
+        println!(
+            "w8 Ctrl+{c}: text {text:?}, things {:?}",
+            window
+                .objects()
+                .iter()
+                .map(|o| o.name().to_owned())
+                .collect::<Vec<_>>()
+        );
+    };
+    for c in "zzzzyyyyyzz".chars() {
+        key(&mut window, c);
+    }
+}
+
+#[test]
+fn w9_warning_near_the_edges() {
+    let mut window = editing(1000.0);
+    for (x, y) in [(560.0, 60.0), (100.0, 560.0)] {
+        window.press("editor.tool.text");
+        window.click_page_at(x, y);
+        letters(&mut window, "a😀");
+        let place = window
+            .view
+            .item(&"editor.warning".into())
+            .map(|item| (item.rect, item.visible()));
+        println!(
+            "w9 at {x},{y}: {place:?} in {:?}",
+            window.view.board_place()
+        );
+        window.home.board_key(editor::Key::Escape, NONE);
+        window.settle();
+    }
+}
+
+#[test]
+fn w10_a_space_after_a_text_is_put_with_the_keyboard() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.view.set_focus(&"property.do.Insert".into());
+    window.view.rested();
+    window.view.key_down(Key::Enter, NONE);
+    window.settle();
+    println!(
+        "w10 writing {} focus {:?}, a space is swallowed {}",
+        window.editor().is_writing(),
+        window.view.focus(),
+        window.view.is_sudden()
+    );
+}
+
+#[test]
+fn w11_texts_of_other_programs() {
+    for text in [
+        "one\r\ntwo\r\n",
+        "a\tb",
+        "a\u{0}b",
+        "a\u{b}b\u{c}c",
+        "line\u{2028}next\u{a0}x",
+        "e\u{301} ﬁ",
+        "\u{feff}x",
+        "a\rb",
+    ] {
+        let mut window = editing(1000.0);
+        window.does(Event::Pasted(Pasted::Text(text.to_owned())));
+        println!(
+            "w11 {text:?} -> {:?} warning {:?}",
+            window.editor().typing().map(|t| t.text().to_owned()),
+            window
+                .element("editor.warning")
+                .map(|e| e.name().to_owned())
+        );
+    }
+}
+
+#[test]
+fn w12_dropped_while_writing_and_signing() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    let logo = place(&window.folder, "logo.png");
+    println!(
+        "w12 could drop while signing {:?}",
+        window.home.could_drop(&[logo.clone()]).is_some()
+    );
+    let at = window.home.on_page(300.0, 300.0);
+    window.does(Event::DroppedAt(vec![logo], at));
+    println!("w12 {:?}", window.has("dialog.pad"));
+}

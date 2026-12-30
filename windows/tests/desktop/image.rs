@@ -172,6 +172,14 @@ impl Image {
         .collect()
     }
 
+    pub fn count_different(&self, other: &Image) -> usize {
+        if (self.width, self.height) != (other.width, other.height) {
+            return usize::MAX;
+        }
+        let pairs = self.pixels.chunks(3).zip(other.pixels.chunks(3));
+        pairs.filter(|(one, two)| one != two).count()
+    }
+
     pub fn is_plain(&self) -> bool {
         let first = &self.pixels[..3];
         self.pixels.chunks(3).all(|pixel| pixel == first)
