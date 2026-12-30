@@ -38,7 +38,8 @@ Sarebbe un fallimento, anche con tutto funzionante:
 
 - Codice nostro: **0BSD** **[deciso]**. I contributi esterni entrano con la stessa licenza (scritto in `CONTRIBUTING.md`).
 - Dipendenze: solo licenze permissive (MIT, Apache-2.0, BSD e simili) nel codice incluso. Niente GPL o AGPL, quindi niente MuPDF. Un controllo automatico in CI (`cargo-deny`) lo verifica.
-- Unica eccezione **[deciso]**: UniFFI, che genera il collegamento tra Swift e Rust nell'app Mac, è sotto **MPL-2.0**. Vale solo per i suoi file, che usiamo senza modificarli, e non pone condizioni sul nostro codice. L'app ne include il testo e l'indirizzo dei sorgenti.
+- Prima eccezione **[deciso]**: UniFFI, che genera il collegamento tra Swift e Rust nell'app Mac, è sotto **MPL-2.0**. Vale solo per i suoi file, che usiamo senza modificarli, e non pone condizioni sul nostro codice. L'app ne include il testo e l'indirizzo dei sorgenti.
+- Seconda eccezione **[deciso il 2026-12-30]**: i font inclusi per l'editor sono sotto **OFL 1.1** ([progetto dell'editor](2026-12-30-page-editor-design.md)). Vale solo per i file dei font.
 - L'app include i testi delle licenze di terzi, raggiungibili dal menu.
 
 ## Architettura

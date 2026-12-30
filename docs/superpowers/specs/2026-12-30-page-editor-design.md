@@ -1,6 +1,6 @@
 # Editor delle pagine: progetto della fase 3
 
-Completa il [progetto generale](2026-12-27-pdf-app-design.md) e quello delle [app per Windows e Linux](2026-12-28-windows-linux-design.md), che restano validi. Le scelte segnate **[mia]** sono di chi costruisce; quelle segnate **[Francesco]** sono state decise da Francesco.
+Completa il [progetto generale](2026-12-27-pdf-app-design.md) e quello delle [app per Windows e Linux](2026-12-28-windows-linux-design.md), che restano validi. Le scelte segnate **[mia]** sono di chi costruisce; quelle segnate **[Francesco]** sono state decise da Francesco. Francesco ha approvato il progetto il 2026-12-30, con la compilazione dei moduli rimandata a dopo.
 
 ## Scopo
 
