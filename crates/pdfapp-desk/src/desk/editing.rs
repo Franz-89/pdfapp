@@ -6,7 +6,7 @@ use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
-use crate::editor::{Clip, Editor, Lost, Work};
+use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Work, key_groups};
 use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
@@ -66,6 +66,12 @@ impl Desk {
         self.look_again();
         self.update_editor();
         self.changed(Changes::OPTIONS);
+    }
+
+    /// All the keys of the editor of the pages, in groups with a title, as people write them on this
+    /// system: for the window that lists the shortcuts of the app, also without a document.
+    pub fn editor_shortcuts(&self) -> Vec<KeyGroup> {
+        key_groups(self.lang, System::of_this_program())
     }
 
     pub(super) fn is_editing(&self) -> bool {
@@ -193,6 +199,7 @@ impl Desk {
             self.changes |= Changes::OPTIONS;
         }
         if !is_shown {
+            editor.let_go_of_pictures();
             return;
         }
         while let Some(work) = self.editor.as_mut().and_then(Editor::next_work) {
@@ -315,6 +322,18 @@ impl Desk {
                 };
                 self.outbox.send_after(time, Box::new(look));
             }
+            Work::Tidy(time) => {
+                let tidy = move |desk: &mut Desk| {
+                    desk.answer_editor(number, Editor::tidy_up);
+                };
+                self.outbox.send_after(time, Box::new(tidy));
+            }
+            Work::LetGo(early, time) => {
+                let let_go = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.let_go(early));
+                };
+                self.outbox.send_after(time, Box::new(let_go));
+            }
             Work::Rest(pause, time) => {
                 let rested = move |desk: &mut Desk| {
                     desk.answer_editor(number, |editor| editor.rested(pause));
@@ -351,6 +370,7 @@ impl Desk {
         };
         editor.finish();
         editor.tell_lost();
+        editor.waits_no_more();
         let (list, images) = editor.to_save();
         self.saving = Some((editor.number(), editor.revision()));
         if let Some(form) = &mut self.form {
@@ -387,7 +407,10 @@ impl Desk {
         if !others.is_empty() || has_no_page {
             self.tell_one_document();
         }
-        self.edit(|editor| editor.add_images(images, None));
+        self.edit(|editor| {
+            editor.forget_paste();
+            editor.add_images(images, None);
+        });
     }
 
     pub(super) fn tell_one_document(&mut self) {

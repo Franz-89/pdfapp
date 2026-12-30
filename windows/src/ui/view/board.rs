@@ -59,8 +59,28 @@ impl View {
 
     /// Where the board is, on whole pixels.
     pub fn board_place(&self) -> Option<Rect> {
-        let place = self.board_item()?.rect;
-        Some(place.snapped(self.scale.unwrap_or(1.0)))
+        Some(self.board_item()?.rect)
+    }
+
+    /// The pages are drawn from a whole pixel on, whatever is above them, and what is on them has to be told
+    /// where it is drawn.
+    pub(super) fn put_board_on_pixels(&self, items: &mut [Item]) {
+        let is_board = |item: &Item| item.element().is_some_and(|e| e.as_board().is_some());
+        let Some(index) = items.iter().position(is_board) else {
+            return;
+        };
+        let place = items[index].rect;
+        let on_pixels = place.snapped(self.scale.unwrap_or(1.0));
+        let (across, down) = (on_pixels.x - place.x, on_pixels.y - place.y);
+        items[index].rect = on_pixels;
+        let end = items[index].end;
+        for item in &mut items[index + 1..end] {
+            for place in [&mut item.rect, &mut item.clip] {
+                place.x += across;
+                place.y += down;
+            }
+            item.clip = item.clip.intersect(&on_pixels);
+        }
     }
 
     pub fn has_keyboard_on_board(&self) -> bool {

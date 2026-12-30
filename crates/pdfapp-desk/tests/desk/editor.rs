@@ -344,8 +344,8 @@ fn a_shape_is_made_by_dragging_and_the_tool_goes_back() {
         [
             "Rectangle, page 1",
             "Arrow, page 1",
-            "Ellipse, page 1",
-            "Ellipse, page 1"
+            "Ellipse 1, page 1",
+            "Ellipse 2, page 1"
         ]
     );
 }
@@ -848,7 +848,8 @@ fn lines_drawn_by_hand_are_one_step_each() {
     // Only a press is a dot.
     bench.click(50.0, 50.0);
     assert_eq!(bench.editor().tool(), Tool::Ink);
-    assert_eq!(bench.added(), ["Drawing, page 1"; 3]);
+    assert_eq!(bench.added().len(), 3);
+    assert_eq!(bench.added()[2], "Drawing 3, page 1");
     bench.desk.undo();
     bench.desk.undo();
     assert_eq!(bench.added().len(), 1);
@@ -1175,8 +1176,23 @@ fn everything_can_be_reached_and_done_with_the_keys() {
         assert!(matches!(&bench.said()[..], [Event::Say(words)] if words.ends_with("selected")));
     }
     assert_eq!(tab(&mut bench, NONE), Answer::Ignored, "the focus goes on");
-    assert_eq!(tab(&mut bench, SHIFT), Answer::Done);
+    // To the panel, which is about the object still selected. The key that comes back to the pages is
+    // of the window, so the focus is on that object again, and the next key goes to the one before.
     assert_eq!(bench.editor().selected(), [order[3]]);
+    assert!(!bench.editor().properties().opacity.is_absent());
+    assert_eq!(tab(&mut bench, SHIFT), Answer::Done);
+    assert_eq!(bench.editor().selected(), [order[2]]);
+    bench.run(Command::Previous);
+    bench.run(Command::Previous);
+    assert_eq!(tab(&mut bench, SHIFT), Answer::Ignored, "before the first");
+    assert_eq!(bench.editor().selected(), [order[0]]);
+    // It has gone meanwhile: from the page in sight again.
+    bench.run(Command::Delete);
+    assert_eq!(tab(&mut bench, NONE), Answer::Done);
+    assert_eq!(bench.editor().selected(), [order[1]]);
+    bench.run(Command::Escape);
+    assert!(bench.editor().selected().is_empty());
+    tab(&mut bench, NONE);
     // Its place is said, in millimeters.
     bench.said();
     bench.edit(|editor| editor.key(Key::Right, SHIFT));
@@ -1290,7 +1306,7 @@ fn a_photo_goes_through_the_system_and_is_saved_as_a_jpeg() {
     let photos = ["one.heic", "bad.heic", "late.heic"];
     let photos = photos.map(|name| image(&bench, name)).to_vec();
     bench.edit(|editor| editor.add_images(photos, None));
-    assert_eq!(bench.added(), ["Image, page 1"; 2]);
+    assert_eq!(bench.added(), ["Image 1, page 1", "Image 2, page 1"]);
     bench.start();
     let says = bench.service.says();
     let photo = &says.job.as_ref().unwrap().inputs[1].path;

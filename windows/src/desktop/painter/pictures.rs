@@ -35,6 +35,8 @@ pub struct Pictures {
     bytes: usize,
     /// Of this drawing.
     now: u64,
+    /// The last drawing had the large pages of a document.
+    had_board: bool,
 }
 
 /// Which picture it is.
@@ -140,8 +142,15 @@ impl Pictures {
         Ok(copy)
     }
 
-    /// At the end of a drawing: what was not in it for longest goes, when there is too much.
-    pub fn forget_old(&mut self) {
+    /// At the end of a drawing: what was not in it for longest goes, when there is too much. All of it
+    /// goes with the document that was being edited, unless it is in this drawing.
+    pub fn forget_old(&mut self, is_editing: bool) {
+        if !is_editing && self.had_board {
+            let now = self.now;
+            self.all.retain(|_, kept| kept.used == now);
+            self.bytes = self.all.values().map(|kept| kept.bytes).sum();
+        }
+        self.had_board = is_editing;
         if self.bytes > LIMIT {
             let mut old: Vec<(u64, Key)> = self
                 .all

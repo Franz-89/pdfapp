@@ -1459,3 +1459,94 @@ fn a_signature_that_is_being_drawn_waits_under_a_question() {
     window.press("dialog.discard");
     assert!(window.tasks.contains(&Task::Leave) && !window.has("dialog"));
 }
+
+/// Turning something and going back have the same keys: on the pages they are only of the pages.
+#[test]
+fn alt_and_an_arrow_do_not_leave_the_document() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let alt = Held { alt: true, ..NONE };
+    assert!(window.on_board(editor::Key::Left, alt));
+    let angle = window.editor().object(id).unwrap().placement.angle;
+    assert_ne!(angle, 0.0);
+    window.edit(|editor| {
+        editor.key(editor::Key::Escape, editor::Modifiers::default());
+    });
+    assert!(window.editor().selected().is_empty());
+    // The editor knows on what system it is, and on a Mac the arrows do not go back.
+    #[cfg(windows)]
+    assert!(
+        window.on_board(editor::Key::Left, alt),
+        "nobody else gets it"
+    );
+    assert!(window.has(BOARD));
+}
+
+#[test]
+fn the_keys_of_the_editor_are_listed_with_and_without_a_document() {
+    let listed = |window: &mut Window| -> Vec<String> {
+        window.pressing(ShortcutKey::Function(1), NONE);
+        let all = (0..200).map(|number| format!("shortcut.{number}"));
+        all.filter(|id| window.has(id))
+            .map(|id| window.name(&id).to_owned())
+            .collect()
+    };
+    let window = editing(1000.0);
+    let groups = window.home.desk.editor_shortcuts();
+    let rows: Vec<_> = groups.iter().flat_map(|group| &group.rows).collect();
+    assert!(rows.len() > 20);
+    for mut window in [window, Window::new(&[])] {
+        let lines = listed(&mut window);
+        for row in &rows {
+            let line = format!("{}: {}", row.label, row.keys.join(", "));
+            assert!(lines.contains(&line), "{line}");
+        }
+        assert!(lines.iter().any(|line| line.ends_with(": Ctrl+O")));
+    }
+}
+
+/// Whatever is above the pages, and at every scale of the screen.
+#[test]
+fn the_pages_and_what_is_told_of_them_are_on_whole_pixels() {
+    let mut moved = 0;
+    for (scale, text_scale) in [(1.0, 1.0), (1.25, 1.1), (1.5, 1.0), (1.5, 1.3), (1.75, 1.2)] {
+        let size = size(1000.0, 700.0);
+        let mut window = Window::sized(&["a.pdf"], size, text_scale, Lang::En);
+        window.press("tool.edit");
+        let before = window.view.board_place().unwrap();
+        window.scale = scale;
+        window.settle();
+        let board = window.view.board_place().unwrap();
+        moved += u32::from(before != board);
+        let is_whole = |value: f32| {
+            let pixels = value * scale;
+            (pixels - pixels.round()).abs() < 0.01
+        };
+        let page = window.view.item(&"editor.page.1".into()).unwrap();
+        for place in [board, page.rect] {
+            let sides = [place.x, place.y];
+            assert!(sides.into_iter().all(is_whole), "at {scale}: {place:?}");
+        }
+        assert_eq!(page.clip.intersect(&board), page.clip, "inside the board");
+    }
+    assert!(moved > 0, "in some of these it would not have been");
+}
+
+/// Nothing else happens on the pages, and where to sign is there at once.
+#[test]
+fn a_new_signature_is_asked_for_at_once() {
+    let mut window = editing(1400.0);
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    window.press("dialog.sign");
+    assert_eq!(window.objects().len(), 1);
+    window.press("editor.tool.signature");
+    assert!(!window.has("dialog"), "there is one to put already");
+    window.press("property.do.NewSignature");
+    assert!(window.has("dialog.pad"));
+    // Without having drawn, the one of before is still there.
+    window.press("dialog.cancel");
+    assert!(!window.has("dialog"));
+    window.click_page_at(450.0, 80.0);
+    assert_eq!(window.objects().len(), 2);
+}

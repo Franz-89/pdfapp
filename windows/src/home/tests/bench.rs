@@ -137,6 +137,8 @@ pub struct Window {
     /// Another program has the clipboard.
     pub is_clipboard_held: bool,
     pub folder: tempfile::TempDir,
+    /// Of the screen.
+    pub scale: f32,
 }
 
 pub const NONE: Held = Held {
@@ -173,6 +175,7 @@ impl Window {
             copied: None,
             is_clipboard_held: false,
             folder,
+            scale: 1.0,
         };
         window.settle();
         window
@@ -225,10 +228,10 @@ impl Window {
 
     pub fn show(&mut self) {
         let size = self.home.room.size;
-        self.view.set_scale(1.0);
+        self.view.set_scale(self.scale);
         self.view.show(&self.home, size, &mut Typewriter);
         if let Some(place) = self.view.board_place()
-            && self.home.fit_board(place, 1.0)
+            && self.home.fit_board(place, self.scale)
         {
             self.view.show(&self.home, size, &mut Typewriter);
         }

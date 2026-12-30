@@ -861,6 +861,10 @@ fn a_release_that_never_comes_is_noticed() {
         let y = 60.0 + number as f64 * 90.0;
         let (from, to) = (on.at(100.0, y), on.at(220.0, y + 60.0));
         choose_shape(&app, Lang::En, "rectangle");
+        // When something has closed under it, Windows tells the window where the real mouse is, and that it
+        // has no button down: away from the window it is not told.
+        unsafe { SetCursorPos(1800, 900) }.unwrap();
+        still(&app);
         mouse.drag(from, to);
         then();
         let place = wait_objects(&app, number + 1).remove(number).place();
