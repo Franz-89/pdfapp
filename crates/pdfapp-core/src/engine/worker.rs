@@ -31,7 +31,7 @@ type Answer = io::Result<(Response, Vec<u8>)>;
 pub enum Limit {
     /// For ever: whoever waits can cancel.
     None,
-    /// For the answer.
+    /// For the document to be open, and then again for the answer.
     Answer(Duration),
     /// For each step of the progress, from the first one that the worker reports to the last.
     /// What comes before and after has no limit, because it can take long on a large file.
@@ -182,6 +182,12 @@ impl Worker {
                     since = Instant::now();
                     on_progress(done, total);
                 }
+                Ok((Response::Opened, _)) => {
+                    since = Instant::now();
+                    if let Some(query) = query {
+                        query.begin();
+                    }
+                }
                 Ok(answer) => return Ok(answer),
                 Err(error) => {
                     return Err(Broken(PdfError::internal(format!(
@@ -214,7 +220,14 @@ impl Worker {
     /// Takes and throws away the answer to a dropped request. False when there is none within
     /// `limit`.
     pub fn collect(&mut self, limit: Duration) -> bool {
-        matches!(self.answers.recv_timeout(limit), Ok(Ok(_)))
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.answers.recv_timeout(left) {
+                Ok(Ok((Response::Opened | Response::Progress { .. }, _))) => {}
+                answer => return matches!(answer, Ok(Ok(_))),
+            }
+        }
     }
 
     fn crashed(&self) -> Broken {

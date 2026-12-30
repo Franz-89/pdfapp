@@ -147,6 +147,16 @@ fn answer(
 ) -> Result<(Response, Vec<u8>), PdfError> {
     let mut dropped = || dropped.load(Ordering::Relaxed);
     let cancelled = (Response::Cancelled, Vec::new());
+    if let Request::RenderArea { input, .. }
+    | Request::PageLayers { input, .. }
+    | Request::TextLines { input, .. } = request
+    {
+        if dropped() {
+            return Ok(cancelled);
+        }
+        renderer.open_for_areas(input)?;
+        let _ = send(&Response::Opened, &[]);
+    }
     match request {
         Request::Run(run) => {
             // A tool may need the memory of the document left open by the previews.

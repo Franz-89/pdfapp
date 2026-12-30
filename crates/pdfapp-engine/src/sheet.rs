@@ -288,7 +288,7 @@ impl Views {
     }
 
     /// The place of the document of this file, opened unless it is open already and unchanged.
-    fn document(&mut self, input: &InputFile) -> Result<usize, PdfError> {
+    pub(crate) fn document(&mut self, input: &InputFile) -> Result<usize, PdfError> {
         let stamp = Stamp::of(&input.path);
         let open = self
             .documents

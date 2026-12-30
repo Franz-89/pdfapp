@@ -1175,7 +1175,8 @@ fn everything_can_be_reached_and_done_with_the_keys() {
         assert!(matches!(&bench.said()[..], [Event::Say(words)] if words.ends_with("selected")));
     }
     assert_eq!(tab(&mut bench, NONE), Answer::Ignored, "the focus goes on");
-    // To the panel, which is about the object still selected; and it is there when it comes back.
+    // To the panel, which is about the object still selected. The key that comes back to the pages is
+    // of the window, so the focus is on that object again, and the next key goes to the one before.
     assert_eq!(bench.editor().selected(), [order[3]]);
     assert!(!bench.editor().properties().opacity.is_absent());
     assert_eq!(tab(&mut bench, SHIFT), Answer::Done);

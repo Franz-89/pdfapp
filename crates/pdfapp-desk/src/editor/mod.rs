@@ -225,8 +225,10 @@
 //!
 //! After the last object Tab is [`Answer::Ignored`], and so is Shift+Tab before the first: the focus goes on
 //! to the panel, or to what is before the canvas. The object stays selected, so the panel is about it and its
-//! colours and buttons can be reached. When the focus comes back the same object is selected, if it is still
-//! there: the app selects nothing by itself. Escape is what deselects.
+//! colours and buttons can be reached. Coming back, from either side, is of the window: the key that brings
+//! the focus to the canvas is not given to the editor, and the app selects nothing by itself. So the focus is
+//! on the same object, if it is still there, and only the next Tab or Shift+Tab goes to the one after or
+//! before. Escape is what deselects.
 //!
 //! # When something goes wrong
 //!
@@ -461,6 +463,8 @@ pub struct Editor {
     /// The zoom has just changed, and may change again at once.
     is_settling: bool,
     settles: u64,
+    /// It will be looked at whether something takes long: once for all that is going on.
+    is_looking_at_time: bool,
     /// Counts the pauses before asking again for what was lost.
     pauses: u64,
 
@@ -530,6 +534,7 @@ impl Editor {
             is_planned: false,
             is_settling: false,
             settles: 0,
+            is_looking_at_time: false,
             pauses: 0,
             state: State::default(),
             history: History::default(),
