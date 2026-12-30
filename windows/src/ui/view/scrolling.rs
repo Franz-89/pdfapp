@@ -16,7 +16,7 @@ pub struct ScrollBar {
 }
 
 /// How much further down an area must go for a place to be seen, with some room around.
-fn until_visible(room: Rect, place: Rect, around: f32) -> f32 {
+pub(super) fn until_visible(room: Rect, place: Rect, around: f32) -> f32 {
     let above = place.y - around - room.y;
     let below = place.bottom() + around - room.bottom();
     // What is taller than the room shows its beginning.
@@ -147,6 +147,8 @@ impl View {
     pub fn show_element(&mut self, id: &Id) {
         if let Some((grid, at)) = self.place_in_grid(id) {
             self.reveal_cell(&grid, at);
+        } else if self.element(id).is_some_and(Element::is_on_board) {
+            self.show_on_board(id);
         } else if let Some(index) = self.index(id) {
             self.reveal(index);
         }
@@ -158,7 +160,11 @@ impl View {
         self.last_in.remove(grid);
         self.anchors.remove(grid);
         // What was being dragged is no longer there.
-        if self.drag.as_ref().is_some_and(|drag| drag.area() == grid) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.area() == Some(grid))
+        {
             self.drag = None;
             self.redraw = true;
         }

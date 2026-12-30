@@ -12,6 +12,8 @@ mod again;
 #[cfg(target_arch = "x86_64")]
 mod audit;
 mod ears;
+mod edit_shots;
+mod editing;
 mod found;
 mod harness;
 mod image;
@@ -97,7 +99,7 @@ fn a_screen_reader_finds_everything_once_and_in_order() {
         "tools",
         "tools.list",
         "group.0",
-        "tool.merge",
+        "tool.edit",
     ];
     assert_eq!(of_ours[5..11], then, "{tree:#?}");
     let once: std::collections::HashSet<&&str> = of_ours.iter().collect();
@@ -113,7 +115,7 @@ fn tab_goes_from_the_desk_to_the_search_and_back() {
     let app = desktop.start(&["--lang", "en"]);
     // Before any key: or who listens would hear only the name of the window.
     app.wait_for_focus("desk.choose");
-    for expected in ["search", "tool.merge", "desk.menu", "desk.choose"] {
+    for expected in ["search", "tool.edit", "desk.menu", "desk.choose"] {
         app.press(VK_TAB);
         app.wait_for_focus(expected);
         app.shot(&format!("focus-{expected}"));
@@ -121,7 +123,7 @@ fn tab_goes_from_the_desk_to_the_search_and_back() {
     app.press_with_shift(VK_TAB);
     app.wait_for_focus("desk.menu");
     app.press_with_shift(VK_TAB);
-    app.wait_for_focus("tool.merge");
+    app.wait_for_focus("tool.edit");
     app.close();
 }
 

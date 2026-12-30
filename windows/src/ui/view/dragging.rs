@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::View;
+use super::{Along, View};
 use crate::ui::app::{Event, Held, Sweep};
 use crate::ui::element::{Element, Id, Sheet};
 use crate::ui::geometry::{Point, Rect, point, rect};
@@ -18,6 +18,12 @@ pub(super) enum Drag {
         grip: f32,
     },
     Slider(Id),
+    /// What it does is known by the app.
+    Board,
+    BoardBar {
+        along: Along,
+        grip: f32,
+    },
     /// Some things of a grid. They move only when the pointer has gone far enough.
     Cells {
         grid: Id,
@@ -47,10 +53,12 @@ pub(super) enum Drag {
 }
 
 impl Drag {
-    pub fn area(&self) -> &Id {
+    /// Where it goes on. `None` on the board, of which there is only one.
+    pub fn area(&self) -> Option<&Id> {
         match self {
-            Drag::Bar { area, .. } | Drag::Slider(area) => area,
-            Drag::Cells { grid, .. } | Drag::Band { grid, .. } => grid,
+            Drag::Bar { area, .. } | Drag::Slider(area) => Some(area),
+            Drag::Cells { grid, .. } | Drag::Band { grid, .. } => Some(grid),
+            Drag::Board | Drag::BoardBar { .. } => None,
         }
     }
 }
@@ -74,7 +82,11 @@ impl View {
     /// The pointer has moved, or the grid under it.
     pub(super) fn drag_on(&mut self) {
         let at = self.pointer;
-        let area = self.drag.as_ref().map(|drag| drag.area().clone());
+        if matches!(self.drag, Some(Drag::Board | Drag::BoardBar { .. })) {
+            self.drag_on_board(at);
+            return;
+        }
+        let area = self.drag.as_ref().and_then(|drag| drag.area().cloned());
         let Some(inside) = area.and_then(|area| self.in_content(&area, at)) else {
             return;
         };
@@ -82,7 +94,7 @@ impl View {
         self.look_at_carried();
         // What is let go outside its grid stays where it was.
         let is_inside = self.drag.as_ref().is_some_and(|drag| {
-            let item = self.item(drag.area());
+            let item = drag.area().and_then(|area| self.item(area));
             item.is_some_and(|item| item.is_at(at))
         });
         let mut chosen = None;
@@ -125,7 +137,7 @@ impl View {
                 *to = inside;
                 chosen = Some(grid.clone());
             }
-            None => return,
+            Some(Drag::Board | Drag::BoardBar { .. }) | None => return,
         }
         self.redraw = true;
         if let Some(grid) = chosen {
@@ -185,6 +197,9 @@ impl View {
             let given_up = Sweep::GivenUp(original.clone());
             self.events.push(Event::Swept(grid.clone(), given_up));
         }
+        if matches!(drag, Some(Drag::Board)) {
+            self.give_up_board();
+        }
         let was = drag.is_some() | self.pressed.take().is_some();
         self.redraw |= was;
         was
@@ -207,11 +222,16 @@ impl View {
 
     /// Near the edges of a grid it scrolls, the faster the nearer.
     pub fn drag_further(&mut self, held: Held) {
-        if std::mem::replace(&mut self.held, held) != held {
+        let has_other_keys = std::mem::replace(&mut self.held, held) != held;
+        if self.is_on_board() {
+            self.wait_on_board(has_other_keys);
+            return;
+        }
+        if has_other_keys {
             // With Ctrl what is dragged is copied.
             self.redraw = true;
         }
-        let area = self.drag.as_ref().map(|drag| drag.area().clone());
+        let area = self.drag.as_ref().and_then(|drag| drag.area().cloned());
         if let Some(area) = area.filter(|_| self.is_dragging()) {
             let at = self.pointer;
             if self.scroll_near_edge(&area, at) {

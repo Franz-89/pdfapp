@@ -84,6 +84,16 @@ impl Rect {
         )
     }
 
+    /// On whole pixels, with all those that it touches.
+    pub fn outward(&self, scale: f32) -> Rect {
+        // What is on a pixel but for a rounding does not take another.
+        let start = |v: f32| (v * scale + 0.01).floor() / scale;
+        let end = |v: f32| (v * scale - 0.01).ceil() / scale;
+        let (x, y) = (start(self.x), start(self.y));
+        let (right, bottom) = (end(self.right()), end(self.bottom()));
+        rect(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
+    }
+
     /// On whole pixels of a screen with this scale, so that edges are sharp.
     pub fn snapped(&self, scale: f32) -> Rect {
         let snap = |v: f32| (v * scale).round() / scale;

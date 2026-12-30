@@ -13,10 +13,7 @@ pub fn open(window: HWND, items: &[MenuItem], under: Option<Rect>, scale: f32) -
     // SAFETY: calls about a menu made here and destroyed at the end, on the thread of the
     // window.
     unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for (position, item) in items.iter().enumerate() {
-            append(menu, position as u32, item);
-        }
+        let menu = made_of(items)?;
         let around = under.map(|place| on_screen(window, place, scale));
         let at = around.map_or_else(pointer, |place| POINT {
             x: place.left,
@@ -46,12 +43,30 @@ pub fn open(window: HWND, items: &[MenuItem], under: Option<Rect>, scale: f32) -
     }
 }
 
+/// A menu, which is to be destroyed. Those inside it go with it.
+fn made_of(items: &[MenuItem]) -> Option<HMENU> {
+    // SAFETY: the menu has just been made.
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for (position, item) in items.iter().enumerate() {
+            append(menu, position as u32, item);
+        }
+        Some(menu)
+    }
+}
+
 unsafe fn append(menu: HMENU, position: u32, item: &MenuItem) {
     // SAFETY: Windows copies the text. The menu is that of the caller.
     unsafe {
         match item {
             MenuItem::Line => {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            MenuItem::Menu { name, items } => {
+                if let Some(inside) = made_of(items) {
+                    let text = HSTRING::from(name.replace('&', "&&"));
+                    let _ = AppendMenuW(menu, MF_POPUP, inside.0 as usize, &text);
+                }
             }
             MenuItem::Command {
                 number,

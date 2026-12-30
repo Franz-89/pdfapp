@@ -235,6 +235,7 @@ impl Canvas<'_> {
             angle: 0,
             picture: None,
             symbol: None,
+            marks: None,
         });
         let aspect = sheet.aspect();
         let width = SIDE.min(SIDE / aspect);

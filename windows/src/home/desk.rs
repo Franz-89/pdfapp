@@ -34,6 +34,7 @@ pub fn paper(
         angle: known.map_or(0, |_| angle),
         symbol: symbol.filter(|_| picture.is_none()),
         picture,
+        marks: None,
     }
 }
 
@@ -102,25 +103,7 @@ impl Home {
         let words = Node::column(words).width(Length::Fill);
         let mut line = Vec::new();
         if self.arranges() {
-            let buttons = [
-                ("desk.undo", Command::Undo, Icon::Undo),
-                ("desk.redo", Command::Redo, Icon::Redo),
-            ];
-            line.extend(buttons.map(|(id, command, icon)| {
-                // What it is about is in the tip: a name that changes at every turn is tiring.
-                let button = Node::symbol(id, self.text(command.name_key()), icon)
-                    .tip(self.with_keys(&self.name_of(command), command))
-                    .keys(self.keys_of(command))
-                    .enabled(self.can(command));
-                let what = match command {
-                    Command::Undo => self.desk.undo_name(),
-                    _ => self.desk.redo_name(),
-                };
-                match what {
-                    Some(what) => button.help(what),
-                    None => button,
-                }
-            }));
+            line.extend(self.undo_buttons());
         }
         if !self.keys.is_empty() {
             let name = self.text("app.action.add-files");
@@ -131,13 +114,7 @@ impl Home {
                     .enabled(self.desk.can_add_files()),
             );
         }
-        let name = self.text("app.menu.main");
-        line.push(
-            Node::symbol("desk.menu", name, Icon::More)
-                .tip(self.with_keys(name, Command::MainMenu))
-                .keys(self.keys_of(Command::MainMenu))
-                .opens_menu(),
-        );
+        line.push(self.menu_button());
         // With large texts the buttons take the room of the words, which go above them.
         let scale = self.room.text_scale;
         let buttons = line.len() as f32 * (20.0 * scale + 12.0 + SPACING);
@@ -159,6 +136,39 @@ impl Home {
         Node::column(content)
             .padding([20.0, 12.0, 12.0, 4.0])
             .width(Length::Fill)
+    }
+
+    pub(super) fn undo_buttons(&self) -> Vec<Node> {
+        let buttons = [
+            ("desk.undo", Command::Undo, Icon::Undo),
+            ("desk.redo", Command::Redo, Icon::Redo),
+        ];
+        let button = |(id, command, icon): (&'static str, Command, Icon)| {
+            // What it is about is in the tip: a name that changes at every turn is tiring.
+            let button = Node::symbol(id, self.text(command.name_key()), icon)
+                .tip(self.with_keys(&self.name_of(command), command))
+                .keys(self.keys_of(command))
+                .enabled(self.can(command))
+                .shy();
+            let what = match command {
+                Command::Undo => self.desk.undo_name(),
+                _ => self.desk.redo_name(),
+            };
+            match what {
+                Some(what) => button.help(what),
+                None => button,
+            }
+        };
+        buttons.map(button).to_vec()
+    }
+
+    pub(super) fn menu_button(&self) -> Node {
+        let name = self.text("app.menu.main");
+        Node::symbol("desk.menu", name, Icon::More)
+            .tip(self.with_keys(name, Command::MainMenu))
+            .keys(self.keys_of(Command::MainMenu))
+            .opens_menu()
+            .shy()
     }
 
     fn empty_desk(&self) -> Node {
@@ -231,7 +241,7 @@ impl Home {
         })
     }
 
-    fn toast_view(&self) -> Option<Node> {
+    pub(super) fn toast_view(&self) -> Option<Node> {
         let message = self.toast.as_ref()?;
         let text = Node::text("desk.toast", message.clone(), TextStyle::Body);
         Some(self.above_the_desk(vec![text]))
@@ -257,7 +267,8 @@ impl Home {
     /// In a box over the lower part of the desk.
     fn above_the_desk(&self, content: Vec<Node>) -> Node {
         // Not over what is under the pages.
-        let below = if self.desk.shows_pages() { 60.0 } else { 20.0 };
+        let has_bar = self.desk.shows_pages() || self.is_editing();
+        let below = if has_bar { 60.0 } else { 20.0 };
         let toast = Node::line(content)
             .spacing(14.0)
             .align(Align::Start, Align::Center)

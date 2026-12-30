@@ -45,7 +45,7 @@ impl Shell {
             let mut view = self.view.borrow_mut();
             let mut changes = view.take_changes();
             changes.retain(|change| !matches!(change, Change::Focus(_)));
-            changes.push(Change::Focus(view.focus().cloned()));
+            changes.push(Change::Focus(view.told_focus().cloned()));
             changes
         };
         // What was waiting to be said still is.

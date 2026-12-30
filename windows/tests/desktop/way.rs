@@ -168,7 +168,8 @@ fn the_whole_way(lang: Lang) {
     app.by_id("tools.list");
 
     narrator.chapter("A tool is chosen from the list: the pages are put in order");
-    narrator.tab_to("tool.merge", false);
+    narrator.tab_to("tool.edit", false);
+    narrator.press(VK_DOWN);
     narrator.press(VK_DOWN);
     narrator.press(VK_DOWN);
     narrator.wait_for_focus("tool.organize");
