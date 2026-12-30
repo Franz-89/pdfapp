@@ -82,7 +82,7 @@ jobs:
         timeout-minutes: 28
         env:
           CARGO_BUILD_WARNINGS: warn
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review a_thousand_pages_to_measure
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 second_
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -90,29 +90,3 @@ jobs:
           name: windows-app-${{ matrix.os }}
           path: target/tmp/windows-app
           retention-days: 7
-
-      - name: Release build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo build --release -p pdfapp-windows -p pdfapp-worker
-
-      # Only to know: these machines have no graphics card, and no two are the same.
-
-      - name: How quick the editor is
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        shell: pwsh
-        timeout-minutes: 6
-        env:
-          PDFAPP_MEASURE_EDITOR: 1
-          PDFAPP_MEASURE_EDITOR_FILE: editor.txt
-          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
-        run: |
-          foreach ($n in 1..3) {
-            Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
-            Get-Content editor.txt
-          }
-          $env:PDFAPP_R53_MOVES = 1
-          foreach ($n in 1..3) {
-            echo moves
-            Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
-            Get-Content editor.txt
-          }

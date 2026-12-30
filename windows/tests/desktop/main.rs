@@ -26,6 +26,7 @@ mod pages;
 mod review;
 mod samples;
 mod screen;
+mod second;
 mod shots;
 mod tools;
 mod way;

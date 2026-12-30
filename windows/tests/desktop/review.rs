@@ -30,11 +30,11 @@ use crate::tools::args;
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 const ALT: [VIRTUAL_KEY; 1] = [VK_MENU];
 
-fn pause(ms: u64) {
+pub fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-fn places(app: &App) -> Vec<(String, (i32, i32, i32, i32))> {
+pub fn places(app: &App) -> Vec<(String, (i32, i32, i32, i32))> {
     objects(app)
         .iter()
         .map(|one| {
@@ -49,13 +49,13 @@ fn places(app: &App) -> Vec<(String, (i32, i32, i32, i32))> {
         .collect()
 }
 
-fn title(app: &App) -> String {
+pub fn title(app: &App) -> String {
     let mut text = [0u16; 200];
     let count = unsafe { GetWindowTextW(app.window, &mut text) };
     String::from_utf16_lossy(&text[..count as usize])
 }
 
-fn one_rectangle(app: &App, width: f64) -> Sheet {
+pub fn one_rectangle(app: &App, width: f64) -> Sheet {
     let on = sheet(app, width);
     choose_shape(app, Lang::En, "rectangle");
     drag(app, on.at(100.0, 100.0), on.at(260.0, 200.0));
@@ -64,7 +64,7 @@ fn one_rectangle(app: &App, width: f64) -> Sheet {
 }
 
 /// Whether drawing everything again changes what is there.
-fn same(app: &App, what: &str) {
+pub fn same(app: &App, what: &str) {
     let now = still(app);
     let _ = unsafe { RedrawWindow(Some(app.window), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
     let all = still(app);
@@ -78,7 +78,7 @@ fn same(app: &App, what: &str) {
     }
 }
 
-fn engine() -> EngineService {
+pub fn engine() -> EngineService {
     EngineService::with_worker(worker(), Lang::En)
 }
 
@@ -155,7 +155,7 @@ fn a_number_typed_and_then_saved() {
 }
 
 /// Steps with the button down, without letting go.
-fn carry(from: (i32, i32), to: (i32, i32)) {
+pub fn carry(from: (i32, i32), to: (i32, i32)) {
     for step in 1..=12 {
         let part = |a: i32, b: i32| a + (b - a) * step / 12;
         move_to(part(from.0, to.0), part(from.1, to.1));
@@ -411,7 +411,7 @@ fn parts_and_all_of_it() {
 }
 
 /// Turned, cut, with a field to fill and what other programs tint.
-fn difficult(rotation: i32) -> Vec<u8> {
+pub fn difficult(rotation: i32) -> Vec<u8> {
     let mut pdf = PdfBuilder::new();
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
     let tint = |pdf: &mut PdfBuilder, color: &str, blend: &str| {
@@ -571,7 +571,7 @@ fn seen_and_saved_in_my_way() {
     screen.set_scale(100);
 }
 
-fn resources(app: &App) -> String {
+pub fn resources(app: &App) -> String {
     unsafe {
         let process = OpenProcess(
             PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
@@ -802,7 +802,7 @@ fn walk(app: &App, lang: Lang, name: &str) {
     app.shot(&format!("r-{name}-7-saved"));
 }
 
-fn in_lang<'a>(desktop: &'a Desktop, file: &Path, lang: Lang) -> App<'a> {
+pub fn in_lang<'a>(desktop: &'a Desktop, file: &Path, lang: Lang) -> App<'a> {
     let app = desktop.open(vec!["--lang".into(), lang.code().into(), file.into()]);
     app.wait_files(1);
     app
