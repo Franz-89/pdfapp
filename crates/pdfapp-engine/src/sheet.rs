@@ -825,8 +825,9 @@ fn split(black: [u8; 4], white: [u8; 4]) -> ([u8; 4], [u8; 4]) {
     )
 }
 
-/// Read with qpdf, once for each document. None when qpdf cannot read it: points then.
-fn user_units(input: &InputFile) -> Vec<f64> {
+/// How many points one unit of each page is. Read with qpdf, once for each document. None when qpdf
+/// cannot read it: points then.
+pub(crate) fn user_units(input: &InputFile) -> Vec<f64> {
     if images::is_image(input) {
         return Vec::new();
     }

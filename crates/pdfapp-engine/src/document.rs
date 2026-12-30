@@ -101,22 +101,22 @@ fn rectangle(page: &QPdfDictionary, key: &str) -> Option<[f64; 4]> {
     (normal[0] < normal[2] && normal[1] < normal[3]).then_some(normal)
 }
 
-/// How many points one unit of the page is.
+/// How many points one unit of the page is. No more than Acrobat allows, which is already a page of
+/// hundreds of kilometers.
 pub fn user_unit(page: &QPdfDictionary) -> f64 {
     page.get("/UserUnit")
         .and_then(number)
         .filter(|&unit| unit > 0.0)
         .unwrap_or(1.0)
+        .min(75_000.0)
 }
 
 /// The size as displayed: after the rotation and with `/UserUnit`.
 pub fn displayed_size(page: &QPdfDictionary) -> PageSize {
     let [left, bottom, right, top] = visible_box(page);
     let unit = user_unit(page);
-    let (width, height) = (
-        ((right - left) * unit) as f32,
-        ((top - bottom) * unit) as f32,
-    );
+    let side = |units: f64| (units * unit).min(f32::MAX.into()) as f32;
+    let (width, height) = (side(right - left), side(top - bottom));
     if rotation(page).is_multiple_of(180) {
         PageSize { width, height }
     } else {

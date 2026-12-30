@@ -41,6 +41,10 @@ Originals are never changed or overwritten. A result is a new file next to the o
 `document-rotated.pdf`, or in the folder you choose. Passwords are never taken as arguments and
 are not stored.
 
+A JPG that becomes a page, or a part of one, leaves behind what the file says besides the picture:
+where and when the photo was taken, the camera, the comments, the small copies. The picture itself is
+not compressed again.
+
 ## Get it
 
 There is nothing to download from a releases page yet. There are two ways.
@@ -307,9 +311,7 @@ object and its field.
 - The text is real text: it can be selected, copied and searched. It uses the fonts in the program,
   which have the Latin, Greek and Cyrillic letters. When a character is missing, nothing is written
   and the program says which one it is.
-- A JPG goes in the PDF without being compressed again, and without its private notes: where and when
-  the photo was taken, the camera, the comments, the small copies. (`images-to-pdf` and `merge` still
-  copy a JPG whole, notes included.)
+- A JPG goes in the PDF without being compressed again, and [without its private notes](#privacy).
 - Form fields and annotations stay above what you add: a note says when they hide a part of it.
   Another one says when something is out of the page.
 - After writing, the program looks for what it added as a reader would. If a page is broken in a way
