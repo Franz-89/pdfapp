@@ -11,7 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, w};
 
-use crate::app::WM_KEYBOARD;
+use crate::app::{WM_COMPOSE, WM_KEYBOARD};
 
 fn wait(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms))
@@ -276,6 +276,8 @@ pub fn run(way: &str, turn: &str, more: &str) {
         "== {way} {turn} in front: {}",
         unsafe { GetForegroundWindow() } == window
     );
+    // The menu of a new machine can be open.
+    press(&[VK_ESCAPE]);
     click(200, 200, 1);
     if unsafe { GetForegroundWindow() } != window {
         picture(&format!("windows-{way}-{turn}-behind"));
@@ -323,6 +325,16 @@ pub fn run(way: &str, turn: &str, more: &str) {
         picture(&format!("windows-{way}-missing"));
         clear();
         if more.contains("ime") {
+            for on in [1, 0] {
+                unsafe { SendMessageW(window, WM_COMPOSE, Some(WPARAM(on)), None) };
+                wait(400);
+                say(if on == 1 {
+                    "composition by hand"
+                } else {
+                    "composition confirmed"
+                });
+            }
+            clear();
             keyboard(1);
             for k in [VK_N, VK_I, VK_H, VK_O, VK_N] {
                 press(&[k])
@@ -343,8 +355,11 @@ pub fn run(way: &str, turn: &str, more: &str) {
         }
         if more.contains("emoji") {
             press(&[VK_LWIN, VK_OEM_PERIOD]);
-            wait(4000);
-            picture(&format!("windows-{way}-emoji-panel"));
+            wait(9000);
+            picture(&format!(
+                "windows-{way}-emoji-panel{}",
+                if more.contains("again") { "-again" } else { "" }
+            ));
             press(&[VK_RETURN]);
             wait(1000);
             say("emoji panel");
@@ -356,6 +371,11 @@ pub fn run(way: &str, turn: &str, more: &str) {
             click(200, 200, 1);
             clear();
         }
+    }
+    if more.contains("only") {
+        let _ = app.kill();
+        let _ = app.wait();
+        return;
     }
     write("uno due tre quattro cinque sei sette otto nove dieci");
     say("typed");

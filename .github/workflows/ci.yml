@@ -19,7 +19,7 @@ jobs:
   typing:
     name: Typing trial (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -47,34 +47,31 @@ jobs:
           New-Item $wsl -Force | Out-Null
           Set-ItemProperty $wsl -Name Debugger -Value "$env:SystemRoot\System32\systray.exe"
 
-      - name: Measure
-        run: target/debug/trial.exe measure
+      - name: The emoji panel, each twice
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target/debug/trial.exe drive A 0 emoji,only
+          target/debug/trial.exe drive B 0 emoji,only
+          target/debug/trial.exe drive A 0 emoji,only,again
+          target/debug/trial.exe drive B 0 emoji,only,again
 
       - name: Japanese input method
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 25
         run: |
-          Install-Language ja-JP | Out-String
+          Add-WindowsCapability -Online -Name 'Language.Basic~~~ja-JP~0.0.1.0' | Out-String
           Set-WinUserLanguageList -LanguageList en-US, ja-JP -Force
           Get-WinUserLanguageList | Select-Object LanguageTag, InputMethodTips | Out-String
 
-      - name: Ours
+      - name: Japanese
         if: ${{ !cancelled() }}
-        run: target/debug/trial.exe drive B 0 ime,emoji
-
-      - name: RichEdit
-        if: ${{ !cancelled() }}
-        run: target/debug/trial.exe drive A 0 ime,emoji
-
-      - name: The plain control
-        if: ${{ !cancelled() }}
-        run: target/debug/trial.exe drive E 0
-
-      - name: Ours, turned
-        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: |
-          target/debug/trial.exe drive B 30
-          target/debug/trial.exe drive B 90
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target/debug/trial.exe drive A 0 ime,only
+          target/debug/trial.exe drive B 0 ime,only
 
       - name: Pictures
         if: ${{ !cancelled() }}

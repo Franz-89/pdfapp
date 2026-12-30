@@ -23,6 +23,23 @@ const ZOOM: f64 = 2.0;
 /// Asked by the driver: another keyboard. 0 United States-International, 1 Japanese.
 pub const WM_KEYBOARD: u32 = WM_APP + 1;
 
+/// Asked by the driver: a composition as an input method would make it. 1 starts it, 0 confirms it.
+pub const WM_COMPOSE: u32 = WM_APP + 2;
+
+fn compose(window: HWND, on: bool) {
+    unsafe {
+        let context = ImmGetContext(window);
+        let text: Vec<u16> = "にほん".encode_utf16().collect();
+        let done = if on {
+            ImmSetCompositionStringW(context, SCS_SETSTR, Some(text.as_ptr().cast()), 6, None, 0)
+        } else {
+            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)
+        };
+        eprintln!("composition by hand {on}: {}", done.as_bool());
+        let _ = ImmReleaseContext(window, context);
+    }
+}
+
 pub struct State {
     pub typing: Typing,
     pub fonts: Fonts,
@@ -287,6 +304,10 @@ unsafe extern "system" fn ours(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             paint(window);
             return LRESULT(0);
         }
+        WM_COMPOSE => {
+            compose(window, w.0 == 1);
+            return LRESULT(0);
+        }
         WM_KEYBOARD => {
             keyboard(w.0);
             return LRESULT(0);
@@ -442,6 +463,10 @@ thread_local! {
 unsafe extern "system" fn holder(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match message {
+            WM_COMPOSE => {
+                compose(CONTROL.get(), w.0 == 1);
+                return LRESULT(0);
+            }
             WM_KEYBOARD => {
                 keyboard(w.0);
                 return LRESULT(0);
