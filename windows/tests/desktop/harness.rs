@@ -182,7 +182,7 @@ fn command(habits: &TempDir) -> Command {
 }
 
 /// Cargo does not say where the worker is. It is beside some folder with this test.
-fn worker() -> PathBuf {
+pub fn worker() -> PathBuf {
     let program = std::env::current_exe().unwrap();
     let mut folders = program.ancestors().skip(1);
     let worker = folders.find_map(|folder| {

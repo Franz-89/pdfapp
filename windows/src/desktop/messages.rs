@@ -23,14 +23,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HSTRING;
 
-#[cfg(debug_assertions)]
-use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE, TIMER_PAINT_AGAIN,
     TIMER_PROGRESS, TIMER_REST, TIMER_TELL, TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM,
     WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
 };
+#[cfg(debug_assertions)]
+use super::{WM_DRAW_WRONG, WM_LOSE_DEVICE};
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
@@ -404,6 +404,12 @@ impl Shell {
             #[cfg(debug_assertions)]
             WM_LOSE_DEVICE => {
                 self.painter.borrow_mut().lose_device = true;
+                self.redraw();
+                DONE
+            }
+            #[cfg(debug_assertions)]
+            WM_DRAW_WRONG => {
+                self.painter.borrow_mut().fault = super::painter::Fault::numbered(wparam.0);
                 self.redraw();
                 DONE
             }

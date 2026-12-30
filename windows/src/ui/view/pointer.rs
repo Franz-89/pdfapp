@@ -268,7 +268,9 @@ impl View {
         let (Some((grid, key)), Some(chosen)) = (id.as_cell(), self.chosen_in(id)) else {
             return;
         };
-        self.move_focus(Some(id.clone()), false);
+        let is_shy = self.element(&grid).is_some_and(|grid| grid.is_shy);
+        let board = self.board().filter(|_| is_shy).cloned();
+        self.move_focus(board.or_else(|| Some(id.clone())), false);
         if held.shift {
             self.choose_until(&grid, key, held.ctrl);
             return;

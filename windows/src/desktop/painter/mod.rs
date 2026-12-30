@@ -5,6 +5,7 @@ mod canvas;
 mod cells;
 mod controls;
 mod drawings;
+mod fault;
 mod pages;
 mod pictures;
 mod shapes;
@@ -35,6 +36,7 @@ use crate::ui::recent::Recent;
 use crate::ui::{Color, Measure, Palette, Rect, Size, TextStyle, View, rect, size};
 use canvas::Canvas;
 use drawings::Drawings;
+pub use fault::Fault;
 use pictures::{Pictures, Shadow};
 use shapes::Shapes;
 
@@ -131,6 +133,8 @@ pub struct Painter {
     shapes: Shapes,
     drawings: Drawings,
     device: Option<Device>,
+    /// Draws the large pages wrong, for a test.
+    pub fault: Option<Fault>,
     /// Pretends that the device was lost at the next drawing.
     #[cfg(debug_assertions)]
     pub lose_device: bool,
@@ -177,6 +181,7 @@ impl Painter {
             layouts: Recent::default(),
             sizes: Recent::default(),
             device: None,
+            fault: None,
             #[cfg(debug_assertions)]
             lose_device: false,
         };

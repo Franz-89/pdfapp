@@ -84,6 +84,11 @@ const WM_USE_WAITING: u32 = WM_APP;
 #[cfg(debug_assertions)]
 const WM_LOSE_DEVICE: u32 = WM_APP + 1;
 
+/// Sent by the tests to a debug build: from now on the large pages are drawn with the mistake that has
+/// this number.
+#[cfg(debug_assertions)]
+const WM_DRAW_WRONG: u32 = WM_APP + 7;
+
 /// The background has something to say, or there is something in the inbox.
 const WM_WAKE: u32 = WM_APP + 2;
 /// Does what is in `Shell::pending`.
