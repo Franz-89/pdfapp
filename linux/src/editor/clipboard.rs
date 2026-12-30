@@ -11,6 +11,7 @@ use pdfapp_desk::editor::{Clip, Editor};
 use pdfapp_page::Point;
 
 use super::EditorView;
+use super::images::{READ, is_image};
 
 glib::wrapper! {
     /// It keeps what was copied, and makes the bytes only when somebody asks for them: with images it
@@ -90,34 +91,119 @@ mod imp {
 
 impl EditorView {
     pub(super) fn copy(&self, is_cut: bool) {
+        let clipboard = self.canvas.clipboard();
+        if self.is_writing() {
+            if let Some(text) = self.edit(Editor::copy_text) {
+                clipboard.set_text(&text);
+                if is_cut {
+                    self.edit(Editor::cut);
+                }
+            }
+            return;
+        }
         let Some(clip) = self.edit(Editor::copy) else {
             return;
         };
-        let copied = Copied::new(clip);
-        if self.canvas.clipboard().set_content(Some(&copied)).is_ok() && is_cut {
+        if clipboard.set_content(Some(&Copied::new(clip))).is_ok() && is_cut {
             self.edit(Editor::cut);
         }
     }
 
+    pub(super) fn is_writing(&self) -> bool {
+        self.session
+            .read(|desk| desk.editor().is_some_and(Editor::is_writing))
+    }
+
+    /// Our own things first, then images, then a text. In a text that is being written only a text goes.
     pub(super) fn paste(self: &Rc<Self>, at: Option<Point>) {
         let clipboard = self.canvas.clipboard();
+        if self.is_writing() {
+            return self.paste_text(&clipboard);
+        }
         // From this window there is nothing to read.
         let ours = clipboard.content().and_downcast::<Copied>();
         if let Some(clip) = ours.and_then(|copied| copied.clip()) {
             return self.edit(|editor| editor.paste(&clip, at));
         }
-        if !clipboard.formats().contain_mime_type(Clip::TYPE) {
-            return;
-        }
+        let formats = clipboard.formats();
+        let known = [Clip::TYPE, READ[0], READ[1]];
+        let form = known
+            .into_iter()
+            .find(|form| formats.contain_mime_type(form));
+        let Some(form) = form else {
+            return self.paste_something_else(&clipboard, at);
+        };
         let this = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Some(bytes) = read(&clipboard, &[Clip::TYPE]).await else {
+            let bytes = read(&clipboard, &[form]).await;
+            let (Some(view), Some(bytes)) = (this.upgrade(), bytes) else {
                 return;
             };
-            if let Some(view) = this.upgrade() {
-                view.edit(|editor| editor.paste_bytes(bytes, at));
+            view.edit(|editor| match form == Clip::TYPE {
+                true => editor.paste_bytes(bytes, at),
+                false => editor.add_image_bytes(bytes, at),
+            });
+        });
+    }
+
+    /// Files copied in the file manager, images in a form of their own, or a text.
+    fn paste_something_else(self: &Rc<Self>, clipboard: &gdk::Clipboard, at: Option<Point>) {
+        // With all that GTK can make of what there is.
+        let kinds = clipboard.formats().union_deserialize_types();
+        let has_files = kinds.contains_type(gdk::FileList::static_type());
+        let has_picture = kinds.contains_type(gdk::Texture::static_type());
+        if !has_files && !has_picture {
+            return self.paste_text(clipboard);
+        }
+        let (this, clipboard) = (Rc::downgrade(self), clipboard.clone());
+        glib::spawn_future_local(async move {
+            if has_files {
+                let kind = gdk::FileList::static_type();
+                let files = clipboard
+                    .read_value_future(kind, glib::Priority::DEFAULT)
+                    .await;
+                let files = files
+                    .ok()
+                    .and_then(|value| value.get::<gdk::FileList>().ok());
+                let files = files.map(|files| files.files()).unwrap_or_default();
+                let paths = files.iter().filter_map(|file| file.path());
+                let images: Vec<_> = paths.filter(|path| is_image(path)).collect();
+                if let Some(view) = this.upgrade().filter(|_| !images.is_empty()) {
+                    return view.add_files(images, at);
+                }
+            }
+            let picture = match has_picture {
+                true => clipboard.read_texture_future().await.ok().flatten(),
+                false => None,
+            };
+            let Some(view) = this.upgrade() else { return };
+            match picture {
+                Some(picture) => view.add_texture(&picture, at),
+                None => view.paste_text(&clipboard),
             }
         });
+    }
+
+    pub(super) fn paste_text(self: &Rc<Self>, clipboard: &gdk::Clipboard) {
+        let (this, clipboard) = (Rc::downgrade(self), clipboard.clone());
+        glib::spawn_future_local(async move {
+            let text = clipboard.read_text_future().await.ok().flatten();
+            if let (Some(view), Some(text)) = (this.upgrade(), text) {
+                view.edit(|editor| editor.paste_text(&text));
+            }
+        });
+    }
+
+    /// What is selected in a text is at once what the middle button pastes, as in every field here.
+    pub(super) fn give_the_selection(&self) {
+        let selected = self.session.read(|desk| {
+            let typing = desk.editor()?.typing()?;
+            let text = typing.selected_text();
+            (!text.is_empty()).then(|| text.to_owned())
+        });
+        if let Some(text) = selected {
+            self.canvas.primary_clipboard().set_text(&text);
+        }
     }
 }
 

@@ -57,6 +57,7 @@ pub fn follow(view: &Rc<EditorView>) {
     follow_the_wheel(view);
     follow_two_fingers(view);
     open_the_menu(view);
+    paste_with_the_middle_button(view);
 
     let motion = gtk::EventControllerMotion::new();
     let this = Rc::downgrade(view);
@@ -183,6 +184,7 @@ fn follow_the_press(view: &Rc<EditorView>) {
         if let Some((x, y)) = drag.start_point() {
             let released = pointer(&view, x + across, y + down, drag.current_event_state());
             view.edit(|editor| editor.release(released));
+            view.give_the_selection();
             show_the_cursor(&view);
         }
     });
@@ -208,6 +210,32 @@ pub fn give_up(view: &EditorView) {
     if view.hand.is_pressed.replace(false) {
         view.edit(Editor::give_up);
     }
+}
+
+/// In a text being written the middle button puts what is selected somewhere, where it is pressed.
+fn paste_with_the_middle_button(view: &Rc<EditorView>) {
+    let click = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_MIDDLE)
+        .build();
+    let this = Rc::downgrade(view);
+    click.connect_pressed(move |click, _, x, y| {
+        let view = this.upgrade().filter(|view| view.is_writing());
+        let settings = gtk::Settings::default();
+        let is_usual = settings.is_some_and(|settings| settings.is_gtk_enable_primary_paste());
+        let Some(view) = view.filter(|_| is_usual) else {
+            return;
+        };
+        let at = pointer(&view, x, y, click.current_event_state());
+        view.edit(|editor| {
+            editor.press(at);
+            editor.release(at);
+        });
+        // A press out of the text ends it.
+        if view.is_writing() {
+            view.paste_text(&view.canvas.primary_clipboard());
+        }
+    });
+    view.canvas.add_controller(click);
 }
 
 fn open_the_menu(view: &Rc<EditorView>) {

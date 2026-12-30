@@ -5,6 +5,7 @@
 //! which is around it.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Weak;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -14,6 +15,8 @@ use pdfapp_desk::editor::ObjectView;
 use pdfapp_page::{ObjectId, PageKey, Point, Rect};
 
 use super::canvas::PageView;
+use super::text_element::TextElement;
+use crate::session::Session;
 
 glib::wrapper! {
     pub struct PageElement(ObjectSubclass<page::PageElement>)
@@ -25,6 +28,40 @@ glib::wrapper! {
     pub struct ObjectElement(ObjectSubclass<object::ObjectElement>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+/// What was added, or the text being written, which is a field.
+#[derive(Clone)]
+pub enum Element {
+    Object(ObjectElement),
+    Text(TextElement),
+}
+
+impl Element {
+    fn is(&self, object: &ObjectView) -> bool {
+        self.id() == object.id && matches!(self, Element::Text(_)) == object.is_writing
+    }
+
+    fn id(&self) -> ObjectId {
+        match self {
+            Element::Object(object) => object.id(),
+            Element::Text(text) => text.id(),
+        }
+    }
+
+    pub fn widget(&self) -> &gtk::Widget {
+        match self {
+            Element::Object(object) => object.upcast_ref(),
+            Element::Text(text) => text.upcast_ref(),
+        }
+    }
+
+    fn place(&self) -> Rect {
+        match self {
+            Element::Object(object) => object.imp().place.get(),
+            Element::Text(text) => text.place(),
+        }
+    }
 }
 
 impl PageElement {
@@ -44,12 +81,17 @@ impl PageElement {
         self.imp().place.get()
     }
 
-    pub fn element_of(&self, id: ObjectId) -> Option<ObjectElement> {
+    pub fn element_of(&self, id: ObjectId) -> Option<Element> {
         let objects = self.imp().objects.borrow();
         objects.iter().find(|object| object.id() == id).cloned()
     }
 
-    pub fn show(&self, view: PageView, focused: impl Fn(ObjectId) + Clone + 'static) {
+    pub fn show(
+        &self,
+        view: PageView,
+        session: &Weak<Session>,
+        focused: impl Fn(ObjectId) + Clone + 'static,
+    ) {
         let imp = self.imp();
         if *imp.name.borrow() != view.name {
             self.update_property(&[Property::Label(&view.name)]);
@@ -57,11 +99,14 @@ impl PageElement {
         }
         imp.place.set(view.place);
         let mut before = imp.objects.take();
-        let mut now: Vec<ObjectElement> = Vec::new();
+        let mut now: Vec<Element> = Vec::new();
         for object in view.objects {
-            let same = before.iter().position(|one| one.id() == object.id);
+            let same = before.iter().position(|one| one.is(&object));
             let element = match same {
                 Some(place) => before.remove(place),
+                None if object.is_writing => {
+                    Element::Text(TextElement::new(session.clone(), object.id, &object.name))
+                }
                 None => {
                     let element = ObjectElement::new(object.id);
                     let (id, focused) = (object.id, focused.clone());
@@ -70,21 +115,29 @@ impl PageElement {
                             focused(id);
                         }
                     });
-                    element
+                    Element::Object(element)
                 }
             };
-            element.insert_after(self, now.last());
+            element
+                .widget()
+                .insert_after(self, now.last().map(Element::widget));
             let origin = Point::new(view.place.left, view.place.top);
-            element.show(&object, object.place.moved(Point::default() - origin));
+            let place = object.place.moved(Point::default() - origin);
+            match &element {
+                Element::Object(element) => element.show(&object, place),
+                Element::Text(text) => {
+                    text.show(place, Point::new(object.place.left, object.place.top));
+                }
+            }
             now.push(element);
         }
         for old in before {
-            if old.has_focus()
+            if old.widget().has_focus()
                 && let Some(canvas) = self.parent()
             {
                 canvas.grab_focus();
             }
-            old.unparent();
+            old.widget().unparent();
         }
         imp.objects.replace(now);
         self.queue_allocate();
@@ -135,7 +188,7 @@ mod page {
         pub page: Cell<PageKey>,
         pub name: RefCell<String>,
         pub place: Cell<Rect>,
-        pub objects: RefCell<Vec<super::ObjectElement>>,
+        pub objects: RefCell<Vec<super::Element>>,
     }
 
     #[glib::object_subclass]
@@ -152,7 +205,7 @@ mod page {
     impl ObjectImpl for PageElement {
         fn dispose(&self) {
             for object in self.objects.take() {
-                object.unparent();
+                object.widget().unparent();
             }
         }
     }
@@ -164,7 +217,7 @@ mod page {
 
         fn size_allocate(&self, _: i32, _: i32, _: i32) {
             for object in &*self.objects.borrow() {
-                put(object, object.imp().place.get());
+                put(object.widget(), object.place());
             }
         }
 

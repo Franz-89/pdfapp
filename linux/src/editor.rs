@@ -6,6 +6,8 @@
 //! - `canvas`: the widget with the pages; `painting`: the nodes it is painted with;
 //! - `elements`: what was added, for who does not see it;
 //! - `pointer` and `keys`: what is passed on;
+//! - `typing` and `text_element`: writing, with the input method, and what a screen reader hears of it;
+//! - `images`: those chosen, dropped and pasted;
 //! - `menus`: the menus;
 //! - `bar`: the tools and the button that saves, above; `foot`: the page and the zoom, below;
 //! - `thumbs`: the small pictures of the pages;
@@ -23,19 +25,22 @@ mod canvas;
 mod clipboard;
 mod elements;
 mod foot;
+mod images;
 mod keys;
 mod measure;
 mod menus;
-mod painting;
+pub(crate) mod painting;
 mod pointer;
 pub mod properties;
 mod room;
 mod strip;
+mod text_element;
 mod thumbs;
+mod typing;
 mod values;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -58,8 +63,10 @@ use strip::Strip;
 use thumbs::Thumbs;
 
 /// The tools that this window has everything for.
-pub const OFFERED: [Tool; 5] = [
+pub const OFFERED: [Tool; 7] = [
     Tool::Select,
+    Tool::Text,
+    Tool::Image,
     Tool::Rectangle,
     Tool::Ellipse,
     Tool::Line,
@@ -70,12 +77,15 @@ pub const OFFERED: [Tool; 5] = [
 const TOLD_FOR: u32 = 6;
 
 pub struct EditorView {
+    this: Weak<EditorView>,
     pub root: Room,
     pub(crate) session: Rc<Session>,
     pub(crate) canvas: Canvas,
     /// Around the canvas: the menus and the messages are over it.
     over: gtk::Overlay,
     hand: pointer::Hand,
+    keys: gtk::EventControllerKey,
+    input: typing::Input,
     bar: Bar,
     foot: Foot,
     strip: Strip,
@@ -126,12 +136,15 @@ impl EditorView {
         column.append(&foot.root);
         let root = Room::with(&column);
 
-        let view = Rc::new(EditorView {
+        let view = Rc::new_cyclic(|this| EditorView {
+            this: this.clone(),
             root,
             session: session.clone(),
             canvas,
             over,
             hand: pointer::Hand::default(),
+            keys: gtk::EventControllerKey::new(),
+            input: typing::Input::default(),
             bar,
             foot,
             strip,
@@ -148,6 +161,7 @@ impl EditorView {
         view.follow_the_canvas();
         pointer::follow(&view);
         keys::follow(&view);
+        view.take_drops();
         view.bar.follow(&view);
         view.foot.follow(&view);
         view.thumbs.follow(&view);
@@ -157,6 +171,7 @@ impl EditorView {
 
     fn follow_the_canvas(self: &Rc<Self>) {
         let (resized, scrolled) = (Rc::downgrade(self), Rc::downgrade(self));
+        let ink = Rc::downgrade(self);
         let (session, focused) = (Rc::downgrade(&self.session), Rc::downgrade(self));
         self.canvas.follow(Asks {
             resized: Box::new(move || {
@@ -169,6 +184,8 @@ impl EditorView {
                     view.edit(|editor| editor.scroll_to(across, down));
                 }
             }),
+            ink: Box::new(move || ink.upgrade()?.color_of_the_text()),
+            session: Rc::downgrade(&self.session),
             picture: Box::new(move |image| {
                 let session = session.upgrade()?;
                 session.read(|desk| desk.editor()?.picture(image))
@@ -197,6 +214,7 @@ impl EditorView {
             window.connect_is_active_notify(move |window| {
                 if let Some(view) = this.upgrade().filter(|_| !window.is_active()) {
                     pointer::give_up(&view);
+                    view.confirm_the_composition();
                 }
             });
         });
@@ -215,7 +233,11 @@ impl EditorView {
 
     /// Does something with the document, if there is one.
     pub(crate) fn edit<T: Default>(&self, work: impl FnOnce(&mut Editor) -> T) -> T {
-        self.session.run(|desk| desk.edit(work)).unwrap_or_default()
+        let done = self.session.run(|desk| desk.edit(work));
+        if let Some(view) = self.this.upgrade() {
+            view.look_after_the_input();
+        }
+        done.unwrap_or_default()
     }
 
     /// A command of a menu or of a button.
@@ -303,11 +325,15 @@ impl EditorView {
         if !self.has_keyboard() {
             return;
         }
-        let selected = self
-            .session
-            .read(|desk| desk.editor()?.selected().first().copied());
+        let selected = self.session.read(|desk| {
+            let editor = desk.editor()?;
+            let mut objects = editor.objects().into_iter();
+            let written = objects.find(|object| object.is_writing);
+            let written = written.map(|object| object.id);
+            written.or_else(|| editor.selected().first().copied())
+        });
         let element = selected.and_then(|id| self.canvas.element_of(id));
-        match element {
+        match element.as_ref().map(elements::Element::widget) {
             Some(element) if !element.is_focus() => drop(element.grab_focus()),
             None if holder(&self.canvas)
                 .is_some_and(|child| child.is::<elements::PageElement>()) =>
@@ -342,6 +368,7 @@ impl EditorView {
         }
         if changes.contains(Changes::EDITOR) || is_new {
             let events = self.edit(Editor::take_events);
+            self.look_after_the_input();
             self.show_the_frame();
             events.into_iter().for_each(|event| self.tell(event));
         }
@@ -381,7 +408,7 @@ impl EditorView {
         }
     }
 
-    fn tell(&self, event: Event) {
+    fn tell(self: &Rc<Self>, event: Event) {
         match event {
             Event::Say(words) => self
                 .canvas
@@ -396,8 +423,9 @@ impl EditorView {
                 }
                 self.messages.add_toast(message);
             }
-            // Those tools are not offered yet.
-            Event::ChooseImages | Event::MakeSignature => {}
+            Event::ChooseImages => self.choose_images(),
+            // That tool is not offered yet.
+            Event::MakeSignature => {}
         }
     }
 
@@ -427,6 +455,7 @@ impl EditorView {
             self.thumbs.refresh();
             self.show_the_elements();
             self.show_the_fallen();
+            self.show_the_warning();
             self.follow_the_selection();
         }
         self.on_change.borrow().iter().for_each(|run| run());
@@ -473,6 +502,19 @@ impl EditorView {
         self.canvas
             .update_property(&[Property::Label(&name.unwrap_or_default())]);
         self.canvas.show_elements(pages);
+    }
+
+    /// It is among the notes of the panel too, but who writes looks at the text.
+    fn show_the_warning(&self) {
+        let warning = self.session.read(|desk| {
+            let editor = desk.editor().filter(|editor| editor.is_writing())?;
+            let words = editor.warning()?.to_owned();
+            let object = editor.objects().into_iter().find(|one| one.is_writing)?;
+            Some((words, object.place))
+        });
+        let warning = warning.as_ref();
+        self.canvas
+            .set_warning(warning.map(|(words, place)| (words.as_str(), *place)));
     }
 
     /// What is written on the pages that cannot be drawn.

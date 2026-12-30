@@ -15,7 +15,7 @@ use pdfapp_page::{ImageRef, Matrix, PageKey, Size};
 
 use super::EditorView;
 use super::canvas::Canvas;
-use super::painting::Painter;
+use super::painting::{Painter, With};
 use crate::session::Session;
 
 /// How wide a small picture is, and how high at most.
@@ -433,7 +433,14 @@ mod imp {
                 };
                 let pixels = f64::from(thumb.scale_factor());
                 let marks = self.marks.borrow();
-                painter.paint_marks(snapshot, &below, &marks, to_window, pixels, pictures);
+                let letters = |text: &str| thumb.create_pango_layout(Some(text));
+                let with = With {
+                    pixels,
+                    pictures,
+                    letters: &letters,
+                    accent: gdk::RGBA::BLACK,
+                };
+                painter.paint_marks(snapshot, &below, &marks, to_window, with);
             }
             snapshot.pop();
             // White on a light panel still has an edge.

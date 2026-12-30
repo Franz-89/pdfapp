@@ -104,6 +104,7 @@ canvas {{ background: var(--sidebar-bg-color); }}
 .thumbs > row:selected .pill {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
 .fallen {{ color: rgb(0 0 0 / 75%); }}
 .fallen button {{ color: rgb(0 0 0 / 85%); background: rgb(0 0 0 / 10%); }}
+.warning-below {{ padding: 6px 10px; border-radius: 9px; font-size: smaller; }}
 .strip {{ padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border-color); }}
 .strip .message {{ font-size: smaller; }}
 .swatch {{ padding: 4px; min-width: 22px; min-height: 22px; }}

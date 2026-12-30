@@ -32,12 +32,27 @@ const KEPT: Duration = Duration::from_secs(2);
 /// The pixels of an image that was added.
 pub type Pictures<'a> = &'a dyn Fn(ImageRef) -> Option<Arc<Picture>>;
 
+/// Makes a line of letters with a font of the system.
+pub type Letters<'a> = &'a dyn Fn(&str) -> gtk::pango::Layout;
+
+/// What is needed to paint a page beside what is in its frame.
+#[derive(Clone, Copy)]
+pub struct With<'a> {
+    /// Of the screen, in a unit of the window.
+    pub pixels: f64,
+    pub pictures: Pictures<'a>,
+    pub letters: Letters<'a>,
+    pub accent: gdk::RGBA,
+}
+
 /// The colors of what is over the pages, and what one pixel of the screen is in units of the window.
 pub struct Ink {
     pub accent: gdk::RGBA,
     /// Around the sheets, when the person asks for more contrast.
     pub edge: Option<gdk::RGBA>,
     pub pixel: f64,
+    /// Of the text being written, for its caret. `None` in the moments when it is not seen.
+    pub caret: Option<gdk::RGBA>,
 }
 
 struct Kept<T> {
@@ -87,13 +102,7 @@ fn kept<K: Eq + Hash, T: Clone>(
 }
 
 impl Painter {
-    pub fn paint(
-        &self,
-        snapshot: &gtk::Snapshot,
-        frame: &Frame,
-        ink: &Ink,
-        pictures: Pictures<'_>,
-    ) {
+    pub fn paint(&self, snapshot: &gtk::Snapshot, frame: &Frame, ink: &Ink, with: With<'_>) {
         let mut pages = HashMap::new();
         for page in &frame.pages {
             let before = self.pages.borrow_mut().remove(&page.page);
@@ -102,9 +111,16 @@ impl Painter {
                     self.see(page, frame.screen.pixels);
                     node
                 }
-                _ => self.page(page, frame.screen.pixels, pictures),
+                _ => self.page(page, with),
             };
             snapshot.append_node(&node);
+            for mark in &page.marks {
+                if let (Mark::Caret { from, to }, Some(color)) = (mark, &ink.caret) {
+                    snapshot.push_clip(&rect(page.place));
+                    snapshot.append_stroke(&straight(*from, *to), &gsk::Stroke::new(1.0), color);
+                    snapshot.pop();
+                }
+            }
             if let Some(edge) = &ink.edge {
                 let outline = gsk::RoundedRect::from_rect(rect(page.place), 0.0);
                 snapshot.append_border(&outline, &[1.0; 4], &[*edge; 4]);
@@ -125,13 +141,12 @@ impl Painter {
         below: &gsk::RenderNode,
         marks: &[Mark],
         to_window: Matrix,
-        pixels: f64,
-        pictures: Pictures<'_>,
+        with: With<'_>,
     ) {
         let mut pile = Pile::default();
         pile.put(below.clone());
         for mark in marks {
-            self.put(&mut pile, mark, to_window, pixels, pictures);
+            self.put(&mut pile, mark, to_window, with);
         }
         snapshot.append_node(pile.into_node());
     }
@@ -174,24 +189,20 @@ impl Painter {
         }
     }
 
-    fn page(&self, page: &PageFrame, pixels: f64, pictures: Pictures<'_>) -> gsk::RenderNode {
+    fn page(&self, page: &PageFrame, with: With<'_>) -> gsk::RenderNode {
         let place = rect(page.place);
         let mut pile = Pile::default();
         pile.put(gsk::ColorNode::new(&gdk::RGBA::WHITE, &place).upcast());
         for mark in &page.marks {
-            self.put(&mut pile, mark, page.to_window, pixels, pictures);
+            self.put(&mut pile, mark, page.to_window, with);
         }
         gsk::ClipNode::new(pile.into_node(), &place).upcast()
     }
 
-    fn put(
-        &self,
-        pile: &mut Pile,
-        mark: &Mark,
-        to_window: Matrix,
-        pixels: f64,
-        pictures: Pictures<'_>,
-    ) {
+    fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
+        let With {
+            pixels, pictures, ..
+        } = with;
         match mark {
             Mark::Piece(piece) => {
                 if let Some(node) = self.piece(piece, pixels) {
@@ -218,8 +229,39 @@ impl Painter {
                     }
                 }
             }
-            // Of a text being written: there is no such thing yet.
-            Mark::SelectedText(_) | Mark::Letters(_) | Mark::Underline(_) | Mark::Caret { .. } => {}
+            Mark::SelectedText(quads) => {
+                let mut behind = with.accent;
+                behind.set_alpha(0.3);
+                let shapes: Vec<Path> = quads.iter().map(|quad| Path::polygon(quad.0)).collect();
+                let path = path_of(shapes.iter().map(|shape| (shape, Matrix::IDENTITY)));
+                pile.put(filled(&path, &behind));
+            }
+            Mark::Letters(letters) => pile.nodes_of(|snapshot| {
+                let line = (with.letters)(&letters.text);
+                let mut font = line.context().font_description().unwrap_or_default();
+                font.set_absolute_size(letters.size * f64::from(gtk::pango::SCALE));
+                line.set_font_description(Some(&font));
+                let unit = f64::from(gtk::pango::SCALE);
+                let (wide, up) = (
+                    f64::from(line.size().0) / unit,
+                    f64::from(line.baseline()) / unit,
+                );
+                let squeeze = (letters.width / wide.max(0.01)).min(1.0);
+                snapshot.transform(Some(&transform(letters.to_window)));
+                snapshot.translate(&point(letters.at));
+                snapshot.scale(squeeze as f32, 1.0);
+                snapshot.translate(&graphene::Point::new(0.0, -up as f32));
+                snapshot.append_layout(&line, &solid(letters.color));
+            }),
+            Mark::Underline(lines) => pile.nodes_of(|snapshot| {
+                for (from, to) in lines {
+                    let line = straight(*from, *to);
+                    // The text is on a sheet, which is white in every theme.
+                    snapshot.append_stroke(&line, &gsk::Stroke::new(1.0), &gdk::RGBA::BLACK);
+                }
+            }),
+            // It blinks: see `paint`.
+            Mark::Caret { .. } => {}
         }
     }
 
@@ -451,6 +493,15 @@ impl Pile {
         self.nodes.push(node);
     }
 
+    /// The same for what is easier to write in this way.
+    fn nodes_of(&mut self, paint: impl FnOnce(&gtk::Snapshot)) {
+        let snapshot = gtk::Snapshot::new();
+        paint(&snapshot);
+        if let Some(node) = snapshot.to_node() {
+            self.put(node);
+        }
+    }
+
     fn multiply(&mut self, node: gsk::RenderNode) {
         self.tint = Some(match self.tint.take() {
             None => node,
@@ -569,6 +620,24 @@ fn transform(by: Matrix) -> gsk::Transform {
         return transform.scale(by.a as f32, by.d as f32);
     }
     transform.matrix_2d(by.a as f32, by.b as f32, by.c as f32, by.d as f32, 0.0, 0.0)
+}
+
+fn filled(path: &gsk::Path, color: &gdk::RGBA) -> gsk::RenderNode {
+    let inside = path.bounds().unwrap_or_else(graphene::Rect::zero);
+    let color = gsk::ColorNode::new(color, &inside);
+    gsk::FillNode::new(&color, path, gsk::FillRule::Winding).upcast()
+}
+
+fn straight(from: Point, to: Point) -> gsk::Path {
+    let path = gsk::PathBuilder::new();
+    path.move_to(from.x as f32, from.y as f32);
+    path.line_to(to.x as f32, to.y as f32);
+    path.to_path()
+}
+
+pub fn solid(Color(red, green, blue): Color) -> gdk::RGBA {
+    let part = |of: u8| f32::from(of) / 255.0;
+    gdk::RGBA::new(part(red), part(green), part(blue), 1.0)
 }
 
 fn color_of(paint: &Paint) -> gdk::RGBA {

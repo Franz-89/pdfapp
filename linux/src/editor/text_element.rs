@@ -1,0 +1,247 @@
+//! The text being written, for a screen reader: a text field with its letters, its caret, what is selected,
+//! its lines and where each is.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ops::Range;
+use std::rc::Weak;
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gtk::accessible::{Property, State};
+use gtk::{AccessibleTextGranularity as By, glib, graphene};
+use pdfapp_page::{ObjectId, Part, Point, Rect, Typing};
+
+use super::typing::{bounds, in_bytes, in_characters};
+use crate::session::Session;
+
+glib::wrapper! {
+    pub struct TextElement(ObjectSubclass<imp::TextElement>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::AccessibleText, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl TextElement {
+    pub fn new(session: Weak<Session>, id: ObjectId, name: &str) -> TextElement {
+        let element: TextElement = glib::Object::new();
+        let _ = element.imp().session.set(session);
+        element.imp().id.set(id);
+        element.set_can_target(false);
+        element.set_focusable(true);
+        element.update_property(&[Property::Label(name), Property::MultiLine(true)]);
+        element.update_state(&[State::Selected(Some(true))]);
+        element
+    }
+
+    pub fn id(&self) -> ObjectId {
+        self.imp().id.get()
+    }
+
+    pub fn place(&self) -> Rect {
+        self.imp().place.get()
+    }
+
+    /// `corner` is where its box starts in the window of the editor.
+    pub fn show(&self, place: Rect, corner: Point) {
+        self.imp().place.set(place);
+        self.imp().corner.set(corner);
+        self.tell_what_changed();
+    }
+
+    /// Only the part that is different, or a screen reader would say everything again at each letter.
+    fn tell_what_changed(&self) {
+        let imp = self.imp();
+        let Some((now, caret, selection)) = imp.with(|typing| {
+            Some((
+                typing.text().to_owned(),
+                typing.head().index,
+                typing.selection(),
+            ))
+        }) else {
+            return;
+        };
+        let before = imp.text.borrow().clone();
+        if before != now {
+            let (removed, added) = difference(&before, &now);
+            // Whoever is told that something goes away asks what it was: it is still there until then.
+            if !removed.is_empty() {
+                let what = gtk::AccessibleTextContentChange::Remove;
+                self.update_contents(what, removed.start as u32, removed.end as u32);
+            }
+            imp.text.replace(now);
+            if !added.is_empty() {
+                let what = gtk::AccessibleTextContentChange::Insert;
+                self.update_contents(what, added.start as u32, added.end as u32);
+            }
+        }
+        if imp.caret.replace(caret) != caret {
+            self.update_caret_position();
+        }
+        if *imp.selection.borrow() != selection {
+            imp.selection.replace(selection);
+            self.update_selection_bound();
+        }
+    }
+}
+
+/// What to take away from a text and then what to add, in characters, to make another of it.
+fn difference(before: &str, now: &str) -> (Range<usize>, Range<usize>) {
+    let (long, short): (Vec<char>, Vec<char>) = (before.chars().collect(), now.chars().collect());
+    let start = long.iter().zip(&short).take_while(|(a, b)| a == b).count();
+    let ends = long[start..].iter().rev().zip(short[start..].iter().rev());
+    let end = ends.take_while(|(a, b)| a == b).count();
+    (start..long.len() - end, start..short.len() - end)
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct TextElement {
+        pub session: OnceCell<Weak<Session>>,
+        pub id: Cell<ObjectId>,
+        pub place: Cell<Rect>,
+        pub corner: Cell<Point>,
+        /// As it was told last.
+        pub text: RefCell<String>,
+        pub caret: Cell<usize>,
+        pub selection: RefCell<Range<usize>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TextElement {
+        const NAME: &'static str = "DeskTextElement";
+        type Type = super::TextElement;
+        type ParentType = gtk::Widget;
+        type Interfaces = (gtk::Accessible, gtk::AccessibleText);
+
+        fn class_init(class: &mut Self::Class) {
+            class.set_accessible_role(gtk::AccessibleRole::TextBox);
+        }
+    }
+
+    impl ObjectImpl for TextElement {}
+    impl AccessibleImpl for TextElement {}
+
+    impl WidgetImpl for TextElement {
+        fn measure(&self, _: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
+        }
+
+        fn snapshot(&self, _: &gtk::Snapshot) {}
+    }
+
+    impl TextElement {
+        pub fn with<T>(&self, read: impl FnOnce(&Typing) -> Option<T>) -> Option<T> {
+            let session = self.session.get()?.upgrade()?;
+            session.read(|desk| read(desk.editor()?.typing()?))
+        }
+
+        fn select(&self, anchor: usize, head: usize) -> bool {
+            let session = self.session.get().and_then(Weak::upgrade);
+            let Some(session) = session else { return false };
+            let text = self.text.borrow().clone();
+            let (anchor, head) = (in_bytes(&text, anchor), in_bytes(&text, head));
+            let done = session.run(|desk| desk.edit(|editor| editor.select_text(anchor, head)));
+            done.is_some()
+        }
+    }
+
+    fn told(text: &str) -> glib::Bytes {
+        glib::Bytes::from(text.as_bytes())
+    }
+
+    impl AccessibleTextImpl for TextElement {
+        fn caret_position(&self) -> u32 {
+            in_characters(&self.text.borrow(), self.caret.get()) as u32
+        }
+
+        fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
+            let text = self.text.borrow();
+            let start = in_bytes(&text, start as usize);
+            let end = in_bytes(&text, end as usize).max(start);
+            Some(told(&text[start..end]))
+        }
+
+        fn contents_at(&self, offset: u32, by: By) -> Option<(u32, u32, glib::Bytes)> {
+            let text = self.text.borrow().clone();
+            let at = in_bytes(&text, offset as usize);
+            let range = self.with(|typing| {
+                Some(match by {
+                    By::Character => at..in_bytes(&text, offset as usize + 1),
+                    By::Word => typing.word_at(at),
+                    By::Line => {
+                        let ends = typing.boundaries(Part::Line, pdfapp_desk::editor::fonts());
+                        let start = ends.iter().rev().find(|&&end| end <= at);
+                        let end = ends.iter().find(|&&end| end > at);
+                        start.copied().unwrap_or(0)..end.copied().unwrap_or(text.len())
+                    }
+                    _ => typing.paragraph_at(at),
+                })
+            })?;
+            // It can be asked about the text of a moment ago.
+            let part = text.get(range.clone())?;
+            let place = |bytes| in_characters(&text, bytes) as u32;
+            Some((place(range.start), place(range.end), told(part)))
+        }
+
+        fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
+            let (text, selection) = (self.text.borrow(), self.selection.borrow());
+            if selection.is_empty() {
+                return Vec::new();
+            }
+            let start = in_characters(&text, selection.start);
+            let end = in_characters(&text, selection.end);
+            vec![gtk::AccessibleTextRange::new(start, end - start)]
+        }
+
+        fn attributes(
+            &self,
+            _: u32,
+        ) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
+            Vec::new()
+        }
+
+        fn default_attributes(&self) -> Vec<(glib::GString, glib::GString)> {
+            Vec::new()
+        }
+
+        fn extents(&self, start: u32, end: u32) -> Option<graphene::Rect> {
+            let text = self.text.borrow().clone();
+            let range = in_bytes(&text, start as usize)..in_bytes(&text, end as usize);
+            let session = self.session.get()?.upgrade()?;
+            let quads = session.read(|desk| Some(desk.editor()?.text_quads(range)))?;
+            let corner = self.corner.get();
+            let place = bounds(&quads)?.moved(Point::default() - corner);
+            Some(crate::editor::painting::rect(place))
+        }
+
+        fn offset(&self, at: &graphene::Point) -> Option<u32> {
+            let corner = self.corner.get();
+            let at = Point::new(f64::from(at.x()), f64::from(at.y())) + corner;
+            let session = self.session.get()?.upgrade()?;
+            let index = session.read(|desk| desk.editor()?.text_at(at))?;
+            Some(in_characters(&self.text.borrow(), index) as u32)
+        }
+
+        fn set_caret_position(&self, position: u32) -> bool {
+            self.select(position as usize, position as usize)
+        }
+
+        fn set_selection(&self, _: usize, range: gtk::AccessibleTextRange) -> bool {
+            self.select(range.start(), range.start() + range.length())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::difference;
+
+    #[test]
+    fn only_what_changed_is_told() {
+        assert_eq!(difference("ciao", "ciaòo"), (3..3, 3..4));
+        assert_eq!(difference("aaa", "aa"), (2..3, 2..2));
+        assert_eq!(difference("Mario Rossi", "Mario Bianchi"), (6..10, 6..12));
+        assert_eq!(difference("", "è"), (0..0, 0..1));
+    }
+}

@@ -10,9 +10,8 @@ use super::EditorView;
 use super::pointer::held;
 
 pub fn follow(view: &Rc<EditorView>) {
-    let keys = gtk::EventControllerKey::new();
     let this = Rc::downgrade(view);
-    keys.connect_key_pressed(move |_, value, code, state| {
+    view.keys.connect_key_pressed(move |_, value, code, state| {
         let Some(view) = this.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -31,7 +30,7 @@ pub fn follow(view: &Rc<EditorView>) {
             false => glib::Propagation::Proceed,
         }
     });
-    view.canvas.add_controller(keys);
+    view.canvas.add_controller(view.keys.clone());
 }
 
 fn key_of(view: &EditorView, value: gdk::Key, code: u32, state: gdk::ModifierType) -> Option<Key> {
