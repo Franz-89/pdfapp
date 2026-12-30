@@ -30,10 +30,6 @@ enum Doing {
         start: Point,
         has_moved: bool,
     },
-    /// The second time in a moment: when it moves it is as the first.
-    Again {
-        start: Point,
-    },
     Two,
 }
 
@@ -58,21 +54,18 @@ impl View {
                 return false;
             }
             let last = std::mem::replace(&mut self.fingers.last, at);
-            let is_on_pad = self.pad_at(at).is_some();
             let is_near = (at.x - last.x).abs().max((at.y - last.y).abs()) <= 2.0 * SHAKE;
-            if is_soon && is_near && !is_pen && !is_on_pad {
-                self.fingers.doing = Doing::Again { start: at };
+            if is_soon && is_near && !is_pen {
+                self.tap_again(at, held);
+            } else if is_soon {
+                self.pointer_again(at, held);
             } else {
-                if is_soon {
-                    self.pointer_again(at, held);
-                } else {
-                    self.pointer_down(at, held);
-                }
-                self.fingers.doing = Doing::One {
-                    start: at,
-                    has_moved: false,
-                };
+                self.pointer_down(at, held);
             }
+            self.fingers.doing = Doing::One {
+                start: at,
+                has_moved: false,
+            };
         } else if self.fingers.down.len() == 1 && self.fingers.doing != Doing::Nothing {
             // What the first one was doing was only the start of this.
             self.pointer_cancelled();
@@ -99,17 +92,6 @@ impl View {
                 *has_moved |= far > SHAKE;
                 self.pointer_moved(at, held);
             }
-            Doing::Again { start } => {
-                let start = *start;
-                if (at.x - start.x).abs().max((at.y - start.y).abs()) > SHAKE {
-                    self.pointer_down(start, held);
-                    self.pointer_moved(at, held);
-                    self.fingers.doing = Doing::One {
-                        start,
-                        has_moved: true,
-                    };
-                }
-            }
             Doing::Two => {
                 let (then, was) = between(before[0].1, before[1].1);
                 let (now, is) = between(self.fingers.down[0].1, self.fingers.down[1].1);
@@ -134,15 +116,8 @@ impl View {
         if self.fingers.down.len() == count {
             return false;
         }
-        match self.fingers.doing {
-            Doing::One { .. } => self.pointer_up(at, held),
-            Doing::Again { start } => {
-                if let Some(place) = self.board_place() {
-                    let hand = Hand::DoubleTap(on_board(start, place));
-                    self.events.push(Event::Board(hand));
-                }
-            }
-            Doing::Nothing | Doing::Two => {}
+        if let Doing::One { .. } = self.fingers.doing {
+            self.pointer_up(at, held);
         }
         // The one that is left does not begin anything.
         self.fingers.doing = Doing::Nothing;

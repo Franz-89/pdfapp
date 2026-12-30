@@ -120,8 +120,9 @@ pub enum Hand {
         x: f64,
         y: f64,
     },
-    /// A finger that comes twice.
-    DoubleTap(At),
+    /// A finger comes down again, in a moment and in the same place: it can be the start of a press
+    /// as any other.
+    SecondTap(Pointer),
     /// The bars.
     ScrollTo(f64, f64),
     /// What is dragged is out of the board, and time passes.
@@ -135,7 +136,7 @@ impl Hand {
     pub fn is_passing(&self) -> bool {
         !matches!(
             self,
-            Hand::Press(_) | Hand::Release(_) | Hand::GiveUp | Hand::Menu(_)
+            Hand::Press(_) | Hand::SecondTap(_) | Hand::Release(_) | Hand::GiveUp | Hand::Menu(_)
         )
     }
 }

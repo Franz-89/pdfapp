@@ -262,7 +262,11 @@ impl Home {
                 editor.zoom_by(factor, at);
                 editor.scroll_by(x, y);
             }
-            Hand::DoubleTap(at) => editor.smart_zoom(at),
+            Hand::SecondTap(pointer) => {
+                if !editor.double_tap(pointer.at) {
+                    editor.press(pointer);
+                }
+            }
             Hand::ScrollTo(x, y) => editor.scroll_to(x, y),
             Hand::Wait => {
                 let by = editor.drag_scroll_in(passed.min(0.1));

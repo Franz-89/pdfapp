@@ -252,6 +252,19 @@ impl View {
         true
     }
 
+    /// A finger that comes again in the same place.
+    pub(super) fn tap_again(&mut self, at: Point, held: Held) {
+        let before = self.events.len();
+        self.pointer_again(at, held);
+        if let Some(Event::Board(hand)) = self.events[before..].last_mut()
+            && let Hand::Press(pointer) = *hand
+        {
+            // A finger is never as still as a mouse.
+            let clicks = pointer.clicks.max(2);
+            *hand = Hand::SecondTap(Pointer { clicks, ..pointer });
+        }
+    }
+
     /// While the button is down.
     pub(super) fn drag_on_board(&mut self, at: Point) {
         let Some(place) = self.board_place() else {
