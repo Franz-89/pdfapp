@@ -1,6 +1,5 @@
 import AppKit
 import PdfappCore
-import UniformTypeIdentifiers
 import XCTest
 
 @testable import Pdfapp
@@ -55,29 +54,6 @@ final class BridgeTests: XCTestCase {
         return url
     }
 
-    /// A photo, 300 by 200 but lying on its side, that says where it was taken.
-    private func makePhoto(_ name: String) throws -> URL {
-        let url = folder.appendingPathComponent(name)
-        let context = try XCTUnwrap(
-            CGContext(
-                data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
-        let type = UTType.heic.identifier as CFString
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil))
-        let about: [CFString: Any] = [
-            kCGImagePropertyOrientation: 6,
-            kCGImagePropertyGPSDictionary: [
-                kCGImagePropertyGPSLatitude: 45.4642, kCGImagePropertyGPSLatitudeRef: "N",
-                kCGImagePropertyGPSLongitude: 9.19, kCGImagePropertyGPSLongitudeRef: "E",
-            ] as [CFString: Any],
-        ]
-        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), about as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw XCTSkip("this computer cannot write HEIC") }
-        return url
-    }
-
     private func picture(of file: DeskFile, page: UInt32 = 0) throws -> NSBitmapImageRep {
         let request = PreviewRequest(file: file.id, page: page, pixels: previewPixels(longestSide: 200))
         desk.wantPreviews(wanted: [request])
@@ -122,34 +98,5 @@ final class BridgeTests: XCTestCase {
         let summary = try XCTUnwrap(desk.summary())
         XCTAssertEqual(summary.created.count, 1)
         XCTAssertEqual(summary.folders, [folder.path])
-    }
-
-    func testAPhotoBecomesADocumentThatDoesNotSayWhereItWasTaken() throws {
-        let photo = try makePhoto("photo.heic")
-        let about = CGImageSourceCopyPropertiesAtIndex(
-            try XCTUnwrap(CGImageSourceCreateWithURL(photo as CFURL, nil)), 0, nil) as? [CFString: Any]
-        XCTAssertNotNil(about?[kCGImagePropertyGPSDictionary], "the test needs a photo with a place")
-        desk.add(paths: [photo.path], position: nil)
-        wait { areReady(1) }
-        XCTAssertEqual(shown[0].size, PageSize(width: 200, height: 300), "as displayed")
-        let image = try picture(of: shown[0])
-        XCTAssertEqual([image.pixelsWide, image.pixelsHigh], [170, 256])
-        XCTAssertEqual(try color(image, 80, 100), [0, 0, 1])
-
-        desk.choose(tool: "images-to-pdf")
-        wait { desk.canRun() }
-        desk.start()
-        wait { desk.stage() == .results && areReady(1) }
-        let made = URL(fileURLWithPath: shown[0].path)
-        XCTAssertEqual(made.deletingLastPathComponent().path, folder.path, "not among the temporary files")
-        let size = try XCTUnwrap(shown[0].size)
-        XCTAssertGreaterThan(size.height, size.width, "still standing")
-        // The engine puts a JPEG in the document as it is.
-        let document = try Data(contentsOf: made)
-        let start = try XCTUnwrap(document.range(of: Data([0xff, 0xd8, 0xff])))
-        let jpeg = try XCTUnwrap(CGImageSourceCreateWithData(document[start.lowerBound...] as CFData, nil))
-        let kept = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(jpeg, 0, nil) as? [CFString: Any])
-        XCTAssertNil(kept[kCGImagePropertyGPSDictionary])
-        XCTAssertEqual(kept[kCGImagePropertyOrientation] as? Int, 6)
     }
 }

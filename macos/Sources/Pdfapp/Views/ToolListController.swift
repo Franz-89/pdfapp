@@ -7,7 +7,7 @@ import PdfappCore
 final class ToolListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, PanelPage {
     private enum Row: Equatable {
         case group(String)
-        case tool(Tool)
+        case tool(DeskTool)
     }
 
     private let workspace: Workspace
@@ -62,12 +62,10 @@ final class ToolListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func refresh() {
-        guard workspace.stage == .tools else { return }
-        let offered = workspace.offeredTools
-        let next =
-            workspace.isSearching
-            ? offered.map(Row.tool)
-            : Catalogue.grouped(offered).flatMap { group in [Row.group(group.title)] + group.tools.map(Row.tool) }
+        guard workspace.desk.stage() == .tools else { return }
+        let next = workspace.desk.offeredTools().flatMap { group in
+            [group.title.map(Row.group)].compactMap { $0 } + group.tools.map(Row.tool)
+        }
         nothing.isHidden = !next.isEmpty
         guard next != rows else { return }
         let isFirst = rows.isEmpty || next.isEmpty
@@ -86,7 +84,7 @@ final class ToolListController: NSViewController, NSTableViewDataSource, NSTable
 
     private func choose(_ row: Int) {
         guard rows.indices.contains(row), case .tool(let tool) = rows[row] else { return }
-        workspace.choose(tool)
+        workspace.act { $0.choose(tool: tool.id) }
         table.deselectAll(nil)
     }
 
@@ -179,7 +177,7 @@ private final class ToolCellView: NSTableCellView {
     private let symbol: NSImageView
     private let name: Label
 
-    init(_ tool: Tool) {
+    init(_ tool: DeskTool) {
         symbol = symbolView(Catalogue.symbol(for: tool.id), size: 15, weight: .medium, color: .controlAccentColor)
         name = Label(tool.name, font: .systemFont(ofSize: 14), lines: 1)
         super.init(frame: .zero)

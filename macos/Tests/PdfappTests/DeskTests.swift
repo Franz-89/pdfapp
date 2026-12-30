@@ -98,29 +98,17 @@ final class FakeDrag: NSObject, NSDraggingInfo {
 }
 
 @MainActor
-final class WindowTests: XCTestCase {
-    private func window(_ service: PdfService = FakeService()) throws -> MainWindowController {
-        let workspace = try makeWorkspace(service)
-        let controller = MainWindowController(
-            workspace: workspace, thumbnails: Thumbnails(service: service, executor: ImmediateExecutor()))
-        controller.window?.layoutIfNeeded()
-        return controller
-    }
-
-    private func descendants<T: NSView>(_ view: NSView?, of type: T.Type) -> [T] {
-        guard let view else { return [] }
-        return view.subviews.flatMap { [$0 as? T].compactMap { $0 } + descendants($0, of: type) }
-    }
-
+final class WindowTests: DeskTestCase {
     func testFilesDroppedOnEitherSideAreTaken() throws {
-        let controller = try window()
+        let controller = makeWindow()
         let sides = descendants(controller.window?.contentView, of: DropView.self)
         XCTAssertEqual(sides.count, 2)
         for (index, side) in sides.enumerated() {
-            let drag = FakeDrag([URL(fileURLWithPath: "/files/\(index).pdf")], number: index)
+            let drag = FakeDrag(try pdfs("\(index).pdf"), number: index)
             XCTAssertEqual(side.draggingEntered(drag), .copy)
             XCTAssertTrue(side.performDragOperation(drag))
         }
+        settle()
         XCTAssertEqual(controller.workspace.files.count, 2)
         XCTAssertEqual(controller.window?.title, counted("app.files", 2))
         let text = FakeDrag([URL(fileURLWithPath: "/files/notes.txt")], number: 9)
@@ -128,54 +116,75 @@ final class WindowTests: XCTestCase {
     }
 
     func testNothingCanBeDroppedOnAJobInProgress() throws {
-        let controller = try window()
-        controller.workspace.add(files("a.pdf"))
-        controller.workspace.choose(try tool("rotate"))
+        let controller = makeWindow()
+        add(try pdfs("a.pdf"), to: controller.workspace)
+        controller.workspace.choose("rotate")
         controller.start(nil)
+        XCTAssertEqual(controller.workspace.stage, .running)
         let side = try XCTUnwrap(descendants(controller.window?.contentView, of: DropView.self).first)
-        XCTAssertEqual(side.draggingEntered(FakeDrag(files("b.pdf"), number: 1)), [])
+        XCTAssertEqual(side.draggingEntered(FakeDrag(try pdfs("b.pdf"), number: 1)), [])
     }
 
     func testEveryStageHasItsPanelAndButtons() throws {
-        let service = FakeService()
-        let controller = try window(service)
+        let controller = makeWindow()
         let workspace = controller.workspace
         func buttons() -> [String] {
             controller.window?.layoutIfNeeded()
             return descendants(controller.window?.contentView, of: NSButton.self).filter { !$0.isHidden }.map(\.title)
         }
         for tool in Catalogue.tools {
-            workspace.choose(tool)
+            workspace.choose(tool.id)
             XCTAssertTrue(buttons().contains(tool.name), tool.id)
         }
-        workspace.choose(try tool("rotate"))
-        workspace.add(files("a.pdf"))
+        workspace.choose("rotate")
+        add(try pdfs("a.pdf"), to: workspace)
         controller.start(nil)
-        service.listener?.fileDone(outcome: outcome("/files/a.pdf", ["/files/a-rotated.pdf"]))
-        service.listener?.finished(cancelled: false)
+        settle { workspace.stage == .results }
         XCTAssertTrue(buttons().contains(text("app.menu.reveal")))
         XCTAssertTrue(buttons().contains(text("app.menu.open")))
         XCTAssertTrue(buttons().contains(text("app.action.continue")))
     }
 
+    private func file(
+        _ name: String, _ state: FileState = .ready, caption: String = "", mark: String? = nil, isSigned: Bool = false,
+        hasWarning: Bool = false, number: UInt32? = nil
+    ) -> DeskFile {
+        DeskFile(
+            id: 1, name: name, path: "/files/\(name)", state: state, caption: caption, mark: mark, isSigned: isSigned,
+            hasWarning: hasWarning, number: number, angle: 0, size: nil, label: "")
+    }
+
     func testTheDocumentsHaveANameForVoiceOver() throws {
-        let service = FakeService()
-        service.documents["a.pdf"] = FakeService.document(pages: 3)
         let cell = DocumentCellView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
-        let item = DocumentItem(url: files("a.pdf")[0])
-        item.state = .pdf(try service.inspect(item.source))
-        cell.show(
-            DocumentCellView.Content(item: item, number: 2),
-            thumbnails: Thumbnails(service: service, executor: ImmediateExecutor()))
-        let label = try XCTUnwrap(cell.accessibilityLabel())
-        XCTAssertTrue(label.contains("2. a.pdf") && label.contains(counted("app.pages", 3)), label)
+        let signed = file("a.pdf", caption: counted("app.pages", 3), mark: text("app.file.signed"), number: 2)
+        cell.show(DocumentCellView.Content(file: signed), image: nil)
+        XCTAssertEqual(
+            cell.accessibilityLabel(), "2. a.pdf, \(counted("app.pages", 3)), \(text("app.file.signed"))")
+    }
+
+    func testTheFilesToKnowAboutAreMarked() throws {
+        let cell = DocumentCellView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
+        /// The signature, the warning and the button for the password.
+        func badges(_ file: DeskFile, unlock: (() -> Void)? = nil) -> [Bool] {
+            cell.show(DocumentCellView.Content(file: file, unlock: unlock), image: nil)
+            let badges = ["SignatureBadge", "NSImageView"].map { name in
+                cell.subviews.first { String(describing: type(of: $0)).contains(name) }
+            }
+            let password = cell.subviews.compactMap { $0 as? NSButton }.first { $0.title == text("app.action.enter-password") }
+            return (badges + [password]).map { $0?.isHidden == false }
+        }
+        XCTAssertEqual(badges(file("a.pdf")), [false, false, false])
+        XCTAssertEqual(badges(file("a.pdf", isSigned: true)), [true, false, false])
+        XCTAssertEqual(badges(file("a.pdf", .failed, hasWarning: true)), [false, true, false])
+        XCTAssertEqual(badges(file("a.pdf", .locked), unlock: {}), [false, false, true])
+        XCTAssertEqual(badges(file("a.pdf", .locked)), [false, false, false], "not beside the results")
     }
 
     /// Everything that can be used has a name that VoiceOver can say.
     func testEveryControlHasAName() throws {
-        let controller = try window()
+        let controller = makeWindow()
         for tool in Catalogue.tools {
-            controller.workspace.choose(tool)
+            controller.workspace.choose(tool.id)
             controller.window?.layoutIfNeeded()
             let controls = descendants(controller.window?.contentView, of: NSControl.self).filter {
                 $0 is NSButton || $0 is NSSegmentedControl || $0 is NSStepper || ($0 as? NSTextField)?.isEditable ?? false
@@ -190,10 +199,10 @@ final class WindowTests: XCTestCase {
     }
 
     func testVoiceOverStaysOnTheDocument() throws {
-        let controller = try window()
+        let controller = makeWindow()
         let workspace = controller.workspace
-        workspace.choose(try tool("merge"))
-        workspace.add(files("a.pdf", "b.pdf", "c.pdf", "d.pdf"))
+        workspace.choose("merge")
+        add(try pdfs("a.pdf", "b.pdf", "c.pdf", "d.pdf"), to: workspace)
         controller.window?.layoutIfNeeded()
         let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
         func act(_ index: Int, _ name: String) throws {
@@ -216,11 +225,33 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(spoken().hasPrefix("2. c.pdf"), spoken())
     }
 
-    func testADocumentDraggedAmongTheOthersChangesPlace() throws {
-        let controller = try window()
+    /// Going through the files is done with the keyboard; the pointer takes one away and nothing else.
+    func testRemovingWithThePointerLeavesTheSelection() throws {
+        let controller = makeWindow()
         let workspace = controller.workspace
-        workspace.choose(try tool("merge"))
-        workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
+        add(try pdfs("a.pdf", "b.pdf", "c.pdf"), to: workspace)
+        controller.window?.layoutIfNeeded()
+        let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
+        func remove(_ index: Int) throws {
+            let cell = try XCTUnwrap(desk.item(at: index)?.view)
+            let button = descendants(cell, of: NSButton.self).first { $0.toolTip == text("app.action.remove") }
+            button?.sendAction(button?.action, to: button?.target)
+            controller.window?.layoutIfNeeded()
+        }
+        try remove(1)
+        XCTAssertEqual(workspace.names, ["a.pdf", "c.pdf"])
+        XCTAssertEqual(desk.selectionIndexPaths, [])
+        desk.selectionIndexPaths = [IndexPath(item: 1, section: 0)]
+        try remove(0)
+        XCTAssertEqual(workspace.names, ["c.pdf"])
+        XCTAssertEqual(desk.selectionIndexPaths, [IndexPath(item: 0, section: 0)], "the same file, in its new place")
+    }
+
+    func testADocumentDraggedAmongTheOthersChangesPlace() throws {
+        let controller = makeWindow()
+        let workspace = controller.workspace
+        workspace.choose("merge")
+        add(try pdfs("a.pdf", "b.pdf", "c.pdf"), to: workspace)
         controller.window?.layoutIfNeeded()
         let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
         let owner = try XCTUnwrap(desk.delegate as? DeskController)
@@ -231,9 +262,9 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(
             owner.collectionView(
                 desk, acceptDrop: drag, indexPath: IndexPath(item: 3, section: 0), dropOperation: .before))
-        XCTAssertEqual(workspace.files.map(\.url.lastPathComponent), ["b.pdf", "c.pdf", "a.pdf"])
+        XCTAssertEqual(workspace.names, ["b.pdf", "c.pdf", "a.pdf"])
         // Where the order means nothing there is nothing to drag.
-        workspace.choose(try tool("rotate"))
+        workspace.choose("rotate")
         XCTAssertNil(owner.collectionView(desk, pasteboardWriterForItemAt: first))
     }
 
@@ -248,23 +279,23 @@ final class WindowTests: XCTestCase {
     }
 
     func testAToolIsChosenWithTheKeyboard() throws {
-        let controller = try window()
+        let controller = makeWindow()
         let list = try XCTUnwrap(descendants(controller.window?.contentView, of: ToolTableView.self).first)
         XCTAssertTrue(controller.window?.initialFirstResponder === list)
         list.selectFirst()
         XCTAssertEqual(list.selectedRow, 1, "the title of the group is not a tool")
         try press(NSCarriageReturnCharacter, in: list, controller.window)
-        XCTAssertEqual(controller.workspace.tool?.id, Catalogue.tools[0].id)
+        XCTAssertEqual(controller.workspace.desk.tool()?.id, Catalogue.tools[0].id)
     }
 
     func testDocumentsAreMovedAndRemovedWithTheKeyboard() throws {
-        let controller = try window()
+        let controller = makeWindow()
         let workspace = controller.workspace
-        workspace.choose(try tool("merge"))
-        workspace.add(files("a.pdf", "b.pdf", "c.pdf"))
+        workspace.choose("merge")
+        add(try pdfs("a.pdf", "b.pdf", "c.pdf"), to: workspace)
         controller.window?.layoutIfNeeded()
         let desk = try XCTUnwrap(descendants(controller.window?.contentView, of: DeskCollectionView.self).first)
-        func names() -> String { workspace.files.map { String($0.url.lastPathComponent.prefix(1)) }.joined() }
+        func names() -> String { workspace.names.map { String($0.prefix(1)) }.joined() }
 
         try press(NSRightArrowFunctionKey, in: desk, controller.window)
         XCTAssertEqual(desk.selectionIndexPaths, [IndexPath(item: 0, section: 0)])
@@ -280,26 +311,28 @@ final class WindowTests: XCTestCase {
     }
 
     func testTheDestinationIsTheSameInEveryWindow() throws {
-        let controller = try window()
-        controller.workspace.choose(try tool("rotate"))
+        let controller = makeWindow()
+        controller.workspace.choose("rotate")
         let menu = try XCTUnwrap(descendants(controller.window?.contentView, of: NSPopUpButton.self).first)
         XCTAssertEqual(menu.titleOfSelectedItem, text("app.destination.beside"))
-        // As another window would do.
-        let folder = try temporaryFolder()
-        controller.workspace.preferences.destination = folder
-        XCTAssertEqual(menu.titleOfSelectedItem, folder.lastPathComponent)
-        XCTAssertEqual(menu.selectedItem?.representedObject as? URL, controller.workspace.preferences.destination)
+        // In another window.
+        let other = makeWorkspace()
+        other.act { $0.setDestination(folder: folder.path) }
+        settle()
+        XCTAssertEqual(menu.titleOfSelectedItem, FileManager.default.displayName(atPath: folder.path))
+        XCTAssertEqual(menu.selectedItem?.representedObject as? URL, URL(fileURLWithPath: folder.path, isDirectory: true))
+        XCTAssertEqual(other.desk.destination(), controller.workspace.desk.destination())
     }
 
     func testTheMenuFollowsTheStage() throws {
-        let controller = try window()
+        let controller = makeWindow()
         func isOn(_ action: Selector) -> Bool {
             controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: ""))
         }
         XCTAssertFalse(isOn(#selector(MainWindowController.start)))
         XCTAssertFalse(isOn(#selector(MainWindowController.goBack)))
-        controller.workspace.add(files("a.pdf"))
-        controller.workspace.choose(try tool("rotate"))
+        add(try pdfs("a.pdf"), to: controller.workspace)
+        controller.workspace.choose("rotate")
         XCTAssertTrue(isOn(#selector(MainWindowController.start)))
         XCTAssertTrue(isOn(#selector(MainWindowController.goBack)))
         controller.start(nil)

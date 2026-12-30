@@ -31,16 +31,18 @@
             var pause = 0.25
             switch parts[0] {
             case "add": workspace.add([URL(fileURLWithPath: value)])
-            case "tool": Catalogue.tool(value).map(workspace.choose)
+            case "tool": workspace.act { $0.choose(tool: value) }
             case "set":
-                set(value, in: workspace.form)
+                set(value, in: workspace)
                 controller.rehearseOptions()
             case "password":
-                workspace.lockedFiles.first.map { workspace.unlock($0, with: value) { _ in } }
-            case "run": workspace.start()
-            case "stop": workspace.stop()
-            case "back": workspace.goBack()
-            case "continue": workspace.continueWithResults()
+                if let locked = workspace.desk.files.first(where: { $0.state == .locked }) {
+                    workspace.act { $0.unlock(file: locked.id, password: value) }
+                }
+            case "run": workspace.act { $0.start() }
+            case "stop": workspace.act { $0.stop() }
+            case "back": workspace.act { $0.goBack() }
+            case "continue": workspace.act { $0.continueWithResults() }
             case "ask": controller.rehearsePassword()
             case "search":
                 controller.rehearseSearch(value)
@@ -76,7 +78,7 @@
             case "scroll": controller.rehearsedGrid.rehearseScroll(to: (Int(value) ?? 1) - 1)
             case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
             case "undo": controller.window?.undoManager?.undo()
-            case "remove": workspace.files.first.map { workspace.remove([$0.id]) }
+            case "remove": workspace.act { $0.remove(ids: Array($0.shown().prefix(1))) }
             case "licenses": (NSApp.delegate as? AppDelegate)?.showLicenses(nil)
             case "size":
                 let sides = value.split(separator: "x").compactMap { Double($0) }
@@ -113,15 +115,16 @@
             view.subviews.forEach { press(title, in: $0) }
         }
 
-        private static func set(_ value: String, in form: OptionsForm?) {
+        private static func set(_ value: String, in workspace: Workspace) {
             let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
-            guard let form, parts.count == 2, let option = form.tool.options.first(where: { $0.key == parts[0] })
+            guard parts.count == 2, let option = workspace.desk.options().first(where: { $0.key == parts[0] })
             else { return }
-            switch option.kind {
-            case .number: form.set(parts[0], .number(number: Int64(parts[1]) ?? 1))
-            case .flag: form.set(parts[0], .flag(flag: parts[1] == "true"))
-            case .password: form.set(parts[0], .password(password: parts[1]))
-            default: form.set(parts[0], .text(text: parts[1]))
+            workspace.act { desk in
+                switch option.control {
+                case .choice: desk.chooseOption(key: parts[0], value: parts[1])
+                case .flag: desk.switchOption(key: parts[0], isOn: parts[1] == "true")
+                default: desk.typeOption(key: parts[0], typed: parts[1])
+                }
             }
         }
     }

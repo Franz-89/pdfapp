@@ -6,24 +6,22 @@ import PdfappCore
 final class PageGridController: NSViewController, NSCollectionViewDataSource, NSCollectionViewDelegate {
     private let workspace: Workspace
     private let drop: DropHandler
-    private let previews: PagePreviews
     private let layout = DeskLayout()
     private let scroll = NSScrollView()
     private let collection = DeskCollectionView()
     private let mark = InsertionMark()
     private let bar = PageGridBar()
     private let roof = RoofView()
-    /// What is in the collection view.
-    private var tiles: [Tile] = []
-
-    /// The pages shown now, in order.
-    private var pages: [GridPage] = []
+    /// What is in the collection view. A tile says which page it is, and not only its place: what is chosen is always
+    /// what is seen.
+    private var tiles: [PageTile] = []
+    /// Which document the pages are of, to tell when it is another one.
+    private var set: PageSet?
     /// Where a selection made with Shift starts, and where it has arrived.
     private var anchor = 0
     private var focus = 0
-    /// The click or the rectangle going on, if any, and how many there have been.
-    private var gesture: Int?
-    private var gestures = 0
+    /// A click or a rectangle that selects is going on.
+    private var isInGesture = false
 
     var onAddFiles: (() -> Void)?
 
@@ -34,16 +32,16 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     init(workspace: Workspace, drop: DropHandler) {
         self.workspace = workspace
         self.drop = drop
-        previews = PagePreviews(service: workspace.service, executor: workspace.executor)
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
-    private var editor: PageEditor? { workspace.pageEditor }
-    private var chooser: PageChooser? { workspace.pageChooser }
-    /// During a job the pages can only be looked at.
-    private var isOpen: Bool { workspace.stage == .options }
+    private var desk: Desk { workspace.desk }
+    /// The pages can be selected now, and not only looked at as during a job.
+    private var isOpen: Bool { desk.pageGrid()?.isOpen ?? false }
+    /// A document is being put together.
+    private var isArranging: Bool { desk.pageGrid()?.isArranging ?? false }
 
     override func loadView() {
         let root = DropView(handler: drop)
@@ -104,17 +102,17 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         bar.slider.maxValue = Self.sides.upperBound
         bar.slider.doubleValue = layout.side ?? Self.usualSide
         bar.slider.onAction { [weak self] in self?.zoom(to: self?.bar.slider.doubleValue ?? Self.usualSide) }
-        bar.onRemove = { [workspace] in workspace.remove(Set(workspace.files.map(\.id))) }
+        bar.onRemove = { [workspace] in workspace.act { $0.remove(ids: $0.shown()) } }
         view = root
 
         collection.onGesture = { [weak self] begins in
             guard let self else { return }
-            if begins { self.gestures += 1 }
-            self.gesture = begins ? self.gestures : nil
+            // All that one click or one rectangle chooses is one change.
+            self.desk.endSweep()
+            self.isInGesture = begins
         }
-        previews.onReady = { [weak self] in self?.drawn($0) }
         workspace.observe { [weak self] in self?.update($0) }
-        reload(selecting: nil)
+        reload(showing: [])
     }
 
     override func viewDidLayout() {
@@ -133,27 +131,21 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     // MARK: Showing the pages
 
     private func update(_ change: Workspace.Change) {
-        guard editor != nil || chooser != nil else { return }
-        if change.contains(.pages), let editor {
-            reload(selecting: editor.touched.isEmpty ? nil : editor.touched)
+        guard desk.pageGrid() != nil else { return }
+        if change.contains(.pages) {
+            reload(showing: Set(desk.touchedPages()))
         } else if !change.isDisjoint(with: [.stage, .files, .options, .details]) {
-            reload(selecting: nil)
+            reload(showing: [])
         }
+        if change.contains(.previews) { showDrawn() }
     }
 
-    private func reload(selecting chosen: Set<Int>?) {
-        let kept = chosen ?? selectedIDs
-        // Always made again: the same file can have its pages in another order, or in another number.
-        if let editor {
-            pages = editor.pages
-        } else if let chooser {
-            pages = (0..<chooser.count).map { GridPage(id: $0, source: 0, page: $0) }
-        }
-        let shown = chooser?.item ?? editor?.sources.first
-        let isAnother = shownItem !== shown
-        shownItem = shown
-
-        let tiles = pages.compactMap { page in item(page).map { Tile(id: page.id, file: $0.id, page: page.page) } }
+    /// `touched` are the pages that have just moved or been made, to bring in sight.
+    private func reload(showing touched: Set<UInt32>) {
+        let set = desk.pageGrid()?.set
+        let isAnother = set != self.set
+        self.set = set
+        let tiles = desk.pageTiles()
         fitRows()
         let isReloaded = tiles != self.tiles
         let spoken = collection.spoken.flatMap { self.tiles.indices.contains($0) ? ($0, self.tiles[$0]) : nil }
@@ -161,12 +153,9 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
             self.tiles = tiles
             collection.reloadSoftly(!isAnother)
         }
-        if let chooser {
-            select(IndexSet(chooser.selection.pages))
-        } else {
-            select(IndexSet(pages.indices.filter { kept.contains(pages[$0].id) }))
-        }
-        if let chosen, let first = pages.firstIndex(where: { chosen.contains($0.id) }) {
+        let chosen = Set(desk.pagesToSelect())
+        select(IndexSet(tiles.indices.filter { chosen.contains(tiles[$0].id) }))
+        if let first = tiles.firstIndex(where: { touched.contains($0.id) }) {
             anchor = first
             focus = first
             reveal(first)
@@ -187,38 +176,12 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         return cell
     }
 
-    private func tile(at path: IndexPath) -> Tile? { tiles.indices.contains(path.item) ? tiles[path.item] : nil }
-
-    /// What a place in the grid stands for. It carries the page itself, and not only a number: what is chosen is
-    /// always what is seen.
-    private struct Tile: Hashable {
-        let id: Int
-        let file: UUID
-        let page: Int
-    }
-
-    /// The document whose pages are shown, to tell when it is another one.
-    private weak var shownItem: DocumentItem?
-
-    private func item(_ page: GridPage) -> DocumentItem? {
-        if let editor { return editor.sources.indices.contains(page.source) ? editor.sources[page.source] : nil }
-        return chooser?.item
-    }
-
-    private func size(_ page: GridPage) -> CGSize? {
-        guard let sizes = item(page)?.document?.pages, sizes.indices.contains(page.page) else { return nil }
-        return CGSize(width: CGFloat(sizes[page.page].width), height: CGFloat(sizes[page.page].height))
-    }
+    private func tile(at path: IndexPath) -> PageTile? { tiles.indices.contains(path.item) ? tiles[path.item] : nil }
 
     /// Rows only as high as the tallest page.
     private func fitRows() {
-        var tallest: CGFloat = 0
-        for page in pages {
-            guard let size = size(page) else { continue }
-            tallest = max(tallest, size.height / max(size.width, 1))
-            if tallest >= DeskGrid.aspects.upperBound { break }
-        }
-        let aspect = tallest == 0 ? DeskGrid.aspects.upperBound : max(tallest, DeskGrid.aspects.lowerBound)
+        let limits = DeskGrid.aspects
+        let aspect = desk.tallestPage().map { max($0, limits.lowerBound) } ?? limits.upperBound
         guard aspect != layout.aspect else { return }
         layout.aspect = aspect
         layout.invalidateLayout()
@@ -228,62 +191,53 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         for path in collection.indexPathsForVisibleItems() {
             fill(collection.item(at: path) as? PageCell, at: path.item)
         }
-        let chosen = collection.selectionIndexPaths.count
         workspace.pageSelectionChanged()
+        let grid = desk.pageGrid()
+        var name: String?
+        if case .chosen(let file) = grid?.set { name = desk.file(id: file)?.displayName }
         bar.show(
-            count: pages.count, chosen: chooser?.isOpen == false ? 0 : chosen, file: chooser?.item.name,
-            canRemove: isOpen)
+            count: tiles.count, chosen: grid?.isChosenByHand == true ? collection.selectionIndexPaths.count : 0, file: name,
+            canRemove: desk.canEditFiles())
     }
 
-    private func key(_ page: GridPage) -> PagePreviews.Key? {
-        guard let item = item(page) else { return nil }
+    private func request(_ tile: PageTile) -> PreviewRequest {
         let side = max(layout.grid.cell.width, layout.grid.cell.height - layout.caption)
-        let pixels = Thumbnails.pixels(for: side * (view.window?.backingScaleFactor ?? 2))
-        return PagePreviews.Key(file: item.id, version: item.version, page: page.page, pixels: pixels)
+        let pixels = previewPixels(longestSide: side * (view.window?.backingScaleFactor ?? 2))
+        return PreviewRequest(file: tile.file, page: tile.page, pixels: pixels)
     }
 
     private func fill(_ cell: PageCell?, at index: Int) {
-        guard let cell, pages.indices.contains(index), let key = key(pages[index]) else { return }
-        let page = pages[index]
-        var content = PageCellView.Content(key: key, size: size(page), number: index + 1)
-        if let editor {
-            describe(page, at: index, of: editor, in: &content)
-        } else if let chooser {
-            describe(index, of: chooser, in: &content)
-        }
-        cell.pageView.isSelected = cell.isSelected && chooser?.isSplitting != true
-        cell.pageView.show(content, image: previews.image(key))
+        guard let cell, let page = desk.page(index: UInt32(index)) else { return }
+        var content = PageCellView.Content(page: page, request: request(page.tile))
+        let number = page.tile.page
+        content.toggleCut = { [weak self] in self?.workspace.act { _ = $0.toggleCut(page: number) } }
+        content.actions = actions(for: page)
+        cell.pageView.isSelected = cell.isSelected && desk.pageGrid()?.isSplitting != true
+        cell.pageView.show(content, image: workspace.pictures.image(content.request))
     }
 
-    private func describe(
-        _ page: GridPage, at index: Int, of editor: PageEditor, in content: inout PageCellView.Content
-    ) {
-        content.angle = page.rotation
-        var words = [text("app.pages.label", (index + 1).formatted())]
-        let name = editor.sources[page.source].name
-        if editor.isMixed {
-            content.detail = "\((name as NSString).deletingPathExtension) · \(page.page + 1)"
-            content.tint = Self.tints[page.source % Self.tints.count]
-            words.append(text("app.pages.origin", (page.page + 1).formatted(), name))
-        } else if page.page != index {
-            content.detail = text("app.pages.was", (page.page + 1).formatted(.number.grouping(.never)))
-            words.append(text("app.pages.was", (page.page + 1).formatted()))
+    private func actions(for page: DeskPage) -> [NSAccessibilityCustomAction] {
+        if let cut = page.cut, cut.canChange {
+            let number = page.tile.page
+            return [
+                NSAccessibilityCustomAction(name: text(cut.isMade ? "app.pages.join" : "app.pages.cut")) { [weak self] in
+                    self?.workspace.act { _ = $0.toggleCut(page: number) }
+                    return true
+                }
+            ]
         }
-        if page.rotation != 0 { words.append(text("app.pages.turned", page.rotation.formatted())) }
-        content.label = words.joined(separator: ", ")
-
-        guard isOpen else { return }
+        guard isArranging, isOpen else { return [] }
         // Weak: a cell may stay, out of sight, longer than the document.
-        func action(_ key: String, _ command: Command) -> NSAccessibilityCustomAction {
+        func action(_ key: String, _ command: PageCommand) -> NSAccessibilityCustomAction {
             NSAccessibilityCustomAction(name: text(key)) { [weak self] in
                 guard let self else { return false }
                 // The keyboard goes where VoiceOver is.
                 self.collection.window?.makeFirstResponder(self.collection)
-                self.perform(command, on: [page.id])
+                self.perform(command, on: [page.tile.id])
                 return true
             }
         }
-        content.actions = [
+        return [
             action("app.pages.rotate-left", .rotateLeft),
             action("app.pages.rotate-right", .rotateRight),
             action("app.action.earlier", .earlier),
@@ -292,43 +246,6 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
             action("app.pages.delete", .delete),
         ]
     }
-
-    private func describe(_ index: Int, of chooser: PageChooser, in content: inout PageCellView.Content) {
-        content.angle = chooser.angle(of: index)
-        var words = [text("app.pages.label", (index + 1).formatted())]
-        if content.angle != 0 { words.append(text("app.pages.turned", content.angle.formatted())) }
-        if chooser.isSplitting {
-            let selection = chooser.selection
-            if let part = selection.part(of: index) {
-                content.detail = text("app.pages.part", (part + 1).formatted())
-                content.tint = Self.tints[part % Self.tints.count]
-                words.append(text("app.pages.part", (part + 1).formatted()))
-            } else if !selection.parts.isEmpty {
-                content.isLeftOut = true
-                words.append(text("app.pages.left-out"))
-            }
-            let isCut = selection.isCut(before: index)
-            let isInside = selection.parts.isEmpty
-                || (selection.part(of: index) != nil && selection.part(of: index - 1) != nil)
-            if chooser.isOpen, isOpen, index > 0, isInside {
-                content.cut = (isCut, { [weak chooser] in chooser?.toggleCut(before: index) })
-                content.actions = [
-                    NSAccessibilityCustomAction(name: text(isCut ? "app.pages.join" : "app.pages.cut")) { [weak chooser] in
-                        chooser?.toggleCut(before: index)
-                        return true
-                    }
-                ]
-            } else if isCut {
-                content.cut = (true, {})
-            }
-        }
-        content.label = words.joined(separator: ", ")
-    }
-
-    /// To tell apart files that are next to each other, not to say anything by themselves.
-    private static let tints: [NSColor] = [
-        .systemTeal, .systemOrange, .systemIndigo, .systemPink, .systemBrown, .systemBlue,
-    ]
 
     // MARK: Previews
 
@@ -339,32 +256,19 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
     /// Asks for the pages in sight, then for those just below and above.
     private func wantPreviews() {
-        guard view.window != nil, !pages.isEmpty else { return }
-        let grid = layout.grid
+        guard view.window != nil, desk.pageGrid() != nil, !tiles.isEmpty else { return }
         let sight = scroll.contentView.bounds
-        func add(_ range: Range<Int>, to wanted: inout [(key: PagePreviews.Key, item: DocumentItem)]) {
-            for index in range where pages.indices.contains(index) {
-                if let key = key(pages[index]), let item = item(pages[index]) { wanted.append((key, item)) }
-            }
-        }
-        var wanted: [(key: PagePreviews.Key, item: DocumentItem)] = []
-        let seen = grid.range(in: sight)
-        let margin = sight.height * 0.75
-        let around = grid.range(in: sight.insetBy(dx: 0, dy: -margin))
-        add(seen, to: &wanted)
-        if !seen.isEmpty {
-            add(seen.upperBound..<max(seen.upperBound, around.upperBound), to: &wanted)
-            add(min(around.lowerBound, seen.lowerBound)..<seen.lowerBound, to: &wanted)
-        }
-        previews.want(wanted)
+        let around = layout.grid.range(in: sight.insetBy(dx: 0, dy: -sight.height * 0.75))
+        let places = Range.bySight(layout.grid.range(in: sight), around: around)
+        workspace.pictures.want(places.filter(tiles.indices.contains).map { request(tiles[$0]) })
     }
 
-    private func drawn(_ key: PagePreviews.Key) {
+    private func showDrawn() {
         for path in collection.indexPathsForVisibleItems() {
-            guard let cell = collection.item(at: path) as? PageCell, cell.pageView.content?.key == key,
-                let image = previews.image(key)
+            guard let cell = collection.item(at: path) as? PageCell, let request = cell.pageView.content?.request,
+                workspace.drawn.contains(request), let image = workspace.pictures.image(request)
             else { continue }
-            cell.pageView.received(image)
+            cell.pageView.sheet.received(image)
         }
     }
 
@@ -394,14 +298,11 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
     // MARK: Selection
 
-    private var selectedTiles: [Tile] {
+    private var selectedTiles: [PageTile] {
         collection.selectionIndexPaths.compactMap(tile)
     }
 
-    private var selectedIDs: Set<Int> { Set(selectedTiles.map(\.id)) }
-
-    /// The pages of the document, for the tools that take a range.
-    private var selectedPages: IndexSet { IndexSet(selectedTiles.map(\.page)) }
+    private var selectedIDs: Set<UInt32> { Set(selectedTiles.map(\.id)) }
 
     private var selectedPositions: [Int] { collection.selectionIndexPaths.map(\.item).sorted() }
 
@@ -412,7 +313,17 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
     /// The person has selected something: the tool that takes a range follows.
     private func selectionChanged() {
-        if let chooser, isOpen, chooser.isOpen { chooser.choose(selectedPages, gesture: gesture) }
+        if isOpen {
+            let tiles = selectedTiles
+            let (isArranging, isInGesture) = (isArranging, isInGesture)
+            workspace.act { desk in
+                if isArranging {
+                    desk.selectPages(ids: tiles.map(\.id))
+                } else {
+                    desk.choosePages(chosen: tiles.map(\.page), isSweep: isInGesture)
+                }
+            }
+        }
         refresh()
     }
 
@@ -425,17 +336,17 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     func collectionView(_ view: NSCollectionView, didDeselectItemsAt paths: Set<IndexPath>) { selectionChanged() }
 
     func collectionView(_ view: NSCollectionView, shouldSelectItemsAt paths: Set<IndexPath>) -> Set<IndexPath> {
-        chooser?.isOpen == false || !isOpen ? [] : paths
+        isOpen ? paths : []
     }
 
     func selectAllPages() {
-        guard isOpen, chooser?.isOpen != false else { return }
-        select(IndexSet(pages.indices))
+        guard isOpen else { return }
+        select(IndexSet(tiles.indices))
         selectionChanged()
     }
 
     private func reveal(_ index: Int) {
-        guard pages.indices.contains(index) else { return }
+        guard tiles.indices.contains(index) else { return }
         // Clear of the toolbar, which covers the top.
         let frame = layout.grid.frame(index)
         let sight = scroll.contentView.bounds
@@ -448,8 +359,8 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     }
 
     private func go(to index: Int, extending: Bool) {
-        guard !pages.isEmpty else { return }
-        focus = min(max(index, 0), pages.count - 1)
+        guard !tiles.isEmpty else { return }
+        focus = min(max(index, 0), tiles.count - 1)
         if !extending { anchor = focus }
         select(IndexSet(integersIn: min(anchor, focus)...max(anchor, focus)))
         reveal(focus)
@@ -459,61 +370,38 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
     // MARK: Commands
 
-    enum Command { case rotateLeft, rotateRight, duplicate, delete, reset, earlier, later, divide, insert }
-
-    func can(_ command: Command) -> Bool {
-        guard isOpen else { return false }
-        let hasSelection = !collection.selectionIndexPaths.isEmpty
-        switch command {
-        case .rotateLeft, .rotateRight, .duplicate, .delete, .earlier, .later: return editor != nil && hasSelection
-        case .insert: return editor != nil
-        case .reset: return editor?.edits.isChanged ?? false
-        case .divide: return chooser?.isSplitting == true && chooser?.isOpen == true && hasSelection
-        }
+    func can(_ command: PageCommand) -> Bool {
+        desk.canDoWithPages(command: command, hasSelection: !collection.selectionIndexPaths.isEmpty)
     }
 
-    func perform(_ command: Command) {
+    func perform(_ command: PageCommand) {
         if can(command) { perform(command, on: selectedIDs) }
     }
 
-    private func perform(_ command: Command, on ids: Set<Int>) {
-        guard isOpen else { return }
-        let count = counted("app.pages", ids.count)
+    private func perform(_ command: PageCommand, on ids: Set<UInt32>) {
+        if command == .insert { return onAddFiles?() ?? () }
+        let first = tiles.firstIndex { ids.contains($0.id) } ?? 0
+        let said = workspace.act { $0.doWithPages(command: command, ids: Array(ids)) }
+        guard let said else { return }
         switch command {
-        case .rotateLeft, .rotateRight:
-            editor?.rotate(ids, by: command == .rotateLeft ? -90 : 90)
-            announce("\(count), \(text(command == .rotateLeft ? "app.pages.rotate-left" : "app.pages.rotate-right"))")
-        case .duplicate:
-            editor?.duplicate(ids)
-            announce("\(text("app.pages.duplicate")), \(count)")
         case .delete:
-            let first = pages.firstIndex { ids.contains($0.id) } ?? 0
-            editor?.remove(ids)
             // Going on deleting must not need a new selection.
-            if !pages.isEmpty { go(to: first, extending: false) }
-            announce("\(text("app.pages.delete")), \(count)")
-        case .reset: editor?.reset()
-        case .earlier: shift(ids, by: -1)
-        case .later: shift(ids, by: 1)
-        case .divide: chooser?.divide(around: selectedPages)
-        case .insert: onAddFiles?()
+            if !tiles.isEmpty { go(to: first, extending: false) }
+            announce(said)
+        case .earlier, .later: tellPosition(said, of: ids)
+        default: announce(said)
         }
     }
 
     /// Where new pages go: after those selected, or at the end.
-    var insertPosition: Int? { editor == nil ? nil : selectedPositions.last.map { $0 + 1 } }
+    var insertPosition: Int? { desk.insertPosition(selected: Array(selectedIDs)).map(Int.init) }
 
-    private func shift(_ ids: Set<Int>, by offset: Int) {
-        let places = pages.indices.filter { ids.contains(pages[$0].id) }
-        guard let editor, let first = places.first, let last = places.last else { return }
-        editor.move(ids, to: offset < 0 ? max(0, first + offset) : min(pages.count, last + 1 + offset))
-        tellPosition(of: ids)
+    private func shift(_ ids: Set<UInt32>, by offset: Int) {
+        tellPosition(workspace.act { $0.shiftPages(ids: Array(ids), by: Int32(clamping: offset)) }, of: ids)
     }
 
-    private func tellPosition(of ids: Set<Int>) {
-        guard let first = pages.firstIndex(where: { ids.contains($0.id) }) else { return }
-        let place = text("app.announce.position", (first + 1).formatted(), pages.count.formatted())
-        announce("\(counted("app.pages", ids.count)): \(place)")
+    private func tellPosition(_ said: String?, of ids: Set<UInt32>) {
+        if let said { announce("\(counted("app.pages", ids.count)): \(said)") }
     }
 
     // MARK: Dragging
@@ -521,7 +409,7 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     func collectionView(_ view: NSCollectionView, pasteboardWriterForItemAt path: IndexPath)
         -> NSPasteboardWriting?
     {
-        guard editor != nil, isOpen, let id = tile(at: path)?.id else { return nil }
+        guard isArranging, isOpen, let id = tile(at: path)?.id else { return nil }
         let writer = NSPasteboardItem()
         writer.setString(String(id), forType: .gridPage)
         return writer
@@ -551,11 +439,11 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         proposedIndexPath path: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
         dropOperation operation: UnsafeMutablePointer<NSCollectionView.DropOperation>
     ) -> NSDragOperation {
-        guard isOpen else { return [] }
+        guard desk.stage() == .options else { return [] }
         let isOurs = info.draggingSource as? NSCollectionView === view
         if !isOurs, !drop.accepts(info) { return [] }
         // Files for a tool that takes a range are other documents: they have no place among the pages.
-        guard editor != nil else { return isOurs ? [] : .copy }
+        guard isArranging else { return isOurs ? [] : .copy }
         let gap = layout.grid.gap(at: view.convert(info.draggingLocation, from: nil))
         operation.pointee = .before
         path.pointee = NSIndexPath(forItem: gap, inSection: 0)
@@ -572,17 +460,17 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         mark.isHidden = true
         guard info.draggingSource as? NSCollectionView === view else {
             let files = drop.files(info)
-            workspace.add(files, at: editor == nil ? nil : indexPath.item)
+            workspace.add(files, at: isArranging ? indexPath.item : nil)
             return !files.isEmpty
         }
-        let ids = Set(
-            (info.draggingPasteboard.pasteboardItems ?? []).compactMap { $0.string(forType: .gridPage).flatMap(Int.init) })
-        guard let editor, !ids.isEmpty else { return false }
+        let ids = (info.draggingPasteboard.pasteboardItems ?? [])
+            .compactMap { $0.string(forType: .gridPage).flatMap(UInt32.init) }
+        guard isArranging, !ids.isEmpty else { return false }
+        let position = UInt32(indexPath.item)
         if info.draggingSourceOperationMask == .copy {
-            editor.duplicate(ids, at: indexPath.item)
+            workspace.act { $0.copyPages(ids: ids, position: position) }
         } else {
-            editor.move(ids, to: indexPath.item)
-            tellPosition(of: ids)
+            tellPosition(workspace.act { $0.movePages(ids: ids, position: position) }, of: Set(ids))
         }
         return true
     }
@@ -602,7 +490,6 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
 
         func rehearseScroll(to index: Int) { reveal(index) }
         func rehearseZoom(_ side: CGFloat) { zoom(to: side) }
-        var isDrawn: Bool { previews.isIdle }
     #endif
 }
 
@@ -616,7 +503,7 @@ extension PageGridController: DeskKeys {
     func pressed(_ event: NSEvent) -> Bool {
         let isExtending = event.modifierFlags.contains(.shift)
         if event.characters == " " {
-            guard isOpen, !pages.isEmpty, chooser?.isOpen != false else { return false }
+            guard isOpen, !tiles.isEmpty else { return false }
             let chosen = IndexSet(selectedPositions)
             select(chosen.contains(focus) ? chosen.subtracting([focus]) : chosen.union([focus]))
             selectionChanged()
@@ -632,16 +519,16 @@ extension PageGridController: DeskKeys {
         case .downArrow: step = row
         case .pageUp: step = -screen
         case .pageDown: step = screen
-        case .home: step = -pages.count
-        case .end: step = pages.count
+        case .home: step = -tiles.count
+        case .end: step = tiles.count
         case .delete, .deleteForward, .backspace:
             guard can(.delete) else { return false }
             perform(.delete)
             return true
         default: return false
         }
-        guard isOpen, chooser?.isOpen != false else { return false }
-        if event.modifierFlags.contains(.option), editor != nil {
+        guard isOpen else { return false }
+        if event.modifierFlags.contains(.option), isArranging {
             shift(selectedIDs, by: step)
             return true
         }
@@ -651,20 +538,20 @@ extension PageGridController: DeskKeys {
         }
         // A line up or down that does not exist is not a jump to the first or the last page.
         let target = focus + step
-        let isInside = pages.indices.contains(target)
+        let isInside = tiles.indices.contains(target)
         if !isInside, abs(step) == row, row > 1 { return true }
         go(to: target, extending: isExtending)
         return true
     }
 
     func menu(for path: IndexPath?) -> NSMenu? {
-        guard let path, isOpen else { return nil }
-        if editor != nil, !collection.selectionIndexPaths.contains(path) {
+        guard let path, desk.stage() == .options else { return nil }
+        if isArranging, !collection.selectionIndexPaths.contains(path) {
             go(to: path.item, extending: false)
         }
         let menu = NSMenu()
         func add(_ key: String, _ action: Selector) { menu.addItem(withTitle: text(key), action: action, keyEquivalent: "") }
-        if editor != nil {
+        if isArranging {
             add("app.pages.rotate-left", #selector(MainWindowController.rotatePagesLeft))
             add("app.pages.rotate-right", #selector(MainWindowController.rotatePagesRight))
             menu.addItem(.separator())
@@ -674,7 +561,7 @@ extension PageGridController: DeskKeys {
             add("app.pages.insert", #selector(MainWindowController.addFiles))
             menu.addItem(.separator())
             add("app.pages.delete", #selector(MainWindowController.delete(_:)))
-        } else if chooser?.isSplitting == true {
+        } else if desk.pageGrid()?.isSplitting == true {
             add("app.pages.divide", #selector(MainWindowController.dividePages))
         } else {
             return nil

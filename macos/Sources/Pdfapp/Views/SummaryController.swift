@@ -4,13 +4,13 @@ import PdfappCore
 /// What came out of the job, and what to do with it.
 @MainActor
 final class SummaryController: PanelPageController {
-    private let summary: Summary
+    private let summary: JobSummary
     private var reveal: NSButton?
 
     override var firstFocus: NSView? { reveal }
 
     override init(workspace: Workspace) {
-        summary = workspace.summary!
+        summary = workspace.desk.summary()!
         super.init(workspace: workspace)
     }
 
@@ -30,12 +30,11 @@ final class SummaryController: PanelPageController {
         }
         body.addFullWidth(header)
 
-        if let saving = summary.saving { body.addFullWidth(SavingView(summary, saving: saving)) }
-        if !summary.isNotReady { showProblems() }
+        if let saving = summary.saving { body.addFullWidth(SavingView(saving)) }
+        showProblems()
         for note in summary.notes {
-            let title = note.files > 1 ? counted("app.files", note.files) : nil
             body.addFullWidth(
-                NoteView(symbol: "info.circle", color: .secondaryLabelColor, title: title, message: note.message))
+                NoteView(symbol: "info.circle", color: .secondaryLabelColor, title: note.files, message: note.message))
         }
         body.arrangedSubviews.dropFirst().dropLast().forEach { body.setCustomSpacing(8, after: $0) }
 
@@ -45,7 +44,7 @@ final class SummaryController: PanelPageController {
 
     /// Where the results are.
     private func place() -> NSView? {
-        let folders = summary.folders
+        let folders = summary.folders.map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard let first = folders.first else { return nil }
         let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: first.path))
         icon.setAccessibilityElement(false)
@@ -63,22 +62,19 @@ final class SummaryController: PanelPageController {
     }
 
     private func showProblems() {
-        // Ten are enough to understand: the others are marked on the desk.
-        for problem in summary.told.prefix(10) {
+        for problem in summary.problems {
             body.addFullWidth(
                 NoteView(
                     symbol: "exclamationmark.triangle.fill", color: .systemOrange, title: problem.file,
                     message: problem.message))
         }
-        let others = summary.told.count - 10
-        if others > 0 {
-            body.addFullWidth(
-                Label(counted("app.result.more-problems", others), font: .caption, color: .secondaryLabelColor))
+        if let more = summary.moreProblems {
+            body.addFullWidth(Label(more, font: .caption, color: .secondaryLabelColor))
         }
     }
 
     private func showActions() {
-        let created = summary.created
+        let created = summary.created.map { URL(fileURLWithPath: $0) }
         let reveal = largeButton(text("app.menu.reveal")) {
             NSWorkspace.shared.activateFileViewerSelecting(created)
         }
@@ -89,24 +85,21 @@ final class SummaryController: PanelPageController {
             footer.addFullWidth(largeButton(text("app.menu.open")) { NSWorkspace.shared.open(created[0]) })
         }
         footer.addFullWidth(
-            largeButton(text("app.action.continue")) { [workspace] in workspace.continueWithResults() })
+            largeButton(text("app.action.continue")) { [workspace] in workspace.act { $0.continueWithResults() } })
         footer.spacing = 8
     }
 }
 
 /// How much smaller the files have become.
 private final class SavingView: NSView {
-    init(_ summary: Summary, saving: Double) {
+    init(_ saving: JobSaving) {
         super.init(frame: .zero)
-        let told = summary.savingTold ?? ""
         let percent = Label(
-            "−" + told, font: .monospacedDigitSystemFont(ofSize: 44, weight: .light), lines: 1)
-        percent.setAccessibilityLabel(text("app.result.smaller", told))
-        let bar = SavingBar(fraction: 1 - saving)
+            saving.percent, font: .monospacedDigitSystemFont(ofSize: 44, weight: .light), lines: 1)
+        percent.setAccessibilityLabel(saving.spoken)
+        let bar = SavingBar(fraction: 1 - saving.fraction)
         bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
-        let sizes = Label(
-            text("app.result.sizes", fileSize(summary.bytesBefore), fileSize(summary.bytesAfter)),
-            color: .secondaryLabelColor, lines: 1)
+        let sizes = Label(saving.sizes, color: .secondaryLabelColor, lines: 1)
         let column = NSStackView.vertical([], spacing: 8)
         column.addFullWidth(percent)
         column.addFullWidth(bar)

@@ -10,11 +10,11 @@ private func launch() throws {
     }
 
     // The engine starts in the background, while the window is being made.
-    let service = EngineService.bundled()
-    service.prepare()
+    let shared = DeskApp.ofThisUser()
+    shared.prepare()
 
     let app = NSApplication.shared
-    let delegate = AppDelegate(service: service)
+    let delegate = AppDelegate(shared)
     app.delegate = delegate
     app.setActivationPolicy(.regular)
     // The window does not wait for the rest of the launch; the menu comes right after.

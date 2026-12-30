@@ -22,7 +22,3 @@ func text(_ key: String, _ values: String...) -> String {
 func counted(_ key: String, _ count: Int) -> String {
     text(count == 1 ? key + ".one" : key + ".many", count.formatted())
 }
-
-func fileSize(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-}

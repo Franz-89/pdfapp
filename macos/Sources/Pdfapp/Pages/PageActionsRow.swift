@@ -1,10 +1,11 @@
 import AppKit
+import PdfappCore
 
 /// What can be done to the selected pages: it takes the place of the option with their list.
 @MainActor
 final class PageActionsRow: NSStackView {
     private weak var grid: PageGridController?
-    private var buttons: [(button: NSButton, command: PageGridController.Command)] = []
+    private var buttons: [(button: NSButton, command: PageCommand)] = []
 
     init(grid: PageGridController) {
         self.grid = grid
@@ -27,7 +28,7 @@ final class PageActionsRow: NSStackView {
 
     func refresh() { buttons.forEach { $0.button.isEnabled = grid?.can($0.command) ?? false } }
 
-    private typealias Entry = (key: String, symbol: String, command: PageGridController.Command)
+    private typealias Entry = (key: String, symbol: String, command: PageCommand)
 
     private func addPair(_ first: Entry, _ second: Entry) {
         let pair = NSStackView(views: [button(first.key, first.symbol, first.command), button(second.key, second.symbol, second.command)])
@@ -36,7 +37,7 @@ final class PageActionsRow: NSStackView {
         addFullWidth(pair)
     }
 
-    private func button(_ key: String, _ symbol: String, _ command: PageGridController.Command) -> NSButton {
+    private func button(_ key: String, _ symbol: String, _ command: PageCommand) -> NSButton {
         // The space keeps the words away from the symbol.
         let button = NSButton(title: " " + text(key), target: nil, action: nil)
         button.setAccessibilityLabel(text(key))

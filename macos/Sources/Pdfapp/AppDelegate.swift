@@ -3,22 +3,19 @@ import PdfappCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let service: PdfService
-    private let executor = QueueExecutor()
-    private let preferences = Preferences.ofThisUser()
-    private lazy var thumbnails = Thumbnails(service: service, executor: executor)
+    /// What the windows share.
+    private let shared: DeskApp
     private(set) var windows: [MainWindowController] = []
 
-    init(service: PdfService) {
-        self.service = service
+    init(_ shared: DeskApp) {
+        self.shared = shared
     }
 
     // MARK: Windows
 
     @discardableResult
     func openWindow() -> MainWindowController {
-        let workspace = Workspace(service: service, executor: executor, preferences: preferences)
-        let controller = MainWindowController(workspace: workspace, thumbnails: thumbnails)
+        let controller = MainWindowController(workspace: Workspace(app: shared))
         controller.onClose = { [weak self] closed in self?.windows.removeAll { $0 === closed } }
         if let last = windows.last?.window, let window = controller.window {
             window.setFrame(last.frame, display: false)
@@ -33,11 +30,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
-        DispatchQueue.global(qos: .utility).async { PrivateFolder.sweep() }
     }
 
     /// Coming back from another program, which may have changed the files.
-    func applicationDidBecomeActive(_ notification: Notification) { windows.forEach { $0.workspace.lookAgain() } }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        windows.forEach { $0.workspace.act { $0.lookAgain() } }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if windows.isEmpty { openWindow() }
@@ -52,7 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let files = urls.filter(\.isFileURL)
         guard !files.isEmpty else { return }
         let ordered = windows.sorted { $0.window?.isKeyWindow ?? false && !($1.window?.isKeyWindow ?? false) }
-        let free = ordered.first { $0.workspace.files.isEmpty && $0.workspace.stage != .running }
+        let free = ordered.first { controller in
+            let desk = controller.workspace.desk!
+            return desk.shown().isEmpty && !desk.isAdding() && desk.canAddFiles()
+        }
         let target = free ?? openWindow()
         target.workspace.add(files)
         target.window?.makeKeyAndOrderFront(nil)
@@ -62,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// With jobs in progress it asks once, and quits when all of them have removed their temporary files.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let busy = windows.filter { $0.workspace.stage == .running }
+        let busy = windows.filter { $0.workspace.desk.mustAskToClose() }
         guard let first = busy.first else { return .terminateNow }
         first.askToStop { isStopping in
             guard isStopping else { return sender.reply(toApplicationShouldTerminate: false) }
@@ -78,8 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        preferences.flush()
-        PrivateFolder.removeAll()
+        shared.finish()
     }
 
     // MARK: Menu

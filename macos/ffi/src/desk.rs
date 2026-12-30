@@ -184,6 +184,11 @@ impl Desk {
         self.0.with(|desk| desk.file(FileId(id)).map(Into::into))
     }
 
+    /// The height of the tallest file shown for its width. `None` when some is not known yet.
+    pub fn tallest_file(&self) -> Option<f64> {
+        self.0.with(|desk| desk.tallest_file())
+    }
+
     pub fn files_to_select(&self) -> Vec<u32> {
         self.0.with(|desk| numbers(desk.files_to_select()))
     }
@@ -206,8 +211,9 @@ impl Desk {
         self.0.with(|desk| desk.add(paths, position));
     }
 
-    pub fn stop_adding(&self) {
-        self.0.with(desk::Desk::stop_adding);
+    /// Some files given to `add` are still to appear.
+    pub fn is_adding(&self) -> bool {
+        self.0.with(|desk| desk.is_adding() || desk.is_inserting())
     }
 
     pub fn can_edit_files(&self) -> bool {
@@ -418,12 +424,14 @@ impl Desk {
         self.0.with(|desk| {
             let is_ours = desk.stage() == desk::Stage::Options;
             let chooser = desk.page_chooser();
+            let is_chosen_by_hand = chooser.is_none_or(|chooser| chooser.is_open());
             Some(PageGrid {
                 set: match desk.page_set()? {
                     desk::PageSet::Arranged(number) => PageSet::Arranged { number },
                     desk::PageSet::Chosen(file) => PageSet::Chosen { file: file.0 },
                 },
-                is_open: is_ours && chooser.is_none_or(|chooser| chooser.is_open()),
+                is_open: is_ours && is_chosen_by_hand,
+                is_chosen_by_hand,
                 is_splitting: chooser.is_some_and(|chooser| chooser.is_splitting()),
             })
         })
@@ -447,6 +455,15 @@ impl Desk {
     pub fn pages_to_select(&self) -> Vec<u32> {
         let pages = self.0.with(|desk| desk.pages_to_select());
         pages.into_iter().map(|page| page.0).collect()
+    }
+
+    /// The pages that the last change moved or made, to bring them in sight.
+    pub fn touched_pages(&self) -> Vec<u32> {
+        self.0.with(|desk| {
+            let editor = desk.page_editor();
+            let touched = editor.iter().flat_map(|editor| editor.touched());
+            touched.map(|page| page.0).collect()
+        })
     }
 
     /// The person has selected these pages of a document being put together.
