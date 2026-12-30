@@ -301,7 +301,7 @@ fn a_mark_of_another_program_tints_what_is_added() {
         "{after:?}"
     );
     app.shot("editor-tint");
-    app.close();
+    app.close_without_saving();
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
         same("given-up");
         app.lose_device();
         same("another-device");
-        app.close();
+        app.close_without_saving();
     }
     screen.set_scale(100);
 }
@@ -461,7 +461,11 @@ fn closing_with_something_not_saved_asks() {
     app.press_with(&[VK_MENU], VK_F4);
     app.wait_for_focus("dialog.save");
     let before = folder.names();
-    app.press(VK_RETURN);
+    // For a moment after it has come nothing answers to Enter, which could be for something else.
+    wait("the question answered with Enter", || {
+        app.press(VK_RETURN);
+        app.look("dialog").is_none().then_some(())
+    });
     app.wait_end();
     assert_eq!(folder.new_since(&before).len(), 1);
 }
@@ -529,7 +533,7 @@ fn the_wheel_the_bars_and_two_fingers() {
     });
     drop(hand);
     app.press(VK_ESCAPE);
-    app.close();
+    app.close_without_saving();
 }
 
 /// Some fingers on the screen. They go up in the end, also when a test fails.
@@ -625,7 +629,7 @@ fn a_colour_of_ones_own() {
         let now = color(&app);
         (now != before && now.red < 40).then_some(())
     });
-    app.close();
+    app.close_without_saving();
 }
 
 #[test]

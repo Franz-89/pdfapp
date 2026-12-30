@@ -168,6 +168,13 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     app.use_it("property.do.Insert");
     app.by_id("property.fill.other");
     see(&app, "editor-shape");
+    app.press(VK_ESCAPE);
+    app.use_it("editor.tool.text");
+    app.use_it("property.do.Insert");
+    app.write("Mario Rossi 😀");
+    app.by_id("editor.warning");
+    see(&app, "editor-writing");
+    app.press(VK_ESCAPE);
     app.press(VK_F1);
     app.by_id("dialog.title");
     see(&app, "editor-shortcuts");

@@ -51,7 +51,8 @@ use windows::core::{PCWSTR, Result};
 use crate::home::{LEAST_WINDOW, WINDOW};
 use crate::identity::WINDOW_CLASS;
 use crate::ui::{
-    App, Color, Content, Copied, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
+    App, Color, Content, Copied, Element, Event, Id, Palette, Point, Rect, Room, Task, View, point,
+    size,
 };
 use first_page::FirstPage;
 use inbox::Inbox;
@@ -178,6 +179,9 @@ pub struct Shell {
     is_caret_seen: Cell<bool>,
     /// An input method is being told to finish: what it answers meanwhile does not count.
     is_finishing: Cell<bool>,
+    /// What we have asked to draw again, and whether it is all of the window.
+    parts_wanted: RefCell<Vec<Rect>>,
+    wants_all: Cell<bool>,
     /// Windows shows why it cannot end the program.
     is_blocking_end: Cell<bool>,
 }
@@ -256,6 +260,8 @@ impl Shell {
             told_text: RefCell::default(),
             is_caret_seen: Cell::new(true),
             is_finishing: Cell::new(false),
+            parts_wanted: RefCell::default(),
+            wants_all: Cell::new(true),
             is_blocking_end: Cell::new(false),
         });
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -604,6 +610,7 @@ impl Shell {
     }
 
     fn redraw(&self) {
+        self.wants_all.set(true);
         // SAFETY: a window of ours.
         let _ = unsafe { InvalidateRect(Some(self.window()), None, false) };
     }
