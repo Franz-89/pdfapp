@@ -159,21 +159,24 @@ pub fn by_poppler(
 ) -> Option<Bitmap> {
     let number = (page + 1).to_string();
     let mut command = Command::new("pdftoppm");
-    command.args(["-scale-to", "800", "-f", &number, "-l", &number]);
+    command.args(["-cropbox", "-scale-to", "800", "-f", &number, "-l", &number]);
     if let Some(password) = password {
         command.args(["-upw", password]);
     }
     let mut child = command
         .arg(file)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
+    let read = |mut from: Box<dyn Read + Send>| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            from.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let picture = read(Box::new(child.stdout.take()?));
+    let said = read(Box::new(child.stderr.take()?));
     let start = Instant::now();
     while child.try_wait().ok()?.is_none() {
         if start.elapsed() > limit {
@@ -183,7 +186,13 @@ pub fn by_poppler(
         }
         thread::sleep(Duration::from_millis(2));
     }
-    let bytes = reader.join().ok()?.ok()?;
+    let bytes = picture.join().ok()?.ok()?;
+    let said = said.join().ok()?.ok()?;
+    // It draws the encrypted bytes of a protection it does not know, and reads them right from the
+    // result, which has another one.
+    if String::from_utf8_lossy(&said).contains("of Standard security handler") {
+        return None;
+    }
     // "P6", the width, the height and 255, each followed by one white space.
     let mut parts = bytes.splitn(5, |byte| byte.is_ascii_whitespace());
     let mut next = || std::str::from_utf8(parts.next()?).ok();

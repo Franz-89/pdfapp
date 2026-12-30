@@ -109,7 +109,7 @@ pub fn write(
         let (content, resources) = canvas.finish();
         if !content.is_empty() {
             page.set("/Resources", resources.dictionary());
-            add_content(pdf, page, &before, &content);
+            add_content(pdf, page, &before, &content)?;
             written.is_changed = true;
             let above = boxes_above(page);
             if !above.is_empty() {
@@ -124,7 +124,13 @@ pub fn write(
 }
 
 /// Puts a content after the one of a page. `before` is a stream that saves the state.
-fn add_content(pdf: &QPdf, page: &QPdfDictionary, before: &QPdfStream, added: &str) {
+fn add_content(
+    pdf: &QPdf,
+    page: &QPdfDictionary,
+    before: &QPdfStream,
+    added: &str,
+) -> Result<(), PdfError> {
+    let damaged = |why| PdfError::new(ErrorCode::DamagedPdf, format!("a content: {why}"));
     let original: Vec<QPdfObject> = match page.get("/Contents") {
         Some(one) if one.get_type() == QPdfObjectType::Stream => vec![one],
         Some(many) => array(many).map_or_else(Vec::new, |many| many.iter().collect()),
@@ -136,10 +142,12 @@ fn add_content(pdf: &QPdf, page: &QPdfDictionary, before: &QPdfStream, added: &s
     for part in &original {
         if part.get_type() == QPdfObjectType::Stream {
             let stream = QPdfStream::from(part.clone());
-            // What cannot be read here is not drawn by the readers either.
-            if let Ok(data) = stream.get_data(StreamDecodeLevel::All) {
-                whole.extend_from_slice(data.as_ref());
-            }
+            // Some readers go on where this fails. Without knowing what they find there, what is
+            // added could be out of place or hidden, and nobody would know.
+            let data = stream
+                .get_data(StreamDecodeLevel::All)
+                .map_err(|error| damaged(error.to_string()))?;
+            whole.extend_from_slice(data.as_ref());
         }
         whole.push(b'\n');
         ends.push(whole.len());
@@ -177,4 +185,5 @@ fn add_content(pdf: &QPdf, page: &QPdfDictionary, before: &QPdfStream, added: &s
     after.extend_from_slice(b"Q\n");
     contents.push(pdf.new_stream(&after));
     page.set("/Contents", &contents);
+    Ok(())
 }

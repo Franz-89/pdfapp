@@ -16,7 +16,8 @@ use pdfapp_testkit::{
     Page, PdfBuilder, Permissions, RawPdf, check, encrypt, labels, numbered, open,
 };
 use qpdf::{
-    QPdf, QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
+    ObjectStreamMode, QPdf, QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream,
+    StreamDecodeLevel,
 };
 use raster::Canvas;
 
@@ -389,6 +390,18 @@ fn whatever_state_the_page_leaves_the_rest_stays_and_what_is_added_is_in_place()
             }
         }
     }
+}
+
+#[test]
+fn a_content_that_cannot_be_read_is_not_written_on() {
+    let bench = Bench::new();
+    let mut builder = PdfBuilder::new();
+    let content = builder.stream("/Filter /ASCIIHexDecode", b"28 zz 71");
+    let page = Page::new("a").entry(&format!("/Contents {content} 0 R"));
+    let pdf = builder.page(page).numbered(1).build();
+    let error = edit(&bench, &pdf, vec![block(1, 0, 50.0, 50.0, RED)]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::DamagedPdf);
+    edit(&bench, &pdf, vec![block(1, 1, 50.0, 50.0, RED)]).unwrap();
 }
 
 /// The streams of the content of a page, as they are read.
@@ -798,4 +811,57 @@ fn a_result_can_be_edited_again() {
         count(&open(&input.path, None), "/Subtype", "/CIDFontType2"),
         3
     );
+}
+
+/// The original with a later version of its first page after its end, as programs that only add to a
+/// file leave it.
+fn with_history() -> Vec<u8> {
+    let mut pdf = numbered(2);
+    let text = String::from_utf8_lossy(&pdf).into_owned();
+    let (_, last) = text.rsplit_once("startxref\n").unwrap();
+    let previous = last.lines().next().unwrap().to_owned();
+    let start = pdf.len();
+    let first = PdfBuilder::page_number(0);
+    let content = PdfBuilder::page_number(1) + 2;
+    pdf.extend_from_slice(
+        format!(
+            "{first} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents \
+             {content} 0 R /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n"
+        )
+        .as_bytes(),
+    );
+    let table = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref\n{first} 1\n{start:010} 00000 n \ntrailer\n<< /Size 50 /Root 1 0 R /Prev \
+             {previous} >>\nstartxref\n{table}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn however_the_file_is_stored_the_result_is_sound_and_has_no_leftovers() {
+    let bench = Bench::new();
+    let packed = {
+        let pdf = QPdf::read_from_memory(numbered(2)).unwrap();
+        let mut writer = pdf.writer();
+        writer.object_stream_mode(ObjectStreamMode::Generate);
+        writer.linearize(true);
+        writer.write_to_memory().unwrap()
+    };
+    for (pdf, expected) in [(packed, ["1", "2"]), (with_history(), ["2", "2"])] {
+        let place = Rect::new(50.0, 50.0, 250.0, 90.0);
+        let mut faded = text(2, 0, place, "added");
+        faded.opacity = 0.5;
+        let ran = edit(&bench, pdf, vec![text(1, 0, place, "added"), faded]).unwrap();
+        assert_eq!(ran.notices, []);
+        verify(ran.only(), None);
+        assert_eq!(labels(ran.only(), None), expected);
+        // Everything in the file is reached from its root: writing it again finds nothing to drop.
+        let pdf = open(ran.only(), None);
+        let again = QPdf::read_from_memory(pdf.writer().write_to_memory().unwrap()).unwrap();
+        assert_eq!(objects(&pdf).len(), objects(&again).len());
+    }
 }
