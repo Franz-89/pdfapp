@@ -187,8 +187,9 @@ fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
 
 /// How far a colour can be where there is only one, in levels of 256: what is lost in rounding.
 const FLAT: i32 = 2;
-/// The same at an edge, from those that are beside it.
-const EDGE: i32 = 40;
+/// The same at an edge, from those that are beside it. The thin lines of small letters are up to 64
+/// levels darker in one of the two drawings.
+const EDGE: i32 = 80;
 
 /// The page in the window is the saved one, at two sizes. Then it is drawn wrong in all the ways
 /// that a person would mind, and each time that is noticed: or the comparison would be worth

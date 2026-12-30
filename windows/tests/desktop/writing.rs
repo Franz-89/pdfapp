@@ -190,6 +190,12 @@ fn accents_with_two_keys_and_letters_that_cannot_be_saved() {
     app.close_without_saving();
 }
 
+/// Where the input method was installed for this test, it has to be there.
+fn not_tried(why: &str) {
+    assert!(std::env::var_os("PDFAPP_HAS_JAPANESE").is_none(), "{why}");
+    println!("not tried: {why}");
+}
+
 #[test]
 #[ignore = "needs a desktop"]
 fn a_word_composed_in_japanese() {
@@ -201,7 +207,7 @@ fn a_word_composed_in_japanese() {
     // The app itself opens it: from another program it stays closed.
     let has_opened = unsafe { SendMessageW(app.window, WM_APP + 6, None, None) };
     if has_opened.0 == 0 {
-        println!("not tried: this machine has no Japanese input method, or it does not open");
+        not_tried("this machine has no Japanese input method, or it does not open");
         // Nothing is written yet, so there is nothing to ask.
         return app.close();
     }
@@ -213,7 +219,9 @@ fn a_word_composed_in_japanese() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     if now.is_empty() || now.is_ascii() {
-        println!("not tried: the input method of this machine does not start, and wrote {now:?}");
+        not_tried(&format!(
+            "the input method of this machine does not start, and wrote {now:?}"
+        ));
         return if now.is_empty() {
             app.close()
         } else {
