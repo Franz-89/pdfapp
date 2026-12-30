@@ -2,6 +2,7 @@
 
 mod bench;
 mod choosing;
+mod editing;
 mod pages;
 mod spoken;
 
@@ -18,7 +19,7 @@ use bench::{CTRL, NONE, Window, place};
 
 #[test]
 fn every_tool_is_offered_and_can_be_chosen() {
-    for tool in tools() {
+    for tool in pdfapp_core::catalog::all_tools() {
         let mut window = Window::new(&[]);
         let id = format!("tool.{}", tool.id.as_str());
         assert_eq!(window.name(&id), texts::tool_name(Lang::En, tool.id));
@@ -35,7 +36,7 @@ fn every_tool_is_offered_and_can_be_chosen() {
 
 #[test]
 fn nothing_is_cut_and_everything_can_be_reached() {
-    let states: [&dyn Fn(&mut Window); 8] = [
+    let states: [&dyn Fn(&mut Window); 9] = [
         &|_| {},
         &|window| window.press("tool.split"),
         &|window| {
@@ -45,6 +46,7 @@ fn nothing_is_cut_and_everything_can_be_reached() {
         &|window| window.press("tool.compress"),
         &|window| window.press("tool.organize"),
         &|window| window.press("tool.extract"),
+        &|window| window.press("tool.edit"),
         &|window| window.pressing(ShortcutKey::Function(1), NONE),
         &|window| {
             window.press("tool.rotate");
@@ -64,7 +66,8 @@ fn nothing_is_cut_and_everything_can_be_reached() {
                 (WINDOW, 2.25),
             ] {
                 for (number, state) in states.iter().enumerate() {
-                    if number == 2 && files.len() > 1 {
+                    // To protect and to edit.
+                    if matches!(number, 2 | 6) && files.len() > 1 {
                         continue;
                     }
                     let mut window = Window::sized(files, size, scale, *lang);

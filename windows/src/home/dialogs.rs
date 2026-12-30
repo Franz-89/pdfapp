@@ -2,7 +2,7 @@
 //! read, such as the keys.
 
 use pdfapp_core::{APP_NAME, Secret};
-use pdfapp_desk::FileId;
+use pdfapp_desk::{FileId, LeaveAnswer, LeaveQuestion};
 
 use super::Home;
 use crate::ui::{
@@ -13,6 +13,8 @@ pub enum Dialog {
     Password(Asked),
     /// Closing would stop the job.
     Stop,
+    /// What was added to a document is in no file: the desk asks.
+    Leave,
     Shortcuts,
     About,
 }
@@ -68,10 +70,12 @@ impl Home {
         let dialog = match self.dialog.as_ref()? {
             Dialog::Password(asked) => self.password_view(asked),
             Dialog::Stop => self.stop_view(),
+            Dialog::Leave => self.leave_view(&self.desk.leave_question()?),
             Dialog::Shortcuts => self.shortcuts_view(),
             Dialog::About => self.about_view(),
         };
-        let has_three = self.desk.passwords_after_this() > 0;
+        let is_leaving = matches!(self.dialog, Some(Dialog::Leave));
+        let has_three = is_leaving || self.desk.passwords_after_this() > 0;
         let width = if has_three { 470.0 } else { 420.0 };
         let width = width * (1.0 + (self.room.text_scale - 1.0) * 0.45);
         let width = width.min(self.room.size.width - 48.0);
@@ -172,6 +176,29 @@ impl Home {
         .help(detail)
     }
 
+    fn leave_view(&self, question: &LeaveQuestion) -> Node {
+        let button = |id, name: &str, kind| answer(id, name, kind);
+        let mut save = button("dialog.save", &question.save, ButtonKind::Primary);
+        let mut stay = button("dialog.cancel", &question.stay, ButtonKind::Secondary);
+        if question.can_save {
+            save = save.entrance();
+        } else {
+            stay = stay.entrance();
+        }
+        let discard = button("dialog.discard", &question.discard, ButtonKind::Secondary);
+        let buttons = vec![save.enabled(question.can_save), discard, stay];
+        self.dialog_with(
+            &question.title,
+            vec![
+                wrapped("dialog.title", &question.title, TextStyle::Subtitle),
+                wrapped("dialog.detail", &question.detail, TextStyle::Body).secondary(),
+                Node::space(0.0, 4.0),
+                many_answers(buttons, self.room.text_scale),
+            ],
+        )
+        .help(&question.detail)
+    }
+
     fn close_button(&self) -> Node {
         let name = self.text("app.menu.close");
         let close = answer("dialog.cancel", name, ButtonKind::Secondary).entrance();
@@ -199,7 +226,16 @@ impl Home {
             .spacing(16.0)
             .width(Length::Fill)
         };
-        let mut lines: Vec<Node> = others.into_iter().enumerate().map(line).collect();
+        let mut lines: Vec<Node> = Vec::new();
+        let of_editor = self.editor_shortcuts();
+        let first = first + of_editor.len();
+        if !of_editor.is_empty() {
+            let name = pdfapp_core::texts::tool_name(self.lang, pdfapp_core::ToolId::Edit);
+            lines.push(Node::text("shortcuts.editor", name, TextStyle::Strong).heading(2));
+            lines.extend((others.len()..).zip(of_editor).map(line));
+            lines.push(Node::space(0.0, 4.0));
+        }
+        lines.extend(others.into_iter().enumerate().map(line));
         let pages = self.text("app.group.pages");
         lines.push(Node::space(0.0, 4.0));
         lines.push(Node::text("shortcuts.pages", pages, TextStyle::Strong).heading(2));
@@ -256,6 +292,12 @@ impl Home {
             ("dialog.cancel", Some(Dialog::Password(_))) => {
                 self.dialog = None;
                 self.desk.stop_passwords();
+            }
+            ("dialog.save", _) => self.desk.answer_leaving(LeaveAnswer::Save),
+            ("dialog.discard", _) => self.desk.answer_leaving(LeaveAnswer::Discard),
+            ("dialog.cancel", Some(Dialog::Leave)) => {
+                self.is_leaving = false;
+                self.desk.answer_leaving(LeaveAnswer::Stay);
             }
             ("dialog.skip", _) => {
                 self.dialog = None;

@@ -35,6 +35,7 @@ fn page(id: String, change: impl Fn(&mut Page)) -> Node {
             angle: 0,
             picture: None,
             symbol: None,
+            marks: None,
         },
         number: "12".to_owned(),
         detail: Some("Report · 3".to_owned()),

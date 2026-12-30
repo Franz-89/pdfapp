@@ -39,6 +39,9 @@ impl Shell {
                 Task::ChooseFolder { start, button } => {
                     choose::folder(self.window(), start, button, self.inbox.clone());
                 }
+                Task::ChooseColor(start) => {
+                    choose::color(self.window(), start, self.inbox.clone());
+                }
                 Task::Menu(..) | Task::Leave => self.perform_later(task),
             }
         }
@@ -89,6 +92,7 @@ impl Shell {
     fn open_menu(&self, items: &[MenuItem], place: &MenuPlace) {
         let anchor = match place {
             MenuPlace::Pointer => None,
+            MenuPlace::Point(at) => Some(crate::ui::rect(at.x, at.y, 0.0, 0.0)),
             MenuPlace::At(id) => self.view().item(id).map(|item| {
                 let visible = item.visible();
                 // On something in a grid it opens over it, and under anything else.

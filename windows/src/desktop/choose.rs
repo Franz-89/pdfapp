@@ -6,15 +6,18 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use pdfapp_core::Accepts;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::UI::Controls::Dialogs::{
+    CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -25,7 +28,8 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use super::inbox::{Inbox, Question};
-use crate::ui::Event;
+use super::system::color_ref;
+use crate::ui::{Color, Event};
 
 /// A window, for a thread that only gives it back to Windows.
 struct Owner(HWND);
@@ -59,6 +63,32 @@ pub fn folder(owner: HWND, start: Option<PathBuf>, button: String, inbox: Arc<In
         folder
             .map(Event::FolderChosen)
             .ok_or_else(windows::core::Error::empty)
+    });
+}
+
+/// Any colour. Those that the person puts beside the usual ones stay until the program ends.
+pub fn color(owner: HWND, start: Option<Color>, inbox: Arc<Inbox>) {
+    static OWN: Mutex<[COLORREF; 16]> = Mutex::new([COLORREF(0x00FF_FFFF); 16]);
+    ask(owner, inbox, move |owner| {
+        let mut own = *OWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = start.map_or(COLORREF(0), |color| COLORREF(color_ref(color)));
+        let mut dialog = CHOOSECOLORW {
+            lStructSize: size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: owner,
+            rgbResult: start,
+            lpCustColors: own.as_mut_ptr(),
+            Flags: CC_ANYCOLOR | CC_FULLOPEN | CC_RGBINIT,
+            ..Default::default()
+        };
+        // SAFETY: the structure says its size, and has room for the sixteen colours.
+        let is_chosen = unsafe { ChooseColorW(&mut dialog) }.as_bool();
+        let chosen = dialog.rgbResult;
+        *OWN.lock().unwrap_or_else(PoisonError::into_inner) = own;
+        if !is_chosen {
+            return Err(windows::core::Error::empty());
+        }
+        let [red, green, blue, _] = chosen.0.to_le_bytes();
+        Ok(Event::ColorChosen(Color { red, green, blue }))
     });
 }
 

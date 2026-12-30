@@ -1,0 +1,759 @@
+//! The document being edited, with the mouse and with the keyboard.
+
+use pdfapp_desk::editor::{self, Command as Edit, Fit, Tool};
+use pdfapp_page::{Content as Added, ObjectId, PageKey, ShapeKind};
+
+use super::bench::{CTRL, NONE, SHIFT, Window, place};
+use super::pages::text;
+use super::*;
+use crate::home::editor::BOARD;
+use crate::ui::{Change, Hand, Point};
+
+/// The document "a.pdf" being edited, in a window this wide.
+fn editing(width: f32) -> Window {
+    let mut window = Window::sized(&["a.pdf"], size(width, 700.0), 1.0, Lang::En);
+    window.press("tool.edit");
+    assert!(window.has(BOARD));
+    window
+}
+
+impl Window {
+    fn editor(&self) -> &editor::Editor {
+        self.home.desk.editor().expect("a document is being edited")
+    }
+
+    /// The keyboard is on the pages, and gets this.
+    fn on_board(&mut self, key: editor::Key, held: Held) -> bool {
+        assert_eq!(self.view.focus(), Some(&BOARD.into()));
+        let is_used = self.home.board_key(key, held);
+        self.settle();
+        is_used
+    }
+
+    /// From one point of the first page to another.
+    fn drag_on_page(&mut self, from: (f64, f64), to: (f64, f64)) {
+        let (from, to) = (
+            self.home.on_page(from.0, from.1),
+            self.home.on_page(to.0, to.1),
+        );
+        self.drag(from, to);
+    }
+
+    fn drag(&mut self, from: Point, to: Point) {
+        self.view.pointer_down(from, NONE);
+        self.settle();
+        let middle = point((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+        for at in [middle, to] {
+            self.view.pointer_moved(at, NONE);
+            self.settle();
+        }
+        self.view.pointer_up(to, NONE);
+        self.settle();
+    }
+
+    fn click_page_at(&mut self, x: f64, y: f64) {
+        let at = self.home.on_page(x, y);
+        self.click(at, false);
+    }
+
+    /// A rectangle on the first page, which is left selected.
+    fn add_rectangle(&mut self) -> ObjectId {
+        self.choose_shape("Rectangle");
+        self.drag_on_page((100.0, 100.0), (200.0, 150.0));
+        let &[only] = self.editor().selected() else {
+            panic!("the new one is selected");
+        };
+        only
+    }
+
+    fn choose_shape(&mut self, name: &str) {
+        self.press("editor.shapes");
+        self.pick(name);
+    }
+
+    fn pick(&mut self, name: &str) {
+        let menu = self.menu();
+        let line = menu.iter().find(|(_, line, _)| line == name);
+        let (number, _, is_enabled) = line.unwrap_or_else(|| panic!("no {name}: {menu:?}"));
+        assert!(is_enabled, "{name}");
+        self.does(Event::MenuPicked(*number));
+    }
+
+    /// In points of the page: left, top, width, height.
+    fn box_of(&self, id: ObjectId) -> [i32; 4] {
+        let placement = self.editor().object(id).expect("it is there").placement;
+        let (center, size) = (placement.center, placement.size);
+        [
+            center.x - size.width / 2.0,
+            center.y - size.height / 2.0,
+            size.width,
+            size.height,
+        ]
+        .map(|value| value.round() as i32)
+    }
+
+    fn objects(&self) -> Vec<&Element> {
+        let elements = self.view.items().iter().filter_map(|item| item.element());
+        elements
+            .filter(|element| matches!(element.content(), Content::Object { .. }))
+            .collect()
+    }
+
+    fn write(&mut self, id: &str, text: &str) {
+        self.view.set_focus(&id.into());
+        self.does(Event::Edited(id.into(), text.to_owned()));
+    }
+}
+
+#[test]
+fn the_document_takes_the_whole_window_and_the_pages_the_keyboard() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.view.set_focus(&"tool.edit".into());
+    window.key(Key::Enter);
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+    assert_eq!(window.name(BOARD), "a.pdf");
+    assert!(!window.has("search") && !window.has(FILES));
+    assert_eq!(window.home.title(), format!("a.pdf - {APP_NAME}"));
+    // The pages in sight are there for who listens, also the empty ones.
+    assert_eq!(window.name("editor.page.1"), "Page 1 of 3");
+    let place = window.view.board_place().unwrap();
+    let screen = window.editor().view().screen();
+    assert_eq!(
+        (screen.width, screen.height),
+        (place.width.into(), place.height.into())
+    );
+    window.press("back");
+    assert!(window.has("search") && window.has(FILES));
+    assert_eq!(window.home.title(), APP_NAME);
+}
+
+#[test]
+fn a_shape_is_drawn_moved_and_changed_with_the_mouse() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    assert_eq!(window.box_of(id), [100, 100, 100, 50]);
+    assert_eq!(window.editor().tool(), Tool::Select, "and back to select");
+    let object = window.editor().object(id).unwrap();
+    assert!(matches!(&object.content, Added::Shape(shape) if shape.kind == ShapeKind::Rectangle));
+    assert_eq!(
+        window.home.title(),
+        format!("*a.pdf - {APP_NAME}"),
+        "it is in no file"
+    );
+
+    // On its side: with no fill there is nothing inside to take.
+    window.drag_on_page((130.0, 100.0), (230.0, 300.0));
+    let moved = window.box_of(id);
+    // What it is near draws it a little.
+    let is_near = |value: i32, wanted: i32| (value - wanted).abs() <= 5;
+    assert!(
+        is_near(moved[0], 200) && is_near(moved[1], 300),
+        "{moved:?}"
+    );
+    assert_eq!(moved[2..], [100, 50]);
+    // From a corner.
+    let corner = (f64::from(moved[0] + 100), f64::from(moved[1] + 50));
+    window.drag_on_page(corner, (corner.0 + 40.0, corner.1 + 40.0));
+    let larger = window.box_of(id);
+    assert!(
+        is_near(larger[2], 140) && is_near(larger[3], 90),
+        "{larger:?}"
+    );
+    window.press("desk.undo");
+    assert_eq!(window.box_of(id), moved);
+
+    window.drag_on_page((400.0, 600.0), (420.0, 620.0));
+    assert!(window.editor().selected().is_empty());
+}
+
+#[test]
+fn while_something_is_dragged_only_the_pages_are_asked_for() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    let from = window.home.on_page(130.0, 100.0);
+    window.view.pointer_down(from, NONE);
+    window.settle();
+    window
+        .view
+        .pointer_moved(point(from.x + 40.0, from.y + 10.0), NONE);
+    let events = window.view.take_events();
+    assert!(matches!(events[..], [Event::Board(Hand::Move(_))]));
+    for event in events {
+        window.home.handle(event);
+    }
+    assert!(App::has_only_board_news(&mut window.home));
+    window.view.take_damage();
+    window.view.take_redraw();
+    window.view.see(window.home.board());
+    assert!(!window.view.take_redraw());
+    let damage = window.view.take_damage();
+    let board = window.view.board_place().unwrap();
+    let area = |place: &Rect| place.width * place.height;
+    let all: f32 = damage.iter().map(area).sum();
+    assert!(all > 0.0 && all < area(&board) / 2.0, "{damage:?}");
+
+    // Escape puts it back, and the button that goes up later says nothing.
+    assert!(window.view.pointer_cancelled());
+    window.settle();
+    assert!(!window.editor().is_dragging());
+    window.view.pointer_up(from, NONE);
+    assert!(window.view.take_events().is_empty());
+}
+
+#[test]
+fn a_click_again_and_again_is_counted_and_a_far_one_starts_again() {
+    let mut window = editing(1000.0);
+    let at = window.home.on_page(300.0, 300.0);
+    let mut clicks = Vec::new();
+    let mut count = |window: &mut Window| {
+        for event in window.view.take_events() {
+            if let Event::Board(Hand::Press(pointer)) = &event {
+                clicks.push(pointer.clicks);
+            }
+            window.home.handle(event);
+        }
+        window.view.pointer_up(at, NONE);
+        window.settle();
+    };
+    window.view.pointer_down(at, NONE);
+    count(&mut window);
+    window.view.pointer_twice(at, NONE);
+    count(&mut window);
+    window.view.pointer_again(point(at.x + 1.0, at.y), NONE);
+    count(&mut window);
+    window.view.pointer_again(point(at.x + 15.0, at.y), NONE);
+    count(&mut window);
+    window.view.pointer_down(point(at.x + 15.0, at.y), NONE);
+    count(&mut window);
+    assert_eq!(clicks, [1, 2, 3, 1, 1]);
+}
+
+#[test]
+fn an_impatient_click_on_the_tool_does_nothing_on_the_pages() {
+    let mut window = Window::new(&["a.pdf"]);
+    let at = window.middle("tool.edit");
+    window.click(at, false);
+    assert!(window.has(BOARD));
+    window.click(at, true);
+    window.click_again(at);
+    assert!(window.has(BOARD));
+    assert_eq!(window.editor().tool(), Tool::Select);
+    assert!(window.editor().is_empty());
+}
+
+#[test]
+fn everything_is_done_with_the_keyboard() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.view.set_focus(&"tool.edit".into());
+    window.key(Key::Enter);
+    window.key(Key::Tab);
+    // From the pages to what is around them, and round to the tools.
+    let mut order = Vec::new();
+    while window.view.focus() != Some(&BOARD.into()) {
+        let id = window.view.focus().unwrap().as_str().to_owned();
+        assert!(!order.contains(&id), "{order:?}");
+        order.push(id);
+        window.key(Key::Tab);
+    }
+    let wanted = [
+        "editor.zoom-out",
+        "editor.zoom",
+        "editor.zoom-in",
+        "destination.choose",
+        "back",
+        "editor.tool.select",
+        "editor.shapes",
+        "desk.menu",
+    ];
+    assert_eq!(order[..wanted.len()], wanted, "{order:?}");
+
+    window.view.set_focus(&"editor.shapes".into());
+    window.key(Key::Enter);
+    window.pick("Ellipse");
+    assert_eq!(window.view.focus(), Some(&BOARD.into()), "where it is used");
+    window.press("property.do.Insert");
+    let &[id] = window.editor().selected() else {
+        panic!("it is selected");
+    };
+    let before = window.box_of(id);
+    assert!(window.on_board(editor::Key::Right, NONE));
+    assert!(window.on_board(editor::Key::Down, SHIFT));
+    let after = window.box_of(id);
+    assert_eq!((after[0] - before[0], after[1] - before[1]), (1, 10));
+    assert!(window.on_board(editor::Key::Character('d'), CTRL));
+    assert_eq!(window.objects().len(), 2);
+
+    // Tab goes over what was added, and then out.
+    assert!(window.on_board(editor::Key::Escape, NONE));
+    assert!(window.on_board(editor::Key::Tab, NONE));
+    let first = window.view.told_focus().unwrap().clone();
+    assert!(first.as_str().starts_with("editor.object."));
+    assert!(window.on_board(editor::Key::Tab, NONE));
+    assert_ne!(window.view.told_focus(), Some(&first));
+    assert!(!window.on_board(editor::Key::Tab, NONE), "for the window");
+    assert!(window.on_board(editor::Key::Tab, SHIFT));
+    assert!(window.on_board(editor::Key::Delete, NONE));
+    assert_eq!(window.objects().len(), 1);
+}
+
+#[test]
+fn a_screen_reader_finds_what_was_added_and_goes_to_it() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let object: Id = format!("editor.object.{}", id.0).into();
+    let element = window.element(object.as_str()).unwrap();
+    assert_eq!(element.name(), "Rectangle, page 1");
+    assert_eq!(element.is_selected(), Some(true));
+    assert_eq!(window.view.parent(&object), Some("editor.page.1".into()));
+    assert_eq!(window.view.place_in_group(&object), Some((0, 1)));
+    let place = window.view.item(&object).unwrap().rect;
+    let corner = window.home.on_page(100.0, 100.0);
+    assert!((place.x - corner.x).abs() < 2.0 && (place.y - corner.y).abs() < 2.0);
+    // The keyboard is on it, for who listens.
+    assert_eq!(window.view.told_focus(), Some(&object));
+
+    window.on_board(editor::Key::Escape, NONE);
+    assert_eq!(window.view.told_focus(), Some(&BOARD.into()));
+    window.view.set_focus(&"desk.menu".into());
+    window.settle();
+    window.view.take_changes();
+    assert!(window.view.set_focus(&object));
+    window.settle();
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+    assert_eq!(window.editor().selected(), [id]);
+    let changes = window.view.take_changes();
+    assert!(
+        changes.contains(&Change::Focus(Some(object))),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn the_wheel_scrolls_and_with_ctrl_it_zooms() {
+    let mut window = editing(1000.0);
+    let at = window.home.on_page(300.0, 100.0);
+    assert_eq!(window.name("editor.page"), "Page 1 of 3");
+    let start = window.editor().view().scroll().y;
+    assert!(window.view.wheel_on_board(at, 0.0, 120.0, NONE));
+    window.settle();
+    assert_eq!(window.editor().view().scroll().y - start, 120.0);
+    let before = window.editor().view().zoom();
+    assert!(window.view.wheel_on_board(at, 0.0, -60.0, CTRL));
+    window.settle();
+    assert!(window.editor().view().zoom() > before);
+    assert_eq!(
+        window.name("editor.zoom"),
+        window.editor().zoom_words(),
+        "what is written follows"
+    );
+    // Not over the panel.
+    let beside = window.middle("destination.choose");
+    assert!(!window.view.wheel_on_board(beside, 0.0, 120.0, NONE));
+}
+
+#[test]
+fn the_bars_of_the_pages_are_dragged() {
+    let mut window = editing(1000.0);
+    let bars = window.view.board_bars();
+    let [(crate::ui::view::Along::Down, bar, _)] = bars[..] else {
+        panic!("only down: {bars:?}");
+    };
+    let from = bar.thumb.center();
+    window.drag(from, point(from.x, bar.track.bottom() + 50.0));
+    let (now, range, _) = window.view.board_scroll(crate::ui::view::Along::Down);
+    assert!((now - range).abs() < 1.0, "{now} of {range}");
+    assert_eq!(window.name("editor.page"), "Page 3 of 3");
+    let above = window.view.board_bars()[0].1.track;
+    window.click(point(above.x + 4.0, above.y + 4.0), false);
+    let (after, ..) = window.view.board_scroll(crate::ui::view::Along::Down);
+    assert!(after < now);
+    assert!(window.editor().is_empty(), "nothing was pressed on a page");
+}
+
+#[test]
+fn a_small_page_shows_the_large_one() {
+    let mut window = editing(1000.0);
+    let grid: Id = SHEETS.into();
+    let last = Id::of_cell(&grid, 2);
+    let at = window.view.item(&last).unwrap().visible().center();
+    window.view.pointer_down(at, NONE);
+    window.view.pointer_up(at, NONE);
+    window.settle();
+    assert_eq!(window.name("editor.page"), "Page 3 of 3");
+    assert_eq!(window.view.chosen_ids(&grid), [last]);
+    // And the other way round.
+    window.edit(|editor| editor.go_to(PageKey(0)));
+    assert_eq!(window.view.chosen_ids(&grid), [Id::of_cell(&grid, 0)]);
+    // What is added is on the small page too.
+    window.add_rectangle();
+    let first = window.view.element(&Id::of_cell(&grid, 0)).unwrap();
+    assert!(first.as_sheet().unwrap().marks.is_some());
+}
+
+impl Window {
+    fn edit(&mut self, work: impl FnOnce(&mut editor::Editor)) {
+        self.home.desk.edit(work);
+        self.settle();
+    }
+}
+
+#[test]
+fn a_page_is_reached_by_its_number() {
+    let mut window = Window::sized(&["12 a.pdf"], size(1000.0, 700.0), 1.0, Lang::En);
+    window.press("tool.edit");
+    window.press("editor.page");
+    assert_eq!(window.view.focus(), Some(&"editor.page-number".into()));
+    window.write("editor.page-number", "9");
+    window.does(Event::Submitted("editor.page-number".into()));
+    assert_eq!(window.name("editor.page"), "Page 9 of 12");
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+    // What is not a page changes nothing, and Escape neither.
+    for (typed, ends) in [("40", true), ("2", false)] {
+        window.press("editor.page");
+        window.write("editor.page-number", typed);
+        if ends {
+            window.does(Event::Submitted("editor.page-number".into()));
+        } else {
+            window.pressing(ShortcutKey::Escape, NONE);
+        }
+        assert_eq!(window.name("editor.page"), "Page 9 of 12", "{typed}");
+    }
+}
+
+#[test]
+fn a_number_is_used_with_enter_and_when_the_field_is_left() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let width = |window: &Window| {
+        let object = window.editor().object(id).unwrap();
+        match &object.content {
+            Added::Shape(shape) => shape.stroke.expect("a border").width,
+            other => panic!("{other:?}"),
+        }
+    };
+    window.write("property.width", "7,5 pt");
+    assert_ne!(width(&window), 7.5, "not while it is being written");
+    window.does(Event::Submitted("property.width".into()));
+    assert_eq!(width(&window), 7.5);
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+
+    window.write("property.width", "3");
+    window.key(Key::Tab);
+    assert_eq!(width(&window), 3.0);
+    window.write("property.width", "much");
+    window.key(Key::Tab);
+    assert_eq!(width(&window), 3.0, "what is not a number changes nothing");
+    let Content::Edit { text, .. } = window.element("property.width").unwrap().content() else {
+        panic!("a field");
+    };
+    assert_eq!(text, "3 pt");
+
+    // A click on the pages leaves the field before it does anything else.
+    window.write("property.width", "4");
+    window.click_page_at(400.0, 600.0);
+    assert_eq!(width(&window), 4.0);
+
+    window.click_page_at(130.0, 100.0);
+    window.does(Event::Stepped("property.width".into(), true));
+    assert_eq!(width(&window), 4.5);
+    window.press("property.width.usual");
+    window.pick("12 pt");
+    assert_eq!(width(&window), 12.0);
+    assert!(window.is_said("12 pt"));
+}
+
+#[test]
+fn a_colour_is_chosen_and_the_keyboard_stays_with_the_pages() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let fill = |window: &Window| match &window.editor().object(id).unwrap().content {
+        Added::Shape(shape) => shape.fill,
+        other => panic!("{other:?}"),
+    };
+    let red = window
+        .view
+        .items()
+        .iter()
+        .filter_map(|item| item.element())
+        .find(|element| {
+            element.name() == "Red" && element.id().as_str().starts_with("property.fill")
+        })
+        .unwrap()
+        .id()
+        .clone();
+    window.view.show_element(&red);
+    let at = window.middle(red.as_str());
+    window.click(at, false);
+    assert_eq!(fill(&window), Some(pdfapp_page::Color(0xd6, 0x2b, 0x2b)));
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+
+    window.press("property.fill.other");
+    let asked = window
+        .tasks
+        .iter()
+        .any(|task| matches!(task, Task::ChooseColor(Some(color)) if color.red == 0xd6));
+    assert!(asked);
+    window.does(Event::ColorChosen(crate::ui::Color {
+        red: 1,
+        green: 2,
+        blue: 3,
+    }));
+    assert_eq!(fill(&window), Some(pdfapp_page::Color(1, 2, 3)));
+    // It is none of the usual ones, and it is seen on the button.
+    let button = window.element("property.fill.other").unwrap();
+    assert!(button.as_button().unwrap().sample.is_some());
+}
+
+#[test]
+fn the_menus_do_what_they_say() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let at = window.home.on_page(130.0, 100.0);
+    window.view.menu_at(at);
+    window.settle();
+    window.pick("Copy");
+    window.pressing(ShortcutKey::Letter('V'), CTRL);
+    assert_eq!(window.objects().len(), 2);
+    // The key of the menus is about what is selected.
+    window.does(Event::MenuAsked(
+        Some(BOARD.into()),
+        MenuPlace::At(BOARD.into()),
+    ));
+    let is_at_point =
+        |task: &Task| matches!(task, Task::Menu(_, MenuPlace::Point(at)) if at.x > 0.0);
+    assert!(window.tasks.iter().any(is_at_point));
+    window.pick("Delete");
+    assert_eq!(window.objects().len(), 1);
+    window.press("desk.menu");
+    window.pick(text("app.editor.command.fit-page"));
+    assert_eq!(window.editor().view().fit(), Some(Fit::Page));
+    window.press("editor.zoom");
+    window.pick("150%");
+    assert_eq!(window.name("editor.zoom"), "150%");
+    let _ = id;
+}
+
+#[test]
+fn what_was_added_is_saved_and_the_results_go_away() {
+    let mut window = editing(1000.0);
+    assert!(!window.element("start").unwrap().is_enabled());
+    window.pressing(ShortcutKey::Letter('S'), CTRL);
+    assert!(window.engine.job.lock().unwrap().is_none());
+    window.add_rectangle();
+    window.pressing(ShortcutKey::Letter('S'), CTRL);
+    assert!(window.has("progress") && window.has("stop") && window.has(BOARD));
+    assert_eq!(
+        window.engine.job.lock().unwrap().as_ref().unwrap().0.tool,
+        ToolId::Edit
+    );
+    window.finish_job();
+    assert!(window.has(BOARD));
+    assert_eq!(window.name("result.title"), "Done");
+    assert_eq!(window.home.title(), format!("a.pdf - {APP_NAME}"));
+    window.press("result.show");
+    let shows = |task: &Task| matches!(task, Task::ShowInFolder(files) if files.len() == 1);
+    assert!(window.tasks.iter().any(shows));
+    assert!(
+        window.element("start").unwrap().is_enabled(),
+        "another file"
+    );
+    window.press("result.close");
+    assert!(!window.has("result.title") && window.has(BOARD));
+    // From beside the results the way back is one.
+    window.press("start");
+    window.finish_job();
+    window.press("back");
+    assert!(window.has("search"));
+}
+
+#[test]
+fn closing_asks_once_and_does_what_is_answered() {
+    let closes = |window: &Window| window.tasks.contains(&Task::Leave);
+    let close = |window: &mut Window| {
+        assert!(!App::close(&mut window.home));
+        window.settle();
+    };
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    close(&mut window);
+    assert!(window.has("dialog") && !closes(&window));
+    assert_eq!(window.view.focus(), Some(&"dialog.save".into()));
+    window.pressing(ShortcutKey::Escape, NONE);
+    assert!(!window.has("dialog") && !closes(&window));
+    assert!(window.home.takes_files());
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+
+    close(&mut window);
+    window.press("dialog.save");
+    assert!(!window.has("dialog") && window.has("progress"));
+    window.finish_job();
+    assert!(closes(&window));
+
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    let Ending::Busy(why) = window.home.ending() else {
+        panic!("it would be lost");
+    };
+    assert!(why.contains("a.pdf"), "{why}");
+    window.settle();
+    window.press("dialog.discard");
+    assert!(closes(&window));
+
+    // When Windows closes everything nobody can answer.
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    assert!(window.home.stop_now());
+}
+
+#[test]
+fn with_little_room_the_panel_and_the_small_pages_come_when_asked() {
+    let mut window = editing(880.0);
+    assert!(!window.has("panel") && window.has(SHEETS));
+    let before = window.view.board_place().unwrap();
+    window.press("editor.show-panel");
+    assert!(window.has("panel"));
+    assert_eq!(
+        window.view.board_place().unwrap(),
+        before,
+        "it is over the pages"
+    );
+    // Under it there is no page to press.
+    let at = window.middle("destination.choose");
+    assert!(!window.view.wheel_on_board(at, 0.0, 10.0, NONE));
+    window.pressing(ShortcutKey::Escape, NONE);
+    assert!(!window.has("panel"));
+
+    let mut window = Window::sized(&["a.pdf"], size(720.0, 540.0), 1.5, Lang::It);
+    window.press("tool.edit");
+    assert!(!window.has(SHEETS));
+    window.press("editor.show-sheets");
+    assert!(window.has(SHEETS) && !window.has("panel"));
+    window.press("editor.show-panel");
+    assert!(!window.has(SHEETS) && window.has("panel"));
+}
+
+#[test]
+fn a_page_that_cannot_be_drawn_says_it_and_can_be_tried_again() {
+    let mut window = Window::new(&["a.pdf"]);
+    window.engine.cannot_draw.lock().unwrap().push(0);
+    window.press("tool.edit");
+    assert!(window.name("editor.failed.1").contains("cannot be shown"));
+    window.engine.cannot_draw.lock().unwrap().clear();
+    let at = window.middle("editor.again.0");
+    window.click(at, false);
+    assert!(!window.has("editor.failed.1"));
+}
+
+#[test]
+fn a_document_that_changes_on_the_disk_is_told_and_accepted() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    std::fs::write(window.folder.path().join("a.pdf"), "count:5").unwrap();
+    window.does(Event::CameToFront);
+    window.settle();
+    assert!(window.name("editor.outdated").contains("has changed"));
+    assert!(!window.element("start").unwrap().is_enabled());
+    window.press("editor.accept");
+    window.settle();
+    assert!(!window.has("editor.outdated"));
+    assert_eq!(window.name("editor.page"), "Page 1 of 5");
+    assert_eq!(window.objects().len(), 1);
+}
+
+#[test]
+fn only_the_tools_that_are_ready_are_offered() {
+    let window = editing(1000.0);
+    let has = |tool: Tool| {
+        let word = format!("editor.tool.{}", format!("{tool:?}").to_lowercase());
+        window.has(&word)
+    };
+    assert!(has(Tool::Select));
+    assert!(!has(Tool::Signature) && !has(Tool::Text));
+    assert!(window.editor().can(Edit::ZoomIn));
+    let _ = place;
+}
+
+#[test]
+fn one_finger_draws_two_move_the_pages_and_a_still_one_opens_the_menu() {
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    let (from, to) = (
+        window.home.on_page(100.0, 100.0),
+        window.home.on_page(200.0, 150.0),
+    );
+    assert!(window.view.finger_down(7, from, NONE, false));
+    window.settle();
+    assert!(window.view.finger_moved(7, to, NONE));
+    window.settle();
+    assert!(!window.view.is_finger_still());
+    assert!(window.view.finger_up(7, to, NONE));
+    window.settle();
+    assert_eq!(window.objects().len(), 1);
+
+    // The second finger gives up what the first was doing.
+    let id = window.editor().selected()[0];
+    let before = window.box_of(id);
+    let start = window.editor().view().scroll();
+    let zoom = window.editor().view().zoom();
+    let (one, other) = (
+        window.home.on_page(130.0, 100.0),
+        window.home.on_page(330.0, 100.0),
+    );
+    let down = |at: Point, by: f32| point(at.x, at.y + by);
+    window.view.finger_down(1, one, NONE, false);
+    window.view.finger_moved(1, down(one, 30.0), NONE);
+    window.view.finger_moved(1, one, NONE);
+    window.view.finger_down(2, other, NONE, false);
+    window.settle();
+    for by in [-20.0, -40.0] {
+        window.view.finger_moved(1, down(one, by), NONE);
+        window.view.finger_moved(2, down(other, by), NONE);
+    }
+    window.settle();
+    assert_eq!(window.box_of(id), before);
+    let now = window.editor().view().scroll();
+    assert!((now.y - start.y - 40.0).abs() < 2.0, "{start:?} {now:?}");
+    let far = point(other.x + 200.0, other.y - 40.0);
+    window.view.finger_moved(2, far, NONE);
+    window.settle();
+    assert!((window.editor().view().zoom() / zoom - 2.0).abs() < 0.4);
+    window.view.finger_up(1, one, NONE);
+    window.view.finger_moved(2, other, NONE);
+    window.view.finger_up(2, other, NONE);
+    window.settle();
+    assert_eq!(window.box_of(id), before);
+
+    let at = window.view.board_place().unwrap().center();
+    window.view.finger_down(3, at, NONE, false);
+    window.settle();
+    assert!(window.view.is_finger_still());
+    window.view.finger_stays();
+    window.settle();
+    assert!(!window.menu().is_empty());
+    window.view.finger_up(3, at, NONE);
+    window.settle();
+    assert!(!window.editor().is_dragging());
+    // Beside the pages a finger is a mouse.
+    let beside = window.middle("destination.choose");
+    assert!(!window.view.finger_down(4, beside, NONE, false));
+}
+
+#[test]
+fn the_bar_writes_the_names_when_there_is_room() {
+    let is_named = |width: f32, scale: f32| {
+        let size = size(width, 700.0);
+        let mut window = Window::sized(&["a.pdf"], size, scale, Lang::It);
+        window.press("tool.edit");
+        let tool = window.element("editor.tool.select").unwrap();
+        tool.as_button().unwrap().is_named
+    };
+    assert!(is_named(1000.0, 1.0));
+    assert!(!is_named(480.0, 1.0));
+}
+
+#[test]
+fn a_document_opens_at_its_top() {
+    for width in [1000.0, 1400.0, 880.0] {
+        assert_eq!(editing(width).editor().view().scroll().y, 0.0, "{width}");
+    }
+}

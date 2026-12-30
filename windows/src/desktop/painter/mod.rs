@@ -1,8 +1,10 @@
 //! Draws the elements with Direct2D and DirectWrite, which also say how large a text is.
 
+mod board;
 mod canvas;
 mod cells;
 mod controls;
+mod drawings;
 mod pages;
 mod pictures;
 mod shapes;
@@ -14,8 +16,8 @@ use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
-    ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
+    D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -32,6 +34,7 @@ use crate::ui::palette::rgb;
 use crate::ui::recent::Recent;
 use crate::ui::{Color, Measure, Palette, Rect, Size, TextStyle, View, rect, size};
 use canvas::Canvas;
+use drawings::Drawings;
 use pictures::{Pictures, Shadow};
 use shapes::Shapes;
 
@@ -126,6 +129,7 @@ pub struct Painter {
     layouts: Recent<LayoutKey, IDWriteTextLayout>,
     sizes: Recent<LayoutKey, Size>,
     shapes: Shapes,
+    drawings: Drawings,
     device: Option<Device>,
     /// Pretends that the device was lost at the next drawing.
     #[cfg(debug_assertions)]
@@ -165,6 +169,7 @@ impl Painter {
         let mut painter = Painter {
             fonts: Fonts::find(&texts)?,
             shapes: Shapes::new(&factory)?,
+            drawings: Drawings::default(),
             factory,
             texts,
             metrics: Metrics::default(),
@@ -280,19 +285,23 @@ impl Painter {
         self.device = None;
     }
 
-    fn device(&mut self, window: HWND, pixels: D2D_SIZE_U, scale: f32) -> Result<()> {
+    /// Returns whether nothing is drawn on it yet.
+    fn device(&mut self, window: HWND, pixels: D2D_SIZE_U, scale: f32) -> Result<bool> {
+        let mut is_new = self.device.is_none();
         // SAFETY: calls to Direct2D for a window that exists.
         unsafe {
             if let Some(device) = &self.device {
                 if device.target.GetPixelSize() != pixels {
                     device.target.Resize(&pixels)?;
+                    is_new = true;
                 }
             } else {
                 let properties = D2D1_RENDER_TARGET_PROPERTIES::default();
                 let of_window = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                     hwnd: window,
                     pixelSize: pixels,
-                    ..Default::default()
+                    // To draw only what changes.
+                    presentOptions: D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS,
                 };
                 let target = self
                     .factory
@@ -309,45 +318,69 @@ impl Painter {
                 device.target.SetDpi(96.0 * scale, 96.0 * scale);
             }
         }
-        Ok(())
+        Ok(is_new)
     }
 
-    /// Draws the window, and says how long it took. A lost device is made again at once, one time.
-    pub fn paint(&mut self, window: HWND, pixels: Size, scene: &Scene) -> Result<Times> {
-        let first = self.try_to_paint(window, pixels, scene);
+    /// Draws some parts of the window, or all of it when there are none, and says how long it took. A lost device is made again at once, one time.
+    pub fn paint(
+        &mut self,
+        window: HWND,
+        pixels: Size,
+        scene: &Scene,
+        parts: &[Rect],
+    ) -> Result<Times> {
+        let first = self.try_to_paint(window, pixels, scene, parts);
         match first {
             Err(error) if error.code() == D2DERR_RECREATE_TARGET => {
                 self.release();
-                self.try_to_paint(window, pixels, scene)
+                self.try_to_paint(window, pixels, scene, parts)
             }
             other => other,
         }
         .inspect_err(|_| self.release())
     }
 
-    fn try_to_paint(&mut self, window: HWND, pixels: Size, scene: &Scene) -> Result<Times> {
+    fn try_to_paint(
+        &mut self,
+        window: HWND,
+        pixels: Size,
+        scene: &Scene,
+        parts: &[Rect],
+    ) -> Result<Times> {
         let start = Instant::now();
+        let whole = rect(
+            0.0,
+            0.0,
+            pixels.width / scene.scale,
+            pixels.height / scene.scale,
+        );
         let pixels = D2D_SIZE_U {
             width: pixels.width as u32,
             height: pixels.height as u32,
         };
-        self.device(window, pixels, scene.scale)?;
+        let is_new = self.device(window, pixels, scene.scale)?;
+        let parts = if is_new || parts.is_empty() {
+            &[whole]
+        } else {
+            parts
+        };
         let device = self.device.as_ref().expect("just made");
         let (target, brush) = (device.target.clone(), device.brush.clone());
         // SAFETY: calls to Direct2D between BeginDraw and EndDraw, which is always reached.
         unsafe {
             target.BeginDraw();
             target.SetTransform(&Matrix3x2::identity());
-            target.Clear(Some(&color(scene.palette.desk)));
         }
         let mut canvas = Canvas::new(self, target, brush, scene);
-        let drawn = canvas.draw();
+        canvas.keep_board();
+        let drawn = parts.iter().try_for_each(|part| canvas.draw_part(*part));
         let asked = Instant::now();
         // SAFETY: as above.
         let ended = unsafe { canvas.target.EndDraw(None, None) };
         if let Some(device) = &mut self.device {
             device.pictures.forget_old();
         }
+        self.drawings.forget_old();
         #[cfg(debug_assertions)]
         if std::mem::take(&mut self.lose_device) {
             return Err(D2DERR_RECREATE_TARGET.into());

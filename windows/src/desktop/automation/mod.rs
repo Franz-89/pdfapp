@@ -182,7 +182,7 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
         let Some(shell) = self.shell.upgrade() else {
             return gone();
         };
-        match shell.view().focus() {
+        match shell.view().told_focus() {
             Some(id) => Ok(fragment(&self.shell, id)),
             None => nothing(),
         }

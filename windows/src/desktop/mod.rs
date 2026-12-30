@@ -5,6 +5,7 @@
 //! So nothing stays borrowed during a call that can send messages.
 
 mod automation;
+mod board;
 mod choose;
 mod drawing;
 mod drop;
@@ -24,6 +25,7 @@ mod tasks;
 mod text_size;
 mod tips;
 mod told;
+mod touch;
 #[cfg(debug_assertions)]
 mod trace;
 
@@ -103,6 +105,10 @@ const TIMER_TELL: usize = 6;
 const TIMER_TIP: usize = 7;
 /// The next thing to do, while the program measures itself.
 const TIMER_MEASURE: usize = 8;
+/// Until what is on the board has been still for a moment: then the rest follows it.
+const TIMER_FOLLOW: usize = 9;
+/// Until a finger has stayed still for long enough.
+const TIMER_FINGER: usize = 10;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -370,7 +376,7 @@ impl Shell {
         for event in events {
             self.give(event);
         }
-        self.rebuild();
+        self.follow();
     }
 
     /// Gives something to the app that does not come from the view.
@@ -387,6 +393,7 @@ impl Shell {
     }
 
     fn rebuild(&self) {
+        self.set_timer(TIMER_FOLLOW, None);
         // Who listens hears where the keyboard is at the end, and then what has happened.
         let is_inside = self.is_rebuilding.replace(true);
         self.show();
@@ -428,6 +435,7 @@ impl Shell {
             let mut view = self.view.borrow_mut();
             let mut show = |app: &dyn App| {
                 painter.start_round();
+                view.set_scale(self.scale());
                 view.show(app, room.size, &mut *painter);
                 view.in_sight(self.scale())
             };
@@ -438,6 +446,13 @@ impl Shell {
             if has_news {
                 show(&**app);
             }
+            // Where it is depends on the rest, and what is on it on where it is.
+            let place = view.board_place();
+            if place.is_some_and(|place| app.fit_board(place, self.scale())) {
+                painter.start_round();
+                view.show(&**app, room.size, &mut *painter);
+            }
+            view.see(app.board());
         }
         let title = self.app.borrow().title();
         if *self.title.borrow() != title {
@@ -469,9 +484,7 @@ impl Shell {
         self.arrange_natives();
         self.place_keyboard();
         self.announce();
-        if self.view.borrow_mut().take_redraw() {
-            self.redraw();
-        }
+        self.draw_what_changed();
         if self.view.borrow_mut().take_jump() {
             // SAFETY: only reads.
             let moment = unsafe { GetDoubleClickTime() };
@@ -505,8 +518,12 @@ impl Shell {
     /// Near an edge a grid scrolls also when the pointer does not move.
     fn keep_dragging(&self) {
         let is_dragging = self.view.borrow().is_dragging();
-        if is_dragging != self.is_drag_timed.replace(is_dragging) {
-            self.set_timer(TIMER_DRAG, is_dragging.then_some(30));
+        // On a board something can always be just out of sight.
+        let is_on_board = self.view.borrow().is_on_board();
+        let is_timed = is_dragging || is_on_board;
+        if is_timed != self.is_drag_timed.replace(is_timed) {
+            let pause = if is_on_board { 16 } else { 30 };
+            self.set_timer(TIMER_DRAG, is_timed.then_some(pause));
         }
     }
 

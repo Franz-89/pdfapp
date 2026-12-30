@@ -1,0 +1,439 @@
+//! The document that is being edited, in the place of everything else in the window.
+//!
+//! What can be done, with which words and keys, is said by [`pdfapp_desk::editor`]. Here it gets its
+//! place and its look, and what the person does goes back to it. The parts:
+//!
+//! - `view`: the window, and the pages with what is on them;
+//! - `bar`: the tools above, and what is told of the job;
+//! - `panel`: the properties of what is selected;
+//! - `sheets`: the small pages on the left.
+
+mod bar;
+mod panel;
+mod sheets;
+mod view;
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::time::Duration;
+
+use pdfapp_desk::editor::{
+    Answer, Clip, Command, Cursor, Editor, Entry, Event as Told, Item, Key, Tool,
+};
+use pdfapp_desk::{Changes, FileId, Stage};
+use pdfapp_page::{ObjectId, PageKey, Point as At};
+
+use super::Home;
+use super::menus::MenuAction;
+use crate::ui::board::{Images, on_board, screen};
+use crate::ui::view::modifiers;
+use crate::ui::{
+    Hand, Held, Id, Keys, MenuItem, MenuPlace, Point, Rect, Seen, Shortcut, ShortcutKey, Task,
+    point,
+};
+
+pub use panel::property_of;
+pub use sheets::SHEETS;
+
+/// The large pages.
+pub const BOARD: &str = "editor.board";
+/// Before the number of something added.
+const OBJECT: &str = "editor.object.";
+
+/// How long a passing message of the editor stays.
+const MESSAGE: Duration = Duration::from_secs(6);
+
+/// Those that this window can use.
+const TOOLS: [Tool; 5] = [
+    Tool::Select,
+    Tool::Rectangle,
+    Tool::Ellipse,
+    Tool::Line,
+    Tool::Arrow,
+];
+
+/// What the window remembers of the document that is being edited.
+#[derive(Default)]
+pub struct Editing {
+    /// Which document. `None` when there is none.
+    file: Option<FileId>,
+    /// Where the pages are in the window.
+    place: Rect,
+    scale: f32,
+    /// What has just happened has only changed the pages.
+    has_only_board_news: bool,
+    sheets: Rc<Keys>,
+    /// The page in sight, as the small pages show it.
+    current: Rc<BTreeSet<u32>>,
+    /// The small page that was chosen, and which one was in sight then: they are not the same at the
+    /// end of a document, where a page cannot come to the middle.
+    chosen: Option<(u32, u32)>,
+    /// The longest side of a small page, in pixels.
+    pixels: f64,
+    /// What is being written in a field of the panel, and not yet used.
+    typed: Option<(String, String)>,
+    /// The same for the number of the page.
+    typed_page: Option<String>,
+    copied: Option<Clip>,
+    /// For what a colour is being chosen in the dialog of Windows.
+    colors: Option<pdfapp_desk::editor::Property>,
+    /// Where there is little room, the person has asked for them.
+    shows_panel: bool,
+    shows_sheets: bool,
+}
+
+pub fn id_of(object: ObjectId) -> Id {
+    format!("{OBJECT}{}", object.0).into()
+}
+
+fn object_of(id: &Id) -> Option<ObjectId> {
+    let number = id.as_str().strip_prefix(OBJECT)?;
+    number.parse().ok().map(ObjectId)
+}
+
+impl Home {
+    pub(super) fn is_editing(&self) -> bool {
+        self.desk.editor().is_some()
+    }
+
+    /// Does something with the document, when it is there.
+    fn edit<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> Option<T> {
+        self.desk.edit(work)
+    }
+
+    // What the window asks.
+
+    pub(super) fn fit_editor(&mut self, place: Rect, scale: f32) -> bool {
+        (self.editing.place, self.editing.scale) = (place, scale);
+        let screen = screen(place, scale);
+        let is_same = |editor: &Editor| editor.view().screen() == screen;
+        if place.is_empty() || self.desk.editor().is_none_or(is_same) {
+            return false;
+        }
+        self.edit(|editor| editor.set_screen(screen));
+        true
+    }
+
+    pub(super) fn seen(&self) -> Option<Seen> {
+        let editor = self.desk.editor()?;
+        let view = editor.view();
+        let (content, scroll) = (view.content(), view.scroll());
+        let frame = editor.frame();
+        let marks = frame.pages.iter().flat_map(|page| &page.marks);
+        Some(Seen {
+            images: Images::of(editor, marks),
+            frame,
+            content: (content.width as f32, content.height as f32),
+            scroll: (scroll.x as f32, scroll.y as f32),
+        })
+    }
+
+    pub(super) fn cursor_on_board(&self, at: Point) -> Cursor {
+        let at = on_board(at, self.editing.place);
+        let editor = self.desk.editor();
+        editor.map_or(Cursor::Arrow, |editor| editor.cursor(at))
+    }
+
+    pub(super) fn has_only_board_news(&mut self) -> bool {
+        std::mem::take(&mut self.editing.has_only_board_news)
+    }
+
+    // What has happened.
+
+    /// After every change on the desk. `is_passing` when what the person does goes on.
+    pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
+        let file = self.desk.editor().map(Editor::file);
+        if self.editing.file != file {
+            // A colour or a copy can be for the next document too.
+            let copied = self.editing.copied.take();
+            self.editing = Editing {
+                file,
+                copied,
+                ..Editing::default()
+            };
+            if let Some(editor) = self.desk.editor() {
+                let count = editor.page_count() as u32;
+                self.editing.sheets = Keys::new((0..count).collect());
+                self.tasks.push(Task::StartAgain(SHEETS.into()));
+                if std::mem::take(&mut self.awaits_pages) {
+                    self.tasks.push(Task::Enter);
+                }
+            }
+        }
+        if !changes.contains(Changes::EDITOR) || file.is_none() {
+            return;
+        }
+        for told in self.edit(Editor::take_events).unwrap_or_default() {
+            match told {
+                Told::Say(words) => self.tasks.push(Task::Say(words)),
+                Told::Tell(words) => self.say_for(words, MESSAGE),
+                // Of the tools that are not here yet.
+                Told::ChooseImages | Told::MakeSignature => {}
+            }
+        }
+        self.follow_the_page();
+        let is_only_board = changes == Changes::EDITOR;
+        self.editing.has_only_board_news = is_passing && is_only_board && self.tasks.is_empty();
+    }
+
+    /// The small pages show which one is in sight.
+    fn follow_the_page(&mut self) {
+        let Some(editor) = self.desk.editor() else {
+            return;
+        };
+        let count = editor.page_count();
+        let in_sight = editor.view().current_page().0;
+        let chosen = self.editing.chosen.filter(|(_, then)| *then == in_sight);
+        let current = chosen.map_or(in_sight, |(page, _)| page);
+        self.editing.chosen = chosen;
+        if self.editing.sheets.len() != count {
+            self.editing.sheets = Keys::new((0..count as u32).collect());
+        }
+        if !self.editing.current.contains(&current) {
+            self.editing.current = Rc::new([current].into());
+            let sheet = Id::of_cell(&SHEETS.into(), current);
+            self.tasks.push(Task::Show(sheet));
+        }
+    }
+
+    // What the person does.
+
+    pub(super) fn hand(&mut self, hand: Hand) {
+        if let Hand::Menu(at) = hand {
+            return self.board_menu(Some(at));
+        }
+        self.edit(|editor| match hand {
+            Hand::Press(pointer) => editor.press(pointer),
+            Hand::Move(pointer) => editor.moved(pointer),
+            Hand::Release(pointer) => editor.release(pointer),
+            Hand::GiveUp => editor.give_up(),
+            Hand::Wheel { x, y, at, held } => editor.wheel(x, y, at, modifiers(held)),
+            Hand::Pinch { factor, at, x, y } => {
+                editor.zoom_by(factor, at);
+                editor.scroll_by(x, y);
+            }
+            Hand::ScrollTo(x, y) => editor.scroll_to(x, y),
+            Hand::Wait => {
+                let by = editor.drag_scroll();
+                editor.scroll_by(by.x, by.y);
+            }
+            Hand::Menu(_) => {}
+        });
+    }
+
+    /// Returns whether the key did something.
+    pub(super) fn key_on_board(&mut self, key: Key, held: Held) -> bool {
+        let answer = self.edit(|editor| editor.key(key, modifiers(held)));
+        let answer = answer.unwrap_or(Answer::Ignored);
+        self.answer(answer);
+        answer.is_for_us()
+    }
+
+    pub(super) fn command_on_board(&mut self, command: Command) {
+        let answer = self.edit(|editor| editor.run(command));
+        self.answer(answer.unwrap_or(Answer::Ignored));
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Ignored | Answer::Done => {}
+            Answer::Copy | Answer::Cut => {
+                if let Some(clip) = self.edit(Editor::copy).flatten() {
+                    self.editing.copied = Some(clip);
+                    if answer == Answer::Cut {
+                        self.edit(Editor::cut);
+                    }
+                }
+            }
+            Answer::Paste => {
+                if let Some(clip) = self.editing.copied.clone() {
+                    self.edit(|editor| editor.paste(&clip, None));
+                }
+            }
+        }
+    }
+
+    /// The keys with Ctrl do the same with the keyboard on a button beside the pages.
+    pub(super) fn key_for_editor(&self, shortcut: Shortcut) -> Option<Key> {
+        let is_ours = self.is_editing()
+            && shortcut.held.ctrl
+            && !shortcut.held.alt
+            && !shortcut.in_field
+            && self.dialog.is_none();
+        let key = match shortcut.key {
+            ShortcutKey::Letter(letter) => Key::Character(letter.to_ascii_lowercase()),
+            ShortcutKey::Plus => Key::Character('+'),
+            ShortcutKey::Minus => Key::Character('-'),
+            _ => return None,
+        };
+        is_ours.then_some(key)
+    }
+
+    pub(super) fn reached(&mut self, id: &Id) {
+        if let Some(object) = object_of(id) {
+            self.edit(|editor| editor.focus(object));
+        }
+    }
+
+    pub(super) fn choose_tool(&mut self, tool: Tool) {
+        self.edit(|editor| editor.choose_tool(tool));
+        // It is on the pages that it is used.
+        self.tasks.push(Task::Focus(BOARD.into()));
+    }
+
+    /// Escape, with the keyboard elsewhere or with nothing to give up on the pages.
+    pub(super) fn escape_editor(&mut self) {
+        let is_typing =
+            self.editing.typed.take().is_some() | self.editing.typed_page.take().is_some();
+        if is_typing {
+            self.tasks.push(Task::Focus(BOARD.into()));
+        } else if self.editing.shows_panel || self.editing.shows_sheets {
+            (self.editing.shows_panel, self.editing.shows_sheets) = (false, false);
+        } else if self.desk.stage() == Stage::Results {
+            self.desk.go_back();
+        } else {
+            self.tasks.push(Task::Focus(BOARD.into()));
+        }
+    }
+
+    // The menus.
+
+    /// Without a point it is the key of the menus.
+    pub(super) fn board_menu(&mut self, at: Option<At>) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(menu) = self.edit(|editor| editor.open_menu(at)) else {
+            return;
+        };
+        self.menu.clear();
+        let items = self.menu_items(menu.entries);
+        let corner = self.editing.place;
+        let at = point(corner.x + menu.at.x as f32, corner.y + menu.at.y as f32);
+        self.tasks.push(Task::Menu(items, MenuPlace::Point(at)));
+    }
+
+    pub(super) fn menu_items(&mut self, entries: Vec<Entry>) -> Vec<MenuItem> {
+        let item = |entry| match entry {
+            Entry::Line => MenuItem::Line,
+            Entry::Item(Item {
+                command,
+                label,
+                shortcut,
+                is_enabled,
+                is_checked,
+            }) => self.item(
+                MenuAction::Edit(command),
+                label,
+                shortcut.map(|shortcut| shortcut.words),
+                is_enabled,
+                is_checked,
+            ),
+        };
+        entries.into_iter().map(item).collect()
+    }
+
+    /// The main menu, while a document is being edited.
+    pub(super) fn editor_menus(&mut self) -> Vec<MenuItem> {
+        let mut menus = self
+            .desk
+            .editor()
+            .map_or_else(Vec::new, Editor::menus)
+            .into_iter();
+        let first = menus.next().map(|menu| self.menu_items(menu.entries));
+        let mut items = first.unwrap_or_default();
+        items.push(MenuItem::Line);
+        for menu in menus {
+            items.push(MenuItem::Menu {
+                name: menu.label,
+                items: self.menu_items(menu.entries),
+            });
+        }
+        items
+    }
+
+    /// A button of the editor was used. False when it is of something else.
+    pub(super) fn editor_pressed(&mut self, id: &str) -> bool {
+        let Some(id) = id.strip_prefix("editor.") else {
+            return self.property_pressed(id);
+        };
+        if let Some(tool) = id.strip_prefix("tool.") {
+            if let Some(tool) = TOOLS.into_iter().find(|one| bar::word_of(*one) == tool) {
+                self.choose_tool(tool);
+            }
+            return true;
+        }
+        match id {
+            "shapes" => self.shapes_menu(),
+            "zoom-out" => self.command_on_board(Command::ZoomOut),
+            "zoom-in" => self.command_on_board(Command::ZoomIn),
+            "zoom" => {
+                let entries = self.desk.editor().map(Editor::zoom_menu);
+                self.menu.clear();
+                let items = self.menu_items(entries.unwrap_or_default());
+                self.tasks
+                    .push(Task::Menu(items, MenuPlace::At("editor.zoom".into())));
+            }
+            "accept" => self.desk.accept_new_document(),
+            "show-panel" => {
+                self.editing.shows_panel = !self.editing.shows_panel;
+                self.editing.shows_sheets = false;
+            }
+            "show-sheets" => {
+                self.editing.shows_sheets = !self.editing.shows_sheets;
+                self.editing.shows_panel = false;
+            }
+            "page" => {
+                self.editing.typed_page = Some(String::new());
+                self.tasks.push(Task::Focus("editor.page-number".into()));
+            }
+            _ => {
+                if let Some(page) = id.strip_prefix("again.").and_then(|page| page.parse().ok()) {
+                    self.edit(|editor| editor.try_page_again(PageKey(page)));
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether what was added can go in a file now. Beside the results it makes another one.
+    pub(super) fn can_save(&self) -> bool {
+        self.is_editing()
+            && match self.desk.stage() {
+                Stage::Results => self.desk.what_is_missing().is_none(),
+                _ => self.desk.can_run(),
+            }
+    }
+
+    /// Back to the tools, also from beside the results.
+    pub(super) fn leave_editor(&mut self) {
+        if self.desk.stage() == Stage::Results {
+            self.desk.go_back();
+        }
+        self.desk.go_back();
+    }
+
+    /// The commands of the editor that have keys, with the keys.
+    pub(super) fn editor_shortcuts(&self) -> Vec<(String, String)> {
+        let menus = self.desk.editor().map_or_else(Vec::new, Editor::menus);
+        let entries = menus.into_iter().flat_map(|menu| menu.entries);
+        let line = |entry| match entry {
+            // What undo is about changes at every turn.
+            Entry::Item(item) => Some((
+                item.label.split(": ").next()?.to_owned(),
+                item.shortcut?.words,
+            )),
+            Entry::Line => None,
+        };
+        entries.filter_map(line).collect()
+    }
+
+    /// For the tests: where a point of the first page is in the window.
+    #[cfg(test)]
+    pub(super) fn on_page(&self, x: f64, y: f64) -> Point {
+        let editor = self.desk.editor().expect("a document is being edited");
+        let at = editor.view().to_window(PageKey(0)).apply(At::new(x, y));
+        let place = self.editing.place;
+        point(place.x + at.x as f32, place.y + at.y as f32)
+    }
+}

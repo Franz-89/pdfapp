@@ -5,6 +5,7 @@
 //!
 //! - `desk`: the documents, or an invitation to bring some;
 //! - `pages`: the pages one by one, in the place of the documents;
+//! - `editor`: a document being edited, in the place of everything else;
 //! - `panel`: the tools, the job in progress, the results;
 //! - `options`: the options of a tool, drawn from the catalogue;
 //! - `dialogs`: what must be answered first;
@@ -14,6 +15,7 @@
 mod commands;
 mod desk;
 mod dialogs;
+mod editor;
 mod menus;
 mod options;
 mod pages;
@@ -28,17 +30,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_core::{APP_NAME, Lang, ToolId, texts};
+use pdfapp_desk::editor::{Cursor, Key};
 use pdfapp_desk::{
-    AdviceKind, Background, Changes, Desk, DeskEvent, FileId, Preferences, PreviewRequest, Service,
-    Stage, Wake, counted, number, preview_pixels,
+    AdviceKind, Background, Changes, Desk, DeskEvent, FileId, LeaveAnswer, Preferences,
+    PreviewRequest, Service, Stage, Wake, counted, number, preview_pixels,
 };
 
 use crate::ui::{
-    App, DropKind, Ending, Event, Id, Keys, Length, MenuPlace, Node, Room, Shortcut, ShortcutKey,
-    Sight, Size, Surface, Sweep, Task, size,
+    App, DropKind, Ending, Event, Held, Id, Keys, Length, MenuPlace, Node, Point, Rect, Room, Seen,
+    Shortcut, ShortcutKey, Sight, Size, Surface, Sweep, Task, size,
 };
 use commands::Command;
 use dialogs::Dialog;
+use editor::{Editing, SHEETS};
 use menus::MenuAction;
 use pages::{PAGES, Pages};
 
@@ -65,6 +69,7 @@ pub struct Home {
     /// How large the previews are.
     pixels: f64,
     pages: Pages,
+    editing: Editing,
     /// The person has chosen a tool and has done nothing since: the pages get the keyboard as
     /// soon as they are known.
     awaits_pages: bool,
@@ -132,6 +137,7 @@ impl Home {
             aspect: 1.25,
             pixels: 256.0,
             pages: Pages::default(),
+            editing: Editing::default(),
             awaits_pages: false,
             keyboard: None,
             dialog: None,
@@ -151,6 +157,7 @@ impl Home {
             found: None,
             is_adding: false,
         };
+        home.desk.offer_editor();
         home.desk.add(files, None);
         home.look();
         home
@@ -172,6 +179,11 @@ impl Home {
 
     /// Takes in what has changed on the desk, after every command and every news.
     fn look(&mut self) -> bool {
+        self.look_after(false)
+    }
+
+    /// `is_passing` when what the person does goes on, such as a movement of the pointer.
+    fn look_after(&mut self, is_passing: bool) -> bool {
         let events = self.desk.take_events();
         let changes = self.desk.take_changes();
         let has_news = !events.is_empty() || !changes.is_empty();
@@ -193,6 +205,7 @@ impl Home {
         if changes.intersects(Changes::FILES | Changes::DETAILS | Changes::OPTIONS) {
             self.aspect = self.tallest();
         }
+        self.take_question();
         self.take_pages(changes);
         if changes.contains(Changes::STAGE) {
             self.enter_stage();
@@ -204,7 +217,21 @@ impl Home {
         }
         self.tell_failure();
         self.tell_adding();
+        self.take_editor(changes, is_passing);
         has_news
+    }
+
+    /// The desk asks before what was added to a document is lost.
+    fn take_question(&mut self) {
+        let is_asked = matches!(self.dialog, Some(Dialog::Leave));
+        if self.desk.leave_question().is_some() {
+            self.dialog = Some(Dialog::Leave);
+        } else if is_asked {
+            self.dialog = None;
+        }
+        // The file could not be made, and the window stays.
+        let is_stopping = self.desk.stage() == Stage::Running;
+        self.is_leaving &= self.can_leave || self.desk.is_leaving() || is_stopping;
     }
 
     fn hear(&mut self, event: DeskEvent) {
@@ -372,8 +399,12 @@ impl Home {
 
     /// A passing message, also for who listens.
     fn say(&mut self, message: String) {
+        self.say_for(message, TOAST);
+    }
+
+    fn say_for(&mut self, message: String, time: Duration) {
         self.tasks.push(Task::Say(message.clone()));
-        self.tasks.push(Task::Wait(TOAST));
+        self.tasks.push(Task::Wait(time));
         self.toast = Some(message);
     }
 
@@ -427,7 +458,10 @@ impl Home {
             self.file_button_pressed(rest);
         } else if self.dialog.is_some() {
             self.dialog_pressed(id);
-        } else if !self.page_button_pressed(id) && !self.option_pressed(id) {
+        } else if !self.editor_pressed(id)
+            && !self.page_button_pressed(id)
+            && !self.option_pressed(id)
+        {
             self.panel_pressed(id);
         }
     }
@@ -438,6 +472,10 @@ impl Home {
             self.tell_found();
         } else if let Some(key) = id.strip_prefix("option.") {
             self.desk.type_option(key, text);
+        } else if id == "editor.page-number" {
+            self.page_typed(text);
+        } else if editor::property_of(id).is_some() {
+            self.property_typed(id, text);
         }
     }
 
@@ -445,6 +483,8 @@ impl Home {
         match id {
             "search" => self.choose_first_tool(),
             "dialog.password" => self.try_password(),
+            "editor.page-number" => self.use_typed_page(false),
+            _ if editor::property_of(id).is_some() => self.use_typed_number(false),
             _ => self.run(Command::Start),
         }
     }
@@ -461,6 +501,8 @@ impl Home {
             // Only the message goes.
         } else if self.desk.stage() == Stage::Running {
             self.run(Command::Stop);
+        } else if self.is_editing() {
+            self.escape_editor();
         } else if !self.desk.search().is_empty() {
             self.desk.search_for("");
             self.forget_found();
@@ -472,10 +514,26 @@ impl Home {
 
 impl App for Home {
     fn title(&self) -> String {
-        APP_NAME.to_owned()
+        let editor = self.desk.editor();
+        let file = editor.and_then(|editor| self.desk.file(editor.file()));
+        match file {
+            Some(file) => {
+                let mark = if self.desk.has_unsaved_edits() {
+                    "*"
+                } else {
+                    ""
+                };
+                format!("{mark}{} - {APP_NAME}", file.name)
+            }
+            None => APP_NAME.to_owned(),
+        }
     }
 
     fn view(&self) -> Node {
+        if let Some(editor) = self.desk.editor() {
+            let window = [self.editor_view(editor)].into_iter();
+            return Node::layers(window.chain(self.dialog_view()).collect());
+        }
         let line = Node::column(Vec::new())
             .on(Surface::Separator)
             .width(Length::Fixed(1.0))
@@ -490,6 +548,8 @@ impl App for Home {
     fn cell(&self, grid: &Id, index: usize) -> Option<Node> {
         if grid.as_str() == PAGES {
             self.page_view(grid, index)
+        } else if grid.as_str() == SHEETS {
+            self.sheet_view(grid, index)
         } else {
             self.file_view(grid, index)
         }
@@ -498,6 +558,9 @@ impl App for Home {
     fn in_sight(&mut self, grid: &Id, sight: &Sight) -> bool {
         if grid.as_str() == PAGES {
             return self.pages_in_sight(sight);
+        }
+        if grid.as_str() == SHEETS {
+            return self.sheets_in_sight(sight);
         }
         let before = preview_pixels(self.pixels);
         self.pixels = sight.pixels;
@@ -523,30 +586,71 @@ impl App for Home {
         self.room = room;
     }
 
+    fn fit_board(&mut self, place: Rect, scale: f32) -> bool {
+        self.fit_editor(place, scale)
+    }
+
+    fn board(&self) -> Option<Seen> {
+        self.seen()
+    }
+
+    fn has_only_board_news(&mut self) -> bool {
+        Home::has_only_board_news(self)
+    }
+
+    fn board_key(&mut self, key: Key, held: Held) -> bool {
+        self.awaits_pages = false;
+        self.calls_to = None;
+        let is_used = self.key_on_board(key, held);
+        self.look();
+        is_used
+    }
+
+    fn board_cursor(&self, at: Point) -> Cursor {
+        self.cursor_on_board(at)
+    }
+
     fn take_tasks(&mut self) -> Vec<Task> {
         std::mem::take(&mut self.tasks)
     }
 
     fn pump(&mut self) -> bool {
         self.desk.pump();
-        self.look()
+        // The pictures of the pages come one by one.
+        self.look_after(true)
     }
 
     fn handle(&mut self, event: Event) {
+        let is_passing = matches!(&event, Event::Board(hand) if hand.is_passing());
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
         self.calls_to = None;
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
-            Event::Toggled(id) => self.option_toggled(id.as_str()),
-            Event::Selected(id) => self.option_selected(id.as_str()),
+            Event::Toggled(id) => {
+                if !self.property_chosen(id.as_str()) {
+                    self.option_toggled(id.as_str());
+                }
+            }
+            Event::Selected(id) => {
+                if !self.property_chosen(id.as_str()) {
+                    self.option_selected(id.as_str());
+                }
+            }
+            Event::Left(id) if id.as_str() == "editor.page-number" => self.use_typed_page(true),
+            Event::Left(_) => self.use_typed_number(true),
+            Event::Board(hand) => self.hand(hand),
+            Event::Reached(id) => self.reached(&id),
+            Event::ColorChosen(color) => self.color_chosen(color),
             Event::Edited(id, text) => self.typed(id.as_str(), &text),
             Event::PasswordEdited(id, secret) => self.password_typed(id.as_str(), secret),
             Event::Submitted(id) => self.submitted(id.as_str()),
             Event::Stepped(id, is_more) => self.stepped(id.as_str(), is_more),
             Event::Picked(..) => {}
             Event::Chosen(grid, keys) if grid.as_str() == PAGES => self.pages_chosen(keys),
+            Event::Chosen(grid, keys) if grid.as_str() == SHEETS => self.sheet_chosen(&keys),
             Event::Chosen(_, keys) => self.selected = Rc::new(keys),
             Event::Swept(grid, sweep) if grid.as_str() == PAGES => self.pages_swept(sweep),
+            Event::Swept(grid, _) if grid.as_str() == SHEETS => {}
             Event::Swept(_, Sweep::Goes(keys) | Sweep::GivenUp(keys)) => {
                 self.selected = Rc::new(keys);
             }
@@ -567,6 +671,8 @@ impl App for Home {
                     self.shift_pages(by);
                 } else if let Some(command) = self.command_of(shortcut) {
                     self.run(command);
+                } else if let Some(key) = self.key_for_editor(shortcut) {
+                    self.key_on_board(key, shortcut.held);
                 }
             }
             Event::Dropped(paths, position) => self.dropped(paths, position),
@@ -586,7 +692,7 @@ impl App for Home {
             Event::TimeIsUp => self.toast = None,
             Event::CameToFront => self.desk.look_again(),
         }
-        self.look();
+        self.look_after(is_passing);
     }
 
     fn takes_files(&self) -> bool {
@@ -599,7 +705,9 @@ impl App for Home {
         }
         // Under a dialog nothing answers.
         self.dialog.is_none()
-            && (self.shift_of(shortcut).is_some() || self.command_of(shortcut).is_some())
+            && (self.shift_of(shortcut).is_some()
+                || self.command_of(shortcut).is_some()
+                || self.key_for_editor(shortcut).is_some())
     }
 
     fn could_drop(&self, paths: &[PathBuf]) -> Option<DropKind> {
@@ -634,6 +742,14 @@ impl App for Home {
     }
 
     fn ending(&mut self) -> Ending {
+        if self.desk.has_unsaved_edits() {
+            // As when the person closes the window: the desk asks.
+            self.leave();
+            self.look();
+            if let Some(question) = self.desk.leave_question() {
+                return Ending::Busy(question.title);
+            }
+        }
         if !self.desk.must_ask_to_close() {
             return Ending::CanEnd;
         }
@@ -644,6 +760,8 @@ impl App for Home {
     fn stop_now(&mut self) -> bool {
         if !self.can_leave {
             self.leave();
+            // Nobody can answer any more.
+            self.desk.answer_leaving(LeaveAnswer::Discard);
             self.desk.pump();
             self.look();
         }
@@ -656,5 +774,9 @@ impl App for Home {
 
 /// The menu opens where the button is.
 fn under(id: &'static str) -> MenuPlace {
+    under_any(id)
+}
+
+fn under_any(id: &str) -> MenuPlace {
     MenuPlace::At(id.into())
 }

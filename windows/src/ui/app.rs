@@ -6,10 +6,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pdfapp_core::{Accepts, Secret};
+use pdfapp_desk::editor::{Cursor, Key};
 
+use super::board::{Hand, Seen};
 use super::element::Id;
-use super::geometry::Size;
+use super::geometry::{Point, Rect, Size};
 use super::node::Node;
+use super::palette::Color;
 
 /// What a person did.
 #[derive(Clone, Debug)]
@@ -38,6 +41,14 @@ pub enum Event {
     Moved(Id, Moved),
     /// A slider was moved here.
     Slid(Id, f32),
+    /// The keyboard has left a field.
+    Left(Id),
+    /// Something was done on a board.
+    Board(Hand),
+    /// The keyboard is wanted on something that is on a board.
+    Reached(Id),
+    /// The answer to [`Task::ChooseColor`].
+    ColorChosen(Color),
     /// The wheel was turned with Ctrl on a grid of pages: so many steps, more than none to see
     /// them larger.
     Zoomed(Id, f32),
@@ -137,6 +148,8 @@ pub struct Held {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuPlace {
     Pointer,
+    /// With its corner at a point of the window.
+    Point(Point),
     /// Under an element, or on it when it is something in a grid.
     At(Id),
 }
@@ -153,6 +166,11 @@ pub enum MenuItem {
         /// One of a few, with a sign beside the one that is chosen.
         is_checked: Option<bool>,
     },
+    /// Another menu, that opens beside.
+    Menu {
+        name: String,
+        items: Vec<MenuItem>,
+    },
     Line,
 }
 
@@ -165,6 +183,8 @@ pub enum Task {
         /// What the button that chooses says.
         button: String,
     },
+    /// Any colour, in the dialog of Windows that starts from this one.
+    ChooseColor(Option<Color>),
     /// With the program that Windows has for them.
     Open(Vec<PathBuf>),
     ShowInFolder(Vec<PathBuf>),
@@ -239,6 +259,33 @@ pub trait App {
 
     /// Called before `view` when the window changes.
     fn fit(&mut self, _room: Room) {}
+
+    /// Where the board is in the window, on whole pixels, and how many of them are in a point.
+    /// Returns whether what the window shows would be different now that it is known.
+    fn fit_board(&mut self, _place: Rect, _scale: f32) -> bool {
+        false
+    }
+
+    /// What is on the board now.
+    fn board(&self) -> Option<Seen> {
+        None
+    }
+
+    /// Whether what has happened since the last time has only changed what is on the board. The
+    /// rest of the window can be asked for a little later, when nothing moves.
+    fn has_only_board_news(&mut self) -> bool {
+        false
+    }
+
+    /// A key, while the board has the keyboard. Returns whether it did something.
+    fn board_key(&mut self, _key: Key, _held: Held) -> bool {
+        false
+    }
+
+    /// How the pointer looks at a point of the window, which is on the board.
+    fn board_cursor(&self, _at: Point) -> Cursor {
+        Cursor::Arrow
+    }
 
     fn take_tasks(&mut self) -> Vec<Task> {
         Vec::new()
