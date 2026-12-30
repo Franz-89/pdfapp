@@ -90,9 +90,12 @@ impl Editor {
             Command::Paste | Command::NewSignature => true,
             Command::ForgetSignature => self.has_signature(),
             Command::BringBack => self.lost() > 0,
-            Command::Zoom(zoom) => zoom.is_finite() && zoom != self.view.zoom(),
+            Command::Zoom(zoom) => {
+                let (least, most) = self.view.zooms();
+                zoom.is_finite() && zoom.clamp(least, most) != self.view.zoom()
+            }
             Command::SelectAll => {
-                self.writing.is_some() || !self.state.on(self.view.current_page()).is_empty()
+                self.writing.is_some() || !self.state.on(self.page_to_select()).is_empty()
             }
             Command::Escape => {
                 self.action.is_going_on()
@@ -104,12 +107,11 @@ impl Editor {
                 Some(writing) => !writing.typing.selection().is_empty(),
                 None => selects,
             },
-            Command::Duplicate
-            | Command::Arrange(_)
-            | Command::Nudge(..)
-            | Command::Grow(..)
-            | Command::Turn(_) => selects,
-            Command::Next | Command::Previous => !self.state.is_empty(),
+            Command::Arrange(order) => selects && self.can_arrange(order),
+            Command::Duplicate | Command::Nudge(..) | Command::Grow(..) | Command::Turn(_) => {
+                selects
+            }
+            Command::Next | Command::Previous => !self.is_empty(),
             Command::EditText => selects && self.state.only().is_some_and(|only| is_text(only)),
             Command::Bold | Command::Italic => !self.properties().bold.is_absent(),
             Command::Insert => !matches!(self.tool, Tool::Select | Tool::Image | Tool::Ink),
@@ -146,10 +148,11 @@ impl Editor {
         match command {
             Command::Undo => return self.undo(),
             Command::Redo => return self.redo(),
-            Command::SelectAll => self.select_all(),
             Command::Escape => return self.escape(),
             Command::Next => return self.focus_next(1),
             Command::Previous => return self.focus_next(-1),
+            _ if !self.can(command) => return false,
+            Command::SelectAll => self.select_all(),
             Command::ZoomIn => {
                 // A hair more, for a zoom that is on a step but for the rounding.
                 let now = self.view.zoom() * 1.001;
@@ -168,7 +171,6 @@ impl Editor {
             Command::ActualSize => self.zoom_to(1.0, self.middle()),
             Command::FitPage => self.fit(Fit::Page),
             Command::FitWidth => self.fit(Fit::Width),
-            _ if !self.can(command) => return false,
             Command::Delete => self.delete(),
             Command::Duplicate => self.duplicate(),
             Command::Arrange(order) => self.arrange(order),
@@ -361,16 +363,20 @@ impl Editor {
         if self.with_typing(|typing| typing.select_all()).is_some() {
             return;
         }
-        // The page of what is selected, or the one in sight.
-        let page = if self.state.selected.is_empty() {
-            self.view.current_page()
-        } else {
-            self.state.page
-        };
+        let page = self.page_to_select();
         let all = self.state.on(page).iter().map(|object| object.id).collect();
         self.tool = Tool::Select;
         self.select(page, all);
         self.say_selected();
+    }
+
+    /// The page of what is selected, or the one in sight.
+    fn page_to_select(&self) -> PageKey {
+        if self.state.selected.is_empty() {
+            self.view.current_page()
+        } else {
+            self.state.page
+        }
     }
 
     /// Selects one object, as a screen reader does. Returns false when it is not there.
@@ -443,6 +449,15 @@ impl Editor {
         if self.put("app.editor.did.duplicate", self.state.page, copies) {
             self.say_added();
         }
+    }
+
+    /// Whether some that is not selected is on the side where the selected ones would go.
+    fn can_arrange(&self, order: Order) -> bool {
+        let objects = self.state.on(self.state.page).iter();
+        let mut chosen = objects.map(|object| self.state.selected.contains(&object.id));
+        let is_up = matches!(order, Order::Front | Order::Forward);
+        // From below: after the first of these there is one of the others.
+        chosen.any(|is_chosen| is_chosen == is_up) && chosen.any(|is_chosen| is_chosen != is_up)
     }
 
     fn arrange(&mut self, order: Order) {

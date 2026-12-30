@@ -8,6 +8,7 @@ use pdfapp_core::{ErrorCode, ToolId, tools};
 use pdfapp_desk::{AdviceKind, Changes, FileState, Stage, counted};
 
 use crate::bench::*;
+use crate::editor::image;
 
 const EN: pdfapp_core::Lang = pdfapp_core::Lang::En;
 
@@ -213,6 +214,91 @@ fn a_file_dragged_over_the_window_is_judged_without_the_disk() {
     assert!(!bench.desk.could_drop(&[at("x.txt"), at("c.png")]));
     bench.start();
     assert!(!bench.desk.could_drop(&[at("b.pdf")]));
+}
+
+#[test]
+fn on_the_document_being_edited_go_images() {
+    let bench = Bench::on(FakeService::default(), ToolId::Edit, &["a.pdf"]);
+    assert!(bench.desk.could_drop(&[at("a.png")]));
+    for other in ["b.pdf", "notes.exe", "a folder"] {
+        assert!(!bench.desk.could_drop(&[at(other)]), "{other}");
+        assert!(bench.desk.could_drop(&[at(other), at("a.png")]), "{other}");
+    }
+    let kinds = bench.desk.accepted_kinds();
+    assert!(kinds.images && !kinds.pdf);
+}
+
+/// What is dropped, one thing at a time or two, does something only if the app was told that it
+/// could: at every moment, for every kind of thing.
+#[test]
+fn what_can_be_dropped_is_what_is_added() {
+    type Moment = fn() -> Bench;
+    fn on(tool: ToolId, files: &[&str]) -> Bench {
+        let service = FakeService::with(&[("a.pdf", document(2))]).lock(&[("locked.pdf", "x")]);
+        Bench::on(service, tool, files)
+    }
+    fn after(mut bench: Bench) -> Bench {
+        bench.start();
+        bench.done("a.pdf", &["made.pdf"]);
+        bench.finish(false);
+        assert_eq!(bench.desk.stage(), Stage::Results);
+        bench
+    }
+    fn edited() -> Bench {
+        let mut bench = on(ToolId::Edit, &["a.pdf"]);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        bench
+    }
+    let moments: [(&str, Moment); 12] = [
+        ("nothing", Bench::new),
+        ("some files", || {
+            let mut bench = Bench::new();
+            bench.add(&["a.pdf"]);
+            bench
+        }),
+        ("rotate", || on(ToolId::Rotate, &["a.pdf"])),
+        ("images", || on(ToolId::ImagesToPdf, &["a.jpg"])),
+        ("pages", || on(ToolId::Organize, &["a.pdf"])),
+        ("edit without a document", || on(ToolId::Edit, &[])),
+        ("edit", || on(ToolId::Edit, &["a.pdf"])),
+        ("edit a locked one", || on(ToolId::Edit, &["locked.pdf"])),
+        ("running", || {
+            let mut bench = on(ToolId::Rotate, &["a.pdf"]);
+            bench.start();
+            bench
+        }),
+        ("results", || after(on(ToolId::Rotate, &["a.pdf"]))),
+        ("edited, running", || {
+            let mut bench = edited();
+            bench.start();
+            bench
+        }),
+        ("edited, results", || after(edited())),
+    ];
+    // How much there is, wherever it goes.
+    let all = |bench: &Bench| {
+        let objects = bench.desk.editor().map(|editor| editor.objects().len());
+        let pages = bench.desk.page_editor().is_some().then(|| bench.order());
+        (bench.names(), objects, pages)
+    };
+    for (moment, make) in moments {
+        for things in [
+            &["new.png"][..],
+            &["new.pdf"],
+            &["notes.exe"],
+            &["new.png", "new.pdf"],
+            &["notes.exe", "new.pdf"],
+            &["notes.exe", "new.png"],
+        ] {
+            let mut bench = make();
+            let before = all(&bench);
+            let paths: Vec<PathBuf> = things.iter().map(|name| image(&bench, name)).collect();
+            let could = bench.desk.could_drop(&paths);
+            bench.desk.add(paths, None);
+            bench.settle();
+            assert_eq!(could, all(&bench) != before, "{moment}: {things:?}");
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------- before starting
