@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use pdfapp_page::{Point, Quad};
+
 /// The pictures of a page, from the bottom. What a person adds is drawn between the first and
 /// the others, as it will be in the saved file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,18 +46,6 @@ pub struct Area {
     pub height: u32,
     pub layer: Layer,
 }
-
-/// In points on the page as displayed, from its top left, y downwards.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
-
-/// The corners of a box around text, which may be turned: top left, top right, bottom right,
-/// bottom left as the text is read.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Quad(pub [Point; 4]);
 
 /// One line of the text of a page.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
