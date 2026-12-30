@@ -756,7 +756,7 @@ fn t5_the_clipboard_of_somebody_else() {
     }
     app.ask_to_close();
     pause(800);
-    if app.look("dialog").is_some() {
+    if there(&app) && app.look("dialog").is_some() {
         app.use_it("dialog.discard");
     }
     app.wait_end();
@@ -823,7 +823,7 @@ fn t6_images_dropped() {
     );
     app.ask_to_close();
     pause(500);
-    if app.look("dialog").is_some() {
+    if there(&app) && app.look("dialog").is_some() {
         app.use_it("dialog.discard");
     }
     app.wait_end();
@@ -1603,7 +1603,7 @@ fn t14_the_emoji_panel() {
     pause(500);
     app.ask_to_close();
     pause(800);
-    if app.look("dialog").is_some() {
+    if there(&app) && app.look("dialog").is_some() {
         app.use_it("dialog.discard");
     }
     app.wait_end();
@@ -1618,62 +1618,28 @@ fn japanese_and_what_interrupts_it() {
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
     let interrupt: Vec<(&str, Box<dyn Fn(&App)>)> = vec![
-        ("nothing, Enter", Box::new(|app: &App| app.press(VK_RETURN))),
         (
-            "a click in the text",
+            "undo with the button, three times",
             Box::new(|app: &App| {
-                let place = app.focused().unwrap().place();
-                click_at(app, (place.left + 4, place.top + 6));
+                for time in 1..=3 {
+                    app.use_it("desk.undo");
+                    pause(500);
+                    println!(
+                        "   undone {time}: {:?}",
+                        app.focused().map(|one| written(&one))
+                    );
+                }
+                for time in 1..=3 {
+                    app.press_with(&CTRL, VK_Y);
+                    pause(300);
+                    println!(
+                        "   done again {time}: {:?}",
+                        app.focused().map(|one| written(&one))
+                    );
+                }
             }),
         ),
-        (
-            "a click elsewhere",
-            Box::new(|app: &App| click_at(app, sheet(app, 612.0).at(400.0, 500.0))),
-        ),
-        (
-            "another window",
-            Box::new(|app: &App| {
-                let mut other = std::process::Command::new("winver.exe").spawn().unwrap();
-                pause(1800);
-                let _ = other.kill();
-                let _ = other.wait();
-                pause(300);
-                app.come_to_front();
-            }),
-        ),
-        (
-            "made small",
-            Box::new(|app: &App| unsafe {
-                let _ = ShowWindow(app.window, SW_MINIMIZE);
-                pause(500);
-                let _ = ShowWindow(app.window, SW_RESTORE);
-                pause(500);
-                app.come_to_front();
-            }),
-        ),
-        (
-            "undo with the button",
-            Box::new(|app: &App| app.use_it("desk.undo")),
-        ),
-        (
-            "bold with the button",
-            Box::new(|app: &App| app.use_it("property.bold")),
-        ),
-        (
-            "the size in its field",
-            Box::new(|app: &App| {
-                app.click(&app.by_id("property.size"));
-                pause(400);
-                app.press(VK_ESCAPE);
-            }),
-        ),
-        (
-            "save",
-            Box::new(|app: &App| {
-                app.use_it("start");
-                app.by_id("result.title");
-            }),
-        ),
+        ("undo at once, nothing composed", Box::new(|app: &App| {})),
         ("Escape", Box::new(|app: &App| app.press(VK_ESCAPE))),
         ("Ctrl+Z", Box::new(|app: &App| app.press_with(&CTRL, VK_Z))),
         ("zoom", Box::new(|app: &App| app.use_it("editor.zoom-in"))),
@@ -1727,7 +1693,45 @@ fn japanese_and_what_interrupts_it() {
         app.shot(&format!("r-ja-{}", what.replace([' ', ',', '+'], "-")));
         app.ask_to_close();
         pause(700);
-        if app.look("dialog.discard").is_some() {
+        if there(&app) && app.look("dialog.discard").is_some() {
+            app.use_it("dialog.discard");
+        }
+        app.wait_end();
+    }
+}
+
+/// What each undo takes away, of letters that come one by one.
+#[test]
+#[ignore = "needs a desktop"]
+fn u1_undo_of_letters() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    for keys in [false, true] {
+        let app = editing(&desktop, &file);
+        let field = begin(&app);
+        if keys {
+            for which in [VK_A, VK_B, VK_SPACE, VK_C, VK_D] {
+                app.press(which);
+                pause(60);
+            }
+        } else {
+            app.write("ab cd");
+        }
+        pause(400);
+        let mut seen = vec![written(&field)];
+        for _ in 0..3 {
+            app.use_it("desk.undo");
+            pause(300);
+            let field = app
+                .focused()
+                .filter(|one| unsafe { one.0.CurrentControlType() } == Ok(UIA_EditControlTypeId));
+            seen.push(field.map_or("nothing".to_owned(), |one| written(&one)));
+        }
+        println!("keys {keys}: {seen:?}");
+        app.ask_to_close();
+        pause(700);
+        if there(&app) && app.look("dialog.discard").is_some() {
             app.use_it("dialog.discard");
         }
         app.wait_end();

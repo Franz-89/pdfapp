@@ -368,3 +368,59 @@ fn w12_dropped_while_writing_and_signing() {
     window.does(Event::DroppedAt(vec![logo], at));
     println!("w12 {:?}", window.has("dialog.pad"));
 }
+
+/// The same as `walk` of the text for screen readers, which is only built on Windows.
+fn walk(places: &[usize], from: usize, count: i32) -> (usize, i32) {
+    let last = places.len() as i32 - 1;
+    let now = if count > 0 {
+        places.partition_point(|&place| place <= from) as i32 - 1
+    } else {
+        places.partition_point(|&place| place < from) as i32
+    };
+    let to = now.saturating_add(count).clamp(0, last);
+    (places[to as usize], to - now)
+}
+
+#[test]
+fn w13_moving_by_nothing() {
+    println!(
+        "w13 from the middle of a word, by none: {:?}",
+        walk(&[0, 6, 12], 3, 0)
+    );
+}
+
+#[test]
+fn w14_undo_of_a_composition_after_letters() {
+    for (name, apart) in [("each letter", true), ("all at once", false)] {
+        for ends in [true, false] {
+            let mut window = editing(1000.0);
+            window.write_on_page("");
+            if apart {
+                for one in ["a", "b", " "] {
+                    letters(&mut window, one);
+                }
+            } else {
+                letters(&mut window, "ab ");
+            }
+            if ends {
+                for one in ["ｓ", "す", "すｓ", "すし", "susi"] {
+                    window.does(Event::Typed(Typed::Composing(one.to_owned(), 1)));
+                }
+            } else {
+                for one in ["s", "u", "s", "i"] {
+                    letters(&mut window, one);
+                }
+            }
+            let mut seen = vec![window.written().to_owned()];
+            for _ in 0..3 {
+                window.press("desk.undo");
+                tend(&mut window);
+                seen.push(format!(
+                    "{:?}",
+                    window.editor().typing().map(|t| t.text().to_owned())
+                ));
+            }
+            println!("w14 {name}, composed {ends}: {seen:?}");
+        }
+    }
+}
