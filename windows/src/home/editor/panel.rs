@@ -334,21 +334,10 @@ impl Home {
         let Some(number) = self.number_of(property) else {
             return;
         };
-        let decimal = match self.lang {
-            pdfapp_core::Lang::It => ",",
-            _ => ".",
-        };
         self.menu.clear();
-        let items: Vec<MenuItem> = number
-            .usual
-            .iter()
-            .map(|&value| {
-                let words = value.to_string().replace('.', decimal);
-                let words = match number.unit {
-                    "" => words,
-                    "%" => format!("{words}%"),
-                    unit => format!("{words} {unit}"),
-                };
+        let usual = number.usual.iter().zip(number.usual_words);
+        let items: Vec<MenuItem> = usual
+            .map(|(&value, words)| {
                 let is_now = Some(number.value == Some(value));
                 self.item(
                     MenuAction::Number(property, value),
