@@ -31,7 +31,7 @@ use super::{
     native, system,
 };
 #[cfg(debug_assertions)]
-use super::{WM_LOSE_DEVICE, WM_USE_JAPANESE};
+use super::{WM_DRAW_WRONG, WM_LOSE_DEVICE, WM_USE_JAPANESE};
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
@@ -430,6 +430,12 @@ impl Shell {
             }
             #[cfg(debug_assertions)]
             WM_USE_JAPANESE => Some(LRESULT(self.use_japanese().into())),
+            #[cfg(debug_assertions)]
+            WM_DRAW_WRONG => {
+                self.painter.borrow_mut().fault = super::painter::Fault::numbered(wparam.0);
+                self.redraw();
+                DONE
+            }
             WM_DESTROY => {
                 self.inbox.close();
                 self.taskbar.borrow_mut().release();

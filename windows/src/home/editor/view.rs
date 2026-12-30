@@ -206,7 +206,8 @@ impl Home {
             format!("editor.again.{number}"),
             self.text("app.action.retry"),
             ButtonKind::Secondary,
-        );
+        )
+        .shy();
         let content = Node::column(vec![words, again])
             .spacing(12.0)
             .align(Align::Center, Align::Center)
