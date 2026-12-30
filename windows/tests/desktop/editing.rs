@@ -705,13 +705,21 @@ fn a_colour_of_ones_own() {
 #[test]
 #[ignore = "needs a desktop"]
 fn again_and_again_nothing_is_lost() {
-    /// Of the machine: how many it can do in the time there is.
-    const TIMES: usize = 12;
+    /// What gets lost does so seldom.
+    const WINDOWS: usize = 10;
     let desktop = Desktop::take();
     let _screen = Screen::large();
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
-    let app = editing(&desktop, &file);
+    for _ in 0..WINDOWS {
+        draw_and_move_quickly(&desktop, &file);
+    }
+}
+
+fn draw_and_move_quickly(desktop: &Desktop, file: &PathBuf) {
+    /// As many as there is room for on the page.
+    const TIMES: usize = 12;
+    let app = editing(desktop, file);
     for time in 0..TIMES {
         let on = sheet(&app, 612.0);
         let (x, y) = (
