@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, Object, ObjectId, Placement, Point, Rect, Size, move_objects, resize_objects,
+    Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, move_objects, resize_objects,
 };
 
 use super::acting::owned;
@@ -54,6 +54,9 @@ pub enum Command {
     Insert,
     ZoomIn,
     ZoomOut,
+    /// Puts what is on pages that the document no longer has on its last page: see
+    /// [`Editor::lost_text`].
+    BringBack,
     /// To this zoom, 1 being 100%.
     Zoom(f64),
     /// Asks the app for a signature in the place of the one there is, with
@@ -86,6 +89,7 @@ impl Editor {
             // and on others it warns the person.
             Command::Paste | Command::NewSignature => true,
             Command::ForgetSignature => self.has_signature(),
+            Command::BringBack => self.lost() > 0,
             Command::Zoom(zoom) => zoom.is_finite() && zoom != self.view.zoom(),
             Command::SelectAll => {
                 self.writing.is_some() || !self.state.on(self.view.current_page()).is_empty()
@@ -160,6 +164,7 @@ impl Editor {
             Command::Zoom(zoom) => self.zoom_to(zoom, self.middle()),
             Command::NewSignature => self.events.push(Event::MakeSignature),
             Command::ForgetSignature => self.forget_signature(),
+            Command::BringBack => self.bring_back(),
             Command::ActualSize => self.zoom_to(1.0, self.middle()),
             Command::FitPage => self.fit(Fit::Page),
             Command::FitWidth => self.fit(Fit::Width),
@@ -253,8 +258,14 @@ impl Editor {
     pub(crate) fn redo_key(&self) -> Option<&'static str> {
         match &self.writing {
             Some(writing) => writing.typing.can_redo().then_some("app.editor.did.write"),
+            None if self.has_dropped() => Some("app.editor.did.write"),
             None => self.history.redo_name(),
         }
+    }
+
+    fn has_dropped(&self) -> bool {
+        let undone = self.history.undone();
+        self.dropped.as_ref().is_some_and(|(at, _)| *at == undone)
     }
 
     fn undo(&mut self) -> bool {
@@ -264,6 +275,13 @@ impl Editor {
                 return true;
             }
             let was_new = self.writing.as_ref().is_some_and(|writing| writing.is_new);
+            if was_new && let Some(writing) = self.writing.take_if(|one| one.typing.can_redo()) {
+                // The words are not lost: redo brings them back.
+                self.dropped = Some((self.history.undone(), writing));
+                self.warning = None;
+                self.changed();
+                return true;
+            }
             self.finish_writing();
             if was_new {
                 return true;
@@ -275,6 +293,13 @@ impl Editor {
     fn redo(&mut self) -> bool {
         if let Some(is_done) = self.with_typing(|typing| typing.redo()) {
             return is_done;
+        }
+        let undone = self.history.undone();
+        if let Some((_, writing)) = self.dropped.take_if(|(at, _)| *at == undone) {
+            self.deselect();
+            self.writing = Some(writing);
+            self.with_typing(|typing| typing.redo());
+            return true;
         }
         self.step(History::redo, "app.editor.said.redone")
     }
@@ -293,10 +318,22 @@ impl Editor {
         let Some(state) = step(&mut self.history, self.state.clone()) else {
             return false;
         };
-        self.state = state;
+        let lost = self.lost();
+        let before = std::mem::replace(&mut self.state, state);
         self.merge = Merge::Never;
+        self.leave_lost_page();
         self.look_after();
-        self.reveal_selected();
+        // It is not news: only what is hidden from now on is.
+        self.told_covered = self.covered().into_iter().collect();
+        if self.lost() > lost {
+            self.tell_lost();
+        }
+        // Where it acts, whatever is selected.
+        if let Some((page, place)) = self.state.difference(&before)
+            && self.is_there(page)
+        {
+            self.reveal(page, place);
+        }
         let what = self.text(name.unwrap_or_default(), &[]);
         self.say(self.text(said, &[&what]));
         true
@@ -518,6 +555,31 @@ impl Editor {
             placement.angle = (placement.angle + degrees).rem_euclid(360.0) % 360.0;
         }
         self.place("app.editor.did.turn", Merge::Turn, now);
+    }
+
+    fn bring_back(&mut self) {
+        let last = PageKey(self.view.page_count() as u32 - 1);
+        let lost = self.state.pages().filter(|&page| !self.is_there(page));
+        let pages: Vec<PageKey> = lost.collect();
+        let objects = pages.iter().flat_map(|&page| owned(self.state.on(page)));
+        let on_last = objects.map(|object| Object {
+            page: last,
+            ..object
+        });
+        let moved = self.kept_on_page(last, on_last.collect());
+        let ids: Vec<ObjectId> = moved.iter().map(|object| object.id).collect();
+        self.commit("app.editor.did.move", Merge::Never, |state| {
+            for page in pages {
+                let there: Vec<ObjectId> = state.on(page).iter().map(|one| one.id).collect();
+                state.remove(page, &there);
+            }
+            for object in moved {
+                state.add(object);
+            }
+            state.select(last, ids);
+        });
+        self.reveal_selected();
+        self.say_place();
     }
 
     fn insert_in_the_middle(&mut self) {

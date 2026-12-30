@@ -102,6 +102,7 @@ impl Desk {
             if !self.looking.insert(folder.clone()) {
                 continue;
             }
+            let looked_at: Vec<FileId> = files.iter().map(|(id, ..)| *id).collect();
             self.ask_disk(
                 folder.clone(),
                 move || {
@@ -121,6 +122,13 @@ impl Desk {
                     };
                     let changed = stamps.into_iter().filter(is_changed);
                     let changed = changed.map(|(id, ..)| id).collect();
+                    let changed: Vec<FileId> = changed;
+                    let editing = desk.editor.as_ref().map(|editor| editor.file());
+                    if editing
+                        .is_some_and(|file| looked_at.contains(&file) && !changed.contains(&file))
+                    {
+                        desk.nothing_new_to_accept();
+                    }
                     desk.reopen(changed);
                 },
             );

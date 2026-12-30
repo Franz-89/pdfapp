@@ -425,6 +425,15 @@ impl Editor {
                 }
                 self.styles.text_opacity = opacity;
             }
+            if let Some(writing) = &self.writing {
+                let mut look = writing.typing.text_box().clone();
+                change.of_text(&mut look);
+                if look.font_id() != writing.typing.text_box().font_id()
+                    && !self.fit_to_font(look.font_id())
+                {
+                    return;
+                }
+            }
             self.with_typing(|typing| typing.restyle(|text| change.of_text(text)));
             if let Some(writing) = &self.writing {
                 let look = writing.typing.text_box().clone();

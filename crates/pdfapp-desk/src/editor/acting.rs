@@ -53,6 +53,12 @@ const STILL: f64 = 3.0;
 /// How near things have to be to be aligned, in units of the window.
 const ALIGNED: f64 = 5.0;
 
+/// The band along the edges of the window where what is dragged makes the pages scroll, in units.
+const EDGE: f64 = 24.0;
+/// Units in a second for each unit past the start of the band.
+const SPEED: f64 = 15.0;
+const FASTEST: f64 = 2400.0;
+
 /// What is going on between a press of the pointer and its release.
 pub(super) enum Action {
     None,
@@ -117,6 +123,8 @@ pub(super) enum On {
         was_only: bool,
         /// A click without a movement takes it away from those selected.
         leaves: bool,
+        /// It is under this one, which a click without a movement selects instead.
+        under: Option<ObjectId>,
     },
     Nothing,
 }
@@ -148,6 +156,7 @@ impl Editor {
             return;
         }
         self.pointer = Some(pointer);
+        self.has_been_inside = self.is_inside(pointer.at);
         self.merge = Merge::Never;
         if self.press_in_text(pointer) {
             self.action = Action::InText;
@@ -235,8 +244,22 @@ impl Editor {
             return Action::InText;
         }
         let is_selected = page == self.state.page && selected.contains(&id);
+        if !is_selected && !adds && page == self.state.page {
+            // What is selected is moved also when something larger is over it.
+            let chosen = self.state.chosen();
+            if let Some(Hit::Object(under)) = hit(&chosen, page, &[], at, 0.0, fonts()) {
+                let on = On::Object {
+                    id: under,
+                    was_only: false,
+                    leaves: false,
+                    under: Some(id),
+                };
+                return start(page, on);
+            }
+        }
         let on = On::Object {
             id,
+            under: None,
             was_only: is_selected && selected.len() == 1,
             leaves: is_selected && adds,
         };
@@ -304,6 +327,7 @@ impl Editor {
             return;
         }
         self.pointer = Some(pointer);
+        self.has_been_inside |= self.is_inside(pointer.at);
         if let Action::Press { at, page, on } = self.action {
             if (pointer.at - at).length() < STILL {
                 return;
@@ -363,23 +387,45 @@ impl Editor {
         true
     }
 
-    /// How much to scroll now, because something is dragged out of the window: to call at every
-    /// frame of the screen while the pointer is pressed, and give to [`Editor::scroll_by`]. Zero
-    /// when there is no need.
+    /// How much to scroll now, because something is dragged to the edge of the window or out of it: to
+    /// call at every frame of the screen while the pointer is pressed, and give to
+    /// [`Editor::scroll_by`]. Zero when there is no need. It is for a screen of 60 frames in a second:
+    /// for the others see [`Editor::drag_scroll_in`].
     pub fn drag_scroll(&self) -> Point {
+        self.drag_scroll_in(1.0 / 60.0)
+    }
+
+    /// The same for the time since the last frame, in seconds.
+    pub fn drag_scroll_in(&self, seconds: f64) -> Point {
         let Some(pointer) = self.pointer.filter(|_| self.action.is_going_on()) else {
             return Point::default();
         };
-        if matches!(self.action, Action::Press { .. }) {
+        if matches!(self.action, Action::Press { .. }) || !seconds.is_finite() {
             return Point::default();
         }
         let screen = self.view.screen();
-        let along = |at: f64, end: f64| (at.min(0.0) + (at - end).max(0.0)) / 6.0;
-        let most = |by: f64| by.clamp(-40.0, 40.0);
+        // Inside the edge too, where a window ends with the screen: only when the pointer has been
+        // farther from it, or something near an edge would run away as soon as it is taken.
+        let band = if self.has_been_inside { EDGE } else { 0.0 };
+        let along = |at: f64, end: f64| {
+            let band = band.min(end / 4.0);
+            let past = (at - band).min(0.0) + (at - (end - band)).max(0.0);
+            (past * SPEED).clamp(-FASTEST, FASTEST) * seconds.clamp(0.0, 0.1)
+        };
         Point::new(
-            most(along(pointer.at.x, screen.width)),
-            most(along(pointer.at.y, screen.height)),
+            along(pointer.at.x, screen.width),
+            along(pointer.at.y, screen.height),
         )
+    }
+
+    /// Whether the pointer is away from every edge of the window.
+    fn is_inside(&self, at: Point) -> bool {
+        let screen = self.view.screen();
+        let is_away = |at: f64, end: f64| {
+            let band = EDGE.min(end / 4.0);
+            at > band && at < end - band
+        };
+        is_away(at.x, screen.width) && is_away(at.y, screen.height)
     }
 
     /// The pointer to show at a point of the window.
@@ -635,11 +681,15 @@ impl Editor {
             id,
             was_only,
             leaves,
+            under,
         } = on
         else {
             return;
         };
-        if leaves {
+        if let Some(over) = under {
+            self.select(self.state.page, vec![over]);
+            self.say_selected();
+        } else if leaves {
             let mut rest = self.state.selected.clone();
             rest.retain(|other| *other != id);
             self.select(self.state.page, rest);
@@ -746,7 +796,7 @@ impl Editor {
     /// Over the lines of the page when it starts on them, or else a rectangle.
     fn highlight_between(&self, page: PageKey, from: Point, to: Point) -> Option<Object> {
         let color = self.styles.highlight;
-        let text = self.known.texts.get(&page.0).and_then(|text| text.as_ref());
+        let text = self.known.texts.get(page.0);
         let on_text = text.filter(|text| lines::starts_on_text(text, from, self.reach()));
         let places = match on_text {
             Some(text) => lines::between(text, from, to),

@@ -1,7 +1,7 @@
 //! What is on the pages at a moment, and which of it is selected. Cheap to keep a copy of: two
 //! copies share all that is the same in both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use pdfapp_page::{Object, ObjectId, PageKey, Rect, bounds_of};
@@ -81,6 +81,29 @@ impl State {
                                     .zip(two.iter())
                                     .all(|(one, two)| Arc::ptr_eq(one, two) || one == two))
                 })
+    }
+
+    /// Where two states are different: on the first page that is, the box around what was added,
+    /// changed or taken away.
+    pub fn difference(&self, other: &State) -> Option<(PageKey, Rect)> {
+        let pages: BTreeSet<PageKey> = self.pages().chain(other.pages()).collect();
+        pages.into_iter().find_map(|page| {
+            let (one, two) = (self.on(page), other.on(page));
+            let mut changed: Vec<&Object> = Vec::new();
+            for (these, those) in [(one, two), (two, one)] {
+                let known: HashMap<ObjectId, &Arc<Object>> =
+                    those.iter().map(|object| (object.id, object)).collect();
+                changed.extend(these.iter().map(|object| &**object).filter(|object| {
+                    let same = known.get(&object.id);
+                    same.is_none_or(|same| ***same != **object)
+                }));
+            }
+            if changed.is_empty() && one.iter().map(|o| o.id).ne(two.iter().map(|o| o.id)) {
+                // Only in another order.
+                changed.extend(one.iter().map(|object| &**object));
+            }
+            Some((page, bounds_of(changed)?))
+        })
     }
 
     pub fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {

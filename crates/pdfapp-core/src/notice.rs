@@ -50,6 +50,9 @@ pub enum Notice {
     ObjectsOffPage(u32),
     /// This many of the texts added go out of their page.
     TextsCut(u32),
+    /// On this many pages a reader does not find what was added exactly where it was put. It may be
+    /// the reader that measures it in its own way.
+    AddedUncertain(u32),
 }
 
 impl Notice {
@@ -75,6 +78,7 @@ impl Notice {
         Notice::ObjectsCovered(2),
         Notice::ObjectsOffPage(2),
         Notice::TextsCut(2),
+        Notice::AddedUncertain(2),
     ];
 
     /// The stable name, used in `--json` and as the key of the message.
@@ -100,6 +104,7 @@ impl Notice {
             Notice::ObjectsCovered(_) => "objects-covered",
             Notice::ObjectsOffPage(_) => "objects-off-page",
             Notice::TextsCut(_) => "texts-cut",
+            Notice::AddedUncertain(_) => "added-uncertain",
         }
     }
 
@@ -114,7 +119,8 @@ impl Notice {
             | Notice::ResolutionReduced(n)
             | Notice::ObjectsCovered(n)
             | Notice::ObjectsOffPage(n)
-            | Notice::TextsCut(n) => Some(*n),
+            | Notice::TextsCut(n)
+            | Notice::AddedUncertain(n) => Some(*n),
             _ => None,
         }
     }
@@ -136,7 +142,8 @@ impl Notice {
             | (Notice::ResolutionReduced(sum), Notice::ResolutionReduced(n))
             | (Notice::ObjectsCovered(sum), Notice::ObjectsCovered(n))
             | (Notice::ObjectsOffPage(sum), Notice::ObjectsOffPage(n))
-            | (Notice::TextsCut(sum), Notice::TextsCut(n)) => {
+            | (Notice::TextsCut(sum), Notice::TextsCut(n))
+            | (Notice::AddedUncertain(sum), Notice::AddedUncertain(n)) => {
                 *sum = sum.saturating_add(n);
             }
             _ => {}

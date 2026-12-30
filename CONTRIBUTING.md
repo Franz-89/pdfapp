@@ -129,7 +129,8 @@ the Mac app through a bridge, in `macos/ffi`. The documentation of the crate say
   plays a session with the real worker, and `cargo run --release -p pdfapp-desk --example editor_speed` measures
   the work of every frame.
 - Its tests are in `tests/desk`, with a false engine and the background run by hand: no waiting.
-  `random.rs` and `editor_random.rs` do things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker.
+  `random.rs`, `editor_random.rs` and `leaving.rs` do things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker,
+  and `tests/dying_worker.rs` stops it and changes the file under it.
 - A text that names something of one system has a variant with `@windows` or `@linux` after its key.
 
 ## The Mac app

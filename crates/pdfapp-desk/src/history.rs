@@ -66,6 +66,11 @@ impl<T> History<T> {
         self.forward.clear();
     }
 
+    /// How many steps can be done again.
+    pub fn undone(&self) -> usize {
+        self.forward.len()
+    }
+
     /// What [`undo`](Self::undo) would go back to.
     pub fn undo_state(&self) -> Option<&T> {
         self.back.last().map(|(_, state)| state)

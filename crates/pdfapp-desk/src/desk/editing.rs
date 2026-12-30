@@ -1,13 +1,14 @@
 //! The document open in the editor of the pages: when it opens, how the engine is asked for what
 //! it needs, and how it is saved.
 
-use pdfapp_core::{ErrorCode, PdfError, ToolId};
+use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
 use crate::editor::{Clip, Editor, Work};
 use crate::item::{State, guarded};
+use crate::service::Service;
 
 /// How long after a change of the zoom the sharp pieces are asked for: it may still be changing.
 const SETTLING: std::time::Duration = std::time::Duration::from_millis(60);
@@ -48,8 +49,9 @@ impl Desk {
     }
 
     /// The document has changed on the disk: goes on with the new one, as soon as it has been read,
-    /// with what was added where it was. When it has not all the pages that this needs, nothing
-    /// changes and the editor tells it.
+    /// with what was added where it was. What was on a page that is no longer there is told by the
+    /// editor, and can be put on the last page: see
+    /// [`Command::BringBack`](crate::editor::Command::BringBack).
     pub fn accept_new_document(&mut self) {
         if self.editor.is_none() {
             return;
@@ -96,19 +98,22 @@ impl Desk {
         };
         let item = &self.items[&file];
         let State::Pdf(document) = &item.state else {
+            if let (State::Failed(error), Some(editor)) = (&item.state, &mut self.editor)
+                && std::mem::take(&mut self.accepts_new)
+            {
+                // The one before is still here.
+                editor.tell_failure(error.message(self.lang));
+                self.follow_editor();
+            }
             return;
         };
         let (version, stamp) = (item.version, item.stamp);
         if let Some(editor) = &mut self.editor {
             if editor.version() != version {
-                let is_wanted = std::mem::take(&mut self.accepts_new) || editor.is_empty();
-                if !is_wanted {
-                    editor.outdate();
-                } else if editor.fits_in(document.pages.len()) {
+                if std::mem::take(&mut self.accepts_new) || editor.has_nothing() {
                     editor.renew(version, stamp, &document.pages);
                 } else {
                     editor.outdate();
-                    editor.tell_fewer_pages();
                 }
             }
         } else {
@@ -194,65 +199,96 @@ impl Desk {
         }
     }
 
-    fn do_editor_work(&mut self, work: Work) {
+    /// The person goes on with a document that has not changed after all, or not again.
+    pub(super) fn nothing_new_to_accept(&mut self) {
+        if !std::mem::take(&mut self.accepts_new) {
+            return;
+        }
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let item = self.items.get(&editor.file());
+        if let Some((item, document)) = item.and_then(|item| Some((item, item.document()?)))
+            && editor.is_outdated()
+        {
+            editor.renew(item.version, item.stamp, &document.pages);
+            self.follow_editor();
+        }
+    }
+
+    /// Asks the engine something about the document as it was when it was opened. The answer is `None`
+    /// when it was given up, and an error when it was lost. One about a document that is another one
+    /// meanwhile, because it was opened again, is nobody's.
+    fn ask_of_document<T: Send + 'static>(
+        &mut self,
+        query: Query,
+        ask: impl FnOnce(&dyn Service, &InputFile, &Query) -> Result<Option<T>, PdfError>
+        + Send
+        + 'static,
+        take: impl FnOnce(&mut Editor, Option<Result<T, ()>>) + Send + 'static,
+    ) {
         let Some(editor) = &self.editor else { return };
-        let (number, stamp) = (editor.number(), editor.stamp);
+        let (number, edition, stamp) = (editor.number(), editor.edition(), editor.stamp);
         let Some(item) = self.items.get(&editor.file()) else {
             return;
         };
         let input = item.input();
+        let query = match stamp {
+            Some(stamp) => query.expecting(stamp),
+            None => query,
+        };
+        self.slowly(
+            Urgency::Urgent,
+            move |service| guarded(|| ask(service, &input, &query)),
+            move |desk, answer| {
+                let error = answer.as_ref().err();
+                let is_changed = error.is_some_and(|error| error.code == ErrorCode::FileChanged);
+                let mut is_ours = false;
+                desk.answer_editor(number, |editor| {
+                    is_ours = editor.edition() == edition;
+                    if !is_ours {
+                        return;
+                    }
+                    // Of a file that is another one it is not the page that is wrong.
+                    let answer = answer.map_err(drop).transpose();
+                    take(editor, answer.filter(|_| !is_changed));
+                    if is_changed {
+                        editor.outdate();
+                    }
+                });
+                if is_ours && is_changed {
+                    desk.look_again();
+                }
+            },
+        );
+    }
+
+    fn do_editor_work(&mut self, work: Work) {
+        let Some(editor) = &self.editor else { return };
+        let number = editor.number();
         match work {
-            Work::Piece(key, query) => {
-                let query = match stamp {
-                    Some(stamp) => query.expecting(stamp),
-                    None => query,
-                };
-                self.slowly(
-                    Urgency::Urgent,
-                    move |service| {
-                        let area = key.area();
-                        let drawn = guarded(|| service.render_area(&input, area, &query));
-                        drawn.map(|drawn| {
-                            drawn.map(|bitmap| crate::editor::simplified(bitmap, key.layer))
-                        })
-                    },
-                    move |desk, answer| {
-                        let is_changed = is_about_another_file(answer.as_ref().err());
-                        let answer = answer.map_err(drop).transpose();
-                        desk.answer_editor(number, |editor| {
-                            // It is not the page that is wrong.
-                            let answer = answer.filter(|_| !is_changed);
-                            editor.piece_done(key, answer);
-                            if is_changed {
-                                editor.outdate();
-                            }
-                        });
-                        if is_changed {
-                            desk.look_again();
-                        }
-                    },
-                );
-            }
-            Work::Layers(page) => self.slowly(
-                Urgency::Urgent,
-                move |service| guarded(|| service.page_layers(&input, page)).ok(),
-                move |desk, layers| {
-                    desk.answer_editor(number, |editor| editor.layers_found(page, layers));
+            Work::Piece(key, query) => self.ask_of_document(
+                query,
+                move |service, input, query| {
+                    let drawn = service.render_area(input, key.area(), query)?;
+                    Ok(drawn.map(|bitmap| crate::editor::simplified(bitmap, key.layer)))
                 },
+                move |editor, answer| editor.piece_done(key, answer),
             ),
-            Work::Text(page) => self.slowly(
-                Urgency::Urgent,
-                move |service| guarded(|| service.text_lines(&input, page)).ok(),
-                move |desk, text| {
-                    desk.answer_editor(number, |editor| editor.text_found(page, text));
-                },
+            Work::Layers(page, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.page_layers_for(input, page, query),
+                move |editor, answer| editor.layers_found(page, answer),
             ),
-            Work::Above => self.slowly(
-                Urgency::Patient,
-                move |service| guarded(|| service.boxes_above(&input)).unwrap_or_default(),
-                move |desk, boxes| {
-                    desk.answer_editor(number, |editor| editor.above_found(boxes));
-                },
+            Work::Text(page, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.text_lines_for(input, page, query),
+                move |editor, answer| editor.text_found(page, answer),
+            ),
+            Work::Above => self.ask_of_document(
+                Query::new(),
+                move |service, input, _| service.boxes_above(input).map(Some),
+                move |editor, answer| editor.above_found(answer),
             ),
             Work::Settle(settle) => {
                 let settled = move |desk: &mut Desk| {
@@ -271,7 +307,14 @@ impl Desk {
                 if signature.is_none() {
                     self.signature = None;
                 }
-                self.preferences.keep_signature(signature);
+                let outbox = self.outbox.clone();
+                let failed = move || {
+                    let tell = move |desk: &mut Desk| {
+                        desk.answer_editor(number, Editor::tell_signature_not_kept);
+                    };
+                    outbox.send(Box::new(tell));
+                };
+                self.preferences.keep_signature(signature, failed);
             }
         }
     }
@@ -282,6 +325,7 @@ impl Desk {
             return Vec::new();
         };
         editor.finish();
+        editor.tell_lost();
         let (list, images) = editor.to_save();
         self.saving = Some((editor.number(), editor.revision()));
         if let Some(form) = &mut self.form {
@@ -332,12 +376,8 @@ impl Desk {
         if editor.is_loading() {
             return Some(self.text("app.editor.loading", &[]));
         }
-        editor
-            .is_empty()
-            .then(|| self.text("app.pages.unchanged", &[]))
+        let nothing = || self.text("app.pages.unchanged", &[]);
+        let reason = || editor.lost_text().unwrap_or_else(nothing);
+        editor.is_empty().then(reason)
     }
-}
-
-fn is_about_another_file(error: Option<&PdfError>) -> bool {
-    error.is_some_and(|error| error.code == ErrorCode::FileChanged)
 }
