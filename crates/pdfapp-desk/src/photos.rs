@@ -30,7 +30,8 @@ pub trait PhotoConverter: Send + Sync + 'static {
     fn draw(&self, photo: &Path, max_px: u32) -> Result<Bitmap, PdfError>;
 
     /// Writes the photo in a new file, as JPEG. How to turn it may be left to its orientation. Of
-    /// the rest that it says about itself only the colors are kept, whatever is written here.
+    /// the rest that it says about itself only the colors and the resolution are kept, whatever
+    /// is written here.
     fn convert(&self, photo: &Path, jpeg: &Path) -> Result<(), PdfError>;
 }
 
@@ -202,8 +203,8 @@ impl Converted {
 const ICC: &[u8] = b"ICC_PROFILE\0";
 const EXIF: &[u8] = b"Exif\0\0";
 
-/// A JPEG with nothing but the picture: its pixels, its colors and how to turn it. `None` when it
-/// is not a whole JPEG.
+/// A JPEG with nothing but the picture: its pixels, its colors, how to turn it and how large it is on
+/// paper. `None` when it is not a whole JPEG.
 fn without_details(jpeg: &[u8]) -> Option<Vec<u8>> {
     let mut rest = jpeg.strip_prefix(&[0xff, 0xd8])?;
     let mut clean = vec![0xff, 0xd8];
@@ -226,8 +227,8 @@ fn without_details(jpeg: &[u8]) -> Option<Vec<u8>> {
         let data = &segment[2..];
         let is_kept = match marker {
             0xe1 => {
-                if let Some(turn) = data.strip_prefix(EXIF).and_then(orientation) {
-                    clean.extend(only_orientation(turn));
+                if let Some(kept) = data.strip_prefix(EXIF).and_then(Kept::read) {
+                    clean.extend(kept.segment());
                 }
                 false
             }
@@ -252,48 +253,114 @@ fn without_details(jpeg: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// How to turn the picture, from 1 to 8.
-fn orientation(tiff: &[u8]) -> Option<u8> {
-    let is_little = tiff.starts_with(b"II");
-    let bytes = |at: usize, count: usize| tiff.get(at..at.checked_add(count)?);
-    let short = |at| {
-        let pair = bytes(at, 2)?.try_into().ok()?;
-        Some(match is_little {
-            true => u16::from_le_bytes(pair),
-            false => u16::from_be_bytes(pair),
-        })
-    };
-    let four: [u8; 4] = bytes(4, 4)?.try_into().ok()?;
-    let start = match is_little {
-        true => u32::from_le_bytes(four),
-        false => u32::from_be_bytes(four),
-    } as usize;
-    let entries = usize::from(short(start)?);
-    let found = (0..entries)
-        .map(|entry| start + 2 + entry * 12)
-        .find(|&at| short(at) == Some(0x0112))?;
-    let turn = u8::try_from(short(found + 8)?).ok()?;
-    (1..=8).contains(&turn).then_some(turn)
+/// What is kept of all that a photo says about itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Kept {
+    /// How to turn the picture, from 1 to 8.
+    orientation: Option<u16>,
+    /// How many pixels there are in a unit, each as a fraction: the size of the page can depend on it.
+    resolution: [Option<(u32, u32)>; 2],
+    unit: Option<u16>,
 }
 
-fn only_orientation(turn: u8) -> Vec<u8> {
-    let mut segment = vec![0xff, 0xe1, 0, 34];
-    segment.extend(EXIF);
-    // One entry: a short, once, and no other list after it.
-    segment.extend(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0");
-    segment.extend([turn, 0, 0, 0, 0, 0, 0, 0]);
-    segment
+const ORIENTATION: u16 = 0x0112;
+const RESOLUTIONS: [u16; 2] = [0x011a, 0x011b];
+const UNIT: u16 = 0x0128;
+
+impl Kept {
+    /// Reads the first list of a TIFF, which is how these details are written.
+    fn read(tiff: &[u8]) -> Option<Kept> {
+        let is_little = tiff.starts_with(b"II");
+        let bytes = |at: usize, count: usize| tiff.get(at..at.checked_add(count)?);
+        let short = |at| {
+            let two = bytes(at, 2)?.try_into().ok()?;
+            Some(match is_little {
+                true => u16::from_le_bytes(two),
+                false => u16::from_be_bytes(two),
+            })
+        };
+        let long = |at| {
+            let four = bytes(at, 4)?.try_into().ok()?;
+            Some(match is_little {
+                true => u32::from_le_bytes(four),
+                false => u32::from_be_bytes(four),
+            })
+        };
+        let start = long(4)? as usize;
+        let mut kept = Kept::default();
+        for entry in 0..usize::from(short(start)?) {
+            let at = start + 2 + entry * 12;
+            let tag = short(at)?;
+            if tag == ORIENTATION {
+                kept.orientation = short(at + 8).filter(|turn| (1..=8).contains(turn));
+            } else if tag == UNIT {
+                kept.unit = short(at + 8);
+            } else if let Some(side) = RESOLUTIONS.iter().position(|one| *one == tag) {
+                let place = long(at + 8)? as usize;
+                kept.resolution[side] = long(place).zip(place.checked_add(4).and_then(long));
+            }
+        }
+        Some(kept)
+    }
+
+    /// The same details, alone, in a segment of a JPEG.
+    fn segment(self) -> Vec<u8> {
+        let resolutions = self.resolution.iter().flatten().count();
+        let count = resolutions
+            + usize::from(self.orientation.is_some())
+            + usize::from(self.unit.is_some());
+        // After the list, the fractions that do not fit in it.
+        let mut place = 8 + 2 + count as u32 * 12 + 4;
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        tiff.extend((count as u16).to_le_bytes());
+        let mut entry = |tag: u16, kind: u16, value: u32| {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(kind.to_le_bytes());
+            tiff.extend(1u32.to_le_bytes());
+            tiff.extend(value.to_le_bytes());
+        };
+        const SHORT: u16 = 3;
+        const FRACTION: u16 = 5;
+        // In the order of their numbers, as the format wants.
+        if let Some(turn) = self.orientation {
+            entry(ORIENTATION, SHORT, u32::from(turn));
+        }
+        for (tag, _) in RESOLUTIONS
+            .iter()
+            .zip(self.resolution)
+            .filter(|one| one.1.is_some())
+        {
+            entry(*tag, FRACTION, place);
+            place += 8;
+        }
+        if let Some(unit) = self.unit {
+            entry(UNIT, SHORT, u32::from(unit));
+        }
+        tiff.extend([0; 4]);
+        for (over, under) in self.resolution.into_iter().flatten() {
+            tiff.extend(over.to_le_bytes());
+            tiff.extend(under.to_le_bytes());
+        }
+        let length = (2 + EXIF.len() + tiff.len()) as u16;
+        [&[0xff, 0xe1], &length.to_be_bytes()[..], EXIF, &tiff].concat()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const KEPT: Kept = Kept {
+        orientation: Some(8),
+        resolution: [Some((300, 1)), Some((1500, 10))],
+        unit: Some(2),
+    };
+
     #[test]
     fn what_is_not_a_whole_jpeg_is_refused_and_not_kept() {
         let whole = [
             &[0xff, 0xd8][..],
-            &only_orientation(8),
+            &KEPT.segment(),
             &[0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9],
         ]
         .concat();
@@ -305,11 +372,23 @@ mod tests {
     }
 
     #[test]
-    fn the_orientation_is_found_in_both_orders() {
-        let big = b"MM\0*\0\0\0\x08\0\x02\x01\x0f\0\x02\0\0\0\x01a\0\0\0\x01\x12\0\x03\0\0\0\x01\0\x03\0\0";
-        assert_eq!(orientation(big), Some(3));
-        assert_eq!(orientation(&only_orientation(5)[10..]), Some(5));
-        assert_eq!(orientation(b"II*\0\xff\xff\xff\xff"), None);
-        assert_eq!(orientation(&only_orientation(9)[10..]), None);
+    fn how_to_turn_it_and_its_size_on_paper_are_found_in_both_orders() {
+        let big = b"MM\0*\0\0\0\x08\0\x03\x01\x0f\0\x02\0\0\0\x01a\0\0\0\x01\x12\0\x03\0\0\0\x01\0\x03\0\0\
+            \x01\x1a\0\x05\0\0\0\x01\0\0\0\x32\0\0\0\0\0\0\0\x48\0\0\0\x01";
+        let kept = Kept::read(big).unwrap();
+        assert_eq!(kept.orientation, Some(3));
+        assert_eq!(kept.resolution, [Some((72, 1)), None]);
+        for kept in [KEPT, kept, Kept::default()] {
+            assert_eq!(Kept::read(&kept.segment()[10..]), Some(kept));
+        }
+        assert_eq!(Kept::read(b"II*\0\xff\xff\xff\xff"), None);
+        let wrong = Kept {
+            orientation: Some(9),
+            ..KEPT
+        };
+        assert_eq!(
+            Kept::read(&wrong.segment()[10..]).unwrap().orientation,
+            None
+        );
     }
 }
