@@ -340,7 +340,12 @@ impl Shell {
             return;
         };
         let middle = place.center();
-        let mut lines = String::new();
+        let file = std::env::var_os("PDFAPP_MEASURE_EDITOR_FILE").unwrap_or_default();
+        let say = |line: String| {
+            let before = std::fs::read_to_string(&file).unwrap_or_default();
+            let _ = std::fs::write(&file, format!("{before}{line}\n"));
+        };
+        let _ = std::fs::write(&file, "");
         let drawn = |does: &dyn Fn()| {
             let begun = Instant::now();
             does();
@@ -348,7 +353,7 @@ impl Shell {
             let _ = unsafe { UpdateWindow(self.window()) };
             milliseconds(begun.elapsed())
         };
-        for length in [100, 1_000, 3_000, 10_000, 50_000, 99_000] {
+        let writes = |length: usize| {
             self.tell(Event::Pressed("editor.tool.text".into()));
             let at = point(middle.x - 200.0, place.y + 60.0);
             self.change(|view| view.pointer_down(at, NONE));
@@ -356,7 +361,7 @@ impl Shell {
             let words = "The quick brown fox jumps over the lazy dog. ".repeat(length / 45 + 1);
             let text = words[..length].to_owned();
             let paste = drawn(&|| self.tell(Event::Pasted(crate::ui::Pasted::Text(text.clone()))));
-            let mut times: Vec<f64> = (0..25)
+            let mut times: Vec<f64> = (0..9)
                 .map(|_| {
                     drawn(&|| {
                         self.letters(WM_CHAR, WPARAM('a' as usize), LPARAM(0));
@@ -365,11 +370,10 @@ impl Shell {
                 .collect();
             times.sort_by(f64::total_cmp);
             let blink = drawn(&|| self.blink());
-            let _ = writeln!(
-                lines,
+            say(format!(
                 "text of {length}: pasted in {paste:.1} ms, a letter {:.1} ms in the middle, {:.1} at most, a blink {blink:.1} ms",
-                times[12], times[24]
-            );
+                times[4], times[8]
+            ));
             for _ in 0..2 {
                 self.key_on_board(
                     windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE,
@@ -377,31 +381,38 @@ impl Shell {
                 );
             }
             self.tell(Event::Pressed("desk.undo".into()));
-        }
+        };
+        [100, 1_000, 3_000, 10_000].into_iter().for_each(&writes);
         self.tell(Event::Pressed("editor.tool.ink".into()));
         self.change(|view| view.pointer_down(middle, NONE));
         let mut last = 0;
-        for points in [100, 500, 1_000, 3_000, 6_000, 12_000, 19_000] {
+        for points in [100, 500, 1_000, 3_000, 6_000] {
             let mut times = Vec::new();
             for step in last..points {
+                let is_timed = points - step <= 20;
                 let turn = step as f32 * 0.11;
                 let far = 10.0 + (step % 1400) as f32 * 0.12;
                 let at = point(middle.x + turn.cos() * far, middle.y + turn.sin() * far);
-                let time = drawn(&|| self.change(|view| view.pointer_moved(at, NONE)));
-                if points - step <= 50 {
-                    times.push(time);
+                if is_timed {
+                    times.push(drawn(&|| self.change(|view| view.pointer_moved(at, NONE))));
+                } else {
+                    self.view.borrow_mut().pointer_moved(at, NONE);
                 }
             }
             last = points;
             times.sort_by(f64::total_cmp);
-            let _ = writeln!(
-                lines,
+            say(format!(
                 "a line of {points} points: a movement {:.1} ms in the middle, {:.1} at most",
-                times[25], times[49]
-            );
+                times[10], times[19]
+            ));
         }
         self.change(|view| view.pointer_up(middle, NONE));
-        self.with_board(|measured| measured.lines.push_str(&lines));
+        self.key_on_board(
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE,
+            false,
+        );
+        [30_000, 99_000].into_iter().for_each(&writes);
+        self.with_board(|measured| measured.file = Some("other.txt".into()));
     }
 
     fn drag_on_board(&self, from: Point, to: Point) {

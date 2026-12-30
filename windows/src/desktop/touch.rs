@@ -95,7 +95,12 @@ impl Shell {
             let _ = unsafe { ScreenToClient(self.window(), &mut at) };
             self.logical(at)
         });
-        before.chain([now]).collect()
+        let all: Vec<Point> = before.chain([now]).collect();
+        #[cfg(debug_assertions)]
+        super::trace::note(&format!(
+            "pen {number} known {is_known} of {count}: {all:?}"
+        ));
+        all
     }
 
     pub(super) fn finger_stays(&self) {

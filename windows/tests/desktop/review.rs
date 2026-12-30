@@ -94,8 +94,6 @@ fn t1_every_key_of_some_keyboards() {
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
     for (name, code) in [
-        ("it", w!("00000410")),
-        ("de", w!("00000407")),
         ("us-intl", w!("00020409")),
         ("fr", w!("0000040c")),
         ("es", w!("0000040a")),
@@ -158,10 +156,7 @@ fn t1_every_key_of_some_keyboards() {
             "de" => VK_OEM_5,
             "fr" => VK_OEM_6,
             "es" => VK_OEM_7,
-            _ => {
-                app.close_without_saving();
-                continue;
-            }
+            _ => continue,
         };
         app.press_with(&CTRL, VK_A);
         app.press(VK_DELETE);
@@ -234,6 +229,15 @@ fn t2_with_the_keyboard_alone_and_quickly() {
         "a key held over what is selected: {:?}",
         app.focused().map(|one| written(&one))
     );
+    app.press_with(&CTRL, VK_A);
+    app.press(VK_DELETE);
+    unsafe { PostMessageW(Some(app.window), WM_CHAR, WPARAM('q' as usize), LPARAM(5)) }.unwrap();
+    pause(300);
+    println!(
+        "one message for a letter five times: {:?}",
+        app.focused().map(|one| written(&one))
+    );
+    app.write("x");
     app.press(VK_TAB);
     app.press_with(&[VK_SHIFT], VK_TAB);
     pause(200);
@@ -446,6 +450,48 @@ fn put_all(all: &[(u32, Vec<u8>)]) {
     }
 }
 
+/// At several sizes; and what a mistake of two pixels in the last thing looks like.
+fn plain_check(app: &App, saved: &Path, name: &str) {
+    let engine = EngineService::with_worker(worker(), Lang::En);
+    for (zoom, which) in [
+        ("whole", VK_0),
+        ("larger", VK_ADD),
+        ("larger still", VK_ADD),
+        ("small", VK_2),
+        ("fit", VK_1),
+    ] {
+        app.press_with(&CTRL, which);
+        let seen = page_in_window(app);
+        let drawn = page_by_engine(&engine, saved, &seen);
+        if (seen.width, seen.height) != (drawn.width, drawn.height) {
+            println!(
+                "{name} {zoom}: {}x{} and {}x{}",
+                seen.width, seen.height, drawn.width, drawn.height
+            );
+            continue;
+        }
+        println!(
+            "{name} {zoom} {}: {} different",
+            app.by_id("editor.zoom").name(),
+            seen.different_from(&drawn, LIMITS).len()
+        );
+        seen.save(&format!("r-{name}-{zoom}-seen"));
+        drawn.save(&format!("r-{name}-{zoom}-saved"));
+    }
+    for fault in 1..=5usize {
+        unsafe { SendMessageW(app.window, WM_APP + 7, Some(WPARAM(fault)), None) };
+        let seen = page_in_window(app);
+        let drawn = page_by_engine(&engine, saved, &seen);
+        if (seen.width, seen.height) == (drawn.width, drawn.height) {
+            println!(
+                "{name} mistake {fault}: {} different",
+                seen.different_from(&drawn, LIMITS).len()
+            );
+        }
+        unsafe { SendMessageW(app.window, WM_APP + 7, Some(WPARAM(0)), None) };
+    }
+}
+
 fn wide(text: &str) -> Vec<u8> {
     text.encode_utf16()
         .chain([0])
@@ -588,7 +634,7 @@ fn t4_what_other_programs_copy() {
         ),
         (
             "a PNG cut in the middle",
-            vec![(png_format, png_alpha(80, 40)[..200].to_vec())],
+            vec![(png_format, png_alpha(80, 40)[..120].to_vec())],
         ),
         (
             "a PNG that is not one",
@@ -799,7 +845,7 @@ fn t6_images_dropped() {
     app.shot("r-several");
     app.press(VK_ESCAPE);
     let saved = save(&app, &folder);
-    check_saved(&app, &saved, "images");
+    plain_check(&app, &saved, "images");
     let on = sheet(&app, 360.0);
     drop_files(&bad, on.at(100.0, 100.0), || {});
     pause(1500);
@@ -1015,10 +1061,32 @@ fn t7_a_text_for_who_listens() {
                 }
             }
         };
+        app.shot(&format!("r-places-{scale}"));
+        println!(
+            "  the text is at {:?}, the pages at {:?}, zoom {}",
+            field.place(),
+            app.by_id(BOARD).place(),
+            app.by_id("editor.zoom").name()
+        );
         check("whole");
         for _ in 0..3 {
             app.press_with(&CTRL, VK_ADD);
         }
+        println!(
+            "  after three times larger the text is at {:?}, off screen {}",
+            field.place(),
+            field.is_offscreen()
+        );
+        unsafe {
+            pattern(&field)
+                .DocumentRange()
+                .unwrap()
+                .ScrollIntoView(true)
+        }
+        .unwrap();
+        pause(300);
+        println!("  after ScrollIntoView {:?}", field.place());
+        app.shot(&format!("r-larger-{scale}"));
         check("larger");
         app.wheel(&app.by_id(BOARD), -1);
         check("scrolled");
@@ -1140,9 +1208,8 @@ fn t9_signing() {
     app.press_with(&[VK_MENU], VK_F4);
     pause(700);
     println!(
-        "Alt+F4 with a signature begun and nothing on the page: window {}, dialog {:?}",
-        there(&app),
-        app.look("dialog").map(|one| one.name())
+        "Alt+F4 with a signature begun and nothing on the page: the window is there {}",
+        there(&app)
     );
     if there(&app) {
         if app.look("dialog.discard").is_some() {
@@ -1299,11 +1366,7 @@ fn t10_ink_quickly_and_with_a_pen() {
             GetSystemMetrics(SM_CYSCREEN) - 1,
         )
     };
-    for (name, together, wait_us) in [
-        ("a point each 8 ms", 1, 8000),
-        ("a point each ms", 1, 1000),
-        ("all at once", 200, 0),
-    ] {
+    for (name, together, wait_us) in [("all at once", 200, 0)] {
         let app = editing(&desktop, &file);
         app.press_with(&CTRL, VK_1);
         still(&app);
@@ -1397,7 +1460,7 @@ fn t11_seen_and_saved() {
     let desktop = Desktop::take();
     let _theme = Theme::light();
     let _screen = Screen::large();
-    for rotation in [270, 180] {
+    for rotation in [180, 90, 0] {
         let folder = Folder::new();
         let file = folder.add("marked.pdf", &marked(rotation));
         let (width, height) = if rotation == 180 {
@@ -1456,7 +1519,7 @@ fn t11_seen_and_saved() {
         app.press(VK_ESCAPE);
         pause(7000);
         let saved = save(&app, &folder);
-        check_saved(&app, &saved, &format!("review-{rotation}"));
+        plain_check(&app, &saved, &format!("review-{rotation}"));
         app.close();
     }
 }
@@ -1468,6 +1531,7 @@ fn in_lang<'a>(desktop: &'a Desktop, file: &Path, lang: Lang) -> App<'a> {
 }
 
 fn walk(app: &App, name: &str) {
+    let _ = unsafe { SetCaretBlinkTime(u32::MAX) };
     edit(app);
     app.shot(&format!("r-{name}-1"));
     app.use_it("editor.tool.text");

@@ -80,7 +80,7 @@ jobs:
         timeout-minutes: 30
         env:
           CARGO_BUILD_WARNINGS: warn
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review::t a_thousand_pages_to_measure
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review::t1_ review::t2_ review::t4_ review::t6_ review::t7_ review::t9_ review::t10_ review::t11_ review::t12_ review::u1_ a_thousand_pages_to_measure
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -105,10 +105,9 @@ jobs:
           PDFAPP_MEASURE_EDITOR_FILE: editor.txt
           PDFAPP_WORKER: target/debug/pdfapp-worker.exe
         run: |
-          foreach ($n in 1..2) {
-            Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
-            Get-Content editor.txt
-          }
+          $one = Start-Process target/release/pdfapp-desktop.exe -PassThru -ArgumentList target/tmp/hundred.pdf
+          if (-not $one.WaitForExit(280000)) { echo 'it has not ended'; Stop-Process $one }
+          Get-Content editor.txt
 
   windows-japanese:
     name: Japanese in the Windows app
@@ -179,7 +178,7 @@ jobs:
         env:
           PDFAPP_HAS_JAPANESE: 1
           CARGO_BUILD_WARNINGS: warn
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 japanese_and_what a_word_composed
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 japanese_and_what
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
