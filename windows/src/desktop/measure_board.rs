@@ -340,7 +340,7 @@ impl Shell {
         let Some(place) = self.view().board_place() else {
             return;
         };
-        let (middle, mut last) = (place.center(), place.center());
+        let middle = place.center();
         for number in 0..THINGS {
             let (column, row) = ((number % 5) as f32, (number / 5) as f32);
             let from = point(
@@ -349,10 +349,12 @@ impl Shell {
             );
             self.tell(Event::Pressed("editor.tool.ellipse".into()));
             self.drag_on_board(from, point(from.x + 50.0, from.y + 40.0));
-            last = point(from.x + 25.0, from.y);
         }
+        // The border of the first one. The last one is selected, and at the middle of a side it has a
+        // handle, which would make it larger instead.
+        let first = point(middle.x - 170.0 + 25.0, middle.y - 130.0);
         self.with_board(|measured| measured.last = Instant::now());
-        self.change(|view| view.pointer_down(last, NONE));
+        self.change(|view| view.pointer_down(first, NONE));
     }
 
     /// Larger, and the other times as before.
