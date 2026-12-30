@@ -328,6 +328,12 @@ impl Desk {
                 };
                 self.outbox.send_after(time, Box::new(tidy));
             }
+            Work::LetGo(early, time) => {
+                let let_go = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.let_go(early));
+                };
+                self.outbox.send_after(time, Box::new(let_go));
+            }
             Work::Rest(pause, time) => {
                 let rested = move |desk: &mut Desk| {
                     desk.answer_editor(number, |editor| editor.rested(pause));
@@ -364,6 +370,7 @@ impl Desk {
         };
         editor.finish();
         editor.tell_lost();
+        editor.waits_no_more();
         let (list, images) = editor.to_save();
         self.saving = Some((editor.number(), editor.revision()));
         if let Some(form) = &mut self.form {
