@@ -92,6 +92,8 @@ final class Workspace {
 
     /// After every command, whoever gave it.
     var onTold: (() -> Void)?
+    /// A closing that was asked for does not happen: the person has changed their mind, or it could not be saved.
+    var onStay: (() -> Void)?
 
     /// Before what a person asks for: something may be written in a field, and not confirmed.
     var confirmTyped: () -> Void = {}
@@ -186,6 +188,7 @@ final class Workspace {
         let staying = staying
         (waiting, self.staying) = ([], [])
         staying.forEach { $0() }
+        onStay?()
     }
 
     // MARK: Undo

@@ -46,7 +46,8 @@ final class SigningSheet: NSViewController {
         guard let sheet else { return }
         if aside {
             window.endSheet(sheet)
-        } else if window.attachedSheet == nil {
+        } else if sheet.sheetParent == nil {
+            // After another one, if there is one: the system keeps the order.
             window.beginSheet(sheet)
         }
     }

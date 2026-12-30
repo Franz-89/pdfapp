@@ -175,6 +175,30 @@ final class EditorInkTests: EditorTestCase {
         XCTAssertNil(controller.signing)
     }
 
+    /// The person has asked to save and to close, and stays only because it did not go.
+    func testTheSheetComesBackWhenTheSavingFails() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        choose(.signature)
+        let sheet = try sheet()
+        try sign(on: sheet.pad)
+        let window = controller.window!
+        // Nothing can be written beside the document.
+        let files = FileManager.default
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        XCTAssertFalse(controller.windowShouldClose(window))
+        settle { window.attachedSheet != nil && !sheet.isOn(window) }
+        try button(text("app.editor.unsaved.save"), in: try XCTUnwrap(window.attachedSheet?.contentView)).performClick(nil)
+        settle { !self.workspace.desk.isLeaving() }
+        XCTAssertTrue(window.isVisible)
+        settle { sheet.isOn(window) }
+        // With what was drawn still on the paper, and with a page to put it on.
+        try button(try XCTUnwrap(editor.signingWords()).sign, in: sheet.view).performClick(nil)
+        settle { self.objects.count == 2 }
+        XCTAssertNil(controller.signing)
+    }
+
     func testADamagedPictureLeavesTheSheet() throws {
         try open(try contract())
         choose(.signature)

@@ -112,6 +112,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         window.initialFirstResponder = panel.firstFocus
         workspace.observe { [weak self] in self?.update($0) }
+        workspace.onStay = { [weak self] in
+            // Not from inside the end of the question.
+            DispatchQueue.main.async {
+                guard let self, let window = self.window else { return }
+                self.signing?.step(aside: false, over: window)
+            }
+        }
         update([.stage, .files])
     }
 
@@ -123,7 +130,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if change.contains(.question) { askToLeave() }
         showEditor()
         // The document that was to be signed has gone.
-        if !area.isEditing { signing?.close() }
+        if !area.isEditing, !workspace.desk.isLeaving() { signing?.close() }
         // The file asked about may have left, or opened by itself.
         if let question, workspace.desk.passwordAskedFor() != question.file { question.leave() }
         guard let window, !change.isDisjoint(with: [.stage, .files, .details, .pages, .editor]) else { return }
@@ -272,14 +279,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let answers: [NSApplication.ModalResponse: LeaveAnswer] = [
                 .alertFirstButtonReturn: .save, .alertThirdButtonReturn: .discard,
             ]
-            let chosen = answers[answer] ?? .stay
-            self.workspace.act { $0.answerLeaving(answer: chosen) }
-            if chosen == .stay {
-                // Not from inside the end of the other.
-                DispatchQueue.main.async { self.signing?.step(aside: false, over: window) }
-            } else {
-                self.signing?.close()
-            }
+            self.workspace.act { $0.answerLeaving(answer: answers[answer] ?? .stay) }
         }
     }
 
@@ -526,6 +526,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func windowWillClose(_ notification: Notification) {
+        signing?.close()
         onClose?(self)
     }
 }
