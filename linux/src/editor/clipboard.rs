@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -12,6 +13,10 @@ use pdfapp_page::Point;
 
 use super::EditorView;
 use super::images::{READ, is_image};
+
+/// How many times a clipboard that somebody else is using is tried again: for half a second.
+const TRIES: usize = 5;
+const BETWEEN_TRIES: Duration = Duration::from_millis(100);
 
 glib::wrapper! {
     /// It keeps what was copied, and makes the bytes only when somebody asks for them: with images it
@@ -91,22 +96,43 @@ mod imp {
 
 impl EditorView {
     pub(super) fn copy(&self, is_cut: bool) {
-        let clipboard = self.canvas.clipboard();
-        if self.is_writing() {
-            if let Some(text) = self.edit(Editor::copy_text) {
-                clipboard.set_text(&text);
-                if is_cut {
-                    self.edit(Editor::cut);
-                }
-            }
-            return;
-        }
-        let Some(clip) = self.edit(Editor::copy) else {
-            return;
+        let ours = |clip: Clip| Copied::new(clip).upcast::<gdk::ContentProvider>();
+        let text = |text: &str| gdk::ContentProvider::for_value(&text.to_value());
+        let (content, cut) = if is_cut {
+            let Some(cut) = self.edit(Editor::begin_cut) else {
+                return;
+            };
+            let content = match (cut.clip(), cut.text()) {
+                (Some(clip), _) => ours(clip.clone()),
+                (_, words) => text(words.unwrap_or_default()),
+            };
+            (content, Some(cut))
+        } else {
+            let copied = match self.is_writing() {
+                true => self.edit(Editor::copy_text).map(|words| text(&words)),
+                false => self.edit(Editor::copy).map(ours),
+            };
+            let Some(content) = copied else { return };
+            (content, None)
         };
-        if clipboard.set_content(Some(&Copied::new(clip))).is_ok() && is_cut {
-            self.edit(Editor::cut);
-        }
+        let (this, clipboard) = (self.this.clone(), self.canvas.clipboard());
+        glib::spawn_future_local(async move {
+            let mut is_there = clipboard.set_content(Some(&content)).is_ok();
+            for _ in 0..TRIES {
+                if is_there {
+                    break;
+                }
+                glib::timeout_future(BETWEEN_TRIES).await;
+                is_there = clipboard.set_content(Some(&content)).is_ok();
+            }
+            let Some(view) = this.upgrade() else { return };
+            match cut {
+                // Nothing is taken away before it is safe elsewhere.
+                Some(cut) if is_there => drop(view.edit(|editor| editor.finish_cut(&cut))),
+                _ if !is_there => view.show_message(view.session.text("app.editor.cannot-copy")),
+                _ => {}
+            }
+        });
     }
 
     pub(super) fn is_writing(&self) -> bool {

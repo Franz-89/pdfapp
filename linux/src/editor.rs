@@ -50,7 +50,7 @@ use pdfapp_desk::editor::{Answer, Command, Editor, Event, ObjectView, Tool};
 use pdfapp_desk::{Changes, FileId, Stage};
 use pdfapp_page::{PageKey, Point};
 
-pub use menus::{Menu, keys_of};
+pub use menus::{Menu, accelerators};
 
 use crate::files::choose_folder;
 use crate::keyboard::holder;
@@ -413,20 +413,23 @@ impl EditorView {
             Event::Say(words) => self
                 .canvas
                 .announce(&words, gtk::AccessibleAnnouncementPriority::Medium),
-            Event::Tell(words) => {
-                let message = adw::Toast::builder()
-                    .title(glib::markup_escape_text(&words))
-                    .timeout(TOLD_FOR)
-                    .build();
-                if let Some(before) = self.message.replace(Some(message.clone())) {
-                    before.dismiss();
-                }
-                self.messages.add_toast(message);
-            }
+            Event::Tell(words) => self.show_message(&words),
             Event::ChooseImages => self.choose_images(),
             // That tool is not offered yet.
             Event::MakeSignature => {}
         }
+    }
+
+    /// A passing message, in the place of the one before.
+    fn show_message(&self, words: &str) {
+        let message = adw::Toast::builder()
+            .title(glib::markup_escape_text(words))
+            .timeout(TOLD_FOR)
+            .build();
+        if let Some(before) = self.message.replace(Some(message.clone())) {
+            before.dismiss();
+        }
+        self.messages.add_toast(message);
     }
 
     /// Looks at all that is around the pages at the end of this turn, before the next frame.

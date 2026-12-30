@@ -11,6 +11,9 @@ import pyatspi
 from uibasics import drag, has_state, pointer, role, wait
 
 
+SHAPES = ("rectangle", "ellipse", "line", "arrow")
+
+
 class Editing:
     def edit(self):
         """Chooses the tool that edits, and waits for the first page to be there."""
@@ -38,7 +41,7 @@ class Editing:
     def tool(self, tool):
         """Presses the button of a tool, also when it is under the one of its group."""
         name = self.text(f"app.editor.tool.{tool}")
-        if tool in ("rectangle", "ellipse", "line", "arrow"):
+        if tool in SHAPES:
             shapes = self.text("app.editor.tool.shapes")
 
             def opened():
@@ -47,7 +50,12 @@ class Editing:
 
             self.press(wait("the button of the shapes", opened))
         self.press(self.find("toggle button", name))
-        wait("the menu gone", lambda: not self.is_shown("toggle button", name) or tool == "select")
+        if tool in SHAPES:
+            wait("the menu gone", lambda: not self.is_shown("toggle button", name))
+        else:
+            # GTK lets a moment pass before the click of a button pressed in this way.
+            chosen = self.find("toggle button", name)
+            wait(f"the tool {tool}", lambda: has_state(chosen, pyatspi.STATE_PRESSED))
 
     def draw(self, tool, start, end, page=1, size=(595, 842), held=()):
         """Chooses a tool and drags with it from a point of a page to another."""
