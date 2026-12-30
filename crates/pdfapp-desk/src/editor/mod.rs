@@ -201,7 +201,8 @@
 //!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
 //! - Cut, in two halves, because another program can keep the clipboard busy: [`Editor::begin_cut`] gives what
 //!   to copy, with [`Cut::clip`] or [`Cut::text`], and takes nothing away; when it is in the clipboard,
-//!   [`Editor::finish_cut`] takes it away, in one step of undo. If the clipboard is busy, for a copy too, try
+//!   [`Editor::finish_cut`] takes it away, in one step of undo. While letters are being composed with an input
+//!   method it waits for their end. If the clipboard is busy, for a copy too, try
 //!   again for a short while, about half a second; then show the text `app.editor.cannot-copy`, and do not
 //!   finish the cut. [`Editor::cut`] is the old way, which did not know whether the copy went well: do not use it.
 //! - Paste, in this order: our own objects with [`Editor::paste`] or [`Editor::paste_bytes`], unless a text is
@@ -214,6 +215,10 @@
 //! sign is enabled when there is a line. From then on a click with the tool puts the same one; the panel has the
 //! buttons for another and to delete the one kept, [`Command::NewSignature`] and [`Command::ForgetSignature`].
 //! Above them show the signature itself: [`Editor::signature_look`].
+//!
+//! A new signature takes the place of the one before in every way. With the box to remember it, it is the one
+//! that will be there the next time; without, nothing is kept and the file of the one kept before is deleted.
+//! [`SigningWords::kept`] says so: show it under the box also while the box is off.
 //!
 //! # Without seeing the screen, and without the pointer
 //!
@@ -251,7 +256,8 @@
 //!   [`Editor::lost_text`] is among the notes of the panel with the button of [`Command::BringBack`], which puts
 //!   it on the last page. Until then it is not saved, and leaving the document asks.
 //! - An image arrives while the person is writing or dragging: it goes on its page, and nothing else changes.
-//!   It is selected only when nothing was touched since it was asked for. For one that is pasted that is since
+//!   It is selected only when nothing was touched since it was asked for, and moving the pages is touching:
+//!   nobody is taken back to where they were. For one that is pasted that is since
 //!   [`Answer::Paste`], so the app can look in the clipboard away from the thread of the interface. Many arrive
 //!   in the order in which they were asked for, each with its step of undo.
 //! - A highlight is made before the words of its page have come: it is what was drawn, or a band as high as a
@@ -318,6 +324,7 @@ mod pieces;
 mod signature;
 mod state;
 mod styles;
+mod told;
 mod view;
 mod words;
 mod work;
@@ -365,6 +372,7 @@ use acting::{Action, Early};
 use looks::Looks;
 use pieces::Pieces;
 use state::State;
+use told::Events;
 use writing::Writing;
 
 /// The fonts of the texts, for the shapes of their letters: see [`Fonts::outline`].
@@ -515,11 +523,13 @@ pub struct Editor {
     arrives: u64,
     /// Those that have been read before one asked for earlier.
     early_arrivals: HashMap<u64, (Loaded, Arrival)>,
-    /// Counts what the person does: presses, keys, commands, tools, words.
+    /// Counts what the person does: presses, keys, commands, tools, words, and moving the pages.
     touches: u64,
     /// When the person asked to paste. The app looks in the clipboard away from the thread of the
     /// interface, and may bring what it finds later.
     pasting: Option<Moment>,
+    /// A cut of a part of the text that waits for the end of what is being composed.
+    cutting: Option<Cut>,
     /// The highlights that will follow the words of their page when they come.
     waiting_for_words: Vec<Early>,
     /// Counts them.
@@ -536,7 +546,7 @@ pub struct Editor {
     selections: u64,
     has_unfinished_input: bool,
     orders: VecDeque<Work>,
-    events: Vec<Event>,
+    events: Events,
     is_changed: bool,
 }
 
@@ -594,6 +604,7 @@ impl Editor {
             early_arrivals: HashMap::new(),
             touches: 0,
             pasting: None,
+            cutting: None,
             waiting_for_words: Vec::new(),
             early: 0,
             signature: None,
@@ -604,7 +615,7 @@ impl Editor {
             selections: 0,
             has_unfinished_input: false,
             orders: VecDeque::new(),
-            events: Vec::new(),
+            events: Events::default(),
             is_changed: true,
         }
     }
@@ -713,15 +724,15 @@ impl Editor {
 
     /// What the app must do or tell, once. To look at together with the changes of the desk.
     pub fn take_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+        self.events.take()
     }
 
     fn say(&mut self, words: String) {
-        self.events.push(Event::Say(words));
+        self.events.add(Event::Say(words));
     }
 
     fn tell(&mut self, words: String) {
-        self.events.push(Event::Tell(words));
+        self.events.add(Event::Tell(words));
     }
 
     /// Something is to be painted again.
@@ -730,7 +741,8 @@ impl Editor {
     }
 
     pub(crate) fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.is_changed)
+        let has_events = self.events.take_new();
+        std::mem::take(&mut self.is_changed) || has_events
     }
 
     /// What was being done with the pointer is given up, and a text being written is on its page.
@@ -790,8 +802,14 @@ impl Editor {
         self.changed();
     }
 
-    pub(crate) fn tell_signature_not_kept(&mut self) {
-        self.tell(self.text("app.editor.signature.not-kept", &[]));
+    /// The settings could not be written. `is_deleting` when there was one to delete.
+    pub(crate) fn tell_signature_not_kept(&mut self, is_deleting: bool) {
+        let key = if is_deleting {
+            "app.editor.signature.not-deleted"
+        } else {
+            "app.editor.signature.not-kept"
+        };
+        self.tell(self.text(key, &[]));
         self.changed();
     }
 
@@ -851,6 +869,7 @@ impl Editor {
         let before = self.view.scroll();
         self.view.scroll_by(Point::new(x, y));
         if self.view.scroll() != before {
+            self.touched();
             self.view_changed(false);
         }
     }
@@ -863,6 +882,7 @@ impl Editor {
 
     /// Shows a page from its top.
     pub fn go_to(&mut self, page: PageKey) {
+        self.touched();
         self.view.go_to(page);
         self.view_changed(false);
     }
@@ -889,21 +909,28 @@ impl Editor {
 
     /// 1 for 100%.
     pub fn zoom_to(&mut self, zoom: f64, around: Point) {
-        let before = self.view.zoom();
+        let before = (self.view.zoom(), self.view.scroll());
         self.view.zoom_at(zoom, around);
-        self.view_changed(self.view.zoom() != before);
+        let now = (self.view.zoom(), self.view.scroll());
+        // Also at the largest zoom, where only the place can change.
+        if now != before {
+            self.touched();
+        }
+        self.view_changed(now.0 != before.0);
     }
 
     /// The double tap of two fingers on the trackpad of a Mac, at a point of the window. For one finger
     /// on a screen see [`Editor::double_tap`]. The page becomes as wide as the window and, when it already is, twice as large around the point.
     pub fn smart_zoom(&mut self, at: Point) {
         let before = self.view.zoom();
+        self.touched();
         self.view.smart_zoom(at);
         self.view_changed(self.view.zoom() != before);
     }
 
     /// Follows the size of the window until the zoom is changed.
     pub fn fit(&mut self, fit: Fit) {
+        self.touched();
         self.view.set_fit(fit);
         self.view_changed(true);
     }
@@ -944,11 +971,11 @@ impl Editor {
                 // The place is asked for afterwards: they go in the middle of the page.
                 self.tool = Tool::Select;
                 self.pasting = None;
-                self.events.push(Event::ChooseImages);
+                self.events.add(Event::ChooseImages);
             }
             // With one already it is put with a click; the panel has the button for another.
             Tool::Signature if self.signature.is_none() => {
-                self.events.push(Event::MakeSignature);
+                self.events.add(Event::MakeSignature);
             }
             _ => {}
         }

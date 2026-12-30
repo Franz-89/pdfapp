@@ -18,7 +18,7 @@ use super::{Editor, Merge, Tool, centered};
 /// What is being cut. See [`Editor::begin_cut`].
 #[derive(Clone, Debug)]
 pub struct Cut {
-    /// Of which editor: see `Editor::number`.
+    /// Of which editor. No other one of the program has the number, in any window.
     editor: u64,
     what: What,
 }
@@ -64,6 +64,10 @@ impl Editor {
     /// what is in sight. They are read in the background, and are on the page when they are ready:
     /// see [`Editor::is_loading`]. What cannot be used is told.
     pub fn add_images(&mut self, files: Vec<PathBuf>, at: Option<Point>) {
+        if at.is_some() {
+            // Dropped there: if nothing came of the last paste, it has nothing to do with it.
+            self.forget_paste();
+        }
         let sources = files.into_iter().map(Source::File).collect();
         self.load(sources, at);
     }
@@ -302,7 +306,8 @@ impl Editor {
 
     /// Takes away what [`Editor::begin_cut`] has given, now that it is in the clipboard. The person
     /// may have done something else meanwhile: another selection stays, and what is not as it was
-    /// copied stays too. Returns false when there was nothing to take away.
+    /// copied stays too. While letters are being composed it is done at their end, for not to end them
+    /// here. Returns false when there was nothing to take away.
     pub fn finish_cut(&mut self, cut: &Cut) -> bool {
         if cut.editor != self.number {
             return false;
@@ -312,20 +317,46 @@ impl Editor {
                 object,
                 place,
                 text,
-            } => self.cut_text(*object, place.clone(), text),
+            } => {
+                if self.is_as_cut(*object, place, text) && self.is_composing() {
+                    self.cutting = Some(cut.clone());
+                    return true;
+                }
+                self.cut_text(*object, place.clone(), text)
+            }
             What::Objects { copied, .. } => self.cut_objects(copied),
         }
     }
 
+    fn is_composing(&self) -> bool {
+        let writing = self.writing.as_ref();
+        writing.is_some_and(|writing| writing.typing.marked().is_some())
+    }
+
+    /// The cut that was waiting for the end of what was being composed.
+    pub(super) fn go_on_cutting(&mut self) {
+        if !self.is_composing()
+            && let Some(cut) = self.cutting.take()
+        {
+            self.finish_cut(&cut);
+        }
+    }
+
+    fn is_as_cut(&self, object: ObjectId, place: &Range<usize>, text: &str) -> bool {
+        self.writing.as_ref().is_some_and(|writing| {
+            let there = writing.typing.text().get(place.clone());
+            writing.object.id == object && there == Some(text)
+        })
+    }
+
     fn cut_text(&mut self, object: ObjectId, place: Range<usize>, text: &str) -> bool {
-        self.confirm();
+        if !self.is_as_cut(object, &place, text) {
+            return false;
+        }
         let Some(writing) = &self.writing else {
             return false;
         };
         let typing = &writing.typing;
-        if writing.object.id != object || typing.text().get(place.clone()) != Some(text) {
-            return false;
-        }
         let (now, head) = (typing.selection(), typing.head().index);
         let anchor = if head == now.start {
             now.end

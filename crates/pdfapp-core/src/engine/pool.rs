@@ -392,14 +392,25 @@ impl Drop for Lease {
             && worker
                 .as_mut()
                 .is_some_and(|worker| worker.viewer && worker.memory() > self.pool.view_memory);
-        let view = self
-            .view
-            .and_then(|view| lock(&self.pool.state).views.remove(&view));
-        if self.broken || large || view.is_some_and(|view| view.released) {
+        if self.broken || large {
             // Ends the process before giving the place back, so there are never too many.
             drop(worker.take());
         }
         let mut state = lock(&self.pool.state);
+        let is_released = |state: &State| {
+            let view = self.view.and_then(|view| state.views.get(&view));
+            view.is_some_and(|view| view.released)
+        };
+        if worker.is_some() && is_released(&state) {
+            drop(state);
+            drop(worker.take());
+            state = lock(&self.pool.state);
+        }
+        // Its place and its worker are given back together: whoever found the place free and not
+        // the worker would start another one, and the two would stay.
+        if let Some(view) = self.view {
+            state.views.remove(&view);
+        }
         state.busy -= 1;
         if let Some(mut worker) = worker {
             worker.idle_since = Instant::now();

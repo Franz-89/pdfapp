@@ -972,6 +972,15 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
         let mode = kept.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+    // Another one takes its place, also in the file.
+    let before = std::fs::read(&kept).unwrap();
+    let mut signing = Signing::default();
+    signing.press(20.0, 20.0);
+    signing.moved(150.0, 30.0);
+    signing.release();
+    bench.edit(|editor| editor.sign_with(SignatureSource::Drawn(signing), true));
+    bench.preferences.flush();
+    assert_ne!(std::fs::read(&kept).unwrap(), before);
     // Another window finds it.
     let mut other = Bench::with(FakeService::default());
     std::fs::copy(&kept, other.folder.path().join("signature")).unwrap();
@@ -980,10 +989,18 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
     assert!(other.editor().has_signature());
     assert!(other.editor().signature_look().is_some());
 
+    // Without the box nothing is kept, and the one of before goes. The new one is there for now.
+    bench.edit(|editor| editor.sign_with(a_signature(), false));
+    bench.preferences.flush();
+    assert!(!kept.exists() && bench.editor().has_signature());
+
+    bench.edit(|editor| editor.sign_with(a_signature(), true));
+    bench.preferences.flush();
+    assert!(kept.exists());
     bench.edit(|editor| editor.forget_signature());
     bench.preferences.flush();
     assert!(!kept.exists() && !bench.editor().has_signature());
-    assert_eq!(bench.added().len(), 3, "those on the page stay");
+    assert_eq!(bench.added().len(), 6, "those on the page stay");
 }
 
 // ------------------------------------------------------------------------------------- saving
