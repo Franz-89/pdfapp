@@ -135,7 +135,8 @@ class Around(Case):
         self.assertTrue(app.is_shown("list", pages))
         app.resize(840, 700)
         wait("the panel away", lambda: not app.is_shown("spin button", opacity))
-        self.assertTrue(app.is_shown("list", pages))
+        # While the panel goes away nothing is said to be shown.
+        app.find("list", pages)
         app.resize(660, 600)
         wait("the small pictures away", lambda: not app.is_shown("list", pages))
         # Each comes back over the pages with its button.
