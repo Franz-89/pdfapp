@@ -253,8 +253,8 @@ Of the apps:
 
 - **Windows:** results cannot be dragged out of the window. A file that arrives while a job is
   running is added when you go on from the results.
-- **Windows:** in the tests, on a slow ARM machine, the first click after the start was lost twice,
-  and once Ctrl+O right after a dialog did nothing. The cause is not known; doing it again works.
+- **Windows:** in the tests, on a slow ARM machine, the first click after the start was lost twice.
+  The cause is not known; clicking again works.
 - **Linux:** without a graphics card, scrolling pages is not smooth on a 4K screen at 200% with a
   large window. When you pick a choice in a list with the space bar, the Orca screen reader does not
   say that it is selected.
