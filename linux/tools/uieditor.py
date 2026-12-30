@@ -4,6 +4,7 @@ What is done with the pointer is said in points of the page, as the page is seen
 """
 
 import subprocess
+import time
 
 import pyatspi
 
@@ -31,11 +32,8 @@ class Editing:
 
     def on_screen(self, number, x, y, size=(595, 842)):
         """Where a point of a page is on the screen."""
-        middle_x, middle_y, width, height = self.place(self.sheet(number))
-        return (
-            round(middle_x - width / 2 + x * width / size[0]),
-            round(middle_y - height / 2 + y * height / size[1]),
-        )
+        left, top, width, height = self.bounds(self.sheet(number))
+        return round(left + x * width / size[0]), round(top + y * height / size[1])
 
     def tool(self, tool):
         """Presses the button of a tool, also when it is under the one of its group."""
@@ -92,7 +90,12 @@ class Editing:
     def bounds(self, node):
         """The box of an element on the screen: left, top, width, height."""
         x, y, width, height = self.place(node)
-        return x - width // 2, y - height // 2, width, height
+        # GTK counts the shadow of the window the wrong way round: the window itself is out of place by as
+        # much, on the other side. It is a few pixels, which matter only where something is drawn.
+        window = self.window.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+        scale = int(self.env["GDK_SCALE"])
+        left, top = (-2 * side * scale for side in (window.x, window.y))
+        return x - width // 2 + left, y - height // 2 + top, width, height
 
     def picture_of(self, number, path):
         """What is on the screen where a page is, in a file."""
@@ -105,3 +108,54 @@ class Editing:
         crop = f"{width}x{height}+{x}+{y}"
         command = ["import", "-window", "root", "-crop", crop, "+repage", str(path)]
         subprocess.run(command, check=True)
+
+    def pages_in_sight(self, path):
+        """What is on the screen where the pages are, without the bars that scroll."""
+        canvas = next(n for n in self.all("scroll pane") if self.has_pages(n))
+        x, y, width, height = self.bounds(canvas)
+        self.wait_until_still(x, y, width - 20, height - 20)
+        self.save_part(path, x, y, width - 20, height - 20)
+        return path
+
+    def has_pages(self, pane):
+        inside = pane.getChildAtIndex(0)
+        return inside is not None and role(inside) == "grouping"
+
+    def wait_until_still(self, x, y, width, height):
+        """The sharp pieces of the pages come one after the other."""
+        crop = f"{width}x{height}+{x}+{y}"
+        command = ["import", "-window", "root", "-crop", crop, "-depth", "8", "rgb:-"]
+        before = [None]
+
+        def still():
+            now = subprocess.run(command, capture_output=True, check=True).stdout
+            is_same, before[0] = now == before[0], now
+            time.sleep(0.3)
+            return is_same
+
+        wait("the pages to be still", still)
+
+    def zoom_to(self, percent):
+        """With the menu below the pages."""
+        name = f"{percent}%"
+        menu = next(n for n in self.all("button") if n.name.endswith("%"))
+        if menu.name != name:
+            self.press(menu.getChildAtIndex(0))
+            self.press(self.find("menu item", name))
+            wait(f"the zoom {name}", lambda: self.is_shown("button", name))
+
+    def set_number(self, key, typed):
+        """Types in the field of a property, and goes back to the pages."""
+        field = self.field(key)
+        self.click_on(field)
+        self.wait_for_keyboard(field)
+        self.key("ctrl+a")
+        subprocess.run(["xdotool", "type", typed], check=True)
+        self.key("Return")
+        wait("the keyboard on the pages", lambda: not self.is_in(field))
+
+    def set_color(self, key, color):
+        """Presses one of the colors of a property."""
+        colors = self.find("grouping", self.text(key))
+        name = self.text(color)
+        self.press(next(n for n in colors if n is not None and n.name == name))

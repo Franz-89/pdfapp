@@ -284,12 +284,21 @@ impl Typed {
             }
         });
         let over = Rc::downgrade(view);
-        field.connect_activate(move |field| {
+        // Before the field, which keeps the keyboard.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let inside = field.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let is_enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+            let both = over.upgrade().zip(inside.upgrade());
+            let Some((view, field)) = both.filter(|_| is_enter) else {
+                return glib::Propagation::Proceed;
+            };
             field.update();
-            if let Some(view) = over.upgrade() {
-                view.take_the_keyboard();
-            }
+            view.take_the_keyboard();
+            glib::Propagation::Stop
         });
+        field.add_controller(keys);
 
         let row = adw::ActionRow::builder()
             .title(&about.label)

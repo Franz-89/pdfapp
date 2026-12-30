@@ -19,7 +19,17 @@ from pathlib import Path
 import pyatspi
 
 # The first ones are for the tests, which take everything from here.
-from uibasics import ROOT, OtherProgram, drag, has_state, pointer, role, wait, walk  # noqa: F401
+from uibasics import (  # noqa: F401
+    ROOT,
+    Keeper,
+    OtherProgram,
+    drag,
+    has_state,
+    pointer,
+    role,
+    wait,
+    walk,
+)
 from uieditor import Editing
 from uipages import Pages
 

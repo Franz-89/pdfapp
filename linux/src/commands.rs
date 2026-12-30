@@ -284,6 +284,10 @@ fn take_first(window: &Rc<Window>) {
         if window.root.visible_dialog().is_some() || is_in(gtk::Popover::static_type()) {
             return glib::Propagation::Proceed;
         }
+        // The pages being edited have all the keys for themselves.
+        if window.desk.editor.has_keyboard() {
+            return glib::Propagation::Proceed;
+        }
         // The button is down on something that has not moved yet: it is about that, and it does not
         // leave the tool. A job is stopped all the same.
         let is_pressed = state.contains(gdk::ModifierType::BUTTON1_MASK);
@@ -292,10 +296,6 @@ fn take_first(window: &Rc<Window>) {
             return glib::Propagation::Stop;
         }
         let command = |name| COMMANDS.iter().find(|command| command.name == name);
-        // The pages being edited have all the keys for themselves.
-        if window.desk.editor.has_keyboard() {
-            return glib::Propagation::Proceed;
-        }
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
         // A passing message would take it, and the job would go on.
         let is_stop = key == gdk::Key::Escape && modifiers.is_empty();

@@ -3,6 +3,7 @@
 //! ```text
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
 //!                                 locked, locked-too, restricted, damaged, broken, torn, sizes, colors,
+//!                                 turned, noted, whose pages have annotations over them,
 //!                                 or named, whose pages have the name of the file too
 //! papers measure FOLDER            the documents that the app measures itself with
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
@@ -84,6 +85,8 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             2 => lease(page).entry("/Type /Outlines"),
             _ => lease(page),
         }),
+        "turned" => document(pages, |page| lease(page).rotate(90)),
+        "noted" => noted(pages),
         "broken" => b"This is not a PDF.".to_vec(),
         _ => panic!("no such kind: {kind}"),
     }
@@ -161,6 +164,28 @@ fn heavy(page: u32) -> Page {
 fn loose(pages: u32) -> Vec<u8> {
     let report = |pdf: PdfBuilder, page| pdf.page(report(page).draw(&"0 0 m\n".repeat(40_000)));
     (1..=pages).fold(PdfBuilder::new(), report).build()
+}
+
+/// On each page a highlight, which tints what is under it, and a box that hides it.
+fn noted(pages: u32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 240 60]";
+    let tint = pdf.stream(
+        &format!("{form} /Resources << /ExtGState << /G << /BM /Multiply >> >> >>"),
+        b"/G gs 1 0.9 0.2 rg 0 0 240 60 re f",
+    );
+    let lid = pdf.stream(form, b"0.6 0.8 1 rg 0 0 240 60 re f");
+    let annotation = |kind: &str, bottom: i32, look: usize| {
+        let place = format!("/Rect [60 {bottom} 300 {}]", bottom + 60);
+        format!("<< /Type /Annot /Subtype /{kind} {place} /F 4 /AP << /N {look} 0 R >> >>")
+    };
+    let notes = [
+        annotation("Highlight", 640, tint),
+        annotation("Square", 400, lid),
+    ]
+    .join(" ");
+    let page = |pdf: PdfBuilder, page| pdf.page(lease(page).entry(&format!("/Annots [{notes}]")));
+    (1..=pages).fold(pdf, page).build()
 }
 
 fn signed(pages: u32) -> Vec<u8> {

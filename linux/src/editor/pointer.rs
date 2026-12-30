@@ -146,8 +146,12 @@ fn follow_the_press(view: &Rc<EditorView>) {
         };
         stop_scrolling(&view);
         view.take_the_keyboard();
-        view.hand.is_pressed.set(true);
         view.hand.at.set((x, y));
+        if clicks == 2 && is_finger(click) && is_free(&view, x, y) {
+            let at = view.canvas.to_editor(x, y);
+            return view.edit(|editor| editor.smart_zoom(at));
+        }
+        view.hand.is_pressed.set(true);
         let pressed = Pointer {
             clicks: clicks.max(1) as u32,
             ..pointer(&view, x, y, click.current_event_state())
@@ -189,6 +193,18 @@ fn follow_the_press(view: &Rc<EditorView>) {
     view.canvas.add_controller(click.clone());
     view.canvas.add_controller(drag.clone());
     drag.group_with(&click);
+}
+
+fn is_finger(gesture: &impl IsA<gtk::EventController>) -> bool {
+    let device = gesture.current_event_device();
+    device.is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+}
+
+/// A press here takes nothing and draws nothing.
+fn is_free(view: &EditorView, x: f64, y: f64) -> bool {
+    let at = view.canvas.to_editor(x, y);
+    let cursor = view.session.read(|desk| Some(desk.editor()?.cursor(at)));
+    cursor == Some(Cursor::Arrow)
 }
 
 /// What the pointer was doing goes back to where it was.

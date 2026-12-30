@@ -191,6 +191,11 @@ mod object {
 
         fn class_init(class: &mut Self::Class) {
             class.set_accessible_role(gtk::AccessibleRole::ListItem);
+            // GTK does not let a screen reader give the keyboard to something, but it can do what the
+            // widget says it does.
+            class.install_action("object.select", None, |element, _, _| {
+                element.grab_focus();
+            });
         }
     }
 
