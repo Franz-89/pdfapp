@@ -62,6 +62,8 @@ pub struct Says {
     /// The next piece of a page says here that it has begun, and waits. When it can go on, the file
     /// is another one.
     pub waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// The next image to be read says here that it has begun, and waits.
+    pub image_waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// How many jobs have started.
     pub jobs: usize,
 }
@@ -259,6 +261,11 @@ impl Service for FakeService {
     }
 
     fn picture(&self, file: &InputFile, max_px: u32) -> Result<Bitmap, PdfError> {
+        let waits = self.says().image_waits.take();
+        if let Some((begun, go_on)) = waits {
+            begun.send(()).unwrap();
+            go_on.recv().unwrap();
+        }
         if self.says().broken.contains(&name(&file.path)) {
             return Err(PdfError::new(ErrorCode::DamagedImage, ""));
         }

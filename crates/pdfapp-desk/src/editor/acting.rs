@@ -2,13 +2,16 @@
 //! nothing of the document changes: giving up a drag is forgetting it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pdfapp_page::{
-    Guide, Handle, Hit, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Shape, ShapeKind,
-    Size, Turning, align, bounds_of, hit, keep_on_page, move_objects, resize, resize_objects,
-    rotate, rotate_objects,
+    Content, Guide, Handle, Hit, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Shape,
+    ShapeKind, Size, Turning, align, bounds_of, hit, keep_on_page, move_objects, resize,
+    resize_objects, rotate, rotate_objects,
 };
 
+use super::state::Again;
+use super::work::Work;
 use super::{Editor, KEPT_ON_PAGE, Merge, Modifiers, Tool, centered, fonts, is_text, lines};
 
 /// Where the pointer is, in the window.
@@ -58,6 +61,31 @@ const EDGE: f64 = 24.0;
 /// Units in a second for each unit past the start of the band.
 const SPEED: f64 = 15.0;
 const FASTEST: f64 = 2400.0;
+
+/// A highlight made before the words of its page were known, as it was then.
+pub(super) struct Early {
+    number: u64,
+    made: Arc<Object>,
+    from: Point,
+    to: Point,
+    /// How near to the words it had to start.
+    reach: f64,
+}
+
+/// How long a highlight waits for the words after it was made.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+impl Early {
+    pub fn page(&self) -> u32 {
+        self.made.page.0
+    }
+}
+
+/// The height of a highlight that follows no words and was drawn with a straight stroke, in points:
+/// about a line of text.
+pub(super) const BAND: f64 = 16.0;
+/// Something thinner than this was not drawn so on purpose: no hand goes perfectly straight.
+const STRAIGHT: f64 = 4.0;
 
 /// What is going on between a press of the pointer and its release.
 pub(super) enum Action {
@@ -151,6 +179,7 @@ impl Editor {
 
     /// The pointer was pressed: the main button, a finger or a pen.
     pub fn press(&mut self, pointer: Pointer) {
+        self.touched();
         self.give_up_action();
         if !pointer.at.is_finite() {
             return;
@@ -762,7 +791,7 @@ impl Editor {
         held: Modifiers,
     ) -> Option<Object> {
         if self.tool == Tool::Highlight {
-            return self.highlight_between(page, from, to);
+            return self.highlight_between(page, from, to, self.reach());
         }
         let kind = match self.tool {
             Tool::Rectangle => ShapeKind::Rectangle,
@@ -811,18 +840,102 @@ impl Editor {
         )
     }
 
-    /// Over the lines of the page when it starts on them, or else a rectangle.
-    fn highlight_between(&self, page: PageKey, from: Point, to: Point) -> Option<Object> {
-        let color = self.styles.highlight;
+    /// Over the lines of the page when it starts on them, or else a rectangle: also while the words
+    /// are not known yet.
+    fn highlight_between(
+        &self,
+        page: PageKey,
+        from: Point,
+        to: Point,
+        reach: f64,
+    ) -> Option<Object> {
         let text = self.known.texts.get(page.0);
-        let on_text = text.filter(|text| lines::starts_on_text(text, from, self.reach()));
-        let places = match on_text {
-            Some(text) => lines::between(text, from, to),
-            None => vec![Quad::from(Rect::around([from, to])?)],
-        };
-        let mut made = Object::highlight(UNBORN, page, &places, color).ok()?;
+        let on_text = text.filter(|text| lines::starts_on_text(text, from, reach));
+        match on_text {
+            Some(text) => self.highlight(page, &lines::between(text, from, to)),
+            None => self.highlight(page, &[self.band(page, from, to).into()]),
+        }
+    }
+
+    pub(super) fn highlight(&self, page: PageKey, places: &[Quad]) -> Option<Object> {
+        let mut made = Object::highlight(UNBORN, page, places, self.styles.highlight).ok()?;
         made.opacity = self.styles.highlight_opacity;
         Some(made)
+    }
+
+    /// What is between two points, as it was drawn. Only a stroke that is nearly straight, which
+    /// would leave nothing to see, becomes as high as a line of text.
+    fn band(&self, page: PageKey, from: Point, to: Point) -> Rect {
+        let size = self.page_size(page);
+        let along = |one: f64, other: f64, whole: f64| {
+            let (start, end) = (one.min(other), one.max(other));
+            if end - start >= STRAIGHT {
+                return (start, end);
+            }
+            let high = BAND.min(whole);
+            // On the page, when it is at its edge.
+            let start = (f64::midpoint(start, end) - high / 2.0).clamp(0.0, whole - high);
+            (start, start + high)
+        };
+        let (left, right) = along(from.x, to.x, size.width);
+        let (top, bottom) = along(from.y, to.y, size.height);
+        Rect::new(left, top, right, bottom)
+    }
+
+    /// It has waited long enough for its words, and stays as it is seen: nothing on a page changes by
+    /// itself when the person is already doing something else.
+    pub(crate) fn let_go(&mut self, number: u64) {
+        self.waiting_for_words.retain(|one| one.number != number);
+    }
+
+    /// The same for those that the person has touched, before anything is made of what is seen: a
+    /// drag, a copy, another colour. To touch something is to select it first, or to take it away
+    /// and bring it back.
+    pub(super) fn let_go_of_touched(&mut self) {
+        let state = &self.state;
+        self.waiting_for_words.retain(|one| {
+            let there = state.on(one.made.page).iter();
+            let mut same = there.filter(|object| object.id == one.made.id);
+            same.any(|object| *object == one.made) && !state.is_selected(one.made.id)
+        });
+    }
+
+    /// The words of a page have come: the highlights made before them follow them now, as if they
+    /// had been there. It is not another thing done, so it is in no step of its own, and undo and
+    /// redo find them as they are now.
+    pub(super) fn follow_words(&mut self, page: PageKey) {
+        let waiting = std::mem::take(&mut self.waiting_for_words);
+        let (here, others) = waiting.into_iter().partition(|one| one.made.page == page);
+        self.waiting_for_words = others;
+        for one in here {
+            if let Some(now) = self.highlight_between(page, one.from, one.to, one.reach) {
+                self.shape_again(&one.made, &now);
+            }
+        }
+    }
+
+    /// Gives a highlight that nobody has touched another shape, in all the steps that have it.
+    fn shape_again(&mut self, before: &Object, now: &Object) {
+        // Of the colour that it had, and not that of the next ones.
+        let mut changed = before.clone();
+        changed.placement = now.placement;
+        if let (Content::Highlight(old), Content::Highlight(new)) =
+            (&mut changed.content, &now.content)
+        {
+            old.quads.clone_from(&new.quads);
+        }
+        let change = |object: &Object| (object == before).then(|| changed.clone());
+        let mut again = Again::default();
+        let mut is_changed = self
+            .state
+            .change_everywhere(before.page, &change, &mut again);
+        for state in self.history.states_mut() {
+            is_changed |= state.change_everywhere(before.page, &change, &mut again);
+        }
+        if is_changed {
+            self.look_after();
+            self.tell_covered();
+        }
     }
 
     fn create(
@@ -849,7 +962,20 @@ impl Editor {
             None => self.made_at(page, from),
         };
         let Some(made) = made else { return };
+        let is_early = self.tool == Tool::Highlight && self.known.texts.get(page.0).is_none();
+        let count = self.state.on(page).len();
         self.add_made(page, made);
+        if let Some(made) = self.state.on(page).get(count).filter(|_| is_early) {
+            self.early += 1;
+            self.orders.push_back(Work::LetGo(self.early, PATIENCE));
+            self.waiting_for_words.push(Early {
+                number: self.early,
+                made: made.clone(),
+                from,
+                to,
+                reach: self.reach(),
+            });
+        }
     }
 
     /// As large as is usual, for who only clicks and for the keyboard.
@@ -901,7 +1027,6 @@ impl Editor {
 
 /// Whether the sides change together when a corner is dragged, without Shift.
 fn keeps_shape(object: &Object) -> bool {
-    use pdfapp_page::Content;
     matches!(object.content, Content::Image(_) | Content::Signature(_))
 }
 

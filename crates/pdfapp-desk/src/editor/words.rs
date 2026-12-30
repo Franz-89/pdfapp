@@ -1,6 +1,6 @@
 //! What the objects are called, for screen readers, and what is said after each action.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfapp_page::{Content, Object, ObjectId, PageKey, Quad, Rect, ShapeKind};
@@ -13,7 +13,8 @@ use crate::words::counted;
 pub struct ObjectView {
     pub id: ObjectId,
     pub page: PageKey,
-    /// Such as "Text: Mario Rossi, page 1".
+    /// Such as "Text: Mario Rossi, page 1". When others on the page would have the same one, each has its
+    /// number in the order of the page: "Rectangle 2, page 1".
     pub name: String,
     /// Where it is in the window, also when it is out of sight.
     pub place: Rect,
@@ -22,6 +23,15 @@ pub struct ObjectView {
     pub is_writing: bool,
     /// A part of it is under a form field or an annotation.
     pub is_covered: bool,
+}
+
+/// What an object is called, before it is in words.
+#[derive(PartialEq, Eq, Hash)]
+enum Name {
+    /// With what it says.
+    Text(String),
+    /// The key of a text.
+    Kind(&'static str),
 }
 
 /// More of a text than this is not a name.
@@ -34,9 +44,12 @@ impl Editor {
         let covered: HashSet<ObjectId> = self.covered().into_iter().collect();
         let selected: HashSet<ObjectId> = self.state.selected.iter().copied().collect();
         let mut views: Vec<ObjectView> = Vec::new();
+        // To tell apart those that would have the same name.
+        let mut names: Vec<Name> = Vec::new();
         for object in self.in_reading_order() {
             let id = object.id;
             let object = self.now(object);
+            names.push(self.name(&object));
             views.push(ObjectView {
                 is_selected: selected.contains(&id),
                 ..self.view_of(&object, covered.contains(&id))
@@ -51,9 +64,24 @@ impl Editor {
                 is_selected: selected.contains(&object.id),
                 ..self.view_of(&object, false)
             };
-            match views.iter_mut().find(|other| other.id == view.id) {
-                Some(old) => *old = view,
-                None => views.push(view),
+            let name = self.name(&object);
+            match views.iter().position(|other| other.id == view.id) {
+                Some(place) => (views[place], names[place]) = (view, name),
+                None => {
+                    views.push(view);
+                    names.push(name);
+                }
+            }
+        }
+        let mut same: HashMap<(PageKey, &Name), Vec<usize>> = HashMap::new();
+        for (place, name) in names.iter().enumerate() {
+            let key = (views[place].page, name);
+            same.entry(key).or_default().push(place);
+        }
+        for ((page, name), places) in same {
+            for (number, &place) in (1..).zip(&places) {
+                let number = (places.len() > 1).then_some(number);
+                views[place].name = self.name_in_words(name, number, page);
             }
         }
         views
@@ -67,7 +95,7 @@ impl Editor {
         ObjectView {
             id: object.id,
             page: object.page,
-            name: self.name_on_page(object),
+            name: String::new(),
             place: place.unwrap_or_default(),
             is_selected: false,
             is_writing: writing.is_some_and(|writing| writing.object.id == object.id),
@@ -95,15 +123,15 @@ impl Editor {
         order
     }
 
-    fn name(&self, object: &Object) -> String {
-        let key = match &object.content {
+    fn name(&self, object: &Object) -> Name {
+        Name::Kind(match &object.content {
             Content::Text(text) => {
                 let words = text.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let mut short: String = words.chars().take(LONGEST).collect();
                 if short.len() < words.len() {
                     short.push('…');
                 }
-                return self.text("app.editor.object.text", &[&short]);
+                return Name::Text(short);
             }
             Content::Image(_) => "app.editor.object.image",
             Content::Highlight(_) => "app.editor.object.highlight",
@@ -115,21 +143,43 @@ impl Editor {
             },
             Content::Ink(_) => "app.editor.object.ink",
             Content::Signature(_) => "app.editor.object.signature",
+        })
+    }
+
+    /// Such as "Rectangle, page 1", or "Rectangle 2, page 1" among others with the same name.
+    fn name_in_words(&self, name: &Name, number: Option<usize>, page: PageKey) -> String {
+        let number = number.map(|number| number.to_string());
+        let name = match (name, &number) {
+            (Name::Text(words), None) => self.text("app.editor.object.text", &[words]),
+            (Name::Text(words), Some(number)) => {
+                self.text("app.editor.object.text-numbered", &[words, number])
+            }
+            (Name::Kind(key), None) => self.text(key, &[]),
+            (Name::Kind(key), Some(number)) => self.text(
+                "app.editor.object.numbered",
+                &[&self.text(key, &[]), number],
+            ),
         };
-        self.text(key, &[])
+        let page = (u64::from(page.0) + 1).to_string();
+        self.text("app.editor.object.on-page", &[&name, &page])
     }
 
     /// What it is, without what it says.
     pub(super) fn kind(&self, object: &Object) -> String {
-        match &object.content {
-            Content::Text(_) => self.text("app.editor.tool.text", &[]),
-            _ => self.name(object),
+        match self.name(object) {
+            Name::Text(_) => self.text("app.editor.tool.text", &[]),
+            Name::Kind(key) => self.text(key, &[]),
         }
     }
 
+    /// As in [`Editor::objects`].
     pub(super) fn name_on_page(&self, object: &Object) -> String {
-        let page = (u64::from(object.page.0) + 1).to_string();
-        self.text("app.editor.object.on-page", &[&self.name(object), &page])
+        let name = self.name(object);
+        let mut on_page = self.in_reading_order();
+        on_page.retain(|other| other.page == object.page && self.name(other) == name);
+        let place = on_page.iter().position(|other| other.id == object.id);
+        let number = place.filter(|_| on_page.len() > 1).map(|place| place + 1);
+        self.name_in_words(&name, number, object.page)
     }
 
     /// The only one selected, or how many they are.

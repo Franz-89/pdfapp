@@ -123,6 +123,10 @@ impl Editor {
 
     /// Does it, if it can be done now.
     pub fn run(&mut self, command: Command) -> Answer {
+        self.touched();
+        if command == Command::Paste {
+            self.pasting = Some(self.moment());
+        }
         match command {
             Command::Cut | Command::Copy | Command::Paste => {
                 self.give_up_action();
@@ -200,6 +204,7 @@ impl Editor {
     /// only what the system does not use. Letters go to [`Editor::type_text`]. The Mac says by
     /// itself what the keys of a text do: then use [`Editor::go`] and [`Editor::delete_to`].
     pub fn key(&mut self, key: Key, held: Modifiers) -> Answer {
+        self.touched();
         if self.action.is_going_on() && key != Key::Escape {
             // Nothing else while something is dragged.
             return Answer::Done;
@@ -225,6 +230,7 @@ impl Editor {
                 let last = self.view.page_count() as u32 - 1;
                 self.go_to(pdfapp_page::PageKey(last));
             }
+            Meaning::Ours => {}
             Meaning::Nothing => return Answer::Ignored,
         }
         Answer::Done
@@ -324,6 +330,7 @@ impl Editor {
         let before = std::mem::replace(&mut self.state, state);
         self.merge = Merge::Never;
         self.leave_lost_page();
+        self.let_go_of_touched();
         self.look_after();
         // It is not news: only what is hidden from now on is.
         self.told_covered = self.covered().into_iter().collect();
@@ -392,7 +399,8 @@ impl Editor {
         true
     }
 
-    /// Returns false after the last one: the focus goes on in the window.
+    /// Returns false after the last one: the focus goes on in the window. What is selected stays so,
+    /// for the panel to be about it, and is still there when the focus comes back.
     fn focus_next(&mut self, by: isize) -> bool {
         self.finish_writing();
         let order = self.reading_order();
@@ -422,10 +430,7 @@ impl Editor {
                 self.say_selected();
                 true
             }
-            None => {
-                self.deselect();
-                false
-            }
+            None => false,
         }
     }
 
@@ -611,13 +616,10 @@ impl Editor {
                 let size = self.page_size(page);
                 let half = Point::new(
                     60.0_f64.min(size.width / 3.0),
-                    8.0_f64.min(size.height / 3.0),
+                    (super::acting::BAND / 2.0).min(size.height / 3.0),
                 );
                 let place = Rect::around([at - half, at + half]).unwrap_or_default();
-                let color = self.styles.highlight;
-                let made = Object::highlight(super::acting::UNBORN, page, &[place.into()], color);
-                if let Ok(mut made) = made {
-                    made.opacity = self.styles.highlight_opacity;
+                if let Some(made) = self.highlight(page, &[place.into()]) {
                     self.add_made(page, made);
                 }
             }

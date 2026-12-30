@@ -80,6 +80,12 @@ impl<T> History<T> {
         self.forward.last().map(|(_, state)| state)
     }
 
+    /// For something found out later that is true of all of them.
+    pub fn states_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        let all = self.back.iter_mut().chain(&mut self.forward);
+        all.map(|(_, state)| state)
+    }
+
     /// Everything that could come back.
     pub fn states(&self) -> impl Iterator<Item = &T> {
         self.back
