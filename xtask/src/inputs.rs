@@ -11,7 +11,7 @@ use jpeg_encoder::{ColorType, Encoder};
 use pdfapp_testkit::RawPdf;
 
 /// Change it when the documents change: old ones are then made again.
-const VERSION: &str = "v1";
+const VERSION: &str = "v2";
 
 /// A4 at 300 dpi.
 const SCAN: (u16, u16) = (2480, 3508);
@@ -22,6 +22,8 @@ pub const MERGE_FILES: usize = 10;
 pub struct Inputs {
     /// 100 pages of text, one in five with a photo.
     pub text: PathBuf,
+    /// The same kind of pages, ten times as many.
+    pub long: PathBuf,
     /// 100 pages scanned at 300 dpi.
     pub scans: PathBuf,
     /// The same pages in ten files.
@@ -33,6 +35,7 @@ pub fn prepare(folder: &Path) -> Result<Inputs, String> {
     let folder = folder.join(VERSION);
     let inputs = Inputs {
         text: folder.join("text-100.pdf"),
+        long: folder.join("text-1000.pdf"),
         scans: folder.join("scans-100.pdf"),
         parts: (0..MERGE_FILES)
             .map(|n| folder.join(format!("scans-part-{n}.pdf")))
@@ -48,6 +51,7 @@ pub fn prepare(folder: &Path) -> Result<Inputs, String> {
     };
     println!("Making the input documents, once...");
     write(&inputs.text, text_document(100))?;
+    write(&inputs.long, text_document(1000))?;
     let pages = in_parallel(SCAN_PAGES, |n| {
         let (width, height) = SCAN;
         jpeg(&scan(width.into(), height.into(), n as u64), SCAN, 76)

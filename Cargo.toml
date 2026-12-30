@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 pdfapp-core = { path = "crates/pdfapp-core" }
 pdfapp-engine = { path = "crates/pdfapp-engine" }
+pdfapp-page = { path = "crates/pdfapp-page" }
 pdfapp-testkit = { path = "crates/pdfapp-testkit" }
 # Zlib streams, and reading and writing image files.
 flate2 = "1"

@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{ErrorCode, PdfError};
 use crate::protocol::{self, Request, Response};
+use crate::query::Query;
 
 use super::lock;
 
@@ -44,8 +45,9 @@ pub struct Worker {
     answers: Receiver<Answer>,
     /// Set when it has said that it started.
     ready: Arc<AtomicBool>,
-    /// The file it has drawn last. It may be still open in the worker, so it is quicker there.
-    pub last_file: Option<PathBuf>,
+    /// The pages it has drawn last, the last one at the end. They may be still open in the
+    /// worker, so they are quicker there.
+    holds: Vec<(PathBuf, Option<u32>)>,
 }
 
 /// A handle to kill the process from another thread.
@@ -75,8 +77,35 @@ impl Worker {
             requests,
             answers,
             ready,
-            last_file: None,
+            holds: Vec::new(),
         })
+    }
+
+    /// Notes a page that it is about to draw.
+    pub fn hold(&mut self, file: &Path, page: Option<u32>) {
+        /// About as many as a worker keeps open.
+        const HELD: usize = 8;
+        self.holds
+            .retain(|(held, its)| !(held == file && *its == page));
+        if self.holds.len() >= HELD {
+            self.holds.remove(0);
+        }
+        self.holds.push((file.to_owned(), page));
+    }
+
+    pub fn hold_nothing(&mut self) {
+        self.holds.clear();
+    }
+
+    pub fn holds_page(&self, file: &Path, page: Option<u32>) -> bool {
+        self.holds
+            .iter()
+            .any(|(held, its)| held == file && *its == page)
+    }
+
+    /// Whether it may have open this file, or a file in this folder.
+    pub fn holds_under(&self, path: &Path) -> bool {
+        self.holds.iter().any(|(held, _)| held.starts_with(path))
     }
 
     pub fn process(&self) -> Process {
@@ -89,11 +118,12 @@ impl Worker {
     }
 
     /// Sends a request and waits for its answer. After any error made here, and not by the
-    /// worker, the worker cannot be used again.
+    /// worker, the worker cannot be used again. When `query` is dropped, the worker is told.
     pub fn ask(
         &mut self,
         request: &Request,
         limit: Limit,
+        query: Option<&Query>,
         mut on_progress: impl FnMut(u32, u32),
     ) -> Result<(Response, Vec<u8>), Broken> {
         protocol::write_frame(&mut self.requests, request, &[]).map_err(|_| self.crashed())?;
@@ -101,25 +131,39 @@ impl Worker {
             Limit::Answer(limit) => Some(limit),
             Limit::None | Limit::Step(_) => None,
         };
+        let mut since = Instant::now();
+        let mut told = false;
         loop {
-            let answer = match wait {
+            if !told && query.is_some_and(Query::is_cancelled) {
+                told = true;
+                // If it is gone, waiting for the answer says so.
+                let _ = protocol::write_frame(&mut self.requests, &Request::Cancel, &[]);
+            }
+            let left = wait.map(|limit| limit.saturating_sub(since.elapsed()));
+            // A query is looked at now and then, until the worker knows.
+            let slice = (query.is_some() && !told).then_some(Duration::from_millis(5));
+            let answer = match left.into_iter().chain(slice).min() {
                 None => self.answers.recv().map_err(|_| self.crashed())?,
-                Some(limit) => self.answers.recv_timeout(limit).map_err(|error| {
-                    if error == RecvTimeoutError::Timeout {
-                        Broken(PdfError::new(
-                            ErrorCode::TimedOut,
-                            format!("nothing from the worker in {limit:?}"),
-                        ))
-                    } else {
-                        self.crashed()
+                Some(now) => match self.answers.recv_timeout(now) {
+                    Ok(answer) => answer,
+                    Err(RecvTimeoutError::Disconnected) => return Err(self.crashed()),
+                    Err(RecvTimeoutError::Timeout) if left.is_none_or(|left| left > now) => {
+                        continue;
                     }
-                })?,
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(Broken(PdfError::new(
+                            ErrorCode::TimedOut,
+                            format!("nothing from the worker in {:?}", wait.unwrap_or(now)),
+                        )));
+                    }
+                },
             };
             match answer {
                 Ok((Response::Progress { done, total }, _)) => {
                     if let Limit::Step(step) = limit {
                         wait = (done < total).then_some(step);
                     }
+                    since = Instant::now();
                     on_progress(done, total);
                 }
                 Ok(answer) => return Ok(answer),

@@ -10,6 +10,7 @@ publish.workspace = true
 
 # This crate never opens a PDF. It must not depend on pdfapp-engine, qpdf or PDFium.
 [dependencies]
+pdfapp-page.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sys-locale = "0.3"

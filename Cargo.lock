@@ -812,6 +812,7 @@ dependencies = [
 name = "pdfapp-core"
 version = "0.1.0"
 dependencies = [
+ "pdfapp-page",
  "serde",
  "serde_json",
  "sys-locale",

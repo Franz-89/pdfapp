@@ -291,7 +291,7 @@ impl Job {
         }
         let mut lease = self
             .pool
-            .lease(Lane::Job, None, Some(cancel))?
+            .lease(Lane::Job, None, Some(cancel), None)?
             .ok_or(Stop::Cancelled)?;
         let (index, pages) = match piece {
             Piece::Span { index, pages, .. } => (*index, Some(pages.clone())),

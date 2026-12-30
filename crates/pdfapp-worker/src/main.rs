@@ -5,6 +5,8 @@
 use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 use std::{fs, process, thread};
@@ -25,9 +27,12 @@ fn main() -> ExitCode {
     let _ = send(&Response::Ready, &[]);
 
     let (sender, requests) = mpsc::channel();
+    // Set when the request being answered is not wanted any more.
+    let dropped = Arc::new(AtomicBool::new(false));
+    let told = dropped.clone();
     thread::spawn(move || {
         // The app has closed, or crashed: nobody else would remove these files.
-        if let Some(folder) = read_requests(&sender) {
+        if let Some(folder) = read_requests(&sender, &told) {
             remove_abandoned(&folder);
         }
         process::exit(0);
@@ -35,7 +40,7 @@ fn main() -> ExitCode {
 
     let mut renderer = Renderer::new();
     while let Some(request) = next_request(&requests, &mut renderer, IDLE) {
-        let (response, body) = answer(&mut renderer, &request)
+        let (response, body) = answer(&mut renderer, &request, &dropped)
             .unwrap_or_else(|error| (Response::Failed(error), Vec::new()));
         // If the app is gone, the other thread is about to end the process.
         let _ = send(&response, &body);
@@ -113,10 +118,17 @@ fn remove_abandoned(folder: &Path) {
 
 /// Passes the requests on until the app closes its side. Returns the folder of the temporary
 /// files of the last request.
-fn read_requests(sender: &mpsc::Sender<Request>) -> Option<PathBuf> {
+fn read_requests(sender: &mpsc::Sender<Request>, dropped: &AtomicBool) -> Option<PathBuf> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut folder = None;
-    while let Ok(Some((request, _))) = protocol::read_frame(&mut input) {
+    while let Ok(Some((request, _))) = protocol::read_frame::<Request>(&mut input) {
+        // Read here, while the main thread is busy drawing. Nothing else is sent before the
+        // answer, so it cannot be about another request.
+        if matches!(request, Request::Cancel) {
+            dropped.store(true, Ordering::Relaxed);
+            continue;
+        }
+        dropped.store(false, Ordering::Relaxed);
         folder = match &request {
             Request::Run(run) => Some(run.temp_dir.clone()),
             _ => None,
@@ -128,7 +140,13 @@ fn read_requests(sender: &mpsc::Sender<Request>) -> Option<PathBuf> {
     folder
 }
 
-fn answer(renderer: &mut Renderer, request: &Request) -> Result<(Response, Vec<u8>), PdfError> {
+fn answer(
+    renderer: &mut Renderer,
+    request: &Request,
+    dropped: &AtomicBool,
+) -> Result<(Response, Vec<u8>), PdfError> {
+    let mut dropped = || dropped.load(Ordering::Relaxed);
+    let cancelled = (Response::Cancelled, Vec::new());
     match request {
         Request::Run(run) => {
             // A tool may need the memory of the document left open by the previews.
@@ -155,6 +173,29 @@ fn answer(renderer: &mut Renderer, request: &Request) -> Result<(Response, Vec<u
                 rgba,
             } = renderer.render(input, *page, *max_px)?;
             Ok((Response::Bitmap { width, height }, rgba))
+        }
+        Request::RenderArea { input, area } => {
+            let drawn = renderer.render_area_while(input, *area, &mut dropped)?;
+            let Some(Bitmap {
+                width,
+                height,
+                rgba,
+            }) = drawn
+            else {
+                return Ok(cancelled);
+            };
+            Ok((Response::Bitmap { width, height }, rgba))
+        }
+        Request::PageLayers { .. } | Request::TextLines { .. } if dropped() => Ok(cancelled),
+        // Taken by the thread that reads.
+        Request::Cancel => Ok(cancelled),
+        Request::PageLayers { input, page } => {
+            let layers = renderer.page_layers(input, *page)?;
+            Ok((Response::Layers(layers), Vec::new()))
+        }
+        Request::TextLines { input, page } => {
+            let text = renderer.text_lines(input, *page)?;
+            Ok((Response::Text(text), Vec::new()))
         }
     }
 }

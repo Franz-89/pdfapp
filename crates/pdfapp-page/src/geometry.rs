@@ -170,7 +170,7 @@ impl Rect {
 
 /// Four corners, one after the other around the shape. It can be slanted, as the words of a
 /// slanted scan are.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Quad(pub [Point; 4]);
 
 impl From<Rect> for Quad {

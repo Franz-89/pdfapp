@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt};
 
 use pdfapp_core::{
-    Bitmap, DocInfo, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec,
-    Lang, Notice, Options, PageRef, PdfError, ToolId, tools,
+    Area, Bitmap, DocInfo, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent,
+    JobSpec, Lang, Layer, Notice, Options, PageRef, PdfError, ToolId, tools,
 };
 
 use crate::corpus::{self, Entry};
-use crate::{NOT_YET, check, inputs, pictures, worker};
+use crate::{NOT_YET, areas, check, inputs, pictures, worker};
 
 const USAGE: &str = "Usage: cargo xtask corpus-test [--only <part of a name>] [--jobs <n>] \
                      [--limit <seconds>] [--pages]";
@@ -425,6 +425,43 @@ impl<'a> Subject<'a> {
             }
         }
         self.record("render", status);
+    }
+
+    /// The layers, tiles and lines of text of the pages that are sampled.
+    fn areas(&mut self) {
+        let Some(info) = &self.info else {
+            return;
+        };
+        let input = self.input();
+        // A page that never ends is given up, and nothing more is asked of it.
+        if self.entry.never_drawn() {
+            let area = Area {
+                page: 0,
+                scale: 1.0,
+                x: 0,
+                y: 0,
+                width: DRAWN,
+                height: DRAWN,
+                layer: Layer::Page,
+            };
+            let status = match self.engine.render_area(&input, area) {
+                Ok(_) => Status::Passed,
+                Err(e) if self.entry.known_to_fail(&e) => Status::Known,
+                Err(e) => Status::Failed(symptom(&e)),
+            };
+            self.record("areas", status);
+            return;
+        }
+        let checked = self.sample().into_iter().try_for_each(|page| {
+            let size = info.pages[page as usize];
+            areas::check(self.engine, &input, page, size)
+        });
+        let status = match checked {
+            Ok(()) => Status::Passed,
+            Err(_) if self.entry.corrupt => Status::Refused,
+            Err(why) => Status::Failed(why),
+        };
+        self.record("areas", status);
     }
 
     /// Runs a tool on `inputs` and looks at what it did. The results stay in the returned folder.
@@ -1314,6 +1351,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
                     let mut subject = Subject::new(shared, engine, entry, path);
                     subject.open();
                     subject.draw();
+                    subject.areas();
                     subject.run_tools();
                 }
             });
