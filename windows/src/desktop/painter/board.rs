@@ -72,7 +72,11 @@ fn transform(matrix: Matrix) -> Matrix3x2 {
 fn paint_color(paint: Paint, fault: Option<Fault>) -> D2D1_COLOR_F {
     let pdfapp_page::Color(mut red, green, blue) = paint.color;
     if fault == Some(Fault::Color) {
-        red = red.checked_sub(LEVELS).unwrap_or(red + LEVELS);
+        red = if red < LEVELS {
+            red + LEVELS
+        } else {
+            red - LEVELS
+        };
     }
     D2D1_COLOR_F {
         a: paint.opacity,
