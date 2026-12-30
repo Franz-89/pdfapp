@@ -324,6 +324,7 @@ impl Editor {
         let before = std::mem::replace(&mut self.state, state);
         self.merge = Merge::Never;
         self.leave_lost_page();
+        self.let_go_of_touched();
         self.look_after();
         // It is not news: only what is hidden from now on is.
         self.told_covered = self.covered().into_iter().collect();

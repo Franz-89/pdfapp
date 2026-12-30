@@ -315,6 +315,12 @@ impl Desk {
                 };
                 self.outbox.send_after(time, Box::new(look));
             }
+            Work::LetGo(early, time) => {
+                let let_go = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.let_go(early));
+                };
+                self.outbox.send_after(time, Box::new(let_go));
+            }
             Work::Rest(pause, time) => {
                 let rested = move |desk: &mut Desk| {
                     desk.answer_editor(number, |editor| editor.rested(pause));

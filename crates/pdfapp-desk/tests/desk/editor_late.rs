@@ -8,7 +8,7 @@ use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
 use pdfapp_desk::{LeaveAnswer, Stage};
-use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, PageKey, Point, Rect};
+use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, ObjectId, PageKey, Point, Rect};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -204,26 +204,157 @@ fn a_highlight_made_before_the_words_follows_them_when_they_come() {
     bench.desk.redo();
     assert_eq!(bench.bounds(id), on_words);
 
-    // Also when the tool is put away and the page leaves the window, and with another colour.
+    // Also when the tool is put away and the page leaves the window, and other things are done: it
+    // is right in all their steps, in the colour that it had.
     let mut bench = early_highlight();
+    let color = bench.editor().properties().color;
     bench.desk.edit(|editor| {
-        editor.choose_tool(Tool::Select);
-        editor.focus(id);
         editor.change(Change::Color(Color::BLACK));
-        editor.run(Command::Delete);
-        editor.go_to(PageKey(2));
+        editor.go_to(PageKey(1));
+        editor.choose_tool(Tool::Rectangle);
+        editor.run(Command::Insert);
+        editor.run(Command::Duplicate);
+        editor.run(Command::Undo);
     });
     bench.settle();
-    bench.desk.undo();
+    for command in [Command::Redo, Command::Undo, Command::Undo] {
+        assert_eq!(bench.bounds(id), on_words);
+        assert!(bench.run(command));
+    }
     assert_eq!(bench.bounds(id), on_words);
-    assert_eq!(
-        bench.editor().properties().color,
-        Shared::Same(Color::BLACK)
+    bench.edit(|editor| editor.focus(id));
+    assert_eq!(bench.editor().properties().color, color);
+}
+
+const BAND: [f64; 4] = [100.0, 298.0, 200.0, 314.0];
+
+/// Nothing changes by itself when the person is already doing something else.
+#[test]
+fn an_early_highlight_waits_three_seconds() {
+    for (waits, is_followed) in [(2900, true), (3000, false), (300_000, false)] {
+        let mut bench = early_highlight();
+        let id = bench.editor().objects()[0].id;
+        // The time goes by, and the worker has not answered.
+        bench.background.advance(Duration::from_millis(waits));
+        bench.desk.pump();
+        bench.settle();
+        let on_words = [100.0, 300.0, 200.0, 312.0];
+        let expected = if is_followed { on_words } else { BAND };
+        assert_eq!(bench.bounds(id), expected, "{waits}");
+    }
+    // Each has its own time.
+    let mut bench = early_highlight();
+    bench.background.advance(Duration::from_millis(2000));
+    bench.desk.pump();
+    let (start, end) = (
+        bench.pointer(100.0, 306.0, NONE, 1),
+        bench.pointer(150.0, 306.0, NONE, 1),
     );
-    bench.desk.undo();
-    assert_eq!(bench.bounds(id), on_words);
-    bench.desk.undo();
-    assert!(bench.added().is_empty());
+    bench.desk.edit(|editor| {
+        editor.press(start);
+        editor.moved(end);
+        editor.release(end);
+    });
+    bench.background.advance(Duration::from_millis(1500));
+    bench.desk.pump();
+    bench.settle();
+    let made: Vec<ObjectId> = bench.editor().objects().iter().map(|one| one.id).collect();
+    let (first, second) = (made[0].min(made[1]), made[0].max(made[1]));
+    assert_eq!(bench.bounds(first), BAND);
+    assert_eq!(bench.bounds(second), [100.0, 300.0, 150.0, 312.0]);
+}
+
+/// What the person does to it is done to what they see, and so it stays: also in a copy, and going
+/// back and forward.
+#[test]
+fn an_early_highlight_that_is_touched_stays_as_it_is_seen() {
+    type Touch = fn(&mut Editor);
+    let touches: [(&str, Touch); 8] = [
+        ("move", |editor| {
+            editor.run(Command::Nudge(50.0, 0.0));
+        }),
+        ("resize", |editor| {
+            editor.run(Command::Grow(10.0, 0.0));
+        }),
+        ("copy", |editor| {
+            editor.run(Command::Duplicate);
+        }),
+        ("cut", |editor| {
+            editor.run(Command::Cut);
+            editor.cut();
+        }),
+        ("colour", |editor| {
+            editor.change(Change::Color(Color::BLACK))
+        }),
+        ("order", |editor| {
+            editor.run(Command::Arrange(Order::Back));
+        }),
+        ("delete", |editor| {
+            editor.run(Command::Delete);
+        }),
+        ("undo", |editor| {
+            editor.run(Command::Escape);
+            editor.run(Command::Undo);
+            editor.run(Command::Redo);
+        }),
+    ];
+    for (name, touch) in touches {
+        let mut bench = early_highlight();
+        let id = bench.editor().objects()[0].id;
+        bench.desk.edit(|editor| {
+            if name != "undo" {
+                editor.focus(id);
+            }
+            touch(editor);
+            editor.run(Command::Escape);
+        });
+        let seen = |bench: &Bench| {
+            let objects = bench.editor().objects().into_iter();
+            let bounds = objects.map(|one| bench.bounds(one.id));
+            bounds.collect::<Vec<_>>()
+        };
+        let before = seen(&bench);
+        bench.settle();
+        assert_eq!(seen(&bench), before, "{name}");
+        while bench.run(Command::Undo) && !bench.added().is_empty() {
+            if name != "cut" && name != "delete" {
+                assert_eq!(bench.bounds(id), BAND, "{name}");
+            }
+        }
+        while bench.run(Command::Redo) {}
+        assert_eq!(seen(&bench), before, "{name}");
+    }
+}
+
+#[test]
+fn the_words_that_arrive_during_a_drag_of_an_early_highlight_change_nothing() {
+    let mut bench = early_highlight();
+    let id = bench.editor().objects()[0].id;
+    let (start, end) = (
+        bench.pointer(150.0, 306.0, PRIMARY, 1),
+        bench.pointer(150.0, 406.0, PRIMARY, 1),
+    );
+    bench.desk.edit(|editor| {
+        editor.choose_tool(Tool::Select);
+        editor.press(Pointer {
+            held: NONE,
+            ..start
+        });
+        editor.moved(end);
+    });
+    let height = |bench: &Bench| {
+        let marks = bench.editor().marks_on(PageKey(0));
+        let mut looks = marks.into_iter().filter_map(|mark| match mark {
+            Mark::Object { look, .. } => look.bounds,
+            _ => None,
+        });
+        looks.next().unwrap().size().height
+    };
+    assert_eq!(height(&bench), 16.0);
+    bench.settle();
+    assert_eq!(height(&bench), 16.0);
+    bench.edit(|editor| editor.release(end));
+    assert_eq!(bench.bounds(id), [100.0, 398.0, 200.0, 414.0]);
 }
 
 /// Lost with a worker, when nothing else needs them any more.
@@ -244,18 +375,6 @@ fn the_words_for_an_early_highlight_are_asked_again() {
 }
 
 #[test]
-fn a_highlight_made_before_the_words_stays_where_a_person_puts_it() {
-    let mut bench = early_highlight();
-    let id = bench.editor().objects()[0].id;
-    bench.desk.edit(|editor| {
-        editor.focus(id);
-        editor.run(Command::Nudge(50.0, 0.0));
-    });
-    bench.settle();
-    assert_eq!(bench.bounds(id), [150.0, 298.0, 250.0, 314.0]);
-}
-
-#[test]
 fn a_highlight_without_words_is_as_high_as_a_line() {
     // They never come.
     let mut bench = early_highlight();
@@ -273,6 +392,10 @@ fn a_highlight_without_words_is_as_high_as_a_line() {
         ((50.0, 841.0), (150.0, 841.0), [50.0, 826.0, 150.0, 842.0]),
         ((400.0, 100.0), (400.0, 300.0), [392.0, 100.0, 408.0, 300.0]),
         ((50.0, 600.0), (90.0, 640.0), [50.0, 600.0, 90.0, 640.0]),
+        // As it was drawn, unless the hand only wanted to go straight.
+        ((50.0, 700.0), (150.0, 708.0), [50.0, 700.0, 150.0, 708.0]),
+        ((50.0, 720.0), (150.0, 724.0), [50.0, 720.0, 150.0, 724.0]),
+        ((50.0, 750.0), (150.0, 753.0), [50.0, 743.5, 150.0, 759.5]),
     ] {
         bench.drag(from, to);
         let id = bench.editor().objects().last().unwrap().id;
@@ -290,8 +413,15 @@ fn a_highlight_saved_before_the_words_stays_as_it_was_saved() {
     bench.settle();
     bench.tell(made("a-edited.pdf"));
     bench.finish(false);
-    assert_eq!(bench.bounds(id), [100.0, 298.0, 200.0, 314.0]);
+    assert_eq!(bench.bounds(id), BAND);
     assert!(!bench.desk.has_unsaved_edits());
+
+    // Also when nothing was made after all.
+    let mut bench = early_highlight();
+    bench.desk.start();
+    bench.settle();
+    bench.finish(true);
+    assert_eq!(bench.bounds(id), BAND);
 }
 
 #[test]

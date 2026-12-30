@@ -23,6 +23,8 @@ pub(crate) enum Work {
     Settle(u64),
     /// Wait so long, and look whether something is taking long, with [`Editor::looked_at_time`].
     Look(Duration),
+    /// Wait so long, and then [`Editor::let_go`] of this early highlight.
+    LetGo(u64, Duration),
     /// Wait so long before asking again for what was lost. Then [`Editor::rested`].
     Rest(u64, Duration),
     Load {

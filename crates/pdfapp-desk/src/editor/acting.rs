@@ -2,6 +2,7 @@
 //! nothing of the document changes: giving up a drag is forgetting it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pdfapp_page::{
     Content, Guide, Handle, Hit, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Shape,
@@ -10,6 +11,7 @@ use pdfapp_page::{
 };
 
 use super::state::Again;
+use super::work::Work;
 use super::{Editor, KEPT_ON_PAGE, Merge, Modifiers, Tool, centered, fonts, is_text, lines};
 
 /// Where the pointer is, in the window.
@@ -62,6 +64,7 @@ const FASTEST: f64 = 2400.0;
 
 /// A highlight made before the words of its page were known, as it was then.
 pub(super) struct Early {
+    number: u64,
     made: Arc<Object>,
     from: Point,
     to: Point,
@@ -69,14 +72,20 @@ pub(super) struct Early {
     reach: f64,
 }
 
+/// How long a highlight waits for the words after it was made.
+const PATIENCE: Duration = Duration::from_secs(3);
+
 impl Early {
     pub fn page(&self) -> u32 {
         self.made.page.0
     }
 }
 
-/// The least height of a highlight that follows no words, in points: about a line of text.
+/// The height of a highlight that follows no words and was drawn with a straight stroke, in points:
+/// about a line of text.
 pub(super) const BAND: f64 = 16.0;
+/// Something thinner than this was not drawn so on purpose: no hand goes perfectly straight.
+const STRAIGHT: f64 = 4.0;
 
 /// What is going on between a press of the pointer and its release.
 pub(super) enum Action {
@@ -853,22 +862,41 @@ impl Editor {
         Some(made)
     }
 
-    /// What is between two points, and never thinner than a line of text: a hand that goes straight
-    /// would leave nothing to see.
+    /// What is between two points, as it was drawn. Only a stroke that is nearly straight, which
+    /// would leave nothing to see, becomes as high as a line of text.
     fn band(&self, page: PageKey, from: Point, to: Point) -> Rect {
         let size = self.page_size(page);
         let along = |one: f64, other: f64, whole: f64| {
             let (start, end) = (one.min(other), one.max(other));
-            let missing = (BAND.min(whole) - (end - start)).max(0.0) / 2.0;
-            let start = start - missing;
+            if end - start >= STRAIGHT {
+                return (start, end);
+            }
+            let high = BAND.min(whole);
             // On the page, when it is at its edge.
-            let inside = start.clamp(0.0, (whole - BAND).max(0.0));
-            let by = if missing > 0.0 { inside - start } else { 0.0 };
-            (start + by, end + missing + by)
+            let start = (f64::midpoint(start, end) - high / 2.0).clamp(0.0, whole - high);
+            (start, start + high)
         };
         let (left, right) = along(from.x, to.x, size.width);
         let (top, bottom) = along(from.y, to.y, size.height);
         Rect::new(left, top, right, bottom)
+    }
+
+    /// It has waited long enough for its words, and stays as it is seen: nothing on a page changes by
+    /// itself when the person is already doing something else.
+    pub(crate) fn let_go(&mut self, number: u64) {
+        self.waiting_for_words.retain(|one| one.number != number);
+    }
+
+    /// The same for those that the person has touched, before anything is made of what is seen: a
+    /// drag, a copy, another colour. To touch something is to select it first, or to take it away
+    /// and bring it back.
+    pub(super) fn let_go_of_touched(&mut self) {
+        let state = &self.state;
+        self.waiting_for_words.retain(|one| {
+            let there = state.on(one.made.page).iter();
+            let mut same = there.filter(|object| object.id == one.made.id);
+            same.any(|object| *object == one.made) && !state.is_selected(one.made.id)
+        });
     }
 
     /// The words of a page have come: the highlights made before them follow them now, as if they
@@ -885,25 +913,17 @@ impl Editor {
         }
     }
 
-    /// Gives a highlight another shape wherever it still has the first one. Its colour may be
-    /// another one meanwhile. One that was moved by hand stays where it was put.
+    /// Gives a highlight that nobody has touched another shape, in all the steps that have it.
     fn shape_again(&mut self, before: &Object, now: &Object) {
-        let quads = |object: &Object| match &object.content {
-            Content::Highlight(highlight) => Some(highlight.quads.clone()),
-            _ => None,
-        };
-        let (old, new) = (quads(before), quads(now));
-        let change = |object: &Object| {
-            let is_same = object.id == before.id
-                && object.placement == before.placement
-                && quads(object) == old;
-            let mut changed = is_same.then(|| object.clone())?;
-            changed.placement = now.placement;
-            if let (Content::Highlight(highlight), Some(new)) = (&mut changed.content, &new) {
-                highlight.quads.clone_from(new);
-            }
-            Some(changed)
-        };
+        // Of the colour that it had, and not that of the next ones.
+        let mut changed = before.clone();
+        changed.placement = now.placement;
+        if let (Content::Highlight(old), Content::Highlight(new)) =
+            (&mut changed.content, &now.content)
+        {
+            old.quads.clone_from(&new.quads);
+        }
+        let change = |object: &Object| (object == before).then(|| changed.clone());
         let mut again = Again::default();
         let mut is_changed = self
             .state
@@ -945,7 +965,10 @@ impl Editor {
         let count = self.state.on(page).len();
         self.add_made(page, made);
         if let Some(made) = self.state.on(page).get(count).filter(|_| is_early) {
+            self.early += 1;
+            self.orders.push_back(Work::LetGo(self.early, PATIENCE));
             self.waiting_for_words.push(Early {
+                number: self.early,
                 made: made.clone(),
                 from,
                 to,

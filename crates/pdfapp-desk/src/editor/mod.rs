@@ -241,6 +241,10 @@
 //!   it on the last page. Until then it is not saved, and leaving the document asks.
 //! - An image arrives while the person is writing or dragging: it goes on its page, and nothing else changes.
 //!   It is selected only when nothing was touched meanwhile.
+//! - A highlight is made before the words of its page have come: it is what was drawn, or a band as high as a
+//!   line when the hand went straight, and it follows the words if they come within three seconds from the
+//!   release. It stays as it is seen from when the person selects it, undoes it or saves, also when the saving is
+//!   then stopped or fails: nothing that a person has put changes by itself later.
 //! - Something is under a form field or an annotation, which every program draws over it: it is told once
 //!   with [`Event::Tell`], and [`ObjectView::is_covered`] says it for as long as it is so.
 //!
@@ -487,6 +491,8 @@ pub struct Editor {
     loading: usize,
     /// The highlights that will follow the words of their page when they come.
     waiting_for_words: Vec<Early>,
+    /// Counts them.
+    early: u64,
     signature: Option<Clip>,
 
     looks: Looks,
@@ -551,6 +557,7 @@ impl Editor {
             images: Vec::new(),
             loading: 0,
             waiting_for_words: Vec::new(),
+            early: 0,
             signature: None,
             looks: Looks::default(),
             told_covered: HashSet::new(),
@@ -1063,6 +1070,7 @@ impl Editor {
     fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {
         if (page, &ids) != (self.state.page, &self.state.selected) {
             self.state.select(page, ids);
+            self.let_go_of_touched();
             self.selections += 1;
             self.merge = Merge::Never;
             self.changed();
