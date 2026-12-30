@@ -348,3 +348,40 @@ fn r12_failed_page_while_scrolling() {
         page(&window)
     );
 }
+
+/// What WM_MOUSEMOVE gives with no button down, after a release that never came.
+#[test]
+fn r13_a_release_that_is_lost() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let from = window.home.on_page(120.0, 100.0);
+    window.view.pointer_down(from, NONE);
+    window.settle();
+    window
+        .view
+        .pointer_moved(point(from.x + 30.0, from.y + 30.0), NONE);
+    window.settle();
+    // The release does not come. Much later the mouse moves with nothing pressed.
+    for step in 1..=3 {
+        for _ in 0..100 {
+            window.view.drag_further(NONE);
+            window.settle();
+        }
+        let to = point(from.x + 30.0 + step as f32 * 60.0, from.y + 30.0);
+        window.view.pointer_moved(to, NONE);
+        window.settle();
+        println!(
+            "r13 still dragging {} going on {}",
+            window.view.is_on_board(),
+            window.editor().is_dragging()
+        );
+    }
+    let used = window
+        .home
+        .board_key(pdfapp_desk::editor::Key::Delete, NONE);
+    window.settle();
+    println!("r13 Delete used {used}, things {}", window.objects().len());
+    // The next click anywhere on the pages.
+    window.click_page_at(400.0, 600.0);
+    println!("r13 after a click {:?}", window.box_of(id));
+}
