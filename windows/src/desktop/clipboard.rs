@@ -466,7 +466,7 @@ fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use windows::Win32::System::Memory::{
-        MEM_COMMIT, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
+        MEM_COMMIT, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
     };
 
     use super::*;
@@ -581,7 +581,12 @@ mod tests {
         fn new() -> Guarded {
             // SAFETY: new memory, of which the second half is closed.
             unsafe {
-                let place = VirtualAlloc(None, 2 * Self::PAGE, MEM_COMMIT, PAGE_READWRITE);
+                let place = VirtualAlloc(
+                    None,
+                    2 * Self::PAGE,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_READWRITE,
+                );
                 let mut before = PAGE_READWRITE;
                 let closed = place.byte_add(Self::PAGE);
                 VirtualProtect(closed, Self::PAGE, PAGE_NOACCESS, &mut before).unwrap();
