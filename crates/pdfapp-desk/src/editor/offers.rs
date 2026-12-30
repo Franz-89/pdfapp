@@ -317,6 +317,7 @@ impl Editor {
             Command::Bold => "app.editor.property.bold",
             Command::Italic => "app.editor.property.italic",
             Command::Insert => "app.editor.command.insert",
+            Command::BringBack => "app.editor.command.bring-back",
             Command::NewSignature => "app.editor.signature.new",
             Command::ForgetSignature => "app.editor.signature.forget",
             Command::ZoomIn => "app.editor.command.zoom-in",
@@ -628,6 +629,7 @@ impl Editor {
     fn panel_notes(&self) -> Vec<String> {
         let mut notes: Vec<String> = Vec::new();
         notes.extend(self.warning().map(str::to_owned));
+        notes.extend(self.lost_text());
         let covered = self.covered();
         if self.selected().iter().any(|id| covered.contains(id)) {
             notes.push(self.text("app.editor.covered", &[]));
@@ -658,6 +660,9 @@ impl Editor {
             commands.extend([Command::Duplicate, Command::Delete]);
         } else if self.can(Command::Insert) {
             commands.push(Command::Insert);
+        }
+        if self.can(Command::BringBack) {
+            commands.push(Command::BringBack);
         }
         if self.is_about_signature() {
             commands.push(Command::NewSignature);

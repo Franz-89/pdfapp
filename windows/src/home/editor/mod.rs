@@ -16,7 +16,7 @@ mod view;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, Tool};
@@ -78,6 +78,8 @@ pub struct Editing {
     typed_page: Option<String>,
     /// For what a colour is being chosen in the dialog of Windows.
     colors: Option<pdfapp_desk::editor::Property>,
+    /// When the pages last scrolled by themselves, because of something dragged out of the window.
+    scrolled: Option<Instant>,
     /// Where there is little room, the person has asked for them.
     shows_panel: bool,
     shows_sheets: bool,
@@ -236,6 +238,12 @@ impl Home {
         if let Hand::Menu(at) = hand {
             return self.board_menu(Some(at));
         }
+        let now = Instant::now();
+        let last = self.editing.scrolled.take();
+        let is_waiting = matches!(hand, Hand::Wait);
+        self.editing.scrolled = is_waiting.then_some(now);
+        // The first time, as long as a frame of most screens.
+        let passed = last.map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
         self.edit(|editor| match hand {
             Hand::Press(pointer) => editor.press(pointer),
             Hand::Move(pointer) => editor.moved(pointer),
@@ -249,7 +257,7 @@ impl Home {
             Hand::DoubleTap(at) => editor.smart_zoom(at),
             Hand::ScrollTo(x, y) => editor.scroll_to(x, y),
             Hand::Wait => {
-                let by = editor.drag_scroll();
+                let by = editor.drag_scroll_in(passed.min(0.1));
                 editor.scroll_by(by.x, by.y);
             }
             Hand::Menu(_) => {}
@@ -480,11 +488,7 @@ impl Home {
 
     /// Whether what was added can go in a file now. Beside the results it makes another one.
     pub(super) fn can_save(&self) -> bool {
-        self.is_editing()
-            && match self.desk.stage() {
-                Stage::Results => self.desk.what_is_missing().is_none(),
-                _ => self.desk.can_run(),
-            }
+        self.is_editing() && self.desk.can_run()
     }
 
     /// Back to the tools, also from beside the results.

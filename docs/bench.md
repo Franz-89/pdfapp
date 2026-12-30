@@ -241,7 +241,8 @@ Same day and computer, with other builds going on, 200 times each.
 | All the 500 are dragged together | 0.21 ms | 0.32 ms |
 | Ten movements of the pen, in a line of up to 2,000 points | 0.90 ms | 2.2 ms |
 | A letter in a text | 0.04 ms | 0.09 ms |
-| Undo | 0.07 ms | 0.09 ms |
+| The list of the 500 objects for a screen reader | 0.11 ms | 0.15 ms |
+| Undo | 0.09 ms | 0.10 ms |
 | A step of the wheel, five pages further | 0.01 ms | 0.04 ms |
 | A step of the zoom | 0.03 ms | 0.08 ms |
 

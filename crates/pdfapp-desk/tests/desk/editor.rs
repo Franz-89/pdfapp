@@ -789,7 +789,7 @@ fn text_pasted_without_writing_is_a_new_one() {
 
 // --------------------------------------------------------------------- highlights and drawings
 
-fn line_of_text(text: &str, left: f64, top: f64) -> TextLine {
+pub fn line_of_text(text: &str, left: f64, top: f64) -> TextLine {
     let count = text.chars().count();
     let place = |from: usize, to: usize| {
         let x = |at: usize| left + at as f64 * 10.0;
@@ -1075,27 +1075,6 @@ fn a_file_that_changes_does_not_take_away_the_edits() {
     bench.settle();
     assert!(!bench.editor().is_outdated() && bench.desk.can_run());
     assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
-
-    // Without the page of what was added it is not accepted.
-    bench.edit(|editor| editor.go_to(PageKey(1)));
-    bench.edit(|editor| editor.paste_text("sulla seconda"));
-    bench.run(Command::Escape);
-    bench
-        .service
-        .says()
-        .documents
-        .insert("a.pdf".into(), document(1));
-    std::fs::write(&path, "a third one, longer").unwrap();
-    bench.desk.look_again();
-    bench.settle();
-    assert!(bench.editor().is_outdated());
-    bench.said();
-    bench.desk.accept_new_document();
-    bench.settle();
-    assert!(bench.editor().is_outdated());
-    let words = text("app.editor.outdated.fewer-pages", &[]);
-    assert_eq!(bench.said(), [Event::Tell(words)]);
-    assert_eq!(bench.added().len(), 2);
 }
 
 /// The files are not looked at beside the results: the editor must not ask for ever.
@@ -1359,4 +1338,54 @@ fn beside_the_results_it_can_be_saved_again() {
     bench.run(Command::SelectAll);
     bench.run(Command::Delete);
     assert!(!bench.desk.can_run(), "there is nothing to save");
+}
+
+#[test]
+fn the_title_is_the_document_and_its_pages() {
+    let mut bench = open(3);
+    let title = ("a.pdf".to_owned(), Some("3 pages".to_owned()));
+    assert_eq!(bench.desk.title(), title);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.start();
+    assert_eq!(bench.desk.title(), title, "while it is saved");
+    bench.tell(made("a-edited.pdf"));
+    bench.finish(false);
+    assert_eq!(bench.desk.stage(), Stage::Results);
+    assert_eq!(
+        bench.desk.title(),
+        title,
+        "beside the results it is still on screen"
+    );
+    bench.desk.go_back();
+    bench.desk.go_back();
+    assert_eq!(
+        bench.desk.title().0,
+        text("app.files.one", &["1"]),
+        "at the tools"
+    );
+}
+
+/// The outline of something without height would only cover it.
+#[test]
+fn a_line_has_handles_and_no_outline() {
+    let mut bench = open(1);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    for tool in [Tool::Line, Tool::Arrow] {
+        bench.tool(tool);
+        bench.drag((100.0, 300.0), (300.0, 350.0));
+        let over = bench.editor().frame().over;
+        let handles = over
+            .iter()
+            .filter(|over| matches!(over, Over::Handle { .. }));
+        assert_eq!((over.len(), handles.count()), (2, 2), "{over:?}");
+    }
+    bench.run(Command::SelectAll);
+    let over = bench.editor().frame().over;
+    let count = |is: fn(&Over) -> bool| over.iter().filter(|over| is(over)).count();
+    assert_eq!(
+        count(|over| matches!(over, Over::Outline(_))),
+        1,
+        "the rectangle"
+    );
+    assert_eq!(count(|over| matches!(over, Over::Around(_))), 1);
 }

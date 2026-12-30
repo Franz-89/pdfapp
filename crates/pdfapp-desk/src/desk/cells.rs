@@ -180,10 +180,17 @@ impl Desk {
     }
 
     /// The title of the window, and the line under it: what is on the desk. The name of the
-    /// tool is already in the panel.
+    /// tool is already in the panel. For a document in the editor, also during the job that saves it
+    /// and beside its results, they are its name and its pages; that it has changes not saved is shown
+    /// in the way of each system, by [`has_unsaved_edits`](Self::has_unsaved_edits).
     pub fn title(&self) -> (String, Option<String>) {
         let files = |count| counted(self.lang, "app.files", count);
         let pages = |count| Some(counted(self.lang, "app.pages", count));
+        if let Some(editor) = self.editor()
+            && let Some(item) = self.items.get(&editor.file())
+        {
+            return (item.name(), pages(editor.page_count()));
+        }
         if let Some(editor) = self.page_editor() {
             let used: BTreeSet<u32> = editor.pages().iter().map(|page| page.source).collect();
             return (files(used.len()), pages(editor.pages().len()));
