@@ -1,5 +1,6 @@
 //! Chores of the repository: `cargo xtask <chore>`.
 
+mod areas;
 mod bench;
 mod check;
 mod cli_archive;

@@ -9,8 +9,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::{
-    EditList, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang,
-    Options, ToolId,
+    Area, EditList, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec,
+    Lang, Layer, Options, ToolId,
 };
 use pdfapp_page::ObjectId;
 
@@ -69,10 +69,25 @@ struct Measure {
     target_ms: f64,
 }
 
-const MEASURES: [Measure; 4] = [
+const MEASURES: [Measure; 7] = [
     Measure {
         key: "first-page",
         name: "first page of 100, with worker start",
+        target_ms: 200.0,
+    },
+    Measure {
+        key: "area",
+        name: "area at 800%, with worker start",
+        target_ms: 200.0,
+    },
+    Measure {
+        key: "area-1000",
+        name: "the same, of 1,000 pages",
+        target_ms: 200.0,
+    },
+    Measure {
+        key: "area-moved",
+        name: "another area of the same page",
         target_ms: 200.0,
     },
     Measure {
@@ -111,6 +126,45 @@ fn first_page(program: &Path, inputs: &Inputs) -> Result<Duration, Failure> {
         return Err(Failure::Broken("the wrong page was drawn".into()));
     }
     Ok(took)
+}
+
+/// What an editor shows of a page at 800%.
+fn view(x: u32) -> Area {
+    Area {
+        page: 0,
+        scale: 8.0,
+        x,
+        y: 300,
+        width: 2000,
+        height: 1400,
+        layer: Layer::Page,
+    }
+}
+
+/// From nothing to the pixels of a part of the first page.
+fn area(program: &Path, file: &Path) -> Result<Duration, Failure> {
+    let broken = |e: pdfapp_core::PdfError| Failure::Broken(format!("{e:?}"));
+    let file = InputFile::new(file);
+    let start = Instant::now();
+    let drawn = engine(program)?
+        .render_area(&file, view(0))
+        .map_err(broken)?;
+    let took = start.elapsed();
+    if drawn.height != 1400 {
+        return Err(Failure::Broken("the wrong area was drawn".into()));
+    }
+    Ok(took)
+}
+
+/// A screen to the right of what was just drawn: the page is loaded already.
+fn moved_area(program: &Path, file: &Path) -> Result<Duration, Failure> {
+    let broken = |e: pdfapp_core::PdfError| Failure::Broken(format!("{e:?}"));
+    let file = InputFile::new(file);
+    let engine = engine(program)?;
+    engine.render_area(&file, view(0)).map_err(broken)?;
+    let start = Instant::now();
+    engine.render_area(&file, view(2000)).map_err(broken)?;
+    Ok(start.elapsed())
 }
 
 /// A job from the request to its end, workers included, then a look at the result.
@@ -308,6 +362,9 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     for measure in &MEASURES {
         let once = || match measure.key {
             "first-page" => first_page(&program, &inputs),
+            "area" => area(&program, &inputs.text),
+            "area-1000" => area(&program, &inputs.long),
+            "area-moved" => moved_area(&program, &inputs.text),
             "merge" => merge(&program, &inputs, &beside),
             "edit" => edit(&program, &inputs, &beside),
             _ => compress(&program, &inputs, &beside),
