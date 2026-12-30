@@ -64,7 +64,9 @@ final class EditorController: NSViewController {
             toast.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
         ])
         workspace.onTold = { [weak self] in self?.canvas.finishInputMethod() }
-        bar.onDone = { [weak self] in self?.focus() }
+        thumbnails.onDone = { [weak self] in self?.focusAfterPointer() }
+        bar.onDone = { [weak self] in self?.focusAfterPointer() }
+        bar.onTyped = { [weak self] in self?.focus() }
         workspace.observe { [weak self] in self?.update($0) }
         refresh()
     }
@@ -86,7 +88,23 @@ final class EditorController: NSViewController {
     /// The keys go to the pages.
     func focus() { view.window?.makeFirstResponder(canvas) }
 
+    /// After something was done around the pages. One rule for all: what was done with the pointer gives the keyboard
+    /// back to the pages, and what was done with the keyboard leaves it where it is, for the next press.
+    func focusAfterPointer() {
+        switch NSApp.currentEvent?.type {
+        case .keyDown, .keyUp: break
+        default: focus()
+        }
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        canvas.leave()
+        thumbnails.clear()
+    }
+
     private func update(_ change: Workspace.Change) {
+        if !change.isDisjoint(with: [.files, .details]) { thumbnails.isOld = true }
         guard workspace.isEditing, view.window != nil else { return }
         if !change.isDisjoint(with: [.stage, .progress, .editor]) { strip.refresh() }
         if change.contains(.editor) {
@@ -99,6 +117,7 @@ final class EditorController: NSViewController {
 
     private func refresh() {
         guard workspace.isEditing else { return }
+        thumbnails.isOld = true
         strip.refresh()
         canvas.tellScreen()
         canvas.refresh()
@@ -129,8 +148,9 @@ final class EditorBar: NSView, NSMenuDelegate, NSTextFieldDelegate {
     private let zoom = NSPopUpButton(frame: .zero, pullsDown: true)
     private let smaller = NSButton()
     private let larger = NSButton()
-    /// The person has finished here.
+    /// The person has finished here, with a button or by typing.
     var onDone: (() -> Void)?
+    var onTyped: (() -> Void)?
 
     init(_ workspace: Workspace) {
         self.workspace = workspace
@@ -243,7 +263,7 @@ final class EditorBar: NSView, NSMenuDelegate, NSTextFieldDelegate {
         case #selector(NSResponder.cancelOperation(_:)): break
         default: return false
         }
-        onDone?()
+        onTyped?()
         return true
     }
 

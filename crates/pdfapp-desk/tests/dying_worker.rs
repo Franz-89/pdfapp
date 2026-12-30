@@ -95,6 +95,12 @@ fn is_sharp(desk: &Desk) -> bool {
     };
     let frame = editor.frame();
     let page = &frame.pages[0];
+    // It would stay so, and waiting would only hide it.
+    assert_ne!(
+        page.sheet,
+        SheetState::Failed,
+        "a page that has nothing wrong"
+    );
     let screen = frame.screen;
     let height = page.place.bottom.min(screen.height) - page.place.top.max(0.0);
     let is_whole = |scale: f64| (scale - screen.pixels).abs() < 0.05;

@@ -20,6 +20,12 @@ class EditorTestCase: DeskTestCase {
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
+        // A key must not stay as the event going on: other tests, and AppKit, would believe that one is pressed.
+        let nothing = NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            subtype: 0, data1: 0, data2: 0)
+        nothing.map { NSApp.postEvent($0, atStart: true) }
+        _ = NSApp.nextEvent(matching: .applicationDefined, until: Date(), inMode: .default, dequeue: true)
         try await super.tearDown()
     }
 
@@ -89,6 +95,39 @@ class EditorTestCase: DeskTestCase {
                 windowNumber: controller.window!.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
         controller.window!.sendEvent(event)
+    }
+
+    /// The same, taken from the queue of the app: who looks at the event going on finds a key.
+    func pressForReal(_ key: NSEvent.SpecialKey, code: UInt16) throws {
+        let characters = String(key.unicodeScalar)
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .function, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: controller.window!.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        NSApp.postEvent(event, atStart: true)
+        let taken = try XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true))
+        XCTAssertEqual(NSApp.currentEvent?.type, .keyDown)
+        controller.window!.sendEvent(taken)
+    }
+
+    /// As an entry of the menu bar does: to whoever has the keyboard, and up from there.
+    @discardableResult
+    func menuBar(_ action: Selector) -> Bool {
+        var responder = controller.window?.firstResponder
+        while let one = responder {
+            if one.responds(to: action) {
+                let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+                if let judge = one as? NSMenuItemValidation, !judge.validateMenuItem(item) { return false }
+                one.perform(action, with: item)
+                return true
+            }
+            responder = one.nextResponder
+        }
+        let controller = controller!
+        guard controller.responds(to: action) else { return false }
+        controller.perform(action, with: nil)
+        return true
     }
 
     func press(_ key: NSEvent.SpecialKey, _ held: NSEvent.ModifierFlags = []) throws {
@@ -169,18 +208,101 @@ class EditorTestCase: DeskTestCase {
         }
     }
 
-    /// What the app has painted of a page, as it is in its layers.
+    /// What is in the layers of a page, each in its place, before the colours of any screen.
     func painted(_ page: UInt32) throws -> Painted {
         let found = try XCTUnwrap(canvas.pages.squares(of: page))
         let whole = Painted(width: Int(found.size.width), height: Int(found.size.height))
+        // Nothing where there is no layer.
+        whole.context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 1, alpha: 1))
+        whole.context.fill(CGRect(x: 0, y: 0, width: whole.width, height: whole.height))
         for (place, color, picture) in found.squares {
             // From the bottom, for Core Graphics.
-            let there = CGRect(x: place.minX, y: found.size.height - place.maxY, width: place.width, height: place.height)
+            let there = CGRect(
+                x: (place.minX * found.size.width).rounded(), y: ((1 - place.maxY) * found.size.height).rounded(),
+                width: (place.width * found.size.width).rounded(), height: (place.height * found.size.height).rounded())
             whole.context.setFillColor(color)
             whole.context.fill(there)
             if let picture { whole.context.draw(picture, in: there) }
         }
         return whole
+    }
+
+    /// A page as the window shows it: what the system has of the window, which nobody sees, in the pixels of the
+    /// screen. Its colours have been those of the screen: see `Painted.asOnTheScreen`.
+    func seen(_ page: UInt32) throws -> Painted {
+        typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        let symbol = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"))
+        let take = unsafeBitCast(symbol, to: Take.self)
+        let window = try XCTUnwrap(controller.window)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        // The screen server has them at its next frame.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        let image = Unseen.withoutTransparency(window) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            return take(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue()
+        }
+        let whole = try XCTUnwrap(image, "the system gives no picture of the window")
+        let pixels = canvas.pixels
+        XCTAssertEqual(CGFloat(whole.width), window.frame.width * pixels, accuracy: 1)
+        let place = try XCTUnwrap(canvas.frameShown?.pages.first { $0.page == page }).place.cgRect
+        XCTAssertTrue(canvas.bounds.contains(place), "the page is not all in the window: \(place) in \(canvas.bounds)")
+        let inWindow = canvas.convert(place, to: nil)
+        let part = CGRect(
+            x: inWindow.minX * pixels, y: (window.frame.height - inWindow.maxY) * pixels, width: place.width * pixels,
+            height: place.height * pixels)
+        let sheet = try XCTUnwrap(whole.cropping(to: part.integral))
+        let made = Painted(width: sheet.width, height: sheet.height)
+        made.screen = whole.colorSpace
+        made.context.draw(sheet, in: CGRect(x: 0, y: 0, width: sheet.width, height: sheet.height))
+        return made
+    }
+
+    /// A page of a file as macOS draws it, without its annotations: another program that reads what was saved.
+    func drawnByTheSystem(_ file: URL, page: UInt32, dpi: Int) throws -> Painted {
+        let page = try XCTUnwrap(CGPDFDocument(file as CFURL)?.page(at: Int(page) + 1))
+        let box = page.getBoxRect(.cropBox)
+        let isTurned = page.rotationAngle % 180 != 0
+        let points = isTurned ? CGSize(width: box.height, height: box.width) : box.size
+        let scale = CGFloat(dpi) / 72
+        let (width, height) = ((points.width * scale).rounded(), (points.height * scale).rounded())
+        let made = Painted(width: Int(width), height: Int(height))
+        let context = made.context
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: width / points.width, y: height / points.height)
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: points), rotate: 0, preserveAspectRatio: true))
+        context.interpolationQuality = .high
+        // Each letter exactly where the file says, and as thick as it is.
+        context.setAllowsFontSmoothing(false)
+        context.setAllowsFontSubpixelPositioning(true)
+        context.setShouldSubpixelPositionFonts(true)
+        context.setAllowsFontSubpixelQuantization(false)
+        context.setShouldSubpixelQuantizeFonts(false)
+        context.drawPDFPage(page)
+        context.flush()
+        return made
+    }
+
+    /// The pages of a file as the engine draws them whole, with the tool that makes images of them. Nothing of the
+    /// editor is in it.
+    func drawnByTheEngine(_ file: URL, dpi: Int) throws -> [Painted] {
+        let workspace = makeWorkspace()
+        add([file], to: workspace)
+        workspace.choose("pdf-to-images")
+        workspace.choose("png", for: "format")
+        workspace.choose(String(dpi), for: "dpi")
+        workspace.start()
+        settle { workspace.stage == .results }
+        let made = try XCTUnwrap(workspace.desk.summary()?.created)
+        return try made.map { path in
+            let image = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: path)))?.cgImage)
+            // As they are written: nothing in the file says that they are of a screen.
+            let plain = try XCTUnwrap(image.copy(colorSpace: Painter.colors))
+            let page = Painted(width: plain.width, height: plain.height)
+            page.context.draw(plain, in: CGRect(x: 0, y: 0, width: plain.width, height: plain.height))
+            return page
+        }
     }
 
     func save() throws -> URL {

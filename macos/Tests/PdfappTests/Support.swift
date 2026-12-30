@@ -37,16 +37,7 @@ class DeskTestCase: XCTestCase {
         XCTAssertEqual(Self.inSight(), [], "whoever is working on this computer sees it")
     }
 
-    /// The windows of this program that the system has inside a screen.
-    static func inSight() -> [String] {
-        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return all.filter { $0[kCGWindowOwnerPID as String] as? Int32 == getpid() }.compactMap { window in
-            let bounds = CGRect(dictionaryRepresentation: window[kCGWindowBounds as String] as! CFDictionary) ?? .null
-            var screens: UInt32 = 0
-            CGGetDisplaysWithRect(bounds, 0, nil, &screens)
-            return screens > 0 ? "\(bounds)" : nil
-        }
-    }
+    static func inSight() -> [String] { Unseen.inSight() }
 
     /// The same, with the threads of the real app.
     func withThreads() throws {

@@ -7,6 +7,24 @@ import XCTest
 /// The tests, the rehearsal and the measures must not disturb who is working on the computer.
 @MainActor
 final class UnseenTests: DeskTestCase {
+    /// By a way that is not covered one by one: the button opens its menu, which would wait for a choice.
+    func testAMenuIsClosedBeforeItIsSeen() throws {
+        try XCTSkipUnless(Unseen.isOn, "PDFAPP_SEEN is set")
+        let controller = makeWindow()
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        let button = NSPopUpButton(frame: NSRect(x: 20, y: 20, width: 120, height: 24))
+        button.addItems(withTitles: ["one", "two"])
+        window.contentView?.addSubview(button)
+        Unseen.menu = nil
+        let start = Date()
+        button.performClick(nil)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "nobody waits for a choice")
+        XCTAssertTrue(Unseen.menu === button.menu)
+        XCTAssertEqual(Self.inSight(), [])
+        window.orderOut(nil)
+    }
+
     func testNothingComesOnTheScreen() throws {
         try XCTSkipUnless(Unseen.isOn, "PDFAPP_SEEN is set")
         var seen: [String] = []

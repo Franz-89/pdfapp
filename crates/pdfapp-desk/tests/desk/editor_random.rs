@@ -147,7 +147,13 @@ fn play(seed: u64) {
             12 => editor.give_up(),
             13 => {
                 let command = random.one(&COMMANDS);
-                editor.run(command);
+                // Undo ends what was being dragged first, and these go on from it.
+                let can = editor.is_dragging() || editor.can(command);
+                let answer = editor.run(command);
+                assert!(
+                    can || answer == Answer::Ignored,
+                    "{seed}, step {step}: {command:?}"
+                );
             }
             14 => {
                 let key = random.one(&KEYS);

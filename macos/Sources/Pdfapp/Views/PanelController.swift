@@ -15,8 +15,8 @@ final class PanelController: NSViewController {
     private var current: NSViewController?
     private var shown: Stage?
     private var waiting: DispatchWorkItem?
-    /// The keys go to the pages that are being edited.
-    var onEditorDone: (() -> Void)?
+    /// What the panel of the editor asks for.
+    var onEditor: ((EditorPanelController) -> Void)?
 
     init(workspace: Workspace, drop: DropHandler, grid: PageGridController) {
         self.workspace = workspace
@@ -47,7 +47,7 @@ final class PanelController: NSViewController {
         if workspace.isEditing {
             guard !(current is EditorPanelController) else { return }
             let panel = EditorPanelController(workspace: workspace)
-            panel.onDone = { [weak self] in self?.onEditorDone?() }
+            onEditor?(panel)
             shown = .options
             return replace(with: panel, isForward: true)
         }

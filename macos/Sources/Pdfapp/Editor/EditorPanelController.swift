@@ -14,8 +14,10 @@ final class EditorPanelController: PanelPageController {
     private let destination: DestinationRow
     private var rows: [PropertyRow] = []
     private var shown: EditorPanel?
-    /// The keys go back to the pages.
+    /// Something was done with a control, or typed in a field and confirmed.
     var onDone: (() -> Void)?
+    var onTyped: (() -> Void)?
+    var onBack: (() -> Void)?
 
     override init(workspace: Workspace) {
         advice = AdviceList(workspace)
@@ -28,7 +30,9 @@ final class EditorPanelController: PanelPageController {
     override func loadView() {
         super.loadView()
         heading.setAccessibilityRole(.init(rawValue: "AXHeading"))
-        let header = NSStackView.vertical([backButton(text("app.tools"))], spacing: 4)
+        let back = backButton(text("app.tools"))
+        back.onAction { [weak self] in self?.onBack?() }
+        let header = NSStackView.vertical([back], spacing: 4)
         header.setCustomSpacing(12, after: header.arrangedSubviews[0])
         header.addFullWidth(heading)
         header.addFullWidth(notes)
@@ -317,7 +321,7 @@ final class PropertyRow: NSStackView, NSComboBoxDelegate {
         case #selector(NSResponder.cancelOperation(_:)):
             isTyping = false
             restore()
-            panel.onDone?()
+            panel.onTyped?()
             return true
         default: return false
         }
@@ -338,7 +342,7 @@ final class PropertyRow: NSStackView, NSComboBoxDelegate {
         let change = panel.typed(number.stringValue, for: fields[0].property)
         panel.change(change, isDone: false)
         restore()
-        if isDone { panel.onDone?() }
+        if isDone { panel.onTyped?() }
     }
 
     /// What the editor has, also when what was typed is not a number.
