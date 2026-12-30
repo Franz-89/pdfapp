@@ -414,6 +414,7 @@ impl Editor {
     /// chosen is one step of undo. A number out of its limits, which are those of
     /// [`Editor::panel`], becomes the nearest inside.
     pub fn change(&mut self, change: Change) {
+        self.touched();
         let Some(change) = change.within_limits() else {
             return;
         };

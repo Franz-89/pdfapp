@@ -123,6 +123,10 @@ impl Editor {
 
     /// Does it, if it can be done now.
     pub fn run(&mut self, command: Command) -> Answer {
+        self.touched();
+        if command == Command::Paste {
+            self.pasting = Some(self.moment());
+        }
         match command {
             Command::Cut | Command::Copy | Command::Paste => {
                 self.give_up_action();
@@ -200,6 +204,7 @@ impl Editor {
     /// only what the system does not use. Letters go to [`Editor::type_text`]. The Mac says by
     /// itself what the keys of a text do: then use [`Editor::go`] and [`Editor::delete_to`].
     pub fn key(&mut self, key: Key, held: Modifiers) -> Answer {
+        self.touched();
         if self.action.is_going_on() && key != Key::Escape {
             // Nothing else while something is dragged.
             return Answer::Done;
@@ -225,6 +230,7 @@ impl Editor {
                 let last = self.view.page_count() as u32 - 1;
                 self.go_to(pdfapp_page::PageKey(last));
             }
+            Meaning::Ours => {}
             Meaning::Nothing => return Answer::Ignored,
         }
         Answer::Done

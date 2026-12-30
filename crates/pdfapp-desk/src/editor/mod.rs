@@ -78,7 +78,7 @@
 //!
 //! | | |
 //! |---|---|
-//! | [`Over::Outline`], [`Over::Around`] | a line one unit wide |
+//! | [`Over::Outline`], [`Over::Around`] | a line one unit wide, already a little out of the object |
 //! | [`Over::Handle`] | a white circle of 8 units, with a line of one unit and a half around it. The one of [`Handle::Rotate`](pdfapp_page::Handle::Rotate) is full of the accent colour |
 //! | [`Over::Guide`] | a line one pixel wide |
 //! | [`Over::Sweep`] | a line one unit wide, filled with 15% of the colour |
@@ -199,7 +199,11 @@
 //! - Copy: [`Editor::copy_text`] while writing, otherwise [`Editor::copy`]. Put [`Clip::to_bytes`] in the clipboard
 //!   with the type [`Clip::TYPE`], and [`Clip::text`] as text; with images it reads their files, so do it away
 //!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
-//!   Cut is a copy and then [`Editor::cut`].
+//! - Cut, in two halves, because another program can keep the clipboard busy: [`Editor::begin_cut`] gives what
+//!   to copy, with [`Cut::clip`] or [`Cut::text`], and takes nothing away; when it is in the clipboard,
+//!   [`Editor::finish_cut`] takes it away, in one step of undo. If the clipboard is busy, for a copy too, try
+//!   again for a short while, about half a second; then show the text `app.editor.cannot-copy`, and do not
+//!   finish the cut. [`Editor::cut`] is the old way, which did not know whether the copy went well: do not use it.
 //! - Paste, in this order: our own objects with [`Editor::paste`] or [`Editor::paste_bytes`], unless a text is
 //!   being written; then an image, with the same exception; then a text, with [`Editor::paste_text`].
 //!
@@ -230,6 +234,13 @@
 //! on the same object, if it is still there, and only the next Tab or Shift+Tab goes to the one after or
 //! before. Escape is what deselects.
 //!
+//! [`Desk::editor_shortcuts`] is the list of all the keys, for the window of the shortcuts of the app.
+//!
+//! With Alt, the left and right arrows turn what is selected, as in other programs that draw. On Windows and
+//! Linux the same keys go back, but never while the focus is on the pages: with nothing selected they do
+//! nothing there, and the answer is [`Answer::Done`]. So give the keys to the editor before looking at those of the
+//! window, and going back is Alt+← from everywhere else, or the button. On the Mac going back is ⌘[.
+//!
 //! # When something goes wrong
 //!
 //! - The worker dies, or a job fails: what was added is here and not there. Nothing to do.
@@ -240,7 +251,9 @@
 //!   [`Editor::lost_text`] is among the notes of the panel with the button of [`Command::BringBack`], which puts
 //!   it on the last page. Until then it is not saved, and leaving the document asks.
 //! - An image arrives while the person is writing or dragging: it goes on its page, and nothing else changes.
-//!   It is selected only when nothing was touched meanwhile.
+//!   It is selected only when nothing was touched since it was asked for. For one that is pasted that is since
+//!   [`Answer::Paste`], so the app can look in the clipboard away from the thread of the interface. Many arrive
+//!   in the order in which they were asked for, each with its step of undo.
 //! - A highlight is made before the words of its page have come: it is what was drawn, or a band as high as a
 //!   line when the hand went straight, and it follows the words if they come within three seconds from the
 //!   release. It stays as it is seen from when the person selects it, undoes it or saves, also when the saving is
@@ -257,6 +270,7 @@
 //! meanwhile is in the action that is going on, and giving it up is forgetting it.
 //!
 //! [`Desk::offer_editor`]: crate::Desk::offer_editor
+//! [`Desk::editor_shortcuts`]: crate::Desk::editor_shortcuts
 //! [`Desk::choose`]: crate::Desk::choose
 //! [`Desk::editor`]: crate::Desk::editor
 //! [`Desk::edit`]: crate::Desk::edit
@@ -319,10 +333,12 @@ use pdfapp_page::{
 };
 
 pub use acting::{Cursor, Pointer};
+pub use adding::Cut;
 pub use commands::{Command, Order};
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
-pub use keys::{Answer, Key, Modifiers, Shortcut, System};
+pub(crate) use keys::key_groups;
+pub use keys::{Answer, Key, KeyGroup, KeyRow, Modifiers, Shortcut, System};
 pub use looks::Look;
 pub use offers::{
     Choice, ColorChoice, ContextMenu, Control, Entry, Field, Item, Menu, Number, Panel, Property,
@@ -339,6 +355,7 @@ pub(crate) use images::{Image, write_private};
 pub(crate) use pieces::simplified;
 pub(crate) use styles::Styles;
 use work::Asked;
+use work::{Arrival, Loaded, Moment};
 pub(crate) use work::{Lost, Work};
 
 use crate::FileId;
@@ -467,6 +484,10 @@ pub struct Editor {
     /// The zoom has just changed, and may change again at once.
     is_settling: bool,
     settles: u64,
+    /// Counts the movements of the view.
+    moves: u64,
+    /// The movement at which it was decided to let go of some pictures after a while.
+    tidies: Option<u64>,
     /// It will be looked at whether something takes long: once for all that is going on.
     is_looking_at_time: bool,
     /// Counts the pauses before asking again for what was lost.
@@ -489,6 +510,16 @@ pub struct Editor {
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
+    /// The number of the next one to be asked for, and that of the next one to be put on its page.
+    asked: u64,
+    arrives: u64,
+    /// Those that have been read before one asked for earlier.
+    early_arrivals: HashMap<u64, (Loaded, Arrival)>,
+    /// Counts what the person does: presses, keys, commands, tools, words.
+    touches: u64,
+    /// When the person asked to paste. The app looks in the clipboard away from the thread of the
+    /// interface, and may bring what it finds later.
+    pasting: Option<Moment>,
     /// The highlights that will follow the words of their page when they come.
     waiting_for_words: Vec<Early>,
     /// Counts them.
@@ -540,6 +571,8 @@ impl Editor {
             is_planned: false,
             is_settling: false,
             settles: 0,
+            moves: 0,
+            tidies: None,
             is_looking_at_time: false,
             pauses: 0,
             state: State::default(),
@@ -556,6 +589,11 @@ impl Editor {
             writing: None,
             images: Vec::new(),
             loading: 0,
+            asked: 0,
+            arrives: 0,
+            early_arrivals: HashMap::new(),
+            touches: 0,
+            pasting: None,
             waiting_for_words: Vec::new(),
             early: 0,
             signature: None,
@@ -871,6 +909,7 @@ impl Editor {
     }
 
     fn view_changed(&mut self, is_zoom: bool) {
+        self.moves += 1;
         self.plan_again();
         self.changed();
         if is_zoom {
@@ -892,6 +931,7 @@ impl Editor {
 
     /// Chooses what the pointer does. What was being done ends; a text being written stays.
     pub fn choose_tool(&mut self, tool: Tool) {
+        self.touched();
         self.give_up_action();
         self.finish_writing();
         if tool != Tool::Select {
@@ -903,6 +943,7 @@ impl Editor {
             Tool::Image => {
                 // The place is asked for afterwards: they go in the middle of the page.
                 self.tool = Tool::Select;
+                self.pasting = None;
                 self.events.push(Event::ChooseImages);
             }
             // With one already it is put with a click; the panel has the button for another.
@@ -912,6 +953,18 @@ impl Editor {
             _ => {}
         }
         self.changed();
+    }
+
+    /// The person has done something.
+    fn touched(&mut self) {
+        self.touches += 1;
+    }
+
+    fn moment(&self) -> Moment {
+        Moment {
+            selections: self.selections,
+            touches: self.touches,
+        }
     }
 
     /// An object is on the page.
