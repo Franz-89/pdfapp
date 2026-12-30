@@ -415,6 +415,40 @@ impl Pieces {
         self.bytes = 0;
     }
 
+    /// Lets go of all of them: nobody sees them any more.
+    pub fn let_go(&mut self) {
+        self.want(Vec::new());
+        self.ready.clear();
+        self.bytes = 0;
+    }
+
+    /// Lets go of what is not wanted, the least used first, until the rest takes no more than this.
+    pub fn shrink_to(&mut self, limit: usize) {
+        let wanted: HashSet<Key> = self.wanted.iter().copied().collect();
+        let mut others = self.all();
+        others.retain(|(key, _)| !wanted.contains(key));
+        others.sort_by_key(|(_, used)| *used);
+        for (key, _) in others {
+            if self.bytes <= limit {
+                break;
+            }
+            self.forget(key);
+        }
+    }
+
+    /// Each with when it was used last.
+    fn all(&self) -> Vec<(Key, u64)> {
+        let mut all = Vec::new();
+        for (&(_, layer), sheets) in &self.ready {
+            for (&sheet, cells) in sheets {
+                for (&cell, ready) in cells {
+                    all.push((Key { sheet, layer, cell }, ready.used.get()));
+                }
+            }
+        }
+        all
+    }
+
     /// Lets go of the least used, those wanted now last of all, and of these the least urgent
     /// first.
     fn make_room(&mut self) {
@@ -422,15 +456,7 @@ impl Pieces {
             return;
         }
         let places: HashMap<Key, u64> = self.wanted.iter().copied().zip(0..).collect();
-        let mut all: Vec<(Key, u64)> = Vec::new();
-        for (&(_, layer), sheets) in &self.ready {
-            for (&sheet, cells) in sheets {
-                for (&cell, ready) in cells {
-                    let key = Key { sheet, layer, cell };
-                    all.push((key, ready.used.get()));
-                }
-            }
-        }
+        let mut all = self.all();
         all.sort_by_key(|(key, used)| match places.get(key) {
             Some(place) => (1, u64::MAX - place),
             None => (0, *used),
@@ -729,6 +755,24 @@ mod tests {
         pieces.want(all_of(sheet(0, 1024)));
         assert_eq!(draw_all(&mut pieces).len(), 1);
         assert_eq!(seen(&pieces, 0), 1);
+    }
+
+    #[test]
+    fn what_is_wanted_stays_when_the_rest_goes() {
+        let mut pieces = Pieces::default();
+        for page in 0..4 {
+            pieces.want(all_of(sheet(page, 1024)));
+            draw_all(&mut pieces);
+        }
+        let has = |pieces: &Pieces| [0, 1, 2, 3].map(|page| pieces.has_some(page));
+        // The one used longest ago first.
+        pieces.shrink_to(12 * FULL);
+        assert_eq!(has(&pieces), [false, true, true, true]);
+        pieces.shrink_to(0);
+        assert_eq!(has(&pieces), [false, false, false, true]);
+        assert!(pieces.next().is_none(), "nothing to draw again");
+        pieces.let_go();
+        assert_eq!((has(&pieces), pieces.bytes()), ([false; 4], 0));
     }
 
     #[test]

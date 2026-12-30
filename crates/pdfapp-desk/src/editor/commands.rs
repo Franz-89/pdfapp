@@ -123,6 +123,10 @@ impl Editor {
 
     /// Does it, if it can be done now.
     pub fn run(&mut self, command: Command) -> Answer {
+        self.touched();
+        if command == Command::Paste {
+            self.pasting = Some(self.moment());
+        }
         match command {
             Command::Cut | Command::Copy | Command::Paste => {
                 self.give_up_action();
@@ -165,7 +169,7 @@ impl Editor {
                 self.zoom_to(next.unwrap_or(0.0), self.middle());
             }
             Command::Zoom(zoom) => self.zoom_to(zoom, self.middle()),
-            Command::NewSignature => self.events.push(Event::MakeSignature),
+            Command::NewSignature => self.events.add(Event::MakeSignature),
             Command::ForgetSignature => self.forget_signature(),
             Command::BringBack => self.bring_back(),
             Command::ActualSize => self.zoom_to(1.0, self.middle()),
@@ -200,6 +204,7 @@ impl Editor {
     /// only what the system does not use. Letters go to [`Editor::type_text`]. The Mac says by
     /// itself what the keys of a text do: then use [`Editor::go`] and [`Editor::delete_to`].
     pub fn key(&mut self, key: Key, held: Modifiers) -> Answer {
+        self.touched();
         if self.action.is_going_on() && key != Key::Escape {
             // Nothing else while something is dragged.
             return Answer::Done;
@@ -225,6 +230,7 @@ impl Editor {
                 let last = self.view.page_count() as u32 - 1;
                 self.go_to(pdfapp_page::PageKey(last));
             }
+            Meaning::Ours => {}
             Meaning::Nothing => return Answer::Ignored,
         }
         Answer::Done
@@ -646,7 +652,7 @@ impl Editor {
 
     pub(super) fn place_signature(&mut self, page: pdfapp_page::PageKey, at: Point) {
         let Some(signature) = self.signature.clone() else {
-            self.events.push(Event::MakeSignature);
+            self.events.add(Event::MakeSignature);
             return;
         };
         self.add_clip(&signature, page, Some(at), "app.editor.did.sign");

@@ -121,6 +121,7 @@ impl Desk {
         self.tell_changes();
         self.changed(Changes::STAGE | Changes::FILES | Changes::OPTIONS | Changes::TOOLS);
         self.look_again();
+        self.follow_editor();
     }
 
     /// One step back: from the results to the options, from the options to the tools.
@@ -139,6 +140,7 @@ impl Desk {
         }
         self.start_failure = None;
         self.changed(Changes::STAGE | Changes::FILES | Changes::OPTIONS | Changes::TOOLS);
+        self.follow_editor();
     }
 
     pub fn can_go_back(&self) -> bool {
