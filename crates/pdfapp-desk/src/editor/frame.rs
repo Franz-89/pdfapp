@@ -85,7 +85,8 @@ pub struct Letters {
 /// Something over the pages, which is not a part of the document. All in the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Over {
-    /// Around each object selected, and around the box of a text being written.
+    /// Around each object selected, and around the box of a text being written. A line and an arrow have
+    /// none: it would cover them.
     Outline(Quad),
     /// Around all those selected, when they are several.
     Around(Rect),

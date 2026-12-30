@@ -1339,3 +1339,53 @@ fn beside_the_results_it_can_be_saved_again() {
     bench.run(Command::Delete);
     assert!(!bench.desk.can_run(), "there is nothing to save");
 }
+
+#[test]
+fn the_title_is_the_document_and_its_pages() {
+    let mut bench = open(3);
+    let title = ("a.pdf".to_owned(), Some("3 pages".to_owned()));
+    assert_eq!(bench.desk.title(), title);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.start();
+    assert_eq!(bench.desk.title(), title, "while it is saved");
+    bench.tell(made("a-edited.pdf"));
+    bench.finish(false);
+    assert_eq!(bench.desk.stage(), Stage::Results);
+    assert_eq!(
+        bench.desk.title(),
+        title,
+        "beside the results it is still on screen"
+    );
+    bench.desk.go_back();
+    bench.desk.go_back();
+    assert_eq!(
+        bench.desk.title().0,
+        text("app.files.one", &["1"]),
+        "at the tools"
+    );
+}
+
+/// The outline of something without height would only cover it.
+#[test]
+fn a_line_has_handles_and_no_outline() {
+    let mut bench = open(1);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    for tool in [Tool::Line, Tool::Arrow] {
+        bench.tool(tool);
+        bench.drag((100.0, 300.0), (300.0, 350.0));
+        let over = bench.editor().frame().over;
+        let handles = over
+            .iter()
+            .filter(|over| matches!(over, Over::Handle { .. }));
+        assert_eq!((over.len(), handles.count()), (2, 2), "{over:?}");
+    }
+    bench.run(Command::SelectAll);
+    let over = bench.editor().frame().over;
+    let count = |is: fn(&Over) -> bool| over.iter().filter(|over| is(over)).count();
+    assert_eq!(
+        count(|over| matches!(over, Over::Outline(_))),
+        1,
+        "the rectangle"
+    );
+    assert_eq!(count(|over| matches!(over, Over::Around(_))), 1);
+}

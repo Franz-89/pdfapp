@@ -41,7 +41,9 @@
 //! question is `None` again the dialog goes away. An app asks nothing by itself: it calls the command, such
 //! as [`Desk::close`], and waits for [`DeskEvent::CanClose`]. Images still being read count as something to lose.
 //!
-//! [`Desk::has_unsaved_edits`] is only for the mark in the title of the window, such as the dot of the Mac.
+//! The title of the window is [`Desk::title`], as always: here the name of the document and its pages. Ask it
+//! again with [`Changes::EDITOR`]. [`Desk::has_unsaved_edits`] is only for the mark that each system puts
+//! there, such as the dot of the Mac.
 //! Going back to the tools loses nothing and asks nothing.
 //!
 //! # Coordinates
@@ -268,6 +270,7 @@
 //! [`Desk::leave_question`]: crate::Desk::leave_question
 //! [`Desk::answer_leaving`]: crate::Desk::answer_leaving
 //! [`Desk::close`]: crate::Desk::close
+//! [`Desk::title`]: crate::Desk::title
 //! [`Changes::QUESTION`]: crate::Changes::QUESTION
 //! [`DeskEvent::CanClose`]: crate::DeskEvent::CanClose
 //! [`Counted`]: pdfapp_page::Counted
