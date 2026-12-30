@@ -13,9 +13,6 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     /// The keys go back to the pages.
     var onDone: (() -> Void)?
 
-    /// What this app can already make.
-    static let ready: Set<EditorTool> = [.select, .text, .image, .rectangle, .ellipse, .line, .arrow]
-
     static let symbols: [EditorTool: String] = [
         .select: "cursorarrow", .text: "character.textbox", .image: "photo", .highlight: "highlighter",
         .rectangle: "rectangle", .ellipse: "oval", .line: "line.diagonal", .arrow: "arrow.up.right",
@@ -44,16 +41,8 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
 
     // MARK: The tools
 
-    /// Those that are ready, in their groups.
-    static func groups(_ canvas: Canvas) -> [EditorToolGroup] {
-        canvas.tools().compactMap { group in
-            let tools = group.tools.filter { ready.contains($0.tool) }
-            return tools.isEmpty ? nil : EditorToolGroup(label: group.label, tools: tools)
-        }
-    }
-
     func refresh() {
-        let groups = Self.groups(workspace.canvas)
+        let groups = workspace.canvas.tools()
         if groups != self.groups { show(groups) }
         save.isEnabled = workspace.desk.canRun()
         for (identifier, command) in [(NSToolbarItem.Identifier.editorUndo, EditorCommand.undo), (.editorRedo, .redo)] {

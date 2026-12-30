@@ -69,7 +69,7 @@ final class Painted {
 final class EditorPixelTests: EditorTestCase {
     /// Edits a document, saves it, and opens what was saved in the same window size at the same zoom.
     private func compare(
-        _ name: String, page: UInt32, zooms: [EditorCommand], reach: Int = 1, line: UInt = #line, _ edit: () throws -> Void
+        _ name: String, page: UInt32, zooms: [EditorCommand], reach: Int = 1, most: Int = 0, line: UInt = #line, _ edit: () throws -> Void
     ) throws {
         try open(try contract("\(name).pdf"))
         canvas.run(.fitPage)
@@ -98,8 +98,6 @@ final class EditorPixelTests: EditorTestCase {
             let real = try painted(page)
             seen[index].write("\(name)-\(page)-\(index)-app")
             real.write("\(name)-\(page)-\(index)-saved")
-            // The very corner of something turned can be further, for one or two pixels.
-            let most = reach == 1 ? 0 : 8
             XCTAssertLessThanOrEqual(seen[index].strangers(in: real, reach: reach), most, "\(name), \(zoom): the app shows what is not saved", line: line)
             XCTAssertLessThanOrEqual(real.strangers(in: seen[index], reach: reach), most, "\(name), \(zoom): something saved is not shown", line: line)
         }
@@ -111,6 +109,9 @@ final class EditorPixelTests: EditorTestCase {
 
     /// PDFium puts the letters, and the sides of a picture, on whole pixels: they can be one further.
     private static let rounded = 2
+
+    /// In a picture of a million pixels: the very corners of what is turned, and where a soft edge crosses a letter.
+    private static let corners = 8
 
     /// The comparison sees what a person would.
     func testSomethingOutOfPlaceIsFound() throws {
@@ -148,7 +149,7 @@ final class EditorPixelTests: EditorTestCase {
 
     func testText() throws {
         for page in [0, 1] {
-            try compare("text", page: UInt32(page), zooms: Self.zooms, reach: Self.rounded) {
+            try compare("text", page: UInt32(page), zooms: Self.zooms, reach: Self.rounded, most: Self.corners) {
                 choose(.text)
                 try click(page, Self.empty[page])
                 canvas.insertText("Mario Rossi, città: perché no?\nIl 30/12/2026 — €1.250,00 αβγ", replacementRange: Self.nowhere)
@@ -193,7 +194,7 @@ final class EditorPixelTests: EditorTestCase {
     func testImages() throws {
         for page in [0, 1] {
             let url = try picture()
-            try compare("images", page: UInt32(page), zooms: Self.zooms, reach: Self.rounded) {
+            try compare("images", page: UInt32(page), zooms: Self.zooms, reach: Self.rounded, most: Self.corners) {
                 let board = NSPasteboard(name: .init("pdfapp-drop-\(getpid())"))
                 board.clearContents()
                 board.writeObjects([url as NSURL])
@@ -202,6 +203,41 @@ final class EditorPixelTests: EditorTestCase {
                 settle { self.objects.count == 1 }
                 canvas.run(.turn(degrees: 10))
                 workspace.edit { $0.change(change: .opacity(part: 0.7)) }
+            }
+            controller.window?.orderOut(nil)
+        }
+    }
+
+    func testDrawingByHand() throws {
+        for page in [0, 1] {
+            try compare("ink", page: UInt32(page), zooms: Self.zooms) {
+                let from = Self.empty[page]
+                choose(.ink)
+                workspace.edit { $0.change(change: .width(points: 6)) }
+                workspace.edit { $0.change(change: .opacity(part: 0.5)) }
+                try draw(page, Self.wave(from: CGPoint(x: from.x, y: from.y + 60), width: 250, height: 90))
+                try draw(page, Self.wave(from: CGPoint(x: from.x, y: from.y + 160), width: 200, height: 20, times: 9))
+                try click(page, CGPoint(x: from.x + 280, y: from.y + 60))
+            }
+            controller.window?.orderOut(nil)
+        }
+    }
+
+    /// Over the words, which stay black; over the blue box, where the colours are multiplied; and one over the other.
+    func testHighlighting() throws {
+        for page in [0, 1] {
+            try compare("highlight", page: UInt32(page), zooms: Self.zooms, most: Self.corners) {
+                choose(.highlight)
+                // Portrait: the words go across. Turned: they go down.
+                let (start, end) = page == 0
+                    ? (CGPoint(x: 80, y: 150), CGPoint(x: 200, y: 200)) : (CGPoint(x: 640, y: 80), CGPoint(x: 590, y: 200))
+                try drag(page, from: start, to: end)
+                XCTAssertEqual(objects.count, 1)
+                // No words here: a rectangle.
+                let box = page == 0 ? CGRect(x: 100, y: 430, width: 220, height: 60) : CGRect(x: 380, y: 180, width: 50, height: 150)
+                try drag(page, from: box.origin, to: CGPoint(x: box.maxX, y: box.maxY))
+                try drag(page, from: CGPoint(x: box.minX + 10, y: box.minY + 10), to: CGPoint(x: box.maxX + 30, y: box.maxY + 30))
+                XCTAssertGreaterThanOrEqual(objects.count, 2)
             }
             controller.window?.orderOut(nil)
         }

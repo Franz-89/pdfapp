@@ -5,6 +5,7 @@
 
 mod frame;
 mod records;
+mod signature;
 mod writing;
 
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use pdfapp_page::{ObjectId, PageKey, Point};
 
 pub use frame::*;
 pub use records::*;
+pub use signature::*;
 pub use writing::*;
 
 use crate::desk::{Desk, Picture};
@@ -318,6 +320,12 @@ impl Canvas {
 
     pub fn is_dragging(&self) -> bool {
         self.read(Editor::is_dragging).unwrap_or(false)
+    }
+
+    /// Lines are being drawn by hand: every movement of the pointer counts.
+    pub fn is_drawing(&self) -> bool {
+        self.read(|editor| editor.is_dragging() && editor.tool() == ed::Tool::Ink)
+            .unwrap_or(false)
     }
 
     pub fn is_writing(&self) -> bool {

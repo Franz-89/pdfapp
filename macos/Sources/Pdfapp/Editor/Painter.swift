@@ -77,9 +77,14 @@ final class Painter {
         return made
     }
 
-    func painted(_ look: EditorLook) -> PaintedLook {
-        PaintedLook(draws: look.draws.compactMap(prepare), bounds: look.bounds?.cgRect ?? .null)
+    /// `picture` is in the place of any image in it, for what is not on a page.
+    func painted(_ look: EditorLook, picture: CGImage? = nil) -> PaintedLook {
+        substitute = picture
+        defer { substitute = nil }
+        return PaintedLook(draws: look.draws.compactMap(prepare), bounds: look.bounds?.cgRect ?? .null)
     }
+
+    private var substitute: CGImage?
 
     private func prepare(_ draw: EditorDraw) -> PaintedLook.Draw? {
         switch draw {
@@ -98,7 +103,7 @@ final class Painter {
             }
             return .fill(line, PaintedLook.Paint(paint))
         case .image(let number, let toPage, let opacity):
-            guard let image = image(number) else { return nil }
+            guard let image = substitute ?? image(number) else { return nil }
             return .image(image, toPage.cgAffine, opacity: CGFloat(opacity))
         case .group(let draws, let opacity):
             return .group(draws.compactMap(prepare), opacity: CGFloat(opacity))

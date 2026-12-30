@@ -68,7 +68,7 @@ enum MainMenu {
 
     private static func editorTools(_ canvas: Canvas) -> NSMenu {
         let menu = NSMenu(title: text("app.tools"))
-        for tool in EditorToolbar.groups(canvas).flatMap(\.tools) {
+        for tool in canvas.tools().flatMap(\.tools) {
             let item = NSMenuItem(title: tool.label, action: #selector(MainWindowController.chooseEditorTool), keyEquivalent: "")
             item.representedObject = tool.tool
             item.toolTip = tool.hint

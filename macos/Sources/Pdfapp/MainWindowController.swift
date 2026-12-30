@@ -175,7 +175,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .say(let words): announce(words)
         case .tell(let words): editor.tell(words)
         case .chooseImages: editor.canvas.chooseImages()
-        case .makeSignature: break
+        case .makeSignature: askSignature()
+        }
+    }
+
+    private(set) var signing: SigningSheet?
+
+    private func askSignature() {
+        guard let window else { return }
+        signing = SigningSheet.show(workspace, over: window) { [weak self] in
+            self?.signing = nil
+            self?.editor.focus()
         }
     }
 

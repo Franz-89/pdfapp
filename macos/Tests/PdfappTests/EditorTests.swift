@@ -348,18 +348,18 @@ final class EditorTests: EditorTestCase {
 
     func testTheToolsOfTheBar() throws {
         try open(try contract())
-        let groups = EditorToolbar.groups(editor)
-        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .text, .image, .rectangle, .ellipse, .line, .arrow])
-        XCTAssertNotNil(groups.last?.label, "the shapes are under one button")
+        let groups = editor.tools()
+        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .text, .image, .highlight, .rectangle, .ellipse, .line, .arrow, .ink, .signature])
+        XCTAssertNotNil(groups.first { $0.tools.count > 1 }?.label, "the shapes are under one button")
         for tool in EditorToolbar.symbols {
             XCTAssertNotNil(NSImage(systemSymbolName: tool.value, accessibilityDescription: nil), "\(tool)")
         }
         choose(.arrow)
-        XCTAssertEqual(EditorToolbar.groups(editor).last?.tools.last?.isChosen, true)
+        XCTAssertEqual(editor.tools().flatMap(\.tools).first(where: \.isChosen)?.tool, .arrow)
         // Without the pointer: in the middle of what is in sight.
         canvas.run(.insert)
         XCTAssertEqual(objects.count, 1)
-        XCTAssertEqual(EditorToolbar.groups(editor).first?.tools.first?.isChosen, true)
+        XCTAssertEqual(editor.tools().first?.tools.first?.isChosen, true)
     }
 
     // MARK: Saving, and leaving

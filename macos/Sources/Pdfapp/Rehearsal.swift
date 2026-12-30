@@ -9,7 +9,7 @@
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
     /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `open=path` (as from Finder),
     /// `use=rectangle` (a tool of the editor), `drag=1:100,100-300,200` and `click=1:100,100` (page, points of it),
-    /// `command=duplicate`, `write=text` (`|` is a new line) and `compose=text` in the text being written, `panel` (shows or hides it), `windows` (prints them), `cli=folder` (the
+    /// `command=duplicate`, `write=text` (`|` is a new line) and `compose=text` in the text being written, `sign=draw` and `sign=done` on the sheet of the signature, `panel` (shows or hides it), `windows` (prints them), `cli=folder` (the
     /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
     enum Rehearsal {
@@ -85,6 +85,20 @@
             case "write":
                 controller.editor.canvas.insertText(
                     value.replacingOccurrences(of: "|", with: "\n"), replacementRange: NSRange(location: NSNotFound, length: 0))
+            case "sign":
+                // `sign=draw` draws on the sheet, and anything else presses its button.
+                guard let sheet = controller.signing else { print("no sheet"); break }
+                if value == "draw" {
+                    for step in 0...80 {
+                        let part = CGFloat(step) / 80
+                        let at = EditorPoint(x: 70 + 330 * part, y: 95 + 45 * sin(part * 19) * (1 - part / 2) - 20 * part)
+                        if step == 0 { sheet.pad.signing.press(at: at) } else { sheet.pad.signing.moved(at: at) }
+                    }
+                    sheet.pad.signing.release()
+                    sheet.pad.changed()
+                } else {
+                    press(controller.workspace.canvas.signingWords()?.sign ?? "", in: controller.window?.attachedSheet?.contentView)
+                }
             case "compose":
                 let length = (value as NSString).length
                 controller.editor.canvas.setMarkedText(
