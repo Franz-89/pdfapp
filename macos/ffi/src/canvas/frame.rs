@@ -113,6 +113,8 @@ pub struct EditorFrame {
     /// The one whose number is shown, from 0.
     pub current_page: u32,
     pub is_dragging: bool,
+    /// The objects that are being dragged, by number.
+    pub in_hand: Vec<u64>,
     pub is_writing: bool,
 }
 
@@ -248,6 +250,11 @@ pub(super) fn frame(editor: &ed::Editor, frame: &ed::Frame) -> EditorFrame {
         scroll: view.scroll().into(),
         current_page: view.current_page().0,
         is_dragging: editor.is_dragging(),
+        in_hand: if editor.is_dragging() {
+            editor.selected().iter().map(|id| id.0).collect()
+        } else {
+            Vec::new()
+        },
         is_writing: editor.is_writing(),
     }
 }

@@ -34,7 +34,7 @@ class DeskTestCase: XCTestCase {
 
     override func tearDown() async throws {
         app = nil
-        XCTAssertEqual(Self.inSight(), [], "whoever is working on this computer sees it")
+        if Unseen.isOn { XCTAssertEqual(Self.inSight(), [], "whoever is working on this computer sees it") }
     }
 
     static func inSight() -> [String] { Unseen.inSight() }

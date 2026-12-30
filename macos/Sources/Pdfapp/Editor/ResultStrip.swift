@@ -19,6 +19,8 @@ final class ResultStrip: NSView {
     private weak var bar: NSProgressIndicator?
     private weak var stop: NSButton?
     private var actions: [NSButton] = []
+    /// One of its buttons was pressed.
+    var onDone: (() -> Void)?
     private var empty: NSLayoutConstraint!
 
     init(_ workspace: Workspace) {
@@ -47,7 +49,7 @@ final class ResultStrip: NSView {
         let wasNarrow = frame.width < Self.narrow
         super.setFrameSize(size)
         // Not from inside the layout that is going on.
-        if wasNarrow != (size.width < Self.narrow), !isHidden { DispatchQueue.main.async { [weak self] in self?.show() } }
+        if wasNarrow != (size.width < Self.narrow), !isHidden { DispatchQueue.main.async { [weak self] in self?.show(isNew: false) } }
     }
 
     override func layout() {
@@ -80,7 +82,8 @@ final class ResultStrip: NSView {
         }
     }
 
-    private func show() {
+    /// `isNew` is false when only the room has changed: who listens has already heard it.
+    private func show(isNew: Bool = true) {
         subviews.forEach { $0.removeFromSuperview() }
         column.arrangedSubviews.forEach { $0.removeFromSuperview() }
         isHidden = shown == .nothing
@@ -96,7 +99,7 @@ final class ResultStrip: NSView {
         case .nothing: return
         case .running: showProgress(row)
         case .outdated(let text): showOutdated(text, row)
-        case .result(let summary): showResult(summary, row)
+        case .result(let summary): showResult(summary, row, isNew: isNew)
         }
         let isNarrow = bounds.width < Self.narrow
         let buttons = NSStackView(views: actions)
@@ -123,7 +126,10 @@ final class ResultStrip: NSView {
         button.controlSize = .small
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.setContentHuggingPriority(.required, for: .horizontal)
-        button.onAction(run)
+        button.onAction { [weak self] in
+            run()
+            self?.onDone?()
+        }
         return button
     }
 
@@ -148,7 +154,7 @@ final class ResultStrip: NSView {
         actions = [button(text("app.editor.outdated.accept")) { [workspace] in workspace.act { $0.acceptNewDocument() } }]
     }
 
-    private func showResult(_ summary: JobSummary, _ row: NSStackView) {
+    private func showResult(_ summary: JobSummary, _ row: NSStackView, isNew: Bool) {
         let isGood = !summary.created.isEmpty
         row.addArrangedSubview(
             isGood
@@ -182,8 +188,11 @@ final class ResultStrip: NSView {
         close.setAccessibilityLabel(text("app.menu.close"))
         close.widthAnchor.constraint(equalToConstant: 24).isActive = true
         close.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        close.onAction { [workspace] in workspace.act { $0.goBack() } }
+        close.onAction { [weak self] in
+            self?.workspace.act { $0.goBack() }
+            self?.onDone?()
+        }
         row.addArrangedSubview(close)
-        announce(([summary.title] + lines).joined(separator: ". "))
+        if isNew { announce(([summary.title] + lines).joined(separator: ". ")) }
     }
 }

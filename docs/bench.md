@@ -108,7 +108,7 @@ itself: looking whether a file is a folder, which can wait for a disk, is now do
 2026-12-30, the same Mac, load average 6 to 7. `PDFAPP_MEASURE_EDITOR=file.pdf` opens a file already read in the
 editor, drags over its first page a rectangle of 400 × 400 points, filled and half transparent, for 240 frames, then
 scrolls for 240 and zooms with two fingers for 120. With `PDFAPP_MEASURE_IMAGE=photo.jpg` it drags that too; then it writes
-240 letters. These two lines are of one run, with the same load. The file has 100 pages of text. **The window was out of sight**, as
+240 letters. The line of the letters is of one run, that of the photo of one in the small window and of three in the large one. The file has 100 pages of text. **The window was out of sight**, as
 in the tests: the figures are the work of the app for a frame, from the event to the end of its transaction, and not
 what the screen shows. Median of 5 runs in a window of 1,200 × 800 points and of 3 in one of 2,560 × 1,350, at two
 pixels for a point.
@@ -119,7 +119,7 @@ pixels for a point.
 | All of it sharp | 124 ms | 225 ms | |
 | A frame while the object is dragged: middle, 99% | 1.8 ms, 3.0 ms | 5.5 ms, 10.1 ms | |
 | the longest in all the runs | 15.1 ms | 16.1 ms | under 33 ms |
-| A photo of 24 million pixels is dragged: middle, 99%, longest | 2.6, 7.0, 7.4 ms | 8.6, 17.4, 24.5 ms | under 33 ms |
+| A photo of 24 million pixels is dragged: middle, 99%, longest | 2.6, 7.0, 7.4 ms | 5.6, 7.3, 8.5 ms | under 33 ms |
 | A letter is written: middle, 99%, longest | 3.6, 5.0, 15.8 ms | 4.2, 9.6, 26.5 ms | under 33 ms |
 | A frame while scrolling: middle, 99%, longest | 0.6, 2.7, 8.3 ms | 0.8, 4.8, 22.4 ms | under 33 ms |
 | A frame while zooming: middle, 99%, longest | 1.3, 2.8, 6.7 ms | 1.8, 4.1, 7.1 ms | under 33 ms |

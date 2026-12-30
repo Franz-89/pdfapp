@@ -542,7 +542,8 @@ final class ToastView: NSView {
         // The width it had when it was empty would divide the words letter by letter.
         label.followsWidth = false
         label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        label.setContentCompressionResistancePriority(.init(749), for: .horizontal)
+        // Less than what keeps a window as large as it is.
+        label.setContentCompressionResistancePriority(.init(490), for: .horizontal)
         label.fill(self, insets: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14))
         alphaValue = 0
         isHidden = true

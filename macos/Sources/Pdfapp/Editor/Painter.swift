@@ -203,14 +203,20 @@ final class PaintedLook {
 
     let draws: [Draw]
     let bounds: CGRect
+    /// Making a photo smaller well takes time.
+    let hasImage: Bool
 
     init(draws: [Draw], bounds: CGRect) {
         self.draws = draws
         self.bounds = bounds
+        hasImage = draws.contains { draw in
+            if case .image = draw { true } else { false }
+        }
     }
 
-    /// In a context where a unit is a point of the page and y goes down.
-    func paint(in context: CGContext) { Self.paint(draws, in: context) }
+    /// In a context where a unit is a point of the page and y goes down. `isQuick` is for something in the hand, which is
+    /// painted again when it is let go.
+    func paint(in context: CGContext, isQuick: Bool = false) { Self.paint(draws, in: context, isQuick: isQuick) }
 
     /// The programs that show a PDF paint every pixel that an upright picture touches, and do not soften its sides.
     private static func coverWholePixels(_ context: CGContext) {
@@ -226,7 +232,7 @@ final class PaintedLook {
         context.concatenate(now.concatenating(grown).concatenating(now.inverted()))
     }
 
-    private static func paint(_ draws: [Draw], in context: CGContext) {
+    private static func paint(_ draws: [Draw], in context: CGContext, isQuick: Bool) {
         for draw in draws {
             context.saveGState()
             switch draw {
@@ -246,7 +252,7 @@ final class PaintedLook {
                 context.strokePath()
             case .image(let image, let toPage, let opacity):
                 context.setAlpha(opacity)
-                context.interpolationQuality = .high
+                context.interpolationQuality = isQuick ? .low : .high
                 context.concatenate(toPage)
                 coverWholePixels(context)
                 context.translateBy(x: 0, y: 1)
@@ -256,7 +262,7 @@ final class PaintedLook {
                 context.setAlpha(opacity)
                 context.beginTransparencyLayer(auxiliaryInfo: nil)
                 context.setAlpha(1)
-                paint(draws, in: context)
+                paint(draws, in: context, isQuick: isQuick)
                 context.endTransparencyLayer()
             }
             context.restoreGState()

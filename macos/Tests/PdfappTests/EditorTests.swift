@@ -523,9 +523,7 @@ final class EditorTests: EditorTestCase {
         try open(try contract(pages: 6))
         try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
         XCTAssertTrue(menuBar(#selector(NSText.copy(_:))))
-        controller.window?.makeFirstResponder(table)
-        NSApp.postEvent(try mouse(.leftMouseUp, .zero), atStart: true)
-        _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
+        try clickIsGoingOn()
         table.selectRowIndexes([3], byExtendingSelection: false)
         XCTAssertTrue(controller.window?.firstResponder === canvas, "a click there gives the keys back to the pages")
         XCTAssertTrue(menuBar(#selector(NSText.paste(_:))))
@@ -533,6 +531,7 @@ final class EditorTests: EditorTestCase {
         XCTAssertEqual(objects.map(\.page), [0, 3])
 
         // With the keyboard it stays in the list, and the menu works from there too.
+        try keyIsGoingOn()
         controller.window?.makeFirstResponder(table)
         try pressForReal(.downArrow, code: 125)
         XCTAssertEqual(table.selectedRow, 4)
@@ -542,6 +541,159 @@ final class EditorTests: EditorTestCase {
         XCTAssertEqual(objects.map(\.page), [0, 3, 4])
         XCTAssertTrue(menuBar(#selector(NSText.delete(_:))))
         XCTAssertEqual(objects.count, 2)
+    }
+
+    /// What a real click does, in the order in which AppKit does it on macOS 27: the page is chosen, and after that the
+    /// list asks for the keyboard. The click itself cannot be given here: see `clickIsGoingOn`.
+    func testAClickOnAPageInSmallLeavesTheKeyboardToThePages() throws {
+        try open(try contract(pages: 6))
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        // The second time the page is already the marked one, and only the action of the list says that it was clicked.
+        for start in [canvas, try number("app.editor.property.width")] as [NSView] {
+            controller.window?.makeFirstResponder(start)
+            try clickIsGoingOn()
+            table.selectRowIndexes([1], byExtendingSelection: false)
+            controller.window?.makeFirstResponder(table)
+            table.sendAction(table.action, to: table.target)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertTrue(controller.window?.firstResponder === canvas, "\(String(describing: controller.window?.firstResponder))")
+        }
+        let before = objects[0].place.left
+        try press(.rightArrow)
+        XCTAssertGreaterThan(objects[0].place.left, before)
+        try press("\u{7f}", code: 51)
+        XCTAssertEqual(objects.count, 0)
+        // With the keyboard the list can be reached, and left.
+        try keyIsGoingOn()
+        controller.window?.makeFirstResponder(table)
+        XCTAssertTrue(controller.window?.firstResponder === table)
+        try press("\u{1b}", code: 53)
+        XCTAssertTrue(controller.window?.firstResponder === canvas)
+    }
+
+    private func keyIsGoingOn() throws {
+        NSApp.postEvent(try key(.tab), atStart: true)
+        _ = NSApp.nextEvent(matching: .keyDown, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
+    }
+
+    /// Writes in a field and does not confirm.
+    private func writeWidth(_ typed: String) throws -> NSComboBox {
+        let field = try number("app.editor.property.width")
+        controller.window?.makeFirstResponder(field)
+        field.stringValue = typed
+        (field.delegate as? PropertyRow)?.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: field))
+        return field
+    }
+
+    private func width() throws -> Double? {
+        let fields = try XCTUnwrap(editor.panel()).fields
+        guard case .number(let number)? = fields.first(where: { $0.property == .width })?.control else { return nil }
+        return number.value
+    }
+
+    func testANumberThatIsNotConfirmedIsSavedToo() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        _ = try writeWidth("9")
+        XCTAssertEqual(try width(), 1.5)
+        controller.start(nil)
+        XCTAssertEqual(try width(), 9)
+        settle { self.workspace.stage == .results }
+        XCTAssertFalse(workspace.desk.hasUnsavedEdits(), "all of it is in the file")
+        workspace.goBack()
+
+        for (typed, name, act) in [
+            ("4", "a command", { self.canvas.run(.zoomIn) }),
+            ("5", "the window goes behind", { self.controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification)) }),
+            ("6", "a tool", { self.choose(.select) }),
+            ("7", "the pages", { self.controller.editor.focus() }),
+        ] as [(String, String, () -> Void)] {
+            _ = try writeWidth(typed)
+            act()
+            XCTAssertEqual(try width(), Double(typed), name)
+        }
+        // For the object that it was written for, also when another is clicked.
+        try make(.rectangle, from: CGPoint(x: 300, y: 100), to: CGPoint(x: 400, y: 160))
+        _ = try writeWidth("8")
+        try click(0, CGPoint(x: 100, y: 115))
+        XCTAssertEqual(try width(), 7)
+        try click(0, CGPoint(x: 300, y: 115))
+        XCTAssertEqual(try width(), 8)
+        // What is not a number is put back.
+        let field = try writeWidth("wide")
+        controller.start(nil)
+        XCTAssertEqual(try width(), 8)
+        XCTAssertFalse(field.stringValue.contains("wide"))
+        settle { self.workspace.stage == .results }
+        _ = try writeWidth("3")
+        XCTAssertFalse(controller.windowShouldClose(controller.window!), "it is not in the file")
+        settle()
+        XCTAssertNotNil(controller.window?.attachedSheet)
+        workspace.act { $0.answerLeaving(answer: .stay) }
+    }
+
+    /// The key is the event going on, and the button does what it does.
+    private func pressWithTheKeyboard(_ button: NSButton) throws {
+        controller.window?.makeFirstResponder(button)
+        XCTAssertTrue(controller.window?.firstResponder === button)
+        NSApp.postEvent(try key(.carriageReturn), atStart: true)
+        _ = NSApp.nextEvent(matching: .keyDown, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
+        button.sendAction(button.action, to: button.target)
+    }
+
+    func testAButtonThatGoesLeavesTheKeyboardToThePages() throws {
+        try open(try contract())
+        func button(_ title: String) throws -> NSButton {
+            try XCTUnwrap(descendants(panel, of: NSButton.self).first { $0.title == title }, title)
+        }
+        choose(.ellipse)
+        try pressWithTheKeyboard(try button(text("app.editor.command.insert")))
+        XCTAssertEqual(objects.count, 1)
+        XCTAssertTrue(controller.window?.firstResponder === canvas, "put in the middle")
+        // One that stays keeps it.
+        let duplicate = try button(text("app.editor.did.duplicate"))
+        try pressWithTheKeyboard(duplicate)
+        XCTAssertFalse(controller.window?.firstResponder === controller.window)
+        try pressWithTheKeyboard(try button(text("app.menu.remove")))
+        XCTAssertTrue(controller.window?.firstResponder === canvas, "delete")
+        _ = try save()
+        let close = try XCTUnwrap(descendants(strip, of: NSButton.self).first { $0.accessibilityLabel() == text("app.menu.close") })
+        try pressWithTheKeyboard(close)
+        XCTAssertTrue(controller.window?.firstResponder === canvas, "the strip")
+    }
+
+    func testHidingThePanelWithTheKeyboardInIt() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        _ = try writeWidth("4")
+        split.toggleInspector(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(split.splitViewItems[1].isCollapsed)
+        XCTAssertTrue(controller.window?.firstResponder === canvas)
+        XCTAssertEqual(try width(), 4)
+    }
+
+    func testEscapeGoesBackToThePages() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let swatch = try XCTUnwrap(descendants(panel, of: Swatch.self).first)
+        controller.window?.makeFirstResponder(swatch)
+        try press("\u{1b}", code: 53)
+        XCTAssertTrue(controller.window?.firstResponder === canvas)
+        XCTAssertTrue(objects[0].isSelected)
+    }
+
+    func testThePanelOpensWhileSomethingIsTold() throws {
+        try open(try contract(), size: NSSize(width: 720, height: 540))
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        XCTAssertTrue(split.splitViewItems[1].isCollapsed)
+        controller.editor.tell(text("app.editor.covered"))
+        split.toggleInspector(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertFalse(split.splitViewItems[1].isCollapsed)
+        XCTAssertEqual(controller.window?.frame.width, 720)
     }
 
     func testAControlKeepsTheKeyboardThatReachedIt() throws {

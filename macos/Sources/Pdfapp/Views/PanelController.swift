@@ -141,6 +141,9 @@ final class PanelController: NSViewController {
 
     var firstFocus: NSView? { tools.firstFocus }
 
+    /// See `EditorPanelController.confirmTyped`.
+    func confirmTyped() { (current as? EditorPanelController)?.confirmTyped() }
+
     /// Moves from the search field to the list.
     func focusTools() { tools.focus() }
 

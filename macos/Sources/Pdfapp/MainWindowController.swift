@@ -96,6 +96,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         // A question may have been waiting for another sheet to go.
         NotificationCenter.default.addObserver(
             self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: window)
+        workspace.confirmTyped = { [weak self] in self?.panel.confirmTyped() }
+        followSide()
         area.editor = { [unowned self] in self.editor }
         panel.onEditor = { [weak self] panel in
             panel.onDone = { self?.editor.focusAfterPointer() }
@@ -167,14 +169,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func windowDidBecomeMain(_ notification: Notification) { showMenus() }
 
     /// What was in the hand is put down where it was.
-    func windowDidResignKey(_ notification: Notification) { 
+    func windowDidResignKey(_ notification: Notification) {
         guard area.isEditing else { return }
         editor.canvas.giveUp()
+        workspace.confirmTyped()
         editor.canvas.confirmText()
         editor.canvas.wakeCaret()
     }
 
     func windowDidBecomeKey(_ notification: Notification) { if area.isEditing { editor.canvas.wakeCaret() } }
+
+    private var sideFollowing: NSKeyValueObservation?
+
+    /// Hiding the panel with the keyboard in it gives the keyboard to the pages.
+    private func followSide() {
+        var hadKeyboard = false
+        sideFollowing = side.observe(\.isCollapsed, options: [.prior, .new]) { [weak self] side, change in
+            MainActor.assumeIsolated {
+                guard let self, self.area.isEditing else { return }
+                if change.isPrior {
+                    var view = self.window?.firstResponder as? NSView
+                    // A field that is written in is represented by the editor of the window.
+                    if let editor = view as? NSTextView, editor.isFieldEditor { view = editor.delegate as? NSView }
+                    hadKeyboard = !side.isCollapsed && view?.isDescendant(of: self.panel.view) == true
+                } else if hadKeyboard, side.isCollapsed {
+                    self.editor.focus()
+                }
+            }
+        }
+    }
 
     private func answer(_ event: EditorEvent) {
         switch event {
@@ -297,10 +320,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     /// The passwords that are missing are asked for first.
-    @objc func start(_ sender: Any?) { workspace.act { $0.start() } }
+    @objc func start(_ sender: Any?) {
+        workspace.confirmTyped()
+        workspace.act { $0.start() }
+    }
     @objc func stop(_ sender: Any?) { workspace.act { $0.stop() } }
     @objc func goBack(_ sender: Any?) {
         guard area.isEditing else { return workspace.act { $0.goBack() } }
+        workspace.confirmTyped()
         // What is in the hand is put down before the pages go.
         editor.canvas.giveUp()
         // From beside a new file there would be a step to where one already is.
@@ -413,6 +440,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Closing
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        workspace.confirmTyped()
         guard window?.attachedSheet == nil || !(workspace.desk.mustAskToClose() || workspace.desk.hasUnsavedEdits()) else {
             return false
         }
