@@ -1314,7 +1314,7 @@ fn a_piece_that_fails_once_is_asked_for_again() {
     bench.background.run_next();
     bench.background.run_next();
     bench.service.says().dead_pages.clear();
-    bench.settle();
+    bench.rest();
     assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
     assert_eq!(bench.added().len(), 1);
 }

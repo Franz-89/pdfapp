@@ -6,8 +6,8 @@ use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
-use crate::editor::{Clip, Editor, Work};
-use crate::item::{State, guarded};
+use crate::editor::{Clip, Editor, Lost, Work};
+use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
 /// How long after a change of the zoom the sharp pieces are asked for: it may still be changing.
@@ -62,8 +62,9 @@ impl Desk {
         }
         self.accepts_new = true;
         self.start_failure = None;
-        self.update_editor();
+        // First, for the editor to know that there may be a newer one still.
         self.look_again();
+        self.update_editor();
         self.changed(Changes::OPTIONS);
     }
 
@@ -93,8 +94,12 @@ impl Desk {
         if !self.shows_editor() || self.is_reopening() {
             return;
         }
-        let &[file] = self.files.as_slice() else {
-            return;
+        // The one being edited stays so beside others, and is still followed.
+        let edited = self.editor.as_ref().map(Editor::file);
+        let edited = edited.filter(|file| self.files.contains(file));
+        let file = match (edited, self.files.as_slice()) {
+            (Some(file), _) | (None, &[file]) => file,
+            _ => return,
         };
         let item = &self.items[&file];
         let State::Pdf(document) = &item.state else {
@@ -110,7 +115,10 @@ impl Desk {
         let (version, stamp) = (item.version, item.stamp);
         if let Some(editor) = &mut self.editor {
             if editor.version() != version {
-                if std::mem::take(&mut self.accepts_new) || editor.has_nothing() {
+                if self.accepts_new || editor.has_nothing() {
+                    // The one on the disk may be newer still: it is accepted too, also when it
+                    // waits for its password.
+                    self.accepts_new &= !self.looking.is_empty();
                     editor.renew(version, stamp, &document.pages);
                 } else {
                     editor.outdate();
@@ -133,12 +141,14 @@ impl Desk {
     /// Its colours and its signature are those of the next one.
     pub(super) fn close_editor(&mut self) {
         if let Some(editor) = self.editor.take() {
+            self.accepts_new = false;
             self.styles = editor.styles().clone();
             self.signature = editor.signature().cloned();
             // Its images are files of ours.
             self.remove_in_background(vec![editor.into_images()]);
             self.changes |= Changes::EDITOR;
         }
+        self.check_leaving();
     }
 
     /// Reads the signature kept in the settings, once.
@@ -168,6 +178,7 @@ impl Desk {
 
     /// Asks for what the editor needs now, and passes on that it has changed.
     pub(super) fn follow_editor(&mut self) {
+        self.check_leaving();
         let is_shown = self.shows_editor();
         let Some(editor) = &mut self.editor else {
             return;
@@ -201,13 +212,15 @@ impl Desk {
 
     /// The person goes on with a document that has not changed after all, or not again.
     pub(super) fn nothing_new_to_accept(&mut self) {
-        if !std::mem::take(&mut self.accepts_new) {
-            return;
-        }
         let Some(editor) = &mut self.editor else {
             return;
         };
         let item = self.items.get(&editor.file());
+        // It will be another one as soon as it is read, or has its password.
+        let is_waiting = |item: &Item| matches!(item.state, State::Checking | State::Locked);
+        if item.is_some_and(is_waiting) || !std::mem::take(&mut self.accepts_new) {
+            return;
+        }
         if let Some((item, document)) = item.and_then(|item| Some((item, item.document()?)))
             && editor.is_outdated()
         {
@@ -225,7 +238,7 @@ impl Desk {
         ask: impl FnOnce(&dyn Service, &InputFile, &Query) -> Result<Option<T>, PdfError>
         + Send
         + 'static,
-        take: impl FnOnce(&mut Editor, Option<Result<T, ()>>) + Send + 'static,
+        take: impl FnOnce(&mut Editor, Option<Result<T, Lost>>) + Send + 'static,
     ) {
         let Some(editor) = &self.editor else { return };
         let (number, edition, stamp) = (editor.number(), editor.edition(), editor.stamp);
@@ -250,7 +263,7 @@ impl Desk {
                         return;
                     }
                     // Of a file that is another one it is not the page that is wrong.
-                    let answer = answer.map_err(drop).transpose();
+                    let answer = answer.map_err(|error| Lost::of(error.code)).transpose();
                     take(editor, answer.filter(|_| !is_changed));
                     if is_changed {
                         editor.outdate();
@@ -296,6 +309,12 @@ impl Desk {
                 };
                 self.outbox.send_after(SETTLING, Box::new(settled));
             }
+            Work::Rest(pause, time) => {
+                let rested = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.rested(pause));
+                };
+                self.outbox.send_after(time, Box::new(rested));
+            }
             Work::Load { load, taken, then } => self.slowly(
                 Urgency::Urgent,
                 move |service| load.run(service, taken),
@@ -337,6 +356,9 @@ impl Desk {
     /// The job has made a file: what was in it is saved. What was changed meanwhile is not.
     pub(super) fn edits_are_saved(&mut self, is_saved: bool) {
         let saving = self.saving.take();
+        if saving.is_some() {
+            self.leaving_has_saved(is_saved);
+        }
         // The list can be large, and the next job makes another.
         if let Some(form) = self.form.as_mut().filter(|_| saving.is_some()) {
             form.set("edits", pdfapp_core::EditList::default());

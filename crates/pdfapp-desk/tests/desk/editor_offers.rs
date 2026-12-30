@@ -2,7 +2,7 @@
 
 use pdfapp_core::{Lang, texts};
 use pdfapp_desk::editor::*;
-use pdfapp_page::{Color, Family, Point};
+use pdfapp_page::{Color, Family, PageKey, Point};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -274,6 +274,15 @@ fn numbers_are_typed_and_stay_within_their_limits() {
             .iter()
             .all(|usual| (size.least..=size.most).contains(usual))
     );
+    assert_eq!(size.usual_words.len(), size.usual.len());
+    assert_eq!(size.usual_words[4], "12 pt");
+    let opacity = number(&bench, Property::Opacity);
+    assert_eq!(opacity.usual_words, ["25%", "50%", "75%", "100%"]);
+    // What is chosen in the list is read as it is typed.
+    for (words, usual) in size.usual_words.iter().zip(&size.usual) {
+        let change = bench.editor().typed_number(Property::TextSize, words);
+        assert_eq!(change, Some(Change::TextSize(*usual)));
+    }
     for (property, typed, expected) in [
         (Property::TextSize, "20", "20 pt"),
         (Property::TextSize, " 10,5 pt", "10.5 pt"),
@@ -377,4 +386,113 @@ fn a_program_in_another_language_gets_things_by_their_numbers() {
         }
     }
     assert!(frame.picture(u64::MAX).is_none() && frame.look(0).is_none());
+}
+
+/// Two quick taps are a zoom only where they cannot mean anything else.
+#[test]
+fn a_double_tap_zooms_only_where_there_is_nothing() {
+    let mut bench = open(2);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.write(100.0, 300.0, "ciao");
+    let zoom = |bench: &Bench| bench.editor().view().zoom();
+    let (nothing, object, text) = (
+        bench.at(400.0, 500.0),
+        bench.at(150.0, 125.0),
+        bench.at(110.0, 300.0),
+    );
+    let tap = |bench: &mut Bench, at| bench.edit(|editor| editor.double_tap(at));
+    // While writing, wherever it is.
+    for at in [nothing, object, text] {
+        assert!(!tap(&mut bench, at));
+    }
+    assert!(bench.editor().is_writing());
+    bench.run(Command::Escape);
+    bench.run(Command::Escape);
+    // On what was added, selected or not, and on a handle of it.
+    for at in [object, text] {
+        assert!(!tap(&mut bench, at));
+    }
+    bench.click(150.0, 125.0);
+    let corner = bench.at(200.0, 150.0);
+    assert!(!tap(&mut bench, corner));
+    // With every tool that makes something.
+    for tool in Tool::ALL {
+        bench.tool(tool);
+        if bench.editor().tool() != Tool::Select {
+            assert!(!tap(&mut bench, nothing), "{tool:?}");
+        }
+    }
+    bench.tool(Tool::Select);
+    // In the middle of a press.
+    let press = bench.pointer(400.0, 500.0, NONE, 1);
+    bench.edit(|editor| editor.press(press));
+    assert!(!tap(&mut bench, nothing));
+    bench.edit(|editor| editor.release(press));
+    assert!(!tap(&mut bench, Point::new(f64::NAN, 0.0)));
+    assert_eq!(zoom(&bench), 1.0, "nothing until now");
+
+    assert!(tap(&mut bench, nothing));
+    assert_eq!(bench.editor().view().fit(), Some(Fit::Width));
+    let fitted = zoom(&bench);
+    let nothing = bench.at(400.0, 500.0);
+    assert!(tap(&mut bench, nothing));
+    assert!((zoom(&bench) - 2.0 * fitted).abs() < 1e-9);
+}
+
+#[test]
+fn numbers_are_written_as_in_the_language_of_the_app() {
+    let mut bench = open(1);
+    bench.desk = pdfapp_desk::Desk::with_background(
+        bench.service.clone(),
+        bench.preferences.clone(),
+        Lang::It,
+        std::sync::Arc::new(|| {}),
+        bench.background.clone(),
+    );
+    bench.add(&["a.pdf"]);
+    bench.choose(pdfapp_core::ToolId::Edit);
+    bench.edit(|editor| editor.set_screen(SCREEN));
+    bench.tool(Tool::Text);
+    let spacing = number(&bench, Property::LineSpacing);
+    assert_eq!(spacing.usual_words, ["1", "1,15", "1,5", "2"]);
+    bench.tool(Tool::Ink);
+    let width = number(&bench, Property::Width);
+    assert_eq!(width.usual_words[..2], ["0,5 pt", "1 pt"]);
+}
+
+/// A button is enabled when its command does something, and the command does nothing when it is not.
+#[test]
+fn a_command_that_cannot_be_done_does_nothing() {
+    let mut bench = open(3);
+    let run = |bench: &mut Bench, command| {
+        let can = bench.editor().can(command);
+        let answer = bench.edit(|editor| editor.run(command));
+        assert_eq!(answer == Answer::Done, can, "{command:?}");
+        can
+    };
+    let orders = [Order::Front, Order::Back, Order::Forward, Order::Backward];
+    let which = |bench: &Bench| orders.map(|order| bench.editor().can(Command::Arrange(order)));
+    let first = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let zoom = bench.editor().view().zoom();
+    assert!(!run(&mut bench, Command::BringBack));
+    assert!(!run(&mut bench, Command::ForgetSignature));
+    assert!(!run(&mut bench, Command::Zoom(zoom)));
+    assert_eq!(bench.editor().selected(), [first], "as it was");
+    // Alone there is nothing to go over, or under.
+    assert_eq!(which(&bench), [false; 4]);
+    assert!(!run(&mut bench, Command::Arrange(Order::Front)));
+    let second = bench.rectangle((300.0, 100.0), (400.0, 150.0));
+    assert_eq!(which(&bench), [false, true, false, true]);
+    assert!(run(&mut bench, Command::Arrange(Order::Back)));
+    assert_eq!(which(&bench), [true, false, true, false]);
+    // On the page of what is selected, also out of sight.
+    bench.edit(|editor| editor.go_to(PageKey(2)));
+    assert!(run(&mut bench, Command::SelectAll));
+    assert_eq!(bench.editor().selected().len(), 2, "{first:?} {second:?}");
+    assert_eq!(which(&bench), [false; 4], "all together");
+    bench.run(Command::Escape);
+    bench.edit(|editor| editor.go_to(PageKey(2)));
+    assert!(!run(&mut bench, Command::SelectAll), "an empty page");
+    assert!(run(&mut bench, Command::Zoom(8.0)));
+    assert!(!run(&mut bench, Command::Zoom(100.0)), "already the most");
 }
