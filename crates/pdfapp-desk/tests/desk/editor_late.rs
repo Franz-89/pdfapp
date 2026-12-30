@@ -8,7 +8,7 @@ use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
 use pdfapp_desk::{LeaveAnswer, Stage};
-use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, ObjectId, PageKey, Point, Rect};
+use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, Motion, ObjectId, PageKey, Point, Rect};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -773,6 +773,119 @@ fn images_arrive_at_every_moment() {
         }
         assert!(bench.added().is_empty(), "{seed}");
     }
+}
+
+// ----------------------------------------------------------------------- cutting in two halves
+
+#[test]
+fn nothing_is_taken_away_before_it_is_in_the_clipboard() {
+    let mut bench = open(1);
+    assert!(bench.edit(|editor| editor.begin_cut()).is_none(), "nothing");
+    let first = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.write(100.0, 300.0, "Mario");
+    bench.run(Command::Escape);
+    bench.edit(|editor| editor.focus(first));
+    assert_eq!(bench.edit(|editor| editor.run(Command::Cut)), Answer::Cut);
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    assert!(cut.clip().is_some() && cut.text().is_none());
+    // The clipboard is busy: it is forgotten, and nothing has happened.
+    assert_eq!(bench.added().len(), 2);
+    let name = bench.desk.undo_name();
+    drop(cut);
+    assert_eq!(bench.desk.undo_name(), name);
+
+    // It is not, but meanwhile the person has chosen something else, which stays.
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::Next);
+    let other = bench.editor().selected().to_vec();
+    assert_ne!(other, [first]);
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(bench.added(), ["Text: Mario, page 1"]);
+    assert_eq!(bench.editor().selected(), other);
+    let cutting = text("app.editor.did.cut", &[]);
+    assert_eq!(bench.desk.undo_name(), Some(cutting));
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)), "only once");
+    bench.desk.undo();
+    assert_eq!(bench.added().len(), 2);
+
+    // What was changed after the copy is not what is in the clipboard.
+    bench.edit(|editor| editor.focus(first));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::Nudge(5.0, 0.0));
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(bench.added().len(), 2);
+    // Nor what is being written in, or is in another document.
+    bench.run(Command::Next);
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::EditText);
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert!(bench.editor().is_writing());
+    bench.run(Command::Escape);
+    let mut bench = open(1);
+    bench.write(100.0, 300.0, "Mario");
+    bench.run(Command::Escape);
+    let mut other = open(1);
+    other.rectangle((100.0, 100.0), (200.0, 150.0));
+    other.desk.go_back();
+    other.desk.remove(&[other.desk.shown()[0]].into());
+    other.desk.answer_leaving(LeaveAnswer::Discard);
+    other.add(&["a.pdf"]);
+    other.choose(ToolId::Edit);
+    other.write(100.0, 300.0, "Mario");
+    other.run(Command::Escape);
+    let cut = bench.edit(|editor| {
+        let id = editor.objects()[0].id;
+        editor.focus(id);
+        editor.begin_cut()
+    });
+    assert!(!other.edit(|editor| editor.finish_cut(&cut.unwrap())));
+    assert_eq!(other.added().len(), 1);
+}
+
+#[test]
+fn a_text_being_written_is_cut_in_two_halves() {
+    let mut bench = open(1);
+    bench.write(100.0, 300.0, "Mario Rossi");
+    assert!(
+        bench.edit(|editor| editor.begin_cut()).is_none(),
+        "nothing is selected"
+    );
+    let words = |bench: &Bench| {
+        let editor = bench.editor();
+        let typing = editor.typing().unwrap();
+        (typing.text().to_owned(), typing.selection())
+    };
+    bench.edit(|editor| editor.select_text(0, 6));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    assert_eq!((cut.text(), cut.clip().is_none()), (Some("Mario "), true));
+    assert_eq!(words(&bench), ("Mario Rossi".into(), 0..6), "nothing yet");
+    // The person goes on writing at the end.
+    bench.edit(|editor| editor.go(Motion::TextEnd, false));
+    bench.edit(|editor| editor.type_text("ni"));
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(
+        words(&bench),
+        ("Rossini".into(), 7..7),
+        "the caret stays there"
+    );
+    bench.desk.undo();
+    assert_eq!(words(&bench).0, "Mario Rossini", "one step");
+    // With the selection as it was the caret is where it was cut.
+    bench.edit(|editor| editor.select_text(6, 13));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(words(&bench), ("Mario ".into(), 6..6));
+    // Changed since, or no longer being written.
+    bench.edit(|editor| editor.select_text(0, 5));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.edit(|editor| editor.type_text("Luigi"));
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(words(&bench).0, "Luigi ");
+    bench.edit(|editor| editor.select_text(0, 5));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::Escape);
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(bench.added(), ["Text: Luigi, page 1"]);
 }
 
 // ------------------------------------------------------------------- letters that a font lacks

@@ -199,7 +199,11 @@
 //! - Copy: [`Editor::copy_text`] while writing, otherwise [`Editor::copy`]. Put [`Clip::to_bytes`] in the clipboard
 //!   with the type [`Clip::TYPE`], and [`Clip::text`] as text; with images it reads their files, so do it away
 //!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
-//!   Cut is a copy and then [`Editor::cut`].
+//! - Cut, in two halves, because another program can keep the clipboard busy: [`Editor::begin_cut`] gives what
+//!   to copy, with [`Cut::clip`] or [`Cut::text`], and takes nothing away; when it is in the clipboard,
+//!   [`Editor::finish_cut`] takes it away, in one step of undo. If the clipboard is busy, for a copy too, try
+//!   again for a short while, about half a second; then show the text `app.editor.cannot-copy`, and do not
+//!   finish the cut. [`Editor::cut`] is the old way, which did not know whether the copy went well: do not use it.
 //! - Paste, in this order: our own objects with [`Editor::paste`] or [`Editor::paste_bytes`], unless a text is
 //!   being written; then an image, with the same exception; then a text, with [`Editor::paste_text`].
 //!
@@ -329,6 +333,7 @@ use pdfapp_page::{
 };
 
 pub use acting::{Cursor, Pointer};
+pub use adding::Cut;
 pub use commands::{Command, Order};
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;

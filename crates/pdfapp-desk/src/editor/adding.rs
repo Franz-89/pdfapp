@@ -1,9 +1,12 @@
 //! Images, copies and signatures: what comes from outside of the page.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pdfapp_page::{Content, ImageRef, Object, PageKey, Point, Signature, bounds_of, move_objects};
+use pdfapp_page::{
+    Content, ImageRef, Object, ObjectId, PageKey, Point, Signature, bounds_of, move_objects,
+};
 
 use super::acting::{UNBORN, owned};
 use super::commands::COPY_STEP;
@@ -11,6 +14,48 @@ use super::images::{Clip, Image, NotLoaded, Source, set_image};
 use super::looks::fitting;
 use super::work::{Arrival, Load, Loaded, Moment, Use, Work};
 use super::{Editor, Merge, Tool, centered};
+
+/// What is being cut. See [`Editor::begin_cut`].
+#[derive(Clone, Debug)]
+pub struct Cut {
+    /// Of which editor: see `Editor::number`.
+    editor: u64,
+    what: What,
+}
+
+#[derive(Clone, Debug)]
+enum What {
+    Objects {
+        clip: Clip,
+        /// As they were on the page.
+        copied: Vec<Arc<Object>>,
+    },
+    Text {
+        /// The one being written.
+        object: ObjectId,
+        /// In bytes.
+        place: Range<usize>,
+        text: String,
+    },
+}
+
+impl Cut {
+    /// Some objects, for the clipboard as in [`Editor::copy`].
+    pub fn clip(&self) -> Option<&Clip> {
+        match &self.what {
+            What::Objects { clip, .. } => Some(clip),
+            What::Text { .. } => None,
+        }
+    }
+
+    /// A part of a text, for the clipboard as in [`Editor::copy_text`].
+    pub fn text(&self) -> Option<&str> {
+        match &self.what {
+            What::Objects { .. } => None,
+            What::Text { text, .. } => Some(text),
+        }
+    }
+}
 
 impl Editor {
     // --------------------------------------------------------------------------------- the images
@@ -231,20 +276,100 @@ impl Editor {
         (!text.is_empty()).then(|| text.to_owned())
     }
 
-    /// Takes away what [`Editor::copy`] or [`Editor::copy_text`] has given.
-    pub fn cut(&mut self) {
-        self.give_up_action();
-        if self.writing.is_some() {
-            let has_some = self.copy_text().is_some();
-            if has_some {
-                self.delete_to(pdfapp_page::Motion::Left);
+    /// What to put in the clipboard for a cut: the text selected while writing, or the objects
+    /// selected. Nothing is taken away yet: when it is in the clipboard give it to
+    /// [`Editor::finish_cut`], and otherwise forget it.
+    pub fn begin_cut(&mut self) -> Option<Cut> {
+        let what = if self.writing.is_none() {
+            What::Objects {
+                clip: self.copy()?,
+                copied: self.state.chosen(),
             }
-            return;
+        } else {
+            let text = self.copy_text()?;
+            let writing = self.writing.as_ref()?;
+            What::Text {
+                object: writing.object.id,
+                place: writing.typing.selection(),
+                text,
+            }
+        };
+        Some(Cut {
+            editor: self.number,
+            what,
+        })
+    }
+
+    /// Takes away what [`Editor::begin_cut`] has given, now that it is in the clipboard. The person
+    /// may have done something else meanwhile: another selection stays, and what is not as it was
+    /// copied stays too. Returns false when there was nothing to take away.
+    pub fn finish_cut(&mut self, cut: &Cut) -> bool {
+        if cut.editor != self.number {
+            return false;
         }
-        let (page, ids) = (self.state.page, self.state.selected.clone());
+        match &cut.what {
+            What::Text {
+                object,
+                place,
+                text,
+            } => self.cut_text(*object, place.clone(), text),
+            What::Objects { copied, .. } => self.cut_objects(copied),
+        }
+    }
+
+    fn cut_text(&mut self, object: ObjectId, place: Range<usize>, text: &str) -> bool {
+        self.confirm();
+        let Some(writing) = &self.writing else {
+            return false;
+        };
+        let typing = &writing.typing;
+        if writing.object.id != object || typing.text().get(place.clone()) != Some(text) {
+            return false;
+        }
+        let (now, head) = (typing.selection(), typing.head().index);
+        let anchor = if head == now.start {
+            now.end
+        } else {
+            now.start
+        };
+        self.select_text(place.start, place.end);
+        self.delete_to(pdfapp_page::Motion::Left);
+        // Where the caret was, in the text that is left.
+        let left = |at: usize| match at {
+            at if at <= place.start => at,
+            at if at >= place.end => at - place.len(),
+            _ => place.start,
+        };
+        self.select_text(left(anchor), left(head));
+        true
+    }
+
+    fn cut_objects(&mut self, copied: &[Arc<Object>]) -> bool {
+        let Some(page) = copied.first().map(|object| object.page) else {
+            return false;
+        };
+        let writing = self.writing.as_ref().map(|writing| writing.object.id);
+        let is_as_copied = |object: &&Arc<Object>| {
+            writing != Some(object.id) && self.state.find(object.id) == Some(*object)
+        };
+        let copied = copied.iter().filter(is_as_copied);
+        let ids: Vec<ObjectId> = copied.map(|object| object.id).collect();
+        if ids.iter().any(|&id| self.state.is_selected(id)) {
+            self.give_up_action();
+        }
         self.commit("app.editor.did.cut", Merge::Never, |state| {
             state.remove(page, &ids);
-        });
+        })
+    }
+
+    /// Both halves at once, without knowing whether what was copied is in the clipboard. Another
+    /// program can keep it busy, and then what was cut is lost: use [`Editor::begin_cut`] and
+    /// [`Editor::finish_cut`]. It stays only until the apps have them.
+    pub fn cut(&mut self) {
+        self.give_up_action();
+        if let Some(cut) = self.begin_cut() {
+            self.finish_cut(&cut);
+        }
     }
 
     /// Pastes objects on the page in sight, where they were on their page, or around a point of the
