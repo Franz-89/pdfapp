@@ -89,6 +89,10 @@ pub struct Typing {
     marked: Option<Range<usize>>,
     /// What the composition has changed until now, to undo it all at once.
     composing: Option<Step>,
+    /// A composition that a command has confirmed, until the input method knows it.
+    unfinished: Option<String>,
+    /// An input method has taken back a part of a word, to write it in another way.
+    is_rewriting: bool,
     /// Where the caret would like to be while it goes up and down through shorter lines.
     wanted_x: Option<f64>,
     grab: Option<Grab>,
@@ -101,6 +105,56 @@ fn at(index: usize) -> TextPosition {
         index,
         at_line_end: false,
     }
+}
+
+/// How a system counts the places in a text: the Mac and Windows in units of UTF-16, the
+/// accessibility of GTK in characters of Unicode. Rust, and the rest of GTK, count bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Counted {
+    Utf16,
+    Characters,
+}
+
+impl Counted {
+    fn size(self, c: char) -> usize {
+        match self {
+            Counted::Utf16 => c.len_utf16(),
+            Counted::Characters => 1,
+        }
+    }
+
+    /// From places in bytes to those of the system.
+    pub fn from_bytes(self, text: &str, range: Range<usize>) -> Range<usize> {
+        let range = bounded(text, range);
+        let length = |of: Range<usize>| text[of].chars().map(|c| self.size(c)).sum::<usize>();
+        let start = length(0..range.start);
+        start..start + length(range)
+    }
+
+    /// From places of the system to bytes. In the middle of a character is where it starts, and
+    /// after the text is its end: so must the Mac make `None` of `NSNotFound` before.
+    pub fn to_bytes(self, text: &str, range: Range<usize>) -> Range<usize> {
+        let (mut start, mut end) = (None, None);
+        let mut seen = 0;
+        for (at, c) in text.char_indices() {
+            let after = seen + self.size(c);
+            if start.is_none() && after > range.start {
+                start = Some(at);
+            }
+            if after > range.end {
+                end = Some(at);
+                break;
+            }
+            seen = after;
+        }
+        let end = end.unwrap_or(text.len());
+        start.unwrap_or(end).min(end)..end
+    }
+}
+
+fn bounded(text: &str, range: Range<usize>) -> Range<usize> {
+    let start = text.floor_char_boundary(range.start);
+    start..text.floor_char_boundary(range.end).max(start)
 }
 
 /// Only letters, spaces and tabs, with the ends of line all alike, whatever was pasted.
@@ -136,6 +190,8 @@ impl Typing {
             head: at(end),
             marked: None,
             composing: None,
+            unfinished: None,
+            is_rewriting: false,
             wanted_x: None,
             grab: None,
             steps: Steps::default(),
@@ -215,8 +271,7 @@ impl Typing {
     }
 
     fn bounded(&self, range: Range<usize>) -> Range<usize> {
-        let start = self.text().floor_char_boundary(range.start);
-        start..self.text().floor_char_boundary(range.end).max(start)
+        bounded(self.text(), range)
     }
 
     /// A range that the system gives: one that is not the composition ends it.
@@ -229,51 +284,142 @@ impl Typing {
     }
 
     /// Writes what was typed, pasted or confirmed by an input method, in the place of `range`, or
-    /// else of the composition, or else of the selection. Also Enter is a text, `"\n"`.
+    /// else of the composition, or else of the selection. Also Enter is a text, `"\n"`. Control
+    /// characters are left out, and when nothing else is left nothing changes. An empty text with a
+    /// `range` deletes that range, for an input method that writes a word again: the caret stays
+    /// where it is in the text.
     ///
     /// Gives how many characters were left out because the text is as long as it can be: to be said
     /// to who is writing.
     #[must_use = "a part of the text may have been left out"]
     pub fn insert(&mut self, new: &str, range: Option<Range<usize>>) -> usize {
-        let new = plain(new);
-        let range = self.asked_for(range);
+        let clean = plain(new);
+        match range {
+            None if self.is_late(&clean) => 0,
+            None if clean.is_empty() && self.marked.is_none() => 0,
+            Some(range) if clean.is_empty() => {
+                if new.is_empty() {
+                    self.take_away(range);
+                }
+                0
+            }
+            range => {
+                let range = self.asked_for(range);
+                self.write(&clean, range)
+            }
+        }
+    }
+
+    /// Whether this text is a composition that is already in the text: an input method that is told
+    /// to finish says it again.
+    fn is_late(&mut self, new: &str) -> bool {
+        let is_late = self.unfinished.as_deref() == Some(new);
+        self.unfinished = None;
+        is_late
+    }
+
+    fn write(&mut self, new: &str, range: Option<Range<usize>>) -> usize {
         let selection = (self.anchor, self.head.index);
         let range = range
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
         self.marked = None;
-        let mut step = self.composing.take().unwrap_or_else(|| Step {
-            at: range.start,
-            removed: self.text()[range.clone()].to_owned(),
-            ..Step::before(selection)
-        });
-        let (done, left_out) = self.change_text(range, &new);
+        let composed = self.composing.take();
+        let is_composed = composed.is_some();
+        let mut step = composed.unwrap_or_else(|| self.step_at(&range, selection));
+        let (done, left_out) = self.change_text(range, new);
+        if !is_composed && left_out > 0 && left_out == new.chars().count() {
+            // Nothing fits, and nothing has changed.
+            return left_out;
+        }
         step.added = self.text()[done.clone()].to_owned();
         self.put_caret(done.end);
-        let kind = if is_one_character(&step.added) {
+        self.remember_typed(step);
+        left_out
+    }
+
+    fn step_at(&self, range: &Range<usize>, before: (usize, usize)) -> Step {
+        Step {
+            at: range.start,
+            removed: self.text()[range.clone()].to_owned(),
+            ..Step::before(before)
+        }
+    }
+
+    fn remember_typed(&mut self, step: Step) {
+        let is_part_of_word = self.is_rewriting && !step.added.contains([' ', '\n', '\t']);
+        self.is_rewriting = false;
+        let kind = if is_one_character(&step.added) || is_part_of_word {
             Kind::Typing
         } else {
             Kind::Other
         };
         self.remember(step, kind);
-        left_out
     }
 
-    /// The composition of an input method changed. `selected` is inside `new`: usually its end. It
-    /// goes where the composition was, or else in the place of `range`, or of the selection.
-    pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
+    /// Deletes a part of the text for an input method, also away from the caret. A composition
+    /// somewhere else goes on.
+    fn take_away(&mut self, range: Range<usize>) {
+        let range = self.bounded(range);
+        if range.is_empty() {
+            return;
+        }
+        let marked = self.marked.as_ref();
+        if marked.is_some_and(|marked| range.start < marked.end && marked.start < range.end) {
+            self.confirm();
+        }
+        let step = self.step_at(&range, (self.anchor, self.head.index));
+        self.change_text(range.clone(), "");
+        let moved = |index: usize| {
+            if index >= range.end {
+                index - range.len()
+            } else {
+                index.min(range.start)
+            }
+        };
+        self.anchor = moved(self.anchor);
+        self.head.index = moved(self.head.index);
+        if let Some(marked) = &mut self.marked {
+            *marked = moved(marked.start)..moved(marked.end);
+        }
+        if let Some(composing) = &mut self.composing {
+            composing.at = moved(composing.at);
+            composing.before = (moved(composing.before.0), moved(composing.before.1));
+        }
+        self.remember(step, Kind::Typing);
+        self.is_rewriting = true;
+    }
+
+    /// The composition of an input method changed. `selected` is inside `new`, in bytes: usually its
+    /// end. See [`Counted::to_bytes`]. It goes where the composition was, or else in the place of
+    /// `range`, or of the selection. An empty one takes away the composition there is, and nothing
+    /// else.
+    ///
+    /// Gives how many characters were left out, as [`Typing::insert`] does.
+    #[must_use = "a part of the text may have been left out"]
+    pub fn compose(
+        &mut self,
+        new: &str,
+        selected: Range<usize>,
+        range: Option<Range<usize>>,
+    ) -> usize {
+        if new.is_empty() && self.marked.is_none() {
+            return 0;
+        }
         let range = self.asked_for(range);
+        self.unfinished = None;
         let selection = (self.anchor, self.head.index);
         let range = range
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
-        let mut step = self.composing.take().unwrap_or_else(|| Step {
-            at: range.start,
-            removed: self.text()[range.clone()].to_owned(),
-            ..Step::before(selection)
-        });
+        let composed = self.composing.take();
+        let mut step = composed.unwrap_or_else(|| self.step_at(&range, selection));
         // Exactly as given: the places the system speaks of are in this text.
-        let (done, _) = self.change_text(range, new);
+        let (done, left_out) = self.change_text(range, new);
+        if self.marked.is_none() && left_out > 0 && left_out == new.chars().count() {
+            // There is no room even for its start.
+            return left_out;
+        }
         step.added = self.text()[done.clone()].to_owned();
         let place = |index: usize| {
             let index = done.start.saturating_add(index).min(done.end);
@@ -287,14 +433,19 @@ impl Typing {
             self.marked = Some(done);
             self.composing = Some(step);
         }
+        left_out
     }
 
-    /// The composition stays as it is, and becomes a part of the text. Every command here does it
-    /// first: when [`Typing::marked`] was something and is nothing any more, tell the input method.
+    /// The composition stays as it is, and becomes a part of the text: when the focus is lost, for
+    /// example. Every command here does it first.
     pub fn confirm(&mut self) {
-        let Some(marked) = self.marked.take() else {
-            return;
-        };
+        if let Some(step) = self.end_composition() {
+            self.remember_typed(step);
+        }
+    }
+
+    fn end_composition(&mut self) -> Option<Step> {
+        let marked = self.marked.take()?;
         let typed = self.text()[marked.clone()].to_owned();
         let clean = plain(&typed);
         let end = if clean == typed {
@@ -305,15 +456,25 @@ impl Typing {
             self.change_text(marked, &clean).0.end
         };
         self.put_caret(end);
-        if let Some(mut step) = self.composing.take() {
-            step.added = clean;
-            let kind = if is_one_character(&step.added) {
-                Kind::Typing
-            } else {
-                Kind::Other
-            };
-            self.remember(step, kind);
-        }
+        self.unfinished = Some(clean.clone());
+        let mut step = self.composing.take()?;
+        step.added = clean;
+        Some(step)
+    }
+
+    /// A command has confirmed a composition that the input method still believes to be going on. To
+    /// look at after every command: when it is so, tell the input method to finish, and then call
+    /// [`Typing::input_method_finished`]. The documentation of the crate says how on each system.
+    ///
+    /// Until then, if the input method gives again the text it was composing it is not written
+    /// twice, and if it says that its composition is empty nothing is taken away.
+    pub fn must_finish_input_method(&self) -> bool {
+        self.unfinished.is_some()
+    }
+
+    /// The input method has said all it had to say of the composition that is over.
+    pub fn input_method_finished(&mut self) {
+        self.unfinished = None;
     }
 
     /// Deletes the selection, or else up to where the motion would bring the caret. At the start of
@@ -388,6 +549,12 @@ impl Typing {
         }
     }
 
+    /// What is written next is another step of undo.
+    fn close_step(&mut self) {
+        self.steps.close();
+        self.is_rewriting = false;
+    }
+
     fn remember(&mut self, mut step: Step, kind: Kind) {
         step.after = (self.anchor, self.head.index);
         self.steps.add(step, kind);
@@ -404,7 +571,10 @@ impl Typing {
     /// Takes back a word, a deletion, a paste. False when there is nothing left of this writing:
     /// what comes before is in the history of the whole document.
     pub fn undo(&mut self) -> bool {
-        self.confirm();
+        // By itself, also when it would be a part of the word before it.
+        if let Some(step) = self.end_composition() {
+            self.remember(step, Kind::Other);
+        }
         let Some(step) = self.steps.undo() else {
             return false;
         };
@@ -452,7 +622,7 @@ impl Typing {
     /// Selects from `anchor` to `head`, where the caret goes: the same place for only the caret.
     pub fn select(&mut self, anchor: usize, head: usize) {
         self.confirm();
-        self.steps.close();
+        self.close_step();
         self.wanted_x = None;
         self.grab = None;
         self.anchor = self.text().floor_char_boundary(anchor);
@@ -466,7 +636,7 @@ impl Typing {
     /// Moves the caret. With `extend`, as with Shift, the selection goes with it.
     pub fn go(&mut self, motion: Motion, extend: bool, fonts: &Fonts) {
         self.confirm();
-        self.steps.close();
+        self.close_step();
         self.grab = None;
         let selection = self.selection();
         if !extend && !selection.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
@@ -500,12 +670,15 @@ impl Typing {
                 .next_back()
                 .map_or(0, |(start, _)| start)),
             Motion::WordRight => {
-                let mut words = text[index..].unicode_word_indices();
-                let found = match self.word_stop {
-                    WordStop::End => words.next().map(|(start, word)| start + word.len()),
-                    WordStop::NextStart => words.map(|(start, _)| start).find(|&start| start > 0),
-                };
-                at(found.map_or(text.len(), |after| index + after))
+                // From the word before: the one with the caret inside must not be cut in two.
+                let before = text[..index].unicode_word_indices().next_back();
+                let from = before.map_or(0, |(start, _)| start);
+                let words = text[from..].unicode_word_indices();
+                let mut stops = words.map(|(start, word)| match self.word_stop {
+                    WordStop::End => from + start + word.len(),
+                    WordStop::NextStart => from + start,
+                });
+                at(stops.find(|&stop| stop > index).unwrap_or(text.len()))
             }
             Motion::LineStart => {
                 let layout = self.layout(fonts);
@@ -531,7 +704,7 @@ impl Typing {
                     Some(caret.line + 1)
                 };
                 match other.and_then(|line| layout.lines.get(line)) {
-                    Some(line) => layout.position(Point::new(x, line.baseline)),
+                    Some(line) => layout.position(Point::new(x, line.top)),
                     None if motion == Motion::Up => at(0),
                     None => at(text.len()),
                 }
@@ -576,21 +749,19 @@ impl Typing {
 
     /// The pointer was pressed at a point of the box, also out of it. The first click puts the
     /// caret, the second takes a word, the third a paragraph. With `extend`, as with Shift, the
-    /// selection goes up to there.
+    /// selection goes up to there: by words after two clicks, as while dragging.
     pub fn press(&mut self, point: Point, clicks: u32, extend: bool, fonts: &Fonts) {
         self.confirm();
-        self.steps.close();
+        self.close_step();
         self.wanted_x = None;
-        let layout = self.layout(fonts);
-        let position = layout.position(point);
-        let on = layout.character(point).map_or(position.index, |c| c.start);
-        let origin = match clicks {
-            0 | 1 if extend => self.anchor..self.anchor,
-            0 | 1 => position.index..position.index,
-            2 => self.word_at(on),
-            _ => self.paragraph_at(position.index),
-        };
-        self.grab = Some(Grab { origin, clicks });
+        let is_going_on = extend && clicks <= 1 && self.grab.is_some();
+        if !is_going_on {
+            let origin = match clicks {
+                0 | 1 if extend => self.anchor..self.anchor,
+                _ => self.taken_at(point, clicks, fonts),
+            };
+            self.grab = Some(Grab { origin, clicks });
+        }
         self.drag(point, fonts);
     }
 
@@ -600,22 +771,26 @@ impl Typing {
         let Some(Grab { origin, clicks }) = self.grab.clone() else {
             return;
         };
-        let layout = self.layout(fonts);
-        let position = layout.position(point);
         if clicks <= 1 {
-            (self.anchor, self.head) = (origin.start, position);
+            (self.anchor, self.head) = (origin.start, self.layout(fonts).position(point));
             return;
         }
-        let there = if clicks == 2 {
-            let on = layout.character(point).map_or(position.index, |c| c.start);
-            self.word_at(on)
-        } else {
-            self.paragraph_at(position.index)
-        };
+        let there = self.taken_at(point, clicks, fonts);
         if there.start < origin.start {
             (self.anchor, self.head) = (origin.end, at(there.start));
         } else {
             (self.anchor, self.head) = (origin.start, at(there.end.max(origin.end)));
+        }
+    }
+
+    /// What so many clicks at a point take, on the line that was clicked.
+    fn taken_at(&self, point: Point, clicks: u32, fonts: &Fonts) -> Range<usize> {
+        let layout = self.layout(fonts);
+        let place = layout.position(point).index;
+        match clicks {
+            0 | 1 => place..place,
+            2 => self.word_at(layout.nearest_character(point, self.text())),
+            _ => self.paragraph_at(place),
         }
     }
 
@@ -699,7 +874,9 @@ impl Typing {
             .collect()
     }
 
-    /// Where each part of a kind starts, and the end of the text.
+    /// Where each part of a kind starts, and the end of the text. An empty line or paragraph at the
+    /// end cannot be told from here, because it starts where the text ends: see
+    /// [`TextLayout::lines`].
     pub fn boundaries(&self, part: Part, fonts: &Fonts) -> Vec<usize> {
         let text = self.text();
         let mut all: Vec<usize> = match part {
@@ -724,30 +901,13 @@ impl Typing {
         all
     }
 
-    /// A place counted as the Mac and Windows do, in units of UTF-16.
+    /// A place in the text as the Mac and Windows count it: see [`Counted`].
     pub fn to_utf16(&self, range: Range<usize>) -> Range<usize> {
-        let range = self.bounded(range);
-        let length = |of: Range<usize>| self.text()[of].encode_utf16().count();
-        let start = length(0..range.start);
-        start..start + length(range)
+        Counted::Utf16.from_bytes(self.text(), range)
     }
 
     /// The reverse of [`Typing::to_utf16`], for what the system says.
     pub fn from_utf16(&self, range: Range<usize>) -> Range<usize> {
-        let (mut start, mut end) = (None, None);
-        let mut seen = 0;
-        for (at, c) in self.text().char_indices() {
-            let after = seen + c.len_utf16();
-            if start.is_none() && after > range.start {
-                start = Some(at);
-            }
-            if after > range.end {
-                end = Some(at);
-                break;
-            }
-            seen = after;
-        }
-        let end = end.unwrap_or(self.text().len());
-        start.unwrap_or(end).min(end)..end
+        Counted::Utf16.to_bytes(self.text(), range)
     }
 }

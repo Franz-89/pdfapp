@@ -8,6 +8,7 @@ mod pointer;
 mod raster;
 mod text;
 mod typing;
+mod typing_model;
 
 use pdfapp_page::{Content, Object, ObjectId, PageKey, Placement, Rect};
 

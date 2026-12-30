@@ -19,8 +19,9 @@
 //! | What the system says | What to call |
 //! |---|---|
 //! | letters typed, pasted, dictated or confirmed; Enter | [`Typing::insert`] |
+//! | delete these letters around the caret, or replace them | [`Typing::insert`] with their range |
 //! | the composition of an input method changed, or a dead key was pressed | [`Typing::compose`] |
-//! | the composition stays as it is; the focus was lost | [`Typing::confirm`] |
+//! | the composition stays as it is (`unmarkText`); the focus was lost | [`Typing::confirm`] |
 //! | arrows, Home, End, with Shift or without | [`Typing::go`] |
 //! | Backspace, Delete, also by words | [`Typing::delete`] |
 //! | the pointer pressed, moved, with the number of clicks | [`Typing::press`], [`Typing::drag`] |
@@ -28,8 +29,32 @@
 //! After each, draw again [`Typing::draw`], [`Typing::rects`] of the selection and of
 //! [`Typing::marked`], and [`Typing::caret`]. Letters that the fonts lack are not drawn there: while
 //! they are composed the app draws [`Typing::stand_ins`] with a font of the system, and once they are
-//! confirmed it says [`Typing::missing`]. The Mac and Windows count the places in the text in
-//! UTF-16: [`Typing::to_utf16`] and [`Typing::from_utf16`].
+//! confirmed it says [`Typing::missing`]. Characters left out because the text is as long as it can
+//! be are counted by [`Typing::insert`] and [`Typing::compose`]: say it too. The systems count the
+//! places in the text in their own ways: see [`Counted`].
+//!
+//! Words are those of Unicode, so "l'uomo" and "dell'arte" are one word for a double click and for
+//! the movement by words. The text fields of the Mac do the same, tried with Italian as the language
+//! too; those of Windows and GTK were not compared.
+//!
+//! ## A command during a composition
+//!
+//! A command that comes while an input method is composing, such as a click elsewhere, makes the
+//! composition a part of the text, and is then done. The input method does not know it yet: after
+//! every command, when [`Typing::must_finish_input_method`] says so, the app tells it, and then calls
+//! [`Typing::input_method_finished`]. What the input method answers meanwhile goes to
+//! [`Typing::insert`] and [`Typing::compose`] like everything it says: the text that it gives again
+//! is not written twice, and an empty composition takes nothing away. An input method that ends its
+//! composition by itself, before the command, needs nothing of this.
+//!
+//! | System | How to tell it | What it answers | When it is over |
+//! |---|---|---|---|
+//! | Mac | `NSTextInputContext.discardMarkedText()` | nothing | at once |
+//! | Windows | `ImmNotifyIME` with `NI_COMPOSITIONSTR` and `CPS_COMPLETE` | `GCS_RESULTSTR`, inside the call: hold no borrow of the window's state | when the call returns |
+//! | GTK | `gtk_im_context_reset()` | nothing, or `commit` with the text, or `preedit-changed` with none, inside the call or a moment later | at the next key pressed, before giving it to the input method |
+//!
+//! `input_method_finished` is not to be forgotten: until it is called, the same letters typed again
+//! would be taken for the answer, once.
 //!
 //! ```
 //! use pdfapp_page::{Fonts, Motion, TextBox, Typing, WordStop};
@@ -145,4 +170,4 @@ pub use pointer::{
 };
 pub use selection::{bounds_of, handles_around, move_objects, resize_objects, rotate_objects};
 pub use text::{Caret, Line, PlacedGlyph, StandIn, TextLayout, TextPosition};
-pub use typing::{Motion, Part, Typing, WordStop};
+pub use typing::{Counted, Motion, Part, Typing, WordStop};
