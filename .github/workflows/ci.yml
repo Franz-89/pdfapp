@@ -287,6 +287,7 @@ jobs:
           path: linux/shots
           if-no-files-found: ignore
           retention-days: 7
+          retention-days: 7
 
   windows-app:
     name: Windows app (${{ matrix.os }})
@@ -416,6 +417,34 @@ jobs:
             Start-Process target/release/pdfapp-desktop.exe -Wait
             Get-Content first-page.txt
           }
+
+      # After the rest, because it changes the keyboards of the machine. On Windows 11 for ARM the
+      # input method does not start on these machines, also in a program that is not ours.
+      - name: Japanese input method
+        id: japanese
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.os == 'windows-latest' }}
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          Install-Language ja-JP | Out-String
+          Set-WinUserLanguageList -LanguageList en-US, ja-JP -Force
+          Get-WinUserLanguageList | Select-Object LanguageTag, InputMethodTips | Out-String
+
+      - name: Write in Japanese
+        if: ${{ !cancelled() && steps.japanese.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          PDFAPP_HAS_JAPANESE: 1
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 a_word_composed
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.japanese.outcome == 'success' }}
+        with:
+          name: windows-app-japanese
+          path: target/tmp/windows-app/editor-composing.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   licenses:
     name: Licenses
