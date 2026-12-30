@@ -124,7 +124,10 @@ impl Desk {
     /// With a document in the editor it saves it, and the editor stays as it is. Saving again, also
     /// from beside the results, makes another file.
     pub fn start(&mut self) {
-        if self.is_editing() && self.stage == Stage::Results && self.edits_missing().is_none() {
+        if !self.can_run() {
+            return;
+        }
+        if self.stage == Stage::Results {
             self.go_back();
         }
         if self.can_run() && !self.ask_first(super::passwords::Purpose::Start) {
