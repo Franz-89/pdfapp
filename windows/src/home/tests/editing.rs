@@ -639,6 +639,10 @@ fn a_page_that_cannot_be_drawn_says_it_and_can_be_tried_again() {
     let mut window = Window::new(&["a.pdf"]);
     window.engine.cannot_draw.lock().unwrap().push(0);
     window.press("tool.edit");
+    // It is asked for again after a pause, before it is given up.
+    assert!(!window.has("editor.failed.1"));
+    window.background.advance(std::time::Duration::from_secs(1));
+    window.settle();
     assert!(window.name("editor.failed.1").contains("cannot be shown"));
     window.engine.cannot_draw.lock().unwrap().clear();
     let at = window.middle("editor.again.0");

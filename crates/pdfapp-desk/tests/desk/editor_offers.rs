@@ -2,7 +2,7 @@
 
 use pdfapp_core::{Lang, texts};
 use pdfapp_desk::editor::*;
-use pdfapp_page::{Color, Family, Point};
+use pdfapp_page::{Color, Family, PageKey, Point};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -458,4 +458,41 @@ fn numbers_are_written_as_in_the_language_of_the_app() {
     bench.tool(Tool::Ink);
     let width = number(&bench, Property::Width);
     assert_eq!(width.usual_words[..2], ["0,5 pt", "1 pt"]);
+}
+
+/// A button is enabled when its command does something, and the command does nothing when it is not.
+#[test]
+fn a_command_that_cannot_be_done_does_nothing() {
+    let mut bench = open(3);
+    let run = |bench: &mut Bench, command| {
+        let can = bench.editor().can(command);
+        let answer = bench.edit(|editor| editor.run(command));
+        assert_eq!(answer == Answer::Done, can, "{command:?}");
+        can
+    };
+    let orders = [Order::Front, Order::Back, Order::Forward, Order::Backward];
+    let which = |bench: &Bench| orders.map(|order| bench.editor().can(Command::Arrange(order)));
+    let first = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let zoom = bench.editor().view().zoom();
+    assert!(!run(&mut bench, Command::BringBack));
+    assert!(!run(&mut bench, Command::ForgetSignature));
+    assert!(!run(&mut bench, Command::Zoom(zoom)));
+    assert_eq!(bench.editor().selected(), [first], "as it was");
+    // Alone there is nothing to go over, or under.
+    assert_eq!(which(&bench), [false; 4]);
+    assert!(!run(&mut bench, Command::Arrange(Order::Front)));
+    let second = bench.rectangle((300.0, 100.0), (400.0, 150.0));
+    assert_eq!(which(&bench), [false, true, false, true]);
+    assert!(run(&mut bench, Command::Arrange(Order::Back)));
+    assert_eq!(which(&bench), [true, false, true, false]);
+    // On the page of what is selected, also out of sight.
+    bench.edit(|editor| editor.go_to(PageKey(2)));
+    assert!(run(&mut bench, Command::SelectAll));
+    assert_eq!(bench.editor().selected().len(), 2, "{first:?} {second:?}");
+    assert_eq!(which(&bench), [false; 4], "all together");
+    bench.run(Command::Escape);
+    bench.edit(|editor| editor.go_to(PageKey(2)));
+    assert!(!run(&mut bench, Command::SelectAll), "an empty page");
+    assert!(run(&mut bench, Command::Zoom(8.0)));
+    assert!(!run(&mut bench, Command::Zoom(100.0)), "already the most");
 }

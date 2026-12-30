@@ -13,7 +13,7 @@ pub enum Fault {
     Moved,
     /// The last thing added is not there.
     Missing,
-    /// The first thing added is above the others.
+    /// What was added first is above what was added last.
     Order,
 }
 
@@ -38,19 +38,21 @@ impl Fault {
     /// The marks of a page as this fault would draw them.
     pub fn on(self, marks: &mut Vec<&Mark>) {
         let is_object = |mark: &&Mark| matches!(mark, Mark::Object { .. });
-        let first = marks.iter().position(is_object);
-        let last = marks.iter().rposition(is_object);
-        if let (Some(first), Some(last)) = (first, last) {
-            match self {
-                Fault::Missing => {
+        match self {
+            Fault::Missing => {
+                if let Some(last) = marks.iter().rposition(is_object) {
                     marks.remove(last);
                 }
-                Fault::Order => {
-                    let moved = marks.remove(first);
-                    marks.insert(last, moved);
-                }
-                Fault::Covers | Fault::Color | Fault::Moved => {}
             }
+            Fault::Order => {
+                let places = (0..marks.len()).filter(|at| is_object(&marks[*at]));
+                let places: Vec<usize> = places.collect();
+                let half = places.len() / 2;
+                for (one, other) in places.iter().zip(places.iter().rev()).take(half) {
+                    marks.swap(*one, *other);
+                }
+            }
+            Fault::Covers | Fault::Color | Fault::Moved => {}
         }
     }
 }
