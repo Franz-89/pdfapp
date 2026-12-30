@@ -31,7 +31,10 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
         save.bezelStyle = .toolbar
         save.title = text("app.editor.unsaved.save")
         save.bezelColor = .controlAccentColor
-        save.onAction { [weak self] in self?.workspace.act { $0.start() } }
+        save.onAction { [weak self] in
+            self?.workspace.confirmTyped()
+            self?.workspace.act { $0.start() }
+        }
         toolbar.delegate = self
         workspace.observe { [weak self] change in
             guard let self, self.workspace.isEditing else { return }
@@ -103,6 +106,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     }
 
     func choose(_ tool: EditorTool) {
+        workspace.confirmTyped()
         workspace.edit { $0.chooseTool(tool: tool) }
         // A tool that is only a question, or the same as before, leaves the marks as they were.
         groups = []
@@ -158,11 +162,13 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     }
 
     @objc private func undo() {
+        workspace.confirmTyped()
         workspace.undo.undo()
         onDone?()
     }
 
     @objc private func redo() {
+        workspace.confirmTyped()
         workspace.undo.redo()
         onDone?()
     }

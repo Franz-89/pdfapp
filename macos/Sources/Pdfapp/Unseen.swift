@@ -32,21 +32,27 @@ enum Unseen {
         }
     }
 
-    /// Whatever shows itself, by a way that is not covered here, does not stay: the program ends. On a thread of its own,
-    /// because an open menu keeps the main one.
+    /// Whatever shows itself, by a way that is not covered here, does not stay: the program ends. The same when it becomes
+    /// the one in front, which takes the keyboard. On a thread of its own, because an open menu keeps the main one.
     private static func watch() {
         let watcher = Thread {
             while true {
                 let seen = inSight()
-                if !seen.isEmpty {
-                    FileHandle.standardError.write(Data("Unseen: a window came inside a screen, \(seen). The program ends.\n".utf8))
-                    _exit(86)
-                }
+                if !seen.isEmpty { end("a window came inside a screen, \(seen)") }
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() { end("it is the program in front") }
                 Thread.sleep(forTimeInterval: 0.1)
             }
         }
         watcher.name = "unseen"
         watcher.start()
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
+            end("it has become active")
+        }
+    }
+
+    nonisolated private static func end(_ why: String) -> Never {
+        FileHandle.standardError.write(Data("Unseen: \(why). The program ends.\n".utf8))
+        _exit(86)
     }
 
     private static let prepared: Void = {

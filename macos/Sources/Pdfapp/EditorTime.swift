@@ -158,7 +158,8 @@ final class EditorTime {
 
     private func zoom() {
         start = CACurrentMediaTime()
-        canvas.run(.zoom(zoom: 2))
+        // Never the one there is: a page fitted to a large window is at 200%.
+        canvas.run(.zoom(zoom: 3))
         wait({ self.isSharp }) {
             print("zoom-sharp-ms \(self.passed())")
             print("ready \(getpid())\(Unseen.remark)")

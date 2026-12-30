@@ -52,7 +52,7 @@ class EditorTestCase: DeskTestCase {
         try XCTUnwrap(
             NSEvent.mouseEvent(
                 with: type, location: at, modifierFlags: held, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: controller.window!.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
+                windowNumber: controller.window!.windowNumber, context: nil, eventNumber: nextNumber(), clickCount: clicks, pressure: 1))
     }
 
     /// To the view that is there. The window itself gives nothing to its views while it is not the one in front, and a
@@ -70,6 +70,11 @@ class EditorTestCase: DeskTestCase {
     }
 
     private weak var pressed: NSView?
+    private var number = 0
+    private func nextNumber() -> Int {
+        number += 1
+        return number
+    }
 
     func drag(_ page: Int, from: CGPoint, to: CGPoint, _ held: NSEvent.ModifierFlags = []) throws {
         let (start, end) = (try place(page, from.x, from.y), try place(page, to.x, to.y))
@@ -127,6 +132,14 @@ class EditorTestCase: DeskTestCase {
         controller.window!.sendEvent(taken)
     }
 
+    /// Makes a click the event going on, without giving it to anybody: AppKit gives none to a program that can never be in
+    /// front, and this one must never be.
+    func clickIsGoingOn() throws {
+        NSApp.postEvent(try mouse(.leftMouseUp, .zero), atStart: true)
+        _ = NSApp.nextEvent(matching: .leftMouseUp, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true)
+        XCTAssertEqual(NSApp.currentEvent?.type, .leftMouseUp)
+    }
+
     /// As an entry of the menu bar does: to whoever has the keyboard, and up from there.
     @discardableResult
     func menuBar(_ action: Selector) -> Bool {
@@ -174,21 +187,25 @@ class EditorTestCase: DeskTestCase {
             objects.append(object)
             return objects.count
         }
+        // Each page is told apart from the others.
+        func marks(_ page: Int) -> String {
+            words + "BT /F1 30 Tf 440 790 Td (Page \(page + 1)) Tj ET \(440 + page * 30) 740 20 20 re f\n"
+        }
         let font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>")
         var words = "0.2 0.4 1 rg 60 380 200 60 re f 0 g\n"
         for line in 0..<20 { words += "BT /F1 14 Tf 60 \(780 - line * 18) Td (The parties agree to the terms that follow) Tj ET\n" }
-        let content = add("<< /Length \(words.utf8.count) >>\nstream\n\(words)\nendstream")
         let tint = add(
             "<< /Type /Annot /Subtype /Highlight /Rect [60 700 320 740] /C [1 0.8 0.2] "
                 + "/QuadPoints [60 740 320 740 60 700 320 700] >>")
         let look = "0 0.6 0 rg 0 0 80 40 re f"
         let form = add("<< /Type /XObject /Subtype /Form /BBox [0 0 80 40] /Length \(look.count) >>\nstream\n\(look)\nendstream")
         let cover = add("<< /Type /Annot /Subtype /Stamp /F 4 /Rect [300 380 380 420] /AP << /N \(form) 0 R >> >>")
+        let contents = (0..<pages).map { add("<< /Length \(marks($0).utf8.count) >>\nstream\n\(marks($0))\nendstream") }
         let tree = objects.count + pages + 1
         let kids = (0..<pages).map { page in
             add(
                 "<< /Type /Page /Parent \(tree) 0 R /MediaBox [0 0 595 842] /Rotate \(page == 1 ? 90 : 0) "
-                    + "/Resources << /Font << /F1 \(font) 0 R >> >> /Contents \(content) 0 R "
+                    + "/Resources << /Font << /F1 \(font) 0 R >> >> /Contents \(contents[page]) 0 R "
                     + "/Annots [\(tint) 0 R \(cover) 0 R] >>")
         }
         _ = add("<< /Type /Pages /Count \(pages) /Kids [\(kids.map { "\($0) 0 R" }.joined(separator: " "))] >>")
