@@ -20,6 +20,7 @@ import pyatspi
 
 # The first ones are for the tests, which take everything from here.
 from uibasics import ROOT, OtherProgram, drag, has_state, pointer, role, wait, walk  # noqa: F401
+from uieditor import Editing
 from uipages import Pages
 
 SHOTS = Path(os.environ["PDFAPP_SHOTS"])
@@ -139,7 +140,7 @@ class Case(unittest.TestCase):
         self.assertEqual(app.complaints(), [])
 
 
-class App(Pages):
+class App(Pages, Editing):
     """One run of the app."""
 
     # A program that only asks for the app to be started ends with this, and the app stays.

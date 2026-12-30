@@ -1,0 +1,159 @@
+//! The menus of the editor: the words, the keys and what can be done are asked each time that one is opened.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use pdfapp_desk::editor::{Command, Editor, Entry, Item, Key, Shortcut};
+
+use super::EditorView;
+
+/// The group of the actions of a menu, for the widget that opens it.
+const GROUP: &str = "editor";
+
+/// A menu being made, and its actions.
+pub struct Menu {
+    pub model: gio::Menu,
+    actions: gio::SimpleActionGroup,
+    view: Rc<EditorView>,
+    count: usize,
+}
+
+impl Menu {
+    pub fn new(view: &Rc<EditorView>) -> Menu {
+        Menu {
+            model: gio::Menu::new(),
+            actions: gio::SimpleActionGroup::new(),
+            view: view.clone(),
+            count: 0,
+        }
+    }
+
+    pub fn of(view: &Rc<EditorView>, entries: &[Entry]) -> Menu {
+        let mut menu = Menu::new(view);
+        let model = menu.model.clone();
+        menu.add(&model, entries);
+        menu
+    }
+
+    /// Some entries, in as many sections as the lines between them make.
+    pub fn add(&mut self, model: &gio::Menu, entries: &[Entry]) {
+        for group in entries.split(|entry| *entry == Entry::Line) {
+            let section = gio::Menu::new();
+            for entry in group {
+                if let Entry::Item(item) = entry {
+                    section.append_item(&self.item(item));
+                }
+            }
+            model.append_section(None, &section);
+        }
+    }
+
+    fn item(&mut self, item: &Item) -> gio::MenuItem {
+        let name = format!("command-{}", self.count);
+        self.count += 1;
+        let action = match item.is_checked {
+            Some(is_on) => gio::SimpleAction::new_stateful(&name, None, &is_on.to_variant()),
+            None => gio::SimpleAction::new(&name, None),
+        };
+        action.set_enabled(item.is_enabled);
+        let (view, command) = (Rc::downgrade(&self.view), item.command);
+        action.connect_activate(move |_, _| {
+            let view = view.clone();
+            // The menu is still open, and has the keyboard.
+            glib::idle_add_local_once(move || {
+                if let Some(view) = view.upgrade() {
+                    view.run(command);
+                }
+            });
+        });
+        self.actions.add_action(&action);
+        let entry = gio::MenuItem::new(Some(&item.label), Some(&format!("{GROUP}.{name}")));
+        if let Some(keys) = item.shortcut.as_ref().and_then(accelerator) {
+            entry.set_attribute_value("accel", Some(&keys.to_variant()));
+        }
+        entry
+    }
+
+    /// Lets a widget run what is in the menu.
+    pub fn give_to(&self, widget: &impl IsA<gtk::Widget>) {
+        widget.insert_action_group(GROUP, Some(&self.actions));
+    }
+}
+
+/// The keys as GTK writes them, such as `<Control>z`: it shows them as the system does.
+pub fn accelerator(shortcut: &Shortcut) -> Option<String> {
+    let key = match shortcut.key {
+        Key::Left => gdk::Key::Left,
+        Key::Right => gdk::Key::Right,
+        Key::Up => gdk::Key::Up,
+        Key::Down => gdk::Key::Down,
+        Key::Home => gdk::Key::Home,
+        Key::End => gdk::Key::End,
+        Key::PageUp => gdk::Key::Page_Up,
+        Key::PageDown => gdk::Key::Page_Down,
+        Key::Backspace => gdk::Key::BackSpace,
+        Key::Delete => gdk::Key::Delete,
+        Key::Enter => gdk::Key::Return,
+        Key::Escape => gdk::Key::Escape,
+        Key::Tab => gdk::Key::Tab,
+        Key::F2 => gdk::Key::F2,
+        Key::Character('+') => gdk::Key::plus,
+        Key::Character('-') => gdk::Key::minus,
+        // The letters and the digits are called as they are written.
+        Key::Character(character) => gdk::Key::from_name(character.to_string())?,
+    };
+    let mut held = gdk::ModifierType::empty();
+    held.set(gdk::ModifierType::SHIFT_MASK, shortcut.held.shift);
+    held.set(gdk::ModifierType::CONTROL_MASK, shortcut.held.primary);
+    held.set(gdk::ModifierType::ALT_MASK, shortcut.held.alt);
+    Some(gtk::accelerator_name(key, held).into())
+}
+
+/// The keys of a command, for the window of the shortcuts.
+pub fn keys_of(item: &Item) -> Option<String> {
+    item.shortcut.as_ref().and_then(accelerator)
+}
+
+/// The words of a button with only an icon: what it does and its keys.
+pub fn tooltip(editor: &Editor, command: Command) -> String {
+    let item = editor.item(command);
+    match &item.shortcut {
+        Some(shortcut) => format!("{} ({})", item.label, shortcut.words),
+        None => item.label,
+    }
+}
+
+impl EditorView {
+    /// The menu for the right button at a point of the canvas, or for the key of the menus.
+    pub fn open_menu(self: &Rc<Self>, at: Option<(f64, f64)>) {
+        let at = at.map(|(x, y)| self.canvas.to_editor(x, y));
+        let Some(menu) = self.edit(|editor| Some(editor.open_menu(at))) else {
+            return;
+        };
+        let entries = Menu::of(self, &menu.entries);
+        let popover = gtk::PopoverMenu::from_model(Some(&entries.model));
+        entries.give_to(&popover);
+        popover.set_parent(&self.over);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        let point = gtk::graphene::Point::new(menu.at.x as f32, menu.at.y as f32);
+        let point = self.canvas.compute_point(&self.over, &point);
+        if let Some(point) = point {
+            let place = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
+            popover.set_pointing_to(Some(&place));
+        }
+        let this = Rc::downgrade(self);
+        popover.connect_closed(move |popover| {
+            let (popover, view) = (popover.clone(), this.clone());
+            // After its command, which needs it to find its actions.
+            glib::idle_add_local_once(move || {
+                popover.unparent();
+                if let Some(view) = view.upgrade() {
+                    view.take_the_keyboard();
+                }
+            });
+        });
+        popover.popup();
+    }
+}

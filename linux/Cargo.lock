@@ -746,6 +746,7 @@ dependencies = [
  "libadwaita",
  "pdfapp-core",
  "pdfapp-desk",
+ "pdfapp-page",
  "pdfapp-testkit",
  "tempfile",
 ]

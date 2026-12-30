@@ -1,0 +1,516 @@
+//! Makes the nodes that GTK paints out of a [`Frame`] of the editor.
+//!
+//! What does not change is made once: the texture of a picture, and the nodes of an object, which are in
+//! points of its page. So while something is dragged a frame is a few small nodes around those of before,
+//! and GTK, which compares each frame with the last, paints again only what moved.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gtk::{gdk, graphene, gsk, prelude::*};
+use pdfapp_desk::editor::{Frame, Look, Mark, Over, PageFrame, Picture, Piece, fonts};
+use pdfapp_page::{
+    Blend, Cap, Color, Draw, Handle, ImageRef, Join, Matrix, PageKey, Paint, Path, Point, Quad,
+    Rect, Segment, glyph_to_page,
+};
+
+/// How long something is kept after the last frame that had it.
+const KEPT: Duration = Duration::from_secs(2);
+
+/// The pixels of an image that was added.
+pub type Pictures<'a> = &'a dyn Fn(ImageRef) -> Option<Arc<Picture>>;
+
+/// The colors of what is over the pages, and what one pixel of the screen is in units of the window.
+pub struct Ink {
+    pub accent: gdk::RGBA,
+    /// Around the sheets, when the person asks for more contrast.
+    pub edge: Option<gdk::RGBA>,
+    pub pixel: f64,
+}
+
+struct Kept<T> {
+    thing: T,
+    seen: Instant,
+}
+
+/// Some things of an object painted one over the other, all in the same way. On the page, in points.
+#[derive(Clone)]
+struct Part {
+    node: gsk::RenderNode,
+    is_multiplied: bool,
+}
+
+#[derive(Default)]
+pub struct Painter {
+    textures: RefCell<HashMap<u64, Kept<gdk::Texture>>>,
+    looks: RefCell<HashMap<u64, Kept<Rc<[Part]>>>>,
+    /// The pages as they were painted last: the same page is the same node.
+    pages: RefCell<HashMap<PageKey, (PageFrame, gsk::RenderNode)>>,
+}
+
+fn kept<T: Clone>(things: &RefCell<HashMap<u64, Kept<T>>>, id: u64, make: impl FnOnce() -> T) -> T {
+    let mut things = things.borrow_mut();
+    let kept = things.entry(id).or_insert_with(|| Kept {
+        thing: make(),
+        seen: Instant::now(),
+    });
+    kept.seen = Instant::now();
+    kept.thing.clone()
+}
+
+impl Painter {
+    pub fn paint(
+        &self,
+        snapshot: &gtk::Snapshot,
+        frame: &Frame,
+        ink: &Ink,
+        pictures: Pictures<'_>,
+    ) {
+        let mut pages = HashMap::new();
+        for page in &frame.pages {
+            let before = self.pages.borrow_mut().remove(&page.page);
+            let node = match before {
+                Some((before, node)) if before == *page => {
+                    self.see(&page.marks);
+                    node
+                }
+                _ => self.page(page, frame.screen.pixels, pictures),
+            };
+            snapshot.append_node(&node);
+            if let Some(edge) = &ink.edge {
+                let outline = gsk::RoundedRect::from_rect(rect(page.place), 0.0);
+                snapshot.append_border(&outline, &[1.0; 4], &[*edge; 4]);
+            }
+            pages.insert(page.page, (page.clone(), node));
+        }
+        self.pages.replace(pages);
+        for over in &frame.over {
+            paint_over(snapshot, over, ink);
+        }
+        self.forget_old();
+    }
+
+    /// What was added to a page, over a picture of it that something else has painted.
+    pub fn paint_marks(
+        &self,
+        snapshot: &gtk::Snapshot,
+        below: &gsk::RenderNode,
+        marks: &[Mark],
+        to_window: Matrix,
+        pictures: Pictures<'_>,
+    ) {
+        let mut pile = Pile::default();
+        pile.put(below.clone());
+        for mark in marks {
+            self.put(&mut pile, mark, to_window, 1.0, pictures);
+        }
+        snapshot.append_node(pile.into_node());
+    }
+
+    /// The document has been closed.
+    pub fn forget_all(&self) {
+        self.textures.take();
+        self.looks.take();
+        self.pages.take();
+    }
+
+    fn forget_old(&self) {
+        self.textures
+            .borrow_mut()
+            .retain(|_, kept| kept.seen.elapsed() < KEPT);
+        self.looks
+            .borrow_mut()
+            .retain(|_, kept| kept.seen.elapsed() < KEPT);
+    }
+
+    /// They are in this frame too.
+    fn see(&self, marks: &[Mark]) {
+        let now = Instant::now();
+        let (mut textures, mut looks) = (self.textures.borrow_mut(), self.looks.borrow_mut());
+        for mark in marks {
+            match mark {
+                Mark::Piece(piece) | Mark::Multiply(piece) => {
+                    if let Some(kept) = textures.get_mut(&piece.picture.id) {
+                        kept.seen = now;
+                    }
+                }
+                Mark::Object { look, .. } => {
+                    if let Some(kept) = looks.get_mut(&look.id) {
+                        kept.seen = now;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn page(&self, page: &PageFrame, pixels: f64, pictures: Pictures<'_>) -> gsk::RenderNode {
+        let place = rect(page.place);
+        let mut pile = Pile::default();
+        pile.put(gsk::ColorNode::new(&gdk::RGBA::WHITE, &place).upcast());
+        for mark in &page.marks {
+            self.put(&mut pile, mark, page.to_window, pixels, pictures);
+        }
+        gsk::ClipNode::new(pile.into_node(), &place).upcast()
+    }
+
+    fn put(
+        &self,
+        pile: &mut Pile,
+        mark: &Mark,
+        to_window: Matrix,
+        pixels: f64,
+        pictures: Pictures<'_>,
+    ) {
+        match mark {
+            Mark::Piece(piece) => pile.put(self.piece(piece, pixels)),
+            Mark::Multiply(piece) => pile.multiply(self.piece(piece, pixels)),
+            Mark::Object { look, by, .. } => {
+                let parts = kept(&self.looks, look.id, || self.parts(look, pictures));
+                let to_window = transform(to_window.after(1.0, 1.0, *by));
+                for part in parts.iter() {
+                    let node = gsk::TransformNode::new(&part.node, Some(&to_window)).upcast();
+                    match part.is_multiplied {
+                        true => pile.multiply(node),
+                        false => pile.put(node),
+                    }
+                }
+            }
+            // Of a text being written: there is no such thing yet.
+            Mark::SelectedText(_) | Mark::Letters(_) | Mark::Underline(_) | Mark::Caret { .. } => {}
+        }
+    }
+
+    fn texture(&self, picture: &Arc<Picture>) -> gdk::Texture {
+        kept(&self.textures, picture.id, || {
+            crate::picture::texture_of(picture.clone())
+        })
+    }
+
+    fn piece(&self, piece: &Piece, pixels: f64) -> gsk::RenderNode {
+        let texture = self.texture(&piece.picture);
+        let (from, to) = (piece.from.size(), piece.to.size());
+        let (across, down) = (to.width / from.width, to.height / from.height);
+        // Pixel for pixel nothing is to be mixed.
+        let is_exact = |scale: f64| (scale * pixels - 1.0).abs() < 1e-6;
+        let filter = match (is_exact(across) && is_exact(down), across * pixels < 0.5) {
+            (true, _) => gsk::ScalingFilter::Nearest,
+            (_, true) => gsk::ScalingFilter::Trilinear,
+            _ => gsk::ScalingFilter::Linear,
+        };
+        let (wide, high) = (f64::from(texture.width()), f64::from(texture.height()));
+        let whole = Rect::new(
+            piece.to.left - piece.from.left * across,
+            piece.to.top - piece.from.top * down,
+            piece.to.left + (wide - piece.from.left) * across,
+            piece.to.top + (high - piece.from.top) * down,
+        );
+        let node = gsk::TextureScaleNode::new(&texture, &rect(whole), filter).upcast();
+        let is_whole = from.width == wide && from.height == high;
+        if is_whole {
+            return node;
+        }
+        gsk::ClipNode::new(&node, &rect(piece.to)).upcast()
+    }
+
+    // ------------------------------------------------------------------------------ the objects
+
+    fn parts(&self, look: &Look, pictures: Pictures<'_>) -> Rc<[Part]> {
+        let mut parts: Vec<Part> = Vec::new();
+        let mut together: Vec<gsk::RenderNode> = Vec::new();
+        let mut was_multiplied = false;
+        let mut close = |together: &mut Vec<gsk::RenderNode>, is_multiplied| {
+            if !together.is_empty() {
+                let node = container(std::mem::take(together));
+                parts.push(Part {
+                    node,
+                    is_multiplied,
+                });
+            }
+        };
+        for draw in &look.draws {
+            let Some(node) = self.draw(draw, pictures) else {
+                continue;
+            };
+            let is_multiplied = is_multiplied(draw);
+            // Each of those that multiply does it also with the one before.
+            if is_multiplied || was_multiplied {
+                close(&mut together, was_multiplied);
+            }
+            was_multiplied = is_multiplied;
+            together.push(node);
+        }
+        close(&mut together, was_multiplied);
+        parts.into()
+    }
+
+    fn draw(&self, draw: &Draw, pictures: Pictures<'_>) -> Option<gsk::RenderNode> {
+        let snapshot = gtk::Snapshot::new();
+        self.append(&snapshot, draw, pictures);
+        snapshot.to_node()
+    }
+
+    fn append(&self, snapshot: &gtk::Snapshot, draw: &Draw, pictures: Pictures<'_>) {
+        match draw {
+            Draw::Fill { path, paint } => {
+                let path = path_of([(path, None)]);
+                snapshot.append_fill(&path, gsk::FillRule::Winding, &color_of(paint));
+            }
+            Draw::Stroke {
+                path,
+                paint,
+                width,
+                cap,
+                join,
+            } => {
+                let stroke = gsk::Stroke::new(*width as f32);
+                stroke.set_line_cap(match cap {
+                    Cap::Butt => gsk::LineCap::Butt,
+                    Cap::Round => gsk::LineCap::Round,
+                });
+                stroke.set_line_join(match join {
+                    Join::Miter => gsk::LineJoin::Miter,
+                    Join::Round => gsk::LineJoin::Round,
+                });
+                // That of a PDF.
+                stroke.set_miter_limit(10.0);
+                let path = path_of([(path, None)]);
+                snapshot.append_stroke(&path, &stroke, &color_of(paint));
+            }
+            Draw::Glyphs {
+                font,
+                size,
+                glyphs,
+                to_page,
+                paint,
+                ..
+            } => {
+                let outlines = glyphs.iter().map(|glyph| {
+                    let to_page = glyph_to_page(*to_page, *size, glyph);
+                    (fonts().outline(*font, glyph.glyph), Some(to_page))
+                });
+                let path = path_of(outlines);
+                snapshot.append_fill(&path, gsk::FillRule::Winding, &color_of(paint));
+            }
+            Draw::Image {
+                image,
+                to_page,
+                opacity,
+            } => {
+                let Some(picture) = pictures(*image) else {
+                    return;
+                };
+                let texture = self.texture(&picture);
+                let (width, height) = (texture.width() as f32, texture.height() as f32);
+                let on_page = to_page.after(
+                    1.0 / f64::from(width),
+                    1.0 / f64::from(height),
+                    Point::default(),
+                );
+                snapshot.push_opacity(f64::from(*opacity));
+                snapshot.save();
+                snapshot.transform(Some(&transform(on_page)));
+                let whole = graphene::Rect::new(0.0, 0.0, width, height);
+                snapshot.append_scaled_texture(&texture, gsk::ScalingFilter::Trilinear, &whole);
+                snapshot.restore();
+                snapshot.pop();
+            }
+            Draw::Group { draws, opacity } => {
+                snapshot.push_opacity(f64::from(*opacity));
+                for draw in draws {
+                    self.append(snapshot, draw, pictures);
+                }
+                snapshot.pop();
+            }
+        }
+    }
+}
+
+fn is_multiplied(draw: &Draw) -> bool {
+    match draw {
+        Draw::Fill { paint, .. } | Draw::Stroke { paint, .. } | Draw::Glyphs { paint, .. } => {
+            paint.blend == Blend::Multiply
+        }
+        Draw::Image { .. } | Draw::Group { .. } => false,
+    }
+}
+
+// ------------------------------------------------------------------------------ one over the other
+
+/// The nodes of a page, from below. Multiplying needs all that is under it a second time, so those that
+/// multiply are put together, and only the part of the page that they cover is painted twice.
+#[derive(Default)]
+struct Pile {
+    nodes: Vec<gsk::RenderNode>,
+    /// All that multiplies and is over `nodes`, as one thing. Multiplying by one and then by another is
+    /// the same as by the two multiplied, as long as what is below is opaque, and a page is.
+    tint: Option<gsk::RenderNode>,
+    /// Where something of `nodes` was multiplied already.
+    tinted: Vec<graphene::Rect>,
+    /// The first of `nodes` is all that was there, multiplied: it is not to be painted twice.
+    is_flat: bool,
+}
+
+impl Pile {
+    fn put(&mut self, node: gsk::RenderNode) {
+        let is_over = |tint: &gsk::RenderNode| meet(&tint.bounds(), &node.bounds());
+        if self.tint.as_ref().is_some_and(is_over) {
+            self.settle();
+        }
+        self.nodes.push(node);
+    }
+
+    fn multiply(&mut self, node: gsk::RenderNode) {
+        self.tint = Some(match self.tint.take() {
+            None => node,
+            Some(tint) if meet(&tint.bounds(), &node.bounds()) => {
+                gsk::BlendNode::new(&tint, &node, gsk::BlendMode::Multiply).upcast()
+            }
+            Some(tint) => container(vec![tint, node]),
+        });
+    }
+
+    fn settle(&mut self) {
+        let Some(tint) = self.tint.take() else { return };
+        let place = tint.bounds();
+        let is_again = self.is_flat || self.tinted.iter().any(|before| meet(before, &place));
+        let below = container(match is_again {
+            true => std::mem::take(&mut self.nodes),
+            // What was tinted elsewhere is out of this part.
+            false => self.nodes.clone(),
+        });
+        let blended = gsk::BlendNode::new(&below, &tint, gsk::BlendMode::Multiply).upcast();
+        if is_again {
+            self.is_flat = true;
+            self.nodes.push(blended);
+        } else {
+            self.nodes
+                .push(gsk::ClipNode::new(&blended, &place).upcast());
+            self.tinted.push(place);
+        }
+    }
+
+    fn into_node(mut self) -> gsk::RenderNode {
+        self.settle();
+        container(self.nodes)
+    }
+}
+
+fn meet(one: &graphene::Rect, other: &graphene::Rect) -> bool {
+    one.intersection(other)
+        .is_some_and(|common| common.width() > 0.0 && common.height() > 0.0)
+}
+
+fn container(mut nodes: Vec<gsk::RenderNode>) -> gsk::RenderNode {
+    match nodes.len() {
+        1 => nodes.remove(0),
+        _ => gsk::ContainerNode::new(&nodes).upcast(),
+    }
+}
+
+// -------------------------------------------------------------------------------- over the pages
+
+/// Half of a white circle, and the line around it.
+const HANDLE: f32 = 4.0;
+const HANDLE_LINE: f32 = 1.5;
+
+fn paint_over(snapshot: &gtk::Snapshot, over: &Over, ink: &Ink) {
+    let line = |path: &gsk::Path, width: f64| {
+        snapshot.append_stroke(path, &gsk::Stroke::new(width as f32), &ink.accent);
+    };
+    match *over {
+        Over::Outline(quad) => line(&around(quad), 1.0),
+        Over::Around(place) => line(&around(Quad::from(place)), 1.0),
+        Over::Handle { handle, at } => {
+            let circle = gsk::PathBuilder::new();
+            circle.add_circle(&point(at), HANDLE);
+            let circle = circle.to_path();
+            let inside = match handle {
+                Handle::Rotate => ink.accent,
+                _ => gdk::RGBA::WHITE,
+            };
+            snapshot.append_fill(&circle, gsk::FillRule::Winding, &inside);
+            line(&circle, f64::from(HANDLE_LINE));
+        }
+        Over::Guide { from, to } => {
+            let path = gsk::PathBuilder::new();
+            // In the middle of a pixel, so that it is of one only.
+            let half = |at: f64| ((at / ink.pixel).floor() + 0.5) * ink.pixel;
+            let on_pixels = |at: Point| Point::new(half(at.x), half(at.y));
+            let (from, to) = (point(on_pixels(from)), point(on_pixels(to)));
+            path.move_to(from.x(), from.y());
+            path.line_to(to.x(), to.y());
+            line(&path.to_path(), ink.pixel);
+        }
+        Over::Sweep(place) => {
+            let mut inside = ink.accent;
+            inside.set_alpha(0.15);
+            snapshot.append_color(&inside, &rect(place));
+            line(&around(Quad::from(place)), 1.0);
+        }
+    }
+}
+
+fn around(quad: Quad) -> gsk::Path {
+    path_of([(&Path::polygon(quad.0), None)])
+}
+
+// ----------------------------------------------------------------------------- from ours to theirs
+
+pub fn rect(place: Rect) -> graphene::Rect {
+    let size = place.size();
+    graphene::Rect::new(
+        place.left as f32,
+        place.top as f32,
+        size.width as f32,
+        size.height as f32,
+    )
+}
+
+fn point(at: Point) -> graphene::Point {
+    graphene::Point::new(at.x as f32, at.y as f32)
+}
+
+/// As simple as it can be: GTK takes shortcuts with what only moves and makes larger.
+fn transform(by: Matrix) -> gsk::Transform {
+    let transform = gsk::Transform::new().translate(&point(Point::new(by.e, by.f)));
+    if by.b == 0.0 && by.c == 0.0 {
+        return transform.scale(by.a as f32, by.d as f32);
+    }
+    transform.matrix_2d(by.a as f32, by.b as f32, by.c as f32, by.d as f32, 0.0, 0.0)
+}
+
+fn color_of(paint: &Paint) -> gdk::RGBA {
+    let Color(red, green, blue) = paint.color;
+    let part = |of: u8| f32::from(of) / 255.0;
+    gdk::RGBA::new(part(red), part(green), part(blue), paint.opacity)
+}
+
+fn path_of<'a>(paths: impl IntoIterator<Item = (&'a Path, Option<Matrix>)>) -> gsk::Path {
+    let builder = gsk::PathBuilder::new();
+    for (path, by) in paths {
+        let to = |at: Point| point(by.map_or(at, |by| by.apply(at)));
+        for segment in &path.segments {
+            match *segment {
+                Segment::Move(at) => builder.move_to(to(at).x(), to(at).y()),
+                Segment::Line(at) => builder.line_to(to(at).x(), to(at).y()),
+                Segment::Curve(first, second, end) => {
+                    let (first, second, end) = (to(first), to(second), to(end));
+                    builder.cubic_to(
+                        first.x(),
+                        first.y(),
+                        second.x(),
+                        second.y(),
+                        end.x(),
+                        end.y(),
+                    );
+                }
+                Segment::Close => builder.close(),
+            }
+        }
+    }
+    builder.to_path()
+}

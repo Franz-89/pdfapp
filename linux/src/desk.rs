@@ -19,6 +19,7 @@ use pdfapp_desk::{Changes, FileId, FileState, Stage};
 use pdfapp_linux::layout::Fit;
 
 use crate::cell::Cell;
+use crate::editor::EditorView;
 use crate::keyboard::holder;
 use crate::pages::PagesView;
 use crate::papers::Papers;
@@ -28,6 +29,7 @@ pub struct DeskView {
     pub root: gtk::Overlay,
     pub grid: gtk::GridView,
     pub pages: Rc<PagesView>,
+    pub editor: Rc<EditorView>,
     pub(crate) session: Rc<Session>,
     /// The invitation, the documents or the pages.
     documents: gtk::Stack,
@@ -100,6 +102,8 @@ impl DeskView {
         documents.add_named(&scrolled, Some("files"));
         let pages = PagesView::new(session, on_pages);
         documents.add_named(&pages.root, Some("pages"));
+        let editor = EditorView::new(session);
+        documents.add_named(&editor.root, Some("editor"));
 
         // It only tells the size of the desk.
         let ruler = gtk::DrawingArea::builder().can_target(false).build();
@@ -124,6 +128,7 @@ impl DeskView {
             root,
             grid,
             pages,
+            editor,
             session: session.clone(),
             documents,
             scrolled,
@@ -281,8 +286,10 @@ impl DeskView {
             self.adding.refresh();
         }
         self.pages.update(changes);
-        self.show_what_there_is(holder(&self.documents).is_some());
-        if changes.contains(Changes::PREVIEWS) && !self.shows_pages() {
+        self.show_what_there_is(self.has_keyboard());
+        self.editor.update(changes);
+        let has_documents = !self.shows_pages() && !self.editor.is_open();
+        if changes.contains(Changes::PREVIEWS) && has_documents {
             let drawn = self.session.run(|desk| {
                 // A page that cannot be drawn stays a plain sheet.
                 desk.take_failed_previews();
@@ -314,8 +321,7 @@ impl DeskView {
             } else {
                 to_select.into_iter().collect()
             };
-            // Also from the button that invites to choose some files.
-            let has_focus = holder(&self.documents).is_some();
+            let has_focus = self.has_keyboard();
             let same = |one: &(&FileId, &FileId)| one.0 == one.1;
             let start = before.iter().zip(&ids).take_while(same).count();
             let (left, new) = (&before[start..], &ids[start..]);
@@ -336,6 +342,11 @@ impl DeskView {
         }
     }
 
+    /// Also from the button that invites to choose some files. What is in the editor keeps it.
+    fn has_keyboard(&self) -> bool {
+        holder(&self.documents).is_some() && !self.editor.is_open()
+    }
+
     /// What scrolls now.
     pub(crate) fn view(&self) -> &gtk::ScrolledWindow {
         match self.shows_pages() {
@@ -352,12 +363,18 @@ impl DeskView {
     /// these had it.
     fn show_what_there_is(&self, has_focus: bool) {
         let next = match (self.shows_pages(), self.ids.n_items()) {
+            _ if self.editor.is_open() => "editor",
             (true, _) => "pages",
             (false, 0) => "empty",
             (false, _) => "files",
         };
         if self.documents.visible_child_name().as_deref() == Some(next) {
             return;
+        }
+        if next == "editor" {
+            // At once: the pages are what the person waits for.
+            let how = gtk::StackTransitionType::None;
+            return self.documents.set_visible_child_full(next, how);
         }
         self.documents.set_visible_child_name(next);
         if has_focus && next == "empty" {

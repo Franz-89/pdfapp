@@ -6,6 +6,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::ToolId;
 use pdfapp_desk::PageCommand;
+use pdfapp_desk::editor::Command as InEditor;
 
 use crate::session::Session;
 use crate::window::Window;
@@ -16,6 +17,8 @@ pub enum Group {
     Files,
     Pages,
     Tools,
+    /// Only while there are pages in it.
+    Editor,
     Window,
 }
 
@@ -170,6 +173,12 @@ pub const COMMANDS: &[Command] = &[
         &["<Control>Return", "<Control>KP_Enter"],
         Group::Tools,
     ),
+    command(
+        "save",
+        "app.editor.unsaved.save",
+        &["<Control>s"],
+        Group::Editor,
+    ),
     command("stop", "app.menu.stop", &["Escape"], Group::Tools),
     command(
         "back",
@@ -283,6 +292,10 @@ fn take_first(window: &Rc<Window>) {
             return glib::Propagation::Stop;
         }
         let command = |name| COMMANDS.iter().find(|command| command.name == name);
+        // The pages being edited have all the keys for themselves.
+        if window.desk.editor.has_keyboard() {
+            return glib::Propagation::Proceed;
+        }
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
         // A passing message would take it, and the job would go on.
         let is_stop = key == gdk::Key::Escape && modifiers.is_empty();
@@ -353,6 +366,9 @@ fn run(window: &Rc<Window>, name: &str) {
             let files = desk.selection_set();
             session.run(|desk| desk.remove(&files));
         }
+        "select-all" if desk.editor.is_open() => desk.editor.run(InEditor::SelectAll),
+        "larger" if desk.editor.is_open() => desk.editor.run(InEditor::ZoomIn),
+        "smaller" if desk.editor.is_open() => desk.editor.run(InEditor::ZoomOut),
         "select-all" if on_pages => desk.pages.select_all(),
         "cut-pages" => desk.pages.cut_here(),
         "larger" => desk.pages.zoom(1),
@@ -363,7 +379,7 @@ fn run(window: &Rc<Window>, name: &str) {
         "undo" => session.run(|desk| desk.undo()),
         "redo" => session.run(|desk| desk.redo()),
         "search" => window.panel.search(),
-        "start" => window.panel.start(),
+        "start" | "save" => window.panel.start(),
         "stop" => session.run(|desk| desk.stop()),
         "back" => session.run(|desk| desk.go_back()),
         "shortcuts" => crate::menu::shortcuts(session).present(Some(&window.root)),
@@ -373,6 +389,17 @@ fn run(window: &Rc<Window>, name: &str) {
     }
 }
 
+/// What is done with the documents on the desk.
+const OF_THE_DESK: [&str; 7] = [
+    "add-files",
+    "open",
+    "reveal",
+    "retry",
+    "remove",
+    "earlier",
+    "later",
+];
+
 /// What can be done now.
 pub fn refresh(window: &Window) {
     let (session, desk) = (&window.session, &window.desk);
@@ -381,7 +408,7 @@ pub fn refresh(window: &Window) {
     let has_pages = desk.pages.has_selection();
     let is_there = |file: &pdfapp_desk::FileView| file.state != pdfapp_desk::FileState::Failed;
     let is_running = desk.is_running();
-    let states = session.read(|desk| {
+    let mut states = session.read(|desk| {
         let on_pages = desk.shows_pages();
         let chooses = desk.page_chooser().is_none_or(|chooser| chooser.is_open());
         let can_do = |command| desk.can_do_with_pages(command, has_pages);
@@ -419,6 +446,20 @@ pub fn refresh(window: &Window) {
         states.extend(on_pages.filter_map(|one| Some((one.name, can_do(one.on_pages?)))));
         states
     });
+    let can_save = session.read(|desk| desk.editor().is_some() && desk.can_run());
+    states.push(("save", can_save));
+    if desk.editor.is_open() {
+        // The document is not on the desk: what is said here is about its pages.
+        states.retain(|(name, _)| !OF_THE_DESK.contains(name));
+        states.extend(OF_THE_DESK.map(|name| (name, false)));
+        let can =
+            |command| session.read(|desk| desk.editor().is_some_and(|editor| editor.can(command)));
+        states.extend([
+            ("select-all", can(InEditor::SelectAll)),
+            ("larger", can(InEditor::ZoomIn)),
+            ("smaller", can(InEditor::ZoomOut)),
+        ]);
+    }
     let focus = gtk::prelude::GtkWindowExt::focus(&window.root);
     for (name, is_enabled) in states {
         let action = window.root.lookup_action(name);

@@ -1,0 +1,480 @@
+//! The editor of the pages: the large pages with what was added to them, and what is around them.
+//!
+//! Every rule is in `pdfapp_desk::editor`, whose documentation says what an app does: pass on, paint,
+//! tell. Here is how it is done with GTK.
+//!
+//! - `canvas`: the widget with the pages; `painting`: the nodes it is painted with;
+//! - `elements`: what was added, for who does not see it;
+//! - `pointer` and `keys`: what is passed on;
+//! - `menus`: the menus;
+//! - `bar`: the tools and the button that saves, above; `foot`: the page and the zoom, below;
+//! - `thumbs`: the small pictures of the pages;
+//! - `strip`: what came of saving, and what to know about the document;
+//! - `clipboard`: what is copied;
+//! - `properties` and `values`: the panel on the right, which is in `crate::panel`.
+//!
+//! The canvas follows the editor at once. The rest waits for the end of the turn, and for the end of what
+//! is being dragged: many things change together, and none of the others is looked at meanwhile.
+
+mod bar;
+mod canvas;
+mod clipboard;
+mod elements;
+mod foot;
+mod keys;
+mod menus;
+mod painting;
+mod pointer;
+pub mod properties;
+mod strip;
+mod thumbs;
+mod values;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::accessible::Property;
+use gtk::glib;
+use pdfapp_core::texts;
+use pdfapp_desk::editor::{Answer, Command, Editor, Event, ObjectView, Tool};
+use pdfapp_desk::{Changes, FileId, Stage};
+use pdfapp_page::PageKey;
+
+pub use menus::{Menu, keys_of};
+
+use crate::files::choose_folder;
+use crate::keyboard::holder;
+use crate::session::Session;
+use bar::Bar;
+use canvas::{Asks, Canvas, PageView};
+use foot::Foot;
+use strip::Strip;
+use thumbs::Thumbs;
+
+/// The tools that this window has everything for.
+pub const OFFERED: [Tool; 5] = [
+    Tool::Select,
+    Tool::Rectangle,
+    Tool::Ellipse,
+    Tool::Line,
+    Tool::Arrow,
+];
+
+/// How long a passing message stays, in seconds.
+const TOLD_FOR: u32 = 6;
+
+pub struct EditorView {
+    pub root: gtk::Box,
+    pub(crate) session: Rc<Session>,
+    pub(crate) canvas: Canvas,
+    /// Around the canvas: the menus and the messages are over it.
+    over: gtk::Overlay,
+    hand: pointer::Hand,
+    bar: Bar,
+    foot: Foot,
+    strip: Strip,
+    thumbs: Rc<Thumbs>,
+    split: adw::OverlaySplitView,
+    messages: adw::ToastOverlay,
+    message: RefCell<Option<adw::Toast>>,
+    /// The document on screen.
+    file: Cell<Option<FileId>>,
+    is_looking_around: Cell<bool>,
+    /// What to do again when something around the pages may be different.
+    on_change: RefCell<Vec<Box<dyn Fn()>>>,
+}
+
+impl EditorView {
+    pub fn new(session: &Rc<Session>) -> Rc<EditorView> {
+        let canvas = Canvas::default();
+        let scrolled = gtk::ScrolledWindow::builder()
+            .child(&canvas)
+            // One finger draws, and two are followed in `pointer`.
+            .kinetic_scrolling(false)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        let over = gtk::Overlay::builder().child(&scrolled).build();
+        let messages = adw::ToastOverlay::new();
+        messages.set_child(Some(&over));
+        let thumbs = Thumbs::new(session, &canvas);
+        let split = adw::OverlaySplitView::builder()
+            .content(&messages)
+            .sidebar(&thumbs.root)
+            .min_sidebar_width(thumbs::ROOM)
+            .max_sidebar_width(thumbs::ROOM)
+            .vexpand(true)
+            .css_classes(["editor-pages"])
+            .build();
+        let bar = Bar::new(session);
+        let strip = Strip::new(session);
+        let foot = Foot::new(session, &split);
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        root.append(&bar.root);
+        root.append(&strip.root);
+        root.append(&split);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&foot.root);
+
+        let view = Rc::new(EditorView {
+            root,
+            session: session.clone(),
+            canvas,
+            over,
+            hand: pointer::Hand::default(),
+            bar,
+            foot,
+            strip,
+            thumbs,
+            split,
+            messages,
+            message: RefCell::default(),
+            file: Cell::default(),
+            is_looking_around: Cell::default(),
+            on_change: RefCell::default(),
+        });
+        view.follow_the_canvas();
+        pointer::follow(&view);
+        keys::follow(&view);
+        view.bar.follow(&view);
+        view.foot.follow(&view);
+        view.thumbs.follow(&view);
+        view
+    }
+
+    fn follow_the_canvas(self: &Rc<Self>) {
+        let (resized, scrolled) = (Rc::downgrade(self), Rc::downgrade(self));
+        let (session, focused) = (Rc::downgrade(&self.session), Rc::downgrade(self));
+        self.canvas.follow(Asks {
+            resized: Box::new(move || {
+                if let Some(view) = resized.upgrade() {
+                    view.tell_the_size();
+                }
+            }),
+            scrolled: Box::new(move |across, down| {
+                if let Some(view) = scrolled.upgrade() {
+                    view.edit(|editor| editor.scroll_to(across, down));
+                }
+            }),
+            picture: Box::new(move |image| {
+                let session = session.upgrade()?;
+                session.read(|desk| desk.editor()?.picture(image))
+            }),
+            focused: Box::new(move |id| {
+                let Some(view) = focused.upgrade() else {
+                    return;
+                };
+                // The keyboard also follows what is selected: then it is already so.
+                let is_selected = view.session.read(|desk| {
+                    let editor = desk.editor();
+                    editor.is_some_and(|editor| editor.selected().contains(&id))
+                });
+                if !is_selected {
+                    view.edit(|editor| editor.focus(id));
+                }
+            }),
+        });
+        // Another window is in front: nobody will say when the button is released.
+        let this = Rc::downgrade(self);
+        self.canvas.connect_map(move |canvas| {
+            let Some(window) = canvas.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let this = this.clone();
+            window.connect_is_active_notify(move |window| {
+                if let Some(view) = this.upgrade().filter(|_| !window.is_active()) {
+                    pointer::give_up(&view);
+                }
+            });
+        });
+    }
+
+    /// Does again, every time that something around the pages may be different, what `run` does.
+    pub fn when_it_changes(&self, run: impl Fn() + 'static) {
+        self.on_change.borrow_mut().push(Box::new(run));
+    }
+
+    // ------------------------------------------------------------------------- the commands
+
+    /// Does something with the document, if there is one.
+    pub(crate) fn edit<T: Default>(&self, work: impl FnOnce(&mut Editor) -> T) -> T {
+        self.session.run(|desk| desk.edit(work)).unwrap_or_default()
+    }
+
+    /// A command of a menu or of a button.
+    pub fn run(self: &Rc<Self>, command: Command) {
+        if let Some(answer) = self.edit(|editor| Some(editor.run(command))) {
+            self.answer(answer);
+        }
+    }
+
+    /// Does what is of the app in the answer to a key or to a command. False when there was nothing to do.
+    fn answer(self: &Rc<Self>, answer: Answer) -> bool {
+        match answer {
+            Answer::Copy | Answer::Cut => self.copy(answer == Answer::Cut),
+            Answer::Paste => self.paste(),
+            Answer::Ignored | Answer::Done => {}
+        }
+        answer.is_for_us()
+    }
+
+    /// Saves in a new file. When there is no folder for it, it is asked for first.
+    pub fn save(&self) {
+        if !self.session.read(|desk| desk.can_run()) {
+            return;
+        }
+        if self.session.needs_destination() {
+            choose_folder(&self.root, &self.session, |session| {
+                session.run(|desk| desk.start());
+            });
+        } else {
+            self.session.run(|desk| desk.start());
+        }
+    }
+
+    // ------------------------------------------------------------------------- the keyboard
+
+    /// The keyboard is on the pages.
+    pub fn has_keyboard(&self) -> bool {
+        self.canvas.is_focus() || holder(&self.canvas).is_some()
+    }
+
+    /// Puts it on the pages: on what is selected, if something is.
+    pub fn take_the_keyboard(&self) {
+        if !self.has_keyboard() {
+            self.canvas.grab_focus();
+        }
+        self.follow_the_selection();
+    }
+
+    /// While the pages have the keyboard, it is on the element of what is selected: a screen reader says it.
+    fn follow_the_selection(&self) {
+        if !self.has_keyboard() {
+            return;
+        }
+        let selected = self
+            .session
+            .read(|desk| desk.editor()?.selected().first().copied());
+        let element = selected.and_then(|id| self.canvas.element_of(id));
+        match element {
+            Some(element) if !element.is_focus() => drop(element.grab_focus()),
+            None if holder(&self.canvas)
+                .is_some_and(|child| child.is::<elements::PageElement>()) =>
+            {
+                self.canvas.grab_focus();
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------- showing what changed
+
+    pub fn is_open(&self) -> bool {
+        self.session.read(|desk| desk.editor().is_some())
+    }
+
+    pub fn update(self: &Rc<Self>, changes: Changes) {
+        let file = self.session.read(|desk| desk.editor().map(Editor::file));
+        let before = self.file.replace(file);
+        if file.is_none() {
+            if before.is_some() {
+                self.canvas.clear();
+                self.thumbs.clear();
+                self.look_around_later();
+            }
+            return;
+        }
+        let is_new = before != file;
+        if is_new {
+            // Its size did not change, but this document has not heard it.
+            self.tell_the_size();
+        }
+        if changes.contains(Changes::EDITOR) || is_new {
+            let events = self.edit(Editor::take_events);
+            self.show_the_frame();
+            events.into_iter().for_each(|event| self.tell(event));
+        }
+        if changes.intersects(Changes::STAGE | Changes::OPTIONS) || is_new {
+            self.strip.refresh(self);
+        }
+        if changes.intersects(Changes::PROGRESS | Changes::STAGE) {
+            self.bar.show_progress(&self.session);
+        }
+        if changes.contains(Changes::PREVIEWS) {
+            self.thumbs.take_drawn();
+        }
+        self.look_around_later();
+    }
+
+    fn tell_the_size(&self) {
+        if let Some(screen) = self.canvas.screen() {
+            let is_known = self
+                .session
+                .read(|desk| Some(desk.editor()?.view().screen() == screen));
+            // The first time it is told in any case.
+            if is_known == Some(false) || !self.canvas.has_frame() {
+                self.edit(|editor| editor.set_screen(screen));
+            }
+        }
+    }
+
+    fn show_the_frame(&self) {
+        let shown = self.session.read(|desk| {
+            let editor = desk.editor()?;
+            let view = editor.view();
+            Some((editor.frame(), view.scroll(), view.content()))
+        });
+        // Before it has a size there is nothing to see.
+        if let (Some((frame, scroll, content)), Some(_)) = (shown, self.canvas.screen()) {
+            self.canvas.show(frame, scroll, content);
+        }
+    }
+
+    fn tell(&self, event: Event) {
+        match event {
+            Event::Say(words) => self
+                .canvas
+                .announce(&words, gtk::AccessibleAnnouncementPriority::Medium),
+            Event::Tell(words) => {
+                let message = adw::Toast::builder()
+                    .title(glib::markup_escape_text(&words))
+                    .timeout(TOLD_FOR)
+                    .build();
+                if let Some(before) = self.message.replace(Some(message.clone())) {
+                    before.dismiss();
+                }
+                self.messages.add_toast(message);
+            }
+            // Those tools are not offered yet.
+            Event::ChooseImages | Event::MakeSignature => {}
+        }
+    }
+
+    /// Looks at all that is around the pages at the end of this turn, before the next frame.
+    fn look_around_later(self: &Rc<Self>) {
+        if self.is_looking_around.replace(true) {
+            return;
+        }
+        let this = Rc::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(view) = this.upgrade() {
+                view.is_looking_around.set(false);
+                view.look_around();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn look_around(self: &Rc<Self>) {
+        let is_dragging = |desk: &pdfapp_desk::Desk| desk.editor().is_some_and(Editor::is_dragging);
+        if self.session.read(is_dragging) {
+            return;
+        }
+        if self.is_open() {
+            self.bar.refresh(&self.session);
+            self.foot.refresh(&self.session);
+            self.thumbs.refresh();
+            self.show_the_elements();
+            self.show_the_fallen();
+            self.follow_the_selection();
+        }
+        self.on_change.borrow().iter().for_each(|run| run());
+    }
+
+    /// The pages in sight and those with something on them.
+    fn show_the_elements(&self) {
+        let lang = self.session.lang;
+        let pages = self.session.read(|desk| {
+            let Some(editor) = desk.editor() else {
+                return Vec::new();
+            };
+            let view = editor.view();
+            let count = editor.page_count().to_string();
+            let page = |page: PageKey, objects: Vec<ObjectView>| PageView {
+                page,
+                name: texts::format(
+                    lang,
+                    "app.editor.page-of",
+                    &[&(page.0 + 1).to_string(), &count],
+                ),
+                place: view.place(page),
+                objects,
+            };
+            let mut pages: Vec<PageView> = Vec::new();
+            for object in editor.objects() {
+                match pages.last_mut().filter(|last| last.page == object.page) {
+                    Some(last) => last.objects.push(object),
+                    None => pages.push(page(object.page, vec![object])),
+                }
+            }
+            for seen in view.visible().map(PageKey) {
+                if !pages.iter().any(|page| page.page == seen) {
+                    pages.push(page(seen, Vec::new()));
+                }
+            }
+            pages.sort_by_key(|page| page.page);
+            pages
+        });
+        let name = self.session.read(|desk| {
+            let file = desk.file(desk.editor()?.file())?;
+            Some(file.name)
+        });
+        self.canvas
+            .update_property(&[Property::Label(&name.unwrap_or_default())]);
+        self.canvas.show_elements(pages);
+    }
+
+    /// What is written on the pages that cannot be drawn.
+    fn show_the_fallen(self: &Rc<Self>) {
+        let failed = self.canvas.failed();
+        if failed == self.canvas.fallen() {
+            return;
+        }
+        let words = self
+            .session
+            .read(|desk| desk.editor().map(Editor::failed_page_text));
+        let words = words.unwrap_or_default();
+        let one = |page: PageKey| {
+            let column = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(12)
+                .css_classes(["fallen"])
+                .build();
+            let label = crate::panel::words(&words, &[]);
+            label.set_justify(gtk::Justification::Center);
+            label.set_xalign(0.5);
+            label.set_max_width_chars(36);
+            column.append(&label);
+            let again = gtk::Button::builder()
+                .label(self.session.text("app.action.retry"))
+                .halign(gtk::Align::Center)
+                .build();
+            let this = Rc::downgrade(self);
+            again.connect_clicked(move |_| {
+                if let Some(view) = this.upgrade() {
+                    view.canvas.grab_focus();
+                    view.edit(|editor| editor.try_page_again(page));
+                }
+            });
+            column.append(&again);
+            (page, column.upcast())
+        };
+        self.canvas
+            .set_fallen(failed.into_iter().map(one).collect());
+    }
+
+    /// Where there is little room the small pictures are away, and a button shows them over the pages.
+    pub fn set_narrow(&self, is_narrow: bool) {
+        self.split.set_collapsed(is_narrow);
+        self.split.set_show_sidebar(!is_narrow);
+        self.foot.set_narrow(is_narrow);
+    }
+
+    /// It is being saved.
+    fn is_running(session: &Session) -> bool {
+        session.read(|desk| Some(desk.stage())) == Some(Stage::Running)
+    }
+}

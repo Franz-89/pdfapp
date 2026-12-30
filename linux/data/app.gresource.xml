@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
   <gresource prefix="/app">
+    <file>icons/scalable/actions/edit-highlight-symbolic.svg</file>
+    <file>icons/scalable/actions/edit-ink-symbolic.svg</file>
+    <file>icons/scalable/actions/edit-pointer-symbolic.svg</file>
+    <file>icons/scalable/actions/shape-arrow-symbolic.svg</file>
+    <file>icons/scalable/actions/shape-ellipse-symbolic.svg</file>
+    <file>icons/scalable/actions/shape-line-symbolic.svg</file>
+    <file>icons/scalable/actions/shape-rectangle-symbolic.svg</file>
     <file>icons/scalable/actions/signature-symbolic.svg</file>
     <file>icons/scalable/actions/tool-compress-symbolic.svg</file>
     <file>icons/scalable/actions/tool-extract-symbolic.svg</file>

@@ -59,9 +59,26 @@ impl AsRef<[u8]> for Pixels {
 }
 
 /// The same pixels, without a copy.
-fn texture(bitmap: Arc<Bitmap>) -> gdk::Texture {
-    let (width, height) = (bitmap.width, bitmap.height);
-    let pixels = glib::Bytes::from_owned(Pixels(bitmap));
+pub fn texture(bitmap: Arc<Bitmap>) -> gdk::Texture {
+    let size = (bitmap.width, bitmap.height);
+    texture_with(size, glib::Bytes::from_owned(Pixels(bitmap)))
+}
+
+struct Shared(Arc<pdfapp_desk::editor::Picture>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.bitmap.rgba
+    }
+}
+
+/// The same for a picture of the editor.
+pub fn texture_of(picture: Arc<pdfapp_desk::editor::Picture>) -> gdk::Texture {
+    let size = (picture.bitmap.width, picture.bitmap.height);
+    texture_with(size, glib::Bytes::from_owned(Shared(picture)))
+}
+
+fn texture_with((width, height): (u32, u32), pixels: glib::Bytes) -> gdk::Texture {
     let format = gdk::MemoryFormat::R8g8b8a8;
     let row = width as usize * 4;
     gdk::MemoryTexture::new(width as i32, height as i32, format, &pixels, row).upcast()

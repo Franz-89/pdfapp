@@ -5,6 +5,7 @@
 //! - `window`: the frame, the title, the closing;
 //! - `desk`, `cell`, `papers`: the documents;
 //! - `pages`: the pages one by one;
+//! - `editor`: the large pages, to add something to them;
 //! - `sheet`, `picture`, `drag`: what the documents and the pages share, with
 //!   `beside`, a click on none of them;
 //! - `panel`: the pages on the right, `tools`, `options`, `progress` and `results`, with their
@@ -22,6 +23,7 @@ mod commands;
 mod desk;
 mod destination;
 mod drag;
+mod editor;
 mod field;
 mod files;
 mod keyboard;

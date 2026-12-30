@@ -1,13 +1,13 @@
 //! The main window: the desk on the left, the panel of the tools on the right.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
 use gtk::glib;
 use pdfapp_core::APP_NAME;
-use pdfapp_desk::{Changes, Desk, DeskEvent, Stage};
+use pdfapp_desk::{Changes, Desk, DeskEvent, LeaveAnswer, Stage};
 use pdfapp_linux::style;
 
 use crate::desk::DeskView;
@@ -24,18 +24,31 @@ const MINIMUM_SIZE: (i32, i32) = (640, 540);
 /// The width of the panel. It grows with the text of the system, up to a part of the window.
 const PANEL_WIDTH: f64 = 300.0;
 const PANEL_SHARE: f64 = 0.45;
+/// Narrower than this the editor has no panel beside the pages, and then no small pictures.
+const PANEL_FROM: f64 = 899.0;
+const PICTURES_FROM: f64 = 699.0;
 
 pub struct Window {
+    this: Weak<Window>,
     pub root: adw::ApplicationWindow,
     pub session: Rc<Session>,
     pub desk: Rc<DeskView>,
     pub panel: Rc<Panel>,
     title: adw::WindowTitle,
+    add: gtk::Button,
     undo: gtk::Button,
     redo: gtk::Button,
+    /// Back to the tools, while the panel with its own button is away.
+    back: gtk::Button,
+    split: adw::OverlaySplitView,
+    /// Shows the panel over the pages, where there is no room for both.
+    show_panel: gtk::ToggleButton,
+    is_narrow: Cell<bool>,
     asking: RefCell<Option<Rc<PasswordDialog>>>,
     /// The question before leaving a job in the middle.
     stopping: RefCell<Option<adw::AlertDialog>>,
+    /// The question before losing what was added to a document.
+    leaving: RefCell<Option<adw::AlertDialog>>,
     /// What to give back for the session to be able to end again, during a job.
     holding: Cell<Option<u32>>,
 }
@@ -44,7 +57,7 @@ impl Window {
     pub fn open(application: &adw::Application, session: &Rc<Session>) -> Rc<Window> {
         let menus = (menu::documents(session.lang), menu::pages(session.lang));
         let desk = DeskView::new(session, &menus.0, &menus.1);
-        let panel = Panel::new(session);
+        let panel = Panel::new(session, &desk.editor);
         let title = adw::WindowTitle::new(APP_NAME, "");
         let icon_button = |icon: &str, name: &str| {
             let button = gtk::Button::builder()
@@ -63,17 +76,39 @@ impl Window {
         let redo = icon_button("edit-redo-symbolic", "redo");
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
-            .menu_model(&menu::main(session.lang))
             .tooltip_text(session.text("app.menu.main"))
             // It opens with F10.
             .primary(true)
             .build();
         menu_button.update_property(&[Property::Label(session.text("app.menu.main"))]);
+        let (session_, editor) = (session.clone(), Rc::downgrade(&desk.editor));
+        menu_button.set_create_popup_func(move |button| {
+            let of_the_editor = editor.upgrade();
+            match of_the_editor.and_then(|view| menu::of_the_editor(&view)) {
+                Some(menu) => {
+                    menu.give_to(button);
+                    button.set_menu_model(Some(&menu.model));
+                }
+                None => button.set_menu_model(Some(&menu::main(session_.lang))),
+            }
+        });
         let header = adw::HeaderBar::builder().title_widget(&title).build();
-        header.pack_start(&icon_button("list-add-symbolic", "add-files"));
+        let back = icon_button("go-previous-symbolic", "back");
+        back.set_visible(false);
+        header.pack_start(&back);
+        let add = icon_button("list-add-symbolic", "add-files");
+        header.pack_start(&add);
         header.pack_start(&undo);
         header.pack_start(&redo);
         header.pack_end(&menu_button);
+        let label = session.text("app.editor.panel");
+        let show_panel = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-right-symbolic")
+            .tooltip_text(label)
+            .visible(false)
+            .build();
+        show_panel.update_property(&[Property::Label(label)]);
+        header.pack_end(&show_panel);
         let left = adw::ToolbarView::builder().content(&desk.root).build();
         left.add_top_bar(&header);
 
@@ -97,16 +132,23 @@ impl Window {
             .height_request(MINIMUM_SIZE.1)
             .content(&toasts)
             .build();
-        let window = Rc::new(Window {
+        let window = Rc::new_cyclic(|this| Window {
+            this: this.clone(),
             root,
             session: session.clone(),
             desk,
             panel,
             title,
+            add,
             undo,
             redo,
+            back,
+            split: split.clone(),
+            show_panel,
+            is_narrow: Cell::default(),
             asking: RefCell::default(),
             stopping: RefCell::default(),
+            leaving: RefCell::default(),
             holding: Cell::default(),
         });
         drag::take_in(&window.desk, &split);
@@ -114,6 +156,7 @@ impl Window {
         menu::open_with_the_keyboard(&window.desk.pages, &menus.1);
         commands::install(&window);
         window.follow();
+        window.follow_the_width();
         let views: Rc<dyn Views> = window.clone();
         session.tell(Rc::downgrade(&views));
         window.show_title();
@@ -136,6 +179,14 @@ impl Window {
         self.desk.when_selection_changes(refresh());
         self.desk.pages.when_selection_changes(refresh());
         let this = Rc::downgrade(self);
+        self.desk.editor.when_it_changes(move || {
+            if let Some(window) = this.upgrade() {
+                window.show_title();
+                window.show_undo();
+                commands::refresh(&window);
+            }
+        });
+        let this = Rc::downgrade(self);
         self.root.connect_is_active_notify(move |root| {
             // Another program may have changed the files.
             if let (Some(window), true) = (this.upgrade(), root.is_active()) {
@@ -150,7 +201,19 @@ impl Window {
     }
 
     fn show_title(&self) {
-        let (title, detail) = self.session.read(|desk| desk.title());
+        let (title, detail) = self.session.read(|desk| {
+            let (title, detail) = desk.title();
+            // There is one, and its name says more than how many they are.
+            let editor = desk.editor();
+            let edited = editor.and_then(|editor| Some(desk.file(editor.file())?.name));
+            let title = match edited {
+                // As the text editors of this desktop do.
+                Some(name) if desk.has_unsaved_edits() => format!("• {name}"),
+                Some(name) => name,
+                None => title,
+            };
+            (title, detail)
+        });
         self.title.set_title(&title);
         self.title
             .set_subtitle(detail.as_deref().unwrap_or_default());
@@ -166,7 +229,8 @@ impl Window {
         let names = self
             .session
             .read(|desk| [desk.undo_name(), desk.redo_name()]);
-        let is_there = names.iter().any(Option::is_some);
+        // The tools of the editor would move when the first of them comes.
+        let is_there = names.iter().any(Option::is_some) || self.desk.editor.is_open();
         for (button, name, what) in [
             (&self.undo, &names[0], "undo"),
             (&self.redo, &names[1], "redo"),
@@ -179,6 +243,105 @@ impl Window {
             };
             button.set_tooltip_text(Some(&words));
         }
+    }
+
+    // ----------------------------------------------------------------------------- the editor
+
+    /// In the editor there is a third thing beside the pages and the panel: where there is no room for all,
+    /// the panel goes away first and then the small pictures, each with a button to show it over the pages.
+    fn follow_the_width(self: &Rc<Self>) {
+        // Larger text needs more room.
+        let at = |width: f64| {
+            let unit = adw::LengthUnit::Sp;
+            let kind = adw::BreakpointConditionLengthType::MaxWidth;
+            adw::Breakpoint::new(adw::BreakpointCondition::new_length(kind, width, unit))
+        };
+        let (narrow, narrower) = (at(PANEL_FROM), at(PICTURES_FROM));
+        for (breakpoint, are_pictures_away) in [(&narrow, false), (&narrower, true)] {
+            for is_there in [true, false] {
+                let this = Rc::downgrade(self);
+                let change = move |_: &adw::Breakpoint| {
+                    if let Some(window) = this.upgrade() {
+                        window.is_narrow.set(is_there);
+                        window.desk.editor.set_narrow(is_there && are_pictures_away);
+                        window.arrange();
+                    }
+                };
+                match is_there {
+                    true => breakpoint.connect_apply(change),
+                    false => breakpoint.connect_unapply(change),
+                };
+            }
+        }
+        self.root.add_breakpoint(narrow);
+        // Of those that hold, the last one counts.
+        self.root.add_breakpoint(narrower);
+        let show = self
+            .split
+            .bind_property("show-sidebar", &self.show_panel, "active");
+        show.bidirectional().sync_create().build();
+        let this = Rc::downgrade(self);
+        self.split.connect_show_sidebar_notify(move |_| {
+            if let Some(window) = this.upgrade() {
+                window.show_the_way_back();
+            }
+        });
+    }
+
+    /// The panel is over the pages only in the editor: elsewhere it is all there is to do.
+    fn arrange(&self) {
+        let is_over = self.desk.editor.is_open() && self.is_narrow.get();
+        self.show_panel.set_visible(is_over);
+        if self.split.is_collapsed() != is_over {
+            self.split.set_collapsed(is_over);
+            self.split.set_show_sidebar(!is_over);
+        }
+        self.add.set_visible(!self.desk.editor.is_open());
+        self.show_the_way_back();
+    }
+
+    fn show_the_way_back(&self) {
+        let can_go_back = self.session.read(|desk| desk.can_go_back());
+        self.back
+            .set_visible(can_go_back && self.split.is_collapsed());
+    }
+
+    /// The desk asks before losing what was added to a document, whatever the person did.
+    fn ask_before_leaving(self: &Rc<Self>) {
+        let question = self.session.read(|desk| desk.leave_question());
+        let Some(question) = question else {
+            if let Some(dialog) = self.leaving.take() {
+                dialog.force_close();
+            }
+            return;
+        };
+        if self.leaving.borrow().is_some() {
+            return;
+        }
+        let dialog = adw::AlertDialog::new(Some(&question.title), Some(&question.detail));
+        dialog.add_responses(&[
+            ("stay", &question.stay),
+            ("discard", &question.discard),
+            ("save", &question.save),
+        ]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_response_enabled("save", question.can_save);
+        dialog.set_default_response(Some(if question.can_save { "save" } else { "stay" }));
+        dialog.set_close_response("stay");
+        let this = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, answer| {
+            let Some(window) = this.upgrade() else { return };
+            window.leaving.take();
+            let answer = match answer {
+                "save" => LeaveAnswer::Save,
+                "discard" => LeaveAnswer::Discard,
+                _ => LeaveAnswer::Stay,
+            };
+            window.session.run(|desk| desk.answer_leaving(answer));
+        });
+        dialog.present(Some(&self.root));
+        self.leaving.replace(Some(dialog));
     }
 
     // --------------------------------------------------------------------------- the closing
@@ -267,6 +430,12 @@ impl Views for Window {
         }
         self.desk.update(changes);
         self.panel.update(changes);
+        self.arrange();
+        if changes.contains(Changes::QUESTION)
+            && let Some(window) = self.this.upgrade()
+        {
+            window.ask_before_leaving();
+        }
         let on_title =
             Changes::STAGE | Changes::FILES | Changes::DETAILS | Changes::PAGES | Changes::OPTIONS;
         if changes.intersects(on_title | Changes::PROGRESS) {
