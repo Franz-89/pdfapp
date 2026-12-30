@@ -138,6 +138,10 @@ struct Range {
 
 /// The place `count` parts away, and how many there were.
 fn walk(places: &[usize], from: usize, count: i32) -> (usize, i32) {
+    if count == 0 {
+        // Also from the middle of a part.
+        return (from, 0);
+    }
     let last = places.len() as i32 - 1;
     let now = if count > 0 {
         places.partition_point(|&place| place <= from) as i32 - 1
@@ -361,6 +365,11 @@ impl ITextRangeProvider_Impl for Range_Impl {
     }
 
     fn Move(&self, unit: TextUnit, count: i32) -> Result<i32> {
+        if count == 0 {
+            // Nothing changes, not even to cover a whole part.
+            self.places(unit)?;
+            return Ok(0);
+        }
         let is_empty = self.start.get() == self.end.get();
         if !is_empty {
             self.expand(unit)?;
@@ -443,5 +452,9 @@ mod tests {
         assert_eq!(walk(&words, 12, i32::MAX), (12, 0));
         assert_eq!(walk(&words, 12, i32::MIN), (0, -2));
         assert_eq!(walk(&[0], 0, 1), (0, 0));
+        // Nowhere, also from the middle of a part.
+        for from in 0..=12 {
+            assert_eq!(walk(&words, from, 0), (from, 0));
+        }
     }
 }

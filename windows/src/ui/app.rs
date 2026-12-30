@@ -48,6 +48,11 @@ pub enum Event {
     Typed(Typed),
     /// An assistive program selects a part of that text, in bytes.
     TextSelected(Range<usize>),
+    /// The answer to [`Task::Copy`]: what is cut is removed only now, and only when it is safe.
+    Copied {
+        cuts: bool,
+        is_done: bool,
+    },
     /// The answer to [`Task::Paste`].
     Pasted(Pasted),
     /// The keyboard has left a field.
@@ -251,7 +256,11 @@ pub enum Task {
     Open(Vec<PathBuf>),
     ShowInFolder(Vec<PathBuf>),
     Menu(Vec<MenuItem>, MenuPlace),
-    Copy(Copied),
+    /// Then [`Event::Copied`], when it is to be cut or has failed.
+    Copy {
+        copied: Copied,
+        cuts: bool,
+    },
     /// Then [`Event::Pasted`]. While a text is written it takes only texts.
     Paste {
         only_text: bool,

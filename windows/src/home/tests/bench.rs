@@ -134,6 +134,8 @@ pub struct Window {
     pub tasks: Vec<Task>,
     /// What was copied last.
     pub copied: Option<Copied>,
+    /// Another program has the clipboard.
+    pub is_clipboard_held: bool,
     pub folder: tempfile::TempDir,
 }
 
@@ -169,6 +171,7 @@ impl Window {
             background,
             tasks: Vec::new(),
             copied: None,
+            is_clipboard_held: false,
             folder,
         };
         window.settle();
@@ -198,7 +201,14 @@ impl Window {
                     Task::Show(id) => self.view.show_cell(id),
                     Task::Enter => self.view.enter(),
                     Task::StartAgain(grid) => self.view.start_again(grid),
-                    Task::Copy(copied) => self.copied = Some(copied.clone()),
+                    Task::Copy { copied, cuts } => {
+                        let is_done = !self.is_clipboard_held;
+                        if is_done {
+                            self.copied = Some(copied.clone());
+                        }
+                        let cuts = *cuts;
+                        self.home.handle(Event::Copied { cuts, is_done });
+                    }
                     Task::Paste { only_text } => {
                         let Some(copied) = &self.copied else { continue };
                         let clip = copied.clip.clone().filter(|_| !only_text);

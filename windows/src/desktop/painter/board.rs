@@ -224,7 +224,7 @@ impl Canvas<'_> {
             }
             Mark::Caret { from, to } => {
                 if self.scene.is_caret_seen {
-                    self.stroke(*from, *to, corner, seen.ink);
+                    self.caret(*from, *to, corner, seen.ink);
                 }
                 Ok(())
             }
@@ -590,6 +590,26 @@ impl Canvas<'_> {
     fn stroke(&self, from: At, to: At, corner: (f32, f32), with: Color) {
         let at = |point: At| (point.x as f32 + corner.0, point.y as f32 + corner.1);
         self.stroke_between(at(from), at(to), with);
+    }
+
+    /// From where the next letter comes on, so that a wide one is not over the letter before.
+    fn caret(&self, from: At, to: At, corner: (f32, f32), with: Color) {
+        let wide = self.scene.caret;
+        let (along, down) = (to.x - from.x, to.y - from.y);
+        let long = along.hypot(down).max(1e-6);
+        // Across the caret, towards the end of the line.
+        let by = f64::from(wide - 1.0) / 2.0;
+        let (x, y) = (down / long * by, -along / long * by);
+        let at = |point: At| Vector2 {
+            X: (point.x + x) as f32 + corner.0,
+            Y: (point.y + y) as f32 + corner.1,
+        };
+        // SAFETY: calls to Direct2D while drawing.
+        unsafe {
+            self.brush.SetColor(&color(with));
+            self.target
+                .DrawLine(at(from), at(to), &self.brush, wide, None);
+        }
     }
 
     pub(super) fn stroke_between(&self, from: (f32, f32), to: (f32, f32), with: Color) {

@@ -28,6 +28,7 @@ impl Shell {
                     scale: self.scale(),
                     is_active: self.is_active(),
                     phase: phase(),
+                    caret: self.wide_caret(),
                     is_caret_seen: self.is_caret_seen.get()
                         && self.is_active()
                         && view.has_keyboard_on_board(),
@@ -121,6 +122,7 @@ impl Shell {
     }
 
     pub(super) fn follow_theme(&self) {
+        self.caret_width.set(system::caret_width());
         system::refresh_menus();
         let palette = system::palette();
         if self.palette.replace(palette) == palette {

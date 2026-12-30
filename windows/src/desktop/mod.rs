@@ -192,6 +192,8 @@ pub struct Shell {
     /// What is known outside of the text being written.
     told_text: RefCell<writing::Told>,
     is_caret_seen: Cell<bool>,
+    /// As the person has chosen it in Windows, in pixels.
+    caret_width: Cell<u32>,
     /// An input method is being told to finish: what it answers meanwhile does not count.
     is_finishing: Cell<bool>,
     /// What we have asked to draw again, and whether it is all of the window.
@@ -276,6 +278,7 @@ impl Shell {
             copied: RefCell::default(),
             told_text: RefCell::default(),
             is_caret_seen: Cell::new(true),
+            caret_width: Cell::new(system::caret_width()),
             is_finishing: Cell::new(false),
             parts_wanted: RefCell::default(),
             wants_all: Cell::new(true),
