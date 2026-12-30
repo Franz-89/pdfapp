@@ -424,3 +424,33 @@ fn w14_undo_of_a_composition_after_letters() {
         }
     }
 }
+
+#[test]
+fn w15_the_mouse_while_a_pen_draws() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.ink");
+    let on = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    let (a, b, c) = (
+        on(&window, 100.0, 100.0),
+        on(&window, 150.0, 120.0),
+        on(&window, 200.0, 100.0),
+    );
+    let mouse = on(&window, 500.0, 700.0);
+    window.view.finger_down(7, a, NONE, (false, true));
+    window.settle();
+    window.view.finger_moved(7, b, NONE);
+    window.settle();
+    // A mouse that lies still is told now and then; what the window does with it.
+    window.view.moved_under_pointer(mouse);
+    window.view.pointer_moved(mouse, NONE);
+    window.settle();
+    window.view.finger_moved(7, c, NONE);
+    window.settle();
+    window.view.finger_up(7, c, NONE);
+    window.settle();
+    let id = window.editor().objects()[0].id;
+    println!(
+        "w15 left, top, width, height of the line: {:?}",
+        window.box_of(id)
+    );
+}

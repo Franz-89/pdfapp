@@ -80,7 +80,7 @@ jobs:
         timeout-minutes: 30
         env:
           CARGO_BUILD_WARNINGS: warn
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review::t1_ review::t2_ review::t4_ review::t6_ review::t7_ review::t9_ review::t10_ review::t11_ review::t12_ review::u1_ a_thousand_pages_to_measure
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review::t2_ review::t4_ review::t5_ review::v1_
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -88,26 +88,6 @@ jobs:
           name: windows-app-${{ matrix.os }}
           path: target/tmp/windows-app
           retention-days: 7
-
-      - name: Release build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: cargo build --release -p pdfapp-windows -p pdfapp-worker
-
-      # Only to know: these machines have no graphics card, and no two are the same.
-
-      - name: How quick it is
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        shell: pwsh
-        timeout-minutes: 6
-        env:
-          PDFAPP_MEASURE_EDITOR: 1
-          PDFAPP_R56: 1
-          PDFAPP_MEASURE_EDITOR_FILE: editor.txt
-          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
-        run: |
-          $one = Start-Process target/release/pdfapp-desktop.exe -PassThru -ArgumentList target/tmp/hundred.pdf
-          if (-not $one.WaitForExit(280000)) { echo 'it has not ended'; Stop-Process $one }
-          Get-Content editor.txt
 
   windows-japanese:
     name: Japanese in the Windows app

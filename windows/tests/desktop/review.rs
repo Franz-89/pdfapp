@@ -492,6 +492,20 @@ fn plain_check(app: &App, saved: &Path, name: &str) {
     }
 }
 
+/// Closes it, whatever is on the pages.
+fn away(app: App) {
+    app.ask_to_close();
+    let start = Instant::now();
+    while there(&app) && start.elapsed() < Duration::from_secs(8) {
+        if let Some(discard) = app.look_safely("dialog.discard") {
+            discard.invoke();
+            break;
+        }
+        pause(100);
+    }
+    app.wait_end();
+}
+
 fn wide(text: &str) -> Vec<u8> {
     text.encode_utf16()
         .chain([0])
@@ -682,11 +696,7 @@ fn t4_what_other_programs_copy() {
                 .map(|one| colors_of(&app, one))
                 .unwrap_or_default()
         );
-        if all.is_empty() {
-            app.close();
-        } else {
-            app.close_without_saving();
-        }
+        away(app);
     }
     // While a text is written: only texts.
     let app = editing(&desktop, &file);
@@ -720,7 +730,7 @@ fn t4_what_other_programs_copy() {
         app.focused().map(|one| one.id())
     );
     app.shot("r-image-while-writing");
-    app.close_without_saving();
+    away(app);
 }
 
 #[test]
@@ -1799,5 +1809,75 @@ fn u1_undo_of_letters() {
             app.use_it("dialog.discard");
         }
         app.wait_end();
+    }
+}
+
+/// A pen that draws while the mouse lies on the page, still, and then moved a little.
+#[test]
+#[ignore = "needs a desktop"]
+fn v1_a_pen_and_a_mouse() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let blank = PdfBuilder::new()
+        .page(Page::new(" ").size(600, 600))
+        .build();
+    let file = folder.add("blank.pdf", &blank);
+    let device = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) }.unwrap();
+    let pen = Pen(device);
+    for (name, moves, wait_us) in [
+        ("still, slow", false, 4000),
+        ("moved, slow", true, 4000),
+        ("still, quick", false, 0),
+    ] {
+        let app = editing(&desktop, &file);
+        app.press_with(&CTRL, VK_1);
+        still(&app);
+        app.use_it("editor.tool.ink");
+        let on = sheet(&app, 600.0);
+        app.come_to_front();
+        let mouse_at = on.at(560.0, 40.0);
+        move_to(mouse_at.0, mouse_at.1);
+        pause(200);
+        let touching = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        let at = |step: i32| on.at(100.0 + f64::from(step) * 2.0, 400.0);
+        pen.tell(at(0), touching | POINTER_FLAG_DOWN, 300);
+        for step in 1..=150 {
+            pen.tell(at(step), touching | POINTER_FLAG_UPDATE, 300);
+            if moves && step == 75 {
+                move_to(mouse_at.0 + 5, mouse_at.1 + 5);
+            }
+            if wait_us > 0 {
+                std::thread::sleep(Duration::from_micros(wait_us));
+            }
+        }
+        pen.tell(at(150), POINTER_FLAG_INRANGE | POINTER_FLAG_UP, 0);
+        pause(700);
+        let place = objects(&app).first().map(|one| one.place());
+        println!(
+            "a straight line with a pen, the mouse {name}: {place:?}, from {:?} to {:?}, the mouse at {mouse_at:?}",
+            at(0),
+            at(150)
+        );
+        app.shot(&format!("r-pen-mouse-{}", name.replace([' ', ','], "-")));
+        let said = std::fs::read_to_string(format!("{}/app-errors.txt", crate::harness::PICTURES))
+            .unwrap_or_default();
+        let lines: Vec<&str> = said.lines().filter(|line| line.contains(" pen ")).collect();
+        println!(
+            "  {} messages of the pen; the last: {:?}",
+            lines.len(),
+            lines
+                .last()
+                .map(|line| line.chars().take(200).collect::<String>())
+        );
+        for line in lines
+            .iter()
+            .filter(|line| line.contains("known false"))
+            .take(3)
+        {
+            println!("  {line}");
+        }
+        away(app);
     }
 }

@@ -461,6 +461,26 @@ impl App<'_> {
         window_of(self.process.id(), class)
     }
 
+    /// Also when the window is going away.
+    pub fn look_safely(&self, id: &str) -> Option<Found> {
+        unsafe {
+            let root = self
+                .desktop
+                .automation
+                .ElementFromHandle(self.window)
+                .ok()?;
+            let id = VARIANT::from(BSTR::from(id));
+            let is_it = self
+                .desktop
+                .automation
+                .CreatePropertyCondition(UIA_AutomationIdPropertyId, &id)
+                .ok()?;
+            root.FindFirst(TreeScope_Descendants, &is_it)
+                .ok()
+                .map(Found)
+        }
+    }
+
     pub fn habits_folder(&self) -> PathBuf {
         self.habits.path().to_owned()
     }
