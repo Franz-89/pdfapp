@@ -131,9 +131,8 @@ final class EditorTests: EditorTestCase {
         let event = try XCTUnwrap(
             CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
         event.flags = held
+        // What scrolls does it a little at a time: what follows waits for it.
         canvas.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-        // What scrolls does it a little at a time.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }
 
     func testTheWheel() throws {
@@ -142,7 +141,7 @@ final class EditorTests: EditorTestCase {
         settle { self.canvas.frameShown!.scroll.y > 50 }
         let before = try XCTUnwrap(canvas.frameShown).zoom
         try wheel(0, 60, .maskCommand)
-        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).zoom, before)
+        settle { self.canvas.frameShown!.zoom > before }
         settle { !self.canvas.isZooming }
 
         // Two pages stand up and the one in the middle lies down: it is wider than the window.
@@ -150,7 +149,8 @@ final class EditorTests: EditorTestCase {
         workspace.edit { $0.goTo(page: 1) }
         XCTAssertEqual(try XCTUnwrap(canvas.frameShown).isFitted, true)
         try wheel(-120, 0)
-        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).isFitted, false, "a hand that goes clearly sideways")
+        // A hand that goes clearly sideways.
+        settle { !self.canvas.frameShown!.isFitted }
     }
 
     func testDraggingPastTheEdgeScrolls() throws {
