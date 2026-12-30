@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::GraphemeCursor;
 
 use crate::edits::{Invalid, MAX_LENGTH, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem};
 use crate::fonts::{Family, FontId, Fonts};
@@ -529,7 +529,8 @@ pub struct Replaced {
 
 impl TextBox {
     /// Puts `with` in place of a part of the text, as typing and pasting do. The text never becomes
-    /// longer than [`MAX_TEXT`]: what is too much is left out, and counted.
+    /// longer than [`MAX_TEXT`]: what is too much is left out, and counted. No character is cut in
+    /// two, also one made of many, such as a flag. When nothing at all fits, what was there stays.
     pub fn replace(&mut self, range: Range<usize>, with: &str) -> Replaced {
         self.replace_within(range, with, MAX_TEXT)
     }
@@ -546,14 +547,15 @@ impl TextBox {
         let room = most.saturating_sub(self.text.len() - (end - start));
         let mut cut = with.floor_char_boundary(room);
         if cut < with.len() {
-            // Not between a letter and its accents, nor in the middle of an end of line.
-            let is_joined = |at: usize| {
-                let next = with[at..].chars().next();
-                next.is_some_and(is_combining_mark)
-                    || with[..at].ends_with('\r') && next == Some('\n')
-            };
-            while cut > 0 && is_joined(cut) {
-                cut = with.floor_char_boundary(cut - 1);
+            let mut cursor = GraphemeCursor::new(cut, with.len(), true);
+            if cursor.is_boundary(with, 0) != Ok(true) {
+                cut = cursor.prev_boundary(with, 0).ok().flatten().unwrap_or(0);
+            }
+            if cut == 0 {
+                return Replaced {
+                    end,
+                    left_out: with.chars().count(),
+                };
             }
         }
         self.text.replace_range(start..end, &with[..cut]);

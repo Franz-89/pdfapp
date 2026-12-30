@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use harfrust::{Buffer, BufferFlags, Direction, GlyphId, ShapeOptions, ShaperFont, shape};
 use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fonts::{Face, FontId, Fonts, SCRIPTS};
 use crate::geometry::Point;
@@ -347,18 +348,25 @@ impl Shaped {
     /// Gives a width to the letters of a composition that have no glyph.
     fn make_room(&mut self, face: &Face, text: &str, composed: &Range<usize>) {
         let mut found = HashSet::new();
-        for cluster in &mut self.clusters {
-            let is_composed =
-                composed.start <= cluster.text.start && cluster.text.end <= composed.end;
-            if !is_composed || !cluster.glyphs.is_empty() {
-                continue;
+        let first = self
+            .clusters
+            .partition_point(|cluster| cluster.text.start < composed.start);
+        let mut clusters = self.clusters[first..].iter_mut().peekable();
+        for (start, whole) in text[composed.clone()].grapheme_indices(true) {
+            let end = composed.start + start + whole.len();
+            // One picture is drawn for an emoji made of many, and one square for a Korean syllable
+            // made of its letters: as wide as the widest of them.
+            let mut room = whole.chars().map(room_of).fold(0.0, f64::max);
+            let is_seen = room > 0.0;
+            while let Some(cluster) = clusters.next_if(|cluster| cluster.text.end <= end) {
+                if !is_seen || !cluster.glyphs.is_empty() {
+                    continue;
+                }
+                cluster.advance = (std::mem::take(&mut room) * face.units_per_em) as i64;
+                cluster.alone = cluster.advance;
+                cluster.is_stand_in = true;
+                found.extend(text[cluster.text.clone()].chars());
             }
-            let letters = &text[cluster.text.clone()];
-            let ems: f64 = letters.chars().map(room_of).sum();
-            cluster.advance = (ems * face.units_per_em) as i64;
-            cluster.alone = cluster.advance;
-            cluster.is_stand_in = cluster.advance > 0;
-            found.extend(letters.chars());
         }
         // What is missing elsewhere too is still said.
         if !found.is_empty() {
@@ -641,6 +649,20 @@ impl TextLayout {
             index,
             at_line_end: next.is_some_and(|next| next.text.start == index),
         }
+    }
+
+    /// The place of the text that a double click is about: on the line where the caret would go, the
+    /// character under the point, or the nearest one that is not a space.
+    pub(crate) fn nearest_character(&self, at: Point, text: &str) -> usize {
+        let below = self.lines.partition_point(|line| line.top <= at.y);
+        let line = &self.lines[below.saturating_sub(1)];
+        let after = line.stops.partition_point(|&(_, x)| x <= at.x);
+        if after == 0 || after < line.stops.len() {
+            return line.stops[after.saturating_sub(1)].0;
+        }
+        let words = text[line.text.clone()].trim_end_matches(is_space);
+        let last = words.char_indices().next_back();
+        line.text.start + last.map_or(0, |(start, _)| start)
     }
 
     /// The character under a point of the box, with its accents.

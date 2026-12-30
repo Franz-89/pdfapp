@@ -118,8 +118,10 @@ impl Steps {
 fn join(last: &mut Step, next: &Step, kind: Kind) -> bool {
     match kind {
         Kind::Typing => {
-            let is_new_word = last.added.ends_with([' ', '\n', '\t'])
-                && !next.added.starts_with([' ', '\n', '\t']);
+            let is_space = [' ', '\n', '\t'];
+            let is_new_word = last.added.ends_with(is_space)
+                && !next.added.is_empty()
+                && !next.added.starts_with(is_space);
             // A letter can take the place of the last one, as when its accent is chosen.
             let Some(kept) = next.at.checked_sub(last.at) else {
                 return false;
