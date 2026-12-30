@@ -24,10 +24,16 @@ final class Workspace {
         static let destination = Change(rawValue: 1 << 8)
         /// Which pages of the grid are selected.
         static let pageSelection = Change(rawValue: 1 << 9)
+        /// Something on the canvas, or around it.
+        static let editor = Change(rawValue: 1 << 10)
+        /// There is a question before leaving a document, or there is no longer.
+        static let question = Change(rawValue: 1 << 11)
     }
 
     /// Only for reading: a command goes through `act`, which tells what it changed.
     private(set) var desk: Desk!
+    /// The document in the editor of the pages. The same rule: its commands go through `edit`.
+    private(set) var canvas: Canvas!
     let pictures = Pictures()
 
     private var observers: [(Change) -> Void] = []
@@ -48,6 +54,7 @@ final class Workspace {
 
     init(app: DeskApp) {
         desk = app.openDesk(waker: MainWaker { [weak self] in self?.takeIn() })
+        canvas = desk.canvas()
         pictures.desk = desk
     }
 
@@ -66,11 +73,34 @@ final class Workspace {
         return answer
     }
 
+    /// Does something with the document in the editor, and tells what has changed.
+    @discardableResult
+    func edit<Answer>(_ command: (Canvas) -> Answer) -> Answer {
+        let answer = command(canvas)
+        tell()
+        return answer
+    }
+
+    /// There is a document in the editor, and it is what the window shows.
+    var isEditing: Bool { canvas.file() != nil }
+
+    /// Before what a person asks for: something may be written in a field, and not confirmed.
+    var confirmTyped: () -> Void = {}
+
+    /// What the editor wants the app to do or tell.
+    var onEditorEvent: ((EditorEvent) -> Void)?
+
+    /// How many `tell` are going on: a view that draws what is new may give a command of its own.
+    private var telling = 0
+
     private func tell() {
+        telling += 1
+        defer { telling -= 1 }
         let news = desk.news()
         drawn = Set(news.drawn.map { PageOfFile(file: $0.file, page: $0.page) })
         let change = Change(news.changes)
         if !change.isEmpty { observers.forEach { $0(change) } }
+        if change.contains(.editor) { canvas.events().forEach { onEditorEvent?($0) } }
         for event in news.events {
             switch event {
             case .skipped(let message): onSkipped?(message)
@@ -78,10 +108,12 @@ final class Workspace {
             case .passwordTried(let file, let isRight): onPasswordTried?(file, isRight)
             case .canClose:
                 let waiting = waiting
-                self.waiting = []
+                (self.waiting, staying) = ([], [])
                 waiting.forEach { $0() }
             }
         }
+        // The one outside may still have to say that the window can close.
+        if telling == 1 { lookIfStaying() }
     }
 
     /// Gives a sheet its picture if it is one of those just drawn. One made for another size is better than nothing:
@@ -121,12 +153,27 @@ final class Workspace {
     }
 
     private var waiting: [() -> Void] = []
+    /// Who was waiting is told that the window stays open.
+    private var staying: [() -> Void] = []
+    private var isLeaving = false
 
     /// Stops the job, if there is one, and calls back when it is really over, with its temporary files removed. A
-    /// program that never answers is waited for only some seconds.
-    func stop(then done: @escaping () -> Void) {
+    /// program that never answers is waited for only some seconds. What was added to a document and not saved is asked
+    /// about first: `stayed` is called when the person changes their mind, or it cannot be saved.
+    func stop(then done: @escaping () -> Void, stayed: @escaping () -> Void = {}) {
+        confirmTyped()
         waiting.append(done)
+        staying.append(stayed)
         act { $0.close() }
+    }
+
+    private func lookIfStaying() {
+        let wasLeaving = isLeaving
+        isLeaving = desk.isLeaving()
+        guard wasLeaving, !isLeaving, !waiting.isEmpty else { return }
+        let staying = staying
+        (waiting, self.staying) = ([], [])
+        staying.forEach { $0() }
     }
 
     // MARK: Undo
@@ -141,6 +188,7 @@ extension Workspace.Change {
             (changes.stage, .stage), (changes.files, .files), (changes.details, .details),
             (changes.options, .options), (changes.progress, .progress), (changes.tools, .tools),
             (changes.pages, .pages), (changes.previews, .previews), (changes.destination, .destination),
+            (changes.editor, .editor), (changes.question, .question),
         ]
         self = all.reduce(into: []) { if $1.0 { $0.insert($1.1) } }
     }

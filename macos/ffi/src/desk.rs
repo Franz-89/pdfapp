@@ -134,7 +134,7 @@ impl DeskApp {
 
 /// What one window is doing.
 #[derive(uniffi::Object)]
-pub struct Desk(Stay<desk::Desk>);
+pub struct Desk(pub(crate) Stay<desk::Desk>);
 
 fn files(ids: Vec<u32>) -> BTreeSet<FileId> {
     ids.into_iter().map(FileId).collect()
@@ -545,7 +545,7 @@ impl Desk {
     /// The picture of a page, or the one in another size while this one is not ready.
     pub fn preview(&self, request: PreviewRequest) -> Option<Arc<Picture>> {
         let bitmap = self.0.with(|desk| desk.preview(request.into()))?;
-        Some(Arc::new(Picture(bitmap)))
+        Some(Arc::new(Picture::Page(bitmap)))
     }
 }
 
@@ -558,21 +558,34 @@ pub fn preview_pixels(longest_side: f64) -> u32 {
 /// The pixels of a page, shared with the desk: they are not copied, and stay as they are for as
 /// long as this is held. It can be used and let go on any thread.
 #[derive(uniffi::Object)]
-pub struct Picture(Arc<Bitmap>);
+pub enum Picture {
+    Page(Arc<Bitmap>),
+    /// Of the canvas.
+    Piece(Arc<desk::editor::Picture>),
+}
+
+impl Picture {
+    fn bitmap(&self) -> &Bitmap {
+        match self {
+            Picture::Page(bitmap) => bitmap,
+            Picture::Piece(picture) => &picture.bitmap,
+        }
+    }
+}
 
 #[uniffi::export]
 impl Picture {
     pub fn width(&self) -> u32 {
-        self.0.width
+        self.bitmap().width
     }
 
     pub fn height(&self) -> u32 {
-        self.0.height
+        self.bitmap().height
     }
 
-    /// Where the pixels are in memory: 4 bytes each, RGBA, rows from the top without padding. Only
-    /// to read, and only while this is held.
+    /// Where the pixels are in memory: 4 bytes each, RGBA, not multiplied by their alpha, rows from
+    /// the top without padding. Only to read, and only while this is held.
     pub fn address(&self) -> u64 {
-        self.0.rgba.as_ptr() as u64
+        self.bitmap().rgba.as_ptr() as u64
     }
 }

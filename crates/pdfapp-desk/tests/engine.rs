@@ -20,7 +20,7 @@ use pdfapp_desk::{
     Service, Stage,
 };
 use pdfapp_page::{PageKey, Point, Quad, Rect};
-use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, rotations};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, RawPdf, check, encrypt, labels, rotations};
 use tempfile::TempDir;
 
 #[path = "../examples/editor.rs"]
@@ -441,18 +441,189 @@ fn a_document_is_edited_and_saved() {
     assert!(editor::session(&worker(), folder.path()).is_file());
 }
 
-/// Highlighting the words of real documents that go from right to left, and of lines that go both
-/// ways: what is taken is what is between the two points, whatever the order of the letters.
-///
-/// `cargo xtask corpus` downloads the documents. `PDFAPP_CORPUS_DIR` says where they are, when they
-/// are not in the repository.
+/// How many drags were tried, and how many lines go both ways.
+struct Tried {
+    drags: u32,
+    both_ways: u32,
+}
+
+/// Highlights parts of the lines of the first page: what is taken is what is between the two points
+/// on the sheet, whatever the order of the letters.
+fn highlight_lines(name: &str, bytes: Vec<u8>) -> Tried {
+    let (mut drags, mut lines_both_ways) = (0, 0);
+    let mut window = Window::new();
+    window.desk.offer_editor();
+    window.open(vec![(name, bytes)]);
+    let service = EngineService::with_worker(worker(), Lang::En);
+    let path = window.originals[0].0.clone();
+    let text = service.text_lines(&InputFile::new(path), 0).unwrap();
+    window.desk.choose(ToolId::Edit);
+    window.wait(|window| window.desk.editor().is_some());
+    let screen = Screen {
+        width: 1400.0,
+        height: 1400.0,
+        pixels: 1.0,
+        per_point: 1.0,
+    };
+    window.desk.edit(|editor| {
+        editor.set_screen(screen);
+        editor.run(Command::FitPage);
+        editor.choose_tool(Tool::Highlight);
+    });
+    // The words come by themselves. Before them a drag along a line makes nothing as high as it.
+    let [start, end, _, below] = text.lines[0].quad.0;
+    let (middle, high) = ((below - start) * 0.5, (below - start).length());
+    let limit = Instant::now() + Duration::from_secs(20);
+    loop {
+        let made = window.highlighted(start + middle, end + middle).size();
+        if made.width.min(made.height) > high * 0.9 {
+            break;
+        }
+        assert!(Instant::now() < limit, "{name}: the words do not come");
+        let _ = window.woken.recv_timeout(Duration::from_millis(50));
+        window.desk.pump();
+    }
+    for line in text.lines.iter().filter(|line| line.chars.len() > 5) {
+        // Where two lines are one over the other the drag may be about the other.
+        let bounds = |line: &TextLine| Rect::around(line.quad.0).unwrap();
+        let touches = |other: &&TextLine| {
+            let (one, other) = (bounds(line), bounds(other));
+            one.left < other.right
+                && other.left < one.right
+                && one.top < other.bottom
+                && other.top < one.bottom
+        };
+        if text.lines.iter().filter(touches).count() > 1 {
+            continue;
+        }
+        let [start, end, _, below] = line.quad.0;
+        let way = end - start;
+        let along = |point: Point| (point - start).dot(way) / way.dot(way);
+        let is_arabic = |c: char| ('\u{600}'..='\u{6ff}').contains(&c) || c >= '\u{fb50}';
+        let letters = || line.text.chars().filter(|c| c.is_alphabetic());
+        lines_both_ways += u32::from(letters().any(is_arabic) && !letters().all(is_arabic));
+        for (from, to) in [(0.1, 0.45), (0.3, 0.8), (0.62, 0.97), (0.001, 0.999)] {
+            let reach = |quad: &Quad| {
+                let places = quad.0.map(along);
+                let least = places.into_iter().fold(f64::MAX, f64::min);
+                (least, places.into_iter().fold(f64::MIN, f64::max))
+            };
+            let taken = line.text.chars().zip(&line.chars).filter(|(_, quad)| {
+                let (least, most) = reach(quad);
+                (from..to).contains(&f64::midpoint(least, most))
+            });
+            let taken: Vec<_> = taken.collect();
+            if taken.iter().all(|(c, _)| c.is_whitespace()) {
+                continue;
+            }
+            let least = taken.iter().map(|(_, quad)| reach(quad).0);
+            let most = taken.iter().map(|(_, quad)| reach(quad).1);
+            let expected = (
+                least.fold(f64::MAX, f64::min),
+                most.fold(f64::MIN, f64::max),
+            );
+            for (from, to) in [(from, to), (to, from)] {
+                let place = |part: f64| start + way * part + (below - start) * 0.5;
+                let made = window.highlighted(place(from), place(to));
+                let corners = [
+                    Point::new(made.left, made.top),
+                    Point::new(made.right, made.top),
+                    Point::new(made.right, made.bottom),
+                    Point::new(made.left, made.bottom),
+                ];
+                let made = reach(&Quad(corners));
+                let far = (made.0 - expected.0).abs().max((made.1 - expected.1).abs());
+                assert!(
+                    far < 0.005,
+                    "{name}: {from} to {to}: {made:?}, {expected:?}"
+                );
+                drags += 1;
+            }
+        }
+    }
+    Tried {
+        drags,
+        both_ways: lines_both_ways,
+    }
+}
+
+/// A page with these lines, each letter at its place counted from the left. The letters are given in
+/// the order of the text, and the drawings are those of other letters.
+fn placed_letters(lines: &[Vec<(char, usize)>]) -> Vec<u8> {
+    let letters: BTreeSet<char> = lines.iter().flatten().map(|(letter, _)| *letter).collect();
+    let codes: BTreeMap<char, u8> = letters.into_iter().zip(b'!'..=b'~').collect();
+    let mut map = String::from("1 begincodespacerange <00> <FF> endcodespacerange\n");
+    map += &format!("{} beginbfchar\n", codes.len());
+    for (letter, code) in &codes {
+        map += &format!("<{code:02X}> <{:04X}>\n", u32::from(*letter));
+    }
+    map += "endbfchar\n";
+    let mut content = String::from("BT /F1 20 Tf\n");
+    for (number, line) in lines.iter().enumerate() {
+        for (letter, place) in line {
+            let (x, y) = (60 + place * 12, 700 - number * 60);
+            content += &format!("1 0 0 1 {x} {y} Tm <{:02X}> Tj\n", codes[letter]);
+        }
+    }
+    content += "ET";
+    let mut pdf = RawPdf::new();
+    let (catalog, pages) = (pdf.reserve(), pdf.reserve());
+    let map = pdf.add_stream("", map.as_bytes());
+    let content = pdf.add_stream("", content.as_bytes());
+    let font = pdf.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /ToUnicode {map} 0 R >>"
+    ));
+    let page = pdf.add(format!(
+        "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 595 842] /Contents {content} 0 R \
+         /Resources << /Font << /F1 {font} 0 R >> >> >>"
+    ));
+    pdf.set(
+        pages,
+        format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+    );
+    pdf.set(catalog, format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.finish(catalog)
+}
+
+#[test]
+fn highlighting_arabic_takes_what_is_between_the_points() {
+    needs_pdfium();
+    let words = "مرحبا بكم في المكان";
+    let count = words.chars().count();
+    // As it is read, from the right.
+    let read: Vec<_> = words.chars().zip((0..count).rev()).collect();
+    // The same line, given as it is on the sheet.
+    let on_sheet: Vec<_> = read.iter().rev().copied().collect();
+    // With a Latin word that is read last, and goes from left to right.
+    let latin = "Report";
+    let mixed = words.chars().zip((0..count).map(|i| count + 6 - i));
+    let mixed: Vec<_> = mixed.chain(latin.chars().zip(0..)).collect();
+    // And one that is read from the left, with an Arabic word inside.
+    let quoted = "The word سلام means peace";
+    let is_arabic = |c: &char| !c.is_ascii();
+    let start = quoted.chars().position(|c| is_arabic(&c)).unwrap();
+    let end = start + quoted.chars().filter(is_arabic).count();
+    let place = |i: usize| match (start..end).contains(&i) {
+        true => start + end - 1 - i,
+        false => i,
+    };
+    let quoted: Vec<_> = quoted.chars().zip((0..).map(place)).collect();
+    let tried = highlight_lines(
+        "arabic.pdf",
+        placed_letters(&[read, on_sheet, mixed, quoted]),
+    );
+    assert!(tried.drags >= 32 && tried.both_ways >= 2, "{}", tried.drags);
+}
+
+/// The same with real documents. `cargo xtask corpus` downloads them, and `PDFAPP_CORPUS_DIR` says
+/// where they are when they are not in the repository.
 #[test]
 #[ignore = "needs the documents of cargo xtask corpus"]
-fn highlighting_arabic_takes_what_is_between_the_points() {
+fn highlighting_real_arabic_documents() {
     needs_pdfium();
     let usual = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let corpus = std::env::var_os("PDFAPP_CORPUS_DIR").map_or(usual, PathBuf::from);
-    let (mut drags, mut lines_both_ways) = (0, 0);
+    let (mut drags, mut both_ways) = (0, 0);
     for name in [
         "pdfjs-arabic_rtl_logical_order.pdf",
         "pdfjs-ArabicCIDTrueType.pdf",
@@ -460,99 +631,12 @@ fn highlighting_arabic_takes_what_is_between_the_points() {
         "pypdf-habibi.pdf",
         "pypdf-habibi-rotated.pdf",
     ] {
-        let mut window = Window::new();
-        window.desk.offer_editor();
-        window.open(vec![(name, fs::read(corpus.join(name)).unwrap())]);
-        let service = EngineService::with_worker(worker(), Lang::En);
-        let path = window.originals[0].0.clone();
-        let text = service.text_lines(&InputFile::new(path), 0).unwrap();
-        window.desk.choose(ToolId::Edit);
-        window.wait(|window| window.desk.editor().is_some());
-        let screen = Screen {
-            width: 1400.0,
-            height: 1400.0,
-            pixels: 1.0,
-            per_point: 1.0,
-        };
-        window.desk.edit(|editor| {
-            editor.set_screen(screen);
-            editor.run(Command::FitPage);
-            editor.choose_tool(Tool::Highlight);
-        });
-        // The words come by themselves. Before them a drag along a line makes nothing as high as it.
-        let [start, end, _, below] = text.lines[0].quad.0;
-        let (middle, high) = ((below - start) * 0.5, (below - start).length());
-        let limit = Instant::now() + Duration::from_secs(20);
-        loop {
-            let made = window.highlighted(start + middle, end + middle).size();
-            if made.width.min(made.height) > high * 0.9 {
-                break;
-            }
-            assert!(Instant::now() < limit, "{name}: the words do not come");
-            let _ = window.woken.recv_timeout(Duration::from_millis(50));
-            window.desk.pump();
-        }
-        for line in text.lines.iter().filter(|line| line.chars.len() > 5) {
-            // Where two lines are one over the other the drag may be about the other.
-            let bounds = |line: &TextLine| Rect::around(line.quad.0).unwrap();
-            let touches = |other: &&TextLine| {
-                let (one, other) = (bounds(line), bounds(other));
-                one.left < other.right
-                    && other.left < one.right
-                    && one.top < other.bottom
-                    && other.top < one.bottom
-            };
-            if text.lines.iter().filter(touches).count() > 1 {
-                continue;
-            }
-            let [start, end, _, below] = line.quad.0;
-            let way = end - start;
-            let along = |point: Point| (point - start).dot(way) / way.dot(way);
-            let is_arabic = |c: char| ('\u{600}'..='\u{6ff}').contains(&c) || c >= '\u{fb50}';
-            let letters = || line.text.chars().filter(|c| c.is_alphabetic());
-            lines_both_ways += i32::from(letters().any(is_arabic) && !letters().all(is_arabic));
-            for (from, to) in [(0.1, 0.45), (0.3, 0.8), (0.62, 0.97), (0.001, 0.999)] {
-                let reach = |quad: &Quad| {
-                    let places = quad.0.map(along);
-                    let least = places.into_iter().fold(f64::MAX, f64::min);
-                    (least, places.into_iter().fold(f64::MIN, f64::max))
-                };
-                let taken = line.text.chars().zip(&line.chars).filter(|(_, quad)| {
-                    let (least, most) = reach(quad);
-                    (from..to).contains(&f64::midpoint(least, most))
-                });
-                let taken: Vec<_> = taken.collect();
-                if taken.iter().all(|(c, _)| c.is_whitespace()) {
-                    continue;
-                }
-                let least = taken.iter().map(|(_, quad)| reach(quad).0);
-                let most = taken.iter().map(|(_, quad)| reach(quad).1);
-                let expected = (
-                    least.fold(f64::MAX, f64::min),
-                    most.fold(f64::MIN, f64::max),
-                );
-                for (from, to) in [(from, to), (to, from)] {
-                    let place = |part: f64| start + way * part + (below - start) * 0.5;
-                    let made = window.highlighted(place(from), place(to));
-                    let corners = [
-                        Point::new(made.left, made.top),
-                        Point::new(made.right, made.top),
-                        Point::new(made.right, made.bottom),
-                        Point::new(made.left, made.bottom),
-                    ];
-                    let made = reach(&Quad(corners));
-                    let far = (made.0 - expected.0).abs().max((made.1 - expected.1).abs());
-                    assert!(
-                        far < 0.005,
-                        "{name}: {from} to {to}: {made:?}, {expected:?}"
-                    );
-                    drags += 1;
-                }
-            }
-        }
+        let tried = highlight_lines(name, fs::read(corpus.join(name)).unwrap());
+        drags += tried.drags;
+        both_ways += tried.both_ways;
     }
-    println!("{drags} drags, {lines_both_ways} lines that go both ways");
-    assert!(drags > 100 && lines_both_ways > 0);
+    println!("{drags} drags, {both_ways} lines that go both ways");
+    assert!(drags > 100 && both_ways > 0);
 }
 
 impl Window {

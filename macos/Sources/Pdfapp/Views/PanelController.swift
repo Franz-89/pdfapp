@@ -15,6 +15,8 @@ final class PanelController: NSViewController {
     private var current: NSViewController?
     private var shown: Stage?
     private var waiting: DispatchWorkItem?
+    /// What the panel of the editor asks for.
+    var onEditor: ((EditorPanelController) -> Void)?
 
     init(workspace: Workspace, drop: DropHandler, grid: PageGridController) {
         self.workspace = workspace
@@ -33,7 +35,7 @@ final class PanelController: NSViewController {
         view.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.width).isActive = true
         workspace.observe { [weak self] change in
             guard let self else { return }
-            if change.contains(.stage) { self.showStage() }
+            if change.contains(.stage) || self.workspace.isEditing != (self.current is EditorPanelController) { self.showStage() }
         }
         showStage()
     }
@@ -41,6 +43,18 @@ final class PanelController: NSViewController {
     private func showStage() {
         waiting?.cancel()
         let stage = workspace.desk.stage()
+        // The same beside a file being saved and beside the new one: those are told above the pages.
+        if workspace.isEditing {
+            guard !(current is EditorPanelController) else { return }
+            let panel = EditorPanelController(workspace: workspace)
+            onEditor?(panel)
+            shown = .options
+            return replace(with: panel, isForward: true)
+        }
+        if current is EditorPanelController {
+            shown = .results
+            ColorPicker.shared.close()
+        }
         guard stage == .running else { return show(stage) }
         // Most jobs end before anyone could read a progress bar: it appears only for the others.
         let work = DispatchWorkItem { [weak self] in
@@ -126,6 +140,9 @@ final class PanelController: NSViewController {
     }
 
     var firstFocus: NSView? { tools.firstFocus }
+
+    /// See `EditorPanelController.confirmTyped`.
+    func confirmTyped() { (current as? EditorPanelController)?.confirmTyped() }
 
     /// Moves from the search field to the list.
     func focusTools() { tools.focus() }

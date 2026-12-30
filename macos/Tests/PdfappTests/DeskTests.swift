@@ -287,7 +287,7 @@ final class WindowTests: DeskTestCase {
         list.selectFirst()
         XCTAssertEqual(list.selectedRow, 1, "the title of the group is not a tool")
         try press(NSCarriageReturnCharacter, in: list, controller.window)
-        XCTAssertEqual(controller.workspace.desk.tool()?.id, Catalogue.tools[0].id)
+        XCTAssertEqual(controller.workspace.desk.tool()?.id, Catalogue.edit.id)
     }
 
     func testDocumentsAreMovedAndRemovedWithTheKeyboard() throws {

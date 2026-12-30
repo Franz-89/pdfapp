@@ -209,12 +209,15 @@ fn on_screen(shell: &Shell, place: Rect) -> UiaRect {
     let mut corner = POINT::default();
     // SAFETY: a window of ours and a place for the result.
     let _ = unsafe { ClientToScreen(shell.window(), &mut corner) };
-    let scale = f64::from(shell.scale());
+    // Whole pixels, as they are drawn. A little less than a whole one, for a rounding, would be cut to the
+    // one before by who reads it.
+    let pixels = |value: f32| f64::from((value * shell.scale()).round());
+    let (left, top) = (pixels(place.x), pixels(place.y));
     UiaRect {
-        left: f64::from(corner.x) + f64::from(place.x) * scale,
-        top: f64::from(corner.y) + f64::from(place.y) * scale,
-        width: f64::from(place.width) * scale,
-        height: f64::from(place.height) * scale,
+        left: f64::from(corner.x) + left,
+        top: f64::from(corner.y) + top,
+        width: pixels(place.right()) - left,
+        height: pixels(place.bottom()) - top,
     }
 }
 

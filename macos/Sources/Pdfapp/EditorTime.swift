@@ -1,0 +1,146 @@
+import AppKit
+import PdfappCore
+
+/// Measures the editor of the pages. With `PDFAPP_MEASURE_EDITOR=file.pdf` in the environment it opens the file as
+/// people do, waits for the first page, drags a large transparent rectangle over it for some seconds, scrolls, zooms,
+/// prints the times, and quits. `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window.
+@MainActor
+final class EditorTime {
+    static func reportIfAsked(_ controller: MainWindowController) {
+        guard let file = ProcessInfo.processInfo.environment["PDFAPP_MEASURE_EDITOR"] else { return }
+        let measure = EditorTime(controller)
+        // When the window can answer, and the engine is ready.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { measure.begin(URL(fileURLWithPath: file)) }
+    }
+
+    private let controller: MainWindowController
+    private var start = CACurrentMediaTime()
+
+    private init(_ controller: MainWindowController) { self.controller = controller }
+
+    private var canvas: CanvasView { controller.editor.canvas }
+    private var workspace: Workspace { controller.workspace }
+
+    /// Every piece in sight is there in the pixels of the screen.
+    private var isSharp: Bool {
+        guard let frame = canvas.frameShown, !canvas.isZooming, let page = frame.pages.first else { return false }
+        return page.sheet == .drawn
+            && page.marks.allSatisfy { mark in
+                guard case .piece(let picture, let from, let to, _) = mark else { return true }
+                if case .plain = canvas.painter.picture(picture) { return true }
+                return abs((to.right - to.left) * canvas.pixels - (from.right - from.left)) < 0.6
+            }
+    }
+
+    private func wait(_ isDone: @escaping () -> Bool, then: @escaping () -> Void) {
+        guard !isDone() else { return then() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) { self.wait(isDone, then: then) }
+    }
+
+    private func passed() -> Int { Int((CACurrentMediaTime() - start) * 1000) }
+
+    private func begin(_ file: URL) {
+        let sides = ProcessInfo.processInfo.environment["PDFAPP_MEASURE_SIZE"]?.split(separator: "x").compactMap { Double($0) }
+        controller.window?.setContentSize(NSSize(width: sides?.first ?? 1200, height: sides?.last ?? 800))
+        workspace.add([file])
+        wait({ self.workspace.desk.files.first?.state == .ready }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.open() }
+        }
+    }
+
+    private func open() {
+        start = CACurrentMediaTime()
+        workspace.act { $0.choose(tool: "edit") }
+        wait({ self.canvas.frameShown?.pages.first?.sheet == .drawn }) {
+            print("page-visible-ms \(self.passed())")
+            self.wait({ self.isSharp }) {
+                print("page-sharp-ms \(self.passed())")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.drag() }
+            }
+        }
+    }
+
+    private func point(_ x: CGFloat, _ y: CGFloat) -> EditorPoint {
+        EditorPoint(CGPoint(x: x, y: y).applying(canvas.frameShown!.pages[0].toWindow.cgAffine))
+    }
+
+    private func drag() {
+        let held = EditorHeld(shift: false, primary: true, alt: false)
+        controller.editorBar.choose(.rectangle)
+        workspace.edit { $0.press(at: point(60, 60), held: held, clicks: 1) }
+        workspace.edit { $0.moved(at: point(460, 460), held: held) }
+        workspace.edit { $0.release(at: point(460, 460), held: held) }
+        workspace.edit { $0.change(change: .fill(color: EditorColor(red: 255, green: 230, blue: 0))) }
+        workspace.edit { $0.change(change: .opacity(part: 0.5)) }
+        // What crosses the bridge at every frame.
+        let before = CACurrentMediaTime()
+        for _ in 0..<1000 { _ = workspace.canvas.frame() }
+        print(String(format: "bridge-frame-us %.1f", (CACurrentMediaTime() - before) * 1000))
+        let from = point(200, 200)
+        workspace.edit { $0.press(at: from, held: held, clicks: 1) }
+        frames("drag", 240) { step in
+            let angle = Double(step) / 20
+            let at = EditorPoint(x: from.x + 90 * sin(angle), y: from.y + 60 * (1 - cos(angle * 1.3)))
+            self.workspace.edit { $0.moved(at: at, held: held) }
+        } then: {
+            self.workspace.edit { $0.release(at: from, held: held) }
+            self.scroll()
+        }
+    }
+
+    private func scroll() {
+        frames("scroll", 240) { step in
+            self.workspace.edit { $0.scrollBy(x: 0, y: step < 200 ? 60 : -60) }
+        } then: {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.pinch() }
+        }
+    }
+
+    private func pinch() {
+        let middle = EditorPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        frames("pinch", 120) { step in
+            self.canvas.zoom { $0.zoomBy(factor: step < 60 ? 1.02 : 1 / 1.02, around: middle) }
+        } then: {
+            self.wait({ self.isSharp }) { self.zoom() }
+        }
+    }
+
+    private func zoom() {
+        start = CACurrentMediaTime()
+        canvas.run(.zoom(zoom: 2))
+        wait({ self.isSharp }) {
+            print("zoom-sharp-ms \(self.passed())")
+            print("ready \(getpid())\(Unseen.remark)")
+            fflush(stdout)
+            exit(0)
+        }
+    }
+
+    /// Does something at every frame: what it costs, and how late the next one comes.
+    private func frames(_ name: String, _ count: Int, _ act: @escaping (Int) -> Void, then: @escaping () -> Void) {
+        var (work, late): ([Double], [Double]) = ([], [])
+        func next(_ step: Int) {
+            guard step < count else {
+                print("\(name) work-ms \(Self.told(work)); from one to the next \(Self.told(late))")
+                return then()
+            }
+            let before = CACurrentMediaTime()
+            act(step)
+            controller.window?.layoutIfNeeded()
+            CATransaction.flush()
+            work.append(CACurrentMediaTime() - before)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) {
+                late.append(CACurrentMediaTime() - before)
+                next(step + 1)
+            }
+        }
+        next(0)
+    }
+
+    private static func told(_ times: [Double]) -> String {
+        let times = times.sorted().map { $0 * 1000 }
+        guard let longest = times.last else { return "none" }
+        let (middle, most) = (times[times.count / 2], times[times.count * 99 / 100])
+        return String(format: "%.1f middle, %.1f 99%%, %.1f longest", middle, most, longest)
+    }
+}

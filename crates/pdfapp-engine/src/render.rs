@@ -197,6 +197,12 @@ impl Renderer {
         self.views.layers(input, page)
     }
 
+    /// Opens the document for the requests about one page, unless it is open already. They do it by
+    /// themselves: this is to know when it is done, because it can take longer than the page.
+    pub fn open_for_areas(&mut self, input: &InputFile) -> Result<(), PdfError> {
+        self.views.document(input).map(drop)
+    }
+
     /// Draws a rectangle of a page, in one of its layers, with straight alpha. What is outside
     /// the page is transparent.
     pub fn render_area(&mut self, input: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
