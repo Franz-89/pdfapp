@@ -38,6 +38,8 @@ pub struct MeasuredBoard {
     begun: Instant,
     stage: Stage,
     last: Instant,
+    /// The next frame was asked for, and has not begun.
+    is_asked: bool,
     apart: Vec<f64>,
     drawing: Vec<f64>,
     /// From a movement to the end of its drawing.
@@ -73,6 +75,7 @@ impl MeasuredBoard {
             begun: now,
             stage: Stage::Waiting,
             last: now,
+            is_asked: false,
             apart: Vec::new(),
             drawing: Vec::new(),
             following: Vec::new(),
@@ -192,6 +195,15 @@ impl Shell {
     }
 
     fn ask_for_a_frame(&self) {
+        let is_asked = {
+            let mut measured = self.measured_board.borrow_mut();
+            measured
+                .as_mut()
+                .is_none_or(|one| std::mem::replace(&mut one.is_asked, true))
+        };
+        if is_asked {
+            return;
+        }
         // SAFETY: a message to a window of ours.
         let _ = unsafe { PostMessageW(Some(self.window()), WM_NEXT_FRAME, WPARAM(0), LPARAM(0)) };
     }
@@ -222,6 +234,7 @@ impl Shell {
         let Some(stage) = self.board_stage() else {
             return false;
         };
+        self.with_board(|measured| measured.is_asked = false);
         let is_late = self
             .measured_board
             .borrow()
@@ -307,6 +320,8 @@ impl Shell {
             self.leave();
         }
         self.redraw();
+        // The first of those that do not wait for a drawing.
+        self.ask_for_a_frame();
         true
     }
 
