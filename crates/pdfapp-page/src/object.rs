@@ -19,7 +19,7 @@ pub(crate) const PLACEMENT_FIELDS: &str =
 
 /// Which page of the original document, from 0, whatever its place becomes. In JSON it is the
 /// number people use, from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PageKey(pub u32);
 
 impl Serialize for PageKey {

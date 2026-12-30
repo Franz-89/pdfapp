@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, Sandbox, ToolId};
+use pdfapp_core::{FileOutcome, InputFile, JobEvent, JobSpec, PdfError, Sandbox, ToolId};
 
 use super::{Desk, Stage, folder_of};
 use crate::changes::{Changes, DeskEvent};
@@ -120,7 +120,13 @@ impl Desk {
     /// Starts the job. When some files are locked their passwords are asked for first, one
     /// after the other: giving up on one leaves everything as it is, and those
     /// [skipped](Self::skip_password) are told among the results.
+    ///
+    /// With a document in the editor it saves it, and the editor stays as it is. Saving again, also
+    /// from beside the results, makes another file.
     pub fn start(&mut self) {
+        if self.is_editing() && self.stage == Stage::Results && self.edits_missing().is_none() {
+            self.go_back();
+        }
         if self.can_run() && !self.ask_first(super::passwords::Purpose::Start) {
             self.launch();
         }
@@ -146,6 +152,11 @@ impl Desk {
     }
 
     fn launch(&mut self) {
+        let images = if self.is_editing() {
+            self.prepare_edits()
+        } else {
+            Vec::new()
+        };
         let (Some(tool), Some(form)) = (self.tool, &self.form) else {
             return;
         };
@@ -171,7 +182,12 @@ impl Desk {
         let order = Order {
             spec: JobSpec {
                 tool: tool.id,
-                inputs: self.those(&files).map(|(_, item)| item.input()).collect(),
+                inputs: self
+                    .those(&files)
+                    .map(|(_, item)| item.input())
+                    // What was added to the pages speaks of them in this order.
+                    .chain(images.iter().map(|image| InputFile::new(&image.path)))
+                    .collect(),
                 options,
                 dest: destination.clone().or(beside),
             },
@@ -208,7 +224,7 @@ impl Desk {
 
         let outbox = self.outbox.clone();
         let on_event = Box::new(move |event| {
-            let _kept = &folders;
+            let _kept = (&folders, &images);
             let is_last = matches!(event, JobEvent::Finished { .. });
             let message: super::Message =
                 Box::new(move |desk: &mut Desk| desk.job_event(run, event));
@@ -249,6 +265,7 @@ impl Desk {
             }
             Err(reason) => reason,
         };
+        self.edits_are_saved(false);
         let files = self.end_job().map(|job| job.files).unwrap_or_default();
         self.stage = Stage::Options;
         match reason {
@@ -301,6 +318,8 @@ impl Desk {
             mut outcomes,
             ..
         } = job;
+        let is_made = outcomes.iter().any(|outcome| !outcome.outputs.is_empty());
+        self.edits_are_saved(is_made);
         if cancelled && outcomes.is_empty() {
             // Stopped before anything was done: there is nothing to show.
             self.stage = Stage::Options;

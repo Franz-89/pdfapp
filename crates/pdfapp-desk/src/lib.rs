@@ -83,6 +83,7 @@ mod background;
 mod catalogue;
 mod changes;
 mod desk;
+pub mod editor;
 mod history;
 mod item;
 mod layout;

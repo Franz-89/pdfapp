@@ -1,0 +1,176 @@
+//! A signature drawn by hand or from an image. It is a picture: it does not have the value of a
+//! digital signature, and the app says so where it is made.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use pdfapp_page::{Color, Object, PageKey, Point, Rect, Size, Stroke, bounds_of};
+
+use super::acting::UNBORN;
+use super::adding::SIGNATURE;
+use super::images::{Clip, Source};
+use super::looks::Look;
+use super::work::{Load, Use, Work};
+use super::{Editor, Tool, fonts};
+
+/// The sheet where a person signs, with the mouse, a finger or a pen. The app shows it and passes on
+/// the pointer, in units of its own from the top left corner.
+#[derive(Clone, Debug, Default)]
+pub struct Signing {
+    lines: Vec<Vec<Point>>,
+    is_drawing: bool,
+}
+
+/// The pen, in units of the sheet.
+const PEN: Stroke = Stroke {
+    color: Color::BLACK,
+    width: 2.5,
+};
+const MOST_POINTS: usize = 20_000;
+
+impl Signing {
+    pub fn press(&mut self, x: f64, y: f64) {
+        self.is_drawing = true;
+        self.lines.push(Vec::new());
+        self.moved(x, y);
+    }
+
+    pub fn moved(&mut self, x: f64, y: f64) {
+        let at = Point::new(x, y);
+        let has_room = self.lines.iter().map(Vec::len).sum::<usize>() < MOST_POINTS;
+        if let Some(line) = self.lines.last_mut()
+            && self.is_drawing
+            && has_room
+            && at.is_finite()
+            && line.last() != Some(&at)
+        {
+            line.push(at);
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.is_drawing = false;
+        self.lines.retain(|line| !line.is_empty());
+    }
+
+    /// Takes away the last line.
+    pub fn undo(&mut self) {
+        self.is_drawing = false;
+        self.lines.pop();
+    }
+
+    pub fn clear(&mut self) {
+        *self = Signing::default();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.iter().all(Vec::is_empty)
+    }
+
+    /// What to paint on the sheet, in its units.
+    pub fn look(&self) -> Arc<Look> {
+        let made = self.object();
+        let draws = made.map_or_else(Vec::new, |made| pdfapp_page::draw(&made, fonts()));
+        Look::new(draws, fonts())
+    }
+
+    fn object(&self) -> Option<Object> {
+        Object::signature(UNBORN, PageKey::default(), &self.lines, PEN, 0.75).ok()
+    }
+}
+
+/// Where a signature comes from.
+#[derive(Debug)]
+pub enum SignatureSource {
+    Drawn(Signing),
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+impl Editor {
+    /// Signs with a new signature: it is put in the middle of what is in sight, and it is the one
+    /// that [`Tool::Signature`] puts from now on. With `remember` it is kept for the next times, in a
+    /// file in the folder of the settings that only this user can read, and that is not encrypted.
+    /// Without it, one kept before is still the one of the next times.
+    pub fn sign_with(&mut self, source: SignatureSource, remember: bool) {
+        self.finish_writing();
+        match source {
+            SignatureSource::Drawn(signing) => {
+                let Some(mut object) = signing.object() else {
+                    return;
+                };
+                // The sheet is of any size: on the page it is as large as signatures are.
+                let size = object.placement.size;
+                let scale =
+                    (SIGNATURE.width / 2.0 / size.width).min(SIGNATURE.height / 2.0 / size.height);
+                object.placement.size = Size::new(size.width * scale, size.height * scale);
+                self.use_signature(Clip::new(vec![object], |_| None), remember);
+            }
+            SignatureSource::File(path) => {
+                let load = Load::Images(vec![Source::File(path)]);
+                self.start_load(load, Use::AsSignature { remember });
+            }
+            SignatureSource::Bytes(bytes) => {
+                let load = Load::Images(vec![Source::Bytes(bytes)]);
+                self.start_load(load, Use::AsSignature { remember });
+            }
+        }
+    }
+
+    pub(super) fn use_signature(&mut self, signature: Clip, remember: bool) {
+        self.signature = Some(signature.clone());
+        if remember {
+            self.orders
+                .push_back(Work::Remember(Some(signature.clone())));
+        }
+        self.choose_tool(Tool::Select);
+        let page = self.view.current_page();
+        let at = self.middle_in_sight(page);
+        self.add_clip(&signature, page, Some(at), "app.editor.did.sign");
+        self.changed();
+    }
+
+    /// There is one, so that [`Tool::Signature`] puts it with a click.
+    pub fn has_signature(&self) -> bool {
+        self.signature.is_some()
+    }
+
+    /// What the signature looks like and the box around it, in points, for a button that shows it.
+    /// The picture of an image in it is that of [`Editor::signature_picture`].
+    pub fn signature_look(&self) -> Option<(Arc<Look>, Rect)> {
+        let objects = self.signature.as_ref()?.objects();
+        let draws = objects
+            .iter()
+            .flat_map(|object| pdfapp_page::draw(object, fonts()))
+            .collect();
+        Some((Look::new(draws, fonts()), bounds_of(objects)?))
+    }
+
+    pub fn signature_picture(&self) -> Option<Arc<super::Picture>> {
+        let image = self.signature.as_ref()?.images().first()?;
+        Some(image.shown.clone())
+    }
+
+    /// Forgets the signature, and deletes the file with it if there is one. Those already on the
+    /// pages stay.
+    pub fn forget_signature(&mut self) {
+        self.signature = None;
+        self.orders.push_back(Work::Remember(None));
+        if self.tool == Tool::Signature {
+            self.tool = Tool::Select;
+        }
+        self.changed();
+    }
+
+    /// The one kept in the settings, or made in another document of this window.
+    pub(crate) fn has_found_signature(&mut self, signature: Clip) {
+        if self.signature.is_none() {
+            self.signature = Some(signature);
+            self.changed();
+        }
+    }
+
+    pub(crate) fn signature(&self) -> Option<&Clip> {
+        self.signature.as_ref()
+    }
+}

@@ -1,0 +1,536 @@
+//! What menus, buttons and keys do.
+
+use std::sync::Arc;
+
+use pdfapp_page::{
+    Content, Object, ObjectId, Placement, Point, Rect, Size, move_objects, resize_objects,
+};
+
+use super::acting::owned;
+use super::keys::{Key, KeyDone, Meaning, Modifiers, meaning};
+use super::{Editor, Event, Fit, Merge, Tool, fonts, is_text};
+use crate::history::History;
+
+/// Where the objects selected go among the others of their page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Order {
+    Front,
+    Forward,
+    Backward,
+    Back,
+}
+
+/// Something to do, from a menu, a button or a key. See [`Editor::can`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Undo,
+    Redo,
+    /// All the text, while writing; otherwise all that was added to the page in sight.
+    SelectAll,
+    /// Gives up what is going on: a drag, then writing, then the tool, then the selection.
+    Escape,
+    /// The objects selected, or the text selected while writing.
+    Delete,
+    Duplicate,
+    Arrange(Order),
+    /// Moves what is selected by so many points of the page.
+    Nudge(f64, f64),
+    /// Makes what is selected wider and higher by so many points, from its top left corner.
+    Grow(f64, f64),
+    /// By so many degrees, clockwise.
+    Turn(f64),
+    /// Selects the next object, in the order in which they are read.
+    Next,
+    Previous,
+    /// Writes in the text selected.
+    EditText,
+    Bold,
+    Italic,
+    /// Puts what the tool makes in the middle of what is in sight, without the pointer.
+    Insert,
+    ZoomIn,
+    ZoomOut,
+    /// 100%.
+    ActualSize,
+    FitPage,
+    FitWidth,
+}
+
+/// From one zoom to the next.
+const ZOOM_STEP: f64 = 1.25;
+/// How far a copy is from its original, in points.
+pub(super) const COPY_STEP: f64 = 12.0;
+
+impl Editor {
+    /// Whether a command would do something now, to enable its button.
+    pub fn can(&self, command: Command) -> bool {
+        let selects = !self.state.selected.is_empty() && self.writing.is_none();
+        match command {
+            Command::Undo => self.undo_key().is_some(),
+            Command::Redo => self.redo_key().is_some(),
+            Command::SelectAll => {
+                self.writing.is_some() || !self.state.on(self.view.current_page()).is_empty()
+            }
+            Command::Escape => {
+                self.action.is_going_on()
+                    || self.writing.is_some()
+                    || selects
+                    || self.tool != Tool::Select
+            }
+            Command::Delete => match &self.writing {
+                Some(writing) => !writing.typing.selection().is_empty(),
+                None => selects,
+            },
+            Command::Duplicate
+            | Command::Arrange(_)
+            | Command::Nudge(..)
+            | Command::Grow(..)
+            | Command::Turn(_) => selects,
+            Command::Next | Command::Previous => !self.state.is_empty(),
+            Command::EditText => selects && self.state.only().is_some_and(|only| is_text(only)),
+            Command::Bold | Command::Italic => !self.properties().bold.is_absent(),
+            Command::Insert => !matches!(self.tool, Tool::Select | Tool::Image | Tool::Ink),
+            Command::ZoomIn => self.view.zoom() < self.view.zooms().1,
+            Command::ZoomOut => self.view.zoom() > self.view.zooms().0,
+            Command::ActualSize | Command::FitPage | Command::FitWidth => true,
+        }
+    }
+
+    /// Returns whether it did something.
+    pub fn run(&mut self, command: Command) -> bool {
+        if !matches!(command, Command::Escape) {
+            // A menu or a key in the middle of a drag.
+            self.give_up_action();
+        }
+        self.confirm();
+        match command {
+            Command::Undo => return self.undo(),
+            Command::Redo => return self.redo(),
+            Command::SelectAll => self.select_all(),
+            Command::Escape => return self.escape(),
+            Command::Next => return self.focus_next(1),
+            Command::Previous => return self.focus_next(-1),
+            Command::ZoomIn => self.zoom_by(ZOOM_STEP, self.middle()),
+            Command::ZoomOut => self.zoom_by(1.0 / ZOOM_STEP, self.middle()),
+            Command::ActualSize => self.zoom_to(1.0, self.middle()),
+            Command::FitPage => self.fit(Fit::Page),
+            Command::FitWidth => self.fit(Fit::Width),
+            _ if !self.can(command) => return false,
+            Command::Delete => self.delete(),
+            Command::Duplicate => self.duplicate(),
+            Command::Arrange(order) => self.arrange(order),
+            Command::Nudge(x, y) => self.nudge(Point::new(x, y)),
+            Command::Grow(x, y) => self.grow(x, y),
+            Command::Turn(degrees) => self.turn(degrees),
+            Command::EditText => {
+                if let Some(id) = self.state.selected.first().copied() {
+                    self.write_in(id, None);
+                }
+            }
+            Command::Bold => {
+                let is_bold = self.properties().bold.same() == Some(true);
+                self.change(super::Change::Bold(!is_bold));
+            }
+            Command::Italic => {
+                let is_italic = self.properties().italic.same() == Some(true);
+                self.change(super::Change::Italic(!is_italic));
+            }
+            Command::Insert => self.insert_in_the_middle(),
+        }
+        true
+    }
+
+    /// A key was pressed. While writing with an input method give it to the system first, and here
+    /// only what the system does not use. Letters go to [`Editor::type_text`]. The Mac says by
+    /// itself what the keys of a text do: then use [`Editor::go`] and [`Editor::delete_to`].
+    pub fn key(&mut self, key: Key, held: Modifiers) -> KeyDone {
+        let done = |is_done: bool| {
+            if is_done {
+                KeyDone::Done
+            } else {
+                KeyDone::Ignored
+            }
+        };
+        if self.action.is_going_on() && key != Key::Escape {
+            // Nothing else while something is dragged.
+            return KeyDone::Done;
+        }
+        match meaning(self.system, key, held, self.writing.is_some()) {
+            Meaning::Command(command) => return done(self.run(command)),
+            Meaning::Clipboard(what) => {
+                self.confirm();
+                return what;
+            }
+            Meaning::Go(motion, extend) => self.go(motion, extend),
+            Meaning::DeleteTo(motion) => self.delete_to(motion),
+            Meaning::Write(text) => {
+                self.write_ours(text);
+            }
+            Meaning::Scroll(part) => self.scroll_by(0.0, part * self.view.screen().height),
+            Meaning::FirstPage => self.go_to(Default::default()),
+            Meaning::LastPage => {
+                let last = self.view.page_count() as u32 - 1;
+                self.go_to(pdfapp_page::PageKey(last));
+            }
+            Meaning::Nothing => return KeyDone::Ignored,
+        }
+        KeyDone::Done
+    }
+
+    fn middle(&self) -> Point {
+        let screen = self.view.screen();
+        Point::new(screen.width / 2.0, screen.height / 2.0)
+    }
+
+    // ------------------------------------------------------------------------------ undo and redo
+
+    /// What undo takes back, in words, or `None` when there is nothing. [`Desk::undo_name`] gives the
+    /// same while there is a document in the editor.
+    ///
+    /// [`Desk::undo_name`]: crate::Desk::undo_name
+    pub fn undo_name(&self) -> Option<String> {
+        self.undo_key().map(|key| self.text(key, &[]))
+    }
+
+    pub fn redo_name(&self) -> Option<String> {
+        self.redo_key().map(|key| self.text(key, &[]))
+    }
+
+    pub(crate) fn undo_key(&self) -> Option<&'static str> {
+        let writing = self.writing.as_ref();
+        let inside = writing.filter(|writing| writing.is_new || writing.typing.can_undo());
+        inside
+            .map(|_| "app.editor.did.write")
+            .or_else(|| self.history.undo_name())
+    }
+
+    pub(crate) fn redo_key(&self) -> Option<&'static str> {
+        match &self.writing {
+            Some(writing) => writing.typing.can_redo().then_some("app.editor.did.write"),
+            None => self.history.redo_name(),
+        }
+    }
+
+    fn undo(&mut self) -> bool {
+        if let Some(is_done) = self.with_typing(|typing| typing.undo()) {
+            // Inside the text first. After its first word, what was done before it.
+            if is_done {
+                return true;
+            }
+            let was_new = self.writing.as_ref().is_some_and(|writing| writing.is_new);
+            self.finish_writing();
+            if was_new {
+                return true;
+            }
+        }
+        self.step(History::undo, "app.editor.said.undone")
+    }
+
+    fn redo(&mut self) -> bool {
+        if let Some(is_done) = self.with_typing(|typing| typing.redo()) {
+            return is_done;
+        }
+        self.step(History::redo, "app.editor.said.redone")
+    }
+
+    fn step(
+        &mut self,
+        step: fn(&mut History<super::State>, super::State) -> Option<super::State>,
+        said: &'static str,
+    ) -> bool {
+        let is_undo = said == "app.editor.said.undone";
+        let name = if is_undo {
+            self.history.undo_name()
+        } else {
+            self.history.redo_name()
+        };
+        let Some(state) = step(&mut self.history, self.state.clone()) else {
+            return false;
+        };
+        self.state = state;
+        self.merge = Merge::Never;
+        self.look_after();
+        self.reveal_selected();
+        let what = self.text(name.unwrap_or_default(), &[]);
+        self.say(self.text(said, &[&what]));
+        true
+    }
+
+    // --------------------------------------------------------------------------------- selecting
+
+    fn escape(&mut self) -> bool {
+        if self.give_up_action() {
+            return true;
+        }
+        if self.finish_writing() {
+            return true;
+        }
+        if self.tool != Tool::Select {
+            self.choose_tool(Tool::Select);
+            return true;
+        }
+        let was_selected = !self.state.selected.is_empty();
+        self.deselect();
+        was_selected
+    }
+
+    fn select_all(&mut self) {
+        if self.with_typing(|typing| typing.select_all()).is_some() {
+            return;
+        }
+        // The page of what is selected, or the one in sight.
+        let page = if self.state.selected.is_empty() {
+            self.view.current_page()
+        } else {
+            self.state.page
+        };
+        let all = self.state.on(page).iter().map(|object| object.id).collect();
+        self.tool = Tool::Select;
+        self.select(page, all);
+        self.say_selected();
+    }
+
+    /// Selects one object, as a screen reader does. Returns false when it is not there.
+    pub fn focus(&mut self, id: ObjectId) -> bool {
+        self.finish_writing();
+        let Some(object) = self.state.find(id) else {
+            return false;
+        };
+        let page = object.page;
+        self.tool = Tool::Select;
+        self.select(page, vec![id]);
+        self.reveal_selected();
+        true
+    }
+
+    /// Returns false after the last one: the focus goes on in the window.
+    fn focus_next(&mut self, by: isize) -> bool {
+        self.finish_writing();
+        let order = self.reading_order();
+        let place = |id: &ObjectId| order.iter().position(|other| other == id);
+        let selected = &self.state.selected;
+        let now = if by > 0 {
+            selected.iter().filter_map(place).max()
+        } else {
+            selected.iter().filter_map(place).min()
+        };
+        let next = match now {
+            Some(now) => now.checked_add_signed(by),
+            None if by > 0 => {
+                // From the page in sight.
+                let page = self.view.current_page();
+                let is_after = |id: &ObjectId| {
+                    let object = self.state.find(*id);
+                    object.is_some_and(|object| object.page >= page)
+                };
+                order.iter().position(is_after)
+            }
+            None => order.len().checked_sub(1),
+        };
+        match next.and_then(|next| order.get(next)).copied() {
+            Some(id) => {
+                self.focus(id);
+                self.say_selected();
+                true
+            }
+            None => {
+                self.deselect();
+                false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------- the objects
+
+    fn delete(&mut self) {
+        if self.writing.is_some() {
+            return self.delete_to(pdfapp_page::Motion::Left);
+        }
+        let words = self.name_of_selected();
+        let (page, ids) = (self.state.page, self.state.selected.clone());
+        self.commit("app.editor.did.delete", Merge::Never, |state| {
+            state.remove(page, &ids);
+        });
+        self.say(self.text("app.editor.said.deleted", &[&words]));
+    }
+
+    fn duplicate(&mut self) {
+        let copies = owned(&self.state.chosen());
+        let copies = move_objects(&copies, Point::new(COPY_STEP, COPY_STEP));
+        if self.put("app.editor.did.duplicate", self.state.page, copies) {
+            self.say_added();
+        }
+    }
+
+    fn arrange(&mut self, order: Order) {
+        let selected = self.state.selected.clone();
+        let is_chosen = |object: &Arc<Object>| selected.contains(&object.id);
+        self.commit("app.editor.did.arrange", Merge::Never, |state| {
+            let page = state.page;
+            state.arrange(page, |objects| match order {
+                Order::Front => objects.sort_by_key(is_chosen),
+                Order::Back => objects.sort_by_key(|object| !is_chosen(object)),
+                // Each goes over the next one that is not selected.
+                Order::Forward => {
+                    for at in (1..objects.len()).rev() {
+                        if is_chosen(&objects[at - 1]) && !is_chosen(&objects[at]) {
+                            objects.swap(at - 1, at);
+                        }
+                    }
+                }
+                Order::Backward => {
+                    for at in 1..objects.len() {
+                        if is_chosen(&objects[at]) && !is_chosen(&objects[at - 1]) {
+                            objects.swap(at - 1, at);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn nudge(&mut self, by: Point) {
+        let moved = move_objects(&owned(&self.state.chosen()), by);
+        self.place("app.editor.did.move", Merge::Nudge, moved);
+        self.reveal_selected();
+    }
+
+    fn grow(&mut self, wider: f64, higher: f64) {
+        const LEAST: f64 = 1.0;
+        let chosen = self.state.chosen();
+        let grown = |length: f64, by: f64| (length + by).max(LEAST.min(length));
+        let now = match &chosen[..] {
+            [object] => {
+                let mut object = (**object).clone();
+                let Placement {
+                    center,
+                    size,
+                    angle,
+                } = object.placement;
+                let is_line =
+                    matches!(&object.content, Content::Shape(shape) if shape.kind.is_line());
+                let keeps = matches!(object.content, Content::Image(_) | Content::Signature(_));
+                let mut to = Size::new(grown(size.width, wider), size.height);
+                if !is_line {
+                    to.height = grown(size.height, higher);
+                }
+                if keeps {
+                    let scale = if wider == 0.0 {
+                        to.height / size.height
+                    } else {
+                        to.width / size.width
+                    };
+                    to = Size::new(size.width * scale, size.height * scale);
+                }
+                let half = Point::new(to.width - size.width, to.height - size.height) * 0.5;
+                object.placement = Placement {
+                    center: center + pdfapp_page::Matrix::rotation(angle).apply(half),
+                    size: to,
+                    angle,
+                };
+                object.fit_text(fonts());
+                vec![object]
+            }
+            many => {
+                let Some(bounds) = self.state.bounds_of_chosen() else {
+                    return;
+                };
+                let size = bounds.size();
+                let by = if wider == 0.0 {
+                    higher / size.height.max(LEAST)
+                } else {
+                    wider / size.width.max(LEAST)
+                };
+                let corner = Rect::new(
+                    bounds.left,
+                    bounds.top,
+                    bounds.left + size.width * (1.0 + by),
+                    bounds.top + size.height * (1.0 + by),
+                );
+                let to = Point::new(corner.right, corner.bottom);
+                resize_objects(&owned(many), pdfapp_page::Handle::BottomRight, to)
+            }
+        };
+        if now.iter().any(|object| object.validate().is_err()) {
+            return;
+        }
+        self.place("app.editor.did.resize", Merge::Grow, now);
+    }
+
+    fn turn(&mut self, degrees: f64) {
+        let Some(center) = self.state.bounds_of_chosen().map(Rect::center) else {
+            return;
+        };
+        let turn = pdfapp_page::Matrix::rotation(degrees);
+        let mut now = owned(&self.state.chosen());
+        let is_alone = now.len() == 1;
+        for object in &mut now {
+            let placement = &mut object.placement;
+            if !is_alone {
+                placement.center = center + turn.apply(placement.center - center);
+            }
+            placement.angle = (placement.angle + degrees).rem_euclid(360.0) % 360.0;
+        }
+        self.place("app.editor.did.turn", Merge::Turn, now);
+    }
+
+    fn insert_in_the_middle(&mut self) {
+        let page = self.view.current_page();
+        let at = self.middle_in_sight(page);
+        match self.tool {
+            Tool::Text => {
+                let width = self.page_size(page).width.min(250.0);
+                let start = at - Point::new(width / 2.0, 0.0);
+                self.write_new(page, start, Some(width));
+            }
+            Tool::Signature => self.place_signature(page, at),
+            Tool::Highlight => {
+                let size = self.page_size(page);
+                let half = Point::new(
+                    60.0_f64.min(size.width / 3.0),
+                    8.0_f64.min(size.height / 3.0),
+                );
+                let place = Rect::around([at - half, at + half]).unwrap_or_default();
+                let color = self.styles.highlight;
+                let made = Object::highlight(super::acting::UNBORN, page, &[place.into()], color);
+                if let Ok(mut made) = made {
+                    made.opacity = self.styles.highlight_opacity;
+                    self.add_made(page, made);
+                }
+            }
+            _ => {
+                if let Some(made) = self.made_at(page, at) {
+                    self.add_made(page, made);
+                }
+            }
+        }
+    }
+
+    /// The middle of the part of a page that is in sight.
+    pub(super) fn middle_in_sight(&self, page: pdfapp_page::PageKey) -> Point {
+        let place = self.view.place(page);
+        let screen = self.view.screen();
+        let along = |start: f64, end: f64, screen: f64| {
+            let (start, end) = (start.max(0.0), end.min(screen));
+            if start < end {
+                (start + end) / 2.0
+            } else {
+                start
+            }
+        };
+        let middle = Point::new(
+            along(place.left, place.right, screen.width),
+            along(place.top, place.bottom, screen.height),
+        );
+        self.view.to_page(page, middle)
+    }
+
+    pub(super) fn place_signature(&mut self, page: pdfapp_page::PageKey, at: Point) {
+        let Some(signature) = self.signature.clone() else {
+            self.events.push(Event::MakeSignature);
+            return;
+        };
+        self.add_clip(&signature, page, Some(at), "app.editor.did.sign");
+        self.tool = Tool::Select;
+    }
+}

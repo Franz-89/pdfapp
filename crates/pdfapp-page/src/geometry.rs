@@ -21,11 +21,11 @@ impl Point {
         self.x.is_finite() && self.y.is_finite()
     }
 
-    pub(crate) fn length(self) -> f64 {
+    pub fn length(self) -> f64 {
         self.x.hypot(self.y)
     }
 
-    pub(crate) fn dot(self, other: Point) -> f64 {
+    pub fn dot(self, other: Point) -> f64 {
         self.x * other.x + self.y * other.y
     }
 

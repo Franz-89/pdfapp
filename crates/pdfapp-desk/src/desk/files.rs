@@ -10,6 +10,7 @@ use pdfapp_core::{Accepts, ToolSpec};
 
 use super::{Desk, Stage};
 use crate::changes::{Changes, DeskEvent};
+use crate::editor::Command;
 use crate::item::{FileId, Item};
 use crate::pages::{PageChooser, PageId, move_together, shifted};
 use crate::scan::{Found, files_in, only_files};
@@ -48,6 +49,7 @@ enum Place {
 
 /// The pages on screen have their own undo: it never reaches the files under them.
 enum Undoes {
+    Editor,
     Pages,
     Choice,
     Files,
@@ -137,6 +139,9 @@ impl Desk {
             .into_iter()
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .collect();
+        if self.is_editing() && self.editor().is_some() {
+            return self.add_to_editor(paths);
+        }
         self.adding.push_back(Adding {
             paths,
             has_only_files,
@@ -411,7 +416,9 @@ impl Desk {
 
     /// What undo is about now.
     fn undoes(&self) -> Undoes {
-        if self.stage == Stage::Options && self.page_editor().is_some() {
+        if self.editor().is_some() {
+            Undoes::Editor
+        } else if self.stage == Stage::Options && self.page_editor().is_some() {
             Undoes::Pages
         } else if self.stage == Stage::Options && self.page_chooser().is_some() {
             Undoes::Choice
@@ -425,6 +432,7 @@ impl Desk {
     /// The name of what undo would take back, when there is something.
     pub fn undo_name(&self) -> Option<String> {
         let name = match self.undoes() {
+            Undoes::Editor => self.editor()?.undo_key(),
             Undoes::Pages => self.page_editor()?.undo_name(),
             Undoes::Choice => self.page_chooser()?.undo_name(),
             Undoes::Files => self.undo.undo_name(),
@@ -435,6 +443,7 @@ impl Desk {
 
     pub fn redo_name(&self) -> Option<String> {
         let name = match self.undoes() {
+            Undoes::Editor => self.editor()?.redo_key(),
             Undoes::Pages => self.page_editor()?.redo_name(),
             Undoes::Choice => self.page_chooser()?.redo_name(),
             Undoes::Files => self.undo.redo_name(),
@@ -444,9 +453,10 @@ impl Desk {
     }
 
     /// Takes back the last change of what is on screen: to the pages of a document being put
-    /// together, to the pages chosen for a tool, or to the files.
+    /// together, to those of the document in the editor, to the pages chosen for a tool, or to the files.
     pub fn undo(&mut self) {
         match self.undoes() {
+            Undoes::Editor => drop(self.edit(|editor| editor.run(Command::Undo))),
             Undoes::Pages => self.edit_pages(|editor| editor.undo()),
             Undoes::Choice => self.change_choice(PageChooser::undo),
             Undoes::Files => {
@@ -459,6 +469,7 @@ impl Desk {
 
     pub fn redo(&mut self) {
         match self.undoes() {
+            Undoes::Editor => drop(self.edit(|editor| editor.run(Command::Redo))),
             Undoes::Pages => self.edit_pages(|editor| editor.redo()),
             Undoes::Choice => self.change_choice(PageChooser::redo),
             Undoes::Files => {

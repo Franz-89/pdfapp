@@ -4,6 +4,8 @@ mod background;
 mod bench;
 mod changed;
 mod choice;
+mod editor;
+mod editor_random;
 mod files;
 mod job;
 mod pages;

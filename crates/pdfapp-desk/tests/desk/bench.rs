@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use pdfapp_core::{
-    Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, PageSize,
-    PdfError, Secret, ToolId, texts,
+    Area, Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Layer,
+    PageBoxes, PageLayers, PageSize, PageText, PdfError, Query, Secret, ToolId, texts,
 };
 use pdfapp_desk::{
     AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
@@ -42,6 +42,16 @@ pub struct Says {
     pub inspected: usize,
     /// The names and the pages drawn.
     pub drawn: Vec<(String, u32)>,
+    /// The pieces of pages drawn for the editor, and those given up before.
+    pub areas: Vec<Area>,
+    pub given_up: usize,
+    /// The pages that cannot be drawn for the editor.
+    pub dead_pages: HashSet<u32>,
+    pub layers: HashMap<u32, PageLayers>,
+    pub texts: HashMap<u32, PageText>,
+    pub boxes: Vec<PageBoxes>,
+    /// Another program has changed the file.
+    pub is_changed: bool,
 }
 
 pub fn document(pages: usize) -> DocInfo {
@@ -152,6 +162,73 @@ impl Service for FakeService {
             width: max_px,
             height: 1,
             rgba: vec![255; max_px as usize * 4],
+        })
+    }
+
+    /// Each layer has its colour, and no piece is plain.
+    fn render_area(
+        &self,
+        _: &InputFile,
+        area: Area,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        area.check()?;
+        let mut says = self.says();
+        if query.is_cancelled() {
+            says.given_up += 1;
+            return Ok(None);
+        }
+        if says.is_changed {
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
+        if says.dead_pages.contains(&area.page) {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
+        says.areas.push(area);
+        let shade = match area.layer {
+            Layer::Page => 200,
+            Layer::Multiply => 100,
+            Layer::Above => 50,
+        };
+        let mut rgba = vec![shade; (area.width * area.height * 4) as usize];
+        rgba[0] = 1;
+        Ok(Some(Bitmap {
+            width: area.width,
+            height: area.height,
+            rgba,
+        }))
+    }
+
+    fn page_layers(&self, _: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        let nothing = PageLayers {
+            multiply: false,
+            above: false,
+            exact: true,
+        };
+        Ok(self.says().layers.get(&page).copied().unwrap_or(nothing))
+    }
+
+    fn text_lines(&self, _: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        let nothing = PageText {
+            lines: Vec::new(),
+            complete: true,
+        };
+        Ok(self.says().texts.get(&page).cloned().unwrap_or(nothing))
+    }
+
+    fn boxes_above(&self, _: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+        Ok(self.says().boxes.clone())
+    }
+
+    fn picture(&self, file: &InputFile, max_px: u32) -> Result<Bitmap, PdfError> {
+        if self.says().broken.contains(&name(&file.path)) {
+            return Err(PdfError::new(ErrorCode::DamagedImage, ""));
+        }
+        let side = max_px.min(400);
+        Ok(Bitmap {
+            width: side,
+            height: side / 2,
+            rgba: vec![9; (side * (side / 2) * 4) as usize],
         })
     }
 

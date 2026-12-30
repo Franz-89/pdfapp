@@ -64,6 +64,11 @@ impl Desk {
         if let Some(max) = tool.max_files.filter(|&max| self.files.len() > max) {
             return Some(self.text("error.too-many-files", &[&max.to_string()]));
         }
+        if self.is_editing()
+            && let Some(missing) = self.edits_missing()
+        {
+            return Some(missing);
+        }
         // An option filled in badly says it by itself, beside its field.
         let empty = || {
             let option = self.form.as_ref()?.missing()?;
@@ -106,6 +111,7 @@ impl Desk {
         let has_pages = self.page_editor().is_some();
         self.stage == Stage::Options
             && (has_pages || !self.tool.is_some_and(takes_pages))
+            && (self.editor.is_some() || !self.is_editing())
             && self.form.as_ref().is_some_and(is_ready)
             && !self.is_checking()
             && !self.is_adding()

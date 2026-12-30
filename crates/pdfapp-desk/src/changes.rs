@@ -29,6 +29,9 @@ impl Changes {
     pub const PREVIEWS: Changes = Changes(1 << 7);
     /// Where the results go, also when another window chose it.
     pub const DESTINATION: Changes = Changes(1 << 8);
+    /// Something in the editor of the pages: ask for a new [`Frame`](crate::editor::Frame), and look
+    /// at [`Editor::take_events`](crate::editor::Editor::take_events).
+    pub const EDITOR: Changes = Changes(1 << 9);
 
     pub fn contains(self, all: Changes) -> bool {
         self.0 & all.0 == all.0

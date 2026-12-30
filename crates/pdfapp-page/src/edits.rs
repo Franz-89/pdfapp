@@ -506,7 +506,7 @@ impl Object {
 
 impl Content {
     /// Its part of [`MAX_CONTENT`].
-    fn amount(&self) -> usize {
+    pub fn amount(&self) -> usize {
         let points = |strokes: &[Vec<Point>]| strokes.iter().map(Vec::len).sum();
         match self {
             Content::Text(text) => text.text.len(),

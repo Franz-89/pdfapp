@@ -7,6 +7,7 @@
 //! - `passwords`: asking for them and trying them;
 //! - `arranging`: the single pages, for the tools that work on them;
 //! - `inserting`: other files among the pages of a document;
+//! - `editing`: the document in the editor of the pages;
 //! - `job`: starting, stopping, results;
 //! - `advice`: what is missing and what to know before starting;
 //! - `cells`: the files and the pages as an interface shows them.
@@ -14,6 +15,7 @@
 mod advice;
 mod arranging;
 mod cells;
+mod editing;
 mod files;
 mod inserting;
 mod job;
@@ -35,6 +37,7 @@ pub use stages::Stage;
 use crate::background::{Background, Outbox, Urgency, Wake};
 use crate::catalogue::Kinds;
 use crate::changes::{Changes, DeskEvent};
+use crate::editor::{Clip, Editor, Styles};
 use crate::history::History;
 use crate::item::{FileId, Item, Opened, Stamp, guarded};
 use crate::options::OptionsForm;
@@ -123,6 +126,20 @@ pub struct Desk {
     destination_looked_at: Option<u64>,
 
     previews: Previews,
+
+    /// The app has where to show it.
+    offers_editor: bool,
+    editor: Option<Editor>,
+    next_editor: u64,
+    /// The colours and the signature of the document edited last, for the next one.
+    styles: Styles,
+    signature: Option<Clip>,
+    has_looked_for_signature: bool,
+    /// The editor and the changes that the job is saving.
+    saving: Option<(u64, u64)>,
+    could_save: bool,
+    /// The person goes on with the document as it is now on the disk.
+    accepts_new: bool,
 }
 
 impl Desk {
@@ -202,6 +219,15 @@ impl Desk {
             is_destination_missing: false,
             destination_looked_at: None,
             previews: Previews::default(),
+            offers_editor: false,
+            editor: None,
+            next_editor: 0,
+            styles: Styles::default(),
+            signature: None,
+            has_looked_for_signature: false,
+            saving: None,
+            could_save: false,
+            accepts_new: false,
         };
         desk.look_at_destination();
         desk
@@ -223,6 +249,7 @@ impl Desk {
             self.forget_strangers();
         }
         self.draw_previews();
+        self.follow_editor();
     }
 
     /// What changed since the last call, to draw only that. To look at after [`pump`](Self::pump)
@@ -248,6 +275,7 @@ impl Desk {
         }
         let on_pages = Changes::STAGE | Changes::FILES | Changes::DETAILS | Changes::OPTIONS;
         if changes.intersects(on_pages) {
+            self.update_editor();
             self.update_pages();
         }
         // A question about something the person has left behind goes away.
@@ -515,6 +543,7 @@ impl Drop for Desk {
     /// in progress is stopped; see [`close`](Desk::close) to wait for it.
     fn drop(&mut self) {
         self.outbox.close();
+        self.close_editor();
         if let Some(job) = &self.job {
             job.stop();
         }

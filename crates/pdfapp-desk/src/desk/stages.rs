@@ -60,8 +60,10 @@ impl Desk {
     /// The tools that take all the files on the desk and match the search: in their groups, or,
     /// while searching, in one list without a title, the best first.
     pub fn offered_tools(&self) -> Vec<ToolGroup> {
-        let offered: Vec<&ToolSpec> = tools()
-            .iter()
+        let editor = (self.offers_editor && self.files.len() < 2).then(|| ToolId::Edit.spec());
+        let offered: Vec<&ToolSpec> = editor
+            .into_iter()
+            .chain(tools())
             .filter(|tool| self.files.iter().all(|&id| self.is_taken_by(tool, id)))
             .filter(|tool| matches(view(self.lang, tool.id), &self.search))
             .collect();
@@ -78,6 +80,11 @@ impl Desk {
     pub fn choose(&mut self, tool: ToolId) {
         let is_open = self.stage == Stage::Options && self.tool.is_some_and(|now| now.id == tool);
         if self.stage == Stage::Running || is_open {
+            return;
+        }
+        if tool == ToolId::Edit && self.files.len() > 1 {
+            let message = self.text("app.editor.one-file", &[]);
+            self.events.push(DeskEvent::Skipped { message });
             return;
         }
         let is_taken = |id: &FileId| self.is_taken_by(tool.spec(), *id);
