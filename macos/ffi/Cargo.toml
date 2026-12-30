@@ -25,6 +25,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 pdfapp-core = { path = "../../crates/pdfapp-core" }
 pdfapp-desk = { path = "../../crates/pdfapp-desk" }
+pdfapp-page = { path = "../../crates/pdfapp-page" }
 thiserror = "2"
 uniffi = "=0.33.0"
 

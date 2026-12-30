@@ -171,8 +171,8 @@ final class DoublePressTests: DeskTestCase {
         }
         let list = try XCTUnwrap(table(window.contentView!))
         window.makeFirstResponder(list)
-        // Rotate, after the title of the group and four tools: it can start with one file.
-        list.selectRowIndexes([5], byExtendingSelection: false)
+        // Rotate, after the title of the group and five tools: it can start with one file.
+        list.selectRowIndexes([6], byExtendingSelection: false)
         try press("\r")
         XCTAssertEqual(workspace.desk.tool()?.id, "rotate")
         wait(0.05)

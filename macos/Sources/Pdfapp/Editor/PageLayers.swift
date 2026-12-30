@@ -1,0 +1,316 @@
+import AppKit
+import PdfappCore
+
+/// The sheets on screen. Each is a grid of squares, painted once and then moved by the graphics card: scrolling
+/// paints only the squares that come in sight, and a change only those where something is different.
+@MainActor
+final class PageLayers {
+    /// As large as the pieces that the engine draws, on the same grid.
+    static let side = 512
+
+    let layer = CALayer()
+    private let painter: Painter
+    private var sheets: [UInt32: Sheet] = [:]
+    private let surfaces = Surface.Pool()
+    /// How many squares were painted by the last `show`.
+    private(set) var painted = 0
+
+    init(_ painter: Painter) {
+        self.painter = painter
+        layer.anchorPoint = .zero
+    }
+
+    /// Shows the pages of a frame. While the person is zooming, `isStretching`, what is already painted is made
+    /// larger or smaller as it is, unless it would be too rough.
+    func show(_ frame: EditorFrame, screen: CGSize, pixels: CGFloat, isStretching: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let there = Set(frame.pages.map(\.page))
+        for (page, sheet) in sheets where !there.contains(page) {
+            sheet.leave(surfaces)
+            sheets[page] = nil
+        }
+        var work: [Work] = []
+        for page in frame.pages {
+            let sheet = sheets[page.page] ?? Sheet(in: layer)
+            sheets[page.page] = sheet
+            work += sheet.show(
+                page, screen: CGRect(origin: .zero, size: screen), pixels: pixels, painter: painter, surfaces: surfaces,
+                isStretching: isStretching && !frame.isDragging)
+        }
+        painted = work.count
+        for one in work where !one.isPlain { one.surface = surfaces.take(width: Int(one.place.width), height: Int(one.place.height)) }
+        // The squares do not depend on each other.
+        if work.count > 1 {
+            DispatchQueue.concurrentPerform(iterations: work.count) { work[$0].paint() }
+        } else {
+            work.first?.paint()
+        }
+        for one in work { surfaces.leave(one.square.show(one)) }
+    }
+
+    func clear() {
+        sheets.values.forEach { $0.leave(surfaces) }
+        sheets = [:]
+        surfaces.clear()
+    }
+
+    /// What is painted of a page, for the tests: its size in pixels, and each square with the place that its layer has
+    /// on the page, in parts of it.
+    func squares(of page: UInt32) -> (size: CGSize, squares: [(place: CGRect, color: CGColor, picture: CGImage?)])? {
+        guard let sheet = sheets[page] else { return nil }
+        let whole = sheet.layer.bounds.size
+        let squares = sheet.squares.values.map { square in
+            let there = square.layer.convert(square.layer.bounds, to: sheet.layer)
+            let place = there.applying(CGAffineTransform(scaleX: 1 / whole.width, y: 1 / whole.height))
+            return (place, square.color, square.surface?.image)
+        }
+        return (sheet.size, squares)
+    }
+}
+
+/// Something to paint on a page, in pixels of the page. Those with the same number look the same.
+private struct Stroke {
+    enum Number: Equatable {
+        case piece(UInt64, from: CGRect, to: [Int], multiplies: Bool)
+        case object(UInt64, CGPoint)
+        case shape([CGPoint], CGColor)
+        case letters(String, CGColor, CGAffineTransform, CGFloat)
+    }
+
+    enum What {
+        case piece(PaintedPicture, from: CGRect, to: CGRect, multiplies: Bool)
+        case object(PaintedLook, CGAffineTransform)
+        case shape(CGPath, CGColor)
+        case letters(CTLine, CGAffineTransform)
+    }
+
+    let number: Number
+    let what: What
+    let bounds: CGRect
+
+    /// The whole square of this colour, when it is only that.
+    func plain(over place: CGRect) -> CGColor? {
+        guard case .piece(.plain(let color), _, let to, false) = what, to.contains(place), color.alpha == 1 else { return nil }
+        return color
+    }
+
+    func paint(in context: CGContext) {
+        switch what {
+        case .piece(let picture, let from, let to, let multiplies):
+            picture.paint(from: from, to: to, multiplies: multiplies, in: context)
+        case .object(let look, let place):
+            context.saveGState()
+            context.concatenate(place)
+            look.paint(in: context)
+            context.restoreGState()
+        case .shape(let path, let color):
+            context.setFillColor(color)
+            context.addPath(path)
+            context.fillPath()
+        case .letters(let line, let place):
+            context.saveGState()
+            context.concatenate(place)
+            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            context.textPosition = .zero
+            CTLineDraw(line, context)
+            context.restoreGState()
+        }
+    }
+}
+
+/// A square to paint, on any thread.
+private final class Work: @unchecked Sendable {
+    let square: Square
+    let place: CGRect
+    let strokes: [Stroke]
+    /// What it is painted on, when it is not all of one colour.
+    var surface: Surface?
+    let color: CGColor?
+    var isPlain: Bool { color != nil }
+
+    init(_ square: Square, place: CGRect, strokes: [Stroke]) {
+        self.square = square
+        self.place = place
+        self.strokes = strokes
+        color = strokes.isEmpty ? .white : strokes.count == 1 ? strokes[0].plain(over: place) : nil
+    }
+
+    func paint() {
+        surface?.paint { context in
+            context.setFillColor(.white)
+            context.fill(CGRect(origin: .zero, size: place.size))
+            // From here a unit is a pixel of the page and y goes down.
+            context.translateBy(x: 0, y: place.height)
+            context.scaleBy(x: 1, y: -1)
+            context.translateBy(x: -place.minX, y: -place.minY)
+            strokes.forEach { $0.paint(in: context) }
+        }
+    }
+}
+
+private final class Square {
+    let layer = CALayer()
+    var numbers: [Stroke.Number]?
+    private(set) var surface: Surface?
+    private(set) var color = CGColor.white
+
+    init() {
+        layer.anchorPoint = .zero
+        layer.isOpaque = true
+        layer.contentsGravity = .resize
+    }
+
+    /// Gives back what it showed before.
+    func show(_ work: Work) -> Surface? {
+        let before = surface
+        surface = work.surface
+        color = work.color ?? .white
+        layer.contents = surface?.contents
+        layer.backgroundColor = color
+        return before
+    }
+}
+
+@MainActor
+private final class Sheet {
+    struct Place: Hashable {
+        let column: Int
+        let row: Int
+    }
+
+    let layer = CALayer()
+    /// The squares, in points of the window at the zoom at which they were painted.
+    private let grid = CALayer()
+    private(set) var squares: [Place: Square] = [:]
+    /// Of the page, in the pixels in which it is painted.
+    private(set) var size = CGSize.zero
+
+    init(in parent: CALayer) {
+        layer.anchorPoint = .zero
+        layer.masksToBounds = true
+        layer.backgroundColor = .white
+        grid.anchorPoint = .zero
+        layer.addSublayer(grid)
+        parent.addSublayer(layer)
+    }
+
+    func leave(_ surfaces: Surface.Pool) {
+        layer.removeFromSuperlayer()
+        squares.values.forEach { surfaces.leave($0.surface) }
+        squares = [:]
+    }
+
+    func place(of square: Place) -> CGRect {
+        let side = CGFloat(PageLayers.side)
+        let (x, y) = (CGFloat(square.column) * side, CGFloat(square.row) * side)
+        return CGRect(x: x, y: y, width: min(side, size.width - x), height: min(side, size.height - y))
+    }
+
+    func show(
+        _ page: EditorPage, screen: CGRect, pixels: CGFloat, painter: Painter, surfaces: Surface.Pool, isStretching: Bool
+    ) -> [Work] {
+        let place = page.place.cgRect
+        let exact = CGSize(width: (place.width * pixels).rounded(), height: (place.height * pixels).rounded())
+        let ratio = exact.width / max(size.width, 1)
+        let isKept = isStretching && size != .zero && (0.5...3).contains(ratio)
+        // Under the fingers a rougher picture is enough: it has to be there at the next frame.
+        let part = isStretching && size != .zero ? 0.6 : 1
+        let now = CGSize(width: max(1, (exact.width * part).rounded()), height: max(1, (exact.height * part).rounded()))
+        if !isKept, now != size {
+            for square in squares.values {
+                square.layer.removeFromSuperlayer()
+                surfaces.leave(square.surface)
+            }
+            squares = [:]
+            size = now
+        }
+        layer.position = place.origin
+        layer.bounds = CGRect(origin: .zero, size: place.size)
+        let scale = CGPoint(x: size.width / place.width, y: size.height / place.height)
+        grid.transform = CATransform3DMakeScale(pixels / scale.x, pixels / scale.y, 1)
+
+        // The squares in sight.
+        let seen = place.intersection(screen).offsetBy(dx: -place.minX, dy: -place.minY)
+        guard !seen.isEmpty else { return [] }
+        let side = CGFloat(PageLayers.side)
+        let last = Place(column: Int((size.width - 1) / side), row: Int((size.height - 1) / side))
+        func range(_ from: CGFloat, _ to: CGFloat, _ last: Int) -> ClosedRange<Int> {
+            let first = min(max(Int(from / side), 0), last)
+            return first...min(max(Int((to - 0.01) / side), first), last)
+        }
+        let columns = range(seen.minX * scale.x, seen.maxX * scale.x, last.column)
+        let rows = range(seen.minY * scale.y, seen.maxY * scale.y, last.row)
+        // Those just out of sight stay: a hand that scrolls goes back and forth.
+        for (place, square) in squares
+        where place.column < columns.lowerBound - 1 || place.column > columns.upperBound + 1
+            || place.row < rows.lowerBound - 1 || place.row > rows.upperBound + 1
+        {
+            square.layer.removeFromSuperlayer()
+            surfaces.leave(square.surface)
+            squares[place] = nil
+        }
+
+        let strokes = strokes(of: page, scale: scale, painter: painter)
+        var work: [Work] = []
+        for row in rows {
+            for column in columns {
+                let key = Place(column: column, row: row)
+                if isKept, squares[key] != nil { continue }
+                let place = self.place(of: key)
+                let here = strokes.filter { $0.bounds.intersects(place) }
+                let square = squares[key] ?? Square()
+                let numbers = here.map(\.number)
+                guard square.numbers != numbers else { continue }
+                square.numbers = numbers
+                if squares[key] == nil {
+                    squares[key] = square
+                    grid.addSublayer(square.layer)
+                    square.layer.position = CGPoint(x: place.minX / pixels, y: place.minY / pixels)
+                    square.layer.bounds = CGRect(x: 0, y: 0, width: place.width / pixels, height: place.height / pixels)
+                }
+                work.append(Work(square, place: place, strokes: here))
+            }
+        }
+        return work
+    }
+
+    private func strokes(of page: EditorPage, scale: CGPoint, painter: Painter) -> [Stroke] {
+        let toWindow = page.toWindow.cgAffine
+        // From the window to the pixels of the page.
+        let local = CGAffineTransform(translationX: -CGFloat(page.place.left), y: -CGFloat(page.place.top))
+            .concatenating(CGAffineTransform(scaleX: scale.x, y: scale.y))
+        let toPixels = CGAffineTransform(
+            scaleX: toWindow.a * scale.x, y: toWindow.d * scale.y)
+        return page.marks.compactMap { mark in
+            switch mark {
+            case .piece(let id, let from, let to, let multiplies):
+                guard let picture = painter.picture(id) else { return nil }
+                let to = to.cgRect.applying(local).onPixels
+                let sides = [to.minX, to.minY, to.maxX, to.maxY].map { Int(($0 * 16).rounded()) }
+                return Stroke(
+                    number: .piece(id, from: from.cgRect, to: sides, multiplies: multiplies),
+                    what: .piece(picture, from: from.cgRect, to: to, multiplies: multiplies), bounds: to)
+            case .object(_, let id, let by):
+                guard let look = painter.look(id), !look.bounds.isNull else { return nil }
+                let place = CGAffineTransform(translationX: by.x, y: by.y).concatenating(toPixels)
+                return Stroke(
+                    number: .object(id, by.cgPoint), what: .object(look, place),
+                    bounds: look.bounds.applying(place).insetBy(dx: -2, dy: -2))
+            // Writing, which has its own look, is drawn by who shows the caret.
+            case .selectedText, .letters, .underline, .caret: return nil
+            }
+        }
+    }
+}
+
+extension CGRect {
+    /// A side that is on a pixel but for the rounding is exactly there.
+    fileprivate var onPixels: CGRect {
+        func near(_ x: CGFloat) -> CGFloat { abs(x - x.rounded()) < 1e-3 ? x.rounded() : x }
+        let (left, top) = (near(minX), near(minY))
+        return CGRect(x: left, y: top, width: near(maxX) - left, height: near(maxY) - top)
+    }
+}

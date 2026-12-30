@@ -5,10 +5,11 @@
     /// Brings a window to a certain state from the command line, without clicking and out of sight: see `Unseen`. Only
     /// in debug builds. `picture=path.png` writes what the window shows. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
-    /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
+    /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `exit` (at once), `press=title` (a button of the
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
     /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `open=path` (as from Finder),
-    /// `windows` (prints them), `cli=folder` (the
+    /// `use=rectangle` (a tool of the editor), `drag=1:100,100-300,200` and `click=1:100,100` (page, points of it),
+    /// `command=duplicate`, `panel` (shows or hides it), `tell=key` (a passing message), `windows` (prints them), `cli=folder` (the
     /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
     enum Rehearsal {
@@ -51,6 +52,7 @@
             case "quit":
                 // As an event would, and not from a block of the main queue: the queue would wait for its end.
                 NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            case "exit": exit(0)
             case "close": controller.window?.performClose(nil)
             case "type":
                 func field(_ view: NSView) -> SecretField? {
@@ -78,6 +80,11 @@
                 controller.rehearsedGrid.rehearseDrag(numbers[0] - 1, numbers[1] - 1, to: numbers[2] - 1)
             case "scroll": controller.rehearsedGrid.rehearseScroll(to: (Int(value) ?? 1) - 1)
             case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
+            case "use": use(value, in: controller)
+            case "drag", "click": drag(value, isClick: parts[0] == "click", in: controller.editor.canvas)
+            case "command": command(value, in: controller.editor.canvas)
+            case "tell": controller.editor.tell(text(value))
+            case "panel": (controller.window?.contentViewController as? NSSplitViewController)?.toggleInspector(nil)
             case "undo": controller.window?.undoManager?.undo()
             case "remove": workspace.act { $0.remove(ids: Array($0.shown().prefix(1))) }
             case "licenses": (NSApp.delegate as? AppDelegate)?.showLicenses(nil)
@@ -119,6 +126,34 @@
             }
         }
 
+        private static func use(_ name: String, in controller: MainWindowController) {
+            guard let tool = EditorToolbar.symbols.keys.first(where: { "\($0)" == name }) else { return print("no tool \(name)") }
+            controller.editorBar.choose(tool)
+        }
+
+        private static func command(_ name: String, in canvas: CanvasView) {
+            let commands: [String: EditorCommand] = [
+                "duplicate": .duplicate, "delete": .delete, "all": .selectAll, "in": .zoomIn, "out": .zoomOut,
+                "actual": .actualSize, "page": .fitPage, "width": .fitWidth, "right": .turn(degrees: 90), "turn": .turn(degrees: 20),
+                "escape": .escape, "large": .zoom(zoom: 4),
+            ]
+            if let command = commands[name] { canvas.run(command) } else { print("no command \(name)") }
+        }
+
+        /// `1:100,100-300,200` is on the first page, in its points.
+        private static func drag(_ value: String, isClick: Bool, in canvas: CanvasView) {
+            let numbers = value.split { ":,-".contains($0) }.compactMap { Double($0) }
+            guard let page = canvas.frameShown?.pages.first(where: { Double($0.page) + 1 == numbers[0] }) else { return print("no page") }
+            let toWindow = page.toWindow.cgAffine
+            let ends = (isClick ? [1, 1] : [1, 3]).map {
+                EditorPoint(CGPoint(x: numbers[$0], y: numbers[$0 + 1]).applying(toWindow))
+            }
+            let held = EditorHeld(shift: false, primary: false, alt: false)
+            canvas.workspace.edit { $0.press(at: ends[0], held: held, clicks: 1) }
+            if !isClick { canvas.workspace.edit { $0.moved(at: ends[1], held: held) } }
+            canvas.workspace.edit { $0.release(at: ends[1], held: held) }
+        }
+
         /// Writes what the window shows, with its sheet beside it as `name-sheet.png`. The program that takes pictures of
         /// the screen does not see a window that is out of sight.
         private static func picture(_ path: String, of window: NSWindow?) {
@@ -136,7 +171,13 @@
                     // Only this window, without its shadow, in all its pixels.
                     take(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue()
                 }
-                guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                // The system has none of an alert that nobody has seen: it draws itself, without its background.
+                let itself = window.contentView.flatMap { view -> NSBitmapImageRep? in
+                    let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                    picture.map { view.cacheDisplay(in: view.bounds, to: $0) }
+                    return picture
+                }
+                guard let data = (image.map(NSBitmapImageRep.init) ?? itself)?.representation(using: .png, properties: [:])
                 else { print("no picture of \(name)"); continue }
                 try? data.write(to: URL(fileURLWithPath: name))
             }

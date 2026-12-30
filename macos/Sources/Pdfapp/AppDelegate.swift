@@ -63,19 +63,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// With jobs in progress it asks once, and quits when all of them have removed their temporary files.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windows.forEach { $0.workspace.confirmTyped() }
         let busy = windows.filter { $0.workspace.desk.mustAskToClose() }
-        guard let first = busy.first else { return .terminateNow }
-        first.askToStop { isStopping in
+        guard let first = busy.first else { return leaveEdits(sender) ? .terminateLater : .terminateNow }
+        first.askToStop { [weak self] isStopping in
             guard isStopping else { return sender.reply(toApplicationShouldTerminate: false) }
             var left = busy.count
             for window in busy {
                 window.workspace.stop {
                     left -= 1
-                    if left == 0 { sender.reply(toApplicationShouldTerminate: true) }
+                    if left == 0, self?.leaveEdits(sender) != true { sender.reply(toApplicationShouldTerminate: true) }
                 }
             }
         }
         return .terminateLater
+    }
+
+    /// Asks about what was added and not saved, one window after the other: the first that stays open stops it. False
+    /// when there is nothing to ask.
+    private func leaveEdits(_ sender: NSApplication) -> Bool {
+        guard let next = windows.first(where: { $0.workspace.desk.hasUnsavedEdits() }) else { return false }
+        next.window?.makeKeyAndOrderFront(nil)
+        next.workspace.stop { [weak self] in
+            next.window?.close()
+            if self?.leaveEdits(sender) != true { sender.reply(toApplicationShouldTerminate: true) }
+        } stayed: {
+            sender.reply(toApplicationShouldTerminate: false)
+        }
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
