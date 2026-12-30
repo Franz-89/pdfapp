@@ -1,6 +1,6 @@
 //! The large pages: their pictures, what was added to them, and the signs over them.
 
-use pdfapp_desk::editor::{Mark, Over, Piece};
+use pdfapp_desk::editor::{Letters, Mark, Over, Piece};
 use pdfapp_page::{Blend, Handle, Matrix, Paint, Point as At, Quad};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BLEND_MODE_MULTIPLY, D2D1_COLOR_F,
@@ -9,15 +9,21 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
-    D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    ID2D1Bitmap, ID2D1DeviceContext6, ID2D1RenderTarget,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, ID2D1Bitmap, ID2D1DeviceContext6,
+    ID2D1RenderTarget,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::core::{Interface, Result};
+use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, GetSysColor};
+use windows::core::{Interface, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::canvas::Canvas;
-use super::drawings::Part;
+use super::drawings::{Part, shape};
 use super::{color, edges};
 use crate::ui::board::{Images, from_page};
 use crate::ui::palette::rgb;
@@ -74,6 +80,13 @@ fn paint_color(paint: Paint) -> D2D1_COLOR_F {
         a: paint.opacity,
         ..color(Color { red, green, blue })
     }
+}
+
+/// Of the texts that are selected, in the settings of Windows.
+fn system_highlight() -> Color {
+    // SAFETY: only reads.
+    let [red, green, blue, _] = unsafe { GetSysColor(COLOR_HIGHLIGHT) }.to_le_bytes();
+    Color { red, green, blue }
 }
 
 /// What a rectangle of a page covers in the window.
@@ -165,11 +178,94 @@ impl Canvas<'_> {
                 let parts = painter.drawings.of(&painter.factory, look)?;
                 self.parts(&parts, &seen.images, to_window)
             }
-            // They are of a text being written, which cannot be done in this window yet.
-            Mark::SelectedText(_) | Mark::Letters(_) | Mark::Underline(_) | Mark::Caret { .. } => {
+            Mark::SelectedText(quads) => {
+                // Behind the letters, which keep their colour: as strong as in the other programs it
+                // would hide them.
+                self.with_opacity(0.4, |canvas| {
+                    let color = system_highlight();
+                    quads
+                        .iter()
+                        .for_each(|quad| canvas.fill_quad(quad, corner, color));
+                });
+                Ok(())
+            }
+            Mark::Letters(letters) => self.letters(letters, corner),
+            Mark::Underline(lines) => {
+                for (from, to) in lines {
+                    self.stroke(*from, *to, corner, seen.ink);
+                }
+                Ok(())
+            }
+            Mark::Caret { from, to } => {
+                if self.scene.is_caret_seen {
+                    self.stroke(*from, *to, corner, seen.ink);
+                }
                 Ok(())
             }
         }
+    }
+
+    fn fill_quad(&self, quad: &Quad, corner: (f32, f32), with: Color) {
+        let Quad([a, b, c, d]) = *quad;
+        let path = pdfapp_page::Path::polygon([a, b, c, d]);
+        let to_window = shifted(Matrix::IDENTITY, corner);
+        let Ok(shape) = shape(&self.painter.factory, [(&path, to_window)]) else {
+            return;
+        };
+        // SAFETY: calls to Direct2D while drawing.
+        unsafe {
+            self.brush.SetColor(&color(with));
+            self.target.FillGeometry(&shape, &self.brush, None);
+        }
+    }
+
+    /// Letters that the fonts of the documents do not have, while an input method is composing them:
+    /// with those of Windows, on the line of the others and no wider than their room.
+    fn letters(&mut self, letters: &Letters, corner: (f32, f32)) -> Result<()> {
+        let units: Vec<u16> = letters.text.encode_utf16().collect();
+        let painter = &*self.painter;
+        // SAFETY: calls to DirectWrite with valid arguments, and to Direct2D while drawing.
+        unsafe {
+            let format = painter.texts.CreateTextFormat(
+                painter.fonts.field(),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                letters.size as f32,
+                w!(""),
+            )?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let layout = painter
+                .texts
+                .CreateTextLayout(&units, &format, 100_000.0, 100_000.0)?;
+            let mut lines = [DWRITE_LINE_METRICS::default()];
+            let mut count = 0;
+            layout.GetLineMetrics(Some(&mut lines), &mut count)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            let wide = f64::from(metrics.widthIncludingTrailingWhitespace);
+            let narrower = if wide > letters.width && wide > 0.0 {
+                letters.width / wide
+            } else {
+                1.0
+            };
+            let to_window = shifted(letters.to_window, corner).after(narrower, 1.0, letters.at);
+            let pdfapp_page::Color(red, green, blue) = letters.color;
+            self.with(to_window, |canvas| {
+                canvas.brush.SetColor(&color(Color { red, green, blue }));
+                canvas.target.DrawTextLayout(
+                    Vector2 {
+                        X: 0.0,
+                        Y: -lines[0].baseline,
+                    },
+                    &layout,
+                    &canvas.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+            });
+        }
+        Ok(())
     }
 
     /// A part of the picture of a page. One that cannot be copied leaves a white sheet; a lost

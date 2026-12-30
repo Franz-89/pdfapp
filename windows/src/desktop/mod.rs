@@ -7,6 +7,7 @@
 mod automation;
 mod board;
 mod choose;
+mod clipboard;
 mod drawing;
 mod drop;
 mod first_page;
@@ -29,6 +30,7 @@ mod told;
 mod touch;
 #[cfg(debug_assertions)]
 mod trace;
+mod writing;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::VecDeque;
@@ -49,7 +51,7 @@ use windows::core::{PCWSTR, Result};
 use crate::home::{LEAST_WINDOW, WINDOW};
 use crate::identity::WINDOW_CLASS;
 use crate::ui::{
-    App, Color, Content, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
+    App, Color, Content, Copied, Element, Event, Id, Palette, Point, Room, Task, View, point, size,
 };
 use first_page::FirstPage;
 use inbox::Inbox;
@@ -111,6 +113,8 @@ const TIMER_MEASURE: usize = 8;
 const TIMER_FOLLOW: usize = 9;
 /// Until a finger has stayed still for long enough.
 const TIMER_FINGER: usize = 10;
+/// Until the caret of a text is seen, or no longer.
+const TIMER_CARET: usize = 11;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -167,6 +171,13 @@ pub struct Shell {
     pressed_at: Cell<Option<u32>>,
     /// Where the mouse was last, on the screen.
     mouse_at: Cell<POINT>,
+    /// What was copied from here, for as long as it is in the clipboard.
+    copied: RefCell<Option<Copied>>,
+    /// What is known outside of the text being written.
+    told_text: RefCell<writing::Told>,
+    is_caret_seen: Cell<bool>,
+    /// An input method is being told to finish: what it answers meanwhile does not count.
+    is_finishing: Cell<bool>,
     /// Windows shows why it cannot end the program.
     is_blocking_end: Cell<bool>,
 }
@@ -241,6 +252,10 @@ impl Shell {
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
             mouse_at: Cell::default(),
+            copied: RefCell::default(),
+            told_text: RefCell::default(),
+            is_caret_seen: Cell::new(true),
+            is_finishing: Cell::new(false),
             is_blocking_end: Cell::new(false),
         });
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
@@ -499,6 +514,7 @@ impl Shell {
         let progress = self.app.borrow().progress();
         self.taskbar.borrow_mut().show(self.window(), progress);
         self.show_tip();
+        self.tend_the_text();
     }
 
     /// The tip of what is under the pointer.

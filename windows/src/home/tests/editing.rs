@@ -7,7 +7,7 @@ use super::bench::{CTRL, NONE, SHIFT, Window, place};
 use super::pages::text;
 use super::*;
 use crate::home::editor::BOARD;
-use crate::ui::{Change, Hand, Point};
+use crate::ui::{Change, Hand, Pasted, Point, Typed};
 
 /// The document "a.pdf" being edited, in a window this wide.
 fn editing(width: f32) -> Window {
@@ -262,6 +262,8 @@ fn everything_is_done_with_the_keyboard() {
         "destination.choose",
         "back",
         "editor.tool.select",
+        "editor.tool.text",
+        "editor.tool.image",
         "editor.shapes",
         "desk.menu",
     ];
@@ -668,9 +670,9 @@ fn only_the_tools_that_are_ready_are_offered() {
         window.has(&word)
     };
     assert!(has(Tool::Select));
-    assert!(!has(Tool::Signature) && !has(Tool::Text));
+    assert!(has(Tool::Text) && has(Tool::Image));
+    assert!(!has(Tool::Signature) && !has(Tool::Ink) && !has(Tool::Highlight));
     assert!(window.editor().can(Edit::ZoomIn));
-    let _ = place;
 }
 
 #[test]
@@ -765,4 +767,181 @@ fn a_document_opens_at_its_top() {
     for width in [1000.0, 1400.0, 880.0] {
         assert_eq!(editing(width).editor().view().scroll().y, 0.0, "{width}");
     }
+}
+
+impl Window {
+    /// A new text on the first page, being written.
+    fn write_on_page(&mut self, words: &str) {
+        self.press("editor.tool.text");
+        self.click_page_at(100.0, 100.0);
+        assert!(self.editor().is_writing());
+        self.does(Event::Typed(Typed::Letters(words.to_owned())));
+    }
+
+    fn written(&self) -> &str {
+        self.editor().typing().expect("a text").text()
+    }
+}
+
+#[test]
+fn a_text_is_written_and_read_as_a_text() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Così è 😀");
+    assert_eq!(window.written(), "Così è ", "without what cannot be saved");
+    let warning = window.name("editor.warning");
+    assert!(warning.contains('😀'), "{warning}");
+    let place = window.view.item(&"editor.warning".into()).unwrap().rect;
+    let board = window.view.board_place().unwrap();
+    assert!(place.height > 10.0 && place.bottom() <= board.bottom());
+
+    // For who listens it is a field, and has the keyboard.
+    let told = window.view.told_focus().unwrap().clone();
+    let text = window.view.element(&told).unwrap();
+    assert!(text.is_writing() && text.role() == crate::ui::Role::Edit);
+    assert_eq!(text.name(), "Text");
+
+    // Letters are not keys.
+    assert!(!window.on_board(editor::Key::Character('a'), NONE));
+    assert!(window.on_board(editor::Key::Enter, NONE));
+    window.does(Event::Typed(Typed::Letters("ok".to_owned())));
+    assert_eq!(window.written(), "Così è \nok");
+    assert!(
+        !window.has("editor.warning"),
+        "it was about the letters of before"
+    );
+    assert!(window.on_board(editor::Key::Escape, NONE));
+    assert!(!window.editor().is_writing());
+    let [only] = window.objects()[..] else {
+        panic!("one text");
+    };
+    assert_eq!(only.name(), "Text: Così è ok, page 1");
+}
+
+#[test]
+fn what_an_input_method_composes_is_decided_or_given_up() {
+    let mut window = editing(1000.0);
+    window.write_on_page("a ");
+    let compose = |window: &mut Window, letters: &str, caret: usize| {
+        window.does(Event::Typed(Typed::Composing(letters.to_owned(), caret)));
+    };
+    compose(&mut window, "にほ", 2);
+    assert_eq!(window.written(), "a にほ");
+    compose(&mut window, "nihon", 3);
+    assert_eq!(window.editor().typing().unwrap().head().index, 5);
+    window.does(Event::Typed(Typed::Letters("Nihon".to_owned())));
+    assert_eq!(window.written(), "a Nihon");
+    compose(&mut window, "x", 1);
+    window.does(Event::Typed(Typed::GivenUp));
+    assert_eq!(window.written(), "a Nihon");
+    // When the keyboard goes elsewhere it stays, and the input method has to be told.
+    compose(&mut window, "y", 1);
+    window.does(Event::Typed(Typed::Kept));
+    assert_eq!(window.written(), "a Nihony");
+    assert!(window.editor().must_finish_input_method());
+    App::input_has_finished(&mut window.home);
+    assert!(!window.editor().must_finish_input_method());
+}
+
+#[test]
+fn the_style_of_a_text_has_its_signs() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Mario");
+    assert!(window.on_board(editor::Key::Character('a'), CTRL));
+    let style = |window: &Window| window.editor().typing().unwrap().text_box().clone();
+    window.press("property.bold");
+    window.press("property.align.2");
+    window.does(Event::Picked("property.font".into(), 1));
+    let now = style(&window);
+    assert!(now.bold && !now.italic);
+    assert_eq!(now.align, pdfapp_page::Align::Right);
+    assert_eq!(now.font, pdfapp_page::Family::Serif);
+    let is_on = |window: &Window, id: &str| {
+        let button = window.element(id).unwrap().as_button().copied().unwrap();
+        assert!(button.toggles);
+        button.is_on
+    };
+    assert_eq!(is_on(&window, "property.bold"), Some(true));
+    assert_eq!(is_on(&window, "property.align.2"), Some(true));
+    assert_eq!(is_on(&window, "property.align.0"), Some(false));
+    assert!(window.editor().is_writing(), "it goes on");
+}
+
+#[test]
+fn texts_and_things_are_copied_each_in_its_way() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Mario Rossi");
+    window.on_board(editor::Key::Character('a'), CTRL);
+    window.on_board(editor::Key::Character('c'), CTRL);
+    let copied = window.copied.clone().unwrap();
+    assert_eq!(copied.text, "Mario Rossi");
+    assert!(copied.clip.is_none());
+    window.on_board(editor::Key::End, NONE);
+    window.on_board(editor::Key::Character('v'), CTRL);
+    assert_eq!(window.written(), "Mario RossiMario Rossi");
+    window.on_board(editor::Key::Escape, NONE);
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert!(window.objects().is_empty());
+    let copied = window.copied.clone().unwrap();
+    assert!(copied.clip.is_some());
+    assert_eq!(
+        copied.text, "Mario RossiMario Rossi",
+        "for the other programs"
+    );
+    window.on_board(editor::Key::Character('v'), CTRL);
+    assert_eq!(window.objects().len(), 1);
+
+    // A text from elsewhere is a new one.
+    window.on_board(editor::Key::Escape, NONE);
+    window.does(Event::Pasted(Pasted::Text("Dublin".to_owned())));
+    assert_eq!(window.written(), "Dublin");
+}
+
+#[test]
+fn images_come_from_files_from_other_windows_and_from_the_clipboard() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.image");
+    let asks = |task: &Task| matches!(task, Task::ChooseFiles(kinds) if kinds.images && !kinds.pdf);
+    assert!(window.tasks.iter().any(asks));
+    let logo = place(&window.folder, "logo.png");
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 4, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[90; 24]).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(&logo, &bytes).unwrap();
+    window.does(Event::FilesChosen(vec![logo.clone()]));
+    assert_eq!(window.objects().len(), 1);
+    assert_eq!(window.objects()[0].name(), "Image, page 1");
+    assert!(!window.view.seen().unwrap().images.is_empty());
+
+    // Where it is left.
+    let at = window.home.on_page(400.0, 500.0);
+    window.does(Event::DroppedAt(vec![logo], at));
+    assert_eq!(window.objects().len(), 2);
+    let id = window.editor().selected()[0];
+    let center = window.editor().object(id).unwrap().placement.center;
+    assert!((center.x - 400.0).abs() < 2.0 && (center.y - 500.0).abs() < 2.0);
+    // Alone it is an image for the other programs too.
+    window.on_board(editor::Key::Character('c'), CTRL);
+    assert!(window.copied.as_ref().unwrap().picture.is_some());
+
+    window.does(Event::Pasted(Pasted::Image(bytes)));
+    assert_eq!(window.objects().len(), 3);
+    // Another document has no place here.
+    let other = place(&window.folder, "b.pdf");
+    window.does(Event::DroppedAt(vec![other], at));
+    assert!(window.name("desk.toast").contains("One document"));
+}
+
+#[test]
+fn a_space_on_the_pages_is_for_the_text() {
+    let mut window = editing(1000.0);
+    window.write_on_page("a");
+    window.view.rested();
+    // From the first key on.
+    window.view.uses_keys();
+    window.view.take_redraw();
+    assert!(!window.view.key_down(Key::Space, NONE));
+    assert!(!window.view.take_redraw());
 }

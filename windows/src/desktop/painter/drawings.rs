@@ -155,7 +155,7 @@ fn style(factory: &ID2D1Factory, cap: Cap, join: Join) -> Result<ID2D1StrokeStyl
 }
 
 /// Some paths as one shape, each moved by its matrix. It covers what any of them goes around.
-fn shape<'a>(
+pub fn shape<'a>(
     factory: &ID2D1Factory,
     paths: impl IntoIterator<Item = (&'a Path, Matrix)>,
 ) -> Result<ID2D1PathGeometry> {

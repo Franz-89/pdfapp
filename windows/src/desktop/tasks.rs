@@ -39,6 +39,8 @@ impl Shell {
                 Task::ChooseFolder { start, button } => {
                     choose::folder(self.window(), start, button, self.inbox.clone());
                 }
+                Task::Copy(copied) => self.copy(copied),
+                Task::Paste { only_text } => self.paste(only_text),
                 Task::ChooseColor(start) => {
                     choose::color(self.window(), start, self.inbox.clone());
                 }

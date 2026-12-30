@@ -37,6 +37,11 @@ pub enum Icon {
     Arrow,
     Ink,
     Properties,
+    Bold,
+    Italic,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
     // The rest.
     Search,
     Check,
@@ -86,7 +91,7 @@ pub const fn of_tool(tool: ToolId) -> Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 47] = [
+    pub const ALL: [Icon; 52] = [
         Icon::Merge,
         Icon::Split,
         Icon::Organize,
@@ -108,6 +113,11 @@ impl Icon {
         Icon::Arrow,
         Icon::Ink,
         Icon::Properties,
+        Icon::Bold,
+        Icon::Italic,
+        Icon::AlignLeft,
+        Icon::AlignCenter,
+        Icon::AlignRight,
         Icon::Search,
         Icon::Check,
         Icon::Add,
@@ -218,6 +228,15 @@ impl Icon {
                 "M3 5.5 L11 5.5 M15 5.5 L17 5.5 M13 3.5 A2 0 1 13 7.5 A2 0 1 13 3.5 Z \
                  M3 14.5 L5 14.5 M9 14.5 L17 14.5 M7 12.5 A2 0 1 7 16.5 A2 0 1 7 12.5 Z"
             }
+            // Two lines for its thicker side.
+            Icon::Bold => {
+                "M6 3.5 L11 3.5 A3 0 1 11 9.7 L6 9.7 Z M6 9.7 L12 9.7 A3.4 0 1 12 16.5 L6 16.5 Z \
+                 M7.3 3.5 L7.3 16.5"
+            }
+            Icon::Italic => "M8.5 4 L14.5 4 M5.5 16 L11.5 16 M11.8 4 L8.2 16",
+            Icon::AlignLeft => "M3 5 L17 5 M3 10 L11 10 M3 15 L14 15",
+            Icon::AlignCenter => "M3 5 L17 5 M6 10 L14 10 M4.5 15 L15.5 15",
+            Icon::AlignRight => "M3 5 L17 5 M9 10 L17 10 M6 15 L17 15",
             Icon::Minus => "M3.8 10 L16.2 10",
             Icon::Search => "M8.7 3.5 A5.2 0 1 8.7 13.9 A5.2 0 1 8.7 3.5 Z M12.5 12.5 L16.7 16.7",
             Icon::Check => "M4 10.6 L8 14.6 L16 6",

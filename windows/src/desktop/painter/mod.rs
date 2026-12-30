@@ -146,6 +146,8 @@ pub struct Scene<'a> {
     pub is_active: bool,
     /// From 0 to 1, where the bar of unknown progress is.
     pub phase: f32,
+    /// The caret of a text blinks.
+    pub is_caret_seen: bool,
 }
 
 /// How long the parts of a drawing take.

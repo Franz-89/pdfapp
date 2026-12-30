@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_core::{APP_NAME, Lang, ToolId, texts};
-use pdfapp_desk::editor::{Cursor, Key};
+use pdfapp_desk::editor::{Cursor, Editor, Key};
 use pdfapp_desk::{
     AdviceKind, Background, Changes, Desk, DeskEvent, FileId, LeaveAnswer, Preferences,
     PreviewRequest, Service, Stage, Wake, counted, number, preview_pixels,
@@ -606,6 +606,15 @@ impl App for Home {
         is_used
     }
 
+    fn editor(&self) -> Option<&Editor> {
+        self.desk.editor()
+    }
+
+    fn input_has_finished(&mut self) {
+        self.desk.edit(Editor::input_method_finished);
+        self.look();
+    }
+
     fn board_cursor(&self, at: Point) -> Cursor {
         self.cursor_on_board(at)
     }
@@ -621,7 +630,11 @@ impl App for Home {
     }
 
     fn handle(&mut self, event: Event) {
-        let is_passing = matches!(&event, Event::Board(hand) if hand.is_passing());
+        let is_passing = match &event {
+            Event::Board(hand) => hand.is_passing(),
+            Event::Typed(_) => true,
+            _ => false,
+        };
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
         self.calls_to = None;
         match event {
@@ -645,7 +658,9 @@ impl App for Home {
             Event::PasswordEdited(id, secret) => self.password_typed(id.as_str(), secret),
             Event::Submitted(id) => self.submitted(id.as_str()),
             Event::Stepped(id, is_more) => self.stepped(id.as_str(), is_more),
-            Event::Picked(..) => {}
+            Event::Picked(id, index) => {
+                self.property_chosen(&format!("{}.{index}", id.as_str()));
+            }
             Event::Chosen(grid, keys) if grid.as_str() == PAGES => self.pages_chosen(keys),
             Event::Chosen(grid, keys) if grid.as_str() == SHEETS => self.sheet_chosen(&keys),
             Event::Chosen(_, keys) => self.selected = Rc::new(keys),
@@ -676,6 +691,11 @@ impl App for Home {
                 }
             }
             Event::Dropped(paths, position) => self.dropped(paths, position),
+            Event::DroppedAt(paths, at) => self.dropped_on_board(paths, at),
+            Event::Typed(typed) => self.typed_on_board(typed),
+            Event::TextSelected(part) => self.select_text(part),
+            Event::Pasted(pasted) => self.pasted(pasted),
+            Event::FilesChosen(paths) if self.is_editing() => self.images_chosen(paths),
             Event::FilesChosen(paths) => {
                 // Among the pages: after those selected.
                 let place = self.desk.insert_position(&self.selected_pages());

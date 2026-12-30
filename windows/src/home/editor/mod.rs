@@ -14,22 +14,22 @@ mod sheets;
 mod view;
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use pdfapp_desk::editor::{
-    Answer, Clip, Command, Cursor, Editor, Entry, Event as Told, Item, Key, Tool,
-};
+use pdfapp_core::Accepts;
+use pdfapp_desk::editor::{Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, Tool};
 use pdfapp_desk::{Changes, FileId, Stage};
-use pdfapp_page::{ObjectId, PageKey, Point as At};
+use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
 
 use super::Home;
 use super::menus::MenuAction;
 use crate::ui::board::{Images, on_board, screen};
 use crate::ui::view::modifiers;
 use crate::ui::{
-    Hand, Held, Id, Keys, MenuItem, MenuPlace, Point, Rect, Seen, Shortcut, ShortcutKey, Task,
-    point,
+    Color, Copied, Hand, Held, Id, Keys, MenuItem, MenuPlace, Pasted, Point, Rect, Seen, Shortcut,
+    ShortcutKey, Task, Typed, point,
 };
 
 pub use panel::property_of;
@@ -44,8 +44,10 @@ const OBJECT: &str = "editor.object.";
 const MESSAGE: Duration = Duration::from_secs(6);
 
 /// Those that this window can use.
-const TOOLS: [Tool; 5] = [
+const TOOLS: [Tool; 7] = [
     Tool::Select,
+    Tool::Text,
+    Tool::Image,
     Tool::Rectangle,
     Tool::Ellipse,
     Tool::Line,
@@ -74,12 +76,38 @@ pub struct Editing {
     typed: Option<(String, String)>,
     /// The same for the number of the page.
     typed_page: Option<String>,
-    copied: Option<Clip>,
     /// For what a colour is being chosen in the dialog of Windows.
     colors: Option<pdfapp_desk::editor::Property>,
     /// Where there is little room, the person has asked for them.
     shows_panel: bool,
     shows_sheets: bool,
+}
+
+/// Those that can be put on a page.
+const IMAGES: Accepts = Accepts {
+    pdf: false,
+    images: true,
+};
+
+/// What is selected, in all the forms in which it can be used elsewhere.
+fn copied(editor: &mut Editor) -> Option<Copied> {
+    if editor.is_writing() {
+        return Some(Copied {
+            text: editor.copy_text()?,
+            ..Copied::default()
+        });
+    }
+    let clip = editor.copy()?;
+    let only = match editor.selected() {
+        [only] => editor.object(*only),
+        _ => None,
+    };
+    let image = only.and_then(|only| only.content.image());
+    Some(Copied {
+        text: clip.text(),
+        clip: Some(clip),
+        picture: image.and_then(|image| editor.picture(image)),
+    })
 }
 
 pub fn id_of(object: ObjectId) -> Id {
@@ -89,6 +117,13 @@ pub fn id_of(object: ObjectId) -> Id {
 fn object_of(id: &Id) -> Option<ObjectId> {
     let number = id.as_str().strip_prefix(OBJECT)?;
     number.parse().ok().map(ObjectId)
+}
+
+/// The colour of the text being written.
+fn ink_of(editor: &Editor) -> Color {
+    let ink = editor.typing().map(|typing| typing.text_box().color);
+    let pdfapp_page::Color(red, green, blue) = ink.unwrap_or(pdfapp_page::Color::BLACK);
+    Color { red, green, blue }
 }
 
 impl Home {
@@ -122,6 +157,7 @@ impl Home {
         let marks = frame.pages.iter().flat_map(|page| &page.marks);
         Some(Seen {
             images: Images::of(editor, marks),
+            ink: ink_of(editor),
             frame,
             content: (content.width as f32, content.height as f32),
             scroll: (scroll.x as f32, scroll.y as f32),
@@ -144,11 +180,8 @@ impl Home {
     pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
-            // A colour or a copy can be for the next document too.
-            let copied = self.editing.copied.take();
             self.editing = Editing {
                 file,
-                copied,
                 ..Editing::default()
             };
             if let Some(editor) = self.desk.editor() {
@@ -167,8 +200,9 @@ impl Home {
             match told {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
                 Told::Tell(words) => self.say_for(words, MESSAGE),
-                // Of the tools that are not here yet.
-                Told::ChooseImages | Told::MakeSignature => {}
+                Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
+                // Of a tool that is not here yet.
+                Told::MakeSignature => {}
             }
         }
         self.follow_the_page();
@@ -239,19 +273,66 @@ impl Home {
         match answer {
             Answer::Ignored | Answer::Done => {}
             Answer::Copy | Answer::Cut => {
-                if let Some(clip) = self.edit(Editor::copy).flatten() {
-                    self.editing.copied = Some(clip);
+                if let Some(copied) = self.edit(copied).flatten() {
+                    self.tasks.push(Task::Copy(copied));
                     if answer == Answer::Cut {
                         self.edit(Editor::cut);
                     }
                 }
             }
             Answer::Paste => {
-                if let Some(clip) = self.editing.copied.clone() {
-                    self.edit(|editor| editor.paste(&clip, None));
-                }
+                let only_text = self.desk.editor().is_some_and(Editor::is_writing);
+                self.tasks.push(Task::Paste { only_text });
             }
         }
+    }
+
+    pub(super) fn pasted(&mut self, pasted: Pasted) {
+        self.edit(|editor| match pasted {
+            Pasted::Clip(clip) => editor.paste(&clip, None),
+            Pasted::Objects(bytes) => editor.paste_bytes(bytes, None),
+            Pasted::Image(bytes) => editor.add_image_bytes(bytes, None),
+            Pasted::Files(files) => editor.add_images(files, None),
+            Pasted::Text(text) => editor.paste_text(&text),
+        });
+    }
+
+    pub(super) fn typed_on_board(&mut self, typed: Typed) {
+        self.edit(|editor| match typed {
+            Typed::Letters(letters) => editor.type_text(&letters),
+            Typed::Composing(text, caret) => {
+                let caret = Counted::Utf16.to_bytes(&text, caret..caret);
+                editor.compose(&text, caret, None);
+            }
+            Typed::GivenUp => {
+                if editor
+                    .typing()
+                    .is_some_and(|typing| typing.marked().is_some())
+                {
+                    editor.compose("", 0..0, None);
+                }
+            }
+            Typed::Kept => editor.confirm(),
+        });
+    }
+
+    pub(super) fn select_text(&mut self, part: std::ops::Range<usize>) {
+        self.edit(|editor| editor.select_text(part.start, part.end));
+    }
+
+    /// Images go where they were left. What else can be done with a file is said by the desk.
+    pub(super) fn dropped_on_board(&mut self, files: Vec<PathBuf>, at: Point) {
+        self.is_dragged_over = false;
+        let at = on_board(at, self.editing.place);
+        let (images, others): (Vec<PathBuf>, Vec<PathBuf>) =
+            files.into_iter().partition(|file| IMAGES.path(file));
+        self.edit(|editor| editor.add_images(images, Some(at)));
+        self.add(others, None);
+    }
+
+    pub(super) fn images_chosen(&mut self, files: Vec<PathBuf>) {
+        self.edit(|editor| editor.add_images(files, None));
+        self.tasks.push(Task::Focus(BOARD.into()));
     }
 
     /// The keys with Ctrl do the same with the keyboard on a button beside the pages.

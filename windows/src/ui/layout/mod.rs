@@ -167,7 +167,13 @@ impl Placer<'_> {
             Kind::Board(things) => {
                 let inside = clip.intersect(&place);
                 for (at, thing) in things {
-                    let at = rect(at.x + place.x, at.y + place.y, at.width, at.height);
+                    let mut at = rect(at.x + place.x, at.y + place.y, at.width, at.height);
+                    if at.height == 0.0 {
+                        let size = measure(&thing, self.measure, &self.metrics, at.width);
+                        let lowest = (inside.bottom() - size.height).max(inside.y);
+                        let left = (inside.right() - size.width).max(inside.x);
+                        at = rect(at.x.min(left), at.y.min(lowest), size.width, size.height);
+                    }
                     self.place(thing, at, inside, parent);
                 }
             }

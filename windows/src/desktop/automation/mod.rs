@@ -9,6 +9,7 @@
 
 mod events;
 mod fragment;
+mod text;
 
 use std::rc::Weak;
 
@@ -22,7 +23,7 @@ use windows::core::{IUnknown, IUnknownImpl, Interface, Result, implement};
 
 use super::Shell;
 use crate::ui::Rect;
-pub use events::{announce, say, tell, tell_menu};
+pub use events::{announce, say, tell, tell_menu, tell_text};
 use fragment::{fragment, simple};
 
 type Window = Weak<Shell>;

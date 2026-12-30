@@ -405,6 +405,8 @@ pub enum Content {
     /// Something added to a page of a board. The board draws it, and has the keyboard for it.
     Object {
         selected: bool,
+        /// It is a text, and it is being written.
+        is_writing: bool,
     },
 }
 
@@ -524,6 +526,9 @@ impl Element {
             Content::Button(_) => Role::Button,
             Content::CheckBox { .. } => Role::CheckBox,
             Content::Radio { .. } | Content::Swatch { .. } => Role::RadioButton,
+            Content::Object {
+                is_writing: true, ..
+            } => Role::Edit,
             Content::Row { .. } | Content::Cell(_) | Content::Page(_) | Content::Object { .. } => {
                 Role::ListItem
             }
@@ -579,7 +584,10 @@ impl Element {
         match self.content {
             Content::Radio { selected }
             | Content::Swatch { selected, .. }
-            | Content::Object { selected } => Some(selected),
+            | Content::Object {
+                selected,
+                is_writing: false,
+            } => Some(selected),
             Content::Row { selected, .. } => selected,
             Content::Cell(ref cell) => Some(cell.is_selected),
             Content::Page(ref page) => Some(page.is_selected),
@@ -600,6 +608,17 @@ impl Element {
             Content::Grid(grid) => Some(grid),
             _ => None,
         }
+    }
+
+    /// The text that is being written on a board.
+    pub fn is_writing(&self) -> bool {
+        matches!(
+            self.content,
+            Content::Object {
+                is_writing: true,
+                ..
+            }
+        )
     }
 
     pub fn as_board(&self) -> Option<&Board> {

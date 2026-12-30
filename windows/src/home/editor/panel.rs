@@ -68,7 +68,17 @@ impl Home {
             content.extend([note.secondary().width(Length::Fill), Node::space(0.0, 8.0)]);
         }
         content.push(Node::space(0.0, 4.0));
+        let mut signs = Vec::new();
         for field in &panel.fields {
+            if let Some(more) = self.signs_of(field) {
+                signs.extend(more);
+                continue;
+            }
+            // They share a line, under the size.
+            if !signs.is_empty() {
+                let line = Node::line(std::mem::take(&mut signs)).spacing(4.0);
+                content.extend([line, Node::space(0.0, 16.0)]);
+            }
             content.extend([self.property_view(&panel, field), Node::space(0.0, 16.0)]);
         }
         let buttons = panel.buttons.iter().map(|item| {
@@ -116,6 +126,33 @@ impl Home {
         .on(Surface::Panel)
     }
 
+    /// The properties of a text that every program shows with the same signs.
+    fn signs_of(&self, field: &Field) -> Option<Vec<Node>> {
+        let id = id_of(field.property);
+        let sign =
+            |id: String, name: &str, icon, is_on| Node::symbol(id, name, icon).toggles(is_on).shy();
+        match (field.property, &field.control) {
+            (Property::Bold, Control::Switch { is_on, .. }) => {
+                let is_on = *is_on == Some(true);
+                Some(vec![sign(id, &field.label, Icon::Bold, is_on)])
+            }
+            (Property::Italic, Control::Switch { is_on, .. }) => {
+                let is_on = *is_on == Some(true);
+                Some(vec![sign(id, &field.label, Icon::Italic, is_on)])
+            }
+            (Property::Align, Control::Choices(choices)) => {
+                let icons = [Icon::AlignLeft, Icon::AlignCenter, Icon::AlignRight];
+                let choices = choices.iter().zip(icons).enumerate();
+                let signs = choices.map(|(index, (choice, icon))| {
+                    let name = format!("{}: {}", field.label, choice.label);
+                    sign(format!("{id}.{index}"), &name, icon, choice.is_chosen)
+                });
+                Some([Node::space(4.0, 0.0)].into_iter().chain(signs).collect())
+            }
+            _ => None,
+        }
+    }
+
     fn property_view(&self, panel: &Panel, field: &Field) -> Node {
         let id = id_of(field.property);
         // It is said with the control: alone it would be read twice.
@@ -129,10 +166,12 @@ impl Home {
             }
             Control::Choices(choices) => {
                 let selected = choices.iter().position(|choice| choice.is_chosen);
-                let lines = choices.iter().enumerate();
-                let lines =
-                    lines.map(|(index, choice)| (format!("{id}.{index}"), choice.label.clone()));
-                rows.extend([label, Node::choice(&*id, &field.label, lines, selected)]);
+                let names = choices.iter().map(|choice| choice.label.clone());
+                let mut combo = Node::combo(&*id, &field.label, names.collect(), selected);
+                if selected.is_none() {
+                    combo = combo.help(&panel.mixed);
+                }
+                rows.extend([label, combo]);
             }
             Control::Number(number) => {
                 rows.extend([label, self.number_view(&id, panel, field, number)]);
@@ -280,6 +319,10 @@ impl Home {
             return false;
         };
         match what {
+            // Bold, italic and where the lines start.
+            _ if what.is_empty() || what.parse::<usize>().is_ok() => {
+                self.property_chosen(id);
+            }
             "less" | "more" => self.step_property(property, what == "more"),
             "usual" => self.usual_menu(id, property),
             "other" => {

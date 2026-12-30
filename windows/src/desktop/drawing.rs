@@ -28,6 +28,9 @@ impl Shell {
                     scale: self.scale(),
                     is_active: self.is_active(),
                     phase: phase(),
+                    is_caret_seen: self.is_caret_seen.get()
+                        && self.is_active()
+                        && view.has_keyboard_on_board(),
                 };
                 self.painter
                     .borrow_mut()

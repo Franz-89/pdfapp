@@ -27,9 +27,10 @@ use windows::core::HSTRING;
 use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
-    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE, TIMER_PAINT_AGAIN,
-    TIMER_PROGRESS, TIMER_REST, TIMER_TELL, TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM,
-    WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
+    LEAST_WINDOW, Shell, TIMER_CARET, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE,
+    TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_TELL, TIMER_TIP, TIMER_WAIT,
+    WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance,
+    native, system,
 };
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
@@ -98,6 +99,7 @@ impl Shell {
                         self.rebuild();
                     }
                     TIMER_FINGER => self.finger_stays(),
+                    TIMER_CARET => self.blink(),
                     TIMER_WAIT => {
                         self.set_timer(TIMER_WAIT, None);
                         self.tell(Event::TimeIsUp);
@@ -202,6 +204,8 @@ impl Shell {
                 // SAFETY: only reads.
                 let is_ours = unsafe { IsChild(self.window(), to) }.as_bool();
                 self.set_active(is_ours);
+                self.stop_composing();
+                self.tend_the_text();
                 let has_given_up = self.view.borrow_mut().pointer_cancelled();
                 if has_given_up && !is_ours {
                     // What a rectangle had selected is as before.
@@ -353,6 +357,23 @@ impl Shell {
                         view.wheel(at, -steps * step);
                     }
                 });
+                DONE
+            }
+            WM_CHAR
+            | WM_IME_SETCONTEXT
+            | WM_IME_STARTCOMPOSITION
+            | WM_IME_COMPOSITION
+            | WM_IME_ENDCOMPOSITION => self.letters(message, wparam, lparam),
+            WM_RENDERFORMAT => {
+                self.render_copied(wparam.0 as u32);
+                DONE
+            }
+            WM_RENDERALLFORMATS => {
+                self.render_all_copied();
+                DONE
+            }
+            WM_DESTROYCLIPBOARD => {
+                self.forget_copied();
                 DONE
             }
             WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {

@@ -1,8 +1,6 @@
 //! The large pages in the window: what of them is shown at once, the keys and the pointer there.
 
 use pdfapp_desk::editor::{Cursor, Key};
-use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_CHAR, MapVirtualKeyW, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
     VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -15,7 +13,7 @@ use windows::core::PCWSTR;
 
 use super::keyboard::held;
 use super::{Shell, TIMER_FOLLOW};
-use crate::ui::Point;
+use crate::ui::{Event, Point};
 
 /// How long after the last movement what is around the pages is asked for again, in milliseconds.
 const STILL: u32 = 80;
@@ -46,16 +44,7 @@ impl Shell {
             return;
         }
         for part in parts {
-            let place = part.outward(self.scale());
-            let pixels = |v: f32| (v * self.scale()).round() as i32;
-            let place = RECT {
-                left: pixels(place.x),
-                top: pixels(place.y),
-                right: pixels(place.right()),
-                bottom: pixels(place.bottom()),
-            };
-            // SAFETY: a window of ours, and a rectangle that Windows copies.
-            let _ = unsafe { InvalidateRect(Some(self.window()), Some(&place), false) };
+            self.invalidate(part);
         }
     }
 
@@ -83,6 +72,11 @@ impl Shell {
             self.rebuild();
         }
         is_used
+    }
+
+    /// As a screen reader asks.
+    pub fn select_text(&self, part: std::ops::Range<usize>) {
+        self.tell(Event::TextSelected(part));
     }
 
     /// The shape of the pointer over the pages.
