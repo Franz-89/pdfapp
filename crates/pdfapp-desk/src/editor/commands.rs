@@ -169,7 +169,7 @@ impl Editor {
                 self.zoom_to(next.unwrap_or(0.0), self.middle());
             }
             Command::Zoom(zoom) => self.zoom_to(zoom, self.middle()),
-            Command::NewSignature => self.events.push(Event::MakeSignature),
+            Command::NewSignature => self.events.add(Event::MakeSignature),
             Command::ForgetSignature => self.forget_signature(),
             Command::BringBack => self.bring_back(),
             Command::ActualSize => self.zoom_to(1.0, self.middle()),
@@ -652,7 +652,7 @@ impl Editor {
 
     pub(super) fn place_signature(&mut self, page: pdfapp_page::PageKey, at: Point) {
         let Some(signature) = self.signature.clone() else {
-            self.events.push(Event::MakeSignature);
+            self.events.add(Event::MakeSignature);
             return;
         };
         self.add_clip(&signature, page, Some(at), "app.editor.did.sign");

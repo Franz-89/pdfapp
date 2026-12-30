@@ -188,14 +188,17 @@ fn write_all(file: &Path, orders: &mpsc::Receiver<Order>) {
             // Losing a habit is not worth disturbing anyone.
             Order::Write(settings) => drop(settings.save(file)),
             Order::Signature(file, signature, failed) => {
+                let delete = || match std::fs::remove_file(&file) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                    _ => Ok(()),
+                };
                 let done = match signature {
                     Some(signature) => signature
                         .to_bytes()
-                        .and_then(|bytes| crate::editor::write_private(&file, &bytes)),
-                    None => match std::fs::remove_file(&file) {
-                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                        _ => Ok(()),
-                    },
+                        .and_then(|bytes| crate::editor::write_private(&file, &bytes))
+                        // The one before must not come back in its place.
+                        .inspect_err(|_| drop(delete())),
+                    None => delete(),
                 };
                 if done.is_err() {
                     failed();
