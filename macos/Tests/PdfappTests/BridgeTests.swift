@@ -95,7 +95,7 @@ final class BridgeTests: XCTestCase {
     }
 
     func testAFileIsReadAndDrawnTheRightWayUp() throws {
-        desk.add(paths: [try makePdf("a.pdf", pages: 3).path], position: nil)
+        desk.addFiles(paths: [try makePdf("a.pdf", pages: 3).path], position: nil)
         wait { areReady(1) }
         XCTAssertGreaterThan(wakes, 0)
         XCTAssertTrue(desk.news().changes.details)
@@ -107,7 +107,7 @@ final class BridgeTests: XCTestCase {
     }
 
     func testPagesArePutTogetherAndSaved() throws {
-        desk.add(paths: [try makePdf("a.pdf", pages: 3).path], position: nil)
+        desk.addFiles(paths: [try makePdf("a.pdf", pages: 3).path], position: nil)
         wait { areReady(1) }
         desk.choose(tool: "organize")
         let first = desk.pageTiles()[0].id
@@ -129,7 +129,7 @@ final class BridgeTests: XCTestCase {
         let about = CGImageSourceCopyPropertiesAtIndex(
             try XCTUnwrap(CGImageSourceCreateWithURL(photo as CFURL, nil)), 0, nil) as? [CFString: Any]
         XCTAssertNotNil(about?[kCGImagePropertyGPSDictionary], "the test needs a photo with a place")
-        desk.add(paths: [photo.path], position: nil)
+        desk.addFiles(paths: [photo.path], position: nil)
         wait { areReady(1) }
         XCTAssertEqual(shown[0].size, PageSize(width: 200, height: 300), "as displayed")
         let image = try picture(of: shown[0])

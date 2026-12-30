@@ -89,7 +89,7 @@ impl Window {
 
     fn add(&self, names: &[&str]) -> News {
         let paths = names.iter().map(|name| format!("/files/{name}")).collect();
-        self.desk.add(paths, None);
+        self.desk.add_files(paths, None);
         self.settle()
     }
 }
@@ -97,7 +97,9 @@ impl Window {
 #[test]
 fn the_app_is_woken_from_another_thread_and_answers_on_its_own() {
     let window = window(DeskApp::new, Some(Arc::new(FalsePhotos)));
-    window.desk.add(vec!["/files/a.heic".to_owned()], None);
+    window
+        .desk
+        .add_files(vec!["/files/a.heic".to_owned()], None);
     let is_ready = || {
         let shown = window.desk.shown();
         let file = shown.first().and_then(|&id| window.desk.file(id));
@@ -121,7 +123,7 @@ fn on_a_wrong_thread_everything_fails_at_once() {
     let desks: [fn(&Desk); 3] = [
         |desk| desk.pump(),
         |desk| assert_eq!(desk.stage(), Stage::Tools),
-        |desk| desk.add(vec!["/files/a.pdf".to_owned()], None),
+        |desk| desk.add_files(vec!["/files/a.pdf".to_owned()], None),
     ];
     for act in desks {
         let desk = desk.clone();

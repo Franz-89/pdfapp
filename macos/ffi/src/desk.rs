@@ -200,10 +200,12 @@ impl Desk {
         self.0.with(|desk| desk.accepted_kinds().into())
     }
 
-    pub fn add(&self, paths: Vec<String>, position: Option<u32>) {
+    /// Folders are not opened: Swift does it, in the order of Finder. Those still among the files
+    /// are left out, and told.
+    pub fn add_files(&self, paths: Vec<String>, position: Option<u32>) {
         let paths = paths.into_iter().map(PathBuf::from).collect();
         let position = position.map(|position| position as usize);
-        self.0.with(|desk| desk.add(paths, position));
+        self.0.with(|desk| desk.add_files(paths, position));
     }
 
     pub fn stop_adding(&self) {
