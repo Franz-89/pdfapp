@@ -125,7 +125,16 @@ impl Found {
         i32::try_from(&value.unwrap()).unwrap()
     }
 
+    /// Uses it as a screen reader does. What stays on or off is turned.
     pub fn invoke(&self) {
+        let toggles = unsafe {
+            self.0
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+        };
+        if let Ok(toggle) = toggles {
+            unsafe { toggle.Toggle() }.unwrap();
+            return;
+        }
         // A button with a menu can only open it.
         let menu: windows::core::Result<IUIAutomationExpandCollapsePattern> =
             unsafe { self.0.GetCurrentPatternAs(UIA_ExpandCollapsePatternId) };

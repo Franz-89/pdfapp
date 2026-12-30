@@ -344,8 +344,8 @@ fn a_shape_is_made_by_dragging_and_the_tool_goes_back() {
         [
             "Rectangle, page 1",
             "Arrow, page 1",
-            "Ellipse, page 1",
-            "Ellipse, page 1"
+            "Ellipse 1, page 1",
+            "Ellipse 2, page 1"
         ]
     );
 }
@@ -848,7 +848,8 @@ fn lines_drawn_by_hand_are_one_step_each() {
     // Only a press is a dot.
     bench.click(50.0, 50.0);
     assert_eq!(bench.editor().tool(), Tool::Ink);
-    assert_eq!(bench.added(), ["Drawing, page 1"; 3]);
+    assert_eq!(bench.added().len(), 3);
+    assert_eq!(bench.added()[2], "Drawing 3, page 1");
     bench.desk.undo();
     bench.desk.undo();
     assert_eq!(bench.added().len(), 1);
@@ -971,6 +972,15 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
         let mode = kept.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+    // Another one takes its place, also in the file.
+    let before = std::fs::read(&kept).unwrap();
+    let mut signing = Signing::default();
+    signing.press(20.0, 20.0);
+    signing.moved(150.0, 30.0);
+    signing.release();
+    bench.edit(|editor| editor.sign_with(SignatureSource::Drawn(signing), true));
+    bench.preferences.flush();
+    assert_ne!(std::fs::read(&kept).unwrap(), before);
     // Another window finds it.
     let mut other = Bench::with(FakeService::default());
     std::fs::copy(&kept, other.folder.path().join("signature")).unwrap();
@@ -979,10 +989,18 @@ fn a_signature_is_asked_for_once_and_kept_only_if_wanted() {
     assert!(other.editor().has_signature());
     assert!(other.editor().signature_look().is_some());
 
+    // Without the box nothing is kept, and the one of before goes. The new one is there for now.
+    bench.edit(|editor| editor.sign_with(a_signature(), false));
+    bench.preferences.flush();
+    assert!(!kept.exists() && bench.editor().has_signature());
+
+    bench.edit(|editor| editor.sign_with(a_signature(), true));
+    bench.preferences.flush();
+    assert!(kept.exists());
     bench.edit(|editor| editor.forget_signature());
     bench.preferences.flush();
     assert!(!kept.exists() && !bench.editor().has_signature());
-    assert_eq!(bench.added().len(), 3, "those on the page stay");
+    assert_eq!(bench.added().len(), 6, "those on the page stay");
 }
 
 // ------------------------------------------------------------------------------------- saving
@@ -1305,7 +1323,7 @@ fn a_photo_goes_through_the_system_and_is_saved_as_a_jpeg() {
     let photos = ["one.heic", "bad.heic", "late.heic"];
     let photos = photos.map(|name| image(&bench, name)).to_vec();
     bench.edit(|editor| editor.add_images(photos, None));
-    assert_eq!(bench.added(), ["Image, page 1"; 2]);
+    assert_eq!(bench.added(), ["Image 1, page 1", "Image 2, page 1"]);
     bench.start();
     let says = bench.service.says();
     let photo = &says.job.as_ref().unwrap().inputs[1].path;

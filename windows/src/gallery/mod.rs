@@ -7,6 +7,7 @@ mod grid;
 pub use grid::GridGallery;
 use pdfapp_core::{Lang, Secret, ToolId, texts};
 
+use crate::ui::palette::rgb;
 use crate::ui::{
     Align, App, ButtonKind, Event, Icon, Length, Look, Mood, Node, Page, Picture, Sheet, Slider,
     Surface, TextStyle,
@@ -35,6 +36,7 @@ fn page(id: String, change: impl Fn(&mut Page)) -> Node {
             angle: 0,
             picture: None,
             symbol: None,
+            marks: None,
         },
         number: "12".to_owned(),
         detail: Some("Report · 3".to_owned()),
@@ -202,6 +204,20 @@ impl Gallery {
             self.states("page", |id| page(id, |_| {})),
             self.states("page.chosen", |id| page(id, |page| page.is_selected = true)),
             self.states("page.left", |id| page(id, |page| page.is_left_out = true)),
+            self.states("toggled", |id| {
+                Node::symbol(id, start, Icon::Rectangle).toggles(true)
+            }),
+            self.states("color", |id| {
+                let colors = [
+                    (format!("{id}.none"), start, None, false),
+                    (format!("{id}.red"), name, Some(rgb(0xD62B2B)), true),
+                    (format!("{id}.white"), password, Some(rgb(0xFFFFFF)), false),
+                ];
+                Node::colors(id, name, colors, 3)
+            }),
+            self.states("sample", |id| {
+                Node::button(id, start, ButtonKind::Secondary).sample(rgb(0x1A3FB8))
+            }),
             self.states("cut", |id| cut(id, false)),
             self.states("joined", |id| cut(id, true)),
         ])
@@ -322,7 +338,7 @@ impl App for Gallery {
 
     fn handle(&mut self, event: Event) {
         // That happens by itself.
-        if !matches!(event, Event::CameToFront) {
+        if !matches!(event, Event::CameToFront | Event::Left(_)) {
             self.heard = (self.heard.0 + 1, format!("{event:?}"));
         }
         let number = |id: &str| id.rsplit('.').next().and_then(|n| n.parse().ok());

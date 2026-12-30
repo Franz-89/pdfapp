@@ -14,6 +14,7 @@ use windows::Win32::UI::Accessibility::UIA_ListItemControlTypeId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::edit_shots::walk_editor;
 use crate::harness::{App, Desktop, screen_shot, wait};
 use crate::input::move_to;
 use crate::narrator::Narrator;
@@ -137,6 +138,7 @@ fn walk(desktop: &Desktop, lang: Lang, look: &str, prepare: impl Fn(&App)) {
         app
     };
     walk_pages(lang, &documents.folder, open_as_here, shot);
+    walk_editor(lang, &documents.folder, open_as_here, shot);
 }
 
 #[test]

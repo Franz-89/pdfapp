@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use pdfapp_core::Layer;
 use pdfapp_page::{
-    Content, Handle, Object, PageKey, Point, Quad, Rect, handles, handles_around, move_objects,
+    Content, Handle, Object, PageKey, Placement, Point, Quad, Rect, Signature, Size, handles,
+    handles_around, move_objects,
 };
 
 use super::acting::Action;
@@ -16,6 +17,10 @@ use super::{Editor, Tool, fonts};
 
 /// How large the handles are taken, for [`handles`]: in units of the window.
 const HANDLE: f64 = 6.0;
+
+/// From the edge of what is painted to the middle of the line of [`Over::Outline`], which is one unit
+/// wide: one unit is left between them.
+const OUTLINE: f64 = 1.5;
 
 impl Editor {
     /// All that is to be painted now. See [`Frame`].
@@ -240,15 +245,19 @@ impl Editor {
         Rect::around([to_window.apply(from), to_window.apply(to)]).map(Over::Sweep)
     }
 
+    /// A little out of all that is painted of the object, or it would hide a thin border and would be
+    /// hidden by a thick one.
     fn outline(&self, object: &Object) -> Quad {
         let to_window = self.view.to_window(object.page);
-        Quad(
-            object
-                .placement
-                .corners()
-                .0
-                .map(|corner| to_window.apply(corner)),
-        )
+        let out = out_of_box(object) + OUTLINE / self.view.scale();
+        let placement = Placement {
+            size: Size::new(
+                object.placement.size.width + 2.0 * out,
+                object.placement.size.height + 2.0 * out,
+            ),
+            ..object.placement
+        };
+        Quad(placement.corners().0.map(|corner| to_window.apply(corner)))
     }
 
     fn add_selection(&self, over: &mut Vec<Over>) {
@@ -274,7 +283,7 @@ impl Editor {
                 else {
                     return;
                 };
-                let corners = Quad::from(bounds).0.map(|corner| to_window.apply(corner));
+                let corners = many.iter().flat_map(|object| self.outline(object).0);
                 over.extend(Rect::around(corners).map(Over::Around));
                 handles_around(bounds, reach)
             }
@@ -284,6 +293,20 @@ impl Editor {
             at: to_window.apply(at),
         }));
     }
+}
+
+/// How far from its box an object paints, in points: a line has half of its width out of it.
+fn out_of_box(object: &Object) -> f64 {
+    let width = match &object.content {
+        Content::Shape(shape) => shape.stroke.map_or(0.0, |stroke| stroke.width),
+        Content::Ink(ink) => ink.width,
+        Content::Signature(Signature::Drawn(drawn)) => drawn.pen(object.placement.size),
+        Content::Text(_)
+        | Content::Image(_)
+        | Content::Highlight(_)
+        | Content::Signature(Signature::Image(_)) => 0.0,
+    };
+    width / 2.0
 }
 
 fn is_line(object: &Object) -> bool {

@@ -179,6 +179,7 @@ impl Editor {
 
     /// The pointer was pressed: the main button, a finger or a pen.
     pub fn press(&mut self, pointer: Pointer) {
+        self.touched();
         self.give_up_action();
         if !pointer.at.is_finite() {
             return;

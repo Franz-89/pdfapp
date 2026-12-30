@@ -8,7 +8,7 @@ use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
 use pdfapp_desk::{LeaveAnswer, Stage};
-use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, ObjectId, PageKey, Point, Rect};
+use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, Motion, ObjectId, PageKey, Point, Rect};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -540,6 +540,435 @@ fn an_image_that_arrives_is_selected_only_if_nothing_was_touched() {
     assert_eq!(bench.added().len(), 3);
 }
 
+/// The app looks in the clipboard in another thread: what it finds can come when the person already
+/// does something else.
+#[test]
+fn what_is_pasted_can_come_when_the_person_is_writing() {
+    let png = || b"\x89PNG".to_vec();
+    for comes_later in [false, true] {
+        for is_image in [true, false] {
+            let mut bench = open(1);
+            let id = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+            let clip = bench.edit(|editor| editor.copy()).unwrap();
+            bench.edit(|editor| editor.focus(id));
+            let answer = bench.edit(|editor| editor.run(Command::Paste));
+            assert_eq!(answer, Answer::Paste);
+            if comes_later {
+                bench.write(300.0, 300.0, "Mario");
+            }
+            bench.edit(|editor| match is_image {
+                true => editor.add_image_bytes(png(), None),
+                false => editor.paste(&clip, None),
+            });
+            assert_eq!(bench.added().len(), if comes_later { 3 } else { 2 });
+            let added = "Added";
+            let said = bench.said();
+            let is_told = said.iter().any(|event| {
+                matches!(event, Event::Say(words) if words.contains(added) || words.contains("added"))
+            });
+            assert!(is_told, "{said:?}");
+            if comes_later {
+                assert!(bench.editor().is_writing() && bench.editor().selected().is_empty());
+                bench.edit(|editor| editor.type_text(" Rossi"));
+                bench.run(Command::Escape);
+                let words = "Text: Mario Rossi, page 1".to_owned();
+                assert!(bench.added().contains(&words), "{:?}", bench.added());
+                // Each is a step: the text, what was pasted, the rectangle.
+                bench.desk.undo();
+                assert_eq!(bench.added().len(), 2);
+                bench.desk.undo();
+                assert_eq!(bench.added(), ["Rectangle, page 1"]);
+            } else {
+                assert_eq!(bench.editor().selected().len(), 1);
+                assert_ne!(bench.editor().selected(), [id]);
+            }
+        }
+    }
+}
+
+/// A press, a key or another tool are enough, also when they change nothing.
+#[test]
+fn an_image_is_not_selected_after_anything_was_done() {
+    type Act = fn(&mut Editor);
+    let acts: [(&str, Act, bool); 12] = [
+        ("nothing", |_| {}, true),
+        ("not scrolling", |editor| editor.scroll_by(0.0, 0.0), true),
+        (
+            "the wheel",
+            |editor| editor.wheel(0.0, 60.0, Point::default(), NONE),
+            false,
+        ),
+        ("the bar", |editor| editor.scroll_to(0.0, 100.0), false),
+        ("a small picture", |editor| editor.go_to(PageKey(5)), false),
+        (
+            "two fingers",
+            |editor| editor.zoom_by(1.3, Point::new(300.0, 300.0)),
+            false,
+        ),
+        (
+            "a double tap",
+            |editor| editor.smart_zoom(Point::new(300.0, 300.0)),
+            false,
+        ),
+        ("a fit", |editor| editor.fit(Fit::Page), false),
+        (
+            "a key",
+            |editor| {
+                editor.key(Key::F2, NONE);
+            },
+            false,
+        ),
+        ("a tool", |editor| editor.choose_tool(Tool::Select), false),
+        (
+            "a press",
+            |editor| {
+                let pointer = Pointer {
+                    at: Point::new(500.0, 500.0),
+                    held: NONE,
+                    clicks: 1,
+                };
+                editor.press(pointer);
+                editor.release(pointer);
+            },
+            false,
+        ),
+        ("a style", |editor| editor.change(Change::Width(3.0)), false),
+    ];
+    for (name, act, is_selected) in acts {
+        let mut bench = open(9);
+        image_on_its_way(&mut bench);
+        bench.desk.edit(act);
+        let place = |bench: &Bench| {
+            let view = bench.editor().view();
+            (view.scroll(), view.zoom())
+        };
+        let before = place(&bench);
+        bench.settle();
+        assert_eq!(place(&bench), before, "{name}: nobody is taken anywhere");
+        assert!(has_image(&bench));
+        assert_eq!(
+            bench.editor().selected().len(),
+            usize::from(is_selected),
+            "{name}"
+        );
+    }
+}
+
+/// The clipboard had nothing to paste, and later something is dropped or chosen.
+#[test]
+fn a_paste_of_nothing_leaves_no_mark() {
+    for way in 0..3 {
+        let mut bench = open(1);
+        assert_eq!(
+            bench.edit(|editor| editor.run(Command::Paste)),
+            Answer::Paste
+        );
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        bench.run(Command::Escape);
+        let (path, at) = (image(&bench, "logo.png"), bench.at(300.0, 300.0));
+        match way {
+            0 => bench.edit(|editor| editor.add_images(vec![path], Some(at))),
+            1 => bench.desk.add(vec![path], None),
+            _ => {
+                bench.tool(Tool::Image);
+                bench.edit(|editor| editor.add_images(vec![path], None));
+            }
+        }
+        bench.settle();
+        assert_eq!(bench.editor().selected().len(), 1, "{way}");
+    }
+}
+
+/// The first takes long to be read, and the second is ready at once.
+#[test]
+fn images_go_on_the_page_in_the_order_in_which_they_were_asked_for() {
+    let mut bench = open(1);
+    let path = image(&bench, "logo.png");
+    let (begun, has_begun) = mpsc::channel();
+    let (go_on, goes_on) = mpsc::channel();
+    bench.service.says().image_waits = Some((begun, goes_on));
+    let add = |bench: &mut Bench, y| {
+        let (path, at) = (path.clone(), bench.at(300.0, y));
+        bench
+            .desk
+            .edit(|editor| editor.add_images(vec![path], Some(at)));
+    };
+    add(&mut bench, 200.0);
+    let background = bench.background.clone();
+    let slow = std::thread::spawn(move || background.run_all());
+    let limit = Duration::from_secs(20);
+    has_begun.recv_timeout(limit).expect("the first is read");
+    add(&mut bench, 500.0);
+    bench.settle();
+    assert!(bench.added().is_empty() && bench.editor().is_loading());
+    assert!(!bench.desk.can_run(), "it waits for both");
+    go_on.send(()).unwrap();
+    slow.join().unwrap();
+    bench.settle();
+    assert_eq!(bench.added().len(), 2);
+    assert!(!bench.editor().is_loading());
+    bench.desk.undo();
+    let left = bench.editor().objects()[0].id;
+    let bounds = bench.bounds(left);
+    assert!(
+        bounds[1] < 200.0 && bounds[3] > 200.0,
+        "the first one: {bounds:?}"
+    );
+}
+
+/// Whatever the person does, images that arrive at any moment change nothing of it.
+#[test]
+fn images_arrive_at_every_moment() {
+    let sessions = std::env::var("PDFAPP_STRESS").ok();
+    let sessions = sessions.and_then(|count| count.parse().ok()).unwrap_or(60);
+    for seed in 1..=sessions {
+        let mut random = seed * 0x9e37_79b9_u64 + 7;
+        let mut below = |most: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % most
+        };
+        let mut bench = open(6);
+        let path = image(&bench, "logo.png");
+        bench.settle();
+        // Whether something was done since the last image was asked for, and since the keys to paste.
+        let (mut asked, mut is_touched) = (0, false);
+        let mut since_paste: Option<bool> = None;
+        for step in 0..80 {
+            let said = format!("{seed}, step {step}");
+            let place = (100.0 + below(400) as f64, 100.0 + below(400) as f64);
+            let pointer = bench.pointer(place.0, place.1, NONE, 1);
+            let what = below(18);
+            let path = path.clone();
+            let at = Point::new(place.0, place.1);
+            let by = below(900) as f64 - 450.0;
+            let place_now = |bench: &Bench| {
+                let view = bench.editor().view();
+                (view.scroll(), view.zoom())
+            };
+            let place_before = place_now(&bench);
+            bench.desk.edit(|editor| match what {
+                12 => editor.scroll_by(0.0, by),
+                13 => editor.go_to(PageKey(below(6) as u32)),
+                14 => editor.zoom_by(0.6 + below(9) as f64 / 10.0, at),
+                15 => editor.wheel(0.0, by / 4.0, at, NONE),
+                16 => editor.fit(Fit::Width),
+                0 => editor.press(pointer),
+                1 | 2 => editor.moved(pointer),
+                3 => editor.release(pointer),
+                4 => {
+                    editor.choose_tool([Tool::Text, Tool::Rectangle, Tool::Ink][below(3) as usize])
+                }
+                5 | 6 => editor.type_text("x"),
+                7 => {
+                    editor.key(Key::Escape, NONE);
+                }
+                8 => assert_eq!(editor.run(Command::Paste), Answer::Paste),
+                9 => {
+                    editor.add_images(vec![path], None);
+                    asked += 1;
+                }
+                10 => {
+                    editor.add_image_bytes(b"\x89PNG".to_vec(), None);
+                    asked += 1;
+                }
+                _ => {}
+            });
+            match what {
+                0 | 4..=7 | 13 | 16 => {
+                    is_touched = true;
+                    since_paste = since_paste.map(|_| true);
+                }
+                12 | 14 | 15 if place_now(&bench) != place_before => {
+                    is_touched = true;
+                    since_paste = since_paste.map(|_| true);
+                }
+                8 => (is_touched, since_paste) = (true, Some(false)),
+                // The first one that is given is what was pasted.
+                9 | 10 => is_touched = since_paste.take().unwrap_or(false),
+                _ => {}
+            }
+            if below(3) > 0 {
+                continue;
+            }
+            // Some of what was asked for comes now.
+            for _ in 0..below(4) {
+                bench.background.run_next();
+            }
+            let seen = |bench: &Bench| {
+                let editor = bench.editor();
+                let words = editor.typing().map(|typing| {
+                    (
+                        typing.text().to_owned(),
+                        typing.selection(),
+                        typing.marked(),
+                    )
+                });
+                (words, editor.is_dragging(), editor.is_writing())
+            };
+            let selected = bench.editor().selected().to_vec();
+            let (before, tool) = (seen(&bench), bench.editor().tool());
+            let view = place_now(&bench);
+            bench.desk.pump();
+            assert_eq!(seen(&bench), before, "{said}");
+            let now = bench.editor().selected().to_vec();
+            if now != selected {
+                assert!(
+                    !is_touched && !before.1 && !before.2,
+                    "{said}: {selected:?}, {now:?}"
+                );
+            } else {
+                assert_eq!(bench.editor().tool(), tool, "{said}");
+                assert_eq!(place_now(&bench), view, "{said}");
+            }
+        }
+        bench.run(Command::Escape);
+        bench.run(Command::Escape);
+        bench.settle();
+        let images = |bench: &Bench| {
+            let names = bench.added().into_iter();
+            names.filter(|name| name.starts_with("Image")).count()
+        };
+        // All of them, and each is a step that can be taken back alone.
+        assert!(images(&bench) <= asked);
+        let mut left = images(&bench);
+        while bench.run(Command::Undo) {
+            let now = images(&bench);
+            assert!(left.abs_diff(now) <= 1, "{seed}: {left}, {now}");
+            left = now;
+        }
+        assert!(bench.added().is_empty(), "{seed}");
+    }
+}
+
+// ----------------------------------------------------------------------- cutting in two halves
+
+#[test]
+fn nothing_is_taken_away_before_it_is_in_the_clipboard() {
+    let mut bench = open(1);
+    assert!(bench.edit(|editor| editor.begin_cut()).is_none(), "nothing");
+    let first = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.write(100.0, 300.0, "Mario");
+    bench.run(Command::Escape);
+    bench.edit(|editor| editor.focus(first));
+    assert_eq!(bench.edit(|editor| editor.run(Command::Cut)), Answer::Cut);
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    assert!(cut.clip().is_some() && cut.text().is_none());
+    // The clipboard is busy: it is forgotten, and nothing has happened.
+    assert_eq!(bench.added().len(), 2);
+    let name = bench.desk.undo_name();
+    drop(cut);
+    assert_eq!(bench.desk.undo_name(), name);
+
+    // It is not, but meanwhile the person has chosen something else, which stays.
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::Next);
+    let other = bench.editor().selected().to_vec();
+    assert_ne!(other, [first]);
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(bench.added(), ["Text: Mario, page 1"]);
+    assert_eq!(bench.editor().selected(), other);
+    let cutting = text("app.editor.did.cut", &[]);
+    assert_eq!(bench.desk.undo_name(), Some(cutting));
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)), "only once");
+    bench.desk.undo();
+    assert_eq!(bench.added().len(), 2);
+
+    // What was changed after the copy is not what is in the clipboard.
+    bench.edit(|editor| editor.focus(first));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::Nudge(5.0, 0.0));
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(bench.added().len(), 2);
+    // Nor what is being written in, or is in another document.
+    bench.run(Command::Next);
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::EditText);
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert!(bench.editor().is_writing());
+    bench.run(Command::Escape);
+    // Two windows with the same in them, done in the same way.
+    let window = || {
+        let mut bench = open(1);
+        bench.write(100.0, 300.0, "Mario");
+        bench.run(Command::Escape);
+        bench
+    };
+    let (mut bench, mut other) = (window(), window());
+    let cut = bench.edit(|editor| {
+        let id = editor.objects()[0].id;
+        editor.focus(id);
+        editor.begin_cut()
+    });
+    assert!(!other.edit(|editor| editor.finish_cut(&cut.unwrap())));
+    assert_eq!(other.added().len(), 1);
+}
+
+#[test]
+fn a_text_being_written_is_cut_in_two_halves() {
+    let mut bench = open(1);
+    bench.write(100.0, 300.0, "Mario Rossi");
+    assert!(
+        bench.edit(|editor| editor.begin_cut()).is_none(),
+        "nothing is selected"
+    );
+    let words = |bench: &Bench| {
+        let editor = bench.editor();
+        let typing = editor.typing().unwrap();
+        (typing.text().to_owned(), typing.selection())
+    };
+    bench.edit(|editor| editor.select_text(0, 6));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    assert_eq!((cut.text(), cut.clip().is_none()), (Some("Mario "), true));
+    assert_eq!(words(&bench), ("Mario Rossi".into(), 0..6), "nothing yet");
+    // The person goes on writing at the end.
+    bench.edit(|editor| editor.go(Motion::TextEnd, false));
+    bench.edit(|editor| editor.type_text("ni"));
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(
+        words(&bench),
+        ("Rossini".into(), 7..7),
+        "the caret stays there"
+    );
+    bench.desk.undo();
+    assert_eq!(words(&bench).0, "Mario Rossini", "one step");
+    // With the selection as it was the caret is where it was cut.
+    bench.edit(|editor| editor.select_text(6, 13));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(words(&bench), ("Mario ".into(), 6..6));
+    // Letters that are being composed are not ended: it waits for them.
+    bench.edit(|editor| editor.type_text("Rossi"));
+    bench.edit(|editor| editor.select_text(0, 6));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.edit(|editor| editor.go(Motion::TextEnd, false));
+    bench.edit(|editor| editor.compose("n", 1..1, None));
+    bench.edit(|editor| editor.compose("ni", 2..2, None));
+    assert!(bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(words(&bench).0, "Mario Rossini");
+    let is_composing = |bench: &Bench| bench.editor().typing().unwrap().marked().is_some();
+    assert!(is_composing(&bench) && !bench.editor().must_finish_input_method());
+    bench.edit(|editor| editor.compose("nì", 3..3, None));
+    assert!(is_composing(&bench));
+    bench.edit(|editor| editor.type_text("nì"));
+    assert_eq!(words(&bench).0, "Rossinì");
+    assert!(!is_composing(&bench) && !bench.editor().must_finish_input_method());
+    bench.edit(|editor| editor.select_text(0, 8));
+    bench.edit(|editor| editor.type_text("Mario "));
+    // Changed since, or no longer being written.
+    bench.edit(|editor| editor.select_text(0, 5));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.edit(|editor| editor.type_text("Luigi"));
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(words(&bench).0, "Luigi ");
+    bench.edit(|editor| editor.select_text(0, 5));
+    let cut = bench.edit(|editor| editor.begin_cut()).unwrap();
+    bench.run(Command::Escape);
+    assert!(!bench.edit(|editor| editor.finish_cut(&cut)));
+    assert_eq!(bench.added(), ["Text: Luigi, page 1"]);
+}
+
 // ------------------------------------------------------------------- letters that a font lacks
 
 #[test]
@@ -1042,4 +1471,54 @@ fn a_signature_that_cannot_be_kept_is_told() {
     assert!(bench.said().contains(&Event::Tell(words)));
     assert_eq!(bench.added().len(), 1);
     assert_eq!(bench.desk.stage(), Stage::Options);
+    // Nor can what is there be deleted, which is another thing to know.
+    for forget in [false, true] {
+        bench.edit(|editor| match forget {
+            true => editor.forget_signature(),
+            false => editor.sign_with(a_signature(), false),
+        });
+        bench.preferences.flush();
+        bench.settle();
+        let words = text("app.editor.signature.not-deleted", &[]);
+        assert!(bench.said().contains(&Event::Tell(words)));
+    }
+}
+
+/// The one kept is read in the background: it must not come back after the person has made another
+/// one, or has deleted it.
+#[test]
+fn a_signature_kept_that_is_read_late_does_not_come_back() {
+    let mut first = open(1);
+    first.edit(|editor| editor.sign_with(a_signature(), true));
+    first.preferences.flush();
+    let kept = first.folder.path().join("signature");
+    for is_forgotten in [true, false] {
+        let mut bench = Bench::with(FakeService::default());
+        std::fs::copy(&kept, bench.folder.path().join("signature")).unwrap();
+        bench.add(&["a.pdf"]);
+        bench.desk.choose(ToolId::Edit);
+        while bench.desk.editor().is_none() {
+            bench.background.run_next();
+            bench.desk.pump();
+        }
+        // It has been read, and the desk does not know it yet.
+        bench.background.run_all();
+        assert!(!bench.editor().has_signature());
+        bench.desk.edit(|editor| match is_forgotten {
+            true => editor.forget_signature(),
+            false => editor.sign_with(a_signature(), false),
+        });
+        bench.preferences.flush();
+        bench.settle();
+        assert_eq!(bench.editor().has_signature(), !is_forgotten);
+        // Nor in the next document of this window.
+        bench.run(Command::SelectAll);
+        bench.run(Command::Delete);
+        let file = bench.desk.shown()[0];
+        bench.desk.remove(&[file].into());
+        bench.add(&["b.pdf"]);
+        bench.choose(ToolId::Edit);
+        assert_eq!(bench.editor().has_signature(), !is_forgotten);
+        assert!(!bench.folder.path().join("signature").exists());
+    }
 }

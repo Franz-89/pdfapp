@@ -164,6 +164,17 @@ impl Placer<'_> {
                     self.place(layer, place, clip, parent);
                 }
             }
+            Kind::Board(things) => {
+                let inside = clip.intersect(&place);
+                for (at, thing) in things {
+                    let at = rect(at.x + place.x, at.y + place.y, at.width, at.height);
+                    self.place(thing, at, inside, parent);
+                }
+            }
+            Kind::First(forms) => {
+                let form = first_that_fits(forms, self.measure, &self.metrics, place.width);
+                self.place(form, place, clip, parent);
+            }
             Kind::Grid => self.grid(own, &id.expect("a grid is an element"), place, clip),
             Kind::Cell(buttons) => {
                 let element = self.items[own].element();
@@ -303,7 +314,11 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
         Kind::Picture(_, size) => *size,
         Kind::Scroll(child) => measure(child, texts, metrics, room),
         // They fill what there is.
-        Kind::Layers(_) | Kind::Grid | Kind::Cell(_) => Size::default(),
+        Kind::Layers(_) | Kind::Grid | Kind::Cell(_) | Kind::Board(_) => Size::default(),
+        Kind::First(forms) => {
+            let index = index_that_fits(forms, texts, metrics, room);
+            measure(&forms[index], texts, metrics, room)
+        }
         Kind::Stack(stack, children) => {
             let [left, top, right, bottom] = stack.padding;
             if stack.is_paired {
@@ -331,6 +346,22 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
         _ => content.height,
     };
     size(width, height)
+}
+
+fn index_that_fits(forms: &[Node], texts: &mut dyn Measure, metrics: &Metrics, room: f32) -> usize {
+    let mut fits = |form: &Node| measure(form, texts, metrics, f32::INFINITY).width <= room;
+    let found = forms.iter().position(&mut fits);
+    found.unwrap_or(forms.len() - 1)
+}
+
+fn first_that_fits(
+    mut forms: Vec<Node>,
+    texts: &mut dyn Measure,
+    metrics: &Metrics,
+    room: f32,
+) -> Node {
+    let index = index_that_fits(&forms, texts, metrics, room);
+    forms.swap_remove(index)
 }
 
 /// Where the children of [`Node::pairs`] are.
@@ -464,6 +495,7 @@ fn leaf(element: &Element, texts: &mut dyn Measure, metrics: &Metrics, room: f32
         }
         Content::Progress { .. } => size(0.0, PROGRESS_HEIGHT),
         Content::Slider(_) => size(SLIDER, control),
+        Content::Swatch { .. } => size(SWATCH, SWATCH),
         Content::Edit { .. } | Content::Password { .. } | Content::Combo { .. } => {
             size(0.0, control)
         }
@@ -482,7 +514,12 @@ pub fn side_padding(button: &Button) -> f32 {
 
 /// The room that a button has before and after its text, on the outside of its symbols too.
 pub fn beside_text(button: &Button, metrics: &Metrics) -> (f32, f32) {
-    let before = button.icon.map_or(0.0, |_| metrics.small_icon() + ICON_GAP);
+    let has_sign = button.icon.is_some() || button.sample.is_some();
+    let before = if has_sign {
+        metrics.small_icon() + ICON_GAP
+    } else {
+        0.0
+    };
     let after = if button.has_menu {
         metrics.arrow() + ICON_GAP
     } else {
@@ -496,7 +533,9 @@ fn has_dialog(node: &Node) -> bool {
     let is_dialog = |element: &Element| matches!(element.content, Content::Dialog);
     node.element.as_ref().is_some_and(is_dialog)
         || match &node.kind {
-            Kind::Stack(_, children) | Kind::Layers(children) => children.iter().any(has_dialog),
+            Kind::Stack(_, children) | Kind::Layers(children) | Kind::First(children) => {
+                children.iter().any(has_dialog)
+            }
             _ => false,
         }
 }

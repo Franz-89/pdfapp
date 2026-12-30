@@ -11,7 +11,7 @@ use windows::core::{BOOL, BSTR, IUnknown, IUnknownImpl, Interface, Ref, Result, 
 
 use super::super::Shell;
 use super::{OPTIONS, Root, Window, gone, nothing, numbers, on_screen, refused, unknowns};
-use crate::ui::view::{How, hundredths};
+use crate::ui::view::{Along, How, hundredths};
 use crate::ui::{Content, Element, Event, Id, Item, Landmark, Role, Slider, View};
 
 /// One element, known by its id: also something in a grid that cannot be seen.
@@ -77,6 +77,18 @@ impl Fragment {
         }
     }
 
+    /// Only a board scrolls sideways too.
+    fn scroll_range_across(&self) -> Result<(f32, f32, f32)> {
+        self.read(|view, element| match element.as_board() {
+            Some(_) => view.board_scroll(Along::Across),
+            None => (0.0, 0.0, 0.0),
+        })
+    }
+
+    fn is_board(&self) -> Result<bool> {
+        self.read(|_, element| element.as_board().is_some())
+    }
+
     fn shell(&self) -> Result<std::rc::Rc<Shell>> {
         self.shell.upgrade().map_or_else(gone, Ok)
     }
@@ -90,8 +102,12 @@ impl Fragment {
         }
     }
 
+    /// How far it is scrolled, how far it can be, and how much is seen.
     fn scroll_range(&self) -> Result<(f32, f32, f32)> {
-        self.read(|view, _| {
+        self.read(|view, element| {
+            if element.as_board().is_some() {
+                return view.board_scroll(Along::Down);
+            }
             view.item(&self.id).map_or((0.0, 0.0, 0.0), |item| {
                 (
                     view.scrolled(&self.id),
@@ -117,7 +133,7 @@ fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
         Role::Edit => UIA_EditControlTypeId,
         Role::ComboBox => UIA_ComboBoxControlTypeId,
         Role::Group => UIA_GroupControlTypeId,
-        Role::ScrollArea | Role::Dialog => UIA_PaneControlTypeId,
+        Role::ScrollArea | Role::Board | Role::Dialog => UIA_PaneControlTypeId,
     }
 }
 
@@ -147,10 +163,11 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             return nothing();
         }
         let content = element.content();
+        let toggles = element.as_button().is_some_and(|button| button.toggles);
         let is_chosen_from = element.is_selected().is_some();
         match pattern {
             UIA_InvokePatternId
-                if !element.has_menu()
+                if !(element.has_menu() || toggles)
                     && matches!(
                         content,
                         Content::Button(_) | Content::Row { selected: None, .. } | Content::Cell(_)
@@ -161,13 +178,17 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
             UIA_ExpandCollapsePatternId if element.has_menu() => {
                 self.to_interface::<IExpandCollapseProvider>().cast()
             }
-            UIA_TogglePatternId if matches!(content, Content::CheckBox { .. }) => {
+            UIA_TogglePatternId if toggles || matches!(content, Content::CheckBox { .. }) => {
                 self.to_interface::<IToggleProvider>().cast()
             }
             UIA_SelectionItemPatternId if is_chosen_from => {
                 self.to_interface::<ISelectionItemProvider>().cast()
             }
-            UIA_SelectionPatternId if element.is_roving() || element.as_grid().is_some() => {
+            UIA_SelectionPatternId
+                if element.is_roving()
+                    || element.as_grid().is_some()
+                    || matches!(content, Content::Leaf) =>
+            {
                 self.to_interface::<ISelectionProvider>().cast()
             }
             UIA_ItemContainerPatternId if element.as_grid().is_some() => {
@@ -223,11 +244,13 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                 UIA_ControlTypePropertyId => VARIANT::from(control_type(element.role()).0),
                 UIA_IsEnabledPropertyId => VARIANT::from(element.is_enabled()),
                 UIA_IsKeyboardFocusablePropertyId => {
-                    let can = view.can_focus(&self.id) || view.waits_with_focus(&self.id);
+                    let is_object = matches!(element.content(), Content::Object { .. });
+                    let can =
+                        is_object || view.can_focus(&self.id) || view.waits_with_focus(&self.id);
                     VARIANT::from(can)
                 }
                 UIA_HasKeyboardFocusPropertyId => {
-                    VARIANT::from(active && view.focus() == Some(&self.id))
+                    VARIANT::from(active && view.told_focus() == Some(&self.id))
                 }
                 UIA_IsDialogPropertyId => VARIANT::from(element.role() == Role::Dialog),
                 UIA_HeadingLevelPropertyId => {
@@ -376,6 +399,7 @@ impl IToggleProvider_Impl for Fragment_Impl {
 pub fn toggle_state(element: &Element) -> ToggleState {
     match element.content() {
         Content::CheckBox { checked: true } => ToggleState_On,
+        Content::Button(button) if button.is_on == Some(true) => ToggleState_On,
         _ => ToggleState_Off,
     }
 }
@@ -437,13 +461,12 @@ impl ISelectionProvider_Impl for Fragment_Impl {
                 let element = view.element(id);
                 element.and_then(Element::is_selected) == Some(true)
             };
-            let children = view.children(Some(&self.id));
-            children
-                .into_iter()
-                .find(is_chosen)
-                .cloned()
-                .into_iter()
-                .collect()
+            let children = view.children(Some(&self.id)).into_iter();
+            let most = match element.content() {
+                Content::Leaf => usize::MAX,
+                _ => 1,
+            };
+            children.filter(is_chosen).take(most).cloned().collect()
         })?;
         let providers: Vec<IUnknown> = chosen
             .iter()
@@ -453,7 +476,10 @@ impl ISelectionProvider_Impl for Fragment_Impl {
     }
 
     fn CanSelectMultiple(&self) -> Result<BOOL> {
-        self.read(|_, element| element.as_grid().is_some().into())
+        let several = |element: &Element| {
+            element.as_grid().is_some() || matches!(element.content(), Content::Leaf)
+        };
+        self.read(|_, element| several(element).into())
     }
 
     fn IsSelectionRequired(&self) -> Result<BOOL> {
@@ -585,8 +611,39 @@ impl IScrollItemProvider_Impl for Fragment_Impl {
     }
 }
 
+fn percent_of((now, range, _): (f32, f32, f32)) -> f64 {
+    if range > 0.0 {
+        f64::from(now / range) * 100.0
+    } else {
+        UIA_ScrollPatternNoScroll
+    }
+}
+
+/// How much of the whole is seen.
+fn seen_of((_, range, room): (f32, f32, f32)) -> f64 {
+    if range > 0.0 {
+        f64::from(room / (room + range)) * 100.0
+    } else {
+        100.0
+    }
+}
+
 impl IScrollProvider_Impl for Fragment_Impl {
-    fn Scroll(&self, _: ScrollAmount, vertical: ScrollAmount) -> Result<()> {
+    fn Scroll(&self, across: ScrollAmount, vertical: ScrollAmount) -> Result<()> {
+        if self.is_board()? {
+            for (along, amount) in [(Along::Across, across), (Along::Down, vertical)] {
+                let (is_page, is_back) = match amount {
+                    ScrollAmount_LargeDecrement => (true, true),
+                    ScrollAmount_SmallDecrement => (false, true),
+                    ScrollAmount_LargeIncrement => (true, false),
+                    ScrollAmount_SmallIncrement => (false, false),
+                    _ => continue,
+                };
+                self.shell()?
+                    .change(|view| view.step_board(along, is_page, is_back));
+            }
+            return Ok(());
+        }
         let (_, _, page) = self.scroll_range()?;
         let by = match vertical {
             ScrollAmount_LargeDecrement => -page * 0.9,
@@ -599,7 +656,19 @@ impl IScrollProvider_Impl for Fragment_Impl {
         Ok(())
     }
 
-    fn SetScrollPercent(&self, _: f64, vertical: f64) -> Result<()> {
+    fn SetScrollPercent(&self, across: f64, vertical: f64) -> Result<()> {
+        if self.is_board()? {
+            for (along, percent) in [(Along::Across, across), (Along::Down, vertical)] {
+                if percent >= 0.0 {
+                    self.shell()?.change(|view| {
+                        let (now, range, _) = view.board_scroll(along);
+                        let to = f64::from(range) * percent / 100.0;
+                        view.scroll_board(along, to - f64::from(now));
+                    });
+                }
+            }
+            return Ok(());
+        }
         // Minus one is "leave it".
         if vertical >= 0.0 {
             let (_, range, _) = self.scroll_range()?;
@@ -610,29 +679,24 @@ impl IScrollProvider_Impl for Fragment_Impl {
     }
 
     fn HorizontalScrollPercent(&self) -> Result<f64> {
-        Ok(UIA_ScrollPatternNoScroll)
+        Ok(percent_of(self.scroll_range_across()?))
     }
 
     fn VerticalScrollPercent(&self) -> Result<f64> {
-        let (down, range, _) = self.scroll_range()?;
-        Ok(if range > 0.0 {
-            f64::from(down / range) * 100.0
-        } else {
-            UIA_ScrollPatternNoScroll
-        })
+        Ok(percent_of(self.scroll_range()?))
     }
 
     fn HorizontalViewSize(&self) -> Result<f64> {
-        Ok(100.0)
+        Ok(seen_of(self.scroll_range_across()?))
     }
 
     fn VerticalViewSize(&self) -> Result<f64> {
-        let (_, range, page) = self.scroll_range()?;
-        Ok(f64::from(page / (page + range).max(1.0)) * 100.0)
+        Ok(seen_of(self.scroll_range()?))
     }
 
     fn HorizontallyScrollable(&self) -> Result<BOOL> {
-        Ok(false.into())
+        let (_, range, _) = self.scroll_range_across()?;
+        Ok((range > 0.0).into())
     }
 
     fn VerticallyScrollable(&self) -> Result<BOOL> {

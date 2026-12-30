@@ -1,8 +1,13 @@
 //! What the apps show around the pages: tools, menus, the panel. The same on every system.
 
-use pdfapp_core::{Lang, texts};
+use std::time::Duration;
+
+use pdfapp_core::{Lang, ToolId, texts};
+use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
-use pdfapp_page::{Color, Family, PageKey, Point};
+use pdfapp_page::{
+    Color, Content, Family, ObjectId, PageKey, Point, Quad, Rect, draw, drawn_bounds,
+};
 
 use crate::bench::*;
 use crate::editor::*;
@@ -495,4 +500,309 @@ fn a_command_that_cannot_be_done_does_nothing() {
     assert!(!run(&mut bench, Command::SelectAll), "an empty page");
     assert!(run(&mut bench, Command::Zoom(8.0)));
     assert!(!run(&mut bench, Command::Zoom(100.0)), "already the most");
+}
+
+// ------------------------------------------------------------------- names, keys and pictures
+
+/// Only what would have the same name has a number, in the order of the page.
+#[test]
+fn two_things_never_have_the_same_name_on_a_page() {
+    let mut bench = open(2);
+    bench.rectangle((100.0, 300.0), (200.0, 350.0));
+    assert_eq!(bench.added(), ["Rectangle, page 1"]);
+    let above = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let said = bench.said();
+    let last = said.last().unwrap();
+    assert!(
+        matches!(last, Event::Say(words) if words.starts_with("Rectangle 1, page 1")),
+        "{said:?}"
+    );
+    bench.write(100.0, 500.0, "ciao");
+    bench.run(Command::Escape);
+    bench.write(100.0, 600.0, "ciao");
+    // Also the one being written.
+    assert_eq!(
+        bench.added(),
+        [
+            "Rectangle 1, page 1",
+            "Rectangle 2, page 1",
+            "Text 1: ciao, page 1",
+            "Text 2: ciao, page 1"
+        ]
+    );
+    bench.edit(|editor| editor.type_text("!"));
+    assert_eq!(
+        bench.added()[2..],
+        ["Text: ciao, page 1", "Text: ciao!, page 1"]
+    );
+    bench.run(Command::Escape);
+    // Below the other one it is the second, and what is said is the same as what is listed.
+    bench.edit(|editor| editor.focus(above));
+    bench.run(Command::Nudge(0.0, 300.0));
+    bench.said();
+    bench.run(Command::Previous);
+    bench.run(Command::Next);
+    let words = bench.said().into_iter().filter_map(|event| match event {
+        Event::Say(words) => Some(words),
+        _ => None,
+    });
+    let words: Vec<String> = words.collect();
+    assert!(words[0].starts_with("Rectangle 1, page 1"), "{words:?}");
+    assert!(words[1].starts_with("Rectangle 2, page 1"), "{words:?}");
+    // On another page it is another matter.
+    bench.edit(|editor| editor.go_to(PageKey(1)));
+    bench.tool(Tool::Rectangle);
+    bench.run(Command::Insert);
+    assert_eq!(bench.added().last().unwrap(), "Rectangle, page 2");
+}
+
+/// The line of the selection is out of all that is painted, by one unit of the window at every zoom.
+#[test]
+fn the_outline_hides_nothing() {
+    let mut bench = open(1);
+    let path = image(&bench, "logo.png");
+    for zoom in [0.5, 1.0, 3.0] {
+        bench.edit(|editor| editor.run(Command::Zoom(zoom)));
+        bench.edit(|editor| editor.scroll_to(0.0, 0.0));
+        bench.rectangle((100.0, 100.0), (150.0, 130.0));
+        bench.edit(|editor| editor.change(Change::Width(10.0)));
+        bench.rectangle((60.0, 100.0), (90.0, 130.0));
+        bench.tool(Tool::Highlight);
+        bench.drag((100.0, 40.0), (150.0, 80.0));
+        bench.tool(Tool::Ink);
+        bench.drag((60.0, 40.0), (90.0, 80.0));
+        let path = path.clone();
+        bench.edit(|editor| editor.add_images(vec![path], None));
+        bench.tool(Tool::Text);
+        bench.run(Command::Insert);
+        bench.edit(|editor| editor.type_text("parole"));
+        bench.run(Command::Escape);
+        let all = bench.editor().objects();
+        let made: Vec<ObjectId> = all.iter().map(|one| one.id).collect();
+        assert!(made.len() >= 6);
+        for id in made {
+            bench.edit(|editor| editor.focus(id));
+            let frame = bench.editor().frame();
+            let outline = frame.over.iter().find_map(|over| match over {
+                Over::Outline(quad) => Rect::around(quad.0),
+                _ => None,
+            });
+            let outline = outline.unwrap();
+            let object = bench.editor().object(id).unwrap().clone();
+            let painted = match &object.content {
+                // `drawn_bounds` keeps some room for corners more pointed than these.
+                Content::Shape(shape) => {
+                    let (inside, out) = (object.bounds(), shape.stroke.unwrap().width / 2.0);
+                    Rect::new(
+                        inside.left - out,
+                        inside.top - out,
+                        inside.right + out,
+                        inside.bottom + out,
+                    )
+                }
+                _ => drawn_bounds(&draw(&object, fonts()), fonts()).unwrap(),
+            };
+            let to_window = bench.editor().view().to_window(PageKey(0));
+            let painted = Rect::around(Quad::from(painted).0.map(|at| to_window.apply(at)));
+            let painted = painted.unwrap();
+            let gaps = [
+                painted.left - outline.left,
+                painted.top - outline.top,
+                outline.right - painted.right,
+                outline.bottom - painted.bottom,
+            ];
+            let least = gaps.into_iter().fold(f64::MAX, f64::min);
+            // Half a unit is of the line itself.
+            assert!(least >= 1.499, "{zoom}: {:?}: {gaps:?}", object.content);
+            if matches!(object.content, Content::Shape(_) | Content::Image(_)) {
+                assert!(gaps.iter().all(|gap| (gap - 1.5).abs() < 0.01), "{gaps:?}");
+            }
+        }
+        bench.run(Command::SelectAll);
+        bench.run(Command::Delete);
+    }
+}
+
+#[test]
+fn from_the_pages_alt_and_an_arrow_never_leave() {
+    let alt = Modifiers { alt: true, ..NONE };
+    let mut bench = open(1);
+    let left = |bench: &mut Bench| bench.edit(|editor| editor.key(Key::Left, alt));
+    let nothing_selected = if cfg!(target_os = "macos") {
+        Answer::Ignored
+    } else {
+        Answer::Done
+    };
+    assert_eq!(left(&mut bench), nothing_selected);
+    let id = bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    assert_eq!(left(&mut bench), Answer::Done);
+    let angle = bench.editor().object(id).unwrap().placement.angle;
+    assert!((angle - 359.0).abs() < 1e-9, "{angle}");
+}
+
+#[test]
+fn the_list_of_the_keys_needs_no_document() {
+    let bench = Bench::new();
+    let groups = bench.desk.editor_shortcuts();
+    let titles: Vec<&str> = groups.iter().map(|group| &*group.title).collect();
+    assert_eq!(titles, ["Edit", "Objects", "Text", "View"]);
+    assert!(
+        groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .all(|row| { !row.label.is_empty() && row.keys.iter().all(|keys| !keys.is_empty()) })
+    );
+}
+
+const MEGABYTE: usize = 1 << 20;
+
+/// Goes through many pages, large ones.
+fn after_many_pages() -> Bench {
+    let mut bench = open(200);
+    bench.edit(|editor| editor.run(Command::Zoom(2.0)));
+    bench.background.advance(Duration::from_millis(100));
+    bench.settle();
+    for page in 0..60 {
+        bench.edit(|editor| editor.go_to(PageKey(page)));
+    }
+    assert!(bench.editor().memory() > 150 * MEGABYTE);
+    bench
+}
+
+#[test]
+fn the_pictures_go_when_the_editor_is_left() {
+    let mut bench = after_many_pages();
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let last = |bench: &Bench| match &bench.editor().frame().pages[0].marks[0] {
+        Mark::Piece(piece) => std::sync::Arc::downgrade(&piece.picture),
+        mark => panic!("{mark:?}"),
+    };
+    let seen = last(&bench);
+    assert!(seen.upgrade().is_some());
+    // At once, also before the desk is asked for anything else.
+    bench.desk.go_back();
+    assert!(seen.upgrade().is_none());
+    bench.settle();
+    // What was added is there, and the pages are drawn again.
+    bench.choose(ToolId::Edit);
+    assert_eq!(bench.added().len(), 1);
+    assert!(bench.editor().memory() < 60 * MEGABYTE);
+    assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
+
+    // Straight to another tool, too.
+    let mut bench = after_many_pages();
+    let seen = last(&bench);
+    bench.desk.choose(ToolId::Rotate);
+    assert!(seen.upgrade().is_none());
+    bench.settle();
+    bench.choose(ToolId::Edit);
+    assert!(bench.editor().memory() < 60 * MEGABYTE);
+}
+
+#[test]
+fn the_pictures_of_far_pages_go_after_a_while() {
+    let mut bench = after_many_pages();
+    let shown = bench.editor().frame();
+    let most = bench.editor().memory();
+    // Not while the person moves, every second.
+    for _ in 0..10 {
+        bench.background.advance(Duration::from_secs(1));
+        bench.edit(|editor| editor.scroll_by(0.0, 1.0));
+        bench.edit(|editor| editor.scroll_by(0.0, -1.0));
+    }
+    assert!(bench.editor().memory() >= most);
+    bench.background.advance(Duration::from_secs(10));
+    bench.settle();
+    bench.background.advance(Duration::from_secs(10));
+    bench.settle();
+    let kept = bench.editor().memory();
+    assert!(kept <= 100 * MEGABYTE && kept > 50 * MEGABYTE, "{kept}");
+    // Nothing changes for who looks, and nothing is drawn again.
+    let areas = bench.service.says().areas.len();
+    assert_eq!(bench.editor().frame().changes_from(&shown), Damage::Nothing);
+    bench.background.advance(Duration::from_secs(10));
+    bench.settle();
+    assert_eq!(bench.service.says().areas.len(), areas);
+}
+
+/// An event is something to look at by itself, also when nothing on the pages has changed: else a
+/// sheet would open only at the next change.
+#[test]
+fn whatever_adds_an_event_says_that_there_is_something_new() {
+    let commands = [
+        Command::Undo,
+        Command::Redo,
+        Command::SelectAll,
+        Command::Escape,
+        Command::Delete,
+        Command::Duplicate,
+        Command::Arrange(Order::Front),
+        Command::Arrange(Order::Back),
+        Command::Nudge(1.0, 0.0),
+        Command::Grow(1.0, 0.0),
+        Command::Turn(5.0),
+        Command::Next,
+        Command::Previous,
+        Command::EditText,
+        Command::Bold,
+        Command::Italic,
+        Command::Insert,
+        Command::BringBack,
+        Command::NewSignature,
+        Command::ForgetSignature,
+        Command::Cut,
+        Command::Copy,
+        Command::Paste,
+        Command::Zoom(2.0),
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ActualSize,
+        Command::FitPage,
+        Command::FitWidth,
+    ];
+    let mut with_events = Vec::new();
+    for selects in [false, true] {
+        for tool in Tool::ALL.into_iter().map(Some).chain([None]) {
+            for command in commands {
+                let mut bench = open(1);
+                bench.rectangle((100.0, 100.0), (200.0, 150.0));
+                if !selects {
+                    bench.run(Command::Escape);
+                }
+                let mut check = |bench: &mut Bench, what: String, act: &dyn Fn(&mut Editor)| {
+                    bench.desk.take_changes();
+                    bench.desk.edit(Editor::take_events);
+                    bench.desk.take_changes();
+                    bench.desk.edit(act);
+                    let changes = bench.desk.take_changes();
+                    let events = bench.desk.edit(Editor::take_events).unwrap();
+                    if !events.is_empty() {
+                        assert!(changes.contains(Changes::EDITOR), "{what}: {events:?}");
+                        with_events.push(what);
+                    }
+                };
+                if let Some(tool) = tool {
+                    check(&mut bench, format!("{tool:?}"), &|editor| {
+                        editor.choose_tool(tool);
+                    });
+                }
+                check(&mut bench, format!("{command:?}"), &|editor| {
+                    editor.run(command);
+                });
+            }
+        }
+    }
+    for expected in [
+        "NewSignature",
+        "Signature",
+        "Image",
+        "Insert",
+        "Undo",
+        "Delete",
+    ] {
+        assert!(
+            with_events.iter().any(|what| what == expected),
+            "{expected}"
+        );
+    }
 }

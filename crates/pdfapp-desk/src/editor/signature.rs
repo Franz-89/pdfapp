@@ -87,7 +87,7 @@ pub struct SigningWords {
     pub draw_here: String,
     /// Under the sheet: what a signature like this is not.
     pub note: String,
-    /// The box to remember it, which is off at first, and what is under it.
+    /// The box to remember it, which is off at first, and what is under it, whether it is on or off.
     pub remember: String,
     pub kept: String,
     /// The buttons: an image instead, take away the last line, all of them, and the end.
@@ -126,7 +126,8 @@ impl Editor {
     /// Signs with a new signature: it is put in the middle of what is in sight, and it is the one
     /// that [`Tool::Signature`] puts from now on. With `remember` it is kept for the next times, in a
     /// file in the folder of the settings that only this user can read, and that is not encrypted.
-    /// Without it, one kept before is still the one of the next times.
+    /// Without it nothing is kept: one kept before is deleted, or it would come back the next time in
+    /// the place of this one.
     pub fn sign_with(&mut self, source: SignatureSource, remember: bool) {
         self.finish_writing();
         match source {
@@ -154,10 +155,8 @@ impl Editor {
 
     pub(super) fn use_signature(&mut self, signature: Clip, remember: bool, selects: bool) {
         self.signature = Some(signature.clone());
-        if remember {
-            self.orders
-                .push_back(Work::Remember(Some(signature.clone())));
-        }
+        let kept = remember.then(|| signature.clone());
+        self.orders.push_back(Work::Remember(kept));
         if selects {
             self.choose_tool(Tool::Select);
         }

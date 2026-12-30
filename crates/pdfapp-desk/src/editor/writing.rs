@@ -89,6 +89,7 @@ impl Editor {
     /// The same in the place of a part of the text, in bytes, when the system says which. An empty
     /// text deletes it.
     pub fn replace_text(&mut self, new: &str, range: Option<Range<usize>>) {
+        self.touched();
         if self.writing.is_none() || self.must_finish_input_method() {
             return;
         }
@@ -116,6 +117,7 @@ impl Editor {
     /// The composition of an input method changed: see [`Typing::compose`]. What the fonts do not
     /// have is seen, as [`Mark::Letters`](super::Mark::Letters), until it is confirmed.
     pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
+        self.touched();
         if self.must_finish_input_method() {
             return;
         }
@@ -351,6 +353,7 @@ impl Editor {
     pub(super) fn with_typing<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
         let answer = self.typing_does(work)?;
         self.reveal_caret();
+        self.go_on_cutting();
         Some(answer)
     }
 

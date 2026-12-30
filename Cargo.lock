@@ -889,6 +889,7 @@ version = "0.1.0"
 dependencies = [
  "pdfapp-core",
  "pdfapp-desk",
+ "pdfapp-page",
  "pdfapp-testkit",
  "png",
  "tempfile",
