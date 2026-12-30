@@ -1,6 +1,9 @@
 //! The editor when things come late, or not at all, or when the document becomes another one: the
 //! person goes on with what they are doing.
 
+use std::sync::mpsc;
+use std::time::Duration;
+
 use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
@@ -35,6 +38,7 @@ fn what_the_worker_loses_is_asked_again() {
     // Both the layers and the boxes, twice each.
     service.says().loses = 4;
     let mut bench = open_with(service);
+    bench.rest();
     assert!(has_layer_above(&bench));
     let id = bench.rectangle((100.0, 100.0), (150.0, 150.0));
     assert_eq!(bench.editor().covered(), [id]);
@@ -47,6 +51,7 @@ fn what_the_worker_loses_is_asked_again() {
     bench.service.says().texts.insert(0, page);
     bench.service.says().loses = 2;
     bench.tool(Tool::Highlight);
+    bench.rest();
     bench.drag((100.0, 305.0), (300.0, 390.0));
     let id = bench.editor().objects().last().unwrap().id;
     assert_eq!(bench.bounds(id), [100.0, 300.0, 240.0, 312.0]);
@@ -56,9 +61,40 @@ fn what_the_worker_loses_is_asked_again() {
 fn a_page_that_always_kills_the_worker_is_not_asked_for_ever() {
     let service = FakeService::with(&[("a.pdf", document(1))]);
     service.says().loses = usize::MAX;
-    let bench = open_with(service);
-    assert!(bench.service.says().layers_asked.len() < 10);
+    let mut bench = open_with(service);
+    bench.rest();
+    assert_eq!(bench.service.says().layers_asked.len(), 4);
     assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
+}
+
+/// A worker that dies a few times while a page is being drawn is no reason to give the page up. One
+/// that dies every time is, and the others are drawn meanwhile.
+#[test]
+fn a_page_is_given_up_only_when_the_worker_dies_every_time() {
+    let service = FakeService::with(&[("a.pdf", document(3))]);
+    service.says().kills = Some((0, 3));
+    let mut bench = open_with(service);
+    let state = |bench: &Bench, page: usize| bench.editor().frame().pages[page].sheet;
+    assert_ne!(state(&bench, 0), SheetState::Failed, "a pause, and again");
+    bench.rest();
+    assert_eq!(state(&bench, 0), SheetState::Drawn);
+
+    let service = FakeService::with(&[("a.pdf", document(3))]);
+    service.says().kills = Some((0, usize::MAX));
+    let mut bench = open_with(service);
+    let zoom = |editor: &mut Editor| editor.zoom_to(0.4, Point::default());
+    bench.edit(zoom);
+    assert_eq!(state(&bench, 1), SheetState::Drawn, "it does not wait");
+    bench.rest();
+    assert_eq!(state(&bench, 0), SheetState::Failed);
+    assert_eq!(state(&bench, 1), SheetState::Drawn);
+    let killed = usize::MAX - bench.service.says().kills.unwrap().1;
+    assert!(killed <= 5, "{killed}");
+    // The person can ask for it again.
+    bench.service.says().kills = None;
+    bench.edit(|editor| editor.try_page_again(PageKey(0)));
+    bench.rest();
+    assert_eq!(state(&bench, 0), SheetState::Drawn);
 }
 
 #[test]
@@ -295,7 +331,7 @@ fn a_font_that_has_none_of_the_letters_is_not_taken() {
 // ------------------------------------------------------------------- another document
 
 /// Open on a real file, which another program can write again.
-fn real(pages: usize) -> (Bench, std::path::PathBuf) {
+pub fn real(pages: usize) -> (Bench, std::path::PathBuf) {
     let mut bench = Bench::with(FakeService::with(&[("a.pdf", document(pages))]));
     let path = bench.add_real("a.pdf", "one");
     bench.choose(ToolId::Edit);
@@ -303,7 +339,7 @@ fn real(pages: usize) -> (Bench, std::path::PathBuf) {
     (bench, path)
 }
 
-fn write_again(bench: &mut Bench, path: &std::path::Path, pages: usize) {
+pub fn write_again(bench: &mut Bench, path: &std::path::Path, pages: usize) {
     let documents = &mut bench.service.says().documents;
     documents.insert("a.pdf".into(), document(pages));
     let length = std::fs::read(path).unwrap().len();
@@ -352,6 +388,75 @@ fn what_was_on_a_page_that_is_gone_is_told_and_can_be_brought_back() {
     bench.desk.undo();
     assert_eq!(bench.added().len(), 1);
     assert!(bench.editor().lost_text().is_some());
+}
+
+/// The answer to a question about the document of before comes when the person already goes on with
+/// the new one.
+#[test]
+fn a_late_answer_about_the_document_of_before_is_nobodys() {
+    let (mut bench, path) = real(1);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let (begun, has_begun) = mpsc::channel();
+    let (go_on, goes_on) = mpsc::channel();
+    bench.service.says().waits = Some((begun, goes_on));
+    bench.edit(|editor| editor.run(Command::Zoom(3.0)));
+    bench.background.advance(Duration::from_millis(100));
+    bench.desk.pump();
+    let background = bench.background.clone();
+    let slow = std::thread::spawn(move || background.run_all());
+    let limit = Duration::from_secs(20);
+    has_begun.recv_timeout(limit).expect("a piece is asked for");
+
+    write_again(&mut bench, &path, 2);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(bench.editor().is_outdated());
+    bench.desk.accept_new_document();
+    bench.settle();
+    assert!(!bench.editor().is_outdated());
+    go_on.send(()).unwrap();
+    slow.join().unwrap();
+    bench.settle();
+    assert!(!bench.editor().is_outdated(), "it was about another one");
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn a_document_accepted_that_has_another_password() {
+    // Already found to be another one, or not yet.
+    for is_known in [true, false] {
+        let (mut bench, path) = real(1);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        write_again(&mut bench, &path, 2);
+        bench.desk.look_again();
+        bench.settle();
+        assert!(bench.editor().is_outdated());
+        let passwords = |bench: &Bench| {
+            let mut says = bench.service.says();
+            says.passwords.insert("a.pdf".into(), "nuova".into());
+        };
+        write_again(&mut bench, &path, 3);
+        passwords(&bench);
+        if is_known {
+            bench.desk.look_again();
+            bench.settle();
+        }
+        bench.desk.accept_new_document();
+        bench.settle();
+        // The window comes to the front again, with the question about the password.
+        bench.desk.look_again();
+        bench.settle();
+        bench.unlock("a.pdf", "nuova");
+        assert_eq!(bench.editor().page_count(), 3, "{is_known}");
+        assert!(!bench.editor().is_outdated(), "{is_known}");
+        assert!(bench.desk.can_run() && bench.desk.has_unsaved_edits());
+        // Only that one: the next is asked about.
+        write_again(&mut bench, &path, 1);
+        bench.desk.look_again();
+        bench.settle();
+        bench.unlock("a.pdf", "nuova");
+        assert!(bench.editor().is_outdated(), "{is_known}");
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 use pdfapp_core::{
@@ -53,10 +53,17 @@ pub struct Says {
     /// So many of the next questions about layers, text and boxes are lost, as when the worker
     /// dies.
     pub loses: usize,
+    /// The next pieces of this page, so many, make the worker die.
+    pub kills: Option<(u32, usize)>,
     /// The pages whose layers were asked for.
     pub layers_asked: Vec<u32>,
     /// Another program has changed the file.
     pub is_changed: bool,
+    /// The next piece of a page says here that it has begun, and waits. When it can go on, the file
+    /// is another one.
+    pub waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// How many jobs have started.
+    pub jobs: usize,
 }
 
 pub fn document(pages: usize) -> DocInfo {
@@ -187,6 +194,12 @@ impl Service for FakeService {
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
         area.check()?;
+        let waits = self.says().waits.take();
+        if let Some((begun, go_on)) = waits {
+            begun.send(()).unwrap();
+            go_on.recv().unwrap();
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
         let mut says = self.says();
         if query.is_cancelled() {
             says.given_up += 1;
@@ -194,6 +207,13 @@ impl Service for FakeService {
         }
         if says.is_changed {
             return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
+        if let Some((page, left)) = &mut says.kills
+            && *page == area.page
+            && *left > 0
+        {
+            *left -= 1;
+            return Err(PdfError::new(ErrorCode::WorkerCrashed, ""));
         }
         if says.dead_pages.contains(&area.page) {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
@@ -274,6 +294,7 @@ impl Service for FakeService {
             on_event(JobEvent::File(outcome));
             on_event(JobEvent::Finished { cancelled: false });
         } else {
+            says.jobs += 1;
             says.job = Some(job);
             says.on_event = Some(Arc::from(on_event));
         }
@@ -394,6 +415,14 @@ impl Bench {
             if !has_worked && !is_woken {
                 return;
             }
+        }
+    }
+
+    /// Long enough for all that was lost to be asked for again, or given up.
+    pub fn rest(&mut self) {
+        for _ in 0..10 {
+            self.background.advance(Duration::from_millis(200));
+            self.settle();
         }
     }
 

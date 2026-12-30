@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pdfapp_core::{Area, Bitmap, Layer, Query};
 use pdfapp_page::Rect;
 
+use super::work::{Failures, Lost};
+
 /// The side of a piece, in pixels.
 pub(crate) const SIDE: u32 = 512;
 
@@ -158,12 +160,9 @@ pub(crate) struct Pieces {
     limit: usize,
     /// Grows at every use.
     clock: Cell<u64>,
-    /// How many times a page could not be drawn, one after the other.
-    failures: HashMap<u32, u32>,
+    /// By page: how many times it could not be drawn, one after the other.
+    failures: HashMap<u32, Failures>,
 }
-
-/// A worker that died is not the fault of the page, so it is tried again: not for ever.
-const TRIES: u32 = 2;
 
 impl Default for Pieces {
     fn default() -> Pieces {
@@ -207,7 +206,7 @@ impl Pieces {
         // they would push each other out for ever.
         let mut room = self.limit;
         let next = self.wanted.iter().find(|key| {
-            if room == 0 || self.has_failed(key.sheet.page) {
+            if room == 0 || !self.is_time_for(key.sheet.page) {
                 return false;
             }
             let ready = self.find(key).map(Ready::cost);
@@ -222,6 +221,23 @@ impl Pieces {
         Some((next, query))
     }
 
+    /// Not for a page given up, nor for one of which something has just failed. After that only one
+    /// piece of it is drawn at a time: if it is the page, the others have a place left.
+    fn is_time_for(&self, page: u32) -> bool {
+        self.failures.get(&page).is_none_or(|failures| {
+            !failures.are_too_many()
+                && !failures.is_resting()
+                && self.drawing.keys().all(|key| key.sheet.page != page)
+        })
+    }
+
+    /// The pause with this number is over.
+    pub fn rested(&mut self, pause: u64) {
+        for failures in self.failures.values_mut() {
+            failures.rested(pause);
+        }
+    }
+
     fn find(&self, key: &Key) -> Option<&Ready> {
         self.ready
             .get(&(key.sheet.page, key.layer))?
@@ -229,20 +245,25 @@ impl Pieces {
             .get(&key.cell)
     }
 
-    /// The answer for a piece: `None` when it was given up. It says whether there is something new
-    /// to show.
-    pub fn done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, ()>>) -> bool {
+    /// The answer for a piece: `None` when it was given up. One that failed waits for the end of
+    /// this pause. It says whether there is something new to show.
+    pub fn done(
+        &mut self,
+        key: Key,
+        answer: Option<Result<Option<Bitmap>, Lost>>,
+        pause: u64,
+    ) -> bool {
         self.drawing.remove(&key);
         let page = key.sheet.page;
         let bitmap = match answer {
             None => return false,
-            Some(Err(())) => {
-                *self.failures.entry(page).or_default() += 1;
+            Some(Err(lost)) => {
+                self.failures.entry(page).or_default().add(lost, pause);
                 return self.has_failed(page);
             }
             Some(Ok(bitmap)) => bitmap,
         };
-        self.failures.remove(&page);
+        self.try_again(page);
         let ready = Ready {
             picture: bitmap.map(Picture::new),
             used: Cell::new(self.tick()),
@@ -263,9 +284,8 @@ impl Pieces {
 
     /// The page cannot be drawn: there is only a plain sheet to show.
     pub fn has_failed(&self, page: u32) -> bool {
-        self.failures
-            .get(&page)
-            .is_some_and(|&times| times >= TRIES)
+        let failures = self.failures.get(&page);
+        failures.is_some_and(Failures::are_too_many)
     }
 
     pub fn try_again(&mut self, page: u32) {
@@ -497,7 +517,7 @@ mod tests {
         while let Some((key, _)) = pieces.next() {
             assert!(drawn.len() < 1000, "it never ends");
             drawn.push(key);
-            pieces.done(key, Some(Ok(Some(picture(&key)))));
+            pieces.done(key, Some(Ok(Some(picture(&key)))), 0);
         }
         drawn
     }
@@ -537,7 +557,7 @@ mod tests {
         assert_eq!(started[0].0, keys[0]);
         pieces.want(vec![keys[1], keys[5]]);
         assert!(started[0].1.is_cancelled() && !started[1].1.is_cancelled());
-        assert!(!pieces.done(started[0].0, None), "nothing new");
+        assert!(!pieces.done(started[0].0, None, 0), "nothing new");
         assert_eq!(pieces.next().unwrap().0, keys[5]);
     }
 
@@ -600,13 +620,29 @@ mod tests {
     fn a_page_that_fails_is_not_tried_for_ever() {
         let mut pieces = Pieces::default();
         pieces.want(all_of(sheet(3, 1024)));
-        let (key, _) = pieces.next().unwrap();
-        assert!(
-            !pieces.done(key, Some(Err(()))),
-            "it may be a worker that died"
-        );
-        let (key, _) = pieces.next().unwrap();
-        assert!(pieces.done(key, Some(Err(()))));
+        // A worker that dies takes both that were being drawn: it is one death, and it may not be the
+        // fault of the page.
+        let both: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
+        assert_eq!(both.len(), AT_ONCE);
+        for (pause, (key, _)) in (0..).zip(both) {
+            assert!(!pieces.done(key, Some(Err(Lost::Worker)), pause));
+        }
+        for pause in 1..4 {
+            assert!(pieces.next().is_none(), "a pause");
+            // That of another does not end it.
+            pieces.rested(100);
+            assert!(pieces.next().is_none());
+            pieces.rested(pause - 1);
+            // One at a time from now on, and the page beside has its place.
+            pieces.want([all_of(sheet(3, 1024)), all_of(sheet(4, 1024))].concat());
+            let (key, _) = pieces.next().unwrap();
+            let (other, _) = pieces.next().unwrap();
+            assert_eq!((key.sheet.page, other.sheet.page), (3, 4));
+            pieces.done(other, None, 0);
+            assert_eq!(pieces.done(key, Some(Err(Lost::Worker)), pause), pause == 3);
+            pieces.want(all_of(sheet(3, 1024)));
+        }
+        pieces.rested(3);
         assert!(pieces.has_failed(3) && pieces.next().is_none());
         pieces.try_again(3);
         assert_eq!(draw_all(&mut pieces).len(), 4);
