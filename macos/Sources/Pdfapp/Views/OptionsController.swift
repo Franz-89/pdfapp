@@ -7,20 +7,21 @@ final class OptionsController: PanelPageController {
     let tool: DeskTool
 
     private let fields = NSStackView.vertical([], spacing: 18)
-    private let notes = NSStackView.vertical([], spacing: 8)
+    private let notes: AdviceList
     private let missing = Label("", font: .caption, color: .secondaryLabelColor)
-    private let destination = NSPopUpButton()
+    private let destination: DestinationRow
     private var start: NSButton!
     private var rows: [OptionRow] = []
     private let grid: PageGridController
     private var pageActions: PageActionsRow?
-    private var shownAdvice: [Advice]?
 
     override var firstFocus: NSView? { rows.first?.focus ?? start }
 
     init(workspace: Workspace, grid: PageGridController) {
         self.grid = grid
         tool = workspace.desk.tool()!
+        notes = AdviceList(workspace)
+        destination = DestinationRow(workspace)
         super.init(workspace: workspace)
     }
 
@@ -38,29 +39,21 @@ final class OptionsController: PanelPageController {
         body.setCustomSpacing(22, after: header)
         body.addFullWidth(fields)
 
-        let place = NSStackView.vertical(
-            [Label(text("app.destination"), font: .systemFont(ofSize: 13, weight: .medium), lines: 1)], spacing: 6)
-        destination.setAccessibilityLabel(text("app.destination"))
-        destination.onAction { [weak self] in self?.destinationChosen() }
-        destination.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        place.addFullWidth(destination)
-
         start = largeButton(tool.name) { [workspace] in workspace.act { $0.start() } }
         start.keyEquivalent = "\r"
         footer.addFullWidth(notes)
-        footer.addFullWidth(place)
+        footer.addFullWidth(destination)
         footer.addFullWidth(start)
         footer.addFullWidth(missing)
         missing.alignment = .center
         footer.setCustomSpacing(8, after: start)
 
-        showDestinations()
         workspace.observe { [weak self] change in
             guard let self, self.workspace.desk.tool() == self.tool else { return }
             if !change.isDisjoint(with: [.options, .files, .details, .stage]) { self.refresh() }
             if change.contains(.pageSelection) { self.pageActions?.refresh() }
             // The folder may have gone, or come back, or another window may have chosen it.
-            if !change.isDisjoint(with: [.stage, .destination]) { self.showDestinations() }
+            if !change.isDisjoint(with: [.stage, .destination]) { self.destination.refresh() }
         }
         refresh()
     }
@@ -90,7 +83,7 @@ final class OptionsController: PanelPageController {
         }
         fields.isHidden = fields.arrangedSubviews.isEmpty
         zip(rows, options).forEach { $0.follow($1) }
-        showNotes()
+        notes.refresh()
 
         start.isEnabled = desk.canRun()
         let needs = desk.needs()
@@ -111,13 +104,29 @@ final class OptionsController: PanelPageController {
         }
         pageActions?.refresh()
     }
+}
 
-    /// What to know before starting, just above the button that starts.
-    private func showNotes() {
+/// What to know before starting, just above the button that starts.
+@MainActor
+final class AdviceList: NSStackView {
+    private let workspace: Workspace
+    private var shown: [Advice]?
+
+    init(_ workspace: Workspace) {
+        self.workspace = workspace
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 8
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    func refresh() {
         let advice = workspace.desk.notes()
-        guard advice != shownAdvice else { return }
-        shownAdvice = advice
-        notes.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard advice != shown else { return }
+        shown = advice
+        arrangedSubviews.forEach { $0.removeFromSuperview() }
         for one in advice {
             let isLocked = one.kind == .locked
             let note = NoteView(
@@ -132,14 +141,35 @@ final class OptionsController: PanelPageController {
             }
             default: break
             }
-            notes.addFullWidth(note)
+            addFullWidth(note)
         }
-        notes.isHidden = advice.isEmpty
+        isHidden = advice.isEmpty
+    }
+}
+
+/// Where the results go.
+@MainActor
+final class DestinationRow: NSStackView {
+    private let workspace: Workspace
+    private let destination = NSPopUpButton()
+
+    init(_ workspace: Workspace) {
+        self.workspace = workspace
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 6
+        addFullWidth(Label(text("app.destination"), font: .systemFont(ofSize: 13, weight: .medium), lines: 1))
+        destination.setAccessibilityLabel(text("app.destination"))
+        destination.onAction { [weak self] in self?.chosen() }
+        destination.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addFullWidth(destination)
+        refresh()
     }
 
-    // MARK: Destination
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
 
-    private func showDestinations() {
+    func refresh() {
         destination.removeAllItems()
         let menu = destination.menu!
         let beside = NSMenuItem(title: text("app.destination.beside"), action: nil, keyEquivalent: "")
@@ -171,7 +201,7 @@ final class OptionsController: PanelPageController {
         return icon
     }
 
-    private func destinationChosen() {
+    private func chosen() {
         let index = destination.indexOfSelectedItem
         if index == 0 {
             setDestination(nil)
@@ -183,7 +213,7 @@ final class OptionsController: PanelPageController {
     private func setDestination(_ folder: URL?) {
         workspace.act { $0.setDestination(folder: folder?.path) }
         // Also when it is the same as before.
-        showDestinations()
+        refresh()
     }
 
     private func chooseFolder() {
@@ -193,10 +223,10 @@ final class OptionsController: PanelPageController {
         panel.canCreateDirectories = true
         panel.prompt = text("app.destination.use")
         panel.directoryURL = workspace.desk.folderToStartFrom().map { URL(fileURLWithPath: $0, isDirectory: true) }
-        guard let window = view.window else { return }
+        guard let window else { return }
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard let self else { return }
-            if answer == .OK, let folder = panel.url { self.setDestination(folder) } else { self.showDestinations() }
+            if answer == .OK, let folder = panel.url { self.setDestination(folder) } else { self.refresh() }
         }
     }
 }

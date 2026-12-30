@@ -23,6 +23,7 @@ private func launch() throws {
     MainMenu.install()
     LaunchTime.reportIfAsked()
     PagesTime.reportIfAsked(first)
+    EditorTime.reportIfAsked(first)
     #if DEBUG
         Rehearsal.beginIfAsked(first)
     #endif

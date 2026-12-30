@@ -94,8 +94,8 @@ signatures): their measures, the layout of the text, what they look like, what i
 The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units and the JSON format.
 
 `pdfapp edit` reads the objects from a file and the engine writes them, in `pdfapp-engine/src/edits.rs`.
-The apps do not have an editor yet, so the tool `edit` is in `catalog::all_tools` but not in
-`catalog::tools`, which is what they show.
+The tool `edit` is in `catalog::all_tools` but not in `catalog::tools`: an app shows it when it has a canvas, with
+`Desk::offer_editor`.
 
 - **What is seen is what is saved.** The apps paint the list that `draw` gives and the engine writes the
   same list. Do not compute a shape or the place of a letter anywhere else.
@@ -162,16 +162,30 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
 - The command line is in `Contents/Helpers` of the bundle, with the worker of the app.
   `Model/CommandLineTool.swift` links it and `Views/CommandLineSheet.swift` says what happened.
 - The pages one by one are in `Pages/`.
+- The editor of the pages is in `Editor/`, and its rules in `pdfapp_desk::editor`, whose documentation is the guide.
+  `CanvasView` asks for a frame after each change and passes on the pointer and the keys; its commands go through
+  `Workspace.edit`. Only numbers cross the bridge at every frame (`macos/ffi/src/canvas`): `Painter` asks once for
+  what each stands for, and keeps it.
+  - The page, the objects, what the annotations tint and what is above them are painted together, by Core Graphics in
+    sRGB, on squares of 512 pixels that the graphics card then moves. Not in layers of their own: Core Animation would
+    mix a highlight with the page in the colours of the screen, which are not those of the file. A square is painted
+    again only when what is on it is different.
+  - `EditorPixelTests` compares what the app paints with the saved file as the engine draws it. The tolerance is for
+    the soft edges and is not to be made larger. `PDFAPP_EDITOR_PICTURES=<folder>` saves both pictures.
+  - `EditorToolbar.ready` has the tools that the app can already use.
 - Nothing that waits runs on the main thread.
 - A debug build can be brought to a state without clicking, for a screenshot. The steps are in
   `Rehearsal.swift`:
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate wait=1 picture=/tmp/a.png quit`
 - `swift test`, the rehearsal and the measures never show a window, an icon in the Dock or a menu, and never take the
   keyboard: see `Unseen.swift`. You can go on working. The windows are real, beyond the edge of the screens.
+  A thread ends the program if one of its windows comes inside a screen, or if it becomes the program in front. What needs
+  a window in front, such as a real click on a list, is in `RealInputTests`, which runs only on GitHub's machines.
   `PDFAPP_SEEN=1` shows them. The figures of a measure for `docs/bench.md` need it, because a window out of sight costs
   less: run them when nobody is using the computer.
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
-  `PDFAPP_MEASURE_PAGES=file.pdf` prints how long its pages take to be drawn and to scroll.
+  `PDFAPP_MEASURE_PAGES=file.pdf` prints how long its pages take to be drawn and to scroll, and
+  `PDFAPP_MEASURE_EDITOR=file.pdf` how long they take in the editor, with a large object dragged over them.
 
 ## The Linux app
 

@@ -1,7 +1,8 @@
 //! What goes with a request for a part of a page, so that it can be given up.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::stamp::Stamp;
 
@@ -11,6 +12,8 @@ use crate::stamp::Stamp;
 pub struct Query {
     cancelled: Arc<AtomicBool>,
     pub(crate) expected: Option<Stamp>,
+    /// When the worker had the document open.
+    begun: Arc<OnceLock<Instant>>,
 }
 
 impl Query {
@@ -23,6 +26,18 @@ impl Query {
     pub fn expecting(mut self, stamp: Stamp) -> Query {
         self.expected = Some(stamp);
         self
+    }
+
+    /// How long the page itself has been worked on. `None` while the request waits for a worker, the
+    /// worker starts or the document is being opened: a file can be slow to open, on a slow disk or
+    /// when it is damaged, with nothing wrong in its pages.
+    pub fn working_for(&self) -> Option<Duration> {
+        self.begun.get().map(Instant::elapsed)
+    }
+
+    /// The document is open. For whoever answers.
+    pub fn begin(&self) {
+        let _ = self.begun.set(Instant::now());
     }
 
     /// A request that waits is never sent; one that draws stops before its next drawing.
