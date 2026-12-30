@@ -642,6 +642,10 @@ fn a_page_that_cannot_be_drawn_says_it_and_can_be_tried_again() {
     let mut window = Window::new(&["a.pdf"]);
     window.engine.cannot_draw.lock().unwrap().push(0);
     window.press("tool.edit");
+    // It is asked for again after a pause, before it is given up.
+    assert!(!window.has("editor.failed.1"));
+    window.background.advance(std::time::Duration::from_secs(1));
+    window.settle();
     assert!(window.name("editor.failed.1").contains("cannot be shown"));
     window.engine.cannot_draw.lock().unwrap().clear();
     let at = window.middle("editor.again.0");
@@ -1119,4 +1123,76 @@ fn where_one_signs_goes_with_the_document() {
         })
     };
     assert!(takes(&window), "no dialog is left waiting");
+}
+
+/// A person who clicks beside the pages, and then uses the keys, means what is on the pages.
+#[test]
+fn a_click_beside_the_pages_leaves_them_the_keyboard() {
+    let clickable = |window: &Window| -> Vec<Id> {
+        let items = window.view.items().iter().filter(|item| {
+            let element = item.element();
+            let is_used = element.is_some_and(|element| {
+                element.is_control()
+                    && element.is_enabled()
+                    && !element.is_native()
+                    && element.as_board().is_none()
+            });
+            is_used && !item.visible().is_empty() && item.visible() == item.rect
+        });
+        let ids = items.filter_map(|item| Some(item.element()?.id().clone()));
+        ids.collect()
+    };
+    let start = || {
+        let mut window = editing(1400.0);
+        window.add_rectangle();
+        window
+    };
+    let ids = clickable(&start());
+    assert!(ids.len() > 20, "{ids:?}");
+    for id in ids {
+        let mut window = start();
+        let at = window.middle(id.as_str());
+        window.click(at, false);
+        // The way out, and what must be answered first.
+        if !window.has(BOARD) || window.has("dialog") {
+            continue;
+        }
+        // This one opens a field, to write the number of a page in.
+        let expected = match id.as_str() {
+            "editor.page" => "editor.page-number",
+            _ => BOARD,
+        };
+        assert_eq!(window.view.focus(), Some(&expected.into()), "after {id:?}");
+    }
+}
+
+#[test]
+fn after_a_small_page_is_clicked_the_keys_are_for_what_is_selected() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    let grid: Id = SHEETS.into();
+    let second = window.view.item(&Id::of_cell(&grid, 1)).unwrap();
+    let at = second.visible().center();
+    window.click(at, false);
+    assert!(window.on_board(editor::Key::Character('d'), CTRL));
+    assert_eq!(window.objects().len(), 2);
+    assert!(window.on_board(editor::Key::Delete, NONE));
+    assert_eq!(window.objects().len(), 1);
+}
+
+#[test]
+fn what_is_told_of_a_place_follows_a_scroll() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let object: Id = format!("editor.object.{}", id.0).into();
+    let place = |window: &Window| window.view.item(&object).unwrap().rect;
+    let before = place(&window);
+    let at = window.view.board_place().unwrap().center();
+    window.view.wheel_on_board(at, 0.0, 50.0, NONE);
+    window.settle();
+    let after = place(&window);
+    assert!(
+        (before.y - after.y - 50.0).abs() < 1.5,
+        "{before:?} {after:?}"
+    );
 }

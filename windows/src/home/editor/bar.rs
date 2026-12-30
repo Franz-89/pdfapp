@@ -225,7 +225,7 @@ impl Home {
                         .told()
                         .width(Length::Fill),
                 ],
-                vec![Node::button("editor.accept", accept, ButtonKind::Secondary)],
+                vec![Node::button("editor.accept", accept, ButtonKind::Secondary).shy()],
             ));
         }
         match self.desk.stage() {

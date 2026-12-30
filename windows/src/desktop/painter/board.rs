@@ -24,6 +24,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::canvas::Canvas;
 use super::drawings::{Part, shape};
+use super::fault::{Fault, LEVELS, PIXELS};
 use super::{color, edges};
 use crate::ui::board::{Images, from_page};
 use crate::ui::palette::rgb;
@@ -74,8 +75,11 @@ fn transform(matrix: Matrix) -> Matrix3x2 {
     }
 }
 
-fn paint_color(paint: Paint) -> D2D1_COLOR_F {
-    let pdfapp_page::Color(red, green, blue) = paint.color;
+fn paint_color(paint: Paint, fault: Option<Fault>) -> D2D1_COLOR_F {
+    let pdfapp_page::Color(mut red, green, blue) = paint.color;
+    if fault == Some(Fault::Color) {
+        red = red.checked_sub(LEVELS).unwrap_or(red + LEVELS);
+    }
     D2D1_COLOR_F {
         a: paint.opacity,
         ..color(Color { red, green, blue })
@@ -119,8 +123,19 @@ impl Canvas<'_> {
             }
             self.inside(sheet, |canvas| {
                 canvas.fill(sheet, 0.0, rgb(0xFFFFFF));
-                for mark in &page.marks {
-                    canvas.mark_on_page(mark, seen, shifted(page.to_window, corner), corner)?;
+                let mut marks: Vec<&Mark> = page.marks.iter().collect();
+                let fault = canvas.painter.fault;
+                if let Some(fault) = fault {
+                    fault.on(&mut marks);
+                }
+                let is_object = |mark: &&Mark| matches!(mark, Mark::Object { .. });
+                let last = marks.iter().rposition(is_object);
+                for (index, mark) in marks.into_iter().enumerate() {
+                    let mut to_window = shifted(page.to_window, corner);
+                    if fault == Some(Fault::Moved) && Some(index) == last {
+                        to_window = shifted(to_window, (PIXELS / canvas.scale, 0.0));
+                    }
+                    canvas.mark_on_page(mark, seen, to_window, corner)?;
                 }
                 Ok(())
             })?;
@@ -314,6 +329,9 @@ impl Canvas<'_> {
 
     /// Draws a picture so that nothing under it becomes lighter.
     fn multiply(&self, picture: &ID2D1Bitmap, from: Rect, to: Rect) {
+        if self.painter.fault == Some(Fault::Covers) {
+            return self.picture(picture, from, to);
+        }
         let Ok(context) = self.target.cast::<ID2D1DeviceContext6>() else {
             // The first versions of Windows 10: it covers a little of what is under it.
             return self.picture(picture, from, to);
@@ -354,7 +372,8 @@ impl Canvas<'_> {
                         // SAFETY: calls to Direct2D while drawing.
                         unsafe {
                             target.SetTransform(&transform(there));
-                            self.brush.SetColor(&paint_color(*paint));
+                            self.brush
+                                .SetColor(&paint_color(*paint, self.painter.fault));
                             target.FillGeometry(shape, &self.brush, None);
                         }
                     })?;
@@ -364,7 +383,9 @@ impl Canvas<'_> {
                 Part::Fill { shape, paint, .. } => self.with(to_window, |canvas| {
                     // SAFETY: calls to Direct2D while drawing.
                     unsafe {
-                        canvas.brush.SetColor(&paint_color(*paint));
+                        canvas
+                            .brush
+                            .SetColor(&paint_color(*paint, canvas.painter.fault));
                         canvas.target.FillGeometry(shape, &canvas.brush, None);
                     }
                 }),
@@ -376,7 +397,9 @@ impl Canvas<'_> {
                 } => self.with(to_window, |canvas| {
                     // SAFETY: as above.
                     unsafe {
-                        canvas.brush.SetColor(&paint_color(*paint));
+                        canvas
+                            .brush
+                            .SetColor(&paint_color(*paint, canvas.painter.fault));
                         let brush = &canvas.brush;
                         canvas.target.DrawGeometry(shape, brush, *width, style);
                     }

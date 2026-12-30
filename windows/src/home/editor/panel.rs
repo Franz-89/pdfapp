@@ -122,7 +122,7 @@ impl Home {
                 ),
             ]);
         }
-        let last = footer(vec![self.destination_view()]);
+        let last = footer(vec![self.destination_view().shy()]);
         Node::group(
             "panel",
             &panel.name,

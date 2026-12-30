@@ -33,7 +33,7 @@ impl Home {
             dragging: Dragging::Nothing,
             plain_selects: true,
         };
-        let grid = Node::grid(SHEETS, self.text("app.editor.pages"), grid);
+        let grid = Node::grid(SHEETS, self.text("app.editor.pages"), grid).shy();
         let words = editor.page_words();
         let number = match &self.editing.typed_page {
             Some(typed) => Node::edit("editor.page-number", &words, typed)

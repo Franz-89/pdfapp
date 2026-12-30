@@ -1,13 +1,14 @@
 //! A document edited for real: with the mouse, the keys, two fingers and as a screen reader does.
 //! What is seen is compared with the file that is saved.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pdfapp_core::{Lang, ToolId, texts};
+use pdfapp_core::{InputFile, Lang, ToolId, texts};
+use pdfapp_desk::{EngineService, Service};
 use pdfapp_testkit::{Page, PdfBuilder};
 use pdfapp_windows::ui::palette::Color;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -17,11 +18,12 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    GetSystemMetrics, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetCursorPos, SetWindowPos, WM_APP,
 };
 
 use crate::found::Found;
-use crate::harness::{App, Desktop, wait};
+use crate::harness::{App, Desktop, wait, worker};
 use crate::image::Image;
 use crate::input::{HeldButton, HeldKey, key, move_to, send};
 use crate::outside::drop_files;
@@ -162,24 +164,76 @@ fn marked(rotation: i32) -> Vec<u8> {
     pdf.page(page).build()
 }
 
-/// What is on the board, without the bars.
-fn board(app: &App) -> Image {
+/// The first page as it is in the window, all of it: the pixels that a person sees.
+fn page_in_window(app: &App) -> Image {
     let image = still(app);
-    let (place, corner) = (app.by_id(BOARD).place(), app.corner());
+    let (place, corner) = (app.by_id("editor.page.1").place(), app.corner());
     image.part(RECT {
         left: place.left - corner.0,
         top: place.top - corner.1,
-        right: place.right - corner.0 - 14,
-        bottom: place.bottom - corner.1 - 14,
+        right: place.right - corner.0,
+        bottom: place.bottom - corner.1,
     })
+}
+
+/// The first page of a file drawn by the engine, with no part of the app: as large as the other.
+fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
+    let longest = like.width.max(like.height) as u32;
+    let bitmap = engine
+        .render(&InputFile::new(file), 0, longest)
+        .expect("the engine draws the saved file");
+    Image::of(&bitmap)
+}
+
+/// How far a colour can be where there is only one, in levels of 256: what is lost in rounding.
+const FLAT: i32 = 2;
+/// The same at an edge, from those that are beside it.
+const EDGE: i32 = 40;
+
+/// The page in the window is the saved one, at two sizes. Then it is drawn wrong in all the ways
+/// that a person would mind, and each time that is noticed: or the comparison would be worth
+/// nothing.
+pub fn check_saved(app: &App, saved: &Path, name: &str) {
+    let engine = EngineService::with_worker(worker(), Lang::En);
+    let compare = |what: &str| {
+        let seen = page_in_window(app);
+        let drawn = page_by_engine(&engine, saved, &seen);
+        seen.save(&format!("same-{name}-{what}-seen"));
+        drawn.save(&format!("same-{name}-{what}-saved"));
+        seen.different_from(&drawn, FLAT, EDGE)
+    };
+    for (key, zoom) in [(VK_ADD, "larger"), (ZERO, "whole")] {
+        app.press_with(&CTRL, key);
+        let different = compare(zoom);
+        assert!(
+            different.is_empty(),
+            "{name} {zoom}: {} pixels, such as {:?}",
+            different.len(),
+            &different[..different.len().min(10)]
+        );
+    }
+    let faults = [
+        "a tint that covers",
+        "a colour three levels away",
+        "a thing two pixels away",
+        "a thing that is missing",
+        "another order",
+    ];
+    for (number, fault) in (1..).zip(faults) {
+        let draw = |number: usize| unsafe {
+            SendMessageW(app.window, WM_APP + 7, Some(WPARAM(number)), None)
+        };
+        draw(number);
+        let different = compare(&format!("wrong-{number}"));
+        println!("{name}: {fault} is noticed in {} pixels", different.len());
+        assert!(!different.is_empty(), "{name}: {fault} is not noticed");
+        draw(0);
+    }
 }
 
 #[test]
 #[ignore = "needs a desktop"]
 fn what_is_seen_is_what_is_saved() {
-    /// How far a colour can be from those around the same place. It only allows for the edges, which
-    /// each program makes soft in its own way.
-    const TOLERANCE: i32 = 40;
     let desktop = Desktop::take();
     let _screen = Screen::large();
     let _theme = Theme::light();
@@ -194,79 +248,64 @@ fn what_is_seen_is_what_is_saved() {
         let app = editing(&desktop, &file);
         app.press_with(&CTRL, ZERO);
         still(&app);
-        // Each over the tints, in a part of its own.
-        let across = |part: f64| width * part;
-        let down = |part: f64| height * part;
+        // Over the tints, and the last one, which is opaque, over another.
         for (shape, from, to) in [
             ("rectangle", (0.08, 0.1), (0.45, 0.42)),
             ("ellipse", (0.5, 0.12), (0.92, 0.45)),
             ("line", (0.1, 0.55), (0.45, 0.9)),
             ("arrow", (0.55, 0.92), (0.9, 0.52)),
+            ("rectangle", (0.6, 0.3), (0.8, 0.6)),
         ] {
             let count = objects(&app).len();
             let sheet = sheet(&app, width);
             choose_shape(&app, Lang::En, shape);
-            let point = |at: (f64, f64)| sheet.at(across(at.0), down(at.1));
+            let point = |at: (f64, f64)| sheet.at(width * at.0, height * at.1);
             drag(&app, point(from), point(to));
             wait_objects(&app, count + 1);
+            let is_last = count == 4;
             app.by_id("property.width").set_value("6");
             app.press_enter_in("property.width");
-            app.by_id("property.opacity").set_value("70");
+            let opacity = if is_last { "100" } else { "70" };
+            app.by_id("property.opacity").set_value(opacity);
             app.press_enter_in("property.opacity");
             if shape == "ellipse" {
                 app.by_id("property.fill.5").select();
+            } else if is_last {
+                app.by_id("property.fill.8").select();
             }
         }
         // A text and an image are the same too.
         app.use_it("editor.tool.text");
-        click_at(&app, sheet(&app, width).at(across(0.1), down(0.44)));
+        click_at(&app, sheet(&app, width).at(width * 0.1, height * 0.44));
         app.write("Così è: AV To 12,50 €");
         app.press(VK_ESCAPE);
-        wait_objects(&app, 5);
-        let image = folder.add("logo.png", &photo(90, 60));
-        let at = sheet(&app, width).at(across(0.75), down(0.75));
-        assert!(drop_files(&[image], at, || {}));
         wait_objects(&app, 6);
+        let image = folder.add("logo.png", &photo(90, 60));
+        let at = sheet(&app, width).at(width * 0.75, height * 0.75);
+        assert!(drop_files(&[image], at, || {}));
+        wait_objects(&app, 7);
         app.press(VK_ESCAPE);
-        wait("nothing selected", || {
-            let is_free = objects(&app).iter().all(|object| !object.is_selected());
-            is_free.then_some(())
-        });
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(0, 0) };
-
-        let before = folder.names();
-        app.press_with(&CTRL, VK_S);
-        app.by_id("result.title");
-        let saved = folder.new_since(&before);
-        assert_eq!(saved.len(), 1, "{saved:?}");
-        app.use_it("result.close");
-        app.wait_gone("result.title");
-        let zooms = [(ZERO, "100"), (VK_ADD, "110")];
-        let mut seen = Vec::new();
-        for (key, _) in zooms {
-            app.press_with(&CTRL, key);
-            seen.push(board(&app));
-        }
-        app.close();
-
-        let app = editing(&desktop, &saved[0]);
-        assert!(objects(&app).is_empty(), "it is a part of the page now");
-        for ((key, zoom), seen) in zooms.into_iter().zip(seen) {
-            app.press_with(&CTRL, key);
-            let saved = board(&app);
-            let name = format!("same-{rotation}-{zoom}");
-            seen.save(&format!("{name}-seen"));
-            saved.save(&format!("{name}-saved"));
-            let different = seen.different_from(&saved, TOLERANCE);
-            assert!(
-                different.is_empty(),
-                "{name}: {} pixels, such as {:?}",
-                different.len(),
-                &different[..different.len().min(10)]
-            );
-        }
+        let saved = save(&app, &folder);
+        check_saved(&app, &saved, &format!("shapes-{rotation}"));
         app.close();
     }
+}
+
+/// With nothing selected, and gives the new file.
+pub fn save(app: &App, folder: &Folder) -> PathBuf {
+    wait("nothing selected", || {
+        let is_free = objects(app).iter().all(|object| !object.is_selected());
+        is_free.then_some(())
+    });
+    let _ = unsafe { SetCursorPos(0, 0) };
+    let before = folder.names();
+    app.press_with(&CTRL, VK_S);
+    app.by_id("result.title");
+    let saved = folder.new_since(&before);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    app.use_it("result.close");
+    app.wait_gone("result.title");
+    saved.into_iter().next().unwrap()
 }
 
 #[test]
@@ -500,6 +539,19 @@ fn the_wheel_the_bars_and_two_fingers() {
         wait(what, || (look() != before).then_some(()));
     };
     let first = page();
+    // Who listens is told where a thing is now, also after a scroll.
+    app.use_it("editor.shapes");
+    app.pick(text("app.editor.tool.rectangle"));
+    app.use_it("property.do.Insert");
+    let added = wait_objects(&app, 1).remove(0);
+    let thing = added.place();
+    app.wheel(&board, -1);
+    wait("the thing to be said higher", || {
+        let now = added.place();
+        (now.top < thing.top && now.bottom - now.top == thing.bottom - thing.top).then_some(())
+    });
+    app.press_with(&CTRL, VK_Z);
+    wait_objects(&app, 0);
     app.wheel(&board, -30);
     other("another page", &page, &first);
     let before = zoom();
@@ -696,7 +748,6 @@ fn the_tool_is_the_first_of_the_list() {
 #[test]
 #[ignore = "needs a desktop"]
 fn lines_a_highlight_and_a_signature_are_saved_as_they_are_seen() {
-    const TOLERANCE: i32 = 40;
     let desktop = Desktop::take();
     let _screen = Screen::large();
     let _theme = Theme::light();
@@ -719,7 +770,14 @@ fn lines_a_highlight_and_a_signature_are_saved_as_they_are_seen() {
             (!objects(&app).is_empty()).then_some(())
         });
         app.use_it("editor.tool.ink");
-        for (from, to) in [((0.1, 0.1), (0.5, 0.3)), ((0.5, 0.1), (0.1, 0.35))] {
+        app.by_id("property.width").set_value("8");
+        app.press_enter_in("property.width");
+        // The last one is under the signature.
+        for (from, to) in [
+            ((0.1, 0.1), (0.5, 0.3)),
+            ((0.5, 0.1), (0.1, 0.35)),
+            ((0.35, 0.5), (0.65, 0.5)),
+        ] {
             drag(&app, at(from.0, from.1), at(to.0, to.1));
         }
         app.press(VK_ESCAPE);
@@ -729,8 +787,8 @@ fn lines_a_highlight_and_a_signature_are_saved_as_they_are_seen() {
             let part = |a: i32, b: i32, share: i32| a + (b - a) * share / 100;
             (part(pad.left, pad.right, x), part(pad.top, pad.bottom, y))
         };
-        drag(&app, inside(20, 70), inside(45, 25));
-        drag(&app, inside(45, 25), inside(75, 65));
+        drag(&app, inside(30, 80), inside(33, 15));
+        drag(&app, inside(33, 15), inside(75, 65));
         app.shot(&format!("editor-signing-{rotation}"));
         app.use_it("dialog.sign");
         app.wait_gone("dialog");
@@ -742,38 +800,8 @@ fn lines_a_highlight_and_a_signature_are_saved_as_they_are_seen() {
         });
         app.press(VK_ESCAPE);
         app.press(VK_ESCAPE);
-        wait("nothing selected", || {
-            let is_free = objects(&app).iter().all(|object| !object.is_selected());
-            is_free.then_some(())
-        });
-
-        let before = folder.names();
-        app.press_with(&CTRL, VK_S);
-        app.by_id("result.title");
-        let saved = folder.new_since(&before);
-        app.use_it("result.close");
-        app.wait_gone("result.title");
-        let zooms = [(ZERO, "100"), (VK_ADD, "110")];
-        let seen = zooms.map(|(key, _)| {
-            app.press_with(&CTRL, key);
-            board(&app)
-        });
-        app.close();
-        let app = editing(&desktop, &saved[0]);
-        for ((key, zoom), seen) in zooms.into_iter().zip(seen) {
-            app.press_with(&CTRL, key);
-            let saved = board(&app);
-            let name = format!("same-ink-{rotation}-{zoom}");
-            seen.save(&format!("{name}-seen"));
-            saved.save(&format!("{name}-saved"));
-            let different = seen.different_from(&saved, TOLERANCE);
-            assert!(
-                different.is_empty(),
-                "{name}: {} pixels, such as {:?}",
-                different.len(),
-                &different[..different.len().min(10)]
-            );
-        }
+        let saved = save(&app, &folder);
+        check_saved(&app, &saved, &format!("ink-{rotation}"));
         app.close();
     }
 }

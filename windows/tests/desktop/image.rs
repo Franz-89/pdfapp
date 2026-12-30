@@ -90,9 +90,36 @@ impl Image {
         }
     }
 
-    /// The pixels that are not like any of those near them in the other picture, and not between
-    /// them either.
-    pub fn different_from(&self, other: &Image, tolerance: i32) -> Vec<(i32, i32)> {
+    /// What the engine has drawn, on white.
+    pub fn of(bitmap: &pdfapp_core::Bitmap) -> Image {
+        let pixels = bitmap.rgba.as_chunks::<4>().0.iter();
+        let pixels = pixels.flat_map(|&[red, green, blue, alpha]| {
+            let on_white = |part: u8| {
+                let (part, alpha) = (u32::from(part), u32::from(alpha));
+                ((part * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+            };
+            [on_white(red), on_white(green), on_white(blue)]
+        });
+        Image {
+            width: bitmap.width as i32,
+            height: bitmap.height as i32,
+            pixels: pixels.collect(),
+        }
+    }
+
+    /// All that is around a pixel has its colour.
+    fn is_flat(&self, x: i32, y: i32) -> bool {
+        let all = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)));
+        let mut near =
+            all.filter(|(x, y)| (0..self.width).contains(x) && (0..self.height).contains(y));
+        near.all(|(near_x, near_y)| far(self.at(near_x, near_y), self.at(x, y)) == 0)
+    }
+
+    /// The pixels that are not the same in two pictures of a page. Where both have only one colour
+    /// around, it can be `flat` levels away. At an edge, which each program makes soft in its own way, a
+    /// colour can be so far, `tolerance`, from those that the other picture has beside it: an edge can be
+    /// one pixel away, and not two.
+    pub fn different_from(&self, other: &Image, flat: i32, tolerance: i32) -> Vec<(i32, i32)> {
         assert_eq!((self.width, self.height), (other.width, other.height));
         let is_alike = |one: &Image, two: &Image, x: i32, y: i32| {
             let parts = |color: Color| [color.red, color.green, color.blue].map(i32::from);
@@ -110,8 +137,14 @@ impl Image {
         };
         let all = (0..self.height).flat_map(|y| (0..self.width).map(move |x| (x, y)));
         all.filter(|&(x, y)| {
-            self.at(x, y) != other.at(x, y)
-                && !(is_alike(self, other, x, y) && is_alike(other, self, x, y))
+            let distance = far(self.at(x, y), other.at(x, y));
+            if distance <= flat {
+                false
+            } else if self.is_flat(x, y) && other.is_flat(x, y) {
+                true
+            } else {
+                !(is_alike(self, other, x, y) && is_alike(other, self, x, y))
+            }
         })
         .collect()
     }
@@ -130,4 +163,14 @@ impl Image {
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&self.pixels).unwrap();
     }
+}
+
+/// How many levels apart two colours are, in the part where they are farthest.
+fn far(one: Color, other: Color) -> i32 {
+    let parts = |color: Color| [color.red, color.green, color.blue].map(i32::from);
+    let (one, other) = (parts(one), parts(other));
+    (0..3)
+        .map(|part| (one[part] - other[part]).abs())
+        .max()
+        .unwrap_or(0)
 }
