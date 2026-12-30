@@ -115,8 +115,8 @@
 //! there is no need. (It is what [`Editor::drag_scroll`] gives for a screen of 60 frames in a second.)
 //!
 //! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
-//! pointer. For a wheel [`Editor::wheel`] does all of it. A double tap, of two fingers on the Mac and of one
-//! finger elsewhere, is [`Editor::smart_zoom`]. A bar that scrolls has [`View::content`] and
+//! pointer. For a wheel [`Editor::wheel`] does all of it. A double tap of two fingers on the trackpad of
+//! a Mac is [`Editor::smart_zoom`]. A bar that scrolls has [`View::content`] and
 //! [`View::scroll`]. While [`View::fit`] is something the pages stay in the middle across: there is no bar below.
 //! Going clearly sideways on a page wider than the window ends the fit.
 //!
@@ -124,6 +124,9 @@
 //!   menus the same without a point: show the entries it gives. [`Editor::press`] is not called.
 //! - A pen, and one finger, do what the main button does. Two fingers scroll and zoom; when the second comes,
 //!   [`Editor::give_up`].
+//! - One finger that taps twice on a screen, on every system: when the second tap comes ask
+//!   [`Editor::double_tap`]. If it says true it has zoomed, and that tap is over: do not pass it on. If it says
+//!   false the tap means something else, and is an [`Editor::press`] with two clicks and its release.
 //! - Files dropped on the pages: images to [`Editor::add_images`] with the point; everything else to
 //!   [`Desk::add`], which says what it does not take.
 //!
@@ -173,7 +176,7 @@
 //!   values and limits, and the buttons. A field is changed with [`Editor::change`], also many times while a
 //!   colour is being chosen or a slider moves: it is one step of undo. What is typed for a number goes to
 //!   [`Editor::typed_number`] when the person presses Enter or leaves the field. A field without one value
-//!   shows [`Panel::mixed`]. After a change with a button the focus goes back to the pages; from a field that
+//!   shows [`Panel::mixed`]. The list of the usual numbers is [`Number::usual_words`]. After a change with a button the focus goes back to the pages; from a field that
 //!   is typed in, with Enter.
 //! - **The zoom**, below on the right: [`Command::ZoomOut`], a button with [`Editor::zoom_words`] that opens
 //!   [`Editor::zoom_menu`], [`Command::ZoomIn`].
@@ -818,8 +821,8 @@ impl Editor {
         self.view_changed(self.view.zoom() != before);
     }
 
-    /// A double tap at a point of the window: of two fingers on the Mac, of one elsewhere. The page
-    /// becomes as wide as the window and, when it already is, twice as large around the point.
+    /// The double tap of two fingers on the trackpad of a Mac, at a point of the window. For one finger
+    /// on a screen see [`Editor::double_tap`]. The page becomes as wide as the window and, when it already is, twice as large around the point.
     pub fn smart_zoom(&mut self, at: Point) {
         let before = self.view.zoom();
         self.view.smart_zoom(at);

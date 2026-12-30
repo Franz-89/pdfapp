@@ -148,6 +148,8 @@ pub struct Number {
     pub most: f64,
     pub step: f64,
     pub usual: Vec<f64>,
+    /// Those of `usual`, in the same order, as `words` is written.
+    pub usual_words: Vec<String>,
     /// Such as "pt" and "%".
     pub unit: &'static str,
 }
@@ -562,6 +564,11 @@ impl Editor {
                 most: limits.most,
                 step: limits.step,
                 usual: limits.usual.to_vec(),
+                usual_words: limits
+                    .usual
+                    .iter()
+                    .map(|&usual| self.number_words(usual, limits.unit))
+                    .collect(),
                 unit: limits.unit,
             }),
         );
