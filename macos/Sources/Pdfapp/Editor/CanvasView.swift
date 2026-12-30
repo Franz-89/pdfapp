@@ -9,6 +9,7 @@ final class CanvasView: NSView {
     let painter: Painter
     let pages: PageLayers
     let over = OverLayers()
+    let caret = CaretLayer()
     /// Moves with a scroll that goes past the end and comes back.
     private let content = CALayer()
     private(set) var frameShown: EditorFrame?
@@ -28,9 +29,11 @@ final class CanvasView: NSView {
         content.anchorPoint = .zero
         content.addSublayer(pages.layer)
         content.addSublayer(over.layer)
+        content.addSublayer(caret.layer)
         root.addSublayer(content)
         layer = root
         wantsLayer = true
+        registerForDraggedTypes(Self.droppedTypes)
         colour()
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -78,7 +81,13 @@ final class CanvasView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.desk.cgColor
             over.colour(NSColor.controlAccentColor.cgColor, pixels: pixels)
+            caret.layer.contentsScale = pixels
         }
+        // The paper is white in every theme.
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            painter.selectedText = NSColor.selectedTextBackgroundColor.cgColor
+        }
+        if frameShown != nil { refresh() }
     }
 
     /// Asks for what there is to see now, and shows it.
@@ -87,17 +96,50 @@ final class CanvasView: NSView {
             frameShown = nil
             pages.clear()
             over.show([])
+            showCaret(nil)
             return
         }
         let before = frameShown
         frameShown = frame
         pages.show(frame, screen: bounds.size, pixels: pixels, isStretching: isZooming)
         over.show(frame.over)
+        showCaret(frame)
         painter.sweep()
         if let window, before?.over != frame.over || before?.pages.map(\.place) != frame.pages.map(\.place) {
             window.invalidateCursorRects(for: self)
         }
         onFrame?(frame)
+    }
+
+    private func showCaret(_ frame: EditorFrame?) {
+        let carets = (frame?.pages ?? []).lazy.flatMap(\.marks).compactMap { mark -> EditorLine? in
+            if case .caret(let line) = mark { line } else { nil }
+        }
+        // A window that nobody sees is never the one in front.
+        let isAwake = window?.firstResponder === self && (window?.isKeyWindow == true || Unseen.isOn)
+        let line = carets.first
+        let color = line == nil ? nil : canvas.typing()?.color.cgColor
+        caret.show(line, color: color ?? .black, isAwake: isAwake)
+        if line != nil { inputContext?.invalidateCharacterCoordinates() }
+    }
+
+    /// The keys come here, or go elsewhere.
+    func wakeCaret() { showCaret(frameShown) }
+
+    override func becomeFirstResponder() -> Bool {
+        DispatchQueue.main.async { [weak self] in self?.wakeCaret() }
+        return super.becomeFirstResponder()
+    }
+
+    /// What is being composed stays as it is: the text goes on being written when the keys come back.
+    override func resignFirstResponder() -> Bool {
+        confirmText()
+        DispatchQueue.main.async { [weak self] in self?.wakeCaret() }
+        return super.resignFirstResponder()
+    }
+
+    func confirmText() {
+        if canvas.isWriting() { workspace.edit { $0.confirm() } }
     }
 
     /// Where a scroll past the end has taken the pages.
@@ -173,6 +215,8 @@ final class CanvasView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        // A click in the letters being composed is of the input method.
+        if isInMarkedText(place(event)), inputContext?.handleEvent(event) == true { return }
         let at = place(event)
         last = at
         workspace.edit { $0.press(at: at, held: event.held, clicks: UInt32(max(event.clickCount, 1))) }
@@ -251,6 +295,8 @@ final class CanvasView: NSView {
     // MARK: Keys
 
     override func keyDown(with event: NSEvent) {
+        if !Unseen.isOn { NSCursor.setHiddenUntilMouseMoves(canvas.isWriting()) }
+        if canvas.isWriting(), !event.modifierFlags.contains(.command) || hasMarkedText() || event.isArrow { return write(event) }
         guard let key = event.editorKey else { return super.keyDown(with: event) }
         if pressed(key, event.held) { return }
         // Out of the pages, forwards or backwards.
@@ -285,10 +331,12 @@ final class CanvasView: NSView {
         switch answer {
         case .ignored: return false
         case .done: break
-        case .copy: ObjectClipboard.copy(canvas)
+        case .copy: workspace.edit { ObjectClipboard.copy($0) }
         case .cut:
-            ObjectClipboard.copy(canvas)
-            workspace.edit { $0.cut() }
+            workspace.edit {
+                ObjectClipboard.copy($0)
+                $0.cut()
+            }
         case .paste:
             let at = menuPlace
             workspace.edit { ObjectClipboard.paste(into: $0, at: at) }
@@ -350,6 +398,7 @@ final class CanvasView: NSView {
     func sayFocus() {
         guard window?.firstResponder === self else { return }
         spoken.follow()
+        if let typing = canvas.typing() { spoken.followText(typing) }
     }
 }
 
@@ -381,6 +430,12 @@ enum ObjectClipboard {
     private static var last: (change: Int, clip: Clip)?
 
     static func copy(_ canvas: Canvas) {
+        if canvas.isWriting() {
+            guard let text = canvas.copyText() else { return }
+            board.declareTypes([.string], owner: nil)
+            board.setString(text, forType: .string)
+            return
+        }
         guard let clip = canvas.copy() else { return }
         board.declareTypes([type, .string], owner: nil)
         board.setString(clip.text(), forType: .string)
@@ -397,18 +452,36 @@ enum ObjectClipboard {
         }
     }
 
+    /// What was copied here, then a picture, then a text. While a text is written there is only text.
     static func paste(into canvas: Canvas, at: EditorPoint?) {
-        if let last, last.change == board.changeCount {
+        if canvas.isWriting() {
+            if let text = board.string(forType: .string) { canvas.pasteText(text: text) }
+        } else if let last, last.change == board.changeCount {
             canvas.paste(clip: last.clip, at: at)
         } else if let bytes = board.data(forType: type) {
             canvas.pasteBytes(bytes: bytes, at: at)
+        } else if !images.isEmpty {
+            canvas.addImages(paths: images.map(\.path), at: at)
+        } else if let bytes = CanvasView.picture(board) {
+            canvas.addImageBytes(bytes: bytes, at: at)
+        } else if let text = board.string(forType: .string) {
+            canvas.pasteText(text: text)
         }
+    }
+
+    /// Copied in Finder.
+    private static var images: [URL] {
+        let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return files.filter(CanvasView.isImage)
     }
 }
 
 // MARK: Keys as the editor knows them
 
 extension NSEvent {
+    /// With ⌘ they go to the ends of a line and of the text, and no menu has them.
+    fileprivate var isArrow: Bool { [.leftArrow, .rightArrow, .upArrow, .downArrow, .delete, .backspace].contains(specialKey) }
+
     var held: EditorHeld {
         let flags = modifierFlags
         return EditorHeld(shift: flags.contains(.shift), primary: flags.contains(.command), alt: flags.contains(.option))

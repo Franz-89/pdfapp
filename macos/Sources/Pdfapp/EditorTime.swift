@@ -3,7 +3,8 @@ import PdfappCore
 
 /// Measures the editor of the pages. With `PDFAPP_MEASURE_EDITOR=file.pdf` in the environment it opens the file as
 /// people do, waits for the first page, drags a large transparent rectangle over it for some seconds, scrolls, zooms,
-/// prints the times, and quits. `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window.
+/// writes in a text, prints the times, and quits. With `PDFAPP_MEASURE_IMAGE=photo.jpg` it drags that too.
+/// `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window.
 @MainActor
 final class EditorTime {
     static func reportIfAsked(_ controller: MainWindowController) {
@@ -84,6 +85,39 @@ final class EditorTime {
             self.workspace.edit { $0.moved(at: at, held: held) }
         } then: {
             self.workspace.edit { $0.release(at: from, held: held) }
+            self.dragImage()
+        }
+    }
+
+    private func dragImage() {
+        guard let photo = ProcessInfo.processInfo.environment["PDFAPP_MEASURE_IMAGE"] else { return write() }
+        let held = EditorHeld(shift: false, primary: true, alt: false)
+        let count = workspace.canvas.objects().count
+        workspace.edit { $0.addImages(paths: [photo], at: nil) }
+        wait({ self.workspace.canvas.objects().count > count }) {
+            let place = self.workspace.canvas.objects().first { $0.isSelected }!.place.cgRect
+            let from = EditorPoint(x: place.midX, y: place.midY)
+            self.workspace.edit { $0.press(at: from, held: held, clicks: 1) }
+            self.frames("drag-image", 240) { step in
+                let at = EditorPoint(x: from.x + 60 * sin(Double(step) / 20), y: from.y + Double(step % 40))
+                self.workspace.edit { $0.moved(at: at, held: held) }
+            } then: {
+                self.workspace.edit { $0.release(at: from, held: held) }
+                self.write()
+            }
+        }
+    }
+
+    private func write() {
+        let held = EditorHeld(shift: false, primary: false, alt: false)
+        controller.editorBar.choose(.text)
+        workspace.edit { $0.press(at: point(100, 500), held: held, clicks: 1) }
+        workspace.edit { $0.release(at: point(100, 500), held: held) }
+        frames("write", 240) { step in
+            self.canvas.insertText(
+                step % 7 == 6 ? " " : "è", replacementRange: NSRange(location: NSNotFound, length: 0))
+        } then: {
+            self.canvas.run(.escape)
             self.scroll()
         }
     }

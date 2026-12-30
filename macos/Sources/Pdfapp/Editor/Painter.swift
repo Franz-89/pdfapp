@@ -13,6 +13,8 @@ final class Painter {
     nonisolated static let colors = CGColorSpace(name: CGColorSpace.sRGB)!
 
     private let canvas: Canvas
+    /// Behind the letters selected.
+    var selectedText = CGColor(srgbRed: 0.7, green: 0.84, blue: 1, alpha: 1)
     private var pictures: [UInt64: Kept<PaintedPicture>] = [:]
     private var looks: [UInt64: Kept<PaintedLook>] = [:]
     private var images: [UInt32: CGImage] = [:]
@@ -42,6 +44,9 @@ final class Painter {
             images = [:]
         }
     }
+
+    /// Of the text being written.
+    var writtenColor: CGColor { canvas.typing()?.color.cgColor ?? .black }
 
     // MARK: What the numbers stand for
 

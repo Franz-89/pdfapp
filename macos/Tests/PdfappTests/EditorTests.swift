@@ -349,7 +349,7 @@ final class EditorTests: EditorTestCase {
     func testTheToolsOfTheBar() throws {
         try open(try contract())
         let groups = EditorToolbar.groups(editor)
-        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .rectangle, .ellipse, .line, .arrow])
+        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .text, .image, .rectangle, .ellipse, .line, .arrow])
         XCTAssertNotNil(groups.last?.label, "the shapes are under one button")
         for tool in EditorToolbar.symbols {
             XCTAssertNotNil(NSImage(systemSymbolName: tool.value, accessibilityDescription: nil), "\(tool)")

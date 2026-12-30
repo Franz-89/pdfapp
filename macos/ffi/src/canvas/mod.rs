@@ -5,6 +5,7 @@
 
 mod frame;
 mod records;
+mod writing;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use pdfapp_page::{ObjectId, PageKey, Point};
 
 pub use frame::*;
 pub use records::*;
+pub use writing::*;
 
 use crate::desk::{Desk, Picture};
 use crate::stay::Stay;

@@ -161,13 +161,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func windowDidBecomeMain(_ notification: Notification) { showMenus() }
 
     /// What was in the hand is put down where it was.
-    func windowDidResignKey(_ notification: Notification) { if area.isEditing { editor.canvas.giveUp() } }
+    func windowDidResignKey(_ notification: Notification) { 
+        guard area.isEditing else { return }
+        editor.canvas.giveUp()
+        editor.canvas.confirmText()
+        editor.canvas.wakeCaret()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { if area.isEditing { editor.canvas.wakeCaret() } }
 
     private func answer(_ event: EditorEvent) {
         switch event {
         case .say(let words): announce(words)
         case .tell(let words): editor.tell(words)
-        case .chooseImages, .makeSignature: break
+        case .chooseImages: editor.canvas.chooseImages()
+        case .makeSignature: break
         }
     }
 

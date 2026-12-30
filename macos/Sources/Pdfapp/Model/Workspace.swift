@@ -84,6 +84,9 @@ final class Workspace {
     /// There is a document in the editor, and it is what the window shows.
     var isEditing: Bool { canvas.file() != nil }
 
+    /// After every command, whoever gave it.
+    var onTold: (() -> Void)?
+
     /// What the editor wants the app to do or tell.
     var onEditorEvent: ((EditorEvent) -> Void)?
 
@@ -109,6 +112,7 @@ final class Workspace {
                 waiting.forEach { $0() }
             }
         }
+        if telling == 1 { onTold?() }
         // The one outside may still have to say that the window can close.
         if telling == 1 { lookIfStaying() }
     }

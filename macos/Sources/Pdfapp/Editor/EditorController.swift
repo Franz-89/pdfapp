@@ -63,6 +63,7 @@ final class EditorController: NSViewController {
             toast.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -16),
             toast.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
         ])
+        workspace.onTold = { [weak self] in self?.canvas.finishInputMethod() }
         bar.onDone = { [weak self] in self?.focus() }
         workspace.observe { [weak self] in self?.update($0) }
         refresh()

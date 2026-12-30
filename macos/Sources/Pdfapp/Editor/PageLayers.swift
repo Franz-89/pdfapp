@@ -70,7 +70,7 @@ private struct Stroke {
         case piece(UInt64, from: CGRect, to: [Int], multiplies: Bool)
         case object(UInt64, CGPoint)
         case shape([CGPoint], CGColor)
-        case letters(String, CGColor, CGAffineTransform, CGFloat)
+        case letters(String, CGColor, CGAffineTransform)
     }
 
     enum What {
@@ -246,7 +246,7 @@ private final class Sheet {
             squares[place] = nil
         }
 
-        let strokes = strokes(of: page, scale: scale, painter: painter)
+        let strokes = strokes(of: page, scale: scale, pixels: pixels, painter: painter)
         var work: [Work] = []
         for row in rows {
             for column in columns {
@@ -270,7 +270,30 @@ private final class Sheet {
         return work
     }
 
-    private func strokes(of page: EditorPage, scale: CGPoint, painter: Painter) -> [Stroke] {
+    private func shape(_ path: CGPath, _ color: CGColor) -> Stroke {
+        var points: [CGPoint] = []
+        path.applyWithBlock { points.append($0.pointee.type == .closeSubpath ? .zero : $0.pointee.points[0]) }
+        return Stroke(
+            number: .shape(points, color), what: .shape(path, color), bounds: path.boundingBoxOfPath.insetBy(dx: -2, dy: -2))
+    }
+
+    /// Letters that the fonts of the editor do not have, with one of the system that does, as long as they are composed.
+    private func letters(
+        _ text: String, _ size: CGFloat, _ color: CGColor, _ toPixels: CGAffineTransform, _ at: CGPoint, _ width: CGFloat
+    ) -> Stroke {
+        let words = NSAttributedString(
+            string: text,
+            attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor(cgColor: color) ?? .black])
+        let line = CTLineCreateWithAttributedString(words)
+        let needed = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let narrower = needed > width && needed > 0 ? width / needed : 1
+        let place = CGAffineTransform(scaleX: narrower, y: 1)
+            .concatenating(CGAffineTransform(translationX: at.x, y: at.y)).concatenating(toPixels)
+        let room = CGRect(x: -size, y: -size * 2, width: needed + size * 2, height: size * 3)
+        return Stroke(number: .letters(text, color, place), what: .letters(line, place), bounds: room.applying(place))
+    }
+
+    private func strokes(of page: EditorPage, scale: CGPoint, pixels: CGFloat, painter: Painter) -> [Stroke] {
         let toWindow = page.toWindow.cgAffine
         // From the window to the pixels of the page.
         let local = CGAffineTransform(translationX: -CGFloat(page.place.left), y: -CGFloat(page.place.top))
@@ -292,8 +315,22 @@ private final class Sheet {
                 return Stroke(
                     number: .object(id, by.cgPoint), what: .object(look, place),
                     bounds: look.bounds.applying(place).insetBy(dx: -2, dy: -2))
-            // Writing, which has its own look, is drawn by who shows the caret.
-            case .selectedText, .letters, .underline, .caret: return nil
+            case .selectedText(let quads):
+                let path = CGMutablePath()
+                for quad in quads {
+                    path.addLines(between: quad.points.map { $0.applying(local) })
+                    path.closeSubpath()
+                }
+                return shape(path, painter.selectedText)
+            case .underline(let lines):
+                let path = CGMutablePath()
+                for line in lines { path.addLines(between: [line.from, line.to].map { $0.cgPoint.applying(local) }) }
+                let wide = path.copy(strokingWithWidth: pixels, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+                return shape(wide, painter.writtenColor)
+            case .letters(let text, let size, let color, let toWindow, let at, let width):
+                return letters(text, size, color.cgColor, toWindow.cgAffine.concatenating(local), at.cgPoint, width)
+            // It blinks, and is a layer of its own.
+            case .caret: return nil
             }
         }
     }

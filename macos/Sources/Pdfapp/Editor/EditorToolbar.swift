@@ -14,7 +14,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     var onDone: (() -> Void)?
 
     /// What this app can already make.
-    static let ready: Set<EditorTool> = [.select, .rectangle, .ellipse, .line, .arrow]
+    static let ready: Set<EditorTool> = [.select, .text, .image, .rectangle, .ellipse, .line, .arrow]
 
     static let symbols: [EditorTool: String] = [
         .select: "cursorarrow", .text: "character.textbox", .image: "photo", .highlight: "highlighter",

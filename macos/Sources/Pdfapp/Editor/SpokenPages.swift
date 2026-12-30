@@ -38,11 +38,26 @@ final class SpokenPages {
     }
 
     private func element(_ object: EditorObject, in sheet: NSAccessibilityElement) -> SpokenObject {
-        let element = objects[object.id] ?? SpokenObject(view)
+        let known = objects[object.id]
+        let element = known.flatMap { ($0 is SpokenText) == object.isWriting ? $0 : nil }
+            ?? (object.isWriting ? SpokenText(view) : SpokenObject(view))
         objects[object.id] = element
         element.show(object, in: sheet)
         return element
     }
+
+    /// The text being written, or its selection, has changed.
+    func followText(_ typing: EditorTyping) {
+        guard let spoken, spoken != typing, let element = find({ $0.isWriting }) else {
+            spoken = typing
+            return
+        }
+        self.spoken = typing
+        if spoken.text != typing.text { NSAccessibility.post(element: element, notification: .valueChanged) }
+        NSAccessibility.post(element: element, notification: .selectedTextChanged)
+    }
+
+    private var spoken: EditorTyping?
 
     private func find(_ isIt: (EditorObject) -> Bool) -> SpokenObject? {
         _ = pages()
@@ -69,7 +84,7 @@ final class SpokenPages {
 }
 
 extension NSView {
-    fileprivate func onScreen(_ rect: CGRect) -> NSRect {
+    func onScreen(_ rect: CGRect) -> NSRect {
         guard !rect.isNull, let window else { return .zero }
         return window.convertToScreen(convert(rect, to: nil))
     }
@@ -77,8 +92,8 @@ extension NSView {
 
 /// Something added to a page.
 @MainActor
-final class SpokenObject: NSAccessibilityElement {
-    private unowned let view: CanvasView
+class SpokenObject: NSAccessibilityElement {
+    unowned let view: CanvasView
     private(set) var object = EditorObject(
         id: 0, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
         isCovered: false)
@@ -133,5 +148,91 @@ final class SpokenObject: NSAccessibilityElement {
                 return true
             }
         }
+    }
+}
+
+/// The text being written, as a field of any program: what it says, what is selected, its lines and where they are.
+@MainActor
+final class SpokenText: SpokenObject {
+    override init(_ view: CanvasView) {
+        super.init(view)
+        setAccessibilityRole(.textArea)
+    }
+
+    private var canvas: Canvas { view.workspace.canvas }
+    private var typing: EditorTyping? { canvas.typing() }
+    private var text: NSString { (typing?.text ?? "") as NSString }
+
+    override func isAccessibilityFocused() -> Bool { true }
+    override func accessibilityValue() -> Any? { typing?.text }
+    override func accessibilityNumberOfCharacters() -> Int { text.length }
+    override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: text.length) }
+    override func accessibilitySelectedTextRange() -> NSRange { typing?.selection.range ?? NSRange() }
+
+    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        if let span = EditorSpan(range) { view.workspace.edit { $0.selectText(span: span) } }
+    }
+
+    override func accessibilitySelectedText() -> String? { text.substring(with: accessibilitySelectedTextRange()) }
+
+    /// Such as who dictates to another program, which writes from here.
+    override func setAccessibilitySelectedText(_ words: String?) {
+        view.workspace.edit { $0.replaceText(new: words ?? "", range: nil) }
+    }
+
+    override func setAccessibilityValue(_ value: Any?) {
+        guard let words = value as? String else { return }
+        let whole = EditorSpan(start: 0, end: UInt32(text.length))
+        view.workspace.edit { $0.replaceText(new: words, range: whole) }
+    }
+
+    private func inside(_ range: NSRange) -> NSRange? {
+        range.location != NSNotFound && NSMaxRange(range) <= text.length ? range : nil
+    }
+
+    override func accessibilityString(for range: NSRange) -> String? { inside(range).map(text.substring) }
+
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let typing, let words = accessibilityString(for: range) else { return nil }
+        let look = typing.attributes()
+        guard let font = look[.font] as? NSFont else { return NSAttributedString(string: words) }
+        // The names that the screen readers know are not those of what is drawn.
+        let about: [NSAttributedString.Key: Any] = [
+            .accessibilityFont: [
+                NSAccessibility.FontAttributeKey.fontName: font.fontName, .fontFamily: font.familyName ?? "",
+                .fontSize: typing.size,
+            ] as [NSAccessibility.FontAttributeKey: Any],
+            .accessibilityForegroundColor: typing.color.cgColor,
+        ]
+        return NSAttributedString(string: words, attributes: about)
+    }
+
+    private var lines: [NSRange] { canvas.textLines().map(\.range) }
+
+    override func accessibilityLine(for index: Int) -> Int {
+        lines.lastIndex { $0.location <= index } ?? 0
+    }
+
+    override func accessibilityRange(forLine line: Int) -> NSRange {
+        let lines = lines
+        return lines.indices.contains(line) ? lines[line] : NSRange(location: NSNotFound, length: 0)
+    }
+
+    override func accessibilityInsertionPointLineNumber() -> Int { accessibilityLine(for: accessibilitySelectedTextRange().location) }
+
+    override func accessibilityFrame(for range: NSRange) -> NSRect {
+        guard let span = inside(range).flatMap(EditorSpan.init) else { return .zero }
+        let all = canvas.textQuads(span: span).map(\.bounds)
+        return view.onScreen(all.reduce(CGRect.null) { $0.union($1) })
+    }
+
+    override func accessibilityRange(for point: NSPoint) -> NSRange {
+        let index = view.characterIndex(for: point)
+        return index == NSNotFound ? NSRange(location: NSNotFound, length: 0) : accessibilityRange(for: index)
+    }
+
+    override func accessibilityRange(for index: Int) -> NSRange {
+        guard index >= 0, index < text.length else { return NSRange(location: text.length, length: 0) }
+        return text.rangeOfComposedCharacterSequence(at: index)
     }
 }
