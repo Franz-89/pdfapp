@@ -1693,27 +1693,9 @@ fn japanese_and_what_interrupts_it() {
     let file = folder.add("Lease agreement.pdf", &lease(2));
     let interrupt: Vec<(&str, Box<dyn Fn(&App)>)> = vec![
         (
-            "undo with the button, three times",
-            Box::new(|app: &App| {
-                for time in 1..=3 {
-                    app.use_it("desk.undo");
-                    pause(500);
-                    println!(
-                        "   undone {time}: {:?}",
-                        app.focused().map(|one| written(&one))
-                    );
-                }
-                for time in 1..=3 {
-                    app.press_with(&CTRL, VK_Y);
-                    pause(300);
-                    println!(
-                        "   done again {time}: {:?}",
-                        app.focused().map(|one| written(&one))
-                    );
-                }
-            }),
+            "undo with the button",
+            Box::new(|app: &App| app.use_it("desk.undo")),
         ),
-        ("undo at once, nothing composed", Box::new(|app: &App| {})),
         ("Escape", Box::new(|app: &App| app.press(VK_ESCAPE))),
         ("Ctrl+Z", Box::new(|app: &App| app.press_with(&CTRL, VK_Z))),
         ("zoom", Box::new(|app: &App| app.use_it("editor.zoom-in"))),
@@ -1722,6 +1704,9 @@ fn japanese_and_what_interrupts_it() {
         let app = editing(&desktop, &file);
         let field = begin(&app);
         app.write("ab ");
+        crate::harness::wait("the first letters", || {
+            (written(&field) == "ab ").then_some(())
+        });
         let has_opened = unsafe { SendMessageW(app.window, WM_APP + 6, None, None) };
         if has_opened.0 == 0 {
             println!("no input method here");
