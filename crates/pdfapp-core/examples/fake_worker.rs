@@ -60,6 +60,8 @@ fn main() {
                 let rgba = if stem(&input.path) == "slow" {
                     thread::sleep(Duration::from_millis(500));
                     process::id().to_le_bytes().repeat(pixels)
+                } else if stem(&input.path) == "who" {
+                    process::id().to_le_bytes().repeat(pixels)
                 } else {
                     vec![7; pixels * 4]
                 };
