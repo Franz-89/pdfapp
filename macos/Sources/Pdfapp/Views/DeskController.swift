@@ -523,7 +523,7 @@ final class DeskCollectionView: NSCollectionView {
 
 /// A short message that goes away by itself.
 final class ToastView: NSView {
-    private let label = Label("", font: .systemFont(ofSize: 12, weight: .medium), lines: 2)
+    private let label = Label("", font: .systemFont(ofSize: 12, weight: .medium), lines: 4)
     private var hiding: DispatchWorkItem?
     private let seconds: TimeInterval
 
@@ -539,7 +539,10 @@ final class ToastView: NSView {
         background.layer?.masksToBounds = true
         background.fill(self)
         label.alignment = .center
+        // The width it had when it was empty would divide the words letter by letter.
+        label.followsWidth = false
         label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        label.setContentCompressionResistancePriority(.init(749), for: .horizontal)
         label.fill(self, insets: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14))
         alphaValue = 0
         isHidden = true
@@ -547,8 +550,20 @@ final class ToastView: NSView {
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
+    override func layout() {
+        fitLabel()
+        super.layout()
+    }
+
+    /// As wide as a line that is easy to read, or as the view behind allows.
+    private func fitLabel() {
+        let room = min(460, (superview?.bounds.width ?? 460) - 40) - 28
+        if label.preferredMaxLayoutWidth != room { label.preferredMaxLayoutWidth = max(80, room) }
+    }
+
     func show(_ message: String) {
         label.stringValue = message
+        fitLabel()
         isHidden = false
         Motion.animate { animator().alphaValue = 1 }
         hiding?.cancel()

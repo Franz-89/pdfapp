@@ -26,6 +26,10 @@ pub enum Fit {
     Page,
 }
 
+/// A page is not made larger than this by itself, in a window much wider than it: it stays in the
+/// middle. A person can go on to [`MAX_ZOOM`].
+const MOST_FITTED: f64 = 2.0;
+
 /// Around and between the pages, in units of the window at every zoom.
 const GAP: f64 = 16.0;
 
@@ -313,10 +317,11 @@ impl View {
         let along =
             |window: f64, page: f64| (window - 2.0 * GAP).max(1.0) / (page * self.screen.per_point);
         let width = along(self.screen.width, size.width);
-        match fit {
+        let zoom = match fit {
             Fit::Width => width,
             Fit::Page => width.min(along(self.screen.height, size.height)),
-        }
+        };
+        zoom.min(MOST_FITTED)
     }
 
     /// Scrolls until something is at a point of the window, or as near as it can be.
@@ -570,6 +575,29 @@ mod tests {
     }
 
     #[test]
+    fn in_a_window_much_wider_than_the_page_a_fit_stops_and_a_person_goes_on() {
+        let mut view = view(&[(595.0, 842.0); 3]);
+        let screen = Screen {
+            width: 3400.0,
+            height: 1400.0,
+            ..view.screen()
+        };
+        view.set_screen(screen);
+        let middle = Point::new(1700.0, 700.0);
+        view.set_fit(Fit::Width);
+        assert_eq!((view.zoom(), view.fit()), (2.0, Some(Fit::Width)));
+        assert!((view.place(PageKey(0)).center().x - 1700.0).abs() <= 1.0);
+        // The double tap goes to the same, and then to twice as much.
+        view.zoom_at(1.0, middle);
+        view.smart_zoom(middle);
+        assert_eq!(view.zoom(), 2.0);
+        view.smart_zoom(middle);
+        assert_eq!(view.zoom(), 4.0);
+        view.zoom_at(100.0, middle);
+        assert_eq!(view.zoom(), MAX_ZOOM);
+    }
+
+    #[test]
     fn an_enormous_page_can_be_seen_whole_and_a_tiny_one_is_not_blown_up() {
         let mut large = view(&[(14_400.0, 14_400.0)]);
         large.set_fit(Fit::Page);
@@ -578,7 +606,7 @@ mod tests {
         assert!(place.top >= 0.0 && place.bottom <= 700.0);
         let mut tiny = view(&[(8.0, 8.0)]);
         tiny.set_fit(Fit::Page);
-        assert_eq!(tiny.zoom(), MAX_ZOOM);
+        assert_eq!(tiny.zoom(), MOST_FITTED);
         let center = tiny.place(PageKey(0)).center();
         assert!(near(center, Point::new(500.0, 350.0)));
     }
@@ -804,7 +832,7 @@ mod tests {
                 assert_eq!(view.scroll().y, 0.0, "{said}");
                 // As the app has just said: 16 units on each side.
                 let place = view.place(PageKey(0));
-                if view.zoom() < MAX_ZOOM && view.zoom() > MIN_ZOOM {
+                if view.zoom() < MOST_FITTED && view.zoom() > MIN_ZOOM {
                     assert!((place.left - GAP).abs() <= 1.01, "{said}: {place:?}");
                 }
                 // Also when the same is asked again.

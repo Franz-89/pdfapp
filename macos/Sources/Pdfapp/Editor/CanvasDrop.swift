@@ -27,9 +27,7 @@ extension CanvasView {
         guard workspace.desk.canAddFiles() else { return [] }
         let files = files(info.draggingPasteboard)
         // With files the names say what they are, and not the picture that some programs put beside them.
-        guard files.isEmpty else {
-            return files.contains { Self.isImage($0) || workspace.desk.canAdd(path: $0.path) } ? .copy : []
-        }
+        guard files.isEmpty else { return workspace.desk.couldDrop(paths: files.map(\.path)) ? .copy : [] }
         return info.draggingPasteboard.availableType(from: Self.droppedTypes) != nil ? .copy : []
     }
 

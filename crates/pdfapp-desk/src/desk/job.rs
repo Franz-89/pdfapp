@@ -271,7 +271,6 @@ impl Desk {
             Err(reason) => reason,
         };
         self.edits_are_saved(false);
-        self.give_up_leaving();
         let files = self.end_job().map(|job| job.files).unwrap_or_default();
         self.stage = Stage::Options;
         match reason {
@@ -325,7 +324,7 @@ impl Desk {
     /// The window was waiting for the job. If something was added to a document meanwhile there is a
     /// question first.
     fn close_if_asked(&mut self) {
-        if std::mem::take(&mut self.is_closing) && !self.asks_first_and_stays(Desk::close) {
+        if std::mem::take(&mut self.is_closing) && !self.asks_before_closing() {
             self.events.push(DeskEvent::CanClose);
         }
     }
@@ -349,10 +348,11 @@ impl Desk {
             ..
         } = job;
         let is_made = outcomes.iter().any(|outcome| !outcome.outputs.is_empty());
-        self.edits_are_saved(is_made);
-        if !is_made {
+        if cancelled {
+            // Also when the file was already made: the person has changed their mind.
             self.give_up_leaving();
         }
+        self.edits_are_saved(is_made);
         if cancelled && outcomes.is_empty() {
             // Stopped before anything was done: there is nothing to show.
             self.stage = Stage::Options;
@@ -458,7 +458,7 @@ impl Desk {
     /// [`leave_question`](Self::leave_question): the rest comes after the answer, or never if the
     /// person stays.
     pub fn close(&mut self) {
-        if self.asks_first_and_stays(Desk::close) {
+        if self.asks_before_closing() {
             return;
         }
         if self.stage != Stage::Running {

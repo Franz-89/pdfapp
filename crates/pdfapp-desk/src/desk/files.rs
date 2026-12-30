@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pdfapp_core::{Accepts, ToolSpec};
+use pdfapp_core::{Accepts, ToolId, ToolSpec};
 
 use super::leaving::without;
 use super::{Desk, Stage};
@@ -63,9 +63,19 @@ impl Desk {
         self.stage != Stage::Running
     }
 
+    /// What is added goes on the pages of the document being edited, and not on the desk.
+    pub(super) fn adds_to_editor(&self) -> bool {
+        self.is_editing() && !self.files.is_empty()
+    }
+
     /// Whether the desk takes a file now, judging by its name.
     pub fn can_add(&self, path: &Path) -> bool {
         match self.tool {
+            // On the pages being edited go images, and not another document.
+            Some(_) if self.adds_to_editor() => {
+                let images = ToolId::ImagesToPdf.spec();
+                self.editor().is_some() && self.kinds().are_taken_by(images, path)
+            }
             // Among the pages of a document there can be images too.
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
                 self.kinds().are_taken_by(tool, path)
@@ -84,7 +94,10 @@ impl Desk {
                 .any(|kind| extension.eq_ignore_ascii_case(kind))
         };
         let kinds = self.kinds();
-        let may_be_a_folder = |path: &PathBuf| !kinds.have(path) && !is_other(path);
+        // The editor takes only files.
+        let takes_folders = !self.adds_to_editor();
+        let may_be_a_folder =
+            |path: &PathBuf| takes_folders && !kinds.have(path) && !is_other(path);
         self.can_add_files()
             && paths
                 .iter()
@@ -95,6 +108,7 @@ impl Desk {
     /// [`PhotoConverter`](crate::PhotoConverter) its photos are among the images.
     pub fn accepted_kinds(&self) -> Accepts {
         match self.tool {
+            Some(_) if self.adds_to_editor() => ToolId::ImagesToPdf.spec().accepts,
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
                 tool.accepts
             }
@@ -140,7 +154,7 @@ impl Desk {
             .into_iter()
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .collect();
-        if self.is_editing() && !self.files.is_empty() {
+        if self.adds_to_editor() {
             return self.add_to_editor(paths);
         }
         self.adding.push_back(Adding {
@@ -235,7 +249,9 @@ impl Desk {
             };
             return self.insert_pages(found, next);
         }
-        if self.stage == Stage::Results {
+        // With nothing that can be added the results stay where they are.
+        let has_some = found.files.iter().any(|path| self.can_add(path));
+        if self.stage == Stage::Results && has_some {
             if self.editor.is_some() && self.has_unsaved_edits() {
                 self.asks_first(move |desk| desk.insert(found, place));
                 return;

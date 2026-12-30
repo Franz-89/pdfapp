@@ -47,6 +47,11 @@ final class SigningSheet: NSViewController {
             button.bezelStyle = .push
             button.onAction(run)
         }
+        // In some languages the words are those of the button that closes the sheet.
+        undoButton.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: words.undo)
+        undoButton.imagePosition = .imageOnly
+        undoButton.toolTip = "\(words.undo)  ⌘Z"
+        undoButton.setAccessibilityLabel(words.undo)
         undoButton.keyEquivalent = "z"
         undoButton.keyEquivalentModifierMask = .command
         sign.keyEquivalent = "\r"

@@ -57,10 +57,17 @@ final class PageLayers {
         surfaces.clear()
     }
 
-    /// What is painted of a page, for the tests: the squares, in pixels of the whole page, and its size.
+    /// What is painted of a page, for the tests: its size in pixels, and each square with the place that its layer has
+    /// on the page, in parts of it.
     func squares(of page: UInt32) -> (size: CGSize, squares: [(place: CGRect, color: CGColor, picture: CGImage?)])? {
         guard let sheet = sheets[page] else { return nil }
-        return (sheet.size, sheet.squares.map { (sheet.place(of: $0.key), $0.value.color, $0.value.surface?.image) })
+        let whole = sheet.layer.bounds.size
+        let squares = sheet.squares.values.map { square in
+            let there = square.layer.convert(square.layer.bounds, to: sheet.layer)
+            let place = there.applying(CGAffineTransform(scaleX: 1 / whole.width, y: 1 / whole.height))
+            return (place, square.color, square.surface?.image)
+        }
+        return (sheet.size, squares)
     }
 }
 

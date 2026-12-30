@@ -295,6 +295,9 @@ final class EditorWritingTests: EditorTestCase {
         XCTAssertEqual(box.midY, 250, accuracy: 1)
 
         drag.draggingPasteboard.clearContents()
+        drag.draggingPasteboard.writeObjects([try pdf("other.pdf") as NSURL])
+        XCTAssertEqual(canvas.draggingEntered(drag), [], "one document at a time")
+        drag.draggingPasteboard.clearContents()
         drag.draggingPasteboard.setString("words", forType: .string)
         XCTAssertEqual(canvas.draggingEntered(drag), [])
     }

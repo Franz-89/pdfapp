@@ -27,10 +27,13 @@ final class EditorInkTests: EditorTestCase {
         try open(try contract())
         settleSharp()
         choose(.highlight)
+        // Where the words are is asked now.
+        settle()
         try drag(0, from: CGPoint(x: 80, y: 95), to: CGPoint(x: 200, y: 95))
         XCTAssertEqual(objects.count, 1)
         let box = try box(objects[0])
         XCTAssertLessThan(box.height, 24, "one line")
+        XCTAssertGreaterThan(box.height, 8, "as high as its letters")
         XCTAssertGreaterThan(box.width, 80)
         XCTAssertEqual(editor.tools().flatMap(\.tools).first(where: \.isChosen)?.tool, .highlight, "it stays")
     }

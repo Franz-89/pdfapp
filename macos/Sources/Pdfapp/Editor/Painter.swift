@@ -12,6 +12,13 @@ import PdfappCore
 final class Painter {
     nonisolated static let colors = CGColorSpace(name: CGColorSpace.sRGB)!
 
+    #if DEBUG
+        /// Paints what the annotations tint as if it covered: for the test that looks whether the tests would see it.
+        nonisolated(unsafe) static var isFaulty = false
+    #else
+        nonisolated static let isFaulty = false
+    #endif
+
     private let canvas: Canvas
     /// Behind the letters selected.
     var selectedText = CGColor(srgbRed: 0.7, green: 0.84, blue: 1, alpha: 1)
@@ -47,6 +54,15 @@ final class Painter {
 
     /// Of the text being written.
     var writtenColor: CGColor { canvas.typing()?.color.cgColor ?? .black }
+
+    /// How many pictures and shapes are kept.
+    var kept: Int { pictures.count + looks.count + images.count }
+
+    func clear() {
+        pictures = [:]
+        looks = [:]
+        images = [:]
+    }
 
     // MARK: What the numbers stand for
 
@@ -151,7 +167,7 @@ enum PaintedPicture {
     func paint(from: CGRect, to: CGRect, multiplies: Bool, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        if multiplies { context.setBlendMode(.multiply) }
+        if multiplies, !Painter.isFaulty { context.setBlendMode(.multiply) }
         // Two pieces beside each other would both be faint on the pixel they share.
         context.setShouldAntialias(false)
         switch self {
@@ -201,17 +217,31 @@ final class PaintedLook {
     /// In a context where a unit is a point of the page and y goes down.
     func paint(in context: CGContext) { Self.paint(draws, in: context) }
 
+    /// The programs that show a PDF paint every pixel that an upright picture touches, and do not soften its sides.
+    private static func coverWholePixels(_ context: CGContext) {
+        let now = context.ctm
+        let isUpright = (abs(now.b) < 1e-6 && abs(now.c) < 1e-6) || (abs(now.a) < 1e-6 && abs(now.d) < 1e-6)
+        let place = CGRect(x: 0, y: 0, width: 1, height: 1).applying(now)
+        // A side that is on a pixel but for the rounding does not take the next.
+        let whole = place.insetBy(dx: min(1e-3, place.width / 4), dy: min(1e-3, place.height / 4)).integral
+        guard isUpright, place.width > 0, place.height > 0 else { return }
+        let grown = CGAffineTransform(translationX: -place.minX, y: -place.minY)
+            .concatenating(CGAffineTransform(scaleX: whole.width / place.width, y: whole.height / place.height))
+            .concatenating(CGAffineTransform(translationX: whole.minX, y: whole.minY))
+        context.concatenate(now.concatenating(grown).concatenating(now.inverted()))
+    }
+
     private static func paint(_ draws: [Draw], in context: CGContext) {
         for draw in draws {
             context.saveGState()
             switch draw {
             case .fill(let path, let paint):
-                context.setBlendMode(paint.multiplies ? .multiply : .normal)
+                context.setBlendMode(paint.multiplies && !Painter.isFaulty ? .multiply : .normal)
                 context.setFillColor(paint.color)
                 context.addPath(path)
                 context.fillPath(using: .winding)
             case .stroke(let path, let paint, let width, let cap, let join):
-                context.setBlendMode(paint.multiplies ? .multiply : .normal)
+                context.setBlendMode(paint.multiplies && !Painter.isFaulty ? .multiply : .normal)
                 context.setStrokeColor(paint.color)
                 context.setLineWidth(width)
                 context.setLineCap(cap)
@@ -223,6 +253,7 @@ final class PaintedLook {
                 context.setAlpha(opacity)
                 context.interpolationQuality = .high
                 context.concatenate(toPage)
+                coverWholePixels(context)
                 context.translateBy(x: 0, y: 1)
                 context.scaleBy(x: 1, y: -1)
                 context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
