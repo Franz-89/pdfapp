@@ -410,7 +410,7 @@
   "app.editor.property.opacity": "Opacity",
   "app.editor.font.sans": "Sans serif",
   "app.editor.font.serif": "Serif",
-  "app.editor.font.mono": "Typewriter",
+  "app.editor.font.mono": "Fixed width",
   "app.editor.align.left": "Left",
   "app.editor.align.center": "Center",
   "app.editor.align.right": "Right",
