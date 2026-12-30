@@ -363,7 +363,9 @@ their authors and are not part of the repository. To add one, add its entry and 
 from `cargo xtask corpus-test --pages`. Treat them as hostile: open them only through the engine.
 
 With [Poppler](https://poppler.freedesktop.org/) installed (`pdftoppm`), the pages written by `edit` are
-also drawn by it: outside what was added, not one pixel may change for either program.
+also drawn by it: outside what was added, not one pixel may change for either program. The tests of
+`edit` use it too, and say when they do without. In CI the Linux job has it: there
+`PDFAPP_POPPLER=required` makes them fail instead.
 
 Something the program cannot do yet with a file is written in its entry as a `known_limit`, with
 the error codes it shows as: the file is still tried, and the test fails when it starts working or

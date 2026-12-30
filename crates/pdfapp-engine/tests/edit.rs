@@ -1060,7 +1060,13 @@ fn transparent_marks() -> Vec<Object> {
         color: Color(255, 255, 0),
         quads: whole,
     };
-    let mut words = text(2, 0, Rect::new(200.0, 150.0, 290.0, 190.0), "faded");
+    let words = TextBox {
+        color: BLUE,
+        size: 30.0,
+        ..TextBox::new("faded")
+    };
+    let place = Rect::new(200.0, 150.0, 290.0, 190.0);
+    let mut words = object(2, 0, place, Content::Text(words));
     words.opacity = 0.5;
     vec![
         object(
@@ -1179,6 +1185,7 @@ mod quartz {
 #[test]
 fn the_colors_of_a_page_stay_the_same_in_preview() {
     let bench = Bench::new();
+    let mut first: Option<Seen> = None;
     let groups = [
         "/CS /DeviceCMYK",
         "/CS /DeviceCMYK /I true",
@@ -1202,6 +1209,9 @@ fn the_colors_of_a_page_stay_the_same_in_preview() {
         assert_eq!(before.changes(&after, &marks), 0, "{group}");
         assert_eq!(after.at(50.0, 80.0), Color(255, 0, 0), "{group}");
         assert_eq!(after.at(5.0, 80.0), Color(255, 255, 0), "{group}");
+        // What was added does not take the colors of the group either.
+        let first = first.get_or_insert_with(|| quartz::draw(ran.only(), 300, 200));
+        assert_eq!(first.changes(&after, &[]), 0, "{group}");
     }
 }
 

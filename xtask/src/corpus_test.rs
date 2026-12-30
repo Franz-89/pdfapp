@@ -566,7 +566,7 @@ impl<'a> Subject<'a> {
             ToolId::Edit,
             vec![self.input()],
             Options::new().with("edits", EditList::new(all.collect())),
-            Expect::Output,
+            self.when_rebuilt(),
             |this, outcome| {
                 this.verify(&outcome.outputs, password, count, &[])?;
                 this.verify_protection(&outcome.outputs)?;

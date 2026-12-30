@@ -1,5 +1,8 @@
 //! How the content of a page ends: what must be closed before something else can be written after
 //! it, so that it keeps neither its place, nor its colors, nor its clipping.
+//!
+//! One thing cannot be closed: an operator without its operands. Poppler stops reading the page there,
+//! while the others go on.
 
 /// What is read in the content of a page, one after the other as the readers do.
 #[derive(Debug, Default, PartialEq, Eq)]

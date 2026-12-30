@@ -307,8 +307,13 @@ object and its field.
 - The text is real text: it can be selected, copied and searched. It uses the fonts in the program,
   which have the Latin, Greek and Cyrillic letters. When a character is missing, nothing is written
   and the program says which one it is.
-- A JPG goes in the PDF without being compressed again.
+- A JPG goes in the PDF without being compressed again, and without its private notes: where and when
+  the photo was taken, the camera, the comments, the small copies. (`images-to-pdf` and `merge` still
+  copy a JPG whole, notes included.)
 - Form fields and annotations stay above what you add: a note says when they hide a part of it.
+  Another one says when something is out of the page.
+- After writing, the program looks for what it added as a reader would. If a page is broken in a way
+  that would hide it, no file is made and the program says which page it is.
 
 ## Known limits
 
@@ -318,10 +323,12 @@ Of the tools:
   are already on a page yet.
 - **A few PDFs cannot be opened** although other readers manage: one in our test collection has a
   broken index that the underlying library cannot rebuild, and Repair cannot save it either.
+- **A page with a drawing instruction that lacks its values** is shown only up to there by Poppler, the
+  engine of many Linux readers: what `edit` adds to such a page is not seen in those.
 - **Attached files encrypted on their own** (the pages are not) are not supported without the
   password, and the program says so.
-- **Forms that work only in Adobe Acrobat** (dynamic XFA) cannot be merged, split, organized or
-  extracted: they do not contain their real pages.
+- **Forms that work only in Adobe Acrobat** (dynamic XFA) cannot be merged, split, organized,
+  extracted or edited: they do not contain their real pages.
 - **A page that takes more than a minute to draw** is given up: PDF to images makes no images of
   that file, and says which page it was. A few hostile files have pages that never end.
 - **Signatures** do not survive a change: the program tells you. PDF/A conformance and
