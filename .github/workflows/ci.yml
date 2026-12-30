@@ -204,6 +204,17 @@ jobs:
           PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
         run: swift test
 
+      # A window in front, with real clicks and keys. Only here, where nobody is working: the tests look at these
+      # variables, and refuse on any other computer.
+      - name: Swift tests with a window in front
+        timeout-minutes: 5
+        working-directory: macos
+        env:
+          PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
+          PDFAPP_REAL_INPUT: "1"
+          PDFAPP_SEEN: "1"
+        run: swift test --skip-build --filter RealInput
+
       - uses: actions/upload-artifact@v7
         with:
           name: mac-app

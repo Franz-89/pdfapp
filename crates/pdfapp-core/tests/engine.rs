@@ -944,6 +944,33 @@ fn a_dropped_request_is_answered_at_once() {
     assert!(start.elapsed() < Duration::from_secs(5));
 }
 
+/// The time of a page is counted from when its document is open, and opening it has a limit of its
+/// own: here each takes a second, and the limit is a second and a half.
+#[test]
+fn a_request_knows_when_its_document_is_open() {
+    let desk = Desk::new(&["opens.pdf"]);
+    let engine = Engine::new(EngineConfig {
+        max_workers: Some(1),
+        query_timeout: Duration::from_millis(1500),
+        ..EngineConfig::new(fake_worker())
+    })
+    .unwrap();
+    let file = InputFile::new(desk.at("opens.pdf"));
+    let query = Query::new();
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| engine.render_area_for(&file, dot(0), &query));
+        while query.working_for().is_none() {
+            assert!(!asked.is_finished(), "it has not been told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() >= Duration::from_millis(1000));
+        assert!(asked.join().unwrap().unwrap().is_some());
+    });
+    let working = query.working_for().unwrap();
+    assert!(working >= Duration::from_millis(900) && working < start.elapsed());
+}
+
 #[test]
 fn a_worker_that_is_not_looking_any_more_ends() {
     let desk = Desk::new(&["slow.pdf"]);

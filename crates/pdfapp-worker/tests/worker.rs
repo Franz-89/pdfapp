@@ -266,15 +266,24 @@ fn a_worker_stops_drawing_what_is_dropped() {
     };
     write_frame(&mut input, &request, &[]).unwrap();
     write_frame(&mut input, &Request::Cancel, &[]).unwrap();
+    let mut was_opened = false;
     let mut answer = || {
-        let (response, _) = read_frame::<Response>(&mut output).unwrap().unwrap();
-        response
+        let mut next = || read_frame::<Response>(&mut output).unwrap().unwrap().0;
+        match next() {
+            // The first time the message may come before it.
+            Response::Opened => {
+                was_opened = true;
+                next()
+            }
+            response => response,
+        }
     };
     assert_eq!(answer(), Response::Ready);
     assert_eq!(answer(), Response::Cancelled);
     // The next request is served.
     write_frame(&mut input, &request, &[]).unwrap();
     assert!(matches!(answer(), Response::Bitmap { .. }));
+    assert!(was_opened, "it says when the page begins");
     drop(input);
     worker.wait().unwrap();
 }
