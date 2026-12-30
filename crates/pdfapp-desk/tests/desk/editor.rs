@@ -1014,6 +1014,7 @@ fn saving_leaves_everything_as_it_is_and_can_be_done_again() {
     );
 
     // From beside the results.
+    assert!(bench.desk.can_run());
     bench.start();
     assert_eq!(bench.desk.stage(), Stage::Running);
     assert_eq!(bench.saved().objects.len(), 2);
@@ -1337,4 +1338,25 @@ fn a_piece_that_fails_once_is_asked_for_again() {
     bench.settle();
     assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
     assert_eq!(bench.added().len(), 1);
+}
+
+/// The button that saves is enabled beside the results too, and not when something is missing.
+#[test]
+fn beside_the_results_it_can_be_saved_again() {
+    let mut bench = open(1);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    for number in 1..4 {
+        assert!(bench.desk.can_run(), "{number}");
+        bench.start();
+        assert_eq!(bench.desk.stage(), Stage::Running, "{number}");
+        assert!(!bench.desk.can_run());
+        bench.tell(made(&format!("a-edited ({number}).pdf")));
+        bench.finish(false);
+        assert_eq!(bench.desk.stage(), Stage::Results);
+        bench.rectangle((100.0, 300.0), (200.0, 350.0));
+    }
+    assert_eq!(bench.saved().objects.len(), 3);
+    bench.run(Command::SelectAll);
+    bench.run(Command::Delete);
+    assert!(!bench.desk.can_run(), "there is nothing to save");
 }

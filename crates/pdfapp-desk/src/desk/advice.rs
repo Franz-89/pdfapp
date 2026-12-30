@@ -104,12 +104,15 @@ impl Desk {
         }
     }
 
-    /// The job can start.
+    /// The job can start. With a document in the editor also from beside the results, where saving
+    /// again makes another file.
     pub fn can_run(&self) -> bool {
         let is_ready = |form: &crate::options::OptionsForm| form.is_ready(self.only_page_count());
         // The pages of what is on the desk, and not a list made for something else.
         let has_pages = self.page_editor().is_some();
-        self.stage == Stage::Options
+        let is_place =
+            self.stage == Stage::Options || self.stage == Stage::Results && self.is_editing();
+        is_place
             && (has_pages || !self.tool.is_some_and(takes_pages))
             && (self.editor.is_some() || !self.is_editing())
             && self.form.as_ref().is_some_and(is_ready)

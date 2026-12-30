@@ -42,6 +42,8 @@ pub struct View {
     widest: f64,
     zoom: f64,
     fit: Option<Fit>,
+    /// The page that the fit is about: another can be of another size.
+    fitted: PageKey,
     /// The point of the whole that is in the top left corner of the window.
     scroll: Point,
 }
@@ -75,6 +77,7 @@ impl View {
             before,
             zoom: 1.0,
             fit: Some(Fit::Width),
+            fitted: PageKey(0),
             scroll: Point::default(),
         }
     }
@@ -238,14 +241,14 @@ impl View {
         let page = self.page_near(top);
         let on_page = self.to_page(page, top);
         self.screen = screen;
-        self.follow_fit(page);
+        self.follow_fit();
         self.bring(page, on_page, Point::new(screen.width / 2.0, 0.0));
         true
     }
 
-    fn follow_fit(&mut self, page: PageKey) {
+    fn follow_fit(&mut self) {
         if let Some(fit) = self.fit {
-            let size = self.sizes[page.0 as usize];
+            let size = self.sizes[self.fitted.0 as usize];
             let (least, most) = self.zooms();
             self.zoom = self.zoom_for(size, fit).clamp(least, most);
         }
@@ -303,9 +306,29 @@ impl View {
 
     pub(crate) fn set_fit(&mut self, fit: Fit) {
         let page = self.current_page();
-        self.fit = Some(fit);
-        self.follow_fit(page);
+        (self.fit, self.fitted) = (Some(fit), page);
+        self.follow_fit();
         self.go_to(page);
+    }
+
+    /// From any zoom to the width of the page that is there, and from that to twice as much. The point
+    /// stays where it is, or as near as it can.
+    pub(crate) fn smart_zoom(&mut self, at: Point) {
+        if !at.is_finite() {
+            return;
+        }
+        let page = self.page_near(at);
+        let on_page = self.to_page(page, at);
+        let before = self.zoom;
+        let (least, most) = self.zooms();
+        let fitting = self.zoom_for(self.sizes[page.0 as usize], Fit::Width);
+        let fitting = fitting.clamp(least, most);
+        if (before / fitting - 1.0).abs() < 0.01 {
+            return self.zoom_at(before * 2.0, at);
+        }
+        (self.fit, self.fitted) = (Some(Fit::Width), page);
+        self.follow_fit();
+        self.bring(page, on_page, at);
     }
 
     /// The top of a page at the top of the window.
@@ -505,5 +528,66 @@ mod tests {
         let scroll = view.scroll();
         view.reveal(after);
         assert!(near(view.scroll(), scroll), "already in sight");
+    }
+
+    #[test]
+    fn a_double_tap_goes_to_the_width_and_then_twice_as_much() {
+        let mut view = view(&[(595.0, 842.0), (1190.0, 842.0)]);
+        view.zoom_at(0.5, Point::new(0.0, 0.0));
+        let at = Point::new(480.0, 300.0);
+        let page = view.page_near(at);
+        let under = view.to_page(page, at);
+        view.smart_zoom(at);
+        assert_eq!(view.fit(), Some(Fit::Width));
+        assert!((view.place(page).size().width - 968.0).abs() <= 1.0);
+        let there = view.to_window(page).apply(under);
+        assert!((0.0..=700.0).contains(&there.y) && (0.0..=1000.0).contains(&there.x));
+        let (width, under) = (view.zoom(), view.to_page(page, at));
+        view.smart_zoom(at);
+        assert!((view.zoom() - 2.0 * width).abs() < 1e-9);
+        assert!(near(view.to_window(page).apply(under), at));
+        view.smart_zoom(at);
+        assert!((view.zoom() - width).abs() < 1e-9, "and back");
+    }
+
+    /// The page at the top can be of another size than the one that was fitted.
+    #[test]
+    fn a_window_a_little_wider_changes_the_zoom_a_little() {
+        let mut view = view(&[(595.0, 842.0), (2400.0, 1700.0), (595.0, 842.0)]);
+        view.go_to(PageKey(1));
+        view.set_fit(Fit::Width);
+        let before = view.zoom();
+        for step in 1..5 {
+            let mut screen = view.screen();
+            screen.width += 1.0;
+            view.set_screen(screen);
+            let expected = before * (968.0 + f64::from(step)) / 968.0;
+            assert!((view.zoom() - expected).abs() < 1e-6, "{}", view.zoom());
+        }
+    }
+
+    /// What is at the top stays there when the window is made narrower or lower.
+    #[test]
+    fn resizing_the_window_keeps_what_is_at_the_top() {
+        let mut view = view(&[(595.0, 842.0); 9]);
+        view.zoom_at(2.0, Point::new(0.0, 0.0));
+        view.scroll_by(Point::new(0.0, 5432.0));
+        let top = |view: &View| {
+            let at = Point::new(view.screen().width / 2.0, 0.0);
+            let page = view.page_near(at);
+            (page, view.to_page(page, at).y)
+        };
+        let before = top(&view);
+        for (width, height) in [(700.0, 700.0), (1500.0, 300.0), (400.0, 1200.0)] {
+            let screen = Screen {
+                width,
+                height,
+                ..view.screen()
+            };
+            view.set_screen(screen);
+            let after = top(&view);
+            assert_eq!(after.0, before.0);
+            assert!((after.1 - before.1).abs() < 1.0, "{after:?} {before:?}");
+        }
     }
 }

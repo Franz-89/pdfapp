@@ -26,7 +26,8 @@
 //!    [`Stage::Running`] and then [`Stage::Results`], with [`Desk::progress`], [`Desk::stop`] and
 //!    [`Desk::summary`]; the editor stays there all the time and can be used. Show the progress in the place
 //!    of the button, and the results in a strip above the pages, with the button of [`Desk::go_back`] to
-//!    take it away. Saving again makes another file.
+//!    take it away. Saving again makes another file: [`Desk::can_run`] says when it can be done,
+//!    also beside the results.
 //!
 //! `examples/editor.rs` plays all of this without a window.
 //!
@@ -111,7 +112,8 @@
 //! pressed, at every frame, scroll by [`Editor::drag_scroll`].
 //!
 //! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
-//! pointer. For a wheel [`Editor::wheel`] does all of it. A bar that scrolls has [`View::content`] and
+//! pointer. For a wheel [`Editor::wheel`] does all of it. A double tap, of two fingers on the Mac and of one
+//! finger elsewhere, is [`Editor::smart_zoom`]. A bar that scrolls has [`View::content`] and
 //! [`View::scroll`].
 //!
 //! - The right button, or a long press of a finger, is [`Editor::open_menu`] with the point, and the key of the
@@ -739,6 +741,14 @@ impl Editor {
     pub fn zoom_to(&mut self, zoom: f64, around: Point) {
         let before = self.view.zoom();
         self.view.zoom_at(zoom, around);
+        self.view_changed(self.view.zoom() != before);
+    }
+
+    /// A double tap at a point of the window: of two fingers on the Mac, of one elsewhere. The page
+    /// becomes as wide as the window and, when it already is, twice as large around the point.
+    pub fn smart_zoom(&mut self, at: Point) {
+        let before = self.view.zoom();
+        self.view.smart_zoom(at);
         self.view_changed(self.view.zoom() != before);
     }
 
