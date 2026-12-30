@@ -53,7 +53,7 @@ fn shown(color: pdfapp_page::Color) -> Color {
 
 impl Home {
     fn properties_width(&self) -> f32 {
-        260.0 * (1.0 + (self.room.text_scale - 1.0) * 0.45)
+        288.0 * (1.0 + (self.room.text_scale - 1.0) * 0.45)
     }
 
     pub(super) fn properties_view(&self, editor: &Editor) -> Node {
@@ -231,7 +231,10 @@ impl Home {
             )
         });
         let room = self.properties_width() - 2.0 * MARGIN - SCROLL_BAR;
-        let on_line = ((room + SWATCH_GAP) / (SWATCH + SWATCH_GAP)) as usize;
+        // All on a line, or in two that are as long.
+        const HALF: usize = 5;
+        let fit = ((room + SWATCH_GAP) / (SWATCH + SWATCH_GAP)) as usize;
+        let on_line = if fit >= choices.len() { fit } else { HALF };
         Node::colors(id, &field.label, colors, on_line).shy()
     }
 
