@@ -509,36 +509,41 @@ fn the_caret_is_as_wide_as_the_person_wants() {
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
     let app = editing(&desktop, &file);
-    // The longest line of ink across the middle of the text.
-    let widest = |place: RECT| {
+    // The lines of ink across the middle of the text, by how long they are.
+    let inks = |place: RECT| {
         let (image, corner) = (app.client(), app.corner());
         let y = (place.top + place.bottom) / 2 - corner.1;
-        let inks = (place.left..place.right).map(|x| image.at(x - corner.0, y).red < 60);
-        let (mut now, mut most) = (0, 0);
-        for is_ink in inks {
-            now = if is_ink { now + 1 } else { 0 };
-            most = most.max(now);
-        }
-        most
+        let row = (place.left..place.right).map(|x| image.at(x - corner.0, y).red < 60);
+        let row: Vec<bool> = row.collect();
+        let runs = row.chunk_by(|one, next| one == next);
+        let inks = runs.filter(|run| run[0]).map(|run| run.len() as i32);
+        inks.collect::<Vec<i32>>()
     };
+    let wide = |inks: &[i32]| inks.iter().filter(|ink| **ink >= WIDE - 1).count();
     let field = begin(&app);
     app.write("i");
     wait_written(&field, "i");
-    let place = field.place();
-    let before = widest(place);
-    assert!(before < WIDE - 2, "as thin as always, and not {before}");
+    let before = inks(field.place());
+    assert_eq!(wide(&before), 0, "as thin as always, and not {before:?}");
     // Also while the text is being written.
     let _wide = CaretWidth::set(WIDE as u32);
-    wait("a wide caret", || {
-        ((WIDE - 1)..=(WIDE + 1))
-            .contains(&widest(place))
-            .then_some(())
-    });
-    // Moved, it leaves nothing behind.
-    app.press(VK_HOME);
-    app.press(VK_END);
-    app.write("i");
-    wait_written(&field, "ii");
-    wait("one caret", || (widest(place) <= WIDE + 2).then_some(()));
+    let one = |what: &str| {
+        let mut last = Vec::new();
+        wait(what, || {
+            last = inks(field.place());
+            (wide(&last) == 1).then_some(())
+        });
+        // The letter before can touch it.
+        assert!(last.iter().all(|ink| *ink <= WIDE + 4), "{what}: {last:?}");
+    };
+    one("a wide caret");
+    // Moved, it leaves nothing behind: there is never more than one.
+    for key in [VK_HOME, VK_END, VK_HOME, VK_END] {
+        app.press(key);
+        one("one caret where it is now");
+    }
+    app.write("                    i");
+    wait_written(&field, "i                    i");
+    one("one caret far from there");
     app.close_without_saving();
 }
