@@ -24,7 +24,7 @@ take a package made by the automatic checks on GitHub: see [Get it](#get-it).
 | `protect` | Adds a password (AES-256) |
 | `unlock` | Removes the password and the restrictions, if you know the password |
 | `repair` | Recovers what it can from a damaged PDF |
-| `edit` | Adds text, images, highlights and shapes to the pages. [Only on the command line](#add-text-images-and-shapes-to-a-page), for now |
+| `edit` | Adds text, images, highlights and shapes to the pages. In the Mac app and on [the command line](#add-text-images-and-shapes-to-a-page); not yet in the apps for Windows and Linux |
 
 In the three apps you drop files on the window, choose a tool and set its options. For Organize,
 Extract, Rotate and Split you see the pages one by one, and use the mouse or the keyboard. In
@@ -233,7 +233,8 @@ if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
 ### Add text, images and shapes to a page
 
 `edit` writes on the pages what a file in JSON says: text, images, highlights, shapes and lines drawn
-by hand. The original content of the pages stays as it is. The apps do not have this tool yet.
+by hand. The original content of the pages stays as it is. In the Mac app you do the same on the pages
+themselves, with the mouse or the keyboard.
 
 ```sh
 pdfapp edit contract.pdf --edits approved.json       # makes contract-edited.pdf
@@ -408,7 +409,7 @@ virtual machine, with the mouse, the keyboard alone and the text of the Orca scr
   results and the texts. It never opens a PDF.
 - `pdfapp-page` is what can be added to a page (text, shapes, images) and how it looks. The command
   line reads it from a file and the engine writes it; it is also the base of the page editor of the
-  apps, still to come.
+  apps.
 - `pdfapp-worker` is a process that opens the PDFs; several run at once. If a broken file makes one
   crash, only that file fails.
 - `pdfapp-engine` holds the tools, on top of [qpdf](https://qpdf.org/) and

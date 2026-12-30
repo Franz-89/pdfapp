@@ -78,7 +78,7 @@
 //!
 //! | | |
 //! |---|---|
-//! | [`Over::Outline`], [`Over::Around`] | a line one unit wide |
+//! | [`Over::Outline`], [`Over::Around`] | a line one unit wide, already a little out of the object |
 //! | [`Over::Handle`] | a white circle of 8 units, with a line of one unit and a half around it. The one of [`Handle::Rotate`](pdfapp_page::Handle::Rotate) is full of the accent colour |
 //! | [`Over::Guide`] | a line one pixel wide |
 //! | [`Over::Sweep`] | a line one unit wide, filled with 15% of the colour |
@@ -223,6 +223,13 @@
 //! is in sight, Tab goes from an object to the next and then out of the canvas, the arrows move, with ⌘
 //! or Ctrl they resize, with Alt they turn, Enter writes in a text.
 //!
+//! [`Desk::editor_shortcuts`] is the list of all the keys, for the window of the shortcuts of the app.
+//!
+//! With Alt, the left and right arrows turn what is selected, as in other programs that draw. On Windows and
+//! Linux the same keys go back, but never while the focus is on the pages: with nothing selected they do
+//! nothing there, and the answer is [`Answer::Done`]. So give the keys to the editor before looking at those of the
+//! window, and going back is Alt+← from everywhere else, or the button. On the Mac going back is ⌘[.
+//!
 //! # When something goes wrong
 //!
 //! - The worker dies, or a job fails: what was added is here and not there. Nothing to do.
@@ -246,6 +253,7 @@
 //! meanwhile is in the action that is going on, and giving it up is forgetting it.
 //!
 //! [`Desk::offer_editor`]: crate::Desk::offer_editor
+//! [`Desk::editor_shortcuts`]: crate::Desk::editor_shortcuts
 //! [`Desk::choose`]: crate::Desk::choose
 //! [`Desk::editor`]: crate::Desk::editor
 //! [`Desk::edit`]: crate::Desk::edit
@@ -311,7 +319,8 @@ pub use acting::{Cursor, Pointer};
 pub use commands::{Command, Order};
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
-pub use keys::{Answer, Key, Modifiers, Shortcut, System};
+pub(crate) use keys::key_groups;
+pub use keys::{Answer, Key, KeyGroup, KeyRow, Modifiers, Shortcut, System};
 pub use looks::Look;
 pub use offers::{
     Choice, ColorChoice, ContextMenu, Control, Entry, Field, Item, Menu, Number, Panel, Property,
@@ -456,6 +465,10 @@ pub struct Editor {
     /// The zoom has just changed, and may change again at once.
     is_settling: bool,
     settles: u64,
+    /// Counts the movements of the view.
+    moves: u64,
+    /// The movement at which it was decided to let go of some pictures after a while.
+    tidies: Option<u64>,
     /// It will be looked at whether something takes long: once for all that is going on.
     is_looking_at_time: bool,
     /// Counts the pauses before asking again for what was lost.
@@ -525,6 +538,8 @@ impl Editor {
             is_planned: false,
             is_settling: false,
             settles: 0,
+            moves: 0,
+            tidies: None,
             is_looking_at_time: false,
             pauses: 0,
             state: State::default(),
@@ -847,6 +862,7 @@ impl Editor {
     }
 
     fn view_changed(&mut self, is_zoom: bool) {
+        self.moves += 1;
         self.plan_again();
         self.changed();
         if is_zoom {

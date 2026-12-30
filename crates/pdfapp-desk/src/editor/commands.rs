@@ -225,6 +225,7 @@ impl Editor {
                 let last = self.view.page_count() as u32 - 1;
                 self.go_to(pdfapp_page::PageKey(last));
             }
+            Meaning::Ours => {}
             Meaning::Nothing => return Answer::Ignored,
         }
         Answer::Done

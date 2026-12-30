@@ -163,10 +163,7 @@ impl Editor {
         objects: Vec<Object>,
         selects: bool,
     ) {
-        let words = match &objects[..] {
-            [only] => self.name_on_page(only),
-            many => crate::words::counted(self.lang, "app.editor.objects", many.len()),
-        };
+        let count = objects.len();
         if !self.put_as(name, page, objects, selects) {
             return;
         }
@@ -174,6 +171,11 @@ impl Editor {
             self.tool = Tool::Select;
             self.reveal_selected();
         }
+        // It has its name among the others only now.
+        let words = match self.state.on(page).last() {
+            Some(only) if count == 1 => self.name_on_page(only),
+            _ => crate::words::counted(self.lang, "app.editor.objects", count),
+        };
         self.say_added_as(words);
     }
 

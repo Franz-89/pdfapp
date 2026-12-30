@@ -1,8 +1,11 @@
 //! What each key does, on each system.
 
+use pdfapp_core::Lang;
 use pdfapp_page::{Motion, WordStop};
 
+use super::offers::command_name;
 use super::{Command, Order};
+use crate::words::text;
 
 /// The keys that are the same on all keyboards, and those that write something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,39 +72,203 @@ pub struct Shortcut {
 
 impl Shortcut {
     /// With the words.
-    pub(super) fn in_words(mut self, editor: &super::Editor) -> Shortcut {
-        let is_mac = editor.system == System::Mac;
-        let text = |key: &str| editor.text(key, &[]);
-        let key = match self.key {
-            Key::Character(c) => c.to_uppercase().to_string(),
-            Key::Delete if !is_mac => text("app.key.delete"),
-            Key::Enter if !is_mac => text("app.key.enter"),
-            Key::Backspace | Key::Delete => "⌫".to_owned(),
-            Key::Enter => "↩".to_owned(),
-            Key::Escape => "Esc".to_owned(),
-            Key::PageUp if is_mac => "⇞".to_owned(),
-            Key::PageDown if is_mac => "⇟".to_owned(),
-            Key::PageUp => text("app.key.page-up"),
-            Key::PageDown => text("app.key.page-down"),
-            other => format!("{other:?}"),
-        };
-        let held = self.held;
-        self.words = if is_mac {
-            let signs = [(held.alt, "⌥"), (held.shift, "⇧"), (held.primary, "⌘")];
-            let signs = signs.iter().filter(|(is_held, _)| *is_held);
-            signs.map(|(_, sign)| *sign).collect::<String>() + &key
-        } else {
-            let names = [
-                (held.primary, "Ctrl".to_owned()),
-                (held.alt, "Alt".to_owned()),
-                (held.shift, text("app.key.shift")),
-            ];
-            let names = names.into_iter().filter(|(is_held, _)| *is_held);
-            let all: Vec<String> = names.map(|(_, name)| name).chain([key]).collect();
-            all.join("+")
-        };
+    pub(super) fn in_words(mut self, lang: Lang, system: System) -> Shortcut {
+        self.words = keys_in_words(lang, system, self.held, &[self.key]);
         self
     }
+}
+
+/// Such as "Ctrl+Z", or "Shift+←↑→↓" for some keys that do the same in four ways.
+fn keys_in_words(lang: Lang, system: System, held: Modifiers, keys: &[Key]) -> String {
+    let is_mac = system == System::Mac;
+    let text = |key: &str| text(lang, key, &[]);
+    let one = |key: &Key| match key {
+        Key::Character(' ') => text("app.key.space"),
+        Key::Character(c) => c.to_uppercase().to_string(),
+        Key::Delete if !is_mac => text("app.key.delete"),
+        Key::Enter if !is_mac => text("app.key.enter"),
+        Key::Backspace | Key::Delete => "⌫".to_owned(),
+        Key::Enter => "↩".to_owned(),
+        Key::Escape => "Esc".to_owned(),
+        Key::PageUp if is_mac => "⇞".to_owned(),
+        Key::PageDown if is_mac => "⇟".to_owned(),
+        Key::PageUp => text("app.key.page-up"),
+        Key::PageDown => text("app.key.page-down"),
+        Key::Home if is_mac => "↖".to_owned(),
+        Key::End if is_mac => "↘".to_owned(),
+        Key::Home => text("app.key.home"),
+        Key::End => text("app.key.end"),
+        Key::Tab if is_mac => "⇥".to_owned(),
+        Key::Tab => text("app.key.tab"),
+        Key::Left => "←".to_owned(),
+        Key::Up => "↑".to_owned(),
+        Key::Right => "→".to_owned(),
+        Key::Down => "↓".to_owned(),
+        Key::F2 => "F2".to_owned(),
+    };
+    let key: String = keys.iter().map(one).collect();
+    if is_mac {
+        let signs = [(held.alt, "⌥"), (held.shift, "⇧"), (held.primary, "⌘")];
+        let signs = signs.iter().filter(|(is_held, _)| *is_held);
+        signs.map(|(_, sign)| *sign).collect::<String>() + &key
+    } else {
+        let names = [
+            (held.primary, "Ctrl".to_owned()),
+            (held.alt, "Alt".to_owned()),
+            (held.shift, text("app.key.shift")),
+        ];
+        let names = names.into_iter().filter(|(is_held, _)| *is_held);
+        let all: Vec<String> = names.map(|(_, name)| name).chain([key]).collect();
+        all.join("+")
+    }
+}
+
+/// Some keys that belong together. See [`Desk::editor_shortcuts`](crate::Desk::editor_shortcuts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyGroup {
+    pub title: String,
+    pub rows: Vec<KeyRow>,
+}
+
+/// What can be done with some keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyRow {
+    pub label: String,
+    /// Each does it, such as "Enter" and "F2". In "Ctrl+←↑→↓" it is any of the arrows.
+    pub keys: Vec<String>,
+}
+
+/// The keys of a row: each way with what is held.
+type Ways = Vec<(Modifiers, Vec<Key>)>;
+
+/// The key of the text of a title, and the rows below it with that of their labels.
+type Rows = (&'static str, Vec<(&'static str, Ways)>);
+
+const ARROWS: [Key; 4] = [Key::Left, Key::Up, Key::Right, Key::Down];
+
+fn rows(system: System) -> Vec<Rows> {
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let with = |held: Modifiers, primary: bool, alt: bool| Modifiers {
+        primary,
+        alt,
+        ..held
+    };
+    let command = |command: Command| {
+        let keys = shortcut_of(command, system).expect("a command with a key");
+        (command_name(command), vec![(keys.held, vec![keys.key])])
+    };
+    let one = |label, held, keys: &[Key]| (label, vec![(held, keys.to_vec())]);
+    let across = [Key::Left, Key::Right];
+    vec![
+        (
+            "app.menu.edit",
+            [
+                Command::Undo,
+                Command::Redo,
+                Command::Cut,
+                Command::Copy,
+                Command::Paste,
+                Command::Duplicate,
+                Command::Delete,
+                Command::SelectAll,
+            ]
+            .map(command)
+            .to_vec(),
+        ),
+        (
+            "app.editor.keys.objects",
+            vec![
+                one("app.editor.command.next", plain, &[Key::Tab]),
+                one("app.editor.command.previous", shift, &[Key::Tab]),
+                one("app.editor.keys.move", plain, &ARROWS),
+                one("app.editor.keys.move-more", shift, &ARROWS),
+                one("app.editor.keys.resize", with(plain, true, false), &ARROWS),
+                one(
+                    "app.editor.keys.resize-more",
+                    with(shift, true, false),
+                    &ARROWS,
+                ),
+                one("app.editor.keys.turn", with(plain, false, true), &across),
+                one(
+                    "app.editor.keys.turn-more",
+                    with(shift, false, true),
+                    &across,
+                ),
+                command(Command::Arrange(Order::Front)),
+                command(Command::Arrange(Order::Forward)),
+                command(Command::Arrange(Order::Backward)),
+                command(Command::Arrange(Order::Back)),
+                (
+                    "app.editor.command.edit-text",
+                    vec![(plain, vec![Key::Enter]), (plain, vec![Key::F2])],
+                ),
+                one("app.editor.keys.deselect", plain, &[Key::Escape]),
+            ],
+        ),
+        (
+            "app.editor.tool.text",
+            vec![
+                command(Command::Bold),
+                command(Command::Italic),
+                (
+                    "app.editor.command.finish",
+                    vec![
+                        (plain, vec![Key::Escape]),
+                        (with(plain, true, false), vec![Key::Enter]),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "app.editor.menu.view",
+            vec![
+                command(Command::ZoomIn),
+                command(Command::ZoomOut),
+                command(Command::ActualSize),
+                command(Command::FitPage),
+                command(Command::FitWidth),
+                one("app.editor.keys.scroll", plain, &ARROWS),
+                one("app.editor.keys.scroll-more", shift, &ARROWS),
+                (
+                    "app.editor.keys.screen-down",
+                    vec![
+                        (plain, vec![Key::Character(' ')]),
+                        (plain, vec![Key::PageDown]),
+                    ],
+                ),
+                (
+                    "app.editor.keys.screen-up",
+                    vec![
+                        (shift, vec![Key::Character(' ')]),
+                        (plain, vec![Key::PageUp]),
+                    ],
+                ),
+                one("app.editor.keys.first-page", plain, &[Key::Home]),
+                one("app.editor.keys.last-page", plain, &[Key::End]),
+            ],
+        ),
+    ]
+}
+
+pub(crate) fn key_groups(lang: Lang, system: System) -> Vec<KeyGroup> {
+    let row = |(label, ways): (&str, Ways)| KeyRow {
+        label: text(lang, label, &[]),
+        keys: ways
+            .iter()
+            .map(|(held, keys)| keys_in_words(lang, system, *held, keys))
+            .collect(),
+    };
+    let groups = rows(system).into_iter();
+    groups
+        .map(|(title, rows)| KeyGroup {
+            title: text(lang, title, &[]),
+            rows: rows.into_iter().map(row).collect(),
+        })
+        .collect()
 }
 
 pub(super) fn shortcut_of(command: Command, system: System) -> Option<Shortcut> {
@@ -198,6 +365,9 @@ pub(crate) enum Meaning {
     ScrollBy(f64, f64),
     FirstPage,
     LastPage,
+    /// Nothing is to be done, and nobody else may do anything with it.
+    Ours,
+    /// It is for somebody else.
     Nothing,
 }
 
@@ -208,6 +378,13 @@ pub(crate) fn meaning(system: System, key: Key, held: Modifiers, focus: Focus) -
         }
         (Key::Character(c), _) => shortcut(c, held),
         (_, Focus::Text) => while_writing(system, key, held),
+        // Elsewhere they go back and forward, and here they turn what is selected: who has nothing
+        // selected may have wanted that, and must not find themselves somewhere else.
+        (Key::Left | Key::Right, Focus::Pages)
+            if system != System::Mac && held.alt && !held.primary =>
+        {
+            Meaning::Ours
+        }
         (Key::Left | Key::Right | Key::Up | Key::Down, Focus::Pages) => {
             if held.primary || held.alt {
                 return Meaning::Nothing;
@@ -418,6 +595,118 @@ mod tests {
                 let found = meaning(system, key, held, Focus::Objects);
                 assert_eq!(found, Meaning::Command(command), "{system:?}");
             }
+        }
+    }
+
+    /// Each key of the list does something where it is said, and all that a key does is in the list.
+    #[test]
+    fn the_list_has_all_the_keys_and_only_those() {
+        use std::collections::HashSet;
+        let kind = |meaning| match meaning {
+            Meaning::Command(command) => match command {
+                // Two rows each: by a little and by more.
+                Command::Nudge(x, y) => format!("move {}", x.abs().max(y.abs())),
+                Command::Grow(x, y) => format!("resize {}", x.abs().max(y.abs())),
+                Command::Turn(by) => format!("turn {}", by.abs()),
+                other => format!("{other:?}"),
+            },
+            Meaning::ScrollBy(x, y) => format!("scroll {}", x.abs().max(y.abs())),
+            other => format!("{other:?}"),
+        };
+        let mut all = vec![
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Backspace,
+            Key::Delete,
+            Key::Enter,
+            Key::Escape,
+            Key::Tab,
+            Key::F2,
+        ];
+        all.extend(('!'..='~').map(Key::Character));
+        all.push(Key::Character(' '));
+        for system in [System::Mac, System::Windows, System::Linux] {
+            let mut listed = HashSet::new();
+            for (title, rows) in rows(system) {
+                let focuses = match title {
+                    "app.editor.tool.text" => vec![Focus::Text],
+                    "app.editor.menu.view" => vec![Focus::Pages],
+                    _ => vec![Focus::Objects],
+                };
+                for (label, ways) in rows {
+                    let mut meanings = HashSet::new();
+                    for (held, keys) in ways {
+                        for key in keys {
+                            for &focus in &focuses {
+                                let found = meaning(system, key, held, focus);
+                                assert_ne!(found, Meaning::Nothing, "{label}: {key:?}");
+                                meanings.insert(kind(found));
+                            }
+                        }
+                    }
+                    assert_eq!(meanings.len(), 1, "{label}: {meanings:?}");
+                    listed.extend(meanings);
+                }
+            }
+            for &key in &all {
+                for bits in 0..8 {
+                    let held = Modifiers {
+                        shift: bits & 1 > 0,
+                        primary: bits & 2 > 0,
+                        alt: bits & 4 > 0,
+                    };
+                    for focus in [Focus::Objects, Focus::Pages] {
+                        let found = meaning(system, key, held, focus);
+                        if !matches!(found, Meaning::Nothing | Meaning::Ours) {
+                            let kind = kind(found);
+                            assert!(listed.contains(&kind), "{kind}: {key:?}, {held:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_are_written_as_people_do() {
+        let words = |lang, system, label: &str| {
+            let rows = key_groups(lang, system)
+                .into_iter()
+                .flat_map(|group| group.rows);
+            let mut rows = rows.filter(|row| row.label == label);
+            rows.next().expect(label).keys
+        };
+        let (mac, windows, linux) = (System::Mac, System::Windows, System::Linux);
+        assert_eq!(words(Lang::En, mac, "Resize by 10 Points"), ["⇧⌘←↑→↓"]);
+        assert_eq!(words(Lang::It, windows, "Ruota di 15°"), ["Alt+Maiusc+←→"]);
+        assert_eq!(words(Lang::En, linux, "Edit Text"), ["Enter", "F2"]);
+        assert_eq!(
+            words(Lang::It, linux, "Una schermata in basso"),
+            ["Spazio", "Pag giù"]
+        );
+        assert_eq!(words(Lang::En, mac, "Previous Object"), ["⇧⇥"]);
+    }
+
+    /// Elsewhere on Windows and Linux they go back and forward.
+    #[test]
+    fn alt_and_an_arrow_never_go_back_from_the_pages() {
+        for key in [Key::Left, Key::Right] {
+            for system in [System::Windows, System::Linux] {
+                assert_eq!(meaning(system, key, ALT, Focus::Pages), Meaning::Ours);
+                assert_ne!(meaning(system, key, ALT, Focus::Text), Meaning::Nothing);
+            }
+            assert_eq!(
+                meaning(System::Mac, key, ALT, Focus::Pages),
+                Meaning::Nothing
+            );
+            let turns = meaning(System::Windows, key, ALT, Focus::Objects);
+            assert!(matches!(turns, Meaning::Command(Command::Turn(_))));
         }
     }
 
