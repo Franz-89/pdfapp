@@ -525,8 +525,10 @@ final class DeskCollectionView: NSCollectionView {
 final class ToastView: NSView {
     private let label = Label("", font: .systemFont(ofSize: 12, weight: .medium), lines: 2)
     private var hiding: DispatchWorkItem?
+    private let seconds: TimeInterval
 
-    init() {
+    init(seconds: TimeInterval = 4) {
+        self.seconds = seconds
         super.init(frame: .zero)
         let background = NSVisualEffectView()
         background.material = .popover
@@ -554,6 +556,6 @@ final class ToastView: NSView {
             Motion.animate(0.2, { self?.animator().alphaValue = 0 }, then: { self?.isHidden = true })
         }
         hiding = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 }

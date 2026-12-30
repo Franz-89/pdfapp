@@ -1,0 +1,490 @@
+import AppKit
+import PdfappCore
+import XCTest
+
+@testable import Pdfapp
+
+@MainActor
+final class EditorTests: EditorTestCase {
+    private func assertEqual(_ one: CGRect, _ other: CGRect, _ accuracy: CGFloat = 0.6, line: UInt = #line) {
+        for (a, b) in [(one.minX, other.minX), (one.minY, other.minY), (one.maxX, other.maxX), (one.maxY, other.maxY)] {
+            XCTAssertEqual(a, b, accuracy: accuracy, "\(one) \(other)", line: line)
+        }
+    }
+
+    func testThePageIsInTheMiddle() throws {
+        try open(try contract())
+        let page = try XCTUnwrap(canvas.frameShown?.pages.first)
+        let clip = controller.editor.scroll.contentView
+        XCTAssertEqual(page.place.left, canvas.bounds.width - page.place.right, accuracy: 1)
+        XCTAssertEqual(clip.bounds.origin, .zero, "\(clip.contentInsets) \(clip.frame) \(canvas.frame) \(clip.documentRect)")
+        XCTAssertEqual(canvas.shift, .zero)
+    }
+
+    func testAShapeIsMadeMovedAndTakenBack() throws {
+        try open(try pdf("contract.pdf", pages: 3))
+        XCTAssertTrue(controller.window?.firstResponder === canvas, "the keys go to the pages at once")
+        XCTAssertFalse(workspace.desk.canRun())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        XCTAssertEqual(objects.count, 1)
+        assertEqual(try box(objects[0]), CGRect(x: 100, y: 100, width: 100, height: 60))
+        settle()
+        XCTAssertTrue(workspace.desk.canRun(), workspace.desk.needs() ?? "nothing is missing")
+        XCTAssertTrue(controller.window?.isDocumentEdited == true)
+
+        // By its side: what is inside an empty rectangle can be reached.
+        try drag(0, from: CGPoint(x: 100, y: 115), to: CGPoint(x: 150, y: 185), .command)
+        assertEqual(try box(objects[0]), CGRect(x: 150, y: 170, width: 100, height: 60))
+        try press(.rightArrow)
+        try press(.downArrow, .shift)
+        assertEqual(try box(objects[0]), CGRect(x: 151, y: 180, width: 100, height: 60))
+
+        let undo = try XCTUnwrap(controller.window?.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        undo.undo()
+        assertEqual(try box(objects[0]), CGRect(x: 100, y: 100, width: 100, height: 60))
+        undo.undo()
+        XCTAssertEqual(objects.count, 0)
+        XCTAssertFalse(undo.canUndo)
+        undo.redo()
+        XCTAssertEqual(objects.count, 1)
+    }
+
+    // MARK: The pointer
+
+    func testDraggingPaintsOnlyWhatChanges() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 400, y: 500), to: CGPoint(x: 440, y: 530))
+        settleSharp()
+        canvas.refresh()
+        XCTAssertEqual(canvas.pages.painted, 0, "nothing has changed")
+        let from = try place(0, 400, 508)
+        try send(try mouse(.leftMouseDown, from))
+        try send(try mouse(.leftMouseDragged, NSPoint(x: from.x + 9, y: from.y)))
+        XCTAssertTrue(editor.isDragging())
+        XCTAssertGreaterThan(canvas.pages.painted, 0)
+        XCTAssertLessThanOrEqual(canvas.pages.painted, 4, "a small thing is on four squares at most")
+        try send(try mouse(.leftMouseUp, NSPoint(x: from.x + 9, y: from.y)))
+        XCTAssertFalse(editor.isDragging())
+    }
+
+    func testEscapeAndLeavingTheWindowGiveUpADrag() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let before = try box(objects[0])
+        for giveUp in [{ try self.press("\u{1b}", code: 53) }, { self.controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification)) }] {
+            let from = try place(0, 100, 115)
+            try send(try mouse(.leftMouseDown, from))
+            try send(try mouse(.leftMouseDragged, NSPoint(x: from.x + 60, y: from.y)))
+            XCTAssertTrue(editor.isDragging())
+            try giveUp()
+            XCTAssertFalse(editor.isDragging())
+            try send(try mouse(.leftMouseUp, NSPoint(x: from.x + 60, y: from.y)))
+            assertEqual(try box(objects[0]), before)
+        }
+    }
+
+    func testShiftMakesASquareAndTheHandlesResize() throws {
+        try open(try contract())
+        choose(.ellipse)
+        try drag(0, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 220, y: 150), .shift)
+        let round = try box(objects[0])
+        XCTAssertEqual(round.width, round.height, accuracy: 0.1)
+        // By the corner. ⌘ leaves out the guides.
+        try drag(0, from: CGPoint(x: round.maxX, y: round.maxY), to: CGPoint(x: 300, y: 250), .command)
+        assertEqual(try box(objects[0]), CGRect(x: 100, y: 100, width: 200, height: 150))
+    }
+
+    func testTheShapeOfThePointer() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 200))
+        func cursor(_ x: CGFloat, _ y: CGFloat) throws -> NSCursor {
+            canvas.cursor(EditorPoint(canvas.convert(try place(0, x, y), from: nil)))
+        }
+        XCTAssertEqual(try cursor(200, 150), .resizeLeftRight)
+        XCTAssertEqual(try cursor(150, 100), .resizeUpDown)
+        XCTAssertEqual(try cursor(100, 125), .openHand)
+        XCTAssertEqual(try cursor(400, 400), .arrow)
+        choose(.line)
+        XCTAssertEqual(try cursor(400, 400), .crosshair)
+    }
+
+    // MARK: Scrolling and zoom
+
+    func testScrollingWithTheBarsAndByTheEditor() throws {
+        try open(try contract())
+        let clip = controller.editor.scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: 300))
+        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).scroll.y, 300, accuracy: 0.01)
+        // With nothing selected the keys scroll, and the bars follow.
+        try press(.end)
+        XCTAssertGreaterThan(clip.bounds.minY, 600)
+        XCTAssertEqual(clip.bounds.minY, try XCTUnwrap(canvas.frameShown).scroll.y, accuracy: 0.01)
+        try press(.home)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(canvas.shift, .zero)
+    }
+
+    func testZoomStretchesAndThenIsSharp() throws {
+        try open(try contract())
+        settleSharp()
+        let before = try XCTUnwrap(canvas.pages.squares(of: 0)).size
+        let middle = EditorPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        for _ in 0..<10 { canvas.zoom { $0.zoomBy(factor: 1.03, around: middle) } }
+        XCTAssertTrue(canvas.isZooming)
+        XCTAssertEqual(canvas.pages.squares(of: 0)?.size, before, "what is painted is only made larger")
+        settle { !self.canvas.isZooming }
+        let after = try XCTUnwrap(canvas.pages.squares(of: 0)).size
+        let frame = try XCTUnwrap(canvas.frameShown)
+        let shown = try XCTUnwrap(frame.pages.first).place.cgRect.width * canvas.pixels
+        XCTAssertEqual(after.width, shown, accuracy: 1)
+        XCTAssertEqual(editor.zoomWords(), "\(Int((frame.zoom * 100).rounded()))%")
+    }
+
+    func testTheBarBelow() throws {
+        try open(try contract(pages: 12))
+        let bar = try XCTUnwrap(descendants(controller.editor.view, of: EditorBar.self).first)
+        let buttons = descendants(bar, of: NSButton.self)
+        let zoom = try XCTUnwrap(buttons.first { $0 is NSPopUpButton } as? NSPopUpButton)
+        let before = try XCTUnwrap(canvas.frameShown).zoom
+        try XCTUnwrap(buttons.first { $0.accessibilityLabel() == text("app.editor.command.zoom-in") }).performClick(nil)
+        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).zoom, before)
+        XCTAssertEqual(zoom.item(at: 0)?.title, editor.zoomWords())
+        zoom.menu?.delegate?.menuNeedsUpdate?(zoom.menu!)
+        let half = try XCTUnwrap(zoom.itemArray.first { $0.title == "50%" })
+        NSApp.sendAction(try XCTUnwrap(half.action), to: half.target, from: half)
+        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).zoom, 0.5)
+
+        try XCTUnwrap(buttons.first { $0.title == editor.pageWords() }).performClick(nil)
+        let field = try XCTUnwrap(descendants(bar, of: NSTextField.self).first { $0.isEditable && !$0.isHidden })
+        field.stringValue = "7"
+        let fieldEditor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertTrue(bar.control(field, textView: fieldEditor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        let frame = try XCTUnwrap(canvas.frameShown)
+        XCTAssertTrue(frame.pages.contains { $0.page == 6 && $0.place.top < 40 })
+        XCTAssertTrue(controller.window?.firstResponder === canvas)
+        XCTAssertTrue(field.isHidden)
+    }
+
+    // MARK: Keys, menus, clipboard
+
+    func testTabGoesThroughTheObjectsAndThenOut() throws {
+        try open(try contract())
+        for y in [100.0, 200, 300] { try make(.rectangle, from: CGPoint(x: 100, y: y), to: CGPoint(x: 160, y: y + 40)) }
+        try press("\u{1b}", code: 53)
+        XCTAssertFalse(objects.contains(where: \.isSelected))
+        for index in 0..<3 {
+            try press("\t", code: 48)
+            XCTAssertEqual(objects.map(\.isSelected), (0..<3).map { $0 == index })
+        }
+        try press("\t", code: 48)
+        XCTAssertFalse(controller.window?.firstResponder === canvas, "out of the pages")
+    }
+
+    func testTheMenuOfTheRightButton() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        try press("\u{1b}", code: 53)
+        let at = try mouse(.rightMouseDown, try place(0, 100, 115))
+        let menu = try XCTUnwrap(canvas.menu(for: at))
+        XCTAssertTrue(objects[0].isSelected)
+        let duplicate = try XCTUnwrap(menu.items.first { $0.title == text("app.editor.did.duplicate") })
+        canvas.runItem(duplicate)
+        XCTAssertEqual(objects.count, 2)
+        // On an empty place there is nothing to delete.
+        let empty = try XCTUnwrap(canvas.menu(for: try mouse(.rightMouseDown, try place(0, 450, 500))))
+        XCTAssertFalse(empty.items.contains { $0.title == text("app.menu.remove") })
+        XCTAssertTrue(canvas.accessibilityPerformShowMenu())
+        XCTAssertNotNil(Unseen.menu)
+    }
+
+    func testCopyingToAnotherDocument() throws {
+        try open(try contract())
+        try make(.ellipse, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        canvas.copy(nil)
+        XCTAssertNotNil(ObjectClipboard.board.string(forType: .string))
+        settle { ObjectClipboard.board.data(forType: ObjectClipboard.type) != nil }
+        let first = controller!
+        try open(try contract("other.pdf"))
+        canvas.paste(nil)
+        settle { self.objects.count == 1 }
+        assertEqual(try box(objects[0]), CGRect(x: 100, y: 100, width: 100, height: 60))
+        canvas.cut(nil)
+        XCTAssertEqual(objects.count, 0)
+        XCTAssertEqual(first.workspace.canvas.objects().count, 1)
+        first.window?.orderOut(nil)
+    }
+
+    func testTheMenuBarIsThatOfTheEditor() throws {
+        MainMenu.install()
+        defer { NSApp.mainMenu = nil }
+        try open(try contract())
+        controller.windowDidBecomeMain(Notification(name: NSWindow.didBecomeMainNotification))
+        func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
+        func keys() throws -> [String] {
+            all(try XCTUnwrap(NSApp.mainMenu)).filter { !$0.keyEquivalent.isEmpty && !$0.isHidden }
+                .map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
+        }
+        XCTAssertEqual(try keys().count, Set(try keys()).count, "two entries have the same key")
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let duplicate = try XCTUnwrap(all(NSApp.mainMenu!).first { $0.keyEquivalent == "d" })
+        XCTAssertTrue(controller.validateMenuItem(duplicate))
+        controller.runEditorItem(duplicate)
+        XCTAssertEqual(objects.count, 2)
+        let whole = try XCTUnwrap(all(NSApp.mainMenu!).first { $0.keyEquivalent == "1" })
+        controller.runEditorItem(whole)
+        XCTAssertTrue(controller.validateMenuItem(whole))
+        XCTAssertEqual(whole.state, .on)
+        XCTAssertNotNil(all(NSApp.mainMenu!).first { $0.keyEquivalent == "s" })
+
+        // Back at the tools the usual ones are there again.
+        workspace.goBack()
+        XCTAssertEqual(try keys().count, Set(try keys()).count)
+        XCTAssertNotNil(all(NSApp.mainMenu!).first { $0.action == #selector(MainWindowController.rotatePagesLeft) })
+    }
+
+    // MARK: The panel
+
+    private var panel: NSView { controller.window!.contentView! }
+
+    private func number(_ property: String) throws -> NSComboBox {
+        try XCTUnwrap(descendants(panel, of: NSComboBox.self).first { $0.accessibilityLabel() == text(property) })
+    }
+
+    func testTheProperties() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let rows = descendants(panel, of: ColorRow.self)
+        XCTAssertEqual(rows.map { $0.accessibilityLabel() }, [text("app.editor.property.border"), text("app.editor.property.fill")])
+        let yellow = try XCTUnwrap(descendants(rows[1], of: Swatch.self).first { $0.accessibilityLabel() == text("app.editor.color.yellow") })
+        yellow.performClick(nil)
+        XCTAssertEqual(yellow.state, .on)
+        XCTAssertTrue(controller.window?.firstResponder === canvas, "the keys go back to the pages")
+        XCTAssertTrue(descendants(panel, of: Swatch.self).contains(yellow), "the control in use stays")
+
+        let width = try number("app.editor.property.width")
+        let row = try XCTUnwrap(width.delegate as? PropertyRow)
+        func type(_ typed: String) {
+            controller.window?.makeFirstResponder(width)
+            width.stringValue = typed
+            row.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: width))
+            _ = row.control(width, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        }
+        type("4,5")
+        XCTAssertEqual(editor.typedNumber(property: .width, typed: width.stringValue), .width(points: 4.5))
+        let before = width.stringValue
+        type("wide")
+        XCTAssertEqual(width.stringValue, before, "what is not a number is put back")
+
+        // Different things together.
+        try make(.line, from: CGPoint(x: 300, y: 300), to: CGPoint(x: 400, y: 300))
+        canvas.run(.selectAll)
+        XCTAssertEqual(try number("app.editor.property.width").placeholderString, text("app.editor.mixed"))
+        controller.window?.undoManager?.undo()
+        controller.window?.undoManager?.undo()
+        controller.window?.undoManager?.undo()
+        XCTAssertEqual(objects.count, 1, "each change of the panel is a step")
+    }
+
+    func testAnyColourWithThePanelOfTheSystem() throws {
+        try open(try contract())
+        try make(.line, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let row = try XCTUnwrap(descendants(panel, of: ColorRow.self).first)
+        try XCTUnwrap(descendants(row, of: NSButton.self).first { $0.title == text("app.editor.color.other") }).performClick(nil)
+        let picker = NSColorPanel.shared
+        XCTAssertTrue(picker.isVisible)
+        for red in [0.1, 0.4, 0.8] {
+            picker.color = NSColor(srgbRed: red, green: 0.2, blue: 0.3, alpha: 1)
+            ColorPicker.shared.picked(picker)
+        }
+        guard case .color(let color, _, _)? = editor.panel()?.fields.first?.control else { return XCTFail("no colour") }
+        XCTAssertEqual(color, EditorColor(red: 204, green: 51, blue: 77))
+        canvas.run(.escape)
+        XCTAssertFalse(picker.isVisible, "nothing has that colour any more")
+        controller.window?.undoManager?.undo()
+        XCTAssertEqual(objects.count, 1)
+    }
+
+    func testTheToolsOfTheBar() throws {
+        try open(try contract())
+        let groups = EditorToolbar.groups(editor)
+        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .rectangle, .ellipse, .line, .arrow])
+        XCTAssertNotNil(groups.last?.label, "the shapes are under one button")
+        for tool in EditorToolbar.symbols {
+            XCTAssertNotNil(NSImage(systemSymbolName: tool.value, accessibilityDescription: nil), "\(tool)")
+        }
+        choose(.arrow)
+        XCTAssertEqual(EditorToolbar.groups(editor).last?.tools.last?.isChosen, true)
+        // Without the pointer: in the middle of what is in sight.
+        canvas.run(.insert)
+        XCTAssertEqual(objects.count, 1)
+        XCTAssertEqual(EditorToolbar.groups(editor).first?.tools.first?.isChosen, true)
+    }
+
+    // MARK: Saving, and leaving
+
+    private var strip: ResultStrip { descendants(controller.editor.view, of: ResultStrip.self)[0] }
+
+    func testSavingTwiceMakesTwoFiles() throws {
+        try open(try contract())
+        XCTAssertTrue(strip.isHidden)
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let first = try save()
+        XCTAssertFalse(strip.isHidden)
+        XCTAssertFalse(controller.window!.isDocumentEdited)
+        XCTAssertTrue(controller.editor.view.window != nil, "the pages stay")
+        XCTAssertTrue(workspace.desk.canRun(), "it can be saved again")
+        try make(.ellipse, from: CGPoint(x: 300, y: 100), to: CGPoint(x: 400, y: 160))
+        XCTAssertTrue(controller.window!.isDocumentEdited)
+        workspace.start()
+        settle { self.workspace.stage == .results && self.workspace.desk.summary()?.created.first != first.path }
+        let second = try XCTUnwrap(workspace.desk.summary()?.created.first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.path) && FileManager.default.fileExists(atPath: second))
+        let close = try XCTUnwrap(descendants(strip, of: NSButton.self).first { $0.accessibilityLabel() == text("app.menu.close") })
+        close.performClick(nil)
+        XCTAssertTrue(strip.isHidden)
+        XCTAssertEqual(objects.count, 2)
+    }
+
+    private func answer(_ key: String) throws {
+        let sheet = try XCTUnwrap(controller.window?.attachedSheet, "no question")
+        try XCTUnwrap(descendants(sheet.contentView, of: NSButton.self).first { $0.title == text(key) }).performClick(nil)
+        settle()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    func testClosingAsksOnce() throws {
+        try open(try contract())
+        let window = try XCTUnwrap(controller.window)
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        XCTAssertFalse(controller.windowShouldClose(window))
+        XCTAssertFalse(controller.windowShouldClose(window), "one question at a time")
+        try answer("app.action.cancel")
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(objects.count, 1)
+
+        XCTAssertFalse(controller.windowShouldClose(window))
+        try answer("app.editor.unsaved.save")
+        settle { !window.isVisible }
+        let saved = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".pdf") }
+        XCTAssertEqual(saved.count, 2)
+    }
+
+    func testClosingWithoutSaving() throws {
+        try open(try contract())
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertTrue(controller.windowShouldClose(window), "nothing to ask")
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        XCTAssertFalse(controller.windowShouldClose(window))
+        try answer("app.editor.unsaved.discard")
+        settle { !window.isVisible }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".pdf") }.count, 1)
+    }
+
+    func testGoingBackToTheToolsLosesNothing() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        workspace.goBack()
+        XCTAssertNil(controller.editor.view.window)
+        XCTAssertNil(controller.window?.attachedSheet)
+        XCTAssertFalse(controller.window?.toolbar === controller.editorBar.toolbar)
+        workspace.choose("edit")
+        show(controller)
+        XCTAssertNotNil(controller.editor.view.window)
+        XCTAssertEqual(objects.count, 1)
+        XCTAssertFalse(try XCTUnwrap(canvas.pages.squares(of: 0)).squares.isEmpty)
+    }
+
+    func testTheDocumentChangesOnTheDisk() throws {
+        let url = try contract()
+        try open(url)
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        _ = try contract(pages: 5)
+        workspace.act { $0.lookAgain() }
+        settle { self.editor.outdatedText() != nil }
+        XCTAssertFalse(strip.isHidden)
+        XCTAssertFalse(workspace.desk.canRun())
+        try XCTUnwrap(descendants(strip, of: NSButton.self).first { $0.title == text("app.editor.outdated.accept") }).performClick(nil)
+        settle { self.editor.pageCount() == 5 && self.editor.outdatedText() == nil }
+        XCTAssertTrue(strip.isHidden)
+        XCTAssertEqual(objects.count, 1)
+    }
+
+    // MARK: Around the pages
+
+    func testThePagesInSmall() throws {
+        try open(try contract(pages: 12))
+        let table = try XCTUnwrap(descendants(controller.editor.thumbnails.view, of: NSTableView.self).first)
+        XCTAssertEqual(table.numberOfRows, 12)
+        XCTAssertEqual(table.selectedRow, 0)
+        table.selectRowIndexes([5], byExtendingSelection: false)
+        XCTAssertEqual(canvas.frameShown?.currentPage, 5)
+        workspace.edit { $0.goTo(page: 9) }
+        XCTAssertEqual(table.selectedRow, 9)
+        XCTAssertEqual(canvas.frameShown?.pages.first { $0.page == 9 }?.place.top ?? 99, 16, accuracy: 20, "it does not fight back")
+    }
+
+    func testANarrowWindowLeavesTheRoomToThePages() throws {
+        try open(try contract())
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        XCTAssertFalse(split.splitViewItems[1].isCollapsed)
+        controller.window?.setContentSize(NSSize(width: 800, height: 600))
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification))
+        settle { split.splitViewItems[1].isCollapsed }
+        workspace.goBack()
+        XCTAssertFalse(split.splitViewItems[1].isCollapsed, "the tools are in it")
+    }
+
+    func testAnImageDroppedOnTheWindowGoesOnThePage() throws {
+        try open(try contract())
+        workspace.add([try image("logo.png", .png, size: CGSize(width: 60, height: 40))])
+        settle { self.objects.count == 1 }
+        // Another document has no place here.
+        workspace.add([try pdf("other.pdf")])
+        settle()
+        XCTAssertEqual(workspace.files.count, 1)
+    }
+
+    // MARK: Without seeing the screen
+
+    func testEveryObjectIsSaid() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 200), to: CGPoint(x: 200, y: 260))
+        try make(.arrow, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        let pages = try XCTUnwrap(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(pages.first?.accessibilityLabel(), text("app.editor.page-of", "1", "3"))
+        let said = try XCTUnwrap(pages.first?.accessibilityChildren() as? [SpokenObject])
+        XCTAssertEqual(said.map { $0.accessibilityLabel() }, objects.map(\.name), "from above")
+        XCTAssertTrue(said[0].isAccessibilityFocused())
+        XCTAssertTrue(canvas.accessibilityFocusedUIElement as AnyObject === said[0])
+        let expected = controller.window!.convertToScreen(canvas.convert(objects[1].place.cgRect, to: nil))
+        assertEqual(said[1].accessibilityFrame(), expected)
+        XCTAssertTrue(canvas.accessibilityHitTest(NSPoint(x: expected.midX, y: expected.midY)) as AnyObject === said[1])
+
+        said[1].setAccessibilityFocused(true)
+        XCTAssertEqual(objects.map(\.isSelected), [false, true])
+        let again = canvas.accessibilityChildren()?.first as? NSAccessibilityElement
+        XCTAssertTrue(again?.accessibilityChildren()?[1] as AnyObject === said[1], "the same element, not another")
+        let delete = try XCTUnwrap(said[1].accessibilityCustomActions()?.first { $0.name == text("app.menu.remove") })
+        XCTAssertEqual(delete.handler?(), true)
+        XCTAssertEqual(objects.count, 1)
+    }
+
+    // MARK: Again and again
+
+    func testLeavingAndEnteringManyTimes() throws {
+        try open(try contract())
+        for round in 0..<20 {
+            try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+            XCTAssertEqual(objects.count, 1, "round \(round)")
+            try press("\u{7f}")
+            XCTAssertEqual(objects.count, 0, "round \(round)")
+            workspace.goBack()
+            workspace.choose("edit")
+            settle()
+            XCTAssertTrue(controller.window?.firstResponder === canvas, "round \(round)")
+        }
+    }
+}

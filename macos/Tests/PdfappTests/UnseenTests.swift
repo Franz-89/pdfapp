@@ -38,6 +38,15 @@ final class UnseenTests: DeskTestCase {
         watch("alert")
         window.attachedSheet.map(window.endSheet)
 
+        // What the editor of the pages can show besides.
+        NSColorPanel.shared.orderFront(nil)
+        watch("colours")
+        NSColorPanel.shared.orderOut(nil)
+        XCTAssertFalse(NSMenu(title: "menu").popUp(positioning: nil, at: .zero, in: window.contentView))
+        watch("menu")
+        NSApp.orderFrontCharacterPalette(nil)
+        watch("characters")
+
         XCTAssertTrue(window.isVisible, "it is there, and drawn")
         XCTAssertEqual(seen, [])
         XCTAssertEqual(NSApp.activationPolicy(), .prohibited, "no icon in the Dock and no menus")

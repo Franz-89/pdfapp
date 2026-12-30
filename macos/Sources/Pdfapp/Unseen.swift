@@ -43,12 +43,24 @@ enum Unseen {
             (#selector(setter: NSWindow.alphaValue), #selector(NSWindow.unseenSetAlphaValue(_:))),
             (#selector(NSWindow.noResponder(for:)), #selector(NSWindow.unseenNoResponder(for:))),
         ] {
-            guard let one = class_getInstanceMethod(NSWindow.self, original),
-                let other = class_getInstanceMethod(NSWindow.self, replacement)
-            else { fatalError("no \(original)") }
-            method_exchangeImplementations(one, other)
+            exchange(NSWindow.self, original, replacement)
         }
+        // A menu follows the pointer over everything, and waits until something is chosen.
+        exchange(
+            NSMenu.self, #selector(NSMenu.popUp(positioning:at:in:)), #selector(NSMenu.unseenPopUp(positioning:at:in:)))
+        exchange(
+            NSApplication.self, #selector(NSApplication.orderFrontCharacterPalette(_:)),
+            #selector(NSApplication.unseenCharacterPalette(_:)))
     }()
+
+    private static func exchange(_ kind: AnyClass, _ original: Selector, _ replacement: Selector) {
+        guard let one = class_getInstanceMethod(kind, original), let other = class_getInstanceMethod(kind, replacement)
+        else { fatalError("no \(original)") }
+        method_exchangeImplementations(one, other)
+    }
+
+    /// The last menu that would have been shown, for the tests.
+    fileprivate(set) static var menu: NSMenu?
 
     /// For a picture of a window: a transparent one has nothing to show. It stays beyond the screens.
     static func withoutTransparency<Answer>(_ window: NSWindow, _ take: () -> Answer) -> Answer {
@@ -133,4 +145,16 @@ extension NSWindow {
 
     /// AppKit would play a sound for a key that nobody wants.
     @objc dynamic fileprivate func unseenNoResponder(for selector: Selector) {}
+}
+
+extension NSMenu {
+    @objc dynamic fileprivate func unseenPopUp(positioning item: NSMenuItem?, at place: NSPoint, in view: NSView?) -> Bool {
+        MainActor.assumeIsolated { Unseen.menu = self }
+        return false
+    }
+}
+
+extension NSApplication {
+    /// It is the window of another program.
+    @objc dynamic fileprivate func unseenCharacterPalette(_ sender: Any?) {}
 }

@@ -12,6 +12,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let grid: PageGridController
     private let area: WorkAreaController
     private let panel: PanelController
+    let editor: EditorController
+    let editorBar: EditorToolbar
+    private let toolbar = NSToolbar(identifier: "main")
+    private let side: NSSplitViewItem
+    /// The question before losing what was added that is on screen.
+    private var leaving: (question: LeaveQuestion, alert: NSAlert)?
     private let drop = DropHandler()
     private let typing = UndoManager()
     /// The question for a password that is on screen.
@@ -27,8 +33,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         self.workspace = workspace
         desk = DeskController(workspace: workspace, drop: drop)
         grid = PageGridController(workspace: workspace, drop: drop)
-        area = WorkAreaController(workspace: workspace, desk: desk, grid: grid)
+        editor = EditorController(workspace: workspace, drop: drop)
+        editorBar = EditorToolbar(workspace)
+        area = WorkAreaController(workspace: workspace, desk: desk, grid: grid, editor: editor)
         panel = PanelController(workspace: workspace, drop: drop, grid: grid)
+        side = NSSplitViewItem(inspectorWithViewController: panel)
 
         let window = SteadyWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
@@ -39,7 +48,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let split = NSSplitViewController()
         let left = NSSplitViewItem(viewController: area)
         left.minimumThickness = 400
-        let right = NSSplitViewItem(inspectorWithViewController: panel)
+        let right = side
         right.minimumThickness = PanelController.width
         right.maximumThickness = PanelController.width
         right.canCollapse = false
@@ -59,7 +68,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         // Its place beyond the screens is not one to come back to.
         if !Unseen.isOn { window.setFrameAutosaveName(Self.frameName) }
 
-        let toolbar = NSToolbar(identifier: "main")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
@@ -83,6 +91,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         // A question may have been waiting for another sheet to go.
         NotificationCenter.default.addObserver(
             self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: window)
+        panel.onEditorDone = { [weak self] in self?.editor.focus() }
+        editorBar.onDone = { [weak self] in self?.editor.focus() }
+        workspace.onEditorEvent = { [weak self] in self?.answer($0) }
+        let skipped = workspace.onSkipped
+        workspace.onSkipped = { [weak self] message in
+            if self?.area.isEditing == true { self?.editor.tell(message) } else { skipped?(message) }
+        }
         window.initialFirstResponder = panel.firstFocus
         workspace.observe { [weak self] in self?.update($0) }
         update([.stage, .files])
@@ -93,6 +108,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Title and toolbar
 
     private func update(_ change: Workspace.Change) {
+        if change.contains(.question) { askToLeave() }
+        showEditor()
         // The file asked about may have left, or opened by itself.
         if let question, workspace.desk.passwordAskedFor() != question.file { question.leave() }
         guard let window, !change.isDisjoint(with: [.stage, .files, .details, .pages]) else { return }
@@ -104,6 +121,92 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         search.searchField.isEnabled = isOpen
         add.isEnabled = isOpen
         if change.contains(.stage), workspace.desk.stage() != .tools { search.searchField.stringValue = "" }
+    }
+
+    // MARK: The editor of the pages
+
+    /// Less room than this and the panel goes, for the pages. It comes back with a button.
+    private static let narrow: CGFloat = 900
+
+    private func showEditor() {
+        guard let window else { return }
+        let isEditing = area.isEditing
+        let isEdited = workspace.desk.hasUnsavedEdits()
+        if window.isDocumentEdited != isEdited { window.isDocumentEdited = isEdited }
+        guard isEditing != (window.toolbar === editorBar.toolbar) else { return }
+        window.toolbar = isEditing ? editorBar.toolbar : toolbar
+        if isEditing { editorBar.refresh() }
+        side.canCollapse = isEditing
+        side.isCollapsed = isEditing && window.frame.width < Self.narrow
+        lastWidth = window.frame.width
+        showMenus()
+    }
+
+    private var lastWidth: CGFloat = 0
+
+    func windowDidResize(_ notification: Notification) {
+        guard let width = window?.frame.width, area.isEditing, (width < Self.narrow) != (lastWidth < Self.narrow) else { return }
+        lastWidth = width
+        side.animator().isCollapsed = width < Self.narrow
+    }
+
+    private func showMenus() {
+        guard window?.isMainWindow == true || Unseen.isOn else { return }
+        MainMenu.show(for: area.isEditing ? workspace.canvas : nil)
+    }
+
+    func windowDidBecomeMain(_ notification: Notification) { showMenus() }
+
+    /// What was in the hand is put down where it was.
+    func windowDidResignKey(_ notification: Notification) { if area.isEditing { editor.canvas.giveUp() } }
+
+    private func answer(_ event: EditorEvent) {
+        switch event {
+        case .say(let words): announce(words)
+        case .tell(let words): editor.tell(words)
+        case .chooseImages, .makeSignature: break
+        }
+    }
+
+    @objc func runEditorItem(_ sender: NSMenuItem) {
+        guard area.isEditing, let command = sender.representedObject as? EditorCommand else { return }
+        editor.canvas.run(command)
+    }
+
+    @objc func chooseEditorTool(_ sender: NSMenuItem) {
+        if area.isEditing { editorBar.chooseTool(sender) }
+    }
+
+    /// Asks what the desk wants to know before losing what was added, or stops asking.
+    private func askToLeave() {
+        let question = workspace.desk.leaveQuestion()
+        guard question != leaving?.question else { return }
+        if let old = leaving {
+            leaving = nil
+            window?.endSheet(old.alert.window)
+        }
+        guard let window, let question, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = question.title
+        alert.informativeText = question.detail
+        let save = alert.addButton(withTitle: question.save)
+        save.isEnabled = question.canSave
+        let stay = alert.addButton(withTitle: question.stay)
+        stay.keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: question.discard)
+        discard.hasDestructiveAction = true
+        discard.keyEquivalent = "d"
+        discard.keyEquivalentModifierMask = .command
+        leaving = (question, alert)
+        window.makeKeyAndOrderFront(nil)
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard let self, self.leaving?.alert === alert else { return }
+            self.leaving = nil
+            let answers: [NSApplication.ModalResponse: LeaveAnswer] = [
+                .alertFirstButtonReturn: .save, .alertThirdButtonReturn: .discard,
+            ]
+            self.workspace.act { $0.answerLeaving(answer: answers[answer] ?? .stay) }
+        }
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -212,9 +315,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if let pages { pages.perform(.later) } else { desk.shiftSelection(later: true) }
     }
 
-    @objc func delete(_ sender: Any?) { if let pages { pages.perform(.delete) } else { desk.removeSelection() } }
+    @objc func delete(_ sender: Any?) {
+        // Not a document that is out of sight.
+        guard !area.isEditing else { return }
+        if let pages { pages.perform(.delete) } else { desk.removeSelection() }
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if area.isEditing {
+            switch item.action {
+            case #selector(runEditorItem):
+                guard let command = item.representedObject as? EditorCommand, let now = workspace.canvas.item(command: command)
+                else { return false }
+                item.state = now.isChecked == true ? .on : .off
+                return now.isEnabled
+            case #selector(chooseEditorTool):
+                let tools = workspace.canvas.tools().flatMap(\.tools)
+                item.state = tools.first { $0.tool == item.representedObject as? EditorTool }?.isChosen == true ? .on : .off
+                return true
+            case #selector(delete(_:)), #selector(moveEarlier), #selector(moveLater): return false
+            default: break
+            }
+        }
         switch item.action {
         case #selector(addFiles): return workspace.desk.canAddFiles()
         case #selector(start): return workspace.desk.canRun()
@@ -249,14 +371,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc private func sheetEnded() {
         // Not from inside the end of the other.
-        DispatchQueue.main.async { [weak self] in self?.askPassword() }
+        DispatchQueue.main.async { [weak self] in
+            self?.askToLeave()
+            self?.askPassword()
+        }
     }
 
     // MARK: Closing
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard workspace.desk.mustAskToClose() else { return true }
-        guard window?.attachedSheet == nil else { return false }
+        guard window?.attachedSheet == nil || !(workspace.desk.mustAskToClose() || workspace.desk.hasUnsavedEdits()) else {
+            return false
+        }
+        guard workspace.desk.mustAskToClose() else {
+            guard workspace.desk.hasUnsavedEdits() else { return true }
+            workspace.stop { [weak self] in self?.window?.close() }
+            return false
+        }
         askToStop { [weak self] isStopping in
             guard isStopping else { return }
             // Closed only when the job has cleaned up after itself.
@@ -310,30 +441,33 @@ final class WorkAreaController: NSViewController {
     private let workspace: Workspace
     private let desk: DeskController
     private let grid: PageGridController
+    let editor: EditorController
     private var shown: NSViewController?
 
-    init(workspace: Workspace, desk: DeskController, grid: PageGridController) {
+    init(workspace: Workspace, desk: DeskController, grid: PageGridController, editor: EditorController) {
         self.workspace = workspace
         self.desk = desk
         self.grid = grid
+        self.editor = editor
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     var isShowingPages: Bool { shown === grid }
+    var isEditing: Bool { shown === editor }
 
     override func loadView() {
         view = NSView()
         workspace.observe { [weak self] in
-            if !$0.isDisjoint(with: [.stage, .files, .details, .options, .pages]) { self?.update() }
+            if !$0.isDisjoint(with: [.stage, .files, .details, .options, .pages, .editor]) { self?.update() }
         }
         update()
     }
 
     private func update() {
         let pages = workspace.desk.pageGrid()
-        let next: NSViewController = pages != nil ? grid : desk
+        let next: NSViewController = workspace.isEditing ? editor : pages != nil ? grid : desk
         guard next !== shown else { return }
         let window = view.window
         shown?.view.removeFromSuperview()
@@ -343,6 +477,7 @@ final class WorkAreaController: NSViewController {
         next.view.fill(view)
         // Putting a document together is done on the pages: the arrows work at once.
         if pages?.isArranging == true { window?.makeFirstResponder(grid.firstResponder) }
+        if next === editor { editor.focus() }
     }
 }
 

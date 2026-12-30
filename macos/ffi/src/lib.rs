@@ -6,6 +6,7 @@
 //! What a window does is in [`Desk`]. The rest are the words, and what Swift gives in its turn:
 //! [`Waker`] and [`PhotoReader`].
 
+mod canvas;
 mod desk;
 mod photos;
 mod records;
@@ -14,6 +15,7 @@ mod stay;
 use pdfapp_core as core;
 use pdfapp_core::texts;
 
+pub use canvas::*;
 pub use desk::{Desk, DeskApp, Picture, Waker, preview_pixels};
 pub use photos::{PhotoError, PhotoReader};
 pub use records::*;
@@ -87,6 +89,12 @@ pub fn all_tools(language: Language) -> Vec<DeskTool> {
     let lang = language.into();
     let tools = core::tools().iter();
     tools.map(|spec| records::tool(lang, spec.id)).collect()
+}
+
+/// The tool that edits the pages, which only an app with a canvas has.
+#[uniffi::export]
+pub fn edit_tool(language: Language) -> DeskTool {
+    records::tool(language.into(), core::ToolId::Edit)
 }
 
 // ---------------------------------------------------------------- pages
