@@ -3,8 +3,9 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use pdfapp_core::{Bitmap, Layer, PageBoxes, PageLayers, PageText, Query};
+use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Query};
 use pdfapp_page::{PageKey, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
@@ -20,6 +21,8 @@ pub(crate) enum Work {
     Above,
     /// Wait a moment: the zoom may change again. Then [`Editor::settled`].
     Settle(u64),
+    /// Wait so long before asking again for what was lost. Then [`Editor::rested`].
+    Rest(u64, Duration),
     Load {
         load: Load,
         /// What the pictures already here take, in bytes.
@@ -82,23 +85,85 @@ impl Load {
     }
 }
 
+/// Why there is no answer from the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// The worker has died, or could not start. It may be the fault of what was asked, and it may
+    /// not: something else was being done for another page, or the system has ended it.
+    Worker,
+    /// The engine says that it cannot.
+    Page,
+    /// It took too long, which is a minute.
+    Time,
+}
+
+impl Lost {
+    pub fn of(code: ErrorCode) -> Lost {
+        match code {
+            ErrorCode::WorkerCrashed | ErrorCode::WorkerUnavailable | ErrorCode::Internal => {
+                Lost::Worker
+            }
+            ErrorCode::TimedOut => Lost::Time,
+            _ => Lost::Page,
+        }
+    }
+}
+
+/// How many times something was lost. It is asked for again a few times, and each time after a pause:
+/// what ends a worker, such as a system short of memory, may end the next one too if it starts at
+/// once.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Failures {
+    weight: u32,
+    /// The pause that has to end first.
+    pause: Option<u64>,
+}
+
+impl Failures {
+    /// So many times for a worker that died, and fewer for the rest.
+    const MOST: u32 = 4;
+
+    /// What is lost during a pause was asked before it, and was lost with the rest.
+    pub fn add(&mut self, lost: Lost, pause: u64) {
+        if self.is_resting() && lost != Lost::Time {
+            return;
+        }
+        self.weight += match lost {
+            Lost::Worker => 1,
+            Lost::Page => Self::MOST / 2,
+            Lost::Time => Self::MOST,
+        };
+        self.pause = Some(pause);
+    }
+
+    pub fn rested(&mut self, pause: u64) {
+        self.pause = self.pause.filter(|&waited| waited != pause);
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.pause.is_some()
+    }
+
+    /// It is given up.
+    pub fn are_too_many(&self) -> bool {
+        self.weight >= Self::MOST
+    }
+}
+
+/// How long the pauses are.
+const PAUSE: Duration = Duration::from_millis(150);
+
 /// What is asked of the engine about each page, one page at a time, and what it has answered. A
 /// request can be given up, as when the page is scrolled away. One that is lost, because the worker
-/// died while it was answering, is made again, and not for ever.
+/// died while it was answering, is made again after a pause, and not for ever: a page that makes the
+/// worker die every time is shown without what is not known of it. The others do not wait for it.
 pub(super) struct Asked<T>(HashMap<u32, Answer<T>>);
 
 enum Answer<T> {
-    Waiting {
-        query: Query,
-        lost: u32,
-    },
+    Waiting { query: Query, lost: Failures },
     Known(T),
-    /// How many times it was lost.
-    Lost(u32),
+    Lost(Failures),
 }
-
-/// A page that makes the worker die every time is shown without what is not known of it.
-const TRIES: u32 = 4;
 
 impl<T> Default for Asked<T> {
     fn default() -> Asked<T> {
@@ -122,12 +187,12 @@ impl<T> Asked<T> {
         }
         let page = pages.into_iter().find(|page| match self.0.get(page) {
             None => true,
-            Some(Answer::Lost(times)) => *times < TRIES,
+            Some(Answer::Lost(lost)) => !lost.is_resting() && !lost.are_too_many(),
             Some(Answer::Known(_) | Answer::Waiting { .. }) => false,
         })?;
         let lost = match self.0.get(&page) {
-            Some(Answer::Lost(times)) => *times,
-            _ => 0,
+            Some(Answer::Lost(lost)) => *lost,
+            _ => Failures::default(),
         };
         let query = Query::new();
         let waiting = Answer::Waiting {
@@ -138,19 +203,30 @@ impl<T> Asked<T> {
         Some((page, query))
     }
 
-    /// `None` for one that was given up: it can be asked for again.
-    fn answer(&mut self, page: u32, answer: Option<Result<T, ()>>) {
-        let lost = match self.0.remove(&page) {
+    /// `None` for one that was given up: it can be asked for again. One that was lost waits for the
+    /// end of this pause.
+    fn answer(&mut self, page: u32, answer: Option<Result<T, Lost>>, pause: u64) {
+        let mut lost = match self.0.remove(&page) {
             Some(Answer::Waiting { lost, .. }) => lost,
-            _ => 0,
+            _ => Failures::default(),
         };
         match answer {
             Some(Ok(known)) => self.0.insert(page, Answer::Known(known)),
-            Some(Err(())) => self.0.insert(page, Answer::Lost(lost + 1)),
-            None => (lost > 0)
-                .then(|| self.0.insert(page, Answer::Lost(lost)))
-                .flatten(),
+            Some(Err(reason)) => {
+                lost.add(reason, pause);
+                self.0.insert(page, Answer::Lost(lost))
+            }
+            None if lost.weight > 0 => self.0.insert(page, Answer::Lost(lost)),
+            None => None,
         };
+    }
+
+    fn rested(&mut self, pause: u64) {
+        for answer in self.0.values_mut() {
+            if let Answer::Lost(lost) = answer {
+                lost.rested(pause);
+            }
+        }
     }
 
     pub fn give_up(&mut self, is_gone: impl Fn(u32) -> bool) {
@@ -315,37 +391,57 @@ impl Editor {
 
     // ------------------------------------------------------------------------------ the answers
 
-    pub(crate) fn piece_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, ()>>) {
-        if self.pieces.done(key, answer) {
+    /// The number of the pause to wait for, when an answer was lost.
+    fn pause_after<T>(&mut self, answer: &Option<Result<T, Lost>>) -> u64 {
+        if let Some(Err(_)) = answer {
+            self.pauses += 1;
+            self.orders.push_back(Work::Rest(self.pauses, PAUSE));
+        }
+        self.pauses
+    }
+
+    /// The pause is over: what was lost can be asked for again.
+    pub(crate) fn rested(&mut self, pause: u64) {
+        self.pieces.rested(pause);
+        self.known.layers.rested(pause);
+        self.known.texts.rested(pause);
+        self.known.above.rested(pause);
+    }
+
+    pub(crate) fn piece_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
+        let pause = self.pause_after(&answer);
+        if self.pieces.done(key, answer, pause) {
             self.changed();
         }
     }
 
-    pub(crate) fn layers_found(&mut self, page: u32, layers: Option<Result<PageLayers, ()>>) {
-        self.known.layers.answer(page, layers);
+    pub(crate) fn layers_found(&mut self, page: u32, layers: Option<Result<PageLayers, Lost>>) {
+        let pause = self.pause_after(&layers);
+        self.known.layers.answer(page, layers, pause);
         let found = self.known.layers.get(page);
         if found.is_some_and(|layers| layers.multiply || layers.above) {
             self.plan_again();
         }
     }
 
-    pub(crate) fn text_found(&mut self, page: u32, text: Option<Result<PageText, ()>>) {
+    pub(crate) fn text_found(&mut self, page: u32, text: Option<Result<PageText, Lost>>) {
+        let pause = self.pause_after(&text);
         let text = text.map(|text| text.map(Arc::new));
-        self.known.texts.answer(page, text);
+        self.known.texts.answer(page, text, pause);
         // A highlight already started may follow the words now.
         if let Some(pointer) = self.pointer {
             self.moved(pointer);
         }
     }
 
-    pub(crate) fn above_found(&mut self, boxes: Option<Result<Vec<PageBoxes>, ()>>) {
+    pub(crate) fn above_found(&mut self, boxes: Option<Result<Vec<PageBoxes>, Lost>>) {
         let by_page = |boxes: Vec<PageBoxes>| {
             let boxes = boxes.into_iter().map(|page| (page.page, page.boxes));
             boxes.collect::<HashMap<u32, Vec<Rect>>>()
         };
-        self.known
-            .above
-            .answer(0, boxes.map(|boxes| boxes.map(by_page)));
+        let pause = self.pause_after(&boxes);
+        let boxes = boxes.map(|boxes| boxes.map(by_page));
+        self.known.above.answer(0, boxes, pause);
         self.looks.forget_covered();
         self.tell_covered();
         self.changed();

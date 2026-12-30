@@ -328,7 +328,7 @@ pub(crate) use images::{Image, write_private};
 pub(crate) use pieces::simplified;
 pub(crate) use styles::Styles;
 use work::Asked;
-pub(crate) use work::Work;
+pub(crate) use work::{Lost, Work};
 
 use crate::FileId;
 use crate::history::History;
@@ -456,6 +456,8 @@ pub struct Editor {
     /// The zoom has just changed, and may change again at once.
     is_settling: bool,
     settles: u64,
+    /// Counts the pauses before asking again for what was lost.
+    pauses: u64,
 
     state: State,
     history: History<State>,
@@ -521,6 +523,7 @@ impl Editor {
             is_planned: false,
             is_settling: false,
             settles: 0,
+            pauses: 0,
             state: State::default(),
             history: History::default(),
             merge: Merge::Never,
@@ -574,8 +577,13 @@ impl Editor {
 
     /// There is something that no saved file has. The question before losing it is of the desk.
     pub fn is_unsaved(&self) -> bool {
-        let is_new = self.state.revision != self.saved && !self.state.is_empty();
-        is_new || self.lost() > 0 || self.is_writing_something()
+        self.has_new() || self.lost() > 0
+    }
+
+    /// There is something on the pages that there are that no saved file has.
+    pub(crate) fn has_new(&self) -> bool {
+        let is_saved = self.state.revision == self.saved;
+        (!is_saved && !self.is_empty()) || self.is_writing_something()
     }
 
     /// Nothing has been added to the pages that there are: there is nothing to save.
@@ -594,7 +602,7 @@ impl Editor {
     }
 
     /// How many objects are on pages that the document no longer has.
-    fn lost(&self) -> usize {
+    pub(crate) fn lost(&self) -> usize {
         let pages = self.state.pages().filter(|&page| !self.is_there(page));
         pages.map(|page| self.state.on(page).len()).sum()
     }
