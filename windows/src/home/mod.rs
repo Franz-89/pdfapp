@@ -514,19 +514,16 @@ impl Home {
 
 impl App for Home {
     fn title(&self) -> String {
-        let editor = self.desk.editor();
-        let file = editor.and_then(|editor| self.desk.file(editor.file()));
-        match file {
-            Some(file) => {
-                let mark = if self.desk.has_unsaved_edits() {
-                    "*"
-                } else {
-                    ""
-                };
-                format!("{mark}{} - {APP_NAME}", file.name)
-            }
-            None => APP_NAME.to_owned(),
+        if !self.is_editing() {
+            return APP_NAME.to_owned();
         }
+        // As the programs of Windows that write in a document.
+        let mark = if self.desk.has_unsaved_edits() {
+            "*"
+        } else {
+            ""
+        };
+        format!("{mark}{} - {APP_NAME}", self.desk.title().0)
     }
 
     fn view(&self) -> Node {

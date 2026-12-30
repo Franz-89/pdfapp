@@ -140,6 +140,11 @@ impl Home {
             .enabled(self.can_save())
             .patient()
             .shy();
+        let save = if self.desk.stage() == Stage::Running {
+            self.running_view_of_editor()
+        } else {
+            save
+        };
         let gap = || Node::space(0.0, 0.0).width(Length::Fill);
 
         let bar = |content: Vec<Node>| {
@@ -205,8 +210,7 @@ impl Home {
         self.tasks.push(Task::Menu(items, under("editor.shapes")));
     }
 
-    /// Above the pages, what must be known now: how the job goes, what came of it, that the
-    /// document is another.
+    /// Above the pages, what must be known now: what came of the job, that the document is another.
     pub(super) fn strip_view(&self, editor: &Editor) -> Vec<Node> {
         let mut strips = Vec::new();
         if editor.is_outdated() {
@@ -223,9 +227,9 @@ impl Home {
             ));
         }
         match self.desk.stage() {
-            Stage::Running => strips.push(self.running_strip()),
             Stage::Results => strips.extend(self.results_strip()),
-            Stage::Tools | Stage::Options => {}
+            // The bar says how the job goes: the pages stay where they are.
+            Stage::Tools | Stage::Options | Stage::Running => {}
         }
         strips
             .into_iter()
@@ -262,7 +266,8 @@ impl Home {
             .width(Length::Fill)
     }
 
-    fn running_strip(&self) -> Node {
+    /// In the place of the button that saves.
+    fn running_view_of_editor(&self) -> Node {
         let name = texts::tool_name(self.lang, ToolId::Edit);
         let is_stopping = self.desk.is_stopping();
         let stop = if is_stopping {
@@ -271,12 +276,15 @@ impl Home {
             self.text("app.action.stop")
         };
         let progress = Node::progress("progress", name, Some(self.desk.progress() as f32));
-        let stop = Node::button("stop", stop, ButtonKind::Secondary)
+        let progress = progress.width(Length::Fixed(80.0));
+        let stop = Node::symbol("stop", stop, Icon::Close)
             .tip(self.with_keys(self.text("app.action.stop"), Command::Stop))
             .keys(self.keys_of(Command::Stop))
             .enabled(!is_stopping)
             .shy();
-        self.strip((Icon::Page, Mood::Own), vec![progress], vec![stop])
+        Node::line(vec![progress, stop])
+            .spacing(4.0)
+            .align(Align::Start, Align::Center)
     }
 
     fn results_strip(&self) -> Option<Node> {
