@@ -5,6 +5,8 @@
   existing PDFs, and how the editor should be built.
 - [text-rewriting-findings.md](text-rewriting-findings.md): a second experiment: retyping, moving
   and deleting that text with a content editor of our own.
+- [typing-on-the-page-findings.md](typing-on-the-page-findings.md): writing in a text box on a page:
+  a control of the system, or our own drawing, on the three systems.
 - [superpowers/specs/2026-12-27-pdf-app-design.md](superpowers/specs/2026-12-27-pdf-app-design.md):
   the design of the program (in Italian).
 - [superpowers/specs/2026-12-28-windows-linux-design.md](superpowers/specs/2026-12-28-windows-linux-design.md):
