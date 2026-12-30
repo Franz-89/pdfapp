@@ -133,6 +133,23 @@ impl Image {
             .collect()
     }
 
+    /// How different two pictures are, when one of them is so many pixels away.
+    fn distance(&self, other: &Image, (across, down): (i32, i32)) -> i64 {
+        // Without the edge, so that all the shifts look at as many pixels.
+        let rows = 1..self.height - 1;
+        let all = rows.flat_map(|y| (1..self.width - 1).map(move |x| (x, y)));
+        all.map(|(x, y)| i64::from(far(self.at(x, y), other.at(x + across, y + down))))
+            .sum()
+    }
+
+    /// The whole picture is one pixel away from the other. An edge can be, and so nothing else would say
+    /// it.
+    fn is_shifted_from(&self, other: &Image) -> bool {
+        let here = self.distance(other, (0, 0));
+        let around = (-1..=1).flat_map(|down| (-1..=1).map(move |across| (across, down)));
+        around.into_iter().any(|by| self.distance(other, by) < here)
+    }
+
     /// The pixels that are not the same in two pictures of a page.
     ///
     /// Where both have only one colour around, it can be `flat` levels away. At an edge, which each
@@ -142,6 +159,7 @@ impl Image {
     /// is around that must be the same, on average, within `around` levels.
     pub fn different_from(&self, other: &Image, limits: Limits) -> Vec<(i32, i32)> {
         assert_eq!((self.width, self.height), (other.width, other.height));
+        let is_shifted = self.is_shifted_from(other);
         let is_in_range = |color: [i32; 3], near: &[[i32; 3]]| {
             (0..3).all(|part| {
                 let values = near.iter().map(|color| color[part]);
@@ -157,6 +175,9 @@ impl Image {
         all.filter(|&(x, y)| {
             if far(self.at(x, y), other.at(x, y)) <= limits.flat {
                 return false;
+            }
+            if is_shifted {
+                return true;
             }
             if self.is_flat(x, y) && other.is_flat(x, y) {
                 return true;

@@ -319,16 +319,14 @@ impl View {
         matches!(self.drag, Some(Drag::Board))
     }
 
-    /// Time passes, with the button down: out of the board it scrolls.
+    /// Time passes, with the button down: near the edge of the board, and out of it, it scrolls. How near
+    /// is for the editor to say.
     pub(super) fn wait_on_board(&mut self, has_other_keys: bool) {
         let at = self.pointer;
         if has_other_keys {
             self.drag_on_board(at);
         }
-        let place = self.board_place();
-        if place.is_some_and(|place| !place.contains(at)) {
-            self.hand(Hand::Wait);
-        }
+        self.hand(Hand::Wait);
     }
 
     pub(super) fn hover_board(&mut self, at: Point) {

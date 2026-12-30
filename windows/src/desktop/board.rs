@@ -72,7 +72,8 @@ impl Shell {
         // The keyboard has just come here by itself: who presses Enter twice on a button does not
         // want anything here.
         let is_sudden = self.view.borrow().is_sudden();
-        if is_sudden && matches!(key, Key::Enter | Key::Character(' ')) {
+        // With Alt it is for the menu of the window.
+        if is_sudden && !held().alt && matches!(key, Key::Enter | Key::Character(' ')) {
             return true;
         }
         if key == Key::Escape && is_repeated {
