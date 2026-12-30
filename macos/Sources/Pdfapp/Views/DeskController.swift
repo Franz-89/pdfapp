@@ -51,6 +51,7 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         collection.keys = self
 
         collection.dataSource = self
+        layout.onChange = { [weak self] in self?.wantPictures() }
 
         collection.addSubview(mark)
         collection.onDragLeft = { [weak self] in self?.mark.isHidden = true }
@@ -99,7 +100,6 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
             scroll.scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
             layout.invalidateLayout()
         }
-        // The window may have become larger: the pictures may need more pixels.
         wantPictures()
     }
 
@@ -121,9 +121,15 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         return PreviewRequest(file: id, page: 0, pixels: pixels)
     }
 
+    /// Asks for the pictures of what is in sight, then of what is just around, in the size they have now.
     private func wantPictures() {
         // The pages of a document may be here instead.
         guard view.window != nil, desk.pageGrid() == nil else { return }
+        // A cell filled when the sheets had another size would wait for a picture that nobody asks for any more.
+        for path in collection.indexPathsForVisibleItems() {
+            guard let id = id(at: path), let cell = collection.item(at: path) as? DocumentCell else { continue }
+            if cell.cell.content?.request != request(id) { fill(cell, id: id) }
+        }
         let sight = scroll.contentView.bounds
         let around = layout.grid.range(in: sight.insetBy(dx: 0, dy: -sight.height * 0.75))
         let places = Range.bySight(layout.grid.range(in: sight), around: around)
@@ -131,11 +137,8 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
     }
 
     private func showDrawn() {
-        for path in collection.indexPathsForVisibleItems() {
-            guard let id = id(at: path), workspace.drawn.contains(request(id)),
-                let image = workspace.pictures.image(request(id))
-            else { continue }
-            (collection.item(at: path) as? DocumentCell)?.received(image)
+        for case let item as DocumentCell in collection.visibleItems() {
+            if let request = item.cell.content?.request { workspace.showDrawn(request, on: item.cell.page) }
         }
     }
 
@@ -145,6 +148,8 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
         if !change.isDisjoint(with: [.files, .stage]) { reload(animated: view.window != nil) }
         if !change.isDisjoint(with: [.files, .stage, .details]) { fitRows() }
         if !change.isDisjoint(with: [.files, .stage, .details, .options]) {
+            // The sheets take their new size before their pictures are asked for.
+            collection.layoutSubtreeIfNeeded()
             refresh()
             wantPictures()
         }
@@ -202,13 +207,13 @@ final class DeskController: NSViewController, NSCollectionViewDataSource, NSColl
 
     private func fill(_ cell: DocumentCell?, id: UInt32) {
         guard let cell, let file = desk.file(id: id) else { return }
-        var content = DocumentCellView.Content(file: file)
+        var content = DocumentCellView.Content(file: file, request: request(id))
         if desk.canEditFiles() {
             content.remove = { [weak self] in self?.removeInPlace(id) }
             content.unlock = { [weak self] in self?.workspace.act { $0.askPassword(file: id) } }
             content.actions = actions(for: file)
         }
-        cell.show(content, image: workspace.pictures.image(request(id)))
+        cell.show(content, image: workspace.pictures.image(content.request))
     }
 
     private func actions(for file: DeskFile) -> [NSAccessibilityCustomAction] {

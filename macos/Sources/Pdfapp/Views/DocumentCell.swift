@@ -5,7 +5,7 @@ import PdfappCore
 final class DocumentCell: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("document")
 
-    private var cell: DocumentCellView { view as! DocumentCellView }
+    var cell: DocumentCellView { view as! DocumentCellView }
 
     override func loadView() { view = DocumentCellView() }
 
@@ -29,14 +29,13 @@ final class DocumentCell: NSCollectionViewItem {
     }
 
     func show(_ content: DocumentCellView.Content, image: CGImage?) { cell.show(content, image: image) }
-
-    /// The first page has just been drawn.
-    func received(_ image: CGImage) { cell.page.received(image) }
 }
 
 final class DocumentCellView: NSView {
     struct Content {
         let file: DeskFile
+        /// The picture that the cell waits for.
+        let request: PreviewRequest
         var remove: (() -> Void)?
         var unlock: (() -> Void)?
         var actions: [NSAccessibilityCustomAction] = []
@@ -52,7 +51,7 @@ final class DocumentCellView: NSView {
     private let removeButton = NSButton()
     private let unlockButton = NSButton()
 
-    private var content: Content?
+    private(set) var content: Content?
 
     override init(frame: NSRect) {
         super.init(frame: frame)

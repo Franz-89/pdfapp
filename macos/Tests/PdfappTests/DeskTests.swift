@@ -145,6 +145,8 @@ final class WindowTests: DeskTestCase {
         XCTAssertTrue(buttons().contains(text("app.action.continue")))
     }
 
+    private let request = PreviewRequest(file: 1, page: 0, pixels: 256)
+
     private func file(
         _ name: String, _ state: FileState = .ready, caption: String = "", mark: String? = nil, isSigned: Bool = false,
         hasWarning: Bool = false, number: UInt32? = nil
@@ -157,7 +159,7 @@ final class WindowTests: DeskTestCase {
     func testTheDocumentsHaveANameForVoiceOver() throws {
         let cell = DocumentCellView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
         let signed = file("a.pdf", caption: counted("app.pages", 3), mark: text("app.file.signed"), number: 2)
-        cell.show(DocumentCellView.Content(file: signed), image: nil)
+        cell.show(DocumentCellView.Content(file: signed, request: request), image: nil)
         XCTAssertEqual(
             cell.accessibilityLabel(), "2. a.pdf, \(counted("app.pages", 3)), \(text("app.file.signed"))")
     }
@@ -166,7 +168,7 @@ final class WindowTests: DeskTestCase {
         let cell = DocumentCellView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
         /// The signature, the warning and the button for the password.
         func badges(_ file: DeskFile, unlock: (() -> Void)? = nil) -> [Bool] {
-            cell.show(DocumentCellView.Content(file: file, unlock: unlock), image: nil)
+            cell.show(DocumentCellView.Content(file: file, request: request, unlock: unlock), image: nil)
             let badges = ["SignatureBadge", "NSImageView"].map { name in
                 cell.subviews.first { String(describing: type(of: $0)).contains(name) }
             }

@@ -71,6 +71,7 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         collection.addSubview(mark)
 
         collection.dataSource = self
+        layout.onChange = { [weak self] in self?.wantPreviews() }
 
         scroll.documentView = collection
         scroll.drawsBackground = false
@@ -146,13 +147,15 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
         let isAnother = set != self.set
         self.set = set
         let tiles = desk.pageTiles()
-        fitRows()
         let isReloaded = tiles != self.tiles
         let spoken = collection.spoken.flatMap { self.tiles.indices.contains($0) ? ($0, self.tiles[$0]) : nil }
         if isReloaded {
             self.tiles = tiles
             collection.reloadSoftly(!isAnother)
         }
+        // The sheets take their new size before their pictures are asked for.
+        fitRows()
+        collection.layoutSubtreeIfNeeded()
         let chosen = Set(desk.pagesToSelect())
         select(IndexSet(tiles.indices.filter { chosen.contains(tiles[$0].id) }))
         if let first = tiles.firstIndex(where: { touched.contains($0.id) }) {
@@ -257,6 +260,11 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     /// Asks for the pages in sight, then for those just below and above.
     private func wantPreviews() {
         guard view.window != nil, desk.pageGrid() != nil, !tiles.isEmpty else { return }
+        // A cell filled when the sheets had another size would wait for a picture that nobody asks for any more.
+        for path in collection.indexPathsForVisibleItems() {
+            guard let tile = tile(at: path), let cell = collection.item(at: path) as? PageCell else { continue }
+            if cell.pageView.content?.request != request(tile) { fill(cell, at: path.item) }
+        }
         let sight = scroll.contentView.bounds
         let around = layout.grid.range(in: sight.insetBy(dx: 0, dy: -sight.height * 0.75))
         let places = Range.bySight(layout.grid.range(in: sight), around: around)
@@ -264,11 +272,8 @@ final class PageGridController: NSViewController, NSCollectionViewDataSource, NS
     }
 
     private func showDrawn() {
-        for path in collection.indexPathsForVisibleItems() {
-            guard let cell = collection.item(at: path) as? PageCell, let request = cell.pageView.content?.request,
-                workspace.drawn.contains(request), let image = workspace.pictures.image(request)
-            else { continue }
-            cell.pageView.sheet.received(image)
+        for case let cell as PageCell in collection.visibleItems() {
+            if let request = cell.pageView.content?.request { workspace.showDrawn(request, on: cell.pageView.sheet) }
         }
     }
 

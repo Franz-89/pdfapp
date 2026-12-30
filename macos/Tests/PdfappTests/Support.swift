@@ -1,5 +1,7 @@
 import AppKit
+import ImageIO
 import PdfappCore
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import Pdfapp
@@ -67,23 +69,78 @@ class DeskTestCase: XCTestCase {
         settle()
     }
 
-    /// White pages as large as a sheet of paper.
+    static let portrait = CGSize(width: 595, height: 842)
+    static let landscape = CGSize(width: 842, height: 595)
+    static let slide = CGSize(width: 960, height: 540)
+
+    /// Pages all of one colour, `Self.ink`. Their sizes are taken in turn.
     @discardableResult
-    func pdf(_ name: String, pages: Int = 1, password: String? = nil) throws -> URL {
+    func pdf(
+        _ name: String, pages: Int = 1, sizes: [CGSize] = [portrait], password: String? = nil
+    ) throws -> URL {
         let url = folder.appendingPathComponent(name)
-        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        var box = CGRect(origin: .zero, size: sizes[0])
         var info: [CFString: Any] = [:]
         if let password {
             info[kCGPDFContextUserPassword] = password
             info[kCGPDFContextOwnerPassword] = password
         }
         let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, info as CFDictionary))
-        for _ in 0..<pages {
-            context.beginPDFPage(nil)
+        for page in 0..<pages {
+            var box = CGRect(origin: .zero, size: sizes[page % sizes.count])
+            let data = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+            context.beginPDFPage([kCGPDFContextMediaBox: data] as CFDictionary)
+            context.setFillColor(Self.ink)
+            context.fill(box)
             context.endPDFPage()
         }
         context.closePDF()
         return url
+    }
+
+    private static let ink = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+
+    /// An image all of the same colour.
+    func image(_ name: String, _ type: UTType, size: CGSize) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(Self.ink)
+        context.fill(CGRect(origin: .zero, size: size))
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        guard CGImageDestinationFinalize(destination) else { throw XCTSkip("this computer cannot write \(type)") }
+        return url
+    }
+
+    /// What is wrong with the picture on a sheet, or nil when it is there, whole, of the right shape and large
+    /// enough for its place on the screen.
+    func fault(of sheet: PageView) -> String? {
+        guard let image = sheet.image else { return "no picture" }
+        guard let page = sheet.pageSize else { return "no size" }
+        let shape = CGFloat(image.width) / CGFloat(image.height)
+        guard abs(shape / (page.width / page.height) - 1) < 0.02 else { return "a picture of another shape: \(shape)" }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        for (x, y) in [(0.5, 0.5), (0.1, 0.1), (0.9, 0.9)] {
+            let place = (Int(CGFloat(image.width) * x), Int(CGFloat(image.height) * y))
+            let color = bitmap.colorAt(x: place.0, y: place.1)?.usingColorSpace(.sRGB)
+            guard let color, color.blueComponent > 0.8, color.greenComponent < 0.4 else { return "not the page at \(place)" }
+        }
+        let needed = max(sheet.sheetFrame.width, sheet.sheetFrame.height) * (sheet.window?.backingScaleFactor ?? 2)
+        let has = CGFloat(max(image.width, image.height))
+        return has < min(needed, 1536) * 0.98 ? "too small: \(has) of \(needed)" : nil
+    }
+
+    /// Lets the window draw itself while the background works, as on the screen, until nothing moves.
+    func show(_ controller: MainWindowController) {
+        for _ in 0..<6 {
+            settle()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            controller.window?.layoutIfNeeded()
+        }
     }
 
     func pdfs(_ names: String...) throws -> [URL] { try names.map { try pdf($0) } }

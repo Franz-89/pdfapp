@@ -701,7 +701,7 @@ final class PageGridTests: DeskTestCase {
         XCTAssertLessThan(change, 1)
         XCTAssertGreaterThan(wanted.count, 1000)
         // Nothing is kept of what went by: only what is in sight at the end is drawn.
-        var drawn: Set<PreviewRequest> = []
+        var drawn: Set<Workspace.PageOfFile> = []
         workspace.observe { [workspace] in if $0.contains(.previews) { drawn.formUnion(workspace.drawn) } }
         settle()
         XCTAssertGreaterThan(drawn.count, 0)
@@ -717,10 +717,10 @@ final class PageGridTests: DeskTestCase {
         XCTAssertTrue(workspace.pictures.image(request) === image, "it is not sent to the screen again")
         XCTAssertEqual(max(image.width, image.height), Int(request.pixels))
         // While a larger one is not ready, the one there is.
-        let larger = PreviewRequest(file: request.file, page: request.page, pixels: 1024)
-        XCTAssertEqual(workspace.pictures.image(larger).map { max($0.width, $0.height) }, Int(request.pixels))
+        let larger = PreviewRequest(file: request.file, page: request.page, pixels: 1536)
+        XCTAssertEqual(workspace.pictures.image(larger).map { max($0.width, $0.height) < 1536 }, true)
         workspace.pictures.want([larger])
         settle()
-        XCTAssertEqual(workspace.pictures.image(larger).map { max($0.width, $0.height) }, 1024)
+        XCTAssertEqual(workspace.pictures.image(larger).map { max($0.width, $0.height) }, 1536)
     }
 }

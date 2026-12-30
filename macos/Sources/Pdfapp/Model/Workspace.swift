@@ -18,7 +18,7 @@ final class Workspace {
         static let tools = Change(rawValue: 1 << 5)
         /// The pages of the document being put together.
         static let pages = Change(rawValue: 1 << 6)
-        /// Some pictures are ready: see `drawn`.
+        /// Some pictures are ready: see `showDrawn`.
         static let previews = Change(rawValue: 1 << 7)
         /// Where the results go, also when another window chose it.
         static let destination = Change(rawValue: 1 << 8)
@@ -31,8 +31,13 @@ final class Workspace {
     let pictures = Pictures()
 
     private var observers: [(Change) -> Void] = []
-    /// The pictures that have just become ready.
-    private(set) var drawn: Set<PreviewRequest> = []
+    /// The pages whose pictures have just become ready, whatever their size.
+    private(set) var drawn: Set<PageOfFile> = []
+
+    struct PageOfFile: Hashable {
+        let file: UInt32
+        let page: UInt32
+    }
 
     /// Called when some files cannot be used, with what to say.
     var onSkipped: ((String) -> Void)?
@@ -63,7 +68,7 @@ final class Workspace {
 
     private func tell() {
         let news = desk.news()
-        drawn = Set(news.drawn)
+        drawn = Set(news.drawn.map { PageOfFile(file: $0.file, page: $0.page) })
         let change = Change(news.changes)
         if !change.isEmpty { observers.forEach { $0(change) } }
         for event in news.events {
@@ -77,6 +82,15 @@ final class Workspace {
                 waiting.forEach { $0() }
             }
         }
+    }
+
+    /// Gives a sheet its picture if it is one of those just drawn. One made for another size is better than nothing:
+    /// the right one follows, because the cells ask again when their size changes.
+    func showDrawn(_ request: PreviewRequest, on sheet: PageView) {
+        guard drawn.contains(PageOfFile(file: request.file, page: request.page)),
+            let image = pictures.image(request), image !== sheet.image
+        else { return }
+        sheet.received(image)
     }
 
     /// The grid tells which commands make sense now.
