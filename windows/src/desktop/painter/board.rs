@@ -127,6 +127,10 @@ impl Canvas<'_> {
             }
             self.inside(sheet, |canvas| {
                 canvas.fill(sheet, 0.0, rgb(0xFFFFFF));
+                let corner = match canvas.painter.fault {
+                    Some(Fault::Page) => (corner.0 + 1.0 / canvas.scale, corner.1),
+                    _ => corner,
+                };
                 let mut marks: Vec<&Mark> = page.marks.iter().collect();
                 let fault = canvas.painter.fault;
                 if let Some(fault) = fault {
@@ -138,9 +142,6 @@ impl Canvas<'_> {
                     let mut to_window = shifted(page.to_window, corner);
                     if fault == Some(Fault::Moved) && Some(index) == last {
                         to_window = shifted(to_window, (PIXELS / canvas.scale, 0.0));
-                    }
-                    if fault == Some(Fault::Page) {
-                        to_window = shifted(to_window, (1.0 / canvas.scale, 0.0));
                     }
                     canvas.mark_on_page(mark, seen, to_window, corner)?;
                 }
