@@ -149,17 +149,17 @@ desktop above, where GTK draws in another way.
 
 `cargo run --release -p pdfapp-page --example speed`: the work an app does at every frame of the page
 editor, without painting. 2026-12-30, Apple M4 Pro, one run of 200 times each, with other builds
-going on (load average about 8). A frame of a 60 Hz screen lasts 16 ms.
+going on (load average about 9). A frame of a 60 Hz screen lasts 16 ms.
 
 | Action | Median | Longest |
 |---|---|---|
-| Laying out 2,000 characters in a box | 0.07 ms | 0.15 ms |
-| The same with accents, mixed scripts and missing letters | 0.19 ms | 0.29 ms |
-| Drawing 500 objects of every kind, one in five a text | 0.27 ms | 0.36 ms |
-| Finding what is under the pointer among 500 objects | 0.01 ms | 0.03 ms |
+| Laying out 2,000 characters in a box | 0.07 ms | 0.18 ms |
+| The same with accents, mixed scripts and missing letters | 0.19 ms | 0.28 ms |
+| Drawing 500 objects of every kind, one in five a text | 1.5 ms | 1.6 ms |
+| Finding what is under the pointer among 500 objects | 0.01 ms | 0.04 ms |
 | Alignment guides against 500 objects | 0.01 ms | 0.02 ms |
-| Reading a list of 500 objects from JSON | 0.44 ms | 0.55 ms |
-| First text, reading the font | 0.01 ms | 0.38 ms |
+| Reading a list of 500 objects from JSON | 0.49 ms | 0.59 ms |
+| First text, reading the font | 0.01 ms | 0.40 ms |
 
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.

@@ -110,9 +110,10 @@ fn main() {
         black_box(hit(
             &objects,
             PageKey(0),
-            Some(ObjectId(1)),
+            &[ObjectId(1)],
             Point::new(560.0, 800.0),
             5.0,
+            &fonts,
         ));
     });
     let bounds: Vec<Rect> = objects.iter().map(|o| o.placement.bounds()).collect();

@@ -96,6 +96,8 @@ and the JSON format.
 
 - **What is seen is what is saved.** The apps paint the list that `draw` gives and the engine writes the
   same list. Do not compute a shape or the place of a letter anywhere else.
+- An outline that programs paint in different ways, such as that of a flat ellipse, is computed in
+  `outline.rs` as a filled shape. `Draw::Stroke` is only for what they all paint the same.
 - `tests/page/saved-1.json` is a list as people have saved it: it must always be read. Do not write it
   again to make a test pass.
 - After a change to how something looks, look at it:

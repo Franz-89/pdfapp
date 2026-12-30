@@ -153,6 +153,13 @@ impl Rect {
         self.left <= at.x && at.x <= self.right && self.top <= at.y && at.y <= self.bottom
     }
 
+    pub(crate) fn point_nearest_to(self, at: Point) -> Point {
+        Point::new(
+            at.x.max(self.left).min(self.right),
+            at.y.max(self.top).min(self.bottom),
+        )
+    }
+
     /// Zero inside.
     pub(crate) fn distance(self, at: Point) -> f64 {
         let x = (self.left - at.x).max(at.x - self.right).max(0.0);

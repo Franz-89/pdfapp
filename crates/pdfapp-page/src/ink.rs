@@ -1,24 +1,22 @@
 //! Making lines drawn by hand smooth.
 
-use crate::geometry::{Point, Segment};
+use crate::geometry::{Path, Point, Segment};
 
 /// Takes away the small steps that a mouse makes, and the points that say nothing. The curve
-/// through what is left stays within about `tolerance` of the points drawn.
+/// through what is left passes within `tolerance` of every point drawn.
 pub(crate) fn tidy(points: &[Point], tolerance: f64) -> Vec<Point> {
-    let tolerance = if tolerance.is_finite() {
-        tolerance.max(0.0)
-    } else {
-        0.0
-    };
-    let mut distinct = points.to_vec();
-    distinct.dedup();
-    let mut calm = distinct.clone();
+    let mut drawn = points.to_vec();
+    drawn.dedup();
+    if drawn.len() < 3 || !tolerance.is_finite() || tolerance <= 0.0 {
+        return drawn;
+    }
+    let mut calm = drawn.clone();
     for _ in 0..PASSES {
         let before = calm.clone();
         for (i, three) in before.windows(3).enumerate() {
             let average = (three[0] + three[1] * 2.0 + three[2]) * 0.25;
             // A corner made on purpose moves only this much from where it was drawn.
-            let (drawn, most) = (distinct[i + 1], tolerance / 2.0);
+            let (drawn, most) = (drawn[i + 1], tolerance / 2.0);
             let change = average - drawn;
             let by = if change.length() > most {
                 most / change.length()
@@ -28,7 +26,54 @@ pub(crate) fn tidy(points: &[Point], tolerance: f64) -> Vec<Point> {
             calm[i + 1] = drawn + change * by;
         }
     }
-    thinned(&calm, tolerance / 3.0, tolerance * LONGEST_GAP)
+    let mut kept = thinned(&calm, tolerance / 3.0, tolerance * LONGEST_GAP);
+    keep_near(&drawn, &calm, &mut kept, tolerance);
+    let mut kept = kept.into_iter();
+    calm.retain(|_| kept.next() == Some(true));
+    calm
+}
+
+/// Between the points kept, the curve can go its own way: keeps more of them where one that was
+/// drawn is left too far. It ends, because a point that is kept is near enough.
+fn keep_near(drawn: &[Point], calm: &[Point], kept: &mut [bool], tolerance: f64) {
+    // The rest is for the rounding of what is saved.
+    let allowed = tolerance * 0.95;
+    for round in 0.. {
+        let places: Vec<usize> = (0..kept.len()).filter(|&i| kept[i]).collect();
+        let points: Vec<Point> = places.iter().map(|&i| calm[i]).collect();
+        let mut is_near = true;
+        for ((pair, start), curve) in places.windows(2).zip(&points).zip(curves(&points)) {
+            if pair[1] == pair[0] + 1 {
+                continue;
+            }
+            let path = Path {
+                segments: vec![Segment::Move(*start), curve],
+            };
+            let lines = path.flattened(tolerance / 50.0);
+            let distance = |i: usize| {
+                let pieces = lines[0].0.windows(2);
+                pieces
+                    .map(|piece| drawn[i].distance_to(piece[0], piece[1]))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let farthest = (pair[0] + 1..pair[1])
+                .map(|i| (i, distance(i)))
+                .max_by(|one, other| one.1.total_cmp(&other.1));
+            if let Some((i, distance)) = farthest
+                && distance > allowed
+            {
+                is_near = false;
+                if round < 8 {
+                    kept[i] = true;
+                } else {
+                    kept[pair[0]..pair[1]].fill(true);
+                }
+            }
+        }
+        if is_near {
+            return;
+        }
+    }
 }
 
 /// How many times each point is brought toward the ones beside it.
@@ -38,12 +83,10 @@ const PASSES: usize = 4;
 /// points a curve would go its own way.
 const LONGEST_GAP: f64 = 20.0;
 
-/// The fewest points such that none of the others is farther than `tolerance` from the lines
+/// Which points to keep: the fewest such that none of the others is farther than `tolerance` from the lines
 /// between them.
-fn thinned(points: &[Point], tolerance: f64, longest_gap: f64) -> Vec<Point> {
-    let Some(last) = points.len().checked_sub(1) else {
-        return Vec::new();
-    };
+fn thinned(points: &[Point], tolerance: f64, longest_gap: f64) -> Vec<bool> {
+    let last = points.len() - 1;
     let mut kept = vec![false; points.len()];
     kept[0] = true;
     kept[last] = true;
@@ -66,10 +109,7 @@ fn thinned(points: &[Point], tolerance: f64, longest_gap: f64) -> Vec<Point> {
         parts.push((from, middle));
         parts.push((middle, to));
     }
-    let mut kept = kept.into_iter();
-    let mut points = points.to_vec();
-    points.retain(|_| kept.next() == Some(true));
-    points
+    kept
 }
 
 /// A smooth line that passes through every point: a centripetal Catmull-Rom spline, the kind that
@@ -103,7 +143,6 @@ pub(crate) fn curves(points: &[Point]) -> impl Iterator<Item = Segment> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::Path;
 
     fn drawn(points: &[Point]) -> Path {
         let mut path = Path {
@@ -155,6 +194,44 @@ mod tests {
             assert!(worst <= tolerance, "stroke {n}: {worst}");
             assert_eq!(tidy.first(), stroke.first());
             assert_eq!(tidy.last(), stroke.last());
+        }
+    }
+
+    /// Slow and fast, smooth and nervous.
+    fn random_stroke(seed: u64) -> Vec<Point> {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut chance = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0
+        };
+        let (speed, nervous) = (0.3 + 30.0 * chance().powi(3), chance());
+        let (mut at, mut angle) = (Point::new(300.0, 300.0), 6.3 * chance());
+        (0..3 + (chance() * 120.0) as usize)
+            .map(|_| {
+                angle += (chance() - 0.5) * 6.0 * nervous;
+                let step = speed * (0.2 + 1.6 * chance());
+                at = at + Point::new(angle.cos(), angle.sin()) * step;
+                at
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_point_of_a_random_line_is_left_too_far() {
+        for seed in 1..3_000 {
+            let stroke = random_stroke(seed);
+            let tolerance = [0.1, 0.75, 3.0][seed as usize % 3];
+            let path = drawn(&tidy(&stroke, tolerance));
+            let lines = path.flattened(tolerance / 200.0);
+            for &p in &stroke {
+                let pieces = lines[0].0.windows(2);
+                let distance = pieces
+                    .map(|piece| p.distance_to(piece[0], piece[1]))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(distance <= tolerance, "{seed}: {distance} of {tolerance}");
+            }
         }
     }
 

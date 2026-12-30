@@ -8,6 +8,7 @@ use crate::ink;
 use crate::object::{
     Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, TextBox,
 };
+use crate::outline;
 use crate::text::PlacedGlyph;
 
 /// One thing to draw. They are painted in order, each over the one before. Everything is on the
@@ -16,6 +17,10 @@ use crate::text::PlacedGlyph;
 pub enum Draw {
     /// By the nonzero rule: see [`Path`].
     Fill { path: Path, paint: Paint },
+    /// Only for what every program outlines in the same way: the sides of a rectangle, a straight
+    /// line, and lines drawn by hand that do not turn tightly for their width. The outline of an
+    /// ellipse, an arrow and the other lines drawn by hand are a `Fill`, computed here.
+    ///
     /// All the lines of the path are painted at once: where they cross, a transparent paint does
     /// not become darker. A miter join is at most 10 times as long as the line is wide, the usual
     /// limit of a PDF.
@@ -38,7 +43,8 @@ pub enum Draw {
         to_page: Matrix,
         paint: Paint,
     },
-    /// The whole image in the square from (0, 0), its top left corner, to (1, 1).
+    /// The whole image in the square from (0, 0), its top left corner, to (1, 1). The corners are
+    /// those of the upright picture, as a person sees it: see [`ImageRef`].
     Image {
         image: ImageRef,
         to_page: Matrix,
@@ -138,10 +144,12 @@ pub(crate) fn marks(object: &Object) -> Vec<Draw> {
         Content::Highlight(highlight) => vec![color_over(highlight, placement)],
         Content::Shape(shape) => shape_marks(shape, placement),
         Content::Ink(ink) => pen(&ink.strokes, ink.color, ink.width, placement),
-        Content::Signature(Signature::Drawn(drawn)) => {
-            let width = drawn.relative_width * placement.size.width;
-            pen(&drawn.strokes, drawn.color, width, placement)
-        }
+        Content::Signature(Signature::Drawn(drawn)) => pen(
+            &drawn.strokes,
+            drawn.color,
+            drawn.pen(placement.size),
+            placement,
+        ),
         Content::Text(_) | Content::Image(_) | Content::Signature(Signature::Image(_)) => {
             Vec::new()
         }
@@ -209,7 +217,16 @@ fn shape_marks(shape: &Shape, placement: &Placement) -> Vec<Draw> {
     let path = match shape.kind {
         ShapeKind::Rectangle => Path::polygon(placement.corners().0),
         ShapeKind::Ellipse => {
-            Path::ellipse(Rect::new(0.0, 0.0, size.width, size.height)).transformed(to_page)
+            let whole = Rect::new(0.0, 0.0, size.width, size.height);
+            let fill = shape.fill.map(|color| Draw::Fill {
+                path: Path::ellipse(whole).transformed(to_page),
+                paint: plain(color),
+            });
+            let stroke = shape.stroke.map(|stroke| Draw::Fill {
+                path: outline::ellipse(size, stroke.width).transformed(to_page),
+                paint: plain(stroke.color),
+            });
+            return fill.into_iter().chain(stroke).collect();
         }
         ShapeKind::Line => Path {
             segments: vec![
@@ -291,6 +308,13 @@ fn pen(strokes: &[Vec<Point>], color: Color, width: f64, placement: &Placement) 
                 lines.segments.extend(ink::curves(&points));
             }
         }
+    }
+    if let Some(mut painted) = outline::pen(&lines, width) {
+        painted.segments.extend(dots.segments);
+        return vec![Draw::Fill {
+            path: painted,
+            paint: plain(color),
+        }];
     }
     let mut draws = Vec::new();
     if !lines.is_empty() {

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::geometry::{Point, Quad};
 use crate::object::{
@@ -19,15 +19,23 @@ pub const MAX_LENGTH: f64 = 1_000_000.0;
 pub const MIN_LENGTH: f64 = 0.01;
 /// The largest size of a font and width of a line, in points.
 pub const MAX_THICKNESS: f64 = 10_000.0;
-/// The longest text of a box, in bytes.
+/// The longest text of a box, in bytes: letters that are not of the English alphabet take two or
+/// more. [`TextBox::replace`] stops there and says it. An app that keeps the text in a field of the
+/// system must stop there too.
 pub const MAX_TEXT: usize = 100_000;
 /// The most points in the lines of a drawing, and the most places of a highlight.
 pub const MAX_POINTS: usize = 100_000;
 
+/// The most objects of a list.
+pub const MAX_OBJECTS: usize = 10_000;
+/// The largest list: the bytes of all its texts, and the points of all its drawings and highlights.
+pub const MAX_CONTENT: usize = 1_000_000;
+/// The longest JSON of a list, in bytes. Every list that is valid is shorter.
+pub const MAX_JSON: usize = 128 << 20;
+
 /// Everything added to a document. It is always applied to the original, from the start: saving
 /// twice does not add twice.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "SavedList")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct EditList {
     /// The format of the JSON. Always [`EditList::VERSION`] here: other ones are refused.
@@ -45,6 +53,14 @@ pub struct EditList {
 struct SavedList {
     version: u32,
     objects: Vec<Object>,
+}
+
+impl<'de> Deserialize<'de> for EditList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<EditList, D::Error> {
+        let saved = SavedList::deserialize(deserializer)
+            .map_err(|error| de::Error::custom(without_typed_text(&error.to_string())))?;
+        EditList::try_from(saved).map_err(de::Error::custom)
+    }
 }
 
 impl TryFrom<SavedList> for EditList {
@@ -112,6 +128,13 @@ impl EditList {
         if self.version != EditList::VERSION {
             return Err(EditsError::Version(self.version.into()));
         }
+        if self.objects.len() > MAX_OBJECTS {
+            return Err(EditsError::TooManyObjects { max: MAX_OBJECTS });
+        }
+        let content: usize = self.objects.iter().map(|o| o.content.amount()).sum();
+        if content > MAX_CONTENT {
+            return Err(EditsError::TooMuchContent { max: MAX_CONTENT });
+        }
         let mut ids = HashSet::new();
         for (index, object) in self.objects.iter().enumerate() {
             object
@@ -142,7 +165,8 @@ impl EditList {
 /// A list as a person writes it in a file: the images it uses are named there too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditFile {
-    /// Their paths, for whoever opens them. [`ImageRef`] counts along this list.
+    /// Their paths, for whoever opens them: a relative one starts from the folder of the JSON file,
+    /// not from where the command is run. [`ImageRef`] counts along this list.
     pub images: Vec<String>,
     pub edits: EditList,
 }
@@ -177,6 +201,9 @@ struct OnlyVersion {
 
 impl EditFile {
     pub fn from_json(json: &str) -> Result<EditFile, EditsError> {
+        if json.len() > MAX_JSON {
+            return Err(EditsError::JsonTooLong { max: MAX_JSON });
+        }
         let first: OnlyVersion = serde_json::from_str(json).map_err(EditsError::json)?;
         if let Some(version) = first.version
             && version.as_u64() != Some(EditList::VERSION.into())
@@ -205,8 +232,8 @@ impl EditFile {
     }
 }
 
-/// Why a list was refused. The text is for developers, and never has a text written by a person in
-/// it: only the names of the fields.
+/// Why a list was refused. The text is for developers, and never repeats what is written in the
+/// list, except the number of a version: it says where to look.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EditsError {
     /// Not JSON, or a field that is missing, unknown or of another kind.
@@ -217,8 +244,21 @@ pub enum EditsError {
     },
     /// Written for another version of the format: the number found.
     Version(serde_json::Number),
+    JsonTooLong {
+        max: usize,
+    },
+    TooManyObjects {
+        max: usize,
+    },
+    /// The texts and the drawings of the list are too much together: see [`MAX_CONTENT`].
+    TooMuchContent {
+        max: usize,
+    },
     /// The object at this place of the list, from 0, cannot be used.
-    Object { index: usize, invalid: Invalid },
+    Object {
+        index: usize,
+        invalid: Invalid,
+    },
 }
 
 impl EditsError {
@@ -227,18 +267,29 @@ impl EditsError {
         let reason = error.to_string();
         let position = format!(" at line {line} column {column}");
         let reason = reason.strip_suffix(&position).unwrap_or(&reason);
-        // "invalid type: string "what someone wrote", expected a number"
-        let reason = match reason.rsplit_once(", expected ") {
-            Some((found, expected)) if found.starts_with("invalid ") => {
-                format!("expected {expected}")
-            }
-            _ => reason.to_owned(),
-        };
+        let reason = without_typed_text(reason);
         EditsError::Json {
             line,
             column,
             reason,
         }
+    }
+}
+
+/// The message of serde without the words found in the file, such as "unknown field `Mario Rossi`,
+/// expected one of `text`, `size`" or "invalid type: string "Mario Rossi", expected f64".
+fn without_typed_text(message: &str) -> String {
+    let start = [
+        ("unknown field ", "unknown field, "),
+        ("unknown variant ", "unknown value, "),
+        ("invalid ", ""),
+    ];
+    let known = start.iter().find(|(start, _)| message.starts_with(start));
+    match (known, message.rsplit_once(", expected ")) {
+        (Some((_, instead)), Some((_, expected))) => format!("{instead}expected {expected}"),
+        // Its own messages on what is not JSON, such as "invalid number", repeat nothing.
+        (Some((_, instead)), None) if message.contains(['`', '"']) => format!("{instead}not known"),
+        _ => message.to_owned(),
     }
 }
 
@@ -254,6 +305,16 @@ impl fmt::Display for EditsError {
                 f,
                 "version {found} of the list is not supported, only {} is",
                 EditList::VERSION
+            ),
+            EditsError::JsonTooLong { max } => {
+                write!(f, "the list is longer than {max} bytes")
+            }
+            EditsError::TooManyObjects { max } => {
+                write!(f, "the list has more than {max} objects")
+            }
+            EditsError::TooMuchContent { max } => write!(
+                f,
+                "the texts and drawings of the list have more than {max} letters and points together"
             ),
             EditsError::Object { index, invalid } => {
                 write!(f, "object {}: {invalid}", index + 1)
@@ -347,6 +408,11 @@ impl Object {
     /// Whether it can be drawn and written. One that cannot is not drawn at all.
     pub fn validate(&self) -> Result<(), Invalid> {
         not_empty("id", self.id.0 == 0)?;
+        self.validate_look()
+    }
+
+    /// The same for an object that has no number yet.
+    pub(crate) fn validate_look(&self) -> Result<(), Invalid> {
         between("opacity", self.opacity.into(), 0.0, 1.0)?;
         let is_line = matches!(&self.content, Content::Shape(shape) if shape.kind.is_line());
         self.placement.validate(is_line)?;
@@ -362,6 +428,18 @@ impl Object {
 }
 
 impl Content {
+    /// Its part of [`MAX_CONTENT`].
+    fn amount(&self) -> usize {
+        let points = |strokes: &[Vec<Point>]| strokes.iter().map(Vec::len).sum();
+        match self {
+            Content::Text(text) => text.text.len(),
+            Content::Highlight(highlight) => highlight.quads.len() * 4,
+            Content::Ink(ink) => points(&ink.strokes),
+            Content::Signature(Signature::Drawn(drawn)) => points(&drawn.strokes),
+            Content::Image(_) | Content::Shape(_) | Content::Signature(Signature::Image(_)) => 0,
+        }
+    }
+
     pub fn image(&self) -> Option<ImageRef> {
         match self {
             Content::Image(image) | Content::Signature(Signature::Image(image)) => Some(*image),
@@ -448,9 +526,14 @@ impl Ink {
 impl DrawnSignature {
     fn validate(&self) -> Result<(), Invalid> {
         validate_strokes("content.signature.drawn.strokes", &self.strokes)?;
-        const FIELD: &str = "content.signature.drawn.relative_width";
-        // More than the box for a dot, whose box is as small as it can be.
-        between(FIELD, self.relative_width, 0.000_001, 100.0)
+        let field = "content.signature.drawn.width";
+        between(field, self.width, MIN_LENGTH, MAX_THICKNESS)?;
+        if let Some(size) = self.drawn_size {
+            let field = "content.signature.drawn.drawn_size";
+            between(field, size.width, MIN_LENGTH, MAX_LENGTH)?;
+            between(field, size.height, MIN_LENGTH, MAX_LENGTH)?;
+        }
+        Ok(())
     }
 }
 
