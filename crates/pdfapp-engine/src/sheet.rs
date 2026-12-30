@@ -593,7 +593,7 @@ impl Sheets {
         // annotations get their flags back.
         unsafe {
             // White and black read the same in both byte orders, and so does gray.
-            bindings.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, pass.background.into());
+            bindings.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, pass.background as _);
             let flags = pass.flags | RGBA_ORDER;
             let hidden = if pass.flags & ANNOT != 0 {
                 self.hide(pass.page, pass.hide)
