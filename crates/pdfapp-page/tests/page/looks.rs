@@ -161,8 +161,24 @@ fn an_image_fills_its_box() {
     assert_eq!(to_page.apply(Point::new(1.0, 1.0)), Point::new(10.0, 20.0));
 }
 
+fn width_when(mut object: Object, wider: f64, higher: f64) -> f64 {
+    object.placement.size.width *= wider;
+    object.placement.size.height *= higher;
+    match &drawn(&object)[..] {
+        [
+            Draw::Stroke {
+                width,
+                cap: Cap::Round,
+                join: Join::Round,
+                ..
+            },
+        ] => *width,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn the_line_of_a_drawing_keeps_its_width_and_that_of_a_signature_grows() {
+fn the_pen_of_a_drawing_stays_and_that_of_a_signature_follows_its_box() {
     let points = vec![vec![
         Point::new(100.0, 100.0),
         Point::new(150.0, 130.0),
@@ -172,26 +188,43 @@ fn the_line_of_a_drawing_keeps_its_width_and_that_of_a_signature_grows() {
         color: RED,
         width: 2.0,
     };
-    let width = |mut object: Object| {
-        object.placement.size.width *= 3.0;
-        object.placement.size.height *= 3.0;
-        match &drawn(&object)[..] {
-            [
-                Draw::Stroke {
-                    width,
-                    cap: Cap::Round,
-                    join: Join::Round,
-                    ..
-                },
-            ] => *width,
-            other => panic!("{other:?}"),
-        }
-    };
     let page = PageKey(0);
     let ink = Object::ink(ObjectId(1), page, &points, stroke, 0.5).unwrap();
     let signature = Object::signature(ObjectId(1), page, &points, stroke, 0.5).unwrap();
-    assert_eq!(width(ink), 2.0);
-    assert!((width(signature) - 6.0).abs() < 1e-9);
+    assert_eq!(width_when(ink, 3.0, 3.0), 2.0);
+    assert!((width_when(signature.clone(), 3.0, 3.0) - 6.0).abs() < 1e-9);
+    assert!((width_when(signature.clone(), 0.5, 0.5) - 1.0).abs() < 1e-9);
+    // Only widened, it does not become a blot.
+    assert!((width_when(signature, 3.0, 1.0) - 2.0).abs() < 1e-9);
+    let upright = vec![vec![Point::new(100.0, 100.0), Point::new(100.0, 160.0)]];
+    let upright = Object::signature(ObjectId(1), page, &upright, stroke, 0.5).unwrap();
+    assert!((width_when(upright, 40.5, 1.0) - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_outline_that_programs_draw_differently_is_a_filled_shape() {
+    let mut flat = shape(ShapeKind::Ellipse, thick(30.0), None);
+    flat.placement.size = Size::new(60.0, 1.0);
+    flat.placement.angle = 30.0;
+    let draws = drawn(&flat);
+    assert!(matches!(draws[..], [Draw::Fill { .. }]), "{draws:?}");
+    // Rounded at its ends: as long as the ellipse and the line.
+    let size = drawn_bounds(&draws, &Fonts::new()).unwrap().size();
+    assert!(size.width < 90.0 && size.height < 65.0, "{size:?}");
+
+    let stroke = Stroke {
+        color: RED,
+        width: 14.0,
+    };
+    let back = vec![vec![
+        Point::new(100.0, 100.0),
+        Point::new(160.0, 100.0),
+        Point::new(100.0, 103.0),
+    ]];
+    let mut ink = Object::ink(ObjectId(1), PageKey(0), &back, stroke, 0.0).unwrap();
+    assert!(matches!(drawn(&ink)[..], [Draw::Fill { .. }]));
+    ink.opacity = 0.5;
+    assert!(matches!(drawn(&ink)[..], [Draw::Fill { paint, .. }] if paint.opacity == 0.5));
 }
 
 #[test]

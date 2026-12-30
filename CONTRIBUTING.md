@@ -91,11 +91,15 @@ A tool may panic or crash on a hostile file: only that file fails. It must not l
 
 `crates/pdfapp-page` holds what a person adds to a page (text, images, highlights, shapes, drawings,
 signatures): their measures, the layout of the text, what they look like, what is under the pointer.
-No program uses it yet. The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units
+The engine writes it in a PDF, in `pdfapp-engine/src/edits.rs`, and
+`pdfapp edit` reads it from a file. The apps do not use it yet: the tool `edit` is in
+`catalog::all_tools`, but not in `catalog::tools`, which is what they show. The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units
 and the JSON format.
 
 - **What is seen is what is saved.** The apps paint the list that `draw` gives and the engine writes the
   same list. Do not compute a shape or the place of a letter anywhere else.
+- An outline that programs paint in different ways, such as that of a flat ellipse, is computed in
+  `outline.rs` as a filled shape. `Draw::Stroke` is only for what they all paint the same.
 - `tests/page/saved-1.json` is a list as people have saved it: it must always be read. Do not write it
   again to make a test pass.
 - After a change to how something looks, look at it:

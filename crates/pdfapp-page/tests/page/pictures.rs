@@ -195,6 +195,16 @@ fn shapes_highlights_and_images() {
         0.5,
     )
     .unwrap();
+    // Only wider, and much smaller.
+    let mut wide = signature.clone();
+    wide.placement.center = Point::new(470.0, 370.0);
+    wide.placement.size.width *= 1.8;
+    let mut small = signature.clone();
+    small.placement.center = Point::new(350.0, 390.0);
+    small.placement.size = Size::new(
+        signature.placement.size.width * 0.3,
+        signature.placement.size.height * 0.3,
+    );
     signature.placement.angle = -8.0;
 
     canvas.show(&[
@@ -204,7 +214,9 @@ fn shapes_highlights_and_images() {
         clear,
     ]);
     canvas.show(&arrows);
-    canvas.show(&[picture, words, over, raw, ink, crossing, signature]);
+    canvas.show(&[
+        picture, words, over, raw, ink, crossing, signature, wide, small,
+    ]);
     canvas.save("shapes.png");
 
     const WHITE: (u8, u8, u8) = (255, 255, 255);

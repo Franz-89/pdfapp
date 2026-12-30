@@ -13,7 +13,7 @@ use pdfapp_core::{
     APP_NAME, ErrorCode, Lang, OptionKind, OptionSpec, Options, PdfError, ToolId, ToolSpec,
     all_tools,
 };
-use pdfapp_page::{EditFile, EditList};
+use pdfapp_page::{EditFile, EditList, MAX_JSON};
 
 /// What was asked, before reading any password.
 pub struct Request {
@@ -404,8 +404,6 @@ pub fn request(lang: Lang, matches: &ArgMatches) -> Result<Request, Mistake> {
 
 /// The edits in a file, and the images that it names: their paths start from its folder.
 fn read_edits(lang: Lang, path: &Path) -> Result<(EditList, Vec<PathBuf>), Mistake> {
-    /// Far more than a person can draw, and what fits in a request to the worker.
-    const LARGEST: u64 = 64 << 20;
     let name = path.display().to_string();
     let refused = |why: &str| Mistake(texts::format(lang, "cli.bad-edits", &[&name, why]));
     let unread = |error: &std::io::Error| {
@@ -414,16 +412,12 @@ fn read_edits(lang: Lang, path: &Path) -> Result<(EditList, Vec<PathBuf>), Mista
     };
     let mut json = String::new();
     let file = File::open(path).map_err(|error| unread(&error))?;
-    let read = file.take(LARGEST + 1).read_to_string(&mut json);
+    let read = file.take(MAX_JSON as u64 + 1).read_to_string(&mut json);
     match read {
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             return Err(refused("it is not written in UTF-8"));
         }
         Err(error) => return Err(unread(&error)),
-        Ok(read) if read as u64 > LARGEST => {
-            let message = texts::format(lang, "cli.edits-too-large", &[&name]);
-            return Err(Mistake(message));
-        }
         Ok(_) => {}
     }
     // Some editors on Windows put it at the start of every file.

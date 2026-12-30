@@ -114,7 +114,7 @@ impl fmt::Display for ErrorCode {
 }
 
 /// A failure. People read [`PdfError::message`]; `detail` is for developers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfError {
     pub code: ErrorCode,
     /// Technical explanation in English. It must never contain a password.
@@ -187,6 +187,20 @@ impl PdfError {
     /// What to tell people.
     pub fn message(&self, lang: Lang) -> String {
         texts::error(lang, self)
+    }
+}
+
+/// Like the derived one, without the letters that a person wrote on a page: this ends up in logs.
+impl fmt::Debug for PdfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_struct("PdfError");
+        shown
+            .field("code", &self.code)
+            .field("detail", &self.detail);
+        if self.code != ErrorCode::MissingCharacters {
+            shown.field("args", &self.args);
+        }
+        shown.field("input", &self.input).finish()
     }
 }
 

@@ -447,7 +447,6 @@
   "cli.file": "The PDF to work on",
   "cli.hint.edit.edits": "A JSON file, whose format is explained in the README. The paths of its images start from its folder.",
   "cli.bad-edits": "“{0}” cannot be used: {1}.",
-  "cli.edits-too-large": "“{0}” is too large.",
   "cli.hint.merge.new-password": "Protects the result. Without this option the file has no password.",
   "cli.looks-like-option": "“{0}” is a file whose name looks like an option: write -- before the file names.",
   "cli.cannot-write": "The output could not be written: {0}"

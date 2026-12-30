@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use harfrust::{Buffer, BufferFlags, Direction, ShapeOptions, ShaperFont, shape};
+use harfrust::{Buffer, BufferFlags, Direction, GlyphId, ShapeOptions, ShaperFont, shape};
 use unicode_normalization::char::is_combining_mark;
 
 use crate::fonts::{Face, FontId, Fonts, SCRIPTS};
@@ -75,6 +75,9 @@ struct Cluster {
     text: Range<usize>,
     glyphs: Range<usize>,
     advance: i64,
+    /// The advance without the kerning with what follows: letters are kerned with spaces too, and
+    /// a space typed after a word must not change how wide the word is.
+    alone: i64,
     is_space: bool,
     is_tab: bool,
 }
@@ -301,6 +304,7 @@ impl Shaped {
             text,
             glyphs: start..self.glyphs.len(),
             advance: 0,
+            alone: 0,
             is_space: is_tab,
             is_tab,
         });
@@ -341,10 +345,12 @@ fn shape_run(
             text: run.clone(),
             glyphs: 0..0,
             advance: 0,
+            alone: 0,
             is_space: true,
             is_tab: false,
         });
     }
+    let metrics = face.font.glyph_metrics();
     let mut i = 0;
     while i < infos.len() {
         let cluster = infos[i].cluster;
@@ -383,12 +389,19 @@ fn shape_run(
                 shaped.missing.extend(characters.chars().next());
             }
         }
+        let kerning = if has_letter {
+            let letter = GlyphId::new(infos[i].glyph_id);
+            i64::from(positions[i].x_advance) - metrics.h_advance(letter) as i64
+        } else {
+            0
+        };
         shaped.clusters.push(Cluster {
             is_space: characters.chars().all(|c| is_space(c) || is_ignorable(c)),
             is_tab: false,
             text: place,
             glyphs: first_glyph..shaped.glyphs.len(),
             advance,
+            alone: advance - kerning,
         });
         i += count;
     }
@@ -430,7 +443,7 @@ fn divide(
         let mut width = 0;
         let mut glyphs = Vec::new();
         let mut stops = Vec::with_capacity(of.len() + 1);
-        for cluster in &clusters[of] {
+        for cluster in &clusters[of.clone()] {
             stops.push((cluster.text.start, x as f64 * scale));
             for (i, glyph) in shaped.glyphs[cluster.glyphs.clone()].iter().enumerate() {
                 let end = if i == 0 {
@@ -444,12 +457,15 @@ fn divide(
                     text: cluster.text.start..end,
                 });
             }
-            x += advance(cluster, x);
             if !cluster.is_space {
-                width = x;
+                width = x + cluster.alone;
             }
+            x += advance(cluster, x);
         }
-        stops.push((place.end, x as f64 * scale));
+        // After a letter that ends the line, where it ends: there is nothing to be kerned with.
+        let ends_with_letter = clusters[of].last().is_some_and(|last| !last.is_space);
+        let end = if ends_with_letter { width } else { x };
+        stops.push((place.end, end as f64 * scale));
         lines.push(Line {
             text: place,
             top: 0.0,
@@ -466,8 +482,7 @@ fn divide(
     let mut last_place = None;
     while i < clusters.len() {
         let cluster = &clusters[i];
-        let after = x + advance(cluster, x);
-        if !cluster.is_space && i > start && after as f64 > limit {
+        if !cluster.is_space && i > start && (x + cluster.alone) as f64 > limit {
             // A word longer than the box is divided where the box ends.
             let end = last_place.take().unwrap_or(i);
             line(
@@ -477,7 +492,7 @@ fn divide(
             (start, i, x) = (end, end, 0);
             continue;
         }
-        x = after;
+        x += advance(cluster, x);
         i += 1;
         if let Some(next) = clusters.get(i)
             && let Some(c) = text[next.text.clone()].chars().next()

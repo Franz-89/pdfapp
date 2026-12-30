@@ -130,7 +130,9 @@ impl Chance {
             _ => Content::Signature(Signature::Drawn(DrawnSignature {
                 strokes: self.parts(),
                 color,
-                relative_width: self.sound(0.0, 1.0),
+                width,
+                drawn_size: (self.below(2) == 0)
+                    .then(|| Size::new(self.sound(0.01, 700.0), self.sound(0.01, 700.0))),
             })),
         };
         Object {
@@ -206,6 +208,7 @@ fn strange_objects_are_refused_or_drawn_with_real_numbers() {
 
 #[test]
 fn strange_pointers_are_harmless() {
+    let fonts = Fonts::new();
     let mut chance = Chance(0xface);
     const ALL: [Handle; 11] = [
         Handle::TopLeft,
@@ -223,7 +226,28 @@ fn strange_pointers_are_harmless() {
     for _ in 0..20_000 {
         let objects = [chance.object(), chance.object(), chance.object()];
         let (at, reach) = (chance.point(), chance.number());
-        let _ = hit(&objects, PageKey(0), Some(ObjectId(1)), at, reach);
+        let selected = [ObjectId(1), ObjectId(2)];
+        let _ = hit(
+            &objects,
+            PageKey(0),
+            &selected[..chance.below(3)],
+            at,
+            reach,
+            &fonts,
+        );
+        let by = chance.point();
+        for after in [
+            resize_objects(&objects, ALL[chance.below(11)], at),
+            rotate_objects(&objects, at, Turning::Pulled),
+            move_objects(&objects, by),
+        ] {
+            assert_eq!(after.len(), objects.len());
+            for (before, after) in objects.iter().zip(&after) {
+                if before.validate().is_ok() {
+                    assert_eq!(after.validate(), Ok(()));
+                }
+            }
+        }
         let _ = handles(&objects[0], reach);
         for handle in [ALL[chance.below(11)], ALL[chance.below(11)]] {
             let object = &objects[0];
@@ -247,7 +271,7 @@ fn strange_pointers_are_harmless() {
         ];
         let aligned = align(boxes[0], page, &boxes[1..], reach);
         assert!(aligned.by.is_finite());
-        let _ = keep_on_page(&objects[2].placement, page, reach);
+        assert!(keep_on_page(&objects, page, reach, &fonts).is_finite());
     }
 }
 

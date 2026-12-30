@@ -179,6 +179,90 @@ fn the_help_lists_every_tool() {
     }
 }
 
+/// The example of the README, as someone who copies it would run it.
+#[test]
+fn the_edits_of_the_readme_are_written() {
+    const README: &str = include_str!("../../../README.md");
+    let (_, after) = README.split_once("```json\n").unwrap();
+    let (example, _) = after.split_once("```").unwrap();
+
+    let desk = Desk::new();
+    desk.write("contract.pdf", numbered(2));
+    fs::create_dir(desk.at("stamps")).unwrap();
+    desk.write("stamps/approved.json", example);
+    let mut stamp = Vec::new();
+    let mut encoder = png::Encoder::new(&mut stamp, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[200, 0, 0, 128]).unwrap();
+    writer.finish().unwrap();
+    desk.write("stamps/stamp.png", stamp);
+
+    // The image is found from the folder of the list, not from where the command runs.
+    let said = desk.run("edit contract.pdf --edits stamps/approved.json", "");
+    assert_eq!((said.code, said.err.as_str()), (0, ""));
+    let result = desk.at("contract-edited.pdf");
+    assert_eq!(labels(&result, None), ["1", "2"]);
+    let pdf = pdfapp_testkit::open(&result, None);
+    let content = pdf.get_page(0).unwrap().get_page_content_data().unwrap();
+    let content = String::from_utf8(content.to_vec()).unwrap();
+    for operator in [" TJ", " Do", " rg", " gs"] {
+        assert!(content.contains(operator), "{operator} in {content}");
+    }
+}
+
+#[test]
+fn a_mistake_in_the_edits_says_where_it_is_and_not_what_was_written() {
+    let desk = Desk::new();
+    desk.write("a.pdf", numbered(1));
+    let place = r#""placement": {"center": {"x": 9, "y": 9}, "size": {"width": 90, "height": 9}}"#;
+    let with = |content: &str| {
+        format!(r#"{{"version": 1, "objects": [{{"page": 1, {place}, "content": {content}}}]}}"#)
+    };
+    let of_page_9 = with(r#"{"text": {"text": "secret"}}"#).replace("\"page\": 1", "\"page\": 9");
+    for (list, code, expected) in [
+        (
+            "{\n \"version\": 1,\n secret".to_owned(),
+            2,
+            "line 3, column 2",
+        ),
+        (with(r#"{"text": {"secret": "a"}}"#), 2, "line 1, column"),
+        (
+            with(r#"{"text": {"text": "secret", "size": 0}}"#),
+            2,
+            "object 1: content.text.size",
+        ),
+        (with(r#"{"image": 0}"#), 2, "object 1: content.image"),
+        (r#"{"version": 2}"#.to_owned(), 2, "version 2"),
+        (
+            with(r#"{"text": {"text": "secret 漢"}}"#),
+            1,
+            "漢 (object 1)",
+        ),
+        (of_page_9, 1, "Page 9 does not exist"),
+    ] {
+        desk.write("list.json", &list);
+        let said = desk.run("edit a.pdf --edits list.json", "");
+        assert_eq!(said.code, code, "{list}: {}", said.err);
+        assert!(said.err.contains(expected), "{list}: {}", said.err);
+        assert!(!said.err.contains("secret"), "{}", said.err);
+        assert_eq!(desk.names(), ["a.pdf", "list.json"]);
+    }
+    let said = desk.run("edit a.pdf --edits missing.json", "");
+    assert_eq!(said.code, 2);
+    assert!(said.err.contains("missing.json"), "{}", said.err);
+    let said = desk.run("edit a.pdf", "");
+    assert_eq!(said.code, 2);
+    assert!(said.err.contains("--edits"), "{}", said.err);
+    let list =
+        with(r#"{"image": 0}"#).replace("\"objects\"", "\"images\": [\"gone.png\"], \"objects\"");
+    desk.write("list.json", list);
+    let said = desk.run("edit --json a.pdf --edits list.json", "");
+    let json: Value = serde_json::from_str(&said.out).unwrap();
+    assert_eq!(json["files"][0]["error"]["code"], "file-not-found");
+    assert_eq!(json["files"][0]["error"]["input"], "gone.png");
+}
+
 /// Ctrl+C, as the terminal sends it: to the whole group of processes.
 #[cfg(unix)]
 #[test]

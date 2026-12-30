@@ -803,6 +803,7 @@ dependencies = [
  "pdfapp-core",
  "pdfapp-page",
  "pdfapp-testkit",
+ "png",
  "rpassword",
  "serde",
  "serde_json",
@@ -1686,6 +1687,7 @@ version = "0.1.0"
 dependencies = [
  "jpeg-encoder",
  "pdfapp-core",
+ "pdfapp-page",
  "pdfapp-testkit",
  "png",
  "qpdf",

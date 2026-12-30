@@ -41,6 +41,106 @@ fn the_ends_of_line_of_every_system_count_once() {
     assert_eq!(lines("\n\na\n\n", 100.0), ["", "", "a", "", ""]);
 }
 
+/// "A" is nearer to a space than to nothing: typing a space must not bring back a word that had
+/// gone to the next line, nor move what is aligned to the right.
+#[test]
+fn a_space_at_the_end_changes_nothing_before_it() {
+    let fonts = Fonts::new();
+    assert_eq!(lines("BANCA D'ITALIA", 90.26), ["BANCA ", "D'ITALIA"]);
+    assert_eq!(lines("BANCA D'ITALIA ", 90.26), ["BANCA ", "D'ITALIA "]);
+    let words = "AVA TÀ BANCA D'ITALIA Ya Te. WAY «PA» ГА ТА fly r, 11 A\u{301}A LT";
+    for font in FontId::ALL {
+        for align in [Align::Left, Align::Center, Align::Right] {
+            for tenths in (200..1500).step_by(37) {
+                let width = f64::from(tenths) / 10.0;
+                for (end, _) in words.char_indices().skip(1) {
+                    if words[..end].ends_with(' ') || words[end..].starts_with('\u{301}') {
+                        continue;
+                    }
+                    let of = |text: String| {
+                        let text = TextBox {
+                            font: font.family,
+                            bold: font.bold,
+                            italic: font.italic,
+                            align,
+                            ..TextBox::new(text)
+                        };
+                        fonts.layout(&text, width)
+                    };
+                    let typed = of(words[..end].to_owned());
+                    let spaced = of(format!("{}  ", &words[..end]));
+                    assert_eq!(typed.lines.len(), spaced.lines.len(), "{:?}", &words[..end]);
+                    for (before, after) in typed.lines.iter().zip(&spaced.lines) {
+                        assert_eq!((before.left, before.width), (after.left, after.width));
+                        let letters = after.glyphs.iter().take(before.glyphs.len());
+                        assert!(before.glyphs.iter().eq(letters));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_text_that_is_too_long_stops_and_says_it() {
+    let mut text = TextBox::new("ab");
+    assert_eq!(
+        text.replace(1..1, "xyz"),
+        Replaced {
+            end: 4,
+            left_out: 0
+        }
+    );
+    assert_eq!(text.text, "axyzb");
+    assert_eq!(
+        text.replace(1..4, ""),
+        Replaced {
+            end: 1,
+            left_out: 0
+        }
+    );
+
+    let done = text.replace(1..1, &"é".repeat(MAX_TEXT));
+    assert_eq!(done.left_out, MAX_TEXT - (MAX_TEXT - 2) / 2);
+    assert!(text.text.ends_with('b') && text.text.len() <= MAX_TEXT);
+    let object = |text| crate::object(1, Rect::new(0.0, 0.0, 9.0, 9.0), Content::Text(text));
+    assert_eq!(object(text).validate(), Ok(()));
+
+    // Neither an accent nor the second half of an end of line is left alone.
+    let mut full = TextBox::new("a".repeat(MAX_TEXT - 3));
+    assert_eq!(full.replace(0..0, "bce\u{301}").left_out, 2);
+    let mut full = TextBox::new("a".repeat(MAX_TEXT - 2));
+    assert_eq!(full.replace(0..0, "b\r\n").left_out, 2);
+    // Places that are not between two characters.
+    let mut text = TextBox::new("è");
+    let _ = text.replace(1..900, "o");
+    assert_eq!(text.text, "o");
+}
+
+#[test]
+fn a_box_never_becomes_too_tall_to_be_used() {
+    let fonts = Fonts::new();
+    let place = Rect::new(100.0, 100.0, 101.0, 110.0);
+    let tall = crate::object(1, place, Content::Text(TextBox::new("a".repeat(MAX_TEXT))));
+    let huge = TextBox {
+        size: 10_000.0,
+        ..TextBox::new("\n".repeat(120))
+    };
+    let tiny = TextBox {
+        size: 0.01,
+        line_spacing: 0.1,
+        ..TextBox::new("a")
+    };
+    let huge = crate::object(1, place, Content::Text(huge));
+    for mut object in [tall, huge, crate::object(1, place, Content::Text(tiny))] {
+        object.fit_text(&fonts);
+        assert_eq!(object.validate(), Ok(()));
+        let has_letters =
+            !matches!(&object.content, Content::Text(text) if text.text.starts_with('\n'));
+        assert_eq!(!draw(&object, &fonts).is_empty(), has_letters);
+    }
+}
+
 #[test]
 fn a_word_longer_than_the_box_is_divided_between_letters() {
     let word = "Donaudampfschifffahrtsgesellschaft";
