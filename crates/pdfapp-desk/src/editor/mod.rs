@@ -117,7 +117,8 @@
 //! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
 //! pointer. For a wheel [`Editor::wheel`] does all of it. A double tap, of two fingers on the Mac and of one
 //! finger elsewhere, is [`Editor::smart_zoom`]. A bar that scrolls has [`View::content`] and
-//! [`View::scroll`].
+//! [`View::scroll`]. While [`View::fit`] is something the pages stay in the middle across: there is no bar below.
+//! Going clearly sideways on a page wider than the window ends the fit.
 //!
 //! - The right button, or a long press of a finger, is [`Editor::open_menu`] with the point, and the key of the
 //!   menus the same without a point: show the entries it gives. [`Editor::press`] is not called.
