@@ -273,19 +273,7 @@ fn a_saved_page_looks_as_in_the_apps_however_it_is_turned_and_cropped() {
                 .run(ToolId::Edit, &inputs, edits(everything()))
                 .unwrap();
             check(ran.only(), None);
-            let mut result = InputFile::new(ran.only());
-            if unit != 1.0 {
-                // PDFium draws a page in its own units: here they are larger, and the picture too.
-                let bytes = std::fs::read(ran.only()).unwrap();
-                result = bench.file("unit.pdf", bytes);
-            }
-            let dpi = (72.0 * SCALE * unit) as u32;
-            let bitmap = Renderer::new().render_at_dpi(&result, 0, dpi).unwrap();
-            let seen = Seen {
-                width: bitmap.width as usize,
-                height: bitmap.height as usize,
-                rgba: bitmap.rgba,
-            };
+            let seen = Seen::new(&InputFile::new(ran.only()), 0);
             save(&seen, &format!("engine-{turned}-{unit}.png"));
             // PDFium moves small letters to whole pixels: the dots of some accents are too far.
             let far = far_from(&canvas, &seen, &images);
@@ -524,40 +512,11 @@ fn what_is_out_of_the_page_is_told() {
     );
 }
 
-/// A segment of a JPEG.
-fn segment(marker: u8, data: &[u8]) -> Vec<u8> {
-    let mut all = vec![0xff, marker];
-    all.extend((data.len() as u16 + 2).to_be_bytes());
-    all.extend(data);
-    all
-}
-
 #[test]
 fn a_photo_leaves_behind_where_and_when_it_was_taken() {
     let bench = Bench::new();
     let plain = pictures::jpeg(40, 20, ColorType::Rgb, &pictures::quarters(40, 20));
-    let profile = pictures::profile(b"RGB ");
-    let icc = segment(0xe2, &[b"ICC_PROFILE\0\x01\x01", &profile[..]].concat());
-    // The notes of a phone, with a small copy, and the pictures it puts after the end.
-    let notes = [
-        segment(0xe0, b"JFXX\0\x10secret"),
-        segment(0xe1, b"http://ns.adobe.com/xap/1.0/\0secret"),
-        segment(0xe2, b"MPF\0secret"),
-        icc,
-        segment(0xed, b"Photoshop 3.0\0secret"),
-        segment(0xfe, b"secret"),
-    ];
-    // After the JFIF header, which must stay the first.
-    let header = 2 + 18;
-    assert_eq!(&plain[2..11], b"\xff\xe0\0\x10JFIF\0");
-    let photo = [
-        &plain[..header],
-        &notes.concat(),
-        &plain[header..],
-        b"\xff\xd8secret",
-    ]
-    .concat();
-    let photo = pictures::with_exif(&photo, 6, None);
+    let (photo, expected) = pictures::with_private_notes(&plain, 6);
     let inputs = [
         bench.file("a.pdf", numbered(1)),
         bench.file("a.jpg", &photo),
@@ -567,11 +526,7 @@ fn a_photo_leaves_behind_where_and_when_it_was_taken() {
     let ran = bench.run(ToolId::Edit, &inputs, edits(list)).unwrap();
 
     let stored = embedded_image(&open(ran.only(), None));
-    for note in [&b"secret"[..], b"Exif", b"JFXX", b"MPF"] {
-        assert!(!stored.windows(note.len()).any(|bytes| bytes == note));
-    }
     // The pixels are the same bytes, and the profile is there.
-    let expected = [&plain[..header], &notes[3], &plain[header..]].concat();
     assert_eq!(stored, expected);
     // It is still upright: red, the first quarter, has turned to the right.
     let seen = Seen::new(&InputFile::new(ran.only()), 0);

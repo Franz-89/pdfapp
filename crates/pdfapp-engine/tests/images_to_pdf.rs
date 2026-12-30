@@ -238,6 +238,19 @@ fn photos_are_turned_as_their_camera_says() {
 }
 
 #[test]
+fn a_photo_leaves_behind_where_and_when_it_was_taken() {
+    let plain = jpeg(64, 32, ColorType::Rgb, &quarters(64, 32));
+    let (photo, expected) = with_private_notes(&plain, 6);
+    let (_bench, ran) = one("a.jpg", photo);
+    check(ran.only(), None);
+    assert_eq!(raw(&image(&open(ran.only(), None), 0)), expected);
+    let bytes = std::fs::read(ran.only()).unwrap();
+    assert!(!bytes.windows(6).any(|part| part == b"secret"));
+    let page = render(ran.only(), 0, 64);
+    assert_eq!((page.width, page.height), (32, 64), "still upright");
+}
+
+#[test]
 fn png_of_every_depth_keeps_its_grays() {
     for depth in [1, 2, 4, 8, 16] {
         let max = ((1u32 << depth) - 1) as u16;

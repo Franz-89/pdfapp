@@ -92,6 +92,31 @@ pub fn with_exif(jpeg: &[u8], orientation: u16, dpi: Option<u32>) -> Vec<u8> {
     all
 }
 
+/// The photo of a phone: the picture with this orientation, a color profile, and what it says of
+/// whoever took it. Then the same without what is private.
+pub fn with_private_notes(plain: &[u8], orientation: u16) -> (Vec<u8>, Vec<u8>) {
+    let segment = |marker: u8, data: &[u8]| {
+        let length = (data.len() as u16 + 2).to_be_bytes();
+        [&[0xff, marker], &length[..], data].concat()
+    };
+    let icc = [&b"ICC_PROFILE\0\x01\x01"[..], &profile(b"RGB ")].concat();
+    let icc = segment(0xe2, &icc);
+    let notes = [
+        segment(0xe0, b"JFXX\0\x10secret"),
+        segment(0xe1, b"http://ns.adobe.com/xap/1.0/\0secret"),
+        segment(0xe2, b"MPF\0secret"),
+        icc.clone(),
+        segment(0xed, b"Photoshop 3.0\0secret"),
+        segment(0xfe, b"secret"),
+    ];
+    // After the JFIF header, which must stay the first. Other pictures come after the end.
+    let (start, rest) = plain.split_at(2 + 18);
+    assert_eq!(&start[2..11], b"\xff\xe0\0\x10JFIF\0");
+    let photo = [start, &notes.concat(), rest, b"\xff\xd8secret"].concat();
+    let photo = with_exif(&photo, orientation, None);
+    (photo, [start, &icc, rest].concat())
+}
+
 /// A profile that is only good enough to be told apart.
 pub fn profile(signature: &[u8; 4]) -> Vec<u8> {
     let mut bytes = vec![7; 200];

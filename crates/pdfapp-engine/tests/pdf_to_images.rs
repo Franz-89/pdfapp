@@ -142,6 +142,35 @@ fn annotations_and_form_fields_are_drawn() {
 }
 
 #[test]
+fn a_page_with_its_own_unit_has_its_real_size() {
+    // 200 x 100 units: with the first of these, 400 x 200 points.
+    let draw = |unit: &str| {
+        let page = Page::new("a")
+            .size(200, 100)
+            .entry(&format!("/UserUnit {unit}"));
+        let pdf = PdfBuilder::new().page(page).build();
+        let (_bench, ran) = convert(pdf, pages("png", "150"));
+        let ran = ran.unwrap();
+        let picture = read_png(ran.only());
+        (picture.width, picture.height, ran.notices)
+    };
+    assert_eq!(draw("2"), (833, 417, vec![]));
+    // As large as a page can be here, however far from it the unit takes it.
+    for unit in ["1000", "75000", "1000000000000"] {
+        let (width, height, notices) = draw(unit);
+        assert_eq!(notices, [Notice::ResolutionReduced(1)], "{unit}");
+        assert!(
+            width > 8000 && width.abs_diff(2 * height) <= 2,
+            "{unit}: {width}"
+        );
+    }
+    for unit in ["0", "-3", "/Two"] {
+        assert_eq!(draw(unit), (417, 208, vec![]), "{unit}");
+    }
+    assert_eq!(draw("0.0000001"), (1, 1, vec![]));
+}
+
+#[test]
 fn a_huge_page_is_drawn_less_sharp() {
     // 200 inches: 30000 pixels at 150 dpi.
     let pdf = PdfBuilder::new()

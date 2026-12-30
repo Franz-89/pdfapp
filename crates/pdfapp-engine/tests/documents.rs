@@ -5,7 +5,10 @@ mod common;
 use std::path::PathBuf;
 
 use common::Bench;
-use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PageSize, ToolId, tools};
+use pdfapp_core::{
+    EditList, ErrorCode, InputFile, Notice, OptionKind, Options, PageSize, Secret, ToolId,
+    ToolSpec, all_tools,
+};
 use pdfapp_engine::{Renderer, inspect};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, numbered};
 
@@ -44,6 +47,131 @@ fn sizes_are_those_on_the_screen() {
         ]
     );
     assert!(!info.encrypted && !info.restricted && !info.signed && !info.pdfa && !info.tagged);
+}
+
+/// The size goes to the app as a number that it can read, whatever the document says.
+#[test]
+fn a_page_of_a_size_that_makes_no_sense_still_has_one() {
+    let bench = Bench::new();
+    let long = format!("{}.0", "9".repeat(60));
+    let pdf = PdfBuilder::new()
+        .page(
+            Page::new("a")
+                .size(100, 50)
+                .entry(&format!("/UserUnit {long}")),
+        )
+        .page(
+            Page::new("b")
+                .no_size()
+                .entry(&format!("/MediaBox [0 0 {long} {long}]")),
+        )
+        .build();
+    let info = inspect(&bench.file("a.pdf", pdf)).unwrap();
+    for page in info.pages {
+        assert!(
+            page.width.is_finite() && page.height.is_finite(),
+            "{page:?}"
+        );
+        assert!(page.width > 0.0 && page.height > 0.0, "{page:?}");
+    }
+}
+
+/// A pipe without a writer would keep a tool waiting for ever, and some devices never end.
+#[cfg(unix)]
+#[test]
+fn only_real_files_are_opened_by_every_tool() {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let bench = Bench::new();
+    let real = bench.file("real.pdf", numbered(2));
+    let folder = real.path.parent().unwrap().to_owned();
+    let pipe = folder.join("pipe.pdf");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let links = [(&real.path, "link.pdf"), (&pipe, "to-pipe.pdf")];
+    for (target, name) in links {
+        symlink(target, folder.join(name)).unwrap();
+    }
+
+    let (done, finished) = mpsc::channel();
+    let work = std::thread::spawn(move || {
+        for path in [pipe, folder.join("to-pipe.pdf"), "/dev/zero".into()] {
+            let input = InputFile::new(path);
+            assert_eq!(
+                inspect(&input).unwrap_err().code,
+                ErrorCode::FileNotReadable
+            );
+            let drawn = pdfapp_engine::Renderer::new().render(&input, 0, 10);
+            assert_eq!(drawn.unwrap_err().code, ErrorCode::FileNotReadable);
+            for spec in all_tools() {
+                let request = pdfapp_core::protocol::RunRequest {
+                    tool: spec.id,
+                    inputs: vec![input.clone(); spec.min_files],
+                    options: some_options(spec),
+                    pages: None,
+                    temp_dir: folder.clone(),
+                    temp_prefix: "0-".into(),
+                };
+                let error = pdfapp_engine::run(&request, &mut |_, _| {}).unwrap_err();
+                assert_eq!(
+                    error.code,
+                    ErrorCode::FileNotReadable,
+                    "{}: {error}",
+                    spec.id
+                );
+            }
+        }
+        done.send(()).unwrap();
+    });
+    if finished.recv_timeout(Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Timeout) {
+        panic!("something waits for ever");
+    }
+    work.join().unwrap();
+    let linked = InputFile::new(real.path.with_file_name("link.pdf"));
+    assert_eq!(
+        inspect(&linked).unwrap().page_count(),
+        2,
+        "a link to a file is a file"
+    );
+}
+
+/// On Windows they are names that no folder shows.
+#[cfg(windows)]
+#[test]
+fn only_real_files_are_opened() {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open: u32,
+            mode: u32,
+            most: u32,
+            out: u32,
+            input: u32,
+            wait: u32,
+            security: *const c_void,
+        ) -> *mut c_void;
+    }
+    let name = format!(r"\\.\pipe\pdfapp-test-{}", std::process::id());
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero, and no security means the usual one. The pipe goes away with
+    // the process. In both directions, for as many programs as come.
+    let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), 3, 0, 255, 64, 64, 0, std::ptr::null()) };
+    assert!(!pipe.is_null() && pipe as isize != -1);
+    for path in [name.as_str(), "NUL", r"\\.\NUL"] {
+        let error = inspect(&InputFile::new(path)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FileNotReadable, "{path}: {error}");
+    }
 }
 
 #[test]
@@ -316,18 +444,23 @@ fn a_document_changed_on_disk_is_drawn_again() {
 fn every_tool_answers() {
     let bench = Bench::new();
     let input = bench.file("a.pdf", "not a pdf");
-    for spec in tools() {
-        let mut options = Options::new();
-        for option in spec.options.iter().filter(|option| option.required) {
-            let value = match option.key {
-                "new-password" => "x",
-                _ => "1",
-            };
-            options.set(option.key, option.kind.parse(value).unwrap());
-        }
-        let result = bench.run(spec.id, std::slice::from_ref(&input), options);
+    for spec in all_tools() {
+        let result = bench.run(spec.id, std::slice::from_ref(&input), some_options(spec));
         assert!(result.is_err(), "{} accepted a text", spec.id);
     }
+}
+
+/// Something for each option that a tool cannot do without.
+fn some_options(spec: &ToolSpec) -> Options {
+    let mut options = Options::new();
+    for option in spec.options.iter().filter(|option| option.required) {
+        match option.kind {
+            OptionKind::Edits => options.set(option.key, EditList::default()),
+            OptionKind::Password => options.set(option.key, Secret::new("x")),
+            kind => options.set(option.key, kind.parse("1").unwrap()),
+        }
+    }
+    options.validated(spec).unwrap()
 }
 
 /// 200 pages, of which only the first ones are left.
@@ -443,4 +576,40 @@ fn a_password_that_is_not_needed_is_ignored() {
     assert_eq!(inspect(&input).unwrap_err().code, ErrorCode::WrongPassword);
     let error = Renderer::new().render(&input, 0, 10).unwrap_err();
     assert_eq!(error.code, ErrorCode::WrongPassword);
+}
+
+/// Without it the page would be of another size.
+#[test]
+fn every_tool_keeps_the_unit_of_a_page() {
+    let bench = Bench::new();
+    let page = Page::new("a").size(100, 50).entry("/UserUnit 2");
+    let input = bench.file("a.pdf", PdfBuilder::new().page(page).build());
+    for spec in all_tools() {
+        if matches!(
+            spec.id,
+            ToolId::ImagesToPdf | ToolId::PdfToImages | ToolId::Unlock
+        ) {
+            continue;
+        }
+        let inputs = vec![input.clone(); spec.min_files];
+        let mut options = some_options(spec);
+        if spec.id == ToolId::Rotate {
+            options.set("angle", "180");
+        }
+        let ran = bench.run(spec.id, &inputs, options).unwrap();
+        // Compressing can find nothing to do.
+        for (_, path) in &ran.files {
+            let password = (spec.id == ToolId::Protect).then_some("x");
+            let mut result = InputFile::new(path);
+            if let Some(password) = password {
+                result = result.with_password(password);
+            }
+            let pages = inspect(&result).unwrap().pages;
+            assert!(
+                pages.iter().all(|page| *page == size(200.0, 100.0)),
+                "{} {pages:?}",
+                spec.id
+            );
+        }
+    }
 }

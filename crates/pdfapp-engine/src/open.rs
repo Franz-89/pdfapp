@@ -27,7 +27,16 @@ pub fn file(input: &InputFile) -> Result<File, PdfError> {
         };
         return Err(PdfError::new(ErrorCode::FileNotReadable, what));
     }
-    File::open(&input.path).map_err(|error| PdfError::reading(&error))
+    let file = File::open(&input.path).map_err(|error| PdfError::reading(&error))?;
+    // Windows tells it only of what is open: a pipe or a device has none of these.
+    if file.metadata().is_ok_and(|found| found.is_file()) {
+        Ok(file)
+    } else {
+        Err(PdfError::new(
+            ErrorCode::FileNotReadable,
+            "it is not a regular file",
+        ))
+    }
 }
 
 /// Opens a PDF to change it. A broken document is repaired as far as possible, and one without
