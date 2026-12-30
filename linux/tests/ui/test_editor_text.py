@@ -34,16 +34,16 @@ class Text(Case):
         # Each letter with its key, as a hand does.
         subprocess.run(["xdotool", "type", "--delay", "30", text], check=True)
 
-    def holds(self, app, field, text):
-        def content():
-            field.clearCache()
-            words = field.queryText()
-            return words.getText(0, words.characterCount)
+    def content(self, field):
+        field.clearCache()
+        words = field.queryText()
+        return words.getText(0, words.characterCount)
 
+    def holds(self, app, field, text):
         try:
-            wait(f"the text {text!r}", lambda: content() == text)
+            wait(f"the text {text!r}", lambda: self.content(field) == text)
         except AssertionError as error:
-            raise AssertionError(f"{error}: it is {content()!r}") from None
+            raise AssertionError(f"{error}: it is {self.content(field)!r}") from None
 
     def test_a_text_is_written_and_undone(self):
         app, field = self.writing()
@@ -84,7 +84,7 @@ class Text(Case):
         word = words.getStringAtOffset(8, pyatspi.TEXT_GRANULARITY_WORD)
         self.assertEqual(word[0].strip(" ,"), "Rossi")
         first = words.getRangeExtents(0, 5, pyatspi.WINDOW_COORDS)
-        second = words.getRangeExtents(23, 27, pyatspi.WINDOW_COORDS)
+        second = words.getRangeExtents(22, 26, pyatspi.WINDOW_COORDS)
         self.assertGreater(second[1], first[1] + 8)
         self.assertAlmostEqual(second[0], first[0], delta=2)
         self.assertGreater(first[2], 15)
@@ -176,6 +176,105 @@ class Text(Case):
         wait("the tool", lambda: has_state(button, pyatspi.STATE_PRESSED))
         wait("a larger text", lambda: app.bounds(app.added()[0])[3] > before[3] * 1.8)
         self.assertQuiet(app)
+
+
+class Japanese(Text):
+    """With the input method that a person in Japan has: the letters are composed, and chosen from a list."""
+
+    # Only what is here: the others are of a keyboard without it.
+    def setUp(self):
+        super().setUp()
+        self.daemon = subprocess.Popen(
+            ["ibus-daemon", "--xim", "--replace"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        self.addCleanup(self.daemon.wait)
+        self.addCleanup(self.daemon.kill)
+
+        def engine():
+            # It says that it has failed also when it has not.
+            subprocess.run(["ibus", "engine", "anthy"], capture_output=True)
+            now = subprocess.run(["ibus", "engine"], capture_output=True, text=True)
+            return now.stdout.strip() == "anthy"
+
+        self.engine = engine
+
+    def start(self):
+        # It is written among the settings, and the app has its own in the tests.
+        def address():
+            found = subprocess.run(["ibus", "address"], capture_output=True, text=True).stdout.strip()
+            return found if found.startswith("unix:") else None
+
+        where = wait("the address of ibus", address)
+        app = self.edit(extra={"GTK_IM_MODULE": "ibus", "IBUS_ADDRESS": where})
+        app, field = self.writing(app)
+        wait("the Japanese input method", self.engine)
+
+        def composes():
+            """It starts a moment after it has been chosen: until then the letters are plain."""
+            self.type("a")
+            is_ready = self.content(field) == "あ"
+            subprocess.run(["xdotool", "key", "Escape" if is_ready else "BackSpace"], check=True)
+            return is_ready
+
+        wait("letters being composed", composes)
+        self.holds(app, field, "")
+        return app, field
+
+    def lists(self):
+        """Where the window with the letters to choose from is."""
+        found = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--class", "ibus-ui"], capture_output=True, text=True
+        ).stdout.split()
+        places = []
+        for window in found:
+            shell = ["xdotool", "getwindowgeometry", "--shell", window]
+            side = subprocess.run(shell, capture_output=True, text=True).stdout
+            places.append({k: int(v) for k, v in (line.split("=") for line in side.splitlines())})
+        return [place for place in places if place["WIDTH"] > 40]
+
+    def test_letters_are_composed_and_left_out(self):
+        app, field = self.start()
+        self.type("nihon")
+        # The last one can still become another syllable.
+        self.holds(app, field, "にほn")
+        app.screenshot("japanese-composing", is_still=False)
+        subprocess.run(["xdotool", "key", "space", "space"], check=True)
+        [place] = wait("the list", self.lists)
+        # Under the text, whose first line is there.
+        x, y = app.on_screen(1, 100, 140)
+        self.assertLess(abs(place["X"] - x), 60)
+        self.assertTrue(0 <= place["Y"] - y < 60, place)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        # The fonts of the app do not have them: they were seen while they were composed.
+        self.holds(app, field, "")
+        said = app.text("app.editor.missing", "").split("{")[0].strip()
+
+        def warning():
+            shown = [n for n in app.all("label") if n.name.startswith(said)]
+            return next((n.name for n in shown if has_state(n, pyatspi.STATE_SHOWING)), None)
+
+        # Which letters depends on the word that the list has second.
+        self.assertRegex(wait("the warning", warning), "[\u3040-\u9fff]$")
+        self.assertQuiet(app)
+
+    def test_a_click_ends_what_is_being_composed(self):
+        """What the input method answers after it does not land in another text."""
+        app, field = self.start()
+        self.type("ka")
+        self.holds(app, field, "か")
+        app.tool("text")
+        app.click_at(100, 400)
+        second = self.field(app)
+        self.holds(app, second, "")
+        subprocess.run(["ibus", "engine", "xkb:us::eng"], check=True)
+        self.type("due")
+        self.holds(app, second, "due")
+        self.assertQuiet(app)
+
+
+# The tests of `Text` are not to be done again.
+for name in [name for name in dir(Text) if name.startswith("test_")]:
+    setattr(Japanese, name, None)
 
 
 if __name__ == "__main__":
