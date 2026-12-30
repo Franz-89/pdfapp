@@ -23,8 +23,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HSTRING;
 
-#[cfg(debug_assertions)]
-use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_CARET, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE,
@@ -32,6 +30,8 @@ use super::{
     WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance,
     native, system,
 };
+#[cfg(debug_assertions)]
+use super::{WM_LOSE_DEVICE, WM_USE_JAPANESE};
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
@@ -428,6 +428,8 @@ impl Shell {
                 self.redraw();
                 DONE
             }
+            #[cfg(debug_assertions)]
+            WM_USE_JAPANESE => Some(LRESULT(self.use_japanese().into())),
             WM_DESTROY => {
                 self.inbox.close();
                 self.taskbar.borrow_mut().release();

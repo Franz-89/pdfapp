@@ -9,7 +9,9 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, SendMessageW, WM_APP, WM_INPUTLANGCHANGEREQUEST,
+};
 use windows::core::{PCWSTR, w};
 
 use crate::ears::Heard;
@@ -196,11 +198,13 @@ fn a_word_composed_in_japanese() {
     let file = folder.add("Lease agreement.pdf", &lease(2));
     let app = editing(&desktop, &file);
     let field = begin(&app);
-    if !use_keyboard(&app, w!("00000411")) {
-        println!("not tried: there is no Japanese keyboard on this machine");
-        return app.close_without_saving();
+    // The app itself opens it: from another program it stays closed.
+    let has_opened = unsafe { SendMessageW(app.window, WM_APP + 6, None, None) };
+    if has_opened.0 == 0 {
+        println!("not tried: this machine has no Japanese input method, or it does not open");
+        // Nothing is written yet, so there is nothing to ask.
+        return app.close();
     }
-    app.press(VK_IME_ON);
     app.press(VK_N);
     let start = std::time::Instant::now();
     let mut now = String::new();
@@ -210,7 +214,11 @@ fn a_word_composed_in_japanese() {
     }
     if now.is_empty() || now.is_ascii() {
         println!("not tried: the input method of this machine does not start, and wrote {now:?}");
-        return app.close_without_saving();
+        return if now.is_empty() {
+            app.close()
+        } else {
+            app.close_without_saving()
+        };
     }
     for key in [VK_I, VK_H, VK_O, VK_N, VK_N] {
         app.press(key);
@@ -223,11 +231,17 @@ fn a_word_composed_in_japanese() {
     let warning = app.by_id("editor.warning");
     assert!(warning.name().contains('に'), "{}", warning.name());
     wait_written(&field, "");
-    // A click elsewhere in the middle of a word: it stays, and does not come twice.
-    app.press(VK_IME_OFF);
-    app.write("ok");
-    wait_written(&field, "ok");
-    app.close_without_saving();
+    // A click elsewhere in the middle of a word: what can be saved of it stays, and does not come
+    // twice. Of this one nothing can.
+    app.press(VK_N);
+    app.press(VK_I);
+    wait_written(&field, "に");
+    let on = sheet(&app, WIDTH);
+    click_at(&app, on.at(400.0, 60.0));
+    wait("the input method to have finished", || {
+        objects(&app).is_empty().then_some(())
+    });
+    app.close();
 }
 
 #[test]
