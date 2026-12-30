@@ -66,6 +66,27 @@ pub enum Part {
     All,
 }
 
+/// A composition taken away from the text for a moment.
+struct Lifted {
+    text: String,
+    /// Where it started, and the selection, in the text that had it.
+    from: usize,
+    anchor: usize,
+    head: TextPosition,
+    step: Step,
+}
+
+impl Lifted {
+    /// Where a part of the text beside the composition is without it.
+    fn without(&self, range: Range<usize>) -> Range<usize> {
+        if range.start < self.from + self.text.len() {
+            return range;
+        }
+        let moved = |index: usize| index - self.text.len() + self.step.removed.len();
+        moved(range.start)..moved(range.end)
+    }
+}
+
 /// What the pointer selected when it was pressed, and keeps selected while it is dragged.
 #[derive(Clone, Debug, PartialEq)]
 struct Grab {
@@ -85,12 +106,13 @@ pub struct Typing {
     /// The other end of the selection, which does not move with it.
     anchor: usize,
     head: TextPosition,
-    /// The composition of an input method: it is in the text, but not confirmed yet.
+    /// The composition of an input method: it is in the text, but not confirmed yet. The steps of
+    /// undo know only the text without it: see [`Typing::lift`].
     marked: Option<Range<usize>>,
     /// What the composition has changed until now, to undo it all at once.
     composing: Option<Step>,
-    /// A composition that a command has confirmed, until the input method knows it.
-    unfinished: Option<String>,
+    /// A command has confirmed a composition, and the input method does not know it yet.
+    is_unfinished: bool,
     /// An input method has taken back a part of a word, to write it in another way.
     is_rewriting: bool,
     /// Where the caret would like to be while it goes up and down through shorter lines.
@@ -190,7 +212,7 @@ impl Typing {
             head: at(end),
             marked: None,
             composing: None,
-            unfinished: None,
+            is_unfinished: false,
             is_rewriting: false,
             wanted_x: None,
             grab: None,
@@ -290,12 +312,14 @@ impl Typing {
     /// where it is in the text.
     ///
     /// Gives how many characters were left out because the text is as long as it can be: to be said
-    /// to who is writing.
+    /// to who is writing. Nothing is written while [`Typing::must_finish_input_method`].
     #[must_use = "a part of the text may have been left out"]
     pub fn insert(&mut self, new: &str, range: Option<Range<usize>>) -> usize {
+        if self.is_unfinished {
+            return 0;
+        }
         let clean = plain(new);
         match range {
-            None if self.is_late(&clean) => 0,
             None if clean.is_empty() && self.marked.is_none() => 0,
             Some(range) if clean.is_empty() => {
                 if new.is_empty() {
@@ -308,14 +332,6 @@ impl Typing {
                 self.write(&clean, range)
             }
         }
-    }
-
-    /// Whether this text is a composition that is already in the text: an input method that is told
-    /// to finish says it again.
-    fn is_late(&mut self, new: &str) -> bool {
-        let is_late = self.unfinished.as_deref() == Some(new);
-        self.unfinished = None;
-        is_late
     }
 
     fn write(&mut self, new: &str, range: Option<Range<usize>>) -> usize {
@@ -360,13 +376,17 @@ impl Typing {
     /// Deletes a part of the text for an input method, also away from the caret. A composition
     /// somewhere else goes on.
     fn take_away(&mut self, range: Range<usize>) {
-        let range = self.bounded(range);
+        let mut range = self.bounded(range);
         if range.is_empty() {
             return;
         }
-        let marked = self.marked.as_ref();
+        let marked = self.marked.clone();
         if marked.is_some_and(|marked| range.start < marked.end && marked.start < range.end) {
             self.confirm();
+        }
+        let lifted = self.lift();
+        if let Some(lifted) = &lifted {
+            range = lifted.without(range);
         }
         let step = self.step_at(&range, (self.anchor, self.head.index));
         self.change_text(range.clone(), "");
@@ -379,15 +399,52 @@ impl Typing {
         };
         self.anchor = moved(self.anchor);
         self.head.index = moved(self.head.index);
-        if let Some(marked) = &mut self.marked {
-            *marked = moved(marked.start)..moved(marked.end);
-        }
-        if let Some(composing) = &mut self.composing {
-            composing.at = moved(composing.at);
-            composing.before = (moved(composing.before.0), moved(composing.before.1));
-        }
         self.remember(step, Kind::Typing);
         self.is_rewriting = true;
+        if let Some(mut lifted) = lifted {
+            lifted.step.at = moved(lifted.step.at);
+            lifted.step.before = (self.anchor, self.head.index);
+            self.lay(lifted);
+        }
+    }
+
+    /// Takes the composition away from the text, which is then as if it had never started.
+    fn lift(&mut self) -> Option<Lifted> {
+        let marked = self.marked.take()?;
+        let step = self.composing.take()?;
+        let lifted = Lifted {
+            text: self.text()[marked.clone()].to_owned(),
+            anchor: self.anchor,
+            head: self.head,
+            from: marked.start,
+            step,
+        };
+        self.put_back(marked, &lifted.step.removed);
+        (self.anchor, self.head) = (lifted.step.before.0, at(lifted.step.before.1));
+        Some(lifted)
+    }
+
+    /// Puts it over the text again, where its step says now.
+    fn lay(&mut self, lifted: Lifted) {
+        let start = lifted.step.at;
+        self.put_back(start..start + lifted.step.removed.len(), &lifted.text);
+        let moved = |index: usize| (index + start).saturating_sub(lifted.from);
+        self.anchor = moved(lifted.anchor);
+        self.head = TextPosition {
+            index: moved(lifted.head.index),
+            ..lifted.head
+        };
+        self.marked = Some(start..start + lifted.text.len());
+        self.composing = Some(lifted.step);
+    }
+
+    /// Changes the text to something that it has already been.
+    fn put_back(&mut self, range: Range<usize>, with: &str) {
+        let range = self.bounded(range);
+        self.text.text.replace_range(range, with);
+        self.layout.take();
+        self.wanted_x = None;
+        self.grab = None;
     }
 
     /// The composition of an input method changed. `selected` is inside `new`, in bytes: usually its
@@ -403,11 +460,12 @@ impl Typing {
         selected: Range<usize>,
         range: Option<Range<usize>>,
     ) -> usize {
-        if new.is_empty() && self.marked.is_none() {
+        if self.is_unfinished || new.is_empty() && self.marked.is_none() {
             return 0;
         }
         let range = self.asked_for(range);
-        self.unfinished = None;
+        // It is the input method itself that has gone elsewhere.
+        self.is_unfinished = false;
         let selection = (self.anchor, self.head.index);
         let range = range
             .or_else(|| self.marked.clone())
@@ -456,25 +514,25 @@ impl Typing {
             self.change_text(marked, &clean).0.end
         };
         self.put_caret(end);
-        self.unfinished = Some(clean.clone());
+        self.is_unfinished = true;
         let mut step = self.composing.take()?;
         step.added = clean;
         Some(step)
     }
 
     /// A command has confirmed a composition that the input method still believes to be going on. To
-    /// look at after every command: when it is so, tell the input method to finish, and then call
+    /// look at after every call: when it is so, tell the input method to finish, and then call
     /// [`Typing::input_method_finished`]. The documentation of the crate says how on each system.
     ///
-    /// Until then, if the input method gives again the text it was composing it is not written
-    /// twice, and if it says that its composition is empty nothing is taken away.
+    /// Until then [`Typing::insert`] and [`Typing::compose`] do nothing: whatever the input method
+    /// answers is about something that is already in the text.
     pub fn must_finish_input_method(&self) -> bool {
-        self.unfinished.is_some()
+        self.is_unfinished
     }
 
-    /// The input method has said all it had to say of the composition that is over.
+    /// The input method has finished, and what is written from now on is new.
     pub fn input_method_finished(&mut self) {
-        self.unfinished = None;
+        self.is_unfinished = false;
     }
 
     /// Deletes the selection, or else up to where the motion would bring the caret. At the start of
@@ -560,12 +618,19 @@ impl Typing {
         self.steps.add(step, kind);
     }
 
+    /// A composition has changed something: composing again what was there has not.
+    fn has_composed(&self) -> bool {
+        self.composing
+            .as_ref()
+            .is_some_and(|step| !step.is_nothing())
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.steps.can_undo() || self.composing.is_some()
+        self.steps.can_undo() || self.has_composed()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.steps.can_redo() && self.composing.is_none()
+        self.steps.can_redo() && !self.has_composed()
     }
 
     /// Takes back a word, a deletion, a paste. False when there is nothing left of this writing:
@@ -606,10 +671,7 @@ impl Typing {
             let text = std::mem::take(&mut self.text.text);
             self.text = TextBox { text, ..look };
         }
-        self.text.text.replace_range(range, with);
-        self.layout.take();
-        self.wanted_x = None;
-        self.grab = None;
+        self.put_back(range, with);
         (self.anchor, self.head) = (anchor, at(head));
     }
 

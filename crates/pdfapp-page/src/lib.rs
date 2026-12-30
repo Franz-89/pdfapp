@@ -39,22 +39,25 @@
 //!
 //! ## A command during a composition
 //!
-//! A command that comes while an input method is composing, such as a click elsewhere, makes the
-//! composition a part of the text, and is then done. The input method does not know it yet: after
-//! every command, when [`Typing::must_finish_input_method`] says so, the app tells it, and then calls
-//! [`Typing::input_method_finished`]. What the input method answers meanwhile goes to
-//! [`Typing::insert`] and [`Typing::compose`] like everything it says: the text that it gives again
-//! is not written twice, and an empty composition takes nothing away. An input method that ends its
-//! composition by itself, before the command, needs nothing of this.
+//! **After every call, when [`Typing::must_finish_input_method`] is true: tell the input method to
+//! finish, then call [`Typing::input_method_finished`].** It is true when something that came during
+//! a composition, such as a click elsewhere, has made it a part of the text and the input method does
+//! not know it. All that the input method answers in between is dropped, whatever it is.
 //!
-//! | System | How to tell it | What it answers | When it is over |
-//! |---|---|---|---|
-//! | Mac | `NSTextInputContext.discardMarkedText()` | nothing | at once |
-//! | Windows | `ImmNotifyIME` with `NI_COMPOSITIONSTR` and `CPS_COMPLETE` | `GCS_RESULTSTR`, inside the call: hold no borrow of the window's state | when the call returns |
-//! | GTK | `gtk_im_context_reset()` | nothing, or `commit` with the text, or `preedit-changed` with none, inside the call or a moment later | at the next key pressed, before giving it to the input method |
+//! | System | How to tell it |
+//! |---|---|
+//! | Mac | `NSTextInputContext.discardMarkedText()` |
+//! | Windows | `ImmNotifyIME` with `NI_COMPOSITIONSTR` and `CPS_COMPLETE`. It answers inside the call: hold no borrow of the state of the window |
+//! | GTK | disconnect the signals of the `GtkIMContext`, call `gtk_im_context_reset`, and go on with a new one. It can answer from another process, much later: an answer then has nowhere to go |
 //!
-//! `input_method_finished` is not to be forgotten: until it is called, the same letters typed again
-//! would be taken for the answer, once.
+//! - Before pasting, before a command of a menu that writes, and before the panel with the emoji:
+//!   call [`Typing::confirm`] and then do as above. The text pasted would otherwise take the place of
+//!   the composition.
+//! - `unmarkText` on the Mac is the system itself that confirms: call [`Typing::confirm`] and then only
+//!   [`Typing::input_method_finished`].
+//! - When the focus is lost or another text box is opened: [`Typing::confirm`], and as above. On GTK
+//!   each text box has a `GtkIMContext` of its own, so that a late answer never lands in the next one.
+//! - An input method that ends its composition by itself, before the command, needs nothing of this.
 //!
 //! ```
 //! use pdfapp_page::{Fonts, Motion, TextBox, Typing, WordStop};
