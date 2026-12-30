@@ -9,7 +9,7 @@ use crate::object::{
     Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, TextBox,
 };
 use crate::outline;
-use crate::text::{PlacedGlyph, is_line_end};
+use crate::text::{PlacedGlyph, TextLayout, is_line_end};
 
 /// One thing to draw. They are painted in order, each over the one before. Everything is on the
 /// page, in points, with y going down.
@@ -102,8 +102,11 @@ pub fn draw(object: &Object, fonts: &Fonts) -> Vec<Draw> {
     if object.validate().is_err() || object.opacity == 0.0 {
         return Vec::new();
     }
-    let mut draws = match &object.content {
-        Content::Text(text) => write(text, &object.placement, fonts),
+    let draws = match &object.content {
+        Content::Text(text) => {
+            let layout = fonts.layout(text, object.placement.size.width);
+            write(text, &layout, &object.placement, fonts)
+        }
         Content::Image(image) | Content::Signature(Signature::Image(image)) => {
             let size = object.placement.size;
             let to_page = object.placement.to_page();
@@ -115,22 +118,40 @@ pub fn draw(object: &Object, fonts: &Fonts) -> Vec<Draw> {
         }
         _ => marks(object),
     };
-    if object.opacity < 1.0 {
+    make_transparent(draws, object.opacity)
+}
+
+/// A text already laid out, as [`draw()`] draws its object.
+pub(crate) fn draw_text(
+    text: &TextBox,
+    layout: &TextLayout,
+    placement: &Placement,
+    opacity: f32,
+    fonts: &Fonts,
+) -> Vec<Draw> {
+    if opacity == 0.0 {
+        return Vec::new();
+    }
+    make_transparent(write(text, layout, placement, fonts), opacity)
+}
+
+fn make_transparent(mut draws: Vec<Draw>, object_opacity: f32) -> Vec<Draw> {
+    if object_opacity < 1.0 {
         // The accents of a text can touch their letters.
         let overlaps = draws.len() > 1 || matches!(draws.first(), Some(Draw::Glyphs { .. }));
         if overlaps {
             return vec![Draw::Group {
                 draws,
-                opacity: object.opacity,
+                opacity: object_opacity,
             }];
         }
         for draw in &mut draws {
             match draw {
                 Draw::Fill { paint, .. }
                 | Draw::Stroke { paint, .. }
-                | Draw::Glyphs { paint, .. } => paint.opacity = object.opacity,
+                | Draw::Glyphs { paint, .. } => paint.opacity = object_opacity,
                 Draw::Image { opacity, .. } | Draw::Group { opacity, .. } => {
-                    *opacity = object.opacity;
+                    *opacity = object_opacity;
                 }
             }
         }
@@ -157,15 +178,11 @@ pub(crate) fn marks(object: &Object) -> Vec<Draw> {
     }
 }
 
-fn write(text: &TextBox, placement: &Placement, fonts: &Fonts) -> Vec<Draw> {
-    let layout = fonts.layout(text, placement.size.width);
-    let lines = layout
-        .lines
-        .into_iter()
-        .filter(|line| !line.glyphs.is_empty());
+fn write(text: &TextBox, layout: &TextLayout, placement: &Placement, fonts: &Fonts) -> Vec<Draw> {
+    let lines = layout.lines.iter().filter(|line| !line.glyphs.is_empty());
     lines
         .map(|line| {
-            let mut glyphs = line.glyphs;
+            let mut glyphs = line.glyphs.clone();
             let start = line.text.start;
             for glyph in &mut glyphs {
                 let Range { start: from, end } = glyph.text;

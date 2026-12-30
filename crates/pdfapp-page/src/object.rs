@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::GraphemeCursor;
 
 use crate::edits::{Invalid, MAX_LENGTH, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem};
 use crate::fonts::{Family, FontId, Fonts};
@@ -534,21 +534,33 @@ pub struct Replaced {
 
 impl TextBox {
     /// Puts `with` in place of a part of the text, as typing and pasting do. The text never becomes
-    /// longer than [`MAX_TEXT`]: what is too much is left out, and counted.
+    /// longer than [`MAX_TEXT`]: what is too much is left out, and counted. No character is cut in
+    /// two, also one made of many, such as a flag. When nothing at all fits, what was there stays.
     pub fn replace(&mut self, range: Range<usize>, with: &str) -> Replaced {
+        self.replace_within(range, with, MAX_TEXT)
+    }
+
+    /// The same with another limit for the text, in bytes.
+    pub(crate) fn replace_within(
+        &mut self,
+        range: Range<usize>,
+        with: &str,
+        most: usize,
+    ) -> Replaced {
         let start = self.text.floor_char_boundary(range.start);
         let end = self.text.floor_char_boundary(range.end).max(start);
-        let room = MAX_TEXT.saturating_sub(self.text.len() - (end - start));
+        let room = most.saturating_sub(self.text.len() - (end - start));
         let mut cut = with.floor_char_boundary(room);
         if cut < with.len() {
-            // Not between a letter and its accents, nor in the middle of an end of line.
-            let is_joined = |at: usize| {
-                let next = with[at..].chars().next();
-                next.is_some_and(is_combining_mark)
-                    || with[..at].ends_with('\r') && next == Some('\n')
-            };
-            while cut > 0 && is_joined(cut) {
-                cut = with.floor_char_boundary(cut - 1);
+            let mut cursor = GraphemeCursor::new(cut, with.len(), true);
+            if cursor.is_boundary(with, 0) != Ok(true) {
+                cut = cursor.prev_boundary(with, 0).ok().flatten().unwrap_or(0);
+            }
+            if cut == 0 {
+                return Replaced {
+                    end,
+                    left_out: with.chars().count(),
+                };
             }
         }
         self.text.replace_range(start..end, &with[..cut]);
@@ -639,6 +651,12 @@ impl Object {
             return;
         };
         let height = fonts.layout(text, self.placement.size.width).height;
+        self.fit_height(height);
+    }
+
+    /// The same for a text already laid out, as while it is being written: `height` is that of its
+    /// [`crate::TextLayout`].
+    pub fn fit_height(&mut self, height: f64) {
         let height = height.clamp(MIN_LENGTH, MAX_LENGTH);
         let change = height - self.placement.size.height;
         let down = Matrix::rotation(self.placement.angle).apply(Point::new(0.0, change / 2.0));

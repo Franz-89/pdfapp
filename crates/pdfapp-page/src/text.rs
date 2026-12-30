@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use harfrust::{Buffer, BufferFlags, Direction, GlyphId, ShapeOptions, ShaperFont, shape};
 use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fonts::{Face, FontId, Fonts, SCRIPTS};
 use crate::geometry::Point;
@@ -49,8 +50,25 @@ pub struct Line {
     /// Without the spaces at its end, which can go out of the box.
     pub width: f64,
     pub glyphs: Vec<PlacedGlyph>,
+    /// Where the letters of a composition that the font does not have go: see [`StandIn`]. Empty in
+    /// every text that is not being composed.
+    pub stand_ins: Vec<StandIn>,
     /// The places where the caret can stop, from the start of the line to its end.
     stops: Vec<(usize, f64)>,
+}
+
+/// Letters that an input method is composing and that the fonts do not have, as while writing in
+/// Japanese. They cannot be saved, but whoever writes must see them until they are confirmed: the
+/// app draws them in one go with a font of the system. The room is made here, so that nothing else
+/// is under them and the caret goes on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandIn {
+    /// The part of the text, all on one line.
+    pub text: Range<usize>,
+    /// Where they start, on the baseline.
+    pub at: Point,
+    /// The room there is. If the font of the system needs more, make them narrower.
+    pub width: f64,
 }
 
 /// A place between two characters. Where a line wraps, the end of it and the start of the next one
@@ -80,6 +98,8 @@ struct Cluster {
     alone: i64,
     is_space: bool,
     is_tab: bool,
+    /// Has room for letters that the font does not have.
+    is_stand_in: bool,
 }
 
 struct Glyph {
@@ -119,6 +139,17 @@ impl Fonts {
     /// Divides the text in lines at most this wide. With an infinite width only at the ends of
     /// line in the text.
     pub fn layout(&self, text: &TextBox, width: f64) -> TextLayout {
+        self.layout_composing(text, width, 0..0)
+    }
+
+    /// Like [`Fonts::layout`], with room for the letters that the font does not have in a part of the
+    /// text: see [`StandIn`]. Those are not in [`TextLayout::missing`].
+    pub(crate) fn layout_composing(
+        &self,
+        text: &TextBox,
+        width: f64,
+        composed: Range<usize>,
+    ) -> TextLayout {
         let face = self.face(text.font_id());
         let scale = text.size / face.units_per_em;
         // A hundredth of a unit is far less than anything visible, and forgives the rounding of a
@@ -129,7 +160,10 @@ impl Fonts {
         let mut missing = Missing::default();
         let mut buffer = Some(Buffer::new());
         for paragraph in paragraphs(&text.text) {
-            let shaped = shape_paragraph(face, &text.text, paragraph.clone(), &mut buffer);
+            let mut shaped = shape_paragraph(face, &text.text, paragraph.clone(), &mut buffer);
+            if !composed.is_empty() {
+                shaped.make_room(face, &text.text, &composed);
+            }
             divide(&text.text, paragraph, &shaped, limit, scale, &mut lines);
             missing.add(shaped.missing);
         }
@@ -153,6 +187,9 @@ impl Fonts {
             let origin = Point::new(line.left, line.baseline);
             for glyph in &mut line.glyphs {
                 glyph.at = glyph.at + origin;
+            }
+            for stand_in in &mut line.stand_ins {
+                stand_in.at = stand_in.at + origin;
             }
             for stop in &mut line.stops {
                 stop.1 += line.left;
@@ -263,16 +300,27 @@ fn shape_paragraph(
     };
     let mut run = paragraph.start..paragraph.start;
     let mut run_script = None;
+    let mut refused_until = usize::MAX;
     for (at, c) in text[paragraph.clone()].char_indices() {
         let at = paragraph.start + at;
         let after = at + c.len_utf8();
         let is_refused = is_right_to_left(c) && !is_ignorable(c);
+        // The accent of a letter that is not written is not written either.
+        if refused_until == at && (is_combining_mark(c) || is_ignorable(c)) {
+            if let Some(letter) = shaped.clusters.last_mut() {
+                letter.text.end = after;
+            }
+            refused_until = after;
+            (run, run_script) = (after..after, None);
+            continue;
+        }
         if c.is_control() || is_refused {
             shape_run(face, text, run, run_script, buffer, &mut shaped);
             (run, run_script) = (after..after, None);
             let is_tab = c == '\t';
             if !is_tab {
                 shaped.missing.push(c);
+                refused_until = after;
             }
             shaped.add_special(face, at..after, is_tab);
             continue;
@@ -307,7 +355,57 @@ impl Shaped {
             alone: 0,
             is_space: is_tab,
             is_tab,
+            is_stand_in: false,
         });
+    }
+
+    /// Gives a width to the letters of a composition that have no glyph.
+    fn make_room(&mut self, face: &Face, text: &str, composed: &Range<usize>) {
+        let mut found = HashSet::new();
+        let first = self
+            .clusters
+            .partition_point(|cluster| cluster.text.start < composed.start);
+        let mut clusters = self.clusters[first..].iter_mut().peekable();
+        for (start, whole) in text[composed.clone()].grapheme_indices(true) {
+            let end = composed.start + start + whole.len();
+            // One picture is drawn for an emoji made of many, and one square for a Korean syllable
+            // made of its letters: as wide as the widest of them.
+            let mut room = whole.chars().map(room_of).fold(0.0, f64::max);
+            let is_seen = room > 0.0;
+            while let Some(cluster) = clusters.next_if(|cluster| cluster.text.end <= end) {
+                if !is_seen || !cluster.glyphs.is_empty() {
+                    continue;
+                }
+                cluster.advance = (std::mem::take(&mut room) * face.units_per_em) as i64;
+                cluster.alone = cluster.advance;
+                cluster.is_stand_in = true;
+                found.extend(text[cluster.text.clone()].chars());
+            }
+        }
+        // What is missing elsewhere too is still said.
+        if !found.is_empty() {
+            let outside = [&text[..composed.start], &text[composed.end..]];
+            self.missing
+                .retain(|c| !found.contains(c) || outside.iter().any(|part| part.contains(*c)));
+        }
+    }
+}
+
+/// How wide a letter that the fonts do not have is, more or less, where the size of the font is 1.
+/// Chinese, Japanese and Korean letters are exactly as wide as the font is tall.
+fn room_of(c: char) -> f64 {
+    match c {
+        _ if is_ignorable(c) || is_combining_mark(c) || c.is_control() => 0.0,
+        '\u{1100}'..='\u{115f}'
+        | '\u{2e80}'..='\u{a4cf}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}'
+        | '\u{ff00}'..='\u{ff60}'
+        | '\u{ffe0}'..='\u{ffe6}'
+        | '\u{1f000}'..='\u{1faff}'
+        | '\u{20000}'..='\u{3fffd}' => 1.0,
+        _ => 0.6,
     }
 }
 
@@ -348,6 +446,7 @@ fn shape_run(
             alone: 0,
             is_space: true,
             is_tab: false,
+            is_stand_in: false,
         });
     }
     let metrics = face.font.glyph_metrics();
@@ -398,6 +497,7 @@ fn shape_run(
         shaped.clusters.push(Cluster {
             is_space: characters.chars().all(|c| is_space(c) || is_ignorable(c)),
             is_tab: false,
+            is_stand_in: false,
             text: place,
             glyphs: first_glyph..shaped.glyphs.len(),
             advance,
@@ -442,6 +542,7 @@ fn divide(
         let mut x = 0;
         let mut width = 0;
         let mut glyphs = Vec::new();
+        let mut stand_ins: Vec<StandIn> = Vec::new();
         let mut stops = Vec::with_capacity(of.len() + 1);
         for cluster in &clusters[of.clone()] {
             stops.push((cluster.text.start, x as f64 * scale));
@@ -456,6 +557,21 @@ fn divide(
                     at: Point::new((x + glyph.x) as f64, -glyph.y as f64) * scale,
                     text: cluster.text.start..end,
                 });
+            }
+            if cluster.is_stand_in {
+                let room = cluster.advance as f64 * scale;
+                match stand_ins.last_mut() {
+                    // Together, so that letters that change shape beside each other do.
+                    Some(last) if last.text.end == cluster.text.start => {
+                        last.text.end = cluster.text.end;
+                        last.width += room;
+                    }
+                    _ => stand_ins.push(StandIn {
+                        text: cluster.text.clone(),
+                        at: Point::new(x as f64 * scale, 0.0),
+                        width: room,
+                    }),
+                }
             }
             if !cluster.is_space {
                 width = x + cluster.alone;
@@ -474,6 +590,7 @@ fn divide(
             left: 0.0,
             width: width as f64 * scale,
             glyphs,
+            stand_ins,
             stops,
         });
     };
@@ -546,6 +663,20 @@ impl TextLayout {
             index,
             at_line_end: next.is_some_and(|next| next.text.start == index),
         }
+    }
+
+    /// The place of the text that a double click is about: on the line where the caret would go, the
+    /// character under the point, or the nearest one that is not a space.
+    pub(crate) fn nearest_character(&self, at: Point, text: &str) -> usize {
+        let below = self.lines.partition_point(|line| line.top <= at.y);
+        let line = &self.lines[below.saturating_sub(1)];
+        let after = line.stops.partition_point(|&(_, x)| x <= at.x);
+        if after == 0 || after < line.stops.len() {
+            return line.stops[after.saturating_sub(1)].0;
+        }
+        let words = text[line.text.clone()].trim_end_matches(is_space);
+        let last = words.char_indices().next_back();
+        line.text.start + last.map_or(0, |(start, _)| start)
     }
 
     /// The character under a point of the box, with its accents.

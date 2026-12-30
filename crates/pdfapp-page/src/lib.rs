@@ -11,6 +11,67 @@
 //! PDF points on the page as it is seen, with its rotation and its crop already applied: the origin
 //! is the top left corner, y goes down, angles are in degrees, clockwise.
 //!
+//! # Writing in a text
+//!
+//! While a person writes in a text box, [`Typing`] has the text, the caret, the selection and undo.
+//! The system only gives keys, and its input method:
+//!
+//! | What the system says | What to call |
+//! |---|---|
+//! | letters typed, pasted, dictated or confirmed; Enter | [`Typing::insert`] |
+//! | delete these letters around the caret, or replace them | [`Typing::insert`] with their range |
+//! | the composition of an input method changed, or a dead key was pressed | [`Typing::compose`] |
+//! | the composition stays as it is (`unmarkText`); the focus was lost | [`Typing::confirm`] |
+//! | arrows, Home, End, with Shift or without | [`Typing::go`] |
+//! | Backspace, Delete, also by words | [`Typing::delete`] |
+//! | the pointer pressed, moved, with the number of clicks | [`Typing::press`], [`Typing::drag`] |
+//!
+//! After each, draw again [`Typing::draw`], [`Typing::rects`] of the selection and of
+//! [`Typing::marked`], and [`Typing::caret`]. Letters that the fonts lack are not drawn there: while
+//! they are composed the app draws [`Typing::stand_ins`] with a font of the system, and once they are
+//! confirmed it says [`Typing::missing`]. Characters left out because the text is as long as it can
+//! be are counted by [`Typing::insert`] and [`Typing::compose`]: say it too. The systems count the
+//! places in the text in their own ways: see [`Counted`].
+//!
+//! Words are those of Unicode, so "l'uomo" and "dell'arte" are one word for a double click and for
+//! the movement by words. The text fields of the Mac do the same, tried with Italian as the language
+//! too; those of Windows and GTK were not compared.
+//!
+//! ## A command during a composition
+//!
+//! **After every call, when [`Typing::must_finish_input_method`] is true: tell the input method to
+//! finish, then call [`Typing::input_method_finished`].** It is true when something that came during
+//! a composition, such as a click elsewhere, has made it a part of the text and the input method does
+//! not know it. All that the input method answers in between is dropped, whatever it is.
+//!
+//! | System | How to tell it |
+//! |---|---|
+//! | Mac | `NSTextInputContext.discardMarkedText()` |
+//! | Windows | `ImmNotifyIME` with `NI_COMPOSITIONSTR` and `CPS_COMPLETE`. It answers inside the call: hold no borrow of the state of the window |
+//! | GTK | disconnect the signals of the `GtkIMContext`, call `gtk_im_context_reset`, and go on with a new one. It can answer from another process, much later: an answer then has nowhere to go |
+//!
+//! - Before pasting, before a command of a menu that writes, and before the panel with the emoji:
+//!   call [`Typing::confirm`] and then do as above. The text pasted would otherwise take the place of
+//!   the composition.
+//! - `unmarkText` on the Mac is the system itself that confirms: call [`Typing::confirm`] and then only
+//!   [`Typing::input_method_finished`].
+//! - When the focus is lost or another text box is opened: [`Typing::confirm`], and as above. On GTK
+//!   each text box has a `GtkIMContext` of its own, so that a late answer never lands in the next one.
+//! - An input method that ends its composition by itself, before the command, needs nothing of this.
+//!
+//! ```
+//! use pdfapp_page::{Fonts, Motion, TextBox, Typing, WordStop};
+//!
+//! let fonts = Fonts::new();
+//! let mut typing = Typing::new(TextBox::new("Mario"), 200.0, WordStop::End);
+//! assert_eq!(typing.insert(" Rossi", None), 0);
+//! typing.go(Motion::WordLeft, true, &fonts);
+//! assert_eq!(typing.selected_text(), "Rossi");
+//! assert_eq!(typing.rects(typing.selection(), &fonts).len(), 1);
+//! assert!(typing.undo());
+//! assert_eq!(typing.text(), "Mario");
+//! ```
+//!
 //! # The JSON format
 //!
 //! The list of the objects is also a file that a person can write, with [`EditFile`]:
@@ -93,6 +154,7 @@ mod outline;
 mod pointer;
 mod selection;
 mod text;
+mod typing;
 
 pub use covered::{OffPage, covered, off_page};
 pub use draw::{Blend, Cap, Draw, Join, Paint, draw, drawn_bounds, glyph_to_page};
@@ -110,4 +172,5 @@ pub use pointer::{
     Aligned, Guide, Handle, Hit, Turning, align, handles, hit, keep_on_page, resize, rotate,
 };
 pub use selection::{bounds_of, handles_around, move_objects, resize_objects, rotate_objects};
-pub use text::{Caret, Line, PlacedGlyph, TextLayout, TextPosition};
+pub use text::{Caret, Line, PlacedGlyph, StandIn, TextLayout, TextPosition};
+pub use typing::{Counted, Motion, Part, Typing, WordStop};

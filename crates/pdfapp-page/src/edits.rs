@@ -542,7 +542,7 @@ impl Placement {
 }
 
 impl TextBox {
-    fn validate(&self) -> Result<(), Invalid> {
+    pub(crate) fn validate(&self) -> Result<(), Invalid> {
         at_most("content.text.text", self.text.len(), MAX_TEXT)?;
         between("content.text.size", self.size, MIN_LENGTH, MAX_THICKNESS)?;
         between("content.text.line_spacing", self.line_spacing, 0.1, 100.0)
