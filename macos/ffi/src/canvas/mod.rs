@@ -84,11 +84,41 @@ impl Desk {
         self.0.with(|desk| desk.answer_leaving(answer.into()));
     }
 
+    /// The keys of the editor, in groups, as people write them on a Mac: also without a document.
+    pub fn editor_shortcuts(&self) -> Vec<EditorKeyGroup> {
+        let groups = self.0.with(|desk| desk.editor_shortcuts());
+        let groups = groups.into_iter().map(|group| EditorKeyGroup {
+            title: group.title,
+            rows: group
+                .rows
+                .into_iter()
+                .map(|row| EditorKeyRow {
+                    label: row.label,
+                    keys: row.keys,
+                })
+                .collect(),
+        });
+        groups.collect()
+    }
+
     /// The person was asked something, or a file is being saved, before going on with what they
     /// wanted.
     pub fn is_leaving(&self) -> bool {
         self.0.with(|desk| desk.is_leaving())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EditorKeyGroup {
+    pub title: String,
+    pub rows: Vec<EditorKeyRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EditorKeyRow {
+    pub label: String,
+    /// Each of them does it.
+    pub keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]

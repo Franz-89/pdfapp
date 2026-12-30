@@ -9,6 +9,15 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     private let tools = NSSegmentedControl()
     private let save = NSButton()
     private var groups: [EditorToolGroup] = []
+    /// There is little room: the tools are all under one button, with the picture of the one chosen. Side by side they
+    /// would all be behind the arrows at the end of the bar.
+    var isNarrow = false {
+        didSet {
+            guard isNarrow != oldValue else { return }
+            groups = []
+            refresh()
+        }
+    }
     private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
     /// The keys go back to the pages.
     var onDone: (() -> Void)?
@@ -45,7 +54,8 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     // MARK: The tools
 
     func refresh() {
-        let groups = workspace.canvas.tools()
+        var groups = workspace.canvas.tools()
+        if isNarrow, !groups.isEmpty { groups = [EditorToolGroup(label: text("app.tools"), tools: groups.flatMap(\.tools))] }
         if groups != self.groups { show(groups) }
         save.isEnabled = workspace.desk.canRun()
         for (identifier, command) in [(NSToolbarItem.Identifier.editorUndo, EditorCommand.undo), (.editorRedo, .redo)] {
@@ -70,10 +80,9 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
             tools.setToolTip(group.label.map { $0 } ?? "\(shown.label). \(shown.hint)", forSegment: index)
             tools.setWidth(group.label == nil ? 38 : 48, forSegment: index)
             tools.setSelected(chosen != nil, forSegment: index)
-            if group.label != nil {
-                tools.setMenu(menu(group), forSegment: index)
-                tools.setShowsMenuIndicator(true, forSegment: index)
-            }
+            // Also none, where there was one when the window was narrow.
+            tools.setMenu(group.label == nil ? nil : menu(group), forSegment: index)
+            tools.setShowsMenuIndicator(group.label != nil, forSegment: index)
         }
         if !groups.contains(where: { $0.tools.contains(where: \.isChosen) }) { tools.selectedSegment = -1 }
         if isNew { tools.sizeToFit() }
@@ -153,6 +162,8 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
                 systemSymbolName: isUndo ? "arrow.uturn.backward" : "arrow.uturn.forward", accessibilityDescription: nil)
             item.isBordered = true
             item.autovalidates = false
+            // They are in the menu too, and leave before the tools.
+            item.visibilityPriority = .low
             item.target = self
             item.action = isUndo ? #selector(undo) : #selector(redo)
         default: return nil

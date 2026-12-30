@@ -84,6 +84,12 @@ final class Workspace {
     /// There is a document in the editor, and it is what the window shows.
     var isEditing: Bool { canvas.file() != nil }
 
+    /// After every command, also when nothing on the pages has changed: a command can only ask for something, such as a
+    /// signature. What answers one may cause another.
+    private func tellEditorEvents() {
+        while case let events = canvas.events(), !events.isEmpty { events.forEach { onEditorEvent?($0) } }
+    }
+
     /// After every command, whoever gave it.
     var onTold: (() -> Void)?
 
@@ -103,7 +109,6 @@ final class Workspace {
         drawn = Set(news.drawn.map { PageOfFile(file: $0.file, page: $0.page) })
         let change = Change(news.changes)
         if !change.isEmpty { observers.forEach { $0(change) } }
-        if change.contains(.editor) { canvas.events().forEach { onEditorEvent?($0) } }
         for event in news.events {
             switch event {
             case .skipped(let message): onSkipped?(message)
@@ -115,7 +120,10 @@ final class Workspace {
                 waiting.forEach { $0() }
             }
         }
-        if telling == 1 { onTold?() }
+        if telling == 1 {
+            onTold?()
+            tellEditorEvents()
+        }
         // The one outside may still have to say that the window can close.
         if telling == 1 { lookIfStaying() }
     }

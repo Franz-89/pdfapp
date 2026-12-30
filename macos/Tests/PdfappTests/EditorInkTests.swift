@@ -114,6 +114,106 @@ final class EditorInkTests: EditorTestCase {
         XCTAssertTrue(shown.window !== controller.window || shown.isHidden)
     }
 
+    /// Nothing else happens on the pages, and the sheet has to come at once.
+    func testANewSignatureInThePlaceOfTheOther() throws {
+        try open(try contract())
+        choose(.signature)
+        try sign(on: try sheet().pad)
+        try button(try XCTUnwrap(editor.signingWords()).sign, in: try sheet().view).performClick(nil)
+        settle { self.objects.count == 1 && self.controller.window?.attachedSheet == nil }
+        choose(.signature)
+        let again = try XCTUnwrap(editor.item(command: .newSignature))
+        try button(again.label, in: try XCTUnwrap(controller.window?.contentView)).performClick(nil)
+        XCTAssertNotNil(controller.signing, "at once, and not with the next change")
+        XCTAssertNotNil(controller.window?.attachedSheet)
+        controller.signing?.close()
+    }
+
+    func testEveryWordOfTheSheetCanBeRead() throws {
+        for language in [Language.english, .italian] {
+            let before = Texts.language
+            Texts.language = language
+            defer { Texts.language = before }
+            try useLanguage(language)
+            try open(try contract("\(language).pdf"))
+            choose(.signature)
+            let sheet = try sheet()
+            sheet.view.window?.layoutIfNeeded()
+            XCTAssertEqual(sheet.view.window?.title, editor.signingWords()?.title)
+            for label in descendants(sheet.view, of: Label.self) where !label.isHidden {
+                let needed = label.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: label.bounds.width, height: 10_000))
+                XCTAssertLessThanOrEqual(needed.height, label.bounds.height + 1, "\(language): \(label.stringValue)")
+            }
+            sheet.close()
+            controller.window?.orderOut(nil)
+        }
+    }
+
+    func testClosingWithTheSheetOpen() throws {
+        try open(try contract())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        choose(.signature)
+        let sheet = try sheet()
+        try sign(on: sheet.pad)
+        XCTAssertFalse(controller.windowShouldClose(controller.window!))
+        settle { self.controller.window?.attachedSheet != nil && !sheet.isOn(self.controller.window!) }
+        let question = try XCTUnwrap(controller.window?.attachedSheet?.contentView)
+        try button(text("app.action.cancel"), in: question).performClick(nil)
+        settle { sheet.isOn(self.controller.window!) }
+        XCTAssertFalse(sheet.pad.signing.isEmpty(), "what was drawn is still on the paper")
+        // The window behind waits.
+        controller.goBack(nil)
+        XCTAssertEqual(workspace.stage, .options)
+        let back = NSMenuItem(title: "", action: #selector(MainWindowController.goBack), keyEquivalent: "")
+        XCTAssertFalse(controller.validateMenuItem(back))
+
+        XCTAssertFalse(controller.windowShouldClose(controller.window!))
+        settle { self.controller.window?.attachedSheet != nil && !sheet.isOn(self.controller.window!) }
+        let window = controller.window!
+        try button(text("app.editor.unsaved.discard"), in: try XCTUnwrap(window.attachedSheet?.contentView)).performClick(nil)
+        settle { !window.isVisible }
+        XCTAssertNil(controller.signing)
+    }
+
+    func testADamagedPictureLeavesTheSheet() throws {
+        try open(try contract())
+        choose(.signature)
+        let sheet = try sheet()
+        try sign(on: sheet.pad)
+        let fake = folder.appendingPathComponent("fake.png")
+        try Data("not a picture".utf8).write(to: fake)
+        sheet.use(fake)
+        let toast = try XCTUnwrap(descendants(controller.editor.view, of: ToastView.self).first)
+        settle { !toast.isHidden }
+        XCTAssertTrue(sheet.isOn(controller.window!))
+        XCTAssertFalse(sheet.pad.signing.isEmpty())
+        XCTAssertEqual(objects.count, 0)
+        sheet.use(try image("scan.tiff", .tiff, size: CGSize(width: 300, height: 100)))
+        settle { self.objects.count == 1 }
+        XCTAssertNil(controller.signing)
+    }
+
+    func testTheKeysOfTheEditor() throws {
+        try open(try contract())
+        let window = ShortcutsWindow(workspace.desk.editorShortcuts())
+        window.window?.makeKeyAndOrderFront(nil)
+        window.window?.layoutIfNeeded()
+        let labels = descendants(window.window?.contentView, of: Label.self).map(\.stringValue)
+        XCTAssertGreaterThan(labels.count, 10)
+        XCTAssertEqual(Self.inSight(), [])
+        window.close()
+    }
+
+    func testTheToolsAreInSightInTheNarrowestWindow() throws {
+        try open(try contract(), size: NSSize(width: 720, height: 540))
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        split.splitViewItems[1].isCollapsed = false
+        let tools = try XCTUnwrap(controller.window?.toolbar?.items.first { $0.itemIdentifier == .editorTools })
+        settle { self.controller.window?.titleVisibility == .hidden && tools.isVisible }
+        controller.goBack(nil)
+        settle { self.controller.window?.titleVisibility == .visible }
+    }
+
     func testCancellingLeavesNothing() throws {
         try open(try contract())
         choose(.signature)

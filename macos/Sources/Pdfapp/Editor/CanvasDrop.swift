@@ -22,6 +22,13 @@ extension CanvasView {
             && (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).contains(type.identifier)
     }
 
+    /// Whether there is a picture in the file, by taking a small one out of it.
+    static func canRead(_ url: URL) -> Bool {
+        let small = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 32] as [CFString: Any]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, small as CFDictionary) != nil
+    }
+
     /// The same picture as a PNG, the right way up. Slow with a large one.
     nonisolated static func converted(_ url: URL) -> Data? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),

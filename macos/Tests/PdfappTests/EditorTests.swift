@@ -773,6 +773,7 @@ final class EditorTests: EditorTestCase {
             let before = Texts.language
             Texts.language = language
             defer { Texts.language = before }
+            try useLanguage(language)
             for width in [720.0, 1500] {
                 try open(try contract("\(language)-\(width).pdf"), size: NSSize(width: width, height: 560))
                 let message = text("app.editor.covered")
@@ -801,6 +802,7 @@ final class EditorTests: EditorTestCase {
             let before = Texts.language
             Texts.language = language
             defer { Texts.language = before }
+            try useLanguage(language)
             try open(try contract("\(language).pdf"), size: NSSize(width: 720, height: 540))
             let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
             split.splitViewItems[1].isCollapsed = false

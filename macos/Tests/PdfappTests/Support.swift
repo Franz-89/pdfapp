@@ -43,6 +43,13 @@ class DeskTestCase: XCTestCase {
 
     static func inSight() -> [String] { Unseen.inSight() }
 
+    /// The app from here on speaks this language. Put back the one before.
+    func useLanguage(_ language: Language) throws {
+        let worker = try XCTUnwrap(ProcessInfo.processInfo.environment["PDFAPP_WORKER"])
+        let settings = folder.appendingPathComponent("habits/settings.json").path
+        app = .byHand(worker: worker, settings: settings, language: language, photos: SystemPhotos())
+    }
+
     /// The same, with the threads of the real app.
     func withThreads() throws {
         let worker = try XCTUnwrap(ProcessInfo.processInfo.environment["PDFAPP_WORKER"])

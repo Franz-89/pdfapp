@@ -100,6 +100,7 @@ enum MainMenu {
             item("app.menu.about", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), values: name),
             item("app.menu.licenses", #selector(AppDelegate.showLicenses)),
             item("app.menu.command-line", #selector(AppDelegate.installCommandLine)),
+            item("app.menu.shortcuts", #selector(AppDelegate.showShortcuts)),
             .separator(),
             item("app.menu.services", nil),
             .separator(),
@@ -110,7 +111,7 @@ enum MainMenu {
             item("app.menu.quit", #selector(NSApplication.terminate(_:)), "q", values: name),
         ]
         let services = NSMenu()
-        menu.items[4].submenu = services
+        menu.items[5].submenu = services
         NSApp.servicesMenu = services
         return menu
     }

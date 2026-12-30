@@ -13,6 +13,7 @@ final class SigningSheet: NSViewController {
     private let clearButton = NSButton()
     private let sign = NSButton()
     private let onEnd: () -> Void
+    private var sheet: NSWindow?
 
     private init(_ workspace: Workspace, _ words: SigningWords, onEnd: @escaping () -> Void) {
         self.workspace = workspace
@@ -31,10 +32,26 @@ final class SigningSheet: NSViewController {
         let controller = SigningSheet(workspace, words, onEnd: onEnd)
         let sheet = NSWindow(contentViewController: controller)
         sheet.styleMask = [.titled]
+        // Nobody sees it on a sheet, and a screen reader says it.
+        sheet.title = words.title
+        sheet.isReleasedWhenClosed = false
         sheet.initialFirstResponder = controller.pad
+        controller.sheet = sheet
         window.beginSheet(sheet)
         return controller
     }
+
+    /// Makes room for a question about the document, with what has been drawn still on the paper.
+    func step(aside: Bool, over window: NSWindow) {
+        guard let sheet else { return }
+        if aside {
+            window.endSheet(sheet)
+        } else if window.attachedSheet == nil {
+            window.beginSheet(sheet)
+        }
+    }
+
+    func isOn(_ window: NSWindow) -> Bool { sheet != nil && window.attachedSheet === sheet }
 
     override func loadView() {
         let title = Label(words.title, font: .systemFont(ofSize: 15, weight: .semibold), lines: 1)
@@ -64,13 +81,19 @@ final class SigningSheet: NSViewController {
         cancel.onAction { [weak self] in self?.close() }
 
         let kept = Label(words.kept, font: .caption, color: .secondaryLabelColor)
+        let note = Label(words.note, color: .secondaryLabelColor)
+        // The height of the sheet is decided before the labels know how wide they are, and must have room for every line.
+        for label in [kept, note] {
+            label.followsWidth = false
+            label.preferredMaxLayoutWidth = SigningPad.size.width
+        }
         let keeping = NSStackView.vertical([remember], spacing: 3)
         keeping.addFullWidth(kept)
         let lines = NSStackView(views: [undoButton, clearButton, NSView(), image])
         let ends = NSStackView(views: [NSView(), cancel, sign])
         for line in [lines, ends] { line.spacing = 8 }
         let column = NSStackView.vertical([], spacing: 12)
-        for part in [title, pad, lines, Label(words.note, color: .secondaryLabelColor), keeping, ends] as [NSView] {
+        for part in [title, pad, lines, note, keeping, ends] as [NSView] {
             column.addFullWidth(part)
         }
         column.setCustomSpacing(8, after: pad)
@@ -100,7 +123,7 @@ final class SigningSheet: NSViewController {
     private func chooseImage() {
         guard let window = view.window else { return }
         let picker = NSOpenPanel()
-        picker.allowedContentTypes = [.jpeg, .png, .heic, .heif]
+        picker.allowedContentTypes = [.jpeg, .png, .heic, .heif, .tiff]
         picker.beginSheetModal(for: window) { [weak self] answer in
             if answer == .OK, let url = picker.url { self?.use(url) }
         }
@@ -108,12 +131,19 @@ final class SigningSheet: NSViewController {
 
     func use(_ image: URL) {
         let isKept = remember.state == .on
-        close()
-        workspace.edit { $0.signWithImage(path: image.path, remember: isKept) }
+        // One that cannot be read is told, and the sheet stays with what has been drawn.
+        if CanvasView.canRead(image) { close() }
+        if CanvasView.isOtherImage(image), let bytes = CanvasView.converted(image) {
+            workspace.edit { $0.signWithBytes(bytes: bytes, remember: isKept) }
+        } else {
+            workspace.edit { $0.signWithImage(path: image.path, remember: isKept) }
+        }
     }
 
-    private func close() {
-        guard let sheet = view.window else { return }
+    /// Also when it has stepped aside.
+    func close() {
+        guard let sheet else { return }
+        self.sheet = nil
         sheet.sheetParent?.endSheet(sheet)
         onEnd()
     }
@@ -170,6 +200,7 @@ final class SigningPad: NSView {
     func changed() {
         look = signing.isEmpty() ? nil : painter.painted(signing.look())
         hint.isHidden = !signing.isEmpty()
+        setAccessibilityLabel(signing.isEmpty() ? hint.stringValue : text("app.editor.object.signature"))
         needsDisplay = true
         onChange?()
     }

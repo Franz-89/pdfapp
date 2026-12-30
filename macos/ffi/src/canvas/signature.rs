@@ -106,6 +106,12 @@ impl Canvas {
         self.edit(|editor| editor.sign_with(image, remember));
     }
 
+    /// A PNG, for a picture of a kind that only macOS reads.
+    pub fn sign_with_bytes(&self, bytes: Vec<u8>, remember: bool) {
+        let image = ed::SignatureSource::Bytes(bytes);
+        self.edit(|editor| editor.sign_with(image, remember));
+    }
+
     /// `None` when there is none yet.
     pub fn signature(&self) -> Option<EditorSignature> {
         let found = self.read(|editor| {
