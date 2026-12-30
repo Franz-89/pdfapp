@@ -315,10 +315,13 @@ fn a_destination_on_a_network_that_is_gone() {
     };
     app.press_with(&[VK_CONTROL], VK_O);
     opening("the files");
-    // Asked for at once, while Windows still puts the first one away. And only one of them.
-    app.press_with(&[VK_CONTROL], VK_O);
-    app.press_with(&[VK_CONTROL], VK_O);
-    opening("the files again");
+    // Asked for at once, while Windows still puts the last one away. And only one of them. More
+    // than once: a dialog that nobody can see, with the app waiting for it, comes only sometimes.
+    for _ in 0..5 {
+        app.press_with(&[VK_CONTROL], VK_O);
+        app.press_with(&[VK_CONTROL], VK_O);
+        opening("the files again");
+    }
     app.use_it("tool.rotate");
     app.wait_name("destination.choose", "Save in: results");
     app.use_it("destination.choose");

@@ -24,7 +24,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
-use super::inbox::Inbox;
+use super::inbox::{Inbox, Question};
 use crate::ui::Event;
 
 /// A window, for a thread that only gives it back to Windows.
@@ -79,27 +79,30 @@ fn ask(
     inbox: Arc<Inbox>,
     question: impl FnOnce(HWND) -> Result<Event> + Send + 'static,
 ) {
-    let Some(first) = inbox.begin_asking(Box::new(question)) else {
-        return;
-    };
-    let owner = Owner(owner);
+    if let Some(question) = inbox.begin_asking(Box::new(question)) {
+        show(Owner(owner), inbox, question);
+    }
+}
+
+/// On a thread of its own, also when it comes after another: Windows can leave the second dialog of
+/// a thread unseen, with the window that waits for it.
+fn show(owner: Owner, inbox: Arc<Inbox>, question: Question) {
     std::thread::spawn(move || {
         let owner = owner;
-        // SAFETY: COM is closed on the same thread, after the dialogs have gone.
+        // SAFETY: COM is closed on the same thread, after the dialog has gone.
         unsafe {
             let is_ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-            let mut next = Some(first);
-            while let Some(question) = next {
-                // When the person gives up there is an error, which is not one. The answer does not
-                // wait for the rest, which can take seconds on a slow computer.
-                if let Ok(event) = question(owner.0) {
-                    inbox.send(event);
-                }
-                next = inbox.next_question();
+            // When the person gives up there is an error, which is not one. The answer does not
+            // wait for the rest, which can take seconds on a slow computer.
+            if let Ok(event) = question(owner.0) {
+                inbox.send(event);
             }
             if is_ready {
                 CoUninitialize();
             }
+        }
+        if let Some(next) = inbox.next_question() {
+            show(owner, inbox, next);
         }
     });
 }
