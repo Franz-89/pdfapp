@@ -655,9 +655,7 @@ impl App for Home {
             Event::PasswordEdited(id, secret) => self.password_typed(id.as_str(), secret),
             Event::Submitted(id) => self.submitted(id.as_str()),
             Event::Stepped(id, is_more) => self.stepped(id.as_str(), is_more),
-            Event::Picked(id, index) => {
-                self.property_chosen(&format!("{}.{index}", id.as_str()));
-            }
+            Event::Picked(..) => {}
             Event::Chosen(grid, keys) if grid.as_str() == PAGES => self.pages_chosen(keys),
             Event::Chosen(grid, keys) if grid.as_str() == SHEETS => self.sheet_chosen(&keys),
             Event::Chosen(_, keys) => self.selected = Rc::new(keys),

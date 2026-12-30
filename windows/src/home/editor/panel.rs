@@ -165,13 +165,15 @@ impl Home {
                 rows.push(Node::check_box(&*id, &field.label, *is_on == Some(true)));
             }
             Control::Choices(choices) => {
-                let selected = choices.iter().position(|choice| choice.is_chosen);
-                let names = choices.iter().map(|choice| choice.label.clone());
-                let mut combo = Node::combo(&*id, &field.label, names.collect(), selected);
-                if selected.is_none() {
-                    combo = combo.help(&panel.mixed);
-                }
-                rows.extend([label, combo]);
+                let chosen = choices.iter().find(|choice| choice.is_chosen);
+                let chosen = chosen.map_or(&panel.mixed, |choice| &choice.label);
+                let name = format!("{}: {chosen}", field.label);
+                let button = Node::button(&*id, name, ButtonKind::Secondary)
+                    .written(chosen)
+                    .opens_menu()
+                    .width(Length::Fill)
+                    .shy();
+                rows.extend([label, button]);
             }
             Control::Number(number) => {
                 rows.extend([label, self.number_view(&id, panel, field, number)]);
@@ -277,7 +279,7 @@ impl Home {
         }
     }
 
-    fn change(&mut self, change: Change) {
+    pub(in crate::home) fn change(&mut self, change: Change) {
         self.editing.typed = None;
         self.edit(|editor| editor.change(change));
     }
@@ -322,6 +324,7 @@ impl Home {
             return false;
         };
         match what {
+            "" if self.choices_menu(id, property) => {}
             // Bold, italic and where the lines start.
             _ if what.is_empty() || what.parse::<usize>().is_ok() => {
                 self.property_chosen(id);
@@ -374,6 +377,32 @@ impl Home {
             let words = self.number_of(property).map(|number| number.words);
             self.tasks.extend(words.map(Task::Say));
         }
+    }
+
+    /// Those of a property that has a few, when a button shows the one in use.
+    fn choices_menu(&mut self, id: &str, property: Property) -> bool {
+        let control = self.field_of(property).map(|field| field.control);
+        let Some(Control::Choices(choices)) = control else {
+            return false;
+        };
+        self.menu.clear();
+        let items = choices.into_iter().map(|choice| {
+            let Choice {
+                label,
+                is_chosen,
+                change,
+            } = choice;
+            self.item(
+                MenuAction::Change(change),
+                label,
+                None,
+                true,
+                Some(is_chosen),
+            )
+        });
+        let items: Vec<MenuItem> = items.collect();
+        self.tasks.push(Task::Menu(items, under_any(id)));
+        true
     }
 
     fn usual_menu(&mut self, id: &str, property: Property) {
