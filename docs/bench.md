@@ -45,6 +45,8 @@ other heavy programs first.
 - **Merge** and **compress:** from submitting the job to a new engine until it finishes, which
   includes starting the workers and writing the result on disk. Compress uses the recommended
   level. Merge copies the pages as they are, without recompressing.
+- **Write 20 objects on each page:** the tool `edit` on the 100 page text document, 2,000 objects in
+  all: texts, shapes, transparent ones and highlights. From submitting the job, as above.
 - **Start to usable window:** measured by each app itself, not by `cargo xtask bench`: started
   with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits.
 
@@ -64,6 +66,12 @@ and a virtual machine (load average 3.6 to 7.4).
 | Merge 10 PDFs, 109 MB in total | 50 ms and 41 ms | 35–136 ms | under 1 s | met |
 | Compress 100 scanned pages at 300 dpi | 639 ms and 644 ms | 628–650 ms | under 5 s | met |
 | Start to usable window of the Mac app | about 190 ms | | under 300 ms | met, except the first launch |
+
+Added on 2026-12-30, with the same command and other builds going on (load average about 13):
+
+| Action | Median | Range | Target | |
+|---|---|---|---|---|
+| Write 20 objects on each of 100 pages of text, a photo on one in five | 67 ms | 66–69 ms | under 1 s | met |
 
 The Mac app opens in about 190 ms (median of 20 launches). The first launch after a build takes
 500 to 780 ms and misses the target.

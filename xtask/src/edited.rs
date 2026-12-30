@@ -14,6 +14,9 @@ use pdfapp_page::{
     ShapeKind, Stroke, TextBox, draw, drawn_bounds,
 };
 
+/// The longest side of the pictures of Poppler, in pixels.
+const DRAWN: u32 = 800;
+
 const FILL: Color = Color(200, 30, 60);
 
 /// Something of every kind on a page of this size, in the middle of what may be there: a filled
@@ -140,6 +143,15 @@ pub fn difference(
     (!is_there && !is_covered).then(|| format!("has {r}, {g}, {b} in the middle of the box added"))
 }
 
+/// Whether a picture shows the page that we see: programs do not agree on which part of it is
+/// shown when its crop box makes no sense.
+pub fn is_of(picture: &Bitmap, size: PageSize) -> bool {
+    let (width, height) = (picture.width as f32, picture.height as f32);
+    let expected = height * size.width / size.height;
+    // The other side is rounded to a pixel.
+    width.max(height) == DRAWN as f32 && (width - expected).abs() <= 1.0 + expected * 0.02
+}
+
 /// Whether the other program is installed: `pdftoppm`, of Poppler.
 pub fn has_poppler() -> bool {
     static THERE: LazyLock<bool> = LazyLock::new(|| {
@@ -157,9 +169,17 @@ pub fn by_poppler(
     password: Option<&str>,
     limit: Duration,
 ) -> Option<Bitmap> {
-    let number = (page + 1).to_string();
+    let (number, longest) = ((page + 1).to_string(), DRAWN.to_string());
     let mut command = Command::new("pdftoppm");
-    command.args(["-cropbox", "-scale-to", "800", "-f", &number, "-l", &number]);
+    command.args([
+        "-cropbox",
+        "-scale-to",
+        &longest,
+        "-f",
+        &number,
+        "-l",
+        &number,
+    ]);
     if let Some(password) = password {
         command.args(["-upw", password]);
     }

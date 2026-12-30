@@ -590,6 +590,7 @@ impl<'a> Subject<'a> {
                     let draw = |file| edited::by_poppler(file, *page, password, this.shared.limit);
                     if edited::has_poppler()
                         && let Some(before) = draw(&this.path)
+                        && edited::is_of(&before, *size)
                     {
                         let after = draw(output).ok_or("Poppler cannot draw the result")?;
                         pictures.push(("Poppler", before, after));
