@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_desk::editor::{Mark, SheetState};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::measure::{milliseconds, told};
 use super::painter::Times;
@@ -204,7 +204,9 @@ impl Shell {
             }
             Stage::Dragging(start) if start.elapsed() < DRAGGING => {
                 let turn = start.elapsed().as_secs_f32() * 4.0;
-                if let Some(middle) = self.view().board_place().map(|place| place.center()) {
+                // Out of the condition, or the view would still be read while it changes.
+                let place = self.view().board_place();
+                if let Some(middle) = place.map(|place| place.center()) {
                     let at = point(middle.x + turn.cos() * 160.0, middle.y + turn.sin() * 160.0);
                     self.change(|view| view.pointer_moved(at, NONE));
                 }
@@ -243,8 +245,8 @@ impl Shell {
         self.with_board(|measured| measured.stage = next);
         if let Stage::Done = next {
             self.with_board(MeasuredBoard::report);
-            // SAFETY: a message to a window of ours.
-            let _ = unsafe { PostMessageW(Some(self.window()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            // Without asking about what is on the pages.
+            self.leave();
         }
         self.redraw();
         true
@@ -283,7 +285,8 @@ impl Shell {
     /// Larger, and the other times as before.
     fn zoom_board(&self, number: usize) -> Stage {
         let start = Instant::now();
-        if let Some(place) = self.view().board_place() {
+        let place = self.view().board_place();
+        if let Some(place) = place {
             let factor = if number.is_multiple_of(2) {
                 1.6
             } else {

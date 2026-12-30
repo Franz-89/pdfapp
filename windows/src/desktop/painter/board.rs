@@ -85,6 +85,10 @@ fn covered(bounds: pdfapp_page::Rect, to_window: Matrix) -> Rect {
 impl Canvas<'_> {
     /// All of the board, or what is in the part of the window being drawn.
     pub(super) fn board(&mut self, place: Rect) -> Result<()> {
+        self.inside(place, |canvas| canvas.draw_board(place))
+    }
+
+    fn draw_board(&mut self, place: Rect) -> Result<()> {
         let palette = *self.palette;
         self.fill(place, 0.0, palette.board);
         let view = self.scene.view;

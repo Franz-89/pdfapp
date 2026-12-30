@@ -46,6 +46,7 @@ impl Shell {
             return;
         }
         for part in parts {
+            self.parts_wanted.borrow_mut().push(part);
             let place = part.outward(self.scale());
             let pixels = |v: f32| (v * self.scale()).round() as i32;
             let place = RECT {

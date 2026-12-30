@@ -54,10 +54,25 @@ impl Shell {
         }
     }
 
-    /// What must be drawn, in the units of the window. Empty when it is all of it, or so many
-    /// pieces that it is quicker to draw all.
+    /// What must be drawn, in the units of the window: what we have asked for, and what Windows needs
+    /// again. Empty when it is all of it, or so many pieces that it is quicker to draw all.
     fn parts_to_draw(&self) -> Vec<Rect> {
         const MANY: usize = 8;
+        // Also what is out of the screen now, which Windows leaves out.
+        let mut ours = self.parts_wanted.take();
+        if self.wants_all.replace(false) {
+            ours.clear();
+            self.read_update_region();
+            return ours;
+        }
+        ours.extend(self.read_update_region());
+        if ours.len() > MANY {
+            ours.clear();
+        }
+        ours
+    }
+
+    fn read_update_region(&self) -> Vec<Rect> {
         let mut list: Vec<RECT> = Vec::new();
         // SAFETY: calls about a region made here, with room for what is read. The data are aligned as
         // the numbers of 32 bits that they are.
@@ -74,9 +89,6 @@ impl Shell {
                 }
             }
             let _ = DeleteObject(region.into());
-        }
-        if list.len() > MANY {
-            return Vec::new();
         }
         let scale = self.scale();
         let units = |v: i32| v as f32 / scale;
