@@ -12,16 +12,20 @@ use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ScreenToClient};
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::{
+    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
+    POINTER_FEEDBACK_NONE, POINTER_TYPE_INFO,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Pointer::{
-    InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
-    POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO,
-    POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
+    InitializeTouchInjection, InjectSyntheticPointerInput, InjectTouchInput, POINTER_FLAG_DOWN,
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+    POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-    SetCursorPos, SetWindowPos, WA_ACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE,
+    GetSystemMetrics, PEN_MASK_PRESSURE, PT_PEN, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW, SetCursorPos, SetWindowPos, WA_ACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_MOUSEMOVE,
 };
 
 use crate::found::Found;
@@ -280,16 +284,19 @@ fn what_is_seen_is_what_is_saved() {
                 app.by_id("property.fill.8").select();
             }
         }
-        // A text and an image are the same too.
+        // An image and a text are the same too. The text is the last, for the mistake of one thing that
+        // is elsewhere: it is small and faint, and it is noticed all the same.
+        let image = folder.add("logo.png", &photo(90, 60));
+        let at = sheet(&app, width).at(width * 0.75, height * 0.75);
+        assert!(drop_files(&[image], at, || {}));
+        wait_objects(&app, 6);
         app.use_it("editor.tool.text");
         click_at(&app, sheet(&app, width).at(width * 0.1, height * 0.44));
         app.write("Così è: AV To 12,50 €");
         app.press(VK_ESCAPE);
-        wait_objects(&app, 6);
-        let image = folder.add("logo.png", &photo(90, 60));
-        let at = sheet(&app, width).at(width * 0.75, height * 0.75);
-        assert!(drop_files(&[image], at, || {}));
         wait_objects(&app, 7);
+        app.by_id("property.opacity").set_value("40");
+        app.press_enter_in("property.opacity");
         app.press(VK_ESCAPE);
         let saved = save(&app, &folder);
         check_saved(&app, &saved, &format!("shapes-{rotation}"));
@@ -809,6 +816,111 @@ fn the_menu_of_the_window_opens_at_once() {
         app.window_of_class("#32768").is_none().then_some(())
     });
     app.close();
+}
+
+/// A pen that is not there.
+pub struct Pen(HSYNTHETICPOINTERDEVICE);
+
+impl Pen {
+    pub fn new() -> Pen {
+        let device = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) };
+        Pen(device.expect("a pen made by Windows"))
+    }
+
+    fn tell(&self, at: (i32, i32), flags: POINTER_FLAGS, pressure: u32) {
+        let mut info = POINTER_TYPE_INFO {
+            r#type: PT_PEN,
+            ..Default::default()
+        };
+        info.Anonymous.penInfo = POINTER_PEN_INFO {
+            pointerInfo: POINTER_INFO {
+                pointerType: PT_PEN,
+                pointerFlags: flags,
+                ptPixelLocation: POINT { x: at.0, y: at.1 },
+                ..Default::default()
+            },
+            penMask: PEN_MASK_PRESSURE,
+            pressure,
+            ..Default::default()
+        };
+        unsafe { InjectSyntheticPointerInput(self.0, &[info]) }.expect("the pen is taken");
+    }
+
+    /// From one point to the other in a straight line. `meanwhile` is called in the middle of it.
+    pub fn draw(&self, from: (i32, i32), to: (i32, i32), meanwhile: impl FnOnce()) {
+        const STEPS: i32 = 60;
+        let touching = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        let at = |step: i32| {
+            let part = |a: i32, b: i32| a + (b - a) * step / STEPS;
+            (part(from.0, to.0), part(from.1, to.1))
+        };
+        self.tell(from, touching | POINTER_FLAG_DOWN, 300);
+        let mut meanwhile = Some(meanwhile);
+        for step in 1..=STEPS {
+            self.tell(at(step), touching | POINTER_FLAG_UPDATE, 300);
+            if step == STEPS / 2
+                && let Some(meanwhile) = meanwhile.take()
+            {
+                meanwhile();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        self.tell(to, POINTER_FLAG_INRANGE | POINTER_FLAG_UP, 0);
+    }
+}
+
+impl Drop for Pen {
+    fn drop(&mut self) {
+        unsafe { DestroySyntheticPointerDevice(self.0) };
+    }
+}
+
+/// Windows tells the window of the mouse also while a pen touches it.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_mouse_on_the_page_does_not_touch_what_a_pen_draws() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    let pen = Pen::new();
+    let mouse = on.at(500.0, 40.0);
+    let near = |place: RECT, from: (i32, i32), to: (i32, i32)| {
+        let far = [
+            place.left - from.0,
+            place.top - from.1,
+            place.right - to.0,
+            place.bottom - to.1,
+        ];
+        assert!(
+            far.iter().all(|far| far.abs() <= 4),
+            "{place:?}, and not from {from:?} to {to:?}"
+        );
+    };
+    let whats: [(&str, &dyn Fn()); 3] = [
+        ("still", &|| {}),
+        ("moved", &|| move_to(mouse.0 + 5, mouse.1 + 9)),
+        ("pressed", &|| drop(HeldButton::press())),
+    ];
+    for (number, (what, meanwhile)) in whats.into_iter().enumerate() {
+        let y = 90.0 + number as f64 * 90.0;
+        let (from, to) = (on.at(80.0, y), on.at(260.0, y + 60.0));
+        choose_shape(&app, Lang::En, "rectangle");
+        app.come_to_front();
+        move_to(mouse.0, mouse.1);
+        pen.draw(from, to, meanwhile);
+        let place = wait_objects(&app, number + 1).remove(number).place();
+        println!("with a mouse that is {what}: {place:?}");
+        near(place, from, to);
+    }
+    // Then the mouse draws again.
+    let (from, to) = (on.at(320.0, 200.0), on.at(420.0, 260.0));
+    choose_shape(&app, Lang::En, "rectangle");
+    drag(&app, from, to);
+    near(wait_objects(&app, 4).remove(3).place(), from, to);
+    app.close_without_saving();
 }
 
 /// The messages of a mouse, of which some are missing: the real one does not lose them when asked.

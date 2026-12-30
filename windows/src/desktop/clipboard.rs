@@ -15,13 +15,13 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, SRCCOPY, SelectObject, StretchDIBits,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Error, HSTRING, Result, w};
 
@@ -30,6 +30,8 @@ use crate::ui::{Copied, Event, Pasted};
 
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
 const IMAGE: u32 = CF_DIB.0 as u32;
+/// The newer form, which can say what is seen through.
+const CLEAR_IMAGE: u32 = CF_DIBV5.0 as u32;
 const FILES: u32 = CF_HDROP.0 as u32;
 
 /// The clipboard is of the whole computer: it is given back at the end.
@@ -106,6 +108,19 @@ fn take(format: u32) -> Option<Vec<u8>> {
 fn has(format: u32) -> bool {
     // SAFETY: only reads.
     unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+
+/// Which of these the other program has put there itself: Windows tells them in that order, and then
+/// those that it can make.
+fn first_of(formats: [u32; 2]) -> Option<u32> {
+    let mut format = 0;
+    loop {
+        // SAFETY: only reads, with the clipboard open.
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 || formats.contains(&format) {
+            return (format != 0).then_some(format);
+        }
+    }
 }
 
 /// A text as the clipboard has it, until its zero.
@@ -214,22 +229,30 @@ impl Shell {
                 self.inbox.send(Event::Pasted(Pasted::Objects(bytes)));
                 return;
             }
+            let files = has(FILES).then(files).unwrap_or_default();
+            if !files.is_empty() {
+                self.inbox.send(Event::Pasted(Pasted::Files(files)));
+                return;
+            }
+            // Some cells of a spreadsheet come as a text and as a picture of it: here one writes.
+            let text = has(TEXT).then(|| take(TEXT)).flatten();
+            let text = text.map(|bytes| text_of(&bytes));
+            if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                self.inbox.send(Event::Pasted(Pasted::Text(text)));
+                return;
+            }
             if let Some(bytes) = has(png()).then(|| take(png())).flatten() {
                 self.inbox.send(Event::Pasted(Pasted::Image(bytes)));
                 return;
             }
-            if let Some(bytes) = has(IMAGE).then(|| take(IMAGE)).flatten() {
+            // Windows makes the one that is not there from the other, and loses what is seen through.
+            if let Some(bytes) = first_of([CLEAR_IMAGE, IMAGE]).and_then(take) {
                 let inbox = self.inbox.clone();
                 std::thread::spawn(move || {
                     // Without a byte it is not an image, and the person is told.
                     let image = png_of(&bytes).unwrap_or_default();
                     inbox.send(Event::Pasted(Pasted::Image(image)));
                 });
-                return;
-            }
-            let files = has(FILES).then(files).unwrap_or_default();
-            if !files.is_empty() {
-                self.inbox.send(Event::Pasted(Pasted::Files(files)));
                 return;
             }
         }
@@ -315,6 +338,8 @@ struct Dib<'a> {
     bits: u16,
     /// Where each colour is in a pixel, when it is said.
     masks: Option<[u32; 3]>,
+    /// The last byte of a pixel says how much it covers.
+    has_alpha: bool,
     /// Blue, green, red and nothing, for the images that have few.
     colors: Vec<[u8; 4]>,
     /// All the rows, and no byte more.
@@ -367,12 +392,26 @@ impl Dib<'_> {
         let colors = table.as_chunks::<4>().0.to_vec();
         start += table.len();
         let row = (width as usize * usize::from(bits)).div_ceil(32) * 4;
-        let pixels = bytes.get(start..)?.get(..row * rows as usize)?;
+        let length = row * rows as usize;
+        // Some programs write the masks once more after a newer header, which has them already.
+        let after = bytes.get(start..)?;
+        let again = masks.map(|masks| masks.map(u32::to_le_bytes));
+        let is_again = size > 40
+            && after.len() >= length + 12
+            && again.is_some_and(|again| after.starts_with(again.as_flattened()));
+        let after = if is_again { &after[12..] } else { after };
+        let pixels = after.get(..length)?;
+        let has_alpha = bits == 32
+            && size >= 56
+            && word(52) == Some(0xFF00_0000)
+            // Many leave it at zero everywhere, and mean an image like the others.
+            && pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0);
         Some(Dib {
             width,
             height,
             bits,
             masks,
+            has_alpha,
             colors,
             pixels,
         })
@@ -456,9 +495,19 @@ fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         pixels
     };
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
+    let row = width as usize * 4;
+    for (line, ours) in pixels.chunks_exact_mut(row).enumerate() {
+        // Theirs begin from below, when the height is not below zero.
+        let line = if dib.height > 0 {
+            height as usize - 1 - line
+        } else {
+            line
+        };
+        let theirs = dib.has_alpha.then(|| &dib.pixels[line * row..][..row]);
+        for (index, pixel) in ours.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            pixel.swap(0, 2);
+            pixel[3] = theirs.map_or(255, |theirs| theirs[index * 4 + 3]);
+        }
     }
     written(width as u32, height as u32, &pixels)
 }
@@ -542,6 +591,53 @@ mod tests {
         let masked = [&whole[..40], masks.as_flattened(), &whole[40..]].concat();
         assert_eq!(read(&png_of(&masked).unwrap())[..4], [0, 0, 255, 255]);
         assert!(png_of(&masked[..masked.len() - 1]).is_none());
+    }
+
+    /// Red on the left, and nothing at all on the right.
+    #[test]
+    fn what_is_seen_through_stays_so() {
+        let of = |height: i32, repeats_masks: bool, right: [u8; 4]| {
+            let mut bytes = vec![0_u8; 124];
+            let mut set = |at: usize, value: u32| {
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            };
+            set(0, 124);
+            set(4, 2);
+            set(8, height as u32);
+            set(12, 1 | 32 << 16);
+            set(16, 3);
+            let masks = [0xFF_0000_u32, 0xFF00, 0xFF];
+            for (index, mask) in masks.into_iter().enumerate() {
+                set(40 + index * 4, mask);
+            }
+            set(52, 0xFF00_0000);
+            if repeats_masks {
+                bytes.extend(masks.map(u32::to_le_bytes).as_flattened());
+            }
+            // The first row in memory is red, and the second blue.
+            for color in [[0, 0, 255, 255], [255, 0, 0, 128]] {
+                bytes.extend(color);
+                bytes.extend(right);
+            }
+            read(&png_of(&bytes).unwrap())
+        };
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 128]);
+        let clear = [0; 4];
+        for repeats in [false, true] {
+            let from_above = of(-2, repeats, clear);
+            assert_eq!(from_above, [red, clear, blue, clear].concat());
+            assert_eq!(of(2, repeats, clear), [blue, clear, red, clear].concat());
+        }
+    }
+
+    #[test]
+    fn an_image_that_says_nothing_of_what_is_seen_through_is_whole() {
+        let mut bytes = with(&[0_u8; 124], 0, 124);
+        for (at, value) in [(4, 1), (8, 1), (12, 1 | 32 << 16), (52, 0xFF00_0000)] {
+            bytes = with(&bytes, at, value);
+        }
+        bytes.extend([1, 2, 3, 0]);
+        assert_eq!(read(&png_of(&bytes).unwrap()), [3, 2, 1, 255]);
     }
 
     /// What another program writes there is not to be believed.

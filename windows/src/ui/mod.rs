@@ -33,4 +33,4 @@ pub use icons::Icon;
 pub use layout::{Drawn, Item, Measure};
 pub use node::{Align, Length, Node, Slot};
 pub use palette::{Color, Palette};
-pub use view::{Change, Key, View};
+pub use view::{Change, Key, Source, View};

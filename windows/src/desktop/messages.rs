@@ -266,6 +266,11 @@ impl Shell {
                 Some(LRESULT(brush.0 as isize))
             }
 
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP
+                if self.is_of_another_pointer() =>
+            {
+                DONE
+            }
             WM_MOUSEMOVE => {
                 self.look_at_movement(wparam);
                 let mut leave = TRACKMOUSEEVENT {
@@ -342,9 +347,7 @@ impl Shell {
             WM_CAPTURECHANGED => {
                 self.look_at_button();
                 self.press_ends();
-                self.change(|view| {
-                    view.pointer_cancelled();
-                });
+                self.change(View::mouse_is_taken);
                 DONE
             }
             WM_MOUSEWHEEL => {

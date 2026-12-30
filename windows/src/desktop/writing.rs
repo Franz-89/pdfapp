@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
 };
 
+use super::keyboard::times;
 use super::{Shell, TIMER_CARET, TIMER_FOLLOW, automation};
 use crate::ui::board::from_page;
 use crate::ui::{Event, Id, Rect, Typed, rect};
@@ -75,6 +76,8 @@ impl Shell {
         match message {
             WM_CHAR => {
                 if let Some(letters) = self.whole_letter(wparam.0 as u16) {
+                    // While the window is busy Windows makes one message of many.
+                    let letters = letters.repeat(times(lparam));
                     self.type_on_board(Typed::Letters(letters));
                 }
             }
