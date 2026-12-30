@@ -1550,3 +1550,22 @@ fn a_new_signature_is_asked_for_at_once() {
     window.click_page_at(450.0, 80.0);
     assert_eq!(window.objects().len(), 2);
 }
+
+/// Also just above the height from which on nothing scrolls.
+#[test]
+fn where_one_signs_fits_at_every_height() {
+    for lang in [Lang::En, Lang::It] {
+        for text_scale in [1.0, 1.25] {
+            for height in (540..=860).step_by(10) {
+                let size = size(LEAST_WINDOW.width, height as f32);
+                let mut window = Window::sized(&["a.pdf"], size, text_scale, lang);
+                window.press("tool.edit");
+                window.press("editor.tool.signature");
+                let what = format!("signing in {height} at {text_scale}");
+                check_places(&window, &what);
+                let dialog = window.view.item(&"dialog".into()).unwrap().rect;
+                assert!(dialog.height <= height as f32 - 16.0, "{what}: {dialog:?}");
+            }
+        }
+    }
+}
