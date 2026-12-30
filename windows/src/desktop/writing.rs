@@ -355,3 +355,29 @@ impl Shell {
         let _ = unsafe { InvalidateRect(Some(self.window()), Some(&place), false) };
     }
 }
+
+#[cfg(debug_assertions)]
+impl Shell {
+    /// Whether the input method is there and has opened.
+    pub(super) fn use_japanese(&self) -> bool {
+        use windows::Win32::UI::Input::Ime::{
+            IME_CMODE_FULLSHAPE, IME_CMODE_NATIVE, IME_CMODE_ROMAN, IME_SMODE_PHRASEPREDICT,
+            ImmIsIME, ImmSetConversionStatus, ImmSetOpenStatus,
+        };
+        use windows::Win32::UI::Input::KeyboardAndMouse::{KLF_ACTIVATE, LoadKeyboardLayoutW};
+        // SAFETY: about the keyboard of this thread and the input of our window.
+        let layout = unsafe { LoadKeyboardLayoutW(windows::core::w!("00000411"), KLF_ACTIVATE) };
+        // SAFETY: as above.
+        let is_there = layout.is_ok_and(|layout| unsafe { ImmIsIME(layout) }.as_bool());
+        let has_opened = self.with_input(|input| {
+            // SAFETY: as above.
+            unsafe {
+                let has_opened = ImmSetOpenStatus(input, true).as_bool();
+                let how = IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE | IME_CMODE_ROMAN;
+                let _ = ImmSetConversionStatus(input, how, IME_SMODE_PHRASEPREDICT);
+                has_opened
+            }
+        });
+        is_there && has_opened == Some(true)
+    }
+}

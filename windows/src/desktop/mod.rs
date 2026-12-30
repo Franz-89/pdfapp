@@ -87,6 +87,11 @@ const WM_USE_WAITING: u32 = WM_APP;
 #[cfg(debug_assertions)]
 const WM_LOSE_DEVICE: u32 = WM_APP + 1;
 
+/// Sent by the tests to a debug build: the Japanese input method, open, as when a person chooses it in
+/// the task bar. From another program it stays closed.
+#[cfg(debug_assertions)]
+const WM_USE_JAPANESE: u32 = WM_APP + 6;
+
 /// The background has something to say, or there is something in the inbox.
 const WM_WAKE: u32 = WM_APP + 2;
 /// Does what is in `Shell::pending`.
