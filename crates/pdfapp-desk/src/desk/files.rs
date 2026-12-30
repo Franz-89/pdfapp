@@ -9,7 +9,6 @@ use std::time::Duration;
 use pdfapp_core::{Accepts, ToolSpec};
 
 use super::{Desk, Stage};
-use crate::catalogue::is_known;
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item};
 use crate::pages::{PageChooser, PageId, move_together, shifted};
@@ -45,12 +44,6 @@ enum Place {
     BeforePage(PageId),
 }
 
-impl Item {
-    pub(super) fn path_is_taken_by(&self, tool: &ToolSpec) -> bool {
-        tool.accepts.path(&self.path)
-    }
-}
-
 /// The pages on screen have their own undo: it never reaches the files under them.
 enum Undoes {
     Pages,
@@ -70,9 +63,9 @@ impl Desk {
         match self.tool {
             // Among the pages of a document there can be images too.
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
-                tool.accepts.path(path)
+                self.kinds().are_taken_by(tool, path)
             }
-            _ => is_known(path),
+            _ => self.kinds().have(path),
         }
     }
 
@@ -85,14 +78,16 @@ impl Desk {
                 .iter()
                 .any(|kind| extension.eq_ignore_ascii_case(kind))
         };
-        let may_be_a_folder = |path: &PathBuf| !is_known(path) && !is_other(path);
+        let kinds = self.kinds();
+        let may_be_a_folder = |path: &PathBuf| !kinds.have(path) && !is_other(path);
         self.can_add_files()
             && paths
                 .iter()
                 .any(|path| self.can_add(path) || may_be_a_folder(path))
     }
 
-    /// The kinds of file to offer in a dialog for adding files.
+    /// The kinds of file to offer in a dialog for adding files. With a
+    /// [`PhotoConverter`](crate::PhotoConverter) its photos are among the images.
     pub fn accepted_kinds(&self) -> Accepts {
         match self.tool {
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
@@ -275,7 +270,8 @@ impl Desk {
         self.leave_results();
         let before = std::mem::take(&mut self.files);
         self.start_afresh(&before);
-        let is_taken = |tool: &ToolSpec| paths.iter().any(|path| tool.accepts.path(path));
+        let kinds = self.kinds();
+        let is_taken = |tool: &ToolSpec| paths.iter().any(|path| kinds.are_taken_by(tool, path));
         if self.tool.is_some_and(is_taken) {
             self.stage = Stage::Options;
         } else {
@@ -459,7 +455,7 @@ impl Desk {
         let Some(mut next) = files else { return };
         // The tool may have been chosen after: it cannot get files it does not take.
         if let Some(tool) = self.tool {
-            next.retain(|id| self.items[id].path_is_taken_by(tool));
+            next.retain(|&id| self.is_taken_by(tool, id));
         }
         let present: HashSet<FileId> = self.files.iter().copied().collect();
         let returned = next.iter().filter(|id| !present.contains(id));

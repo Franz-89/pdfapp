@@ -6,6 +6,8 @@ use pdfapp_core::{Lang, ToolId, ToolSpec, texts, tools};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+use crate::photos::is_photo;
+
 /// A tool in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolView {
@@ -97,9 +99,22 @@ fn rank(name: &str, search: &str) -> u8 {
     }
 }
 
-/// Whether some tool can do something with this file, judging by its name.
-pub(crate) fn is_known(path: &Path) -> bool {
-    tools().iter().any(|tool| tool.accepts.path(path))
+/// Which files can be used, judging by their name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Kinds {
+    /// Also the photos that the engine does not read.
+    pub has_photos: bool,
+}
+
+impl Kinds {
+    pub fn are_taken_by(self, tool: &ToolSpec, path: &Path) -> bool {
+        tool.accepts.path(path) || (self.has_photos && tool.accepts.images && is_photo(path))
+    }
+
+    /// Whether some tool can do something with this file.
+    pub fn have(self, path: &Path) -> bool {
+        tools().iter().any(|tool| self.are_taken_by(tool, path))
+    }
 }
 
 /// Whether the tool answers to what was typed in the search field: every word must be in its
