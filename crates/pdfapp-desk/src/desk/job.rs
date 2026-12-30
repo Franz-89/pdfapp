@@ -11,6 +11,7 @@ use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, Sandbox, ToolId};
 use super::{Desk, Stage, folder_of};
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item, Stamp, State, display_name, guarded};
+use crate::photos::{self, NotConverted};
 use crate::service::{RunningJob, Service};
 use crate::summary::{Summary, culprit};
 
@@ -62,6 +63,7 @@ enum NotStarted {
     /// The person changed their mind.
     Stopped,
     Refused(PdfError),
+    NotConverted(NotConverted),
 }
 
 /// What is needed to start, away from the thread of the interface.
@@ -77,7 +79,7 @@ struct Order {
 impl Order {
     /// Blocks.
     fn start(
-        self,
+        mut self,
         service: &dyn Service,
         on_event: Box<dyn Fn(JobEvent) + Send + Sync>,
     ) -> Result<Started, NotStarted> {
@@ -100,9 +102,15 @@ impl Order {
         if !changed.is_empty() {
             return Err(NotStarted::Changed(changed));
         }
+        let converted = photos::convert(service, &mut self.spec.inputs, &self.is_stopping)
+            .map_err(NotStarted::NotConverted)?;
         if self.is_stopping.load(Ordering::SeqCst) {
             return Err(NotStarted::Stopped);
         }
+        let on_event = match converted {
+            Some(converted) => Box::new(move |event| on_event(converted.tell(event))),
+            None => on_event,
+        };
         let job = guarded(|| service.submit(self.spec, on_event)).map_err(NotStarted::Refused)?;
         Ok(Started(job))
     }
@@ -148,11 +156,15 @@ impl Desk {
             None => self.files.clone(),
         };
         let destination = self.preferences.destination();
-        // The page made from an image is in a temporary folder: next to it is not where the
-        // results go.
+        // The page made from an image and a photo converted are in a temporary folder: next to
+        // them is not where the results go.
+        let has_photos = self.kinds().has_photos;
         let first = self.those(&files).next();
         let beside = first
-            .and_then(|(_, item)| item.origin.as_deref()?.parent())
+            .and_then(|(_, item)| {
+                let photo = (has_photos && photos::is_photo(&item.path)).then_some(&item.path);
+                item.origin.as_ref().or(photo)?.parent()
+            })
             .map(Path::to_owned);
         let first_path = self.those(&files).next().map(|(_, item)| item.path.clone());
         let is_stopping = Arc::new(AtomicBool::new(false));
@@ -250,6 +262,9 @@ impl Desk {
                 self.look_at_destination();
             }
             NotStarted::Refused(error) => self.start_failure = Some(error.message(self.lang)),
+            NotStarted::NotConverted(NotConverted { name, error }) => {
+                self.start_failure = Some(format!("{name}: {}", error.message(self.lang)));
+            }
             NotStarted::Stopped => {}
         }
         self.changed(Changes::STAGE | Changes::OPTIONS);

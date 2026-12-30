@@ -2,7 +2,6 @@
 //! asking for the passwords that are needed.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,11 +11,12 @@ use crate::background::Urgency;
 use crate::changes::{Changes, DeskEvent};
 use crate::item::{FileId, Item, Opened, State, guarded, is_pdf};
 use crate::pages::PageId;
+use crate::scan::Found;
 use crate::service::page_of_image;
 use crate::words::counted;
 
 pub(super) struct ToInsert {
-    paths: Vec<PathBuf>,
+    found: Found,
     /// The place is remembered by the page that follows: other pages may move before these are
     /// ready.
     next: Option<PageId>,
@@ -53,8 +53,8 @@ impl Desk {
     }
 
     /// Puts all the pages of some PDFs and images among those in the grid.
-    pub(super) fn insert_pages(&mut self, paths: Vec<PathBuf>, next: Option<PageId>) {
-        self.to_insert.push_back(ToInsert { paths, next });
+    pub(super) fn insert_pages(&mut self, found: Found, next: Option<PageId>) {
+        self.to_insert.push_back(ToInsert { found, next });
         if self.insertion.is_none() {
             self.insert_next();
         }
@@ -67,14 +67,15 @@ impl Desk {
             return;
         };
         let number = arranged.number;
-        let Some(ToInsert { paths, next }) = self.to_insert.pop_front() else {
+        let Some(ToInsert { found, next }) = self.to_insert.pop_front() else {
             return;
         };
-        let count = paths.len();
-        let mut accepted = paths;
+        let count = found.files.len();
+        let mut accepted = found.files;
         accepted.retain(|path| self.can_add(path));
-        if accepted.len() < count {
-            let message = counted(self.lang, "app.skipped", count - accepted.len());
+        let refused = count - accepted.len() + found.left_out;
+        if refused > 0 {
+            let message = counted(self.lang, "app.skipped", refused);
             self.events.push(DeskEvent::Skipped { message });
         }
         let waiting: VecDeque<FileId> = accepted

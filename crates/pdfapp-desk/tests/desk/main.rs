@@ -8,5 +8,6 @@ mod files;
 mod job;
 mod pages;
 mod passwords;
+mod photos;
 mod random;
 mod undo;

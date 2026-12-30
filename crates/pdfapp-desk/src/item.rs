@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub(crate) use pdfapp_core::Stamp;
 use pdfapp_core::{DocInfo, ErrorCode, InputFile, Lang, PageSize, PdfError, Secret};
 
+use crate::photos;
 use crate::private::PrivateFolder;
 use crate::service::Service;
 use crate::words::{counted, file_size, text};
@@ -168,7 +169,7 @@ impl Opened {
     /// Opens the file to know what it is. Blocks. The stamp is of before: a change during the
     /// reading must be noticed later.
     pub fn new(service: &dyn Service, input: &InputFile, stamp: Option<Stamp>) -> Opened {
-        let found = guarded(|| service.inspect(input));
+        let found = guarded(|| photos::inspect(service, input));
         Opened {
             stamp,
             bytes: stamp.map_or(0, |stamp| stamp.size),

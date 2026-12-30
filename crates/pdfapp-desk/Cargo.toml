@@ -16,6 +16,10 @@ tempfile.workspace = true
 # To search without caring about accents.
 unicode-normalization.workspace = true
 
+# Whether the older Mac app that made a temporary folder is still running.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 pdfapp-testkit.workspace = true
 png.workspace = true

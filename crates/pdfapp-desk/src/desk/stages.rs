@@ -62,10 +62,7 @@ impl Desk {
     pub fn offered_tools(&self) -> Vec<ToolGroup> {
         let offered: Vec<&ToolSpec> = tools()
             .iter()
-            .filter(|tool| {
-                self.those(&self.files)
-                    .all(|(_, item)| tool.accepts.path(&item.path))
-            })
+            .filter(|tool| self.files.iter().all(|&id| self.is_taken_by(tool, id)))
             .filter(|tool| matches(view(self.lang, tool.id), &self.search))
             .collect();
         if self.search.trim().is_empty() {
@@ -83,7 +80,7 @@ impl Desk {
         if self.stage == Stage::Running || is_open {
             return;
         }
-        let is_taken = |id: &FileId| self.items[id].path_is_taken_by(tool.spec());
+        let is_taken = |id: &FileId| self.is_taken_by(tool.spec(), *id);
         if !self.files.is_empty() && !self.files.iter().any(is_taken) {
             let name = view(self.lang, tool).name;
             let message = self.text("app.choose.none", &[name]);
@@ -97,7 +94,7 @@ impl Desk {
         let (kept, left): (Vec<FileId>, Vec<FileId>) = self
             .files
             .iter()
-            .partition(|id| self.items[id].path_is_taken_by(spec));
+            .partition(|&&id| self.is_taken_by(spec, id));
         self.files = kept;
         self.tool = Some(spec);
         self.start_failure = None;

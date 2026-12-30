@@ -1,4 +1,4 @@
-//! The part of `pdfapp-core` that the Mac app uses, as Swift sees it.
+//! What the Mac app uses of `pdfapp-core` and `pdfapp-desk`, as Swift sees it.
 //!
 //! The types here are copies of those of the core, so that the core knows nothing of UniFFI.
 //! Paths cross as text: every path on macOS is valid UTF-8.
@@ -6,11 +6,20 @@
 //! [`Engine::inspect`], [`Engine::render`] and [`SettingsStore::save`] block, so Swift calls them
 //! away from the main thread. Everything else returns at once.
 
+mod desk;
+mod photos;
+mod records;
+mod stay;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use pdfapp_core as core;
 use pdfapp_core::{ErrorCode, texts};
+
+pub use desk::{Desk, DeskApp, Picture, Waker, preview_pixels};
+pub use photos::{PhotoError, PhotoReader};
+pub use records::*;
 
 uniffi::setup_scaffolding!();
 
@@ -383,6 +392,15 @@ pub struct PageSize {
     pub height: f32,
 }
 
+impl From<core::PageSize> for PageSize {
+    fn from(size: core::PageSize) -> PageSize {
+        PageSize {
+            width: size.width,
+            height: size.height,
+        }
+    }
+}
+
 /// 4 bytes per pixel, RGBA, rows from the top without padding.
 #[derive(Clone, uniffi::Record)]
 pub struct Bitmap {
@@ -461,14 +479,7 @@ impl Engine {
             .inspect(&file.into())
             .map_err(thrown(self.lang))?;
         Ok(Document {
-            pages: info
-                .pages
-                .iter()
-                .map(|page| PageSize {
-                    width: page.width,
-                    height: page.height,
-                })
-                .collect(),
+            pages: info.pages.iter().map(|&page| page.into()).collect(),
             encrypted: info.encrypted,
             restricted: info.restricted,
             signed: info.signed,

@@ -332,8 +332,18 @@ mod tests {
         ];
         let summary = summary(ToolId::Protect, &outcomes);
         let (told, more) = summary.told();
-        let files: Vec<&str> = told.iter().map(|problem| problem.file.as_str()).collect();
-        assert_eq!(files, ["2 files", "b.pdf"]);
+        let why = |code: ErrorCode| text(Lang::En, &format!("error.{code}"), &[]);
+        let problem = |file: &str, code| Problem {
+            file: file.to_owned(),
+            message: why(code),
+        };
+        assert_eq!(
+            told,
+            [
+                problem("2 files", ErrorCode::PasswordTooLong),
+                problem("b.pdf", ErrorCode::DamagedPdf)
+            ]
+        );
         assert_eq!(more, None);
     }
 
