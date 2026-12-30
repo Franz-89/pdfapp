@@ -23,7 +23,7 @@ mod text;
 pub mod tools;
 
 pub use cells::CACHED_CELLS;
-pub use inspect::inspect;
+pub use inspect::{boxes_above, inspect};
 pub use render::Renderer;
 pub use run::{Outcome, Produced, RunCx, Tool, run};
 

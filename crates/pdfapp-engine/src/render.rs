@@ -7,7 +7,9 @@ use std::sync::{Mutex, OnceLock};
 use pdfapp_core::{
     Area, Bitmap, ErrorCode, InputFile, PageLayers, PageText, PdfError, Stamp, pages,
 };
-use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
+use pdfium_render::prelude::{
+    PdfBitmapFormat, PdfColor, PdfDocument, PdfRect, PdfRenderConfig, Pdfium,
+};
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
 use crate::images;
@@ -145,6 +147,35 @@ impl Renderer {
         })
     }
 
+    /// Draws an image file upright by itself, with straight alpha where it is transparent. Its
+    /// longest side has at most `max_px` pixels, and never more than its own.
+    pub fn picture(&mut self, input: &InputFile, max_px: u32) -> Result<Bitmap, PdfError> {
+        let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
+        let (wide, high) = images::pixels(input)?;
+        let longest = wide.max(high);
+        let scale = f64::from(max_px.clamp(1, MAX_SIDE).min(longest)) / f64::from(longest);
+        let side = |pixels: u32| (f64::from(pixels) * scale).round().max(1.0) as _;
+        // Not kept: it is drawn once, and takes the place of the document in sight.
+        let document = load_image(input)?;
+        let page = document.pages().get(0).map_err(failed)?;
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(side(wide), side(high))
+            .set_format(PdfBitmapFormat::BGRA)
+            .set_clear_color(PdfColor::new(0, 0, 0, 0));
+        let bitmap = page.render_with_config(&config).map_err(failed)?;
+        let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
+        let rgba = bitmap.as_rgba_bytes();
+        if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+            let detail = "an unexpected pixel format";
+            return Err(PdfError::new(ErrorCode::RenderFailed, detail));
+        }
+        Ok(Bitmap {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     /// Which layers of a page have something, 0-based.
     pub fn page_layers(&mut self, input: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
         self.views.layers(input, page)
@@ -211,6 +242,13 @@ impl Renderer {
     }
 }
 
+fn load_image(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
+    let bytes = to_memory(&images::as_document(input)?).map_err(|error| qpdf_error(&error))?;
+    library()?
+        .load_pdf_from_byte_vec(bytes, None)
+        .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")))
+}
+
 /// Opens a document for drawing. PDFium refuses some protections that are valid, such as one
 /// that encrypts the pictures but not the texts, and says that the password is wrong, or
 /// needed. qpdf then decides: when it opens the document, PDFium gets it without protection,
@@ -218,10 +256,7 @@ impl Renderer {
 pub(crate) fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
     let library = library()?;
     if images::is_image(input) {
-        let bytes = to_memory(&images::as_document(input)?).map_err(|error| qpdf_error(&error))?;
-        return library
-            .load_pdf_from_byte_vec(bytes, None)
-            .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")));
+        return load_image(input);
     }
     let refused = match open::pdfium(library, input) {
         Err(error)

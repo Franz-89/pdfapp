@@ -65,6 +65,14 @@ fn main() {
                 );
             }
             Request::Cancel => {}
+            Request::BoxesAbove { .. } => answer(&Response::Boxes(Vec::new()), &[]),
+            Request::Picture { .. } => answer(
+                &Response::Bitmap {
+                    width: 1,
+                    height: 1,
+                },
+                &[0; 4],
+            ),
             Request::PageLayers { .. } => answer(
                 &Response::Layers(PageLayers {
                     multiply: false,

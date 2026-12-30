@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::APP_NAME;
-use crate::area::{Area, PageLayers, PageText};
+use crate::area::{Area, PageBoxes, PageLayers, PageText};
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
 use crate::protocol::{Request, Response};
@@ -248,6 +248,33 @@ impl Engine {
             Some((Response::Text(text), _)) => Ok(Some(text)),
             None => Ok(None),
             Some(_) => Err(unexpected()),
+        }
+    }
+
+    /// The boxes of the form fields and annotations that hide what is added to the pages: only
+    /// for the pages that have some. Blocks, and reads the whole document once: do not call it
+    /// from the thread that draws.
+    pub fn boxes_above(&self, file: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+        let request = Request::BoxesAbove {
+            input: file.clone(),
+        };
+        match self.query(file, &request)? {
+            (Response::Boxes(boxes), _) => Ok(boxes),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Draws an image file upright, with its longest side of at most `max_px` pixels, and what is
+    /// transparent in it still transparent: straight alpha. A smaller image is not made larger.
+    /// Blocks: do not call it from the thread that draws.
+    pub fn picture(&self, file: &InputFile, max_px: u32) -> Result<Bitmap, PdfError> {
+        let request = Request::Picture {
+            input: file.clone(),
+            max_px,
+        };
+        match self.query(file, &request)? {
+            (Response::Bitmap { width, height }, rgba) => bitmap(width, height, rgba),
+            _ => Err(unexpected()),
         }
     }
 

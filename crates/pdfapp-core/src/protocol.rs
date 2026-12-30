@@ -20,7 +20,7 @@ use pdfapp_page::EditList;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::area::{Area, PageLayers, PageText};
+use crate::area::{Area, PageBoxes, PageLayers, PageText};
 use crate::catalog::ToolId;
 use crate::error::PdfError;
 use crate::job::{DocInfo, InputFile, Secret};
@@ -55,6 +55,18 @@ pub enum Request {
         input: InputFile,
         /// 0-based.
         page: u32,
+    },
+    /// What hides what is added to the pages, for the whole document.
+    BoxesAbove {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+    },
+    /// An image file by itself, with what is transparent in it. Answered with
+    /// [`Response::Bitmap`].
+    Picture {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+        max_px: u32,
     },
     /// Gives up the request being answered, which then ends in [`Response::Cancelled`] if it
     /// is not done yet. It has no answer of its own.
@@ -102,6 +114,7 @@ pub enum Response {
     Text(PageText),
     Cancelled,
     Layers(PageLayers),
+    Boxes(Vec<PageBoxes>),
     /// The body has `width * height * 4` bytes.
     Bitmap {
         width: u32,

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use common::Bench;
 use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PageSize, ToolId, tools};
-use pdfapp_engine::{Renderer, inspect};
+use pdfapp_engine::{Renderer, boxes_above, inspect};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, numbered};
 
 fn size(width: f32, height: f32) -> PageSize {
@@ -443,4 +443,44 @@ fn a_password_that_is_not_needed_is_ignored() {
     assert_eq!(inspect(&input).unwrap_err().code, ErrorCode::WrongPassword);
     let error = Renderer::new().render(&input, 0, 10).unwrap_err();
     assert_eq!(error.code, ErrorCode::WrongPassword);
+}
+
+/// To tell a person that what they add will be hidden, page by page, on the page as it is seen.
+#[test]
+fn the_fields_and_annotations_that_hide_what_is_added_are_told() {
+    let bench = Bench::new();
+    let field = "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 20 60 40] >>";
+    let words = "<< /Type /Annot /Subtype /Highlight /Rect [10 20 60 40] >>";
+    let pdf = PdfBuilder::new()
+        .page(Page::new("a").size(200, 100))
+        .page(
+            Page::new("b")
+                .size(200, 100)
+                .entry(&format!("/Annots [{field} {words}]")),
+        )
+        .page(
+            Page::new("c")
+                .size(200, 100)
+                .rotate(90)
+                .entry(&format!("/Annots [{field}]")),
+        )
+        .build();
+    let found = boxes_above(&bench.file("a.pdf", pdf)).unwrap();
+    let sides: Vec<(u32, Vec<[f64; 4]>)> = found
+        .iter()
+        .map(|page| {
+            let sides = page
+                .boxes
+                .iter()
+                .map(|b| [b.left, b.top, b.right, b.bottom]);
+            (page.page, sides.collect())
+        })
+        .collect();
+    assert_eq!(
+        sides,
+        [
+            (1, vec![[10.0, 60.0, 60.0, 80.0]]),
+            (2, vec![[20.0, 10.0, 40.0, 60.0]])
+        ]
+    );
 }

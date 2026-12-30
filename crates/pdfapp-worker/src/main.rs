@@ -193,6 +193,18 @@ fn answer(
             let layers = renderer.page_layers(input, *page)?;
             Ok((Response::Layers(layers), Vec::new()))
         }
+        Request::BoxesAbove { input } => {
+            let boxes = pdfapp_engine::boxes_above(input)?;
+            Ok((Response::Boxes(boxes), Vec::new()))
+        }
+        Request::Picture { input, max_px } => {
+            let Bitmap {
+                width,
+                height,
+                rgba,
+            } = renderer.picture(input, *max_px)?;
+            Ok((Response::Bitmap { width, height }, rgba))
+        }
         Request::TextLines { input, page } => {
             let text = renderer.text_lines(input, *page)?;
             Ok((Response::Text(text), Vec::new()))
