@@ -120,6 +120,15 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: cargo clippy --workspace ${{ matrix.exclude }} --all-targets --quiet -- -D warnings
 
+      # What our results look like in a program that has nothing to do with ours. One system is
+      # enough, and there the tests fail without it.
+      - name: Poppler
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends poppler-utils
+          echo PDFAPP_POPPLER=required >>"$GITHUB_ENV"
+
       - name: Tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.pdfium.outcome != 'failure' }}
         run: cargo nextest run --workspace ${{ matrix.exclude }} --profile ci

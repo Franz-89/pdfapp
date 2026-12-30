@@ -215,7 +215,7 @@ impl Renderer {
 /// that encrypts the pictures but not the texts, and says that the password is wrong, or
 /// needed. qpdf then decides: when it opens the document, PDFium gets it without protection,
 /// in memory.
-fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
+pub(crate) fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
     let library = library()?;
     if images::is_image(input) {
         let bytes = to_memory(&images::as_document(input)?).map_err(|error| qpdf_error(&error))?;

@@ -75,7 +75,10 @@ impl Field {
                 follow_the_typing(session, key, &field);
                 field.upcast()
             }
-            OptionKind::Text | OptionKind::PageRange { .. } | OptionKind::PageList => {
+            OptionKind::Text
+            | OptionKind::PageRange { .. }
+            | OptionKind::PageList
+            | OptionKind::Edits => {
                 let field = gtk::Entry::builder()
                     .activates_default(true)
                     .placeholder_text(option.placeholder.unwrap_or_default())

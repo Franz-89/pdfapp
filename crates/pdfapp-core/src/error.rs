@@ -78,6 +78,13 @@ error_codes! {
     PageRangeReversed => "page-range-reversed",
     /// A page that the document does not have, or page 0.
     PageOutOfRange => "page-out-of-range",
+    /// The same for an object to add, with its number in the list.
+    ObjectPageOutOfRange => "object-page-out-of-range",
+    /// The content of a page is broken in a way that would hide what is added to it.
+    PageNotEditable => "page-not-editable",
+    /// A text to add has characters that the included fonts do not. They are only in the
+    /// values for the message, which is for the person who wrote them: never in the detail.
+    MissingCharacters => "missing-characters",
 
     // Writing the result.
     DestinationNotFound => "destination-not-found",
@@ -111,7 +118,7 @@ impl fmt::Display for ErrorCode {
 }
 
 /// A failure. People read [`PdfError::message`]; `detail` is for developers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfError {
     pub code: ErrorCode,
     /// Technical explanation in English. It must never contain a password.
@@ -184,6 +191,20 @@ impl PdfError {
     /// What to tell people.
     pub fn message(&self, lang: Lang) -> String {
         texts::error(lang, self)
+    }
+}
+
+/// Like the derived one, without the letters that a person wrote on a page: this ends up in logs.
+impl fmt::Debug for PdfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_struct("PdfError");
+        shown
+            .field("code", &self.code)
+            .field("detail", &self.detail);
+        if self.code != ErrorCode::MissingCharacters {
+            shown.field("args", &self.args);
+        }
+        shown.field("input", &self.input).finish()
     }
 }
 

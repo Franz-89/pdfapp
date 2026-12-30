@@ -6,6 +6,7 @@ mod check;
 mod cli_archive;
 mod corpus;
 mod corpus_test;
+mod edited;
 mod inputs;
 mod licenses;
 mod pdfium;

@@ -20,11 +20,7 @@ pub fn drawn_sizes(pdf: &QPdf) -> Result<HashMap<Id, (f64, f64)>, PdfError> {
     let mut walk = Walk::default();
     for page in document::pages(pdf)? {
         let resources = document::inherited(&page, "/Resources").and_then(document::dict);
-        let unit = page
-            .get("/UserUnit")
-            .and_then(document::number)
-            .filter(|&unit| unit > 0.0)
-            .unwrap_or(1.0);
+        let unit = document::user_unit(&page);
         let operations =
             page_content(&page).and_then(|content| content::operations(&content, MOST_OPERATIONS));
         match operations {

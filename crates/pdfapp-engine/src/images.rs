@@ -14,10 +14,15 @@ use flate2::write::ZlibEncoder;
 use pdfapp_core::{ErrorCode, InputFile, Options, PageSize, PdfError, ToolId};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
 
+use crate::document;
 use crate::open::{self, qpdf_error};
 
 /// Larger images are refused: a few bytes of a hostile file can ask for gigabytes of memory.
 pub(crate) const MAX_PIXELS: u64 = 200_000_000;
+
+/// Larger files are refused before they are read. The pixels allowed above take less, also when they
+/// are not compressed at all.
+const MAX_FILE: u64 = 1 << 30;
 
 /// The resolution of an image that does not tell its own, or tells a silly one.
 const DEFAULT_DPI: f64 = 96.0;
@@ -128,6 +133,14 @@ pub(crate) fn jpeg_with_profile(bytes: &[u8], profile: &[u8]) -> Option<Vec<u8>>
     jpeg::with_profile(bytes, profile)
 }
 
+/// The same JPEG without what it says besides the picture: where and when it was taken, with which
+/// camera, by whom, the small copies, the comments, and all that follows its end. The compressed
+/// pixels are the same bytes, and the color profile stays. The orientation goes too: read it first,
+/// with [`jpeg_info`] or by loading the original.
+pub(crate) fn without_private_data(bytes: &[u8]) -> Result<Vec<u8>, PdfError> {
+    jpeg::without_private_data(bytes).ok_or_else(|| damaged("the JPEG is cut short"))
+}
+
 /// Whether an ICC profile is one for images with so many channels.
 pub(crate) fn profile_fits(profile: &[u8], channels: u8) -> bool {
     let signature: &[u8] = match channels {
@@ -166,7 +179,9 @@ pub(crate) fn as_document(input: &InputFile) -> Result<QPdf, PdfError> {
 /// The size of the page of [`as_document`]. Only the headers are read: unpacking the pixels of
 /// a large PNG takes seconds.
 pub(crate) fn size_as_document(input: &InputFile) -> Result<PageSize, PdfError> {
-    let mut file = BufReader::new(open::file(input)?);
+    let file = open::file(input)?;
+    check_file(&file)?;
+    let mut file = BufReader::new(file);
     let start = file.fill_buf().map_err(|error| PdfError::reading(&error))?;
     let shape = match Kind::of(start)? {
         Kind::Png => png_source::shape(file)?,
@@ -193,25 +208,11 @@ pub fn add_image_page(pdf: &QPdf, input: &InputFile, layout: &Layout) -> Result<
 /// Like [`add_image_page`], for a file a tool has opened with [`RunCx::file`].
 ///
 /// [`RunCx::file`]: crate::RunCx::file
-pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Result<(), PdfError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| PdfError::reading(&error))?;
-    let image = load(pdf, bytes)?;
+pub fn add_opened_image_page(pdf: &QPdf, file: File, layout: &Layout) -> Result<(), PdfError> {
+    let image = load(pdf, &read(file)?)?;
 
     let placed = place(&image.shape, layout);
-    let [x, y, w, h] = placed.image;
-    // Where the unit square of the image goes, for each of the EXIF orientations.
-    let matrix = match image.shape.orientation {
-        2 => [-w, 0.0, 0.0, h, x + w, y],
-        3 => [-w, 0.0, 0.0, -h, x + w, y + h],
-        4 => [w, 0.0, 0.0, -h, x, y + h],
-        5 => [0.0, -h, -w, 0.0, x + w, y + h],
-        6 => [0.0, -h, w, 0.0, x, y + h],
-        7 => [0.0, h, w, 0.0, x, y],
-        8 => [0.0, h, -w, 0.0, x + w, y],
-        _ => [w, 0.0, 0.0, h, x, y],
-    };
+    let matrix = oriented(image.shape.orientation, placed.image);
     let matrix = matrix.map(number).join(" ");
     let content = format!("q {matrix} cm /Im0 Do Q\n");
 
@@ -236,6 +237,82 @@ pub fn add_opened_image_page(pdf: &QPdf, mut file: File, layout: &Layout) -> Res
         .map_err(|error| qpdf_error(&error))
 }
 
+fn check_file(file: &File) -> Result<(), PdfError> {
+    let length = file
+        .metadata()
+        .map_err(|error| PdfError::reading(&error))?
+        .len();
+    if length > MAX_FILE {
+        let detail = format!("an image file of {length} bytes");
+        return Err(PdfError::new(ErrorCode::OutOfMemory, detail));
+    }
+    Ok(())
+}
+
+/// The bytes of an image file. Of another kind of file, or of one that is too large, only the start
+/// is read.
+pub(crate) fn read(mut file: File) -> Result<Vec<u8>, PdfError> {
+    const START: u64 = 16;
+    let reading = |error: std::io::Error| PdfError::reading(&error);
+    check_file(&file)?;
+    let mut bytes = Vec::new();
+    let mut start = Read::by_ref(&mut file).take(START);
+    start.read_to_end(&mut bytes).map_err(reading)?;
+    Kind::of(&bytes)?;
+    // It may be growing.
+    file.take(MAX_FILE)
+        .read_to_end(&mut bytes)
+        .map_err(reading)?;
+    Ok(bytes)
+}
+
+/// Where the unit square of an image goes to fill a rectangle (left, bottom, width and height), for
+/// each of the EXIF orientations.
+fn oriented(orientation: u16, [x, y, w, h]: [f64; 4]) -> [f64; 6] {
+    match orientation {
+        2 => [-w, 0.0, 0.0, h, x + w, y],
+        3 => [-w, 0.0, 0.0, -h, x + w, y + h],
+        4 => [w, 0.0, 0.0, -h, x, y + h],
+        5 => [0.0, -h, -w, 0.0, x + w, y + h],
+        6 => [0.0, -h, w, 0.0, x, y + h],
+        7 => [0.0, h, w, 0.0, x, y],
+        8 => [0.0, h, -w, 0.0, x + w, y],
+        _ => [w, 0.0, 0.0, h, x, y],
+    }
+}
+
+/// An image in a document, to draw on its pages.
+#[derive(Clone)]
+pub(crate) struct Embedded {
+    pub xobject: QPdfObject,
+    /// From the unit square of the image to the one, with y going down, where it is seen upright.
+    pub upright: [f64; 6],
+    /// The first version of the format with all that it needs.
+    pub version: &'static str,
+}
+
+/// Puts an image in a document, from the bytes of its file and without what the file says of the
+/// person: see [`without_private_data`].
+pub(crate) fn embed(pdf: &QPdf, bytes: &[u8]) -> Result<Embedded, PdfError> {
+    let image = match Kind::of(bytes)? {
+        // The orientation is in what is removed.
+        Kind::Jpeg => jpeg::load_as(pdf, bytes, &without_private_data(bytes)?)?,
+        // Only the pixels and the colors of a PNG are used.
+        Kind::Png => png_source::load(pdf, bytes)?,
+    };
+    let entries = QPdfStream::from(image.xobject.clone()).get_dictionary();
+    let is_deep = entries.get("/BitsPerComponent").and_then(document::number) == Some(16.0);
+    Ok(Embedded {
+        upright: oriented(image.shape.orientation, [0.0, 1.0, 1.0, -1.0]),
+        version: match (is_deep, entries.has("/SMask")) {
+            (true, _) => "1.5",
+            (false, true) => "1.4",
+            (false, false) => "1.3",
+        },
+        xobject: image.xobject,
+    })
+}
+
 /// An image ready to be drawn.
 struct Image {
     xobject: QPdfObject,
@@ -253,10 +330,10 @@ struct Shape {
     dpi: Option<(f64, f64)>,
 }
 
-fn load(pdf: &QPdf, bytes: Vec<u8>) -> Result<Image, PdfError> {
-    match Kind::of(&bytes)? {
-        Kind::Jpeg => jpeg::load(pdf, &bytes),
-        Kind::Png => png_source::load(pdf, &bytes),
+fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
+    match Kind::of(bytes)? {
+        Kind::Jpeg => jpeg::load(pdf, bytes),
+        Kind::Png => png_source::load(pdf, bytes),
     }
 }
 
@@ -372,7 +449,7 @@ fn number(value: f64) -> String {
     if text == "-0" { "0" } else { text }.to_owned()
 }
 
-fn object(pdf: &QPdf, source: &str) -> Result<QPdfObject, PdfError> {
+pub(crate) fn object(pdf: &QPdf, source: &str) -> Result<QPdfObject, PdfError> {
     pdf.parse_object(source).map_err(|error| qpdf_error(&error))
 }
 
@@ -381,7 +458,7 @@ fn dictionary(pdf: &QPdf, source: &str) -> Result<QPdfDictionary, PdfError> {
 }
 
 /// A stream whose data is already encoded as `entries` say.
-fn stream(pdf: &QPdf, entries: &str, data: &[u8]) -> Result<QPdfStream, PdfError> {
+pub(crate) fn stream(pdf: &QPdf, entries: &str, data: &[u8]) -> Result<QPdfStream, PdfError> {
     let entries = dictionary(pdf, &format!("<< {entries} >>"))?;
     let stream = pdf.new_stream(data);
     let target = stream.get_dictionary();
@@ -418,7 +495,7 @@ fn color_space(pdf: &QPdf, components: u8, profile: Option<&[u8]>) -> Result<QPd
     Ok(space.into())
 }
 
-fn deflate(data: &[u8]) -> Result<Vec<u8>, PdfError> {
+pub(crate) fn deflate(data: &[u8]) -> Result<Vec<u8>, PdfError> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(data)

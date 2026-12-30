@@ -10,15 +10,15 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, poppler};
 
 use pdfapp_core::{
-    Area, Bitmap, DocInfo, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent,
-    JobSpec, Lang, Layer, Notice, Options, PageRef, PdfError, ToolId, tools,
+    Area, Bitmap, DocInfo, EditList, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile,
+    JobEvent, JobSpec, Lang, Layer, Notice, Options, PageRef, PdfError, ToolId, all_tools,
 };
 
 use crate::corpus::{self, Entry};
-use crate::{NOT_YET, areas, check, inputs, pictures, worker};
+use crate::{NOT_YET, areas, check, edited, inputs, pictures, worker};
 
 const USAGE: &str = "Usage: cargo xtask corpus-test [--only <part of a name>] [--jobs <n>] \
                      [--limit <seconds>] [--pages]";
@@ -60,6 +60,7 @@ const CLEAN: &[ErrorCode] = &[
     ErrorCode::UnsupportedImage,
     ErrorCode::DamagedImage,
     ErrorCode::PageOutOfRange,
+    ErrorCode::PageNotEditable,
     ErrorCode::RenderFailed,
 ];
 
@@ -584,6 +585,66 @@ impl<'a> Subject<'a> {
         Ok(())
     }
 
+    /// Writes on the sampled pages: the rest of them must not change at all.
+    fn additions(&mut self, count: Option<u32>, password: Option<&str>, sample: &[u32]) {
+        let Some(info) = self.info.clone() else {
+            self.record(ToolId::Edit.as_str(), Status::NotApplicable);
+            return;
+        };
+        let added: Vec<_> = sample
+            .iter()
+            .map(|&page| {
+                let size = info.pages[page as usize];
+                (page, size, edited::objects(page, size))
+            })
+            .collect();
+        let all = added.iter().flat_map(|(_, _, objects)| objects.clone());
+        self.try_tool(
+            ToolId::Edit,
+            vec![self.input()],
+            Options::new().with("edits", EditList::new(all.collect())),
+            self.when_rebuilt(),
+            |this, outcome| {
+                this.verify(&outcome.outputs, password, count, &[])?;
+                this.verify_protection(&outcome.outputs)?;
+                let says = |notice: &Notice| outcome.notices.contains(notice);
+                if says(&Notice::AddedNotDescribed) != info.tagged {
+                    return Err("does not say well what happens to the tags".into());
+                }
+                let mut notices = outcome.notices.iter();
+                let is_covered = notices.any(|notice| matches!(notice, Notice::ObjectsCovered(_)));
+                let output = &outcome.outputs[0];
+                for (page, size, objects) in &added {
+                    let mut pictures = Vec::new();
+                    if !this.entry.never_drawn()
+                        && let Ok(before) = this.original(*page)
+                    {
+                        let file = with_password(output, password);
+                        let after = this.engine.render(&file, *page, DRAWN);
+                        let after =
+                            after.map_err(|e| format!("cannot be drawn: {}", symptom(&e)))?;
+                        pictures.push(("PDFium", before, after));
+                    }
+                    let draw = |file| edited::by_poppler(file, *page, password, this.shared.limit);
+                    if poppler("pdftoppm").is_some()
+                        && let Some(before) = draw(&this.path)
+                        && edited::is_of(&before, *size)
+                    {
+                        let after = draw(output).ok_or("Poppler cannot draw the result")?;
+                        pictures.push(("Poppler", before, after));
+                    }
+                    for (program, before, after) in pictures {
+                        let wrong = edited::difference(&before, &after, *size, objects, is_covered);
+                        if let Some(why) = wrong {
+                            return Err(format!("page {} {why} ({program})", page + 1));
+                        }
+                    }
+                }
+                Ok(())
+            },
+        );
+    }
+
     /// Images of the sampled pages show what those pages show, and every one can be read.
     fn verify_pages_as_images(&mut self, images: &[PathBuf]) -> Result<(), String> {
         let sizes = self.info.as_ref().map(|info| info.pages.clone());
@@ -913,6 +974,7 @@ impl<'a> Subject<'a> {
         }
 
         self.rotation(count, password, &sample);
+        self.additions(count, password, &sample);
 
         // Compress at the recommended level.
         let looks: Vec<Look> = sample
@@ -1456,7 +1518,7 @@ fn report(shared: &Shared, files: usize, took: Duration) -> usize {
     );
     let order = ["inspect", "render"]
         .into_iter()
-        .chain(tools().iter().map(|spec| spec.id.as_str()))
+        .chain(all_tools().map(|spec| spec.id.as_str()))
         .chain(["(all)"]);
     for tool in order {
         if let Some([passed, refused, unimplemented, na, known, failed]) = table.get(tool) {
@@ -1492,6 +1554,9 @@ fn report(shared: &Shared, files: usize, took: Duration) -> usize {
             let why = shared.limits.get(file).map_or("", String::as_str);
             println!("  {file}  {why}");
         }
+    }
+    if poppler("pdftoppm").is_none() {
+        println!("\nPoppler is not installed: the edited pages were drawn only by PDFium.");
     }
     // One line for each thing wrong with a file, with all the tools that show it.
     let mut failures: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();

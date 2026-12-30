@@ -1,6 +1,7 @@
 //! One file per tool.
 
 mod compress;
+mod edit;
 mod extract;
 mod images_to_pdf;
 mod merge;
@@ -29,5 +30,6 @@ pub fn get(tool: ToolId) -> &'static dyn Tool {
         ToolId::Protect => &protect::Protect,
         ToolId::Unlock => &unlock::Unlock,
         ToolId::Repair => &repair::Repair,
+        ToolId::Edit => &edit::Edit,
     }
 }

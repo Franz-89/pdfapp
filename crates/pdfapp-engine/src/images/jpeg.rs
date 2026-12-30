@@ -47,6 +47,11 @@ pub(super) struct Exif {
 }
 
 pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
+    load_as(pdf, bytes, bytes)
+}
+
+/// Puts `written` in the document, which is the same picture as `bytes` with fewer notes.
+pub(super) fn load_as(pdf: &QPdf, bytes: &[u8], written: &[u8]) -> Result<Image, PdfError> {
     let header = header(bytes)?;
     check_size(header.width, header.height)?;
 
@@ -64,7 +69,7 @@ pub(super) fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
              /Filter /DCTDecode{decode}",
             header.width, header.height
         ),
-        bytes,
+        written,
     )?;
     xobject.get_dictionary().set("/ColorSpace", space);
 
@@ -206,6 +211,67 @@ pub(super) fn exif(tiff: &[u8]) -> Exif {
     let per_inch = if unit == 3 { 2.54 } else { 1.0 };
     found.dpi = x.zip(y).map(|(x, y)| (x * per_inch, y * per_inch));
     found
+}
+
+/// Copies only the segments that a reader needs to draw the picture. `None` when it has no end.
+pub(super) fn without_private_data(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = bytes.get(..2)?.to_vec();
+    let mut at = 2;
+    loop {
+        // What is not a marker here is a mistake of whoever wrote the file.
+        at += bytes.get(at..)?.iter().position(|&byte| byte == 0xff)?;
+        while *bytes.get(at)? == 0xff {
+            at += 1;
+        }
+        let marker = bytes[at];
+        at += 1;
+        match marker {
+            0xd9 => {
+                // Phones put other pictures after the end, with all their notes.
+                out.extend([0xff, 0xd9]);
+                return Some(out);
+            }
+            0x00 | 0x01 | 0xd0..=0xd8 => continue,
+            _ => {}
+        }
+        let length = bytes.get(at..at + 2)?;
+        let length = usize::from(u16::from_be_bytes([length[0], length[1]])).max(2);
+        let segment = bytes.get(at..at + length)?;
+        let data = &segment[2..];
+        at += length;
+        match marker {
+            // The header may have a small copy of the picture after its 12 fixed bytes.
+            0xe0 if data.starts_with(b"JFIF\0") && data.len() >= 14 => {
+                out.extend([0xff, 0xe0, 0, 16]);
+                out.extend(&data[..12]);
+                out.extend([0, 0]);
+            }
+            0xe2 if data.starts_with(b"ICC_PROFILE\0") => {}
+            // How the colors are stored.
+            0xee if data.starts_with(b"Adobe") => {}
+            // The other notes of programs, and comments.
+            0xe0..=0xef | 0xfe => continue,
+            _ => {}
+        }
+        if marker != 0xe0 {
+            out.extend([0xff, marker]);
+            out.extend(segment);
+        }
+        if marker == 0xda {
+            // The pixels, up to a marker that does not belong to them. A progressive picture has
+            // more than one part.
+            let start = at;
+            loop {
+                at += bytes.get(at..)?.iter().position(|&byte| byte == 0xff)?;
+                match *bytes.get(at + 1)? {
+                    0x00 | 0xd0..=0xd7 => at += 2,
+                    0xff => at += 1,
+                    _ => break,
+                }
+            }
+            out.extend(&bytes[start..at]);
+        }
+    }
 }
 
 /// Rewrites the segments before the pixels: the profile goes after the JFIF and EXIF ones,

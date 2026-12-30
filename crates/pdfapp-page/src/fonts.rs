@@ -201,6 +201,10 @@ impl Fonts {
         })
     }
 
+    pub(crate) fn space(&self, font: FontId) -> u16 {
+        self.face(font).space.0
+    }
+
     /// How far a glyph moves what follows, before kerning, where the size of the font is 1.
     pub fn advance(&self, font: FontId, glyph: u16) -> f64 {
         let face = self.face(font);

@@ -9,7 +9,7 @@ mod destinations;
 mod form;
 mod labels;
 mod layers;
-mod object;
+pub(crate) mod object;
 mod outline;
 mod resources;
 mod source;
@@ -26,7 +26,7 @@ use qpdf::{
     QPdfWriter, StreamDecodeLevel,
 };
 
-pub use source::Source;
+pub use source::{Source, check_real_pages};
 
 use crate::document::{self, dict, inherited};
 use crate::{open, save};
