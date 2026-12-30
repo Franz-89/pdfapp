@@ -1,0 +1,181 @@
+//! What the objects are called, for screen readers, and what is said after each action.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use pdfapp_page::{Content, Object, ObjectId, PageKey, Quad, Rect, ShapeKind};
+
+use super::Editor;
+use crate::words::counted;
+
+/// An object as a screen reader needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectView {
+    pub id: ObjectId,
+    pub page: PageKey,
+    /// Such as "Text: Mario Rossi, page 1".
+    pub name: String,
+    /// Where it is in the window, also when it is out of sight.
+    pub place: Rect,
+    pub is_selected: bool,
+    /// It is the text being written.
+    pub is_writing: bool,
+    /// A part of it is under a form field or an annotation.
+    pub is_covered: bool,
+}
+
+/// More of a text than this is not a name.
+const LONGEST: usize = 60;
+
+impl Editor {
+    /// All that was added, in the order in which it is read: page by page, from above. The focus
+    /// goes through them in the same order.
+    pub fn objects(&self) -> Vec<ObjectView> {
+        let covered: HashSet<ObjectId> = self.covered().into_iter().collect();
+        let selected: HashSet<ObjectId> = self.state.selected.iter().copied().collect();
+        let mut views: Vec<ObjectView> = Vec::new();
+        for object in self.in_reading_order() {
+            let id = object.id;
+            let object = self.now(object);
+            views.push(ObjectView {
+                is_selected: selected.contains(&id),
+                ..self.view_of(&object, covered.contains(&id))
+            });
+        }
+        if let Some(writing) = &self.writing {
+            let object = Object {
+                content: Content::Text(writing.typing.text_box().clone()),
+                ..writing.object.clone()
+            };
+            let view = ObjectView {
+                is_selected: selected.contains(&object.id),
+                ..self.view_of(&object, false)
+            };
+            match views.iter_mut().find(|other| other.id == view.id) {
+                Some(old) => *old = view,
+                None => views.push(view),
+            }
+        }
+        views
+    }
+
+    fn view_of(&self, object: &Object, is_covered: bool) -> ObjectView {
+        let to_window = self.view.to_window(object.page);
+        let corners = Quad::from(object.bounds()).0;
+        let place = Rect::around(corners.map(|corner| to_window.apply(corner)));
+        let writing = self.writing.as_ref();
+        ObjectView {
+            id: object.id,
+            page: object.page,
+            name: self.name_on_page(object),
+            place: place.unwrap_or_default(),
+            is_selected: false,
+            is_writing: writing.is_some_and(|writing| writing.object.id == object.id),
+            is_covered,
+        }
+    }
+
+    pub(super) fn reading_order(&self) -> Vec<ObjectId> {
+        let order = self.in_reading_order().into_iter();
+        order.map(|object| object.id).collect()
+    }
+
+    /// Only those on pages that there are.
+    fn in_reading_order(&self) -> Vec<&Arc<Object>> {
+        let mut order = Vec::new();
+        for page in self.state.pages().filter(|&page| self.is_there(page)) {
+            let on_page = self.state.on(page).iter();
+            let mut places: Vec<_> = on_page.map(|object| (object.bounds(), object)).collect();
+            places.sort_by(|(one, _), (other, _)| {
+                let down = one.top.total_cmp(&other.top);
+                down.then(one.left.total_cmp(&other.left))
+            });
+            order.extend(places.into_iter().map(|(_, object)| object));
+        }
+        order
+    }
+
+    fn name(&self, object: &Object) -> String {
+        let key = match &object.content {
+            Content::Text(text) => {
+                let words = text.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut short: String = words.chars().take(LONGEST).collect();
+                if short.len() < words.len() {
+                    short.push('…');
+                }
+                return self.text("app.editor.object.text", &[&short]);
+            }
+            Content::Image(_) => "app.editor.object.image",
+            Content::Highlight(_) => "app.editor.object.highlight",
+            Content::Shape(shape) => match shape.kind {
+                ShapeKind::Rectangle => "app.editor.object.rectangle",
+                ShapeKind::Ellipse => "app.editor.object.ellipse",
+                ShapeKind::Line => "app.editor.object.line",
+                ShapeKind::Arrow => "app.editor.object.arrow",
+            },
+            Content::Ink(_) => "app.editor.object.ink",
+            Content::Signature(_) => "app.editor.object.signature",
+        };
+        self.text(key, &[])
+    }
+
+    /// What it is, without what it says.
+    pub(super) fn kind(&self, object: &Object) -> String {
+        match &object.content {
+            Content::Text(_) => self.text("app.editor.tool.text", &[]),
+            _ => self.name(object),
+        }
+    }
+
+    pub(super) fn name_on_page(&self, object: &Object) -> String {
+        let page = (u64::from(object.page.0) + 1).to_string();
+        self.text("app.editor.object.on-page", &[&self.name(object), &page])
+    }
+
+    /// The only one selected, or how many they are.
+    pub(super) fn name_of_selected(&self) -> String {
+        match self.state.only() {
+            Some(only) => self.name_on_page(only),
+            None => counted(self.lang, "app.editor.objects", self.state.selected.len()),
+        }
+    }
+
+    pub(super) fn say_selected(&mut self) {
+        if !self.state.selected.is_empty() {
+            let words = self.name_of_selected();
+            self.say(self.text("app.editor.said.selected", &[&words]));
+        }
+    }
+
+    pub(super) fn say_added(&mut self) {
+        self.say_added_as(self.name_of_selected());
+    }
+
+    pub(super) fn say_added_as(&mut self, words: String) {
+        self.say(self.text("app.editor.said.added", &[&words]));
+    }
+
+    /// Where what is selected is now, and how large, for who cannot see it.
+    pub(super) fn say_place(&mut self) {
+        let Some(bounds) = self.state.bounds_of_chosen() else {
+            return;
+        };
+        let millimeters = |points: f64| format!("{:.0}", points * 25.4 / 72.0 + 0.0);
+        let size = bounds.size();
+        let turned = self.state.only().map_or(0.0, |only| only.placement.angle);
+        let mut words = self.text(
+            "app.editor.said.place",
+            &[
+                &millimeters(bounds.left),
+                &millimeters(bounds.top),
+                &millimeters(size.width),
+                &millimeters(size.height),
+            ],
+        );
+        if turned.round() != 0.0 {
+            words.push(' ');
+            words += &self.text("app.editor.said.turned", &[&format!("{turned:.0}")]);
+        }
+        self.say(words);
+    }
+}

@@ -1,0 +1,291 @@
+//! Makes a [`Frame`] of what there is.
+
+use std::sync::Arc;
+
+use pdfapp_core::Layer;
+use pdfapp_page::{
+    Content, Handle, Object, PageKey, Point, Quad, Rect, handles, handles_around, move_objects,
+};
+
+use super::acting::Action;
+use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
+use super::looks::Placed;
+use super::pieces::Sheet;
+use super::writing::Writing;
+use super::{Editor, Tool, fonts};
+
+/// How large the handles are taken, for [`handles`]: in units of the window.
+const HANDLE: f64 = 6.0;
+
+impl Editor {
+    /// All that is to be painted now. See [`Frame`].
+    pub fn frame(&self) -> Frame {
+        let pages = self
+            .view
+            .visible()
+            .map(|page| self.page_frame(PageKey(page)));
+        Frame {
+            screen: self.view.screen(),
+            pages: pages.collect(),
+            over: self.over(),
+        }
+    }
+
+    /// The part of a page in sight, in pixels of the page at this zoom.
+    pub(super) fn part_in_sight(&self, page: PageKey, margin: f64) -> Rect {
+        let place = self.view.place(page);
+        let screen = self.view.screen();
+        let pixels = screen.pixels;
+        Rect::new(
+            (-margin - place.left) * pixels,
+            (-margin - place.top) * pixels,
+            (screen.width + margin - place.left) * pixels,
+            (screen.height + margin - place.top) * pixels,
+        )
+    }
+
+    pub(super) fn sheet(&self, page: PageKey) -> Sheet {
+        let scale = self.view.scale() * self.view.screen().pixels;
+        Sheet::new(page.0, self.view.pixels_of(page), scale)
+    }
+
+    fn page_frame(&self, page: PageKey) -> PageFrame {
+        let place = self.view.place(page);
+        let sheet = self.sheet(page);
+        let part = self.part_in_sight(page, 0.0);
+        let pieces = |layer| self.pieces.show(sheet, layer, part, place).into_iter();
+        let mut marks: Vec<Mark> = pieces(Layer::Page).map(Mark::Piece).collect();
+        let state = if !marks.is_empty() {
+            SheetState::Drawn
+        } else if self.pieces.has_failed(page.0) {
+            SheetState::Failed
+        } else {
+            SheetState::Waiting
+        };
+        self.add_objects(page, &mut marks);
+        marks.extend(pieces(Layer::Multiply).map(Mark::Multiply));
+        marks.extend(pieces(Layer::Above).map(Mark::Piece));
+        PageFrame {
+            page,
+            place,
+            to_window: self.view.to_window(page),
+            sheet: state,
+            marks,
+        }
+    }
+
+    /// What was added to a page, to paint it over the small picture of the page too: in points of
+    /// the page.
+    pub fn marks_on(&self, page: PageKey) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        self.add_objects(page, &mut marks);
+        marks.retain(|mark| matches!(mark, Mark::Object { .. }));
+        marks
+    }
+
+    fn add_objects(&self, page: PageKey, marks: &mut Vec<Mark>) {
+        let writing = self.writing.as_ref();
+        let writing = writing.filter(|writing| writing.object.page == page);
+        for object in self.state.on(page) {
+            match writing {
+                Some(writing) if writing.object.id == object.id => self.add_writing(writing, marks),
+                _ => {
+                    let Placed { look, by } = self.placed(object);
+                    marks.push(Mark::Object {
+                        id: object.id,
+                        look,
+                        by,
+                    });
+                }
+            }
+        }
+        if let Some(writing) = writing.filter(|writing| writing.is_new) {
+            self.add_writing(writing, marks);
+        }
+        if let Action::Create {
+            page: on,
+            now: Some(object),
+            ..
+        }
+        | Action::Draw {
+            page: on,
+            now: Some(object),
+            ..
+        } = &self.action
+            && *on == page
+        {
+            let Placed { look, by } = self.looks.of(object, fonts());
+            marks.push(Mark::Object {
+                id: object.id,
+                look,
+                by,
+            });
+        }
+    }
+
+    /// An object where it is now, also in the middle of a drag.
+    fn placed(&self, object: &Arc<Object>) -> Placed {
+        match &self.action {
+            Action::Move { by, .. } if self.state.is_selected(object.id) => {
+                let placed = self.looks.of(object, fonts());
+                Placed {
+                    by: placed.by + *by,
+                    ..placed
+                }
+            }
+            Action::Resize { now, .. } | Action::Turn { now, .. } => {
+                let changed = now.iter().find(|other| other.id == object.id);
+                self.looks.of(changed.unwrap_or(object), fonts())
+            }
+            _ => self.looks.of(object, fonts()),
+        }
+    }
+
+    pub(super) fn now(&self, object: &Arc<Object>) -> Arc<Object> {
+        match &self.action {
+            Action::Move { by, .. } if self.state.is_selected(object.id) => {
+                let moved = move_objects(std::slice::from_ref(&**object), *by);
+                moved.into_iter().next().map_or(object.clone(), Arc::new)
+            }
+            Action::Resize { now, .. } | Action::Turn { now, .. } => {
+                let changed = now.iter().find(|other| other.id == object.id);
+                changed.unwrap_or(object).clone()
+            }
+            _ => object.clone(),
+        }
+    }
+
+    fn add_writing(&self, writing: &Writing, marks: &mut Vec<Mark>) {
+        let typing = &writing.typing;
+        let object = &writing.object;
+        let quads = |range| {
+            let rects = typing.rects(range, fonts()).into_iter();
+            rects.map(|rect| self.box_to_window(object, rect))
+        };
+        let selection = typing.selection();
+        if !selection.is_empty() && typing.marked().is_none() {
+            marks.push(Mark::SelectedText(quads(selection.clone()).collect()));
+        }
+        marks.push(Mark::Object {
+            id: object.id,
+            look: writing.look(),
+            by: Point::default(),
+        });
+        let text = typing.text_box();
+        let to_page = object.placement.to_page();
+        let to_window = self.view.to_window(object.page);
+        // First to the page, then to the window, which only makes larger and moves.
+        let to_window = pdfapp_page::Matrix {
+            a: to_window.a * to_page.a,
+            b: to_window.d * to_page.b,
+            c: to_window.a * to_page.c,
+            d: to_window.d * to_page.d,
+            e: to_window.a * to_page.e + to_window.e,
+            f: to_window.d * to_page.f + to_window.f,
+        };
+        for stand_in in typing.stand_ins(fonts()) {
+            marks.push(Mark::Letters(Letters {
+                text: typing.text()[stand_in.text.clone()].to_owned(),
+                size: text.size,
+                color: text.color,
+                to_window,
+                at: stand_in.at,
+                width: stand_in.width,
+            }));
+        }
+        if let Some(marked) = typing.marked() {
+            let lines = quads(marked).map(|Quad([_, _, right, left])| (left, right));
+            marks.push(Mark::Underline(lines.collect()));
+        }
+        if selection.is_empty() || typing.marked().is_some() {
+            let caret = typing.caret(fonts());
+            let place = Rect::new(caret.x, caret.top, caret.x, caret.bottom);
+            let Quad([from, _, to, _]) = self.box_to_window(object, place);
+            marks.push(Mark::Caret { from, to });
+        }
+    }
+
+    // ------------------------------------------------------------------------- over the pages
+
+    fn over(&self) -> Vec<Over> {
+        let mut over = Vec::new();
+        if let Some(writing) = &self.writing {
+            over.push(Over::Outline(self.outline(&writing.object)));
+        } else {
+            self.add_selection(&mut over);
+        }
+        match &self.action {
+            Action::Move { guides, .. } | Action::Resize { guides, .. } => {
+                let to_window = self.view.to_window(self.state.page);
+                over.extend(guides.iter().map(|guide| Over::Guide {
+                    from: to_window.apply(guide.from),
+                    to: to_window.apply(guide.to),
+                }));
+            }
+            Action::Sweep { page, from, to, .. } => over.extend(self.swept(*page, *from, *to)),
+            Action::Create {
+                page,
+                from,
+                to,
+                is_drag: true,
+                ..
+            } if self.tool == Tool::Text => over.extend(self.swept(*page, *from, *to)),
+            _ => {}
+        }
+        over
+    }
+
+    fn swept(&self, page: PageKey, from: Point, to: Point) -> Option<Over> {
+        let to_window = self.view.to_window(page);
+        Rect::around([to_window.apply(from), to_window.apply(to)]).map(Over::Sweep)
+    }
+
+    fn outline(&self, object: &Object) -> Quad {
+        let to_window = self.view.to_window(object.page);
+        Quad(
+            object
+                .placement
+                .corners()
+                .0
+                .map(|corner| to_window.apply(corner)),
+        )
+    }
+
+    fn add_selection(&self, over: &mut Vec<Over>) {
+        if self.state.selected.is_empty() {
+            return;
+        }
+        let chosen: Vec<Arc<Object>> = self.state.chosen();
+        let chosen: Vec<Arc<Object>> = chosen.iter().map(|object| self.now(object)).collect();
+        // The box of a line has no height: around it there would only be another line over it. Its
+        // ends have handles, and among many there is the box around them all.
+        let boxed = chosen.iter().filter(|object| !is_line(object));
+        over.extend(boxed.map(|object| Over::Outline(self.outline(object))));
+        // While something is dragged the handles are in the way.
+        if !matches!(self.action, Action::None | Action::Press { .. }) {
+            return;
+        }
+        let reach = HANDLE / self.view.scale();
+        let to_window = self.view.to_window(self.state.page);
+        let shown: Vec<(Handle, Point)> = match &chosen[..] {
+            [object] => handles(object, reach),
+            many => {
+                let Some(bounds) = pdfapp_page::bounds_of(many.iter().map(|object| &**object))
+                else {
+                    return;
+                };
+                let corners = Quad::from(bounds).0.map(|corner| to_window.apply(corner));
+                over.extend(Rect::around(corners).map(Over::Around));
+                handles_around(bounds, reach)
+            }
+        };
+        over.extend(shown.into_iter().map(|(handle, at)| Over::Handle {
+            handle,
+            at: to_window.apply(at),
+        }));
+    }
+}
+
+fn is_line(object: &Object) -> bool {
+    matches!(&object.content, Content::Shape(shape) if shape.kind.is_line())
+}

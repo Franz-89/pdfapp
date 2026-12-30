@@ -28,6 +28,12 @@ impl<T> History<T> {
         self.back.pop().map(|(_, before)| before)
     }
 
+    /// Only so many steps can be taken back: the oldest are forgotten.
+    pub fn forget_beyond(&mut self, most: usize) {
+        let extra = self.back.len().saturating_sub(most);
+        self.back.drain(..extra);
+    }
+
     /// What to go back to. `current` is kept for redo.
     pub fn undo(&mut self, current: T) -> Option<T> {
         Self::step(&mut self.back, &mut self.forward, current)
@@ -58,6 +64,20 @@ impl<T> History<T> {
     pub fn clear(&mut self) {
         self.back.clear();
         self.forward.clear();
+    }
+
+    /// How many steps can be done again.
+    pub fn undone(&self) -> usize {
+        self.forward.len()
+    }
+
+    /// What [`undo`](Self::undo) would go back to.
+    pub fn undo_state(&self) -> Option<&T> {
+        self.back.last().map(|(_, state)| state)
+    }
+
+    pub fn redo_state(&self) -> Option<&T> {
+        self.forward.last().map(|(_, state)| state)
     }
 
     /// Everything that could come back.

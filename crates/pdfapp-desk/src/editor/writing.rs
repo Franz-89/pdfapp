@@ -1,0 +1,509 @@
+//! Writing in a text. The object on the page stays as it was until the end: all that is written
+//! is one step of undo outside, and a step for each word inside.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use pdfapp_page::{
+    Content, FontId, MAX_CONTENT, Motion, Object, ObjectId, PageKey, Placement, Point, Quad, Rect,
+    TextBox, Typing,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::acting::Pointer;
+use super::looks::Look;
+use super::state::State;
+use super::{Editor, Merge, Tool, fonts};
+
+pub(super) struct Writing {
+    pub typing: Typing,
+    /// Where it is, and as high as its text. What it says is what it said at the start.
+    pub object: Object,
+    pub is_new: bool,
+    opacity_before: f32,
+    look: RefCell<Option<Arc<Look>>>,
+}
+
+impl Writing {
+    /// What is written, as it is now.
+    pub fn look(&self) -> Arc<Look> {
+        let mut look = self.look.borrow_mut();
+        let made = look.get_or_insert_with(|| {
+            let Object {
+                placement, opacity, ..
+            } = &self.object;
+            Look::new(self.typing.draw(placement, *opacity, fonts()), fonts())
+        });
+        made.clone()
+    }
+
+    pub fn changed(&mut self) {
+        *self.look.get_mut() = None;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.typing.text().trim().is_empty()
+    }
+
+    fn is_different(&self) -> bool {
+        let is_same = matches!(&self.object.content, Content::Text(before) if before == self.typing.text_box());
+        !is_same || self.object.opacity != self.opacity_before
+    }
+}
+
+/// The width of a text box for who only clicks, in points.
+const USUAL_WIDTH: f64 = 250.0;
+/// Less than this has no room for a word.
+const LEAST_WIDTH: f64 = 40.0;
+
+impl Editor {
+    /// A text is being written: letters go to [`Editor::type_text`], and the app takes the input
+    /// methods of the system.
+    pub fn is_writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// The text being written, its caret and its selection: what a screen reader and an input
+    /// method ask about. Places on it are in its box: see [`Editor::text_quads`].
+    pub fn typing(&self) -> Option<&Typing> {
+        self.writing.as_ref().map(|writing| &writing.typing)
+    }
+
+    pub(super) fn is_writing_something(&self) -> bool {
+        let writing = self.writing.as_ref();
+        writing.is_some_and(|writing| {
+            writing.is_different() && !(writing.is_new && writing.is_empty())
+        })
+    }
+
+    // ------------------------------------------------------------------------------- the keys
+
+    /// Letters typed, pasted, dictated or confirmed by an input method go where the caret is, or in
+    /// the place of what is selected. Those that the fonts do not have are left out, and said.
+    pub fn type_text(&mut self, new: &str) {
+        self.replace_text(new, None);
+    }
+
+    /// The same in the place of a part of the text, in bytes, when the system says which. An empty
+    /// text deletes it.
+    pub fn replace_text(&mut self, new: &str, range: Option<Range<usize>>) {
+        if self.writing.is_none() || self.must_finish_input_method() {
+            return;
+        }
+        self.warning = None;
+        let clean = self.without_missing(new);
+        if clean.is_empty() && !new.is_empty() && range.is_none() {
+            // Nothing of it can be written, but a composition is over.
+            self.with_typing(|typing| typing.compose("", 0..0, None));
+            return;
+        }
+        let left_out = self.with_typing(|typing| typing.insert(&clean, range));
+        self.tell_left_out(left_out.unwrap_or_default());
+    }
+
+    /// Writes something that does not come from an input method, which is still to be told to finish
+    /// if it was composing.
+    pub(super) fn write_ours(&mut self, text: &str) {
+        self.confirm();
+        let must_finish = self.has_unfinished_input;
+        self.input_method_finished();
+        self.type_text(text);
+        self.has_unfinished_input = must_finish;
+    }
+
+    /// The composition of an input method changed: see [`Typing::compose`]. What the fonts do not
+    /// have is seen, as [`Mark::Letters`](super::Mark::Letters), until it is confirmed.
+    pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
+        if self.must_finish_input_method() {
+            return;
+        }
+        self.warning = None;
+        let left_out = self.with_typing(|typing| typing.compose(new, selected, range));
+        self.tell_left_out(left_out.unwrap_or_default());
+    }
+
+    /// The composition stays as it is: before pasting, before a command of a menu, when the focus is
+    /// lost, and when the system asks. All the commands do it by themselves.
+    pub fn confirm(&mut self) {
+        let Some(writing) = &self.writing else { return };
+        let Some(marked) = writing.typing.marked() else {
+            return;
+        };
+        let composed = writing.typing.text()[marked].to_owned();
+        let clean = self.without_missing(&composed);
+        self.with_typing(|typing| {
+            if clean != composed {
+                let _ = typing.compose(&clean, clean.len()..clean.len(), None);
+            }
+            typing.confirm();
+        });
+        self.has_unfinished_input = true;
+    }
+
+    /// An input method still believes that it is composing something that is already in the text, or
+    /// that was given up. To look at **after every call**: when it is so, tell it to finish, and
+    /// then call [`Editor::input_method_finished`]. What it answers meanwhile is dropped. For how to
+    /// tell it on each system see the documentation of `pdfapp_page`, "A command during a
+    /// composition".
+    pub fn must_finish_input_method(&self) -> bool {
+        self.has_unfinished_input
+    }
+
+    pub fn input_method_finished(&mut self) {
+        self.has_unfinished_input = false;
+        if let Some(writing) = &mut self.writing {
+            writing.typing.input_method_finished();
+        }
+    }
+
+    /// Moves the caret. With `extend`, as with Shift, the selection goes with it.
+    pub fn go(&mut self, motion: Motion, extend: bool) {
+        self.confirm();
+        self.with_typing(|typing| typing.go(motion, extend, fonts()));
+    }
+
+    /// Deletes what is selected, or up to where the motion would bring the caret.
+    pub fn delete_to(&mut self, motion: Motion) {
+        self.confirm();
+        self.warning = None;
+        self.with_typing(|typing| typing.delete(motion, fonts()));
+    }
+
+    /// Selects a part of the text, in bytes, with the caret at `head`.
+    pub fn select_text(&mut self, anchor: usize, head: usize) {
+        self.confirm();
+        self.with_typing(|typing| typing.select(anchor, head));
+    }
+
+    // -------------------------------------------------------------------------- where things are
+
+    /// Where a part of the text being written is in the window, one shape for each line: for the
+    /// window with the letters to choose from, and for a screen reader. An empty part is where the
+    /// caret would be.
+    pub fn text_quads(&self, range: Range<usize>) -> Vec<Quad> {
+        let Some(writing) = &self.writing else {
+            return Vec::new();
+        };
+        let rects = writing.typing.rects(range, fonts()).into_iter();
+        rects
+            .map(|rect| self.box_to_window(&writing.object, rect))
+            .collect()
+    }
+
+    /// The place in the text, in bytes, nearest to a point of the window.
+    pub fn text_at(&self, at: Point) -> Option<usize> {
+        let writing = self.writing.as_ref()?;
+        let in_box = self.in_box(&writing.object, at);
+        Some(writing.typing.layout(fonts()).position(in_box).index)
+    }
+
+    pub(super) fn box_to_window(&self, object: &Object, rect: Rect) -> Quad {
+        let to_page = object.placement.to_page();
+        let to_window = self.view.to_window(object.page);
+        let corners = Quad::from(rect).0;
+        Quad(corners.map(|corner| to_window.apply(to_page.apply(corner))))
+    }
+
+    fn in_box(&self, object: &Object, at: Point) -> Point {
+        let on_page = self.view.to_page(object.page, at);
+        object.placement.to_box(on_page)
+    }
+
+    pub(super) fn is_in_text(&self, at: Point) -> bool {
+        self.writing.as_ref().is_some_and(|writing| {
+            let at = self.in_box(&writing.object, at);
+            let size = writing.object.placement.size;
+            let near = 4.0 / self.view.scale();
+            let whole = Rect::new(0.0, 0.0, size.width, size.height);
+            whole.grown(near).contains(at)
+        })
+    }
+
+    // --------------------------------------------------------------------------------- the pointer
+
+    /// Returns false when the press is not on the text being written.
+    pub(super) fn press_in_text(&mut self, pointer: Pointer) -> bool {
+        if !self.is_in_text(pointer.at) {
+            return false;
+        }
+        self.confirm();
+        self.press_text(pointer);
+        true
+    }
+
+    fn press_text(&mut self, pointer: Pointer) {
+        let Some(writing) = &self.writing else { return };
+        let at = self.in_box(&writing.object, pointer.at);
+        let (clicks, extend) = (pointer.clicks, pointer.held.shift);
+        self.typing_does(|typing| typing.press(at, clicks, extend, fonts()));
+    }
+
+    pub(super) fn drag_in_text(&mut self, pointer: Pointer) {
+        let Some(writing) = &self.writing else { return };
+        let at = self.in_box(&writing.object, pointer.at);
+        // The pages scroll by themselves then: see [`Editor::drag_scroll`].
+        self.typing_does(|typing| typing.drag(at, fonts()));
+    }
+
+    // ------------------------------------------------------------------------------ start and end
+
+    /// Goes on writing in a text, with the caret where the pointer is or at the end.
+    pub(super) fn write_in(&mut self, id: ObjectId, pointer: Option<Pointer>) {
+        self.finish_writing();
+        let Some(object) = self.state.find(id).cloned() else {
+            return;
+        };
+        self.select(object.page, vec![id]);
+        self.start_writing((*object).clone(), false);
+        if let Some(pointer) = pointer {
+            self.press_text(pointer);
+        }
+    }
+
+    /// A new text, with its top left corner here.
+    pub(super) fn write_new(&mut self, page: PageKey, start: Point, width: Option<f64>) {
+        self.finish_writing();
+        let size = self.page_size(page);
+        let width = width.unwrap_or_else(|| {
+            let left = size.width - start.x - size.width.min(600.0) * 0.03;
+            left.min(USUAL_WIDTH)
+        });
+        let width = width.max(LEAST_WIDTH.min(size.width / 2.0)).min(size.width);
+        let start = Point::new(
+            start.x.clamp(0.0, size.width - width),
+            start.y.clamp(0.0, size.height),
+        );
+        let text = self.styles.text.clone();
+        let object = Object {
+            id: self.new_id(),
+            page,
+            placement: Placement::new(Rect::new(
+                start.x,
+                start.y,
+                start.x + width,
+                start.y + text.size,
+            )),
+            opacity: self.styles.text_opacity,
+            content: Content::Text(text),
+        };
+        self.deselect();
+        self.start_writing(object, true);
+        self.tool = Tool::Select;
+    }
+
+    fn start_writing(&mut self, object: Object, is_new: bool) {
+        let Content::Text(text) = &object.content else {
+            return;
+        };
+        let others = self.state.all().filter(|other| other.id != object.id);
+        let taken: usize = others.map(|other| other.content.amount()).sum();
+        let width = object.placement.size.width;
+        let typing = Typing::new(text.clone(), width, self.system.word_stop())
+            .limited_to(MAX_CONTENT.saturating_sub(taken));
+        self.writing = Some(Writing {
+            typing,
+            opacity_before: object.opacity,
+            object,
+            is_new,
+            look: RefCell::new(None),
+        });
+        self.say(self.text("app.editor.said.writing", &[]));
+        self.with_typing(|_| ());
+    }
+
+    /// What was written becomes a part of the page. A text with nothing in it goes away. Returns
+    /// whether something was being written.
+    pub(super) fn finish_writing(&mut self) -> bool {
+        self.confirm();
+        let Some(writing) = self.writing.take() else {
+            return false;
+        };
+        self.warning = None;
+        self.changed();
+        let (page, id) = (writing.object.page, writing.object.id);
+        let is_different = writing.is_different();
+        if writing.is_empty() {
+            if !writing.is_new {
+                self.commit("app.editor.did.delete", Merge::Never, |state| {
+                    state.remove(page, &[id]);
+                });
+            }
+            return true;
+        }
+        let mut object = writing.object;
+        object.content = Content::Text(writing.typing.text_box().clone());
+        if writing.is_new {
+            // Its number is kept: a screen reader may already know it.
+            let object = self.kept_on_page(page, vec![object]).remove(0);
+            self.commit("app.editor.did.write", Merge::Never, |state| {
+                state.add(object);
+                state.select(page, vec![id]);
+            });
+        } else if is_different {
+            self.replace("app.editor.did.write", Merge::Never, vec![object]);
+        }
+        true
+    }
+
+    /// Something happens to the text being written, and the caret stays in sight.
+    pub(super) fn with_typing<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
+        let answer = self.typing_does(work)?;
+        self.reveal_caret();
+        Some(answer)
+    }
+
+    /// Something happens to the text being written, and its box follows it.
+    fn typing_does<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
+        let writing = self.writing.as_mut()?;
+        let answer = work(&mut writing.typing);
+        let height = writing.typing.layout(fonts()).height;
+        writing.object.fit_height(height);
+        writing.changed();
+        self.has_unfinished_input |= writing.typing.must_finish_input_method();
+        self.changed();
+        Some(answer)
+    }
+
+    fn reveal_caret(&mut self) {
+        let Some(writing) = &self.writing else { return };
+        let caret = writing.typing.caret(fonts());
+        let place = Rect::new(caret.x, caret.top, caret.x, caret.bottom);
+        let to_page = writing.object.placement.to_page();
+        let corners = Quad::from(place).0.map(|corner| to_page.apply(corner));
+        if let Some(on_page) = Rect::around(corners) {
+            self.reveal(writing.object.page, on_page);
+        }
+    }
+
+    // ------------------------------------------------------------------------------ what is lacking
+
+    /// The text without the characters that the font being written with does not have, which are said.
+    pub(super) fn without_missing(&mut self, new: &str) -> String {
+        let Some(writing) = &self.writing else {
+            return new.to_owned();
+        };
+        let font = writing.typing.text_box().font_id();
+        let Some((clean, missing)) = clean(new, font) else {
+            return new.to_owned();
+        };
+        let words = self.missing_text(&missing);
+        self.say(words.clone());
+        self.warning = Some(words);
+        clean
+    }
+
+    fn missing_text(&self, missing: &[char]) -> String {
+        let list: Vec<String> = missing.iter().map(char::to_string).collect();
+        self.text("app.editor.missing", &[&list.join(" ")])
+    }
+
+    /// Before the text being written takes another font: what that one does not have goes away, as a
+    /// step of undo of its own. False when nothing would be left: then the font stays.
+    pub(super) fn fit_to_font(&mut self, font: FontId) -> bool {
+        self.confirm();
+        let Some(writing) = &self.writing else {
+            return true;
+        };
+        let text = writing.typing.text();
+        let Some((rest, missing)) = clean(text, font) else {
+            return true;
+        };
+        let words = self.missing_text(&missing);
+        let is_all = rest.trim().is_empty();
+        if !is_all {
+            let whole = text.grapheme_indices(true);
+            let lacking = whole.filter(|(_, one)| one.contains(|c| missing.contains(&c)));
+            let places: Vec<Range<usize>> = lacking.map(|(at, one)| at..at + one.len()).collect();
+            self.with_typing(|typing| {
+                for place in places.into_iter().rev() {
+                    let _ = typing.insert("", Some(place));
+                }
+            });
+        }
+        self.say(words.clone());
+        self.warning = Some(words);
+        !is_all
+    }
+
+    /// Every text that is added or changed passes here, whatever it comes from: another font, the
+    /// clipboard, a signature kept. Letters that its font does not have could not be saved, and are
+    /// left out and told. A text that would be left with nothing stays as it was.
+    pub(super) fn leave_out_missing(&mut self, before: &State) {
+        let mut missing: Vec<char> = Vec::new();
+        let mut changed: Vec<Object> = Vec::new();
+        let mut gone: Vec<(PageKey, ObjectId)> = Vec::new();
+        for page in self.state.pages() {
+            let old: HashMap<ObjectId, &Arc<Object>> = before
+                .on(page)
+                .iter()
+                .map(|object| (object.id, object))
+                .collect();
+            for object in self.state.on(page) {
+                let Content::Text(text) = &object.content else {
+                    continue;
+                };
+                let old = old.get(&object.id).copied();
+                let is_known = old.is_some_and(|old| {
+                    Arc::ptr_eq(old, object)
+                        || matches!(&old.content, Content::Text(old)
+                            if old.font_id() == text.font_id() && old.text == text.text)
+                });
+                if is_known {
+                    continue;
+                }
+                let Some((clean, lacking)) = clean(&text.text, text.font_id()) else {
+                    continue;
+                };
+                missing.extend(
+                    lacking
+                        .into_iter()
+                        .filter(|c| !missing.contains(c))
+                        .collect::<Vec<_>>(),
+                );
+                match old {
+                    _ if !clean.trim().is_empty() => {
+                        let mut object = (**object).clone();
+                        object.content = Content::Text(TextBox {
+                            text: clean,
+                            ..text.clone()
+                        });
+                        object.fit_text(fonts());
+                        changed.push(object);
+                    }
+                    Some(old) => changed.push((**old).clone()),
+                    None => gone.push((page, object.id)),
+                }
+            }
+        }
+        self.state.replace(changed);
+        for (page, id) in gone {
+            self.state.remove(page, &[id]);
+        }
+        if !missing.is_empty() {
+            self.tell(self.missing_text(&missing));
+        }
+    }
+
+    fn tell_left_out(&mut self, count: usize) {
+        if count > 0 {
+            let words = crate::words::counted(self.lang, "app.editor.too-long", count);
+            self.say(words.clone());
+            self.warning = Some(words);
+        }
+    }
+}
+
+/// A text without the whole characters that a font lacks, and what it lacks. `None` when it lacks
+/// nothing.
+fn clean(text: &str, font: FontId) -> Option<(String, Vec<char>)> {
+    let mut missing = fonts().missing(font, text);
+    missing.retain(|c| !c.is_control());
+    if missing.is_empty() {
+        return None;
+    }
+    let whole = text.graphemes(true);
+    let clean = whole.filter(|one| !one.contains(|c| missing.contains(&c)));
+    Some((clean.collect(), missing))
+}

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 
 use pdfapp_core::{
-    Bitmap, DocInfo, Engine, EngineConfig, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec,
-    Lang, Options, PdfError, ToolId,
+    Area, Bitmap, DocInfo, Engine, EngineConfig, FileOutcome, InputFile, JobEvent, JobHandle,
+    JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
 use crate::photos::{PhotoConverter, readable};
@@ -25,6 +25,64 @@ pub trait Service: Send + Sync + 'static {
     /// Draws a page, from 0, with the longest side of `max_px` pixels.
     fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError>;
 
+    /// Draws a rectangle of a page of a document, in one of its layers: see
+    /// [`Engine::render_area_for`]. `None` when it was given up. This and those after it are for the
+    /// editor of the pages: a false service without one leaves them out.
+    fn render_area(
+        &self,
+        _file: &InputFile,
+        _area: Area,
+        _query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        Err(no_editor())
+    }
+
+    /// Which layers of a page, from 0, have something.
+    fn page_layers(&self, _file: &InputFile, _page: u32) -> Result<PageLayers, PdfError> {
+        Err(no_editor())
+    }
+
+    /// Where the lines of text of a page, from 0, are.
+    fn text_lines(&self, _file: &InputFile, _page: u32) -> Result<PageText, PdfError> {
+        Err(no_editor())
+    }
+
+    /// Like [`page_layers`](Self::page_layers), but `None` when the request was given up.
+    fn page_layers_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageLayers>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.page_layers(file, page).map(Some)
+    }
+
+    /// Like [`text_lines`](Self::text_lines), but `None` when the request was given up.
+    fn text_lines_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageText>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.text_lines(file, page).map(Some)
+    }
+
+    /// The form fields and annotations of a document that hide what is added to its pages.
+    fn boxes_above(&self, _file: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+        Err(no_editor())
+    }
+
+    /// Draws an image file by itself, with what is transparent in it: see [`Engine::picture`].
+    fn picture(&self, _file: &InputFile, _max_px: u32) -> Result<Bitmap, PdfError> {
+        Err(no_editor())
+    }
+
     /// Starts a job. The events arrive one at a time from any thread, and
     /// [`JobEvent::Finished`] is always the last.
     fn submit(
@@ -40,6 +98,10 @@ pub trait Service: Send + Sync + 'static {
     fn photos(&self) -> Option<&dyn PhotoConverter> {
         None
     }
+}
+
+fn no_editor() -> PdfError {
+    PdfError::internal("this service has no editor")
 }
 
 /// A job in progress. Letting it go does not stop it.
@@ -133,6 +195,49 @@ impl Service for EngineService {
 
     fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
         self.engine()?.render(file, page, max_px)
+    }
+
+    fn render_area(
+        &self,
+        file: &InputFile,
+        area: Area,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.engine()?.render_area_for(file, area, query)
+    }
+
+    fn page_layers(&self, file: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        self.engine()?.page_layers(file, page)
+    }
+
+    fn text_lines(&self, file: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        self.engine()?.text_lines(file, page)
+    }
+
+    fn page_layers_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageLayers>, PdfError> {
+        self.engine()?.page_layers_for(file, page, query)
+    }
+
+    fn text_lines_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageText>, PdfError> {
+        self.engine()?.text_lines_for(file, page, query)
+    }
+
+    fn boxes_above(&self, file: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+        self.engine()?.boxes_above(file)
+    }
+
+    fn picture(&self, file: &InputFile, max_px: u32) -> Result<Bitmap, PdfError> {
+        self.engine()?.picture(file, max_px)
     }
 
     fn submit(

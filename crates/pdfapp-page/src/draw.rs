@@ -121,6 +121,17 @@ pub fn draw(object: &Object, fonts: &Fonts) -> Vec<Draw> {
     make_transparent(draws, object.opacity)
 }
 
+/// Like [`draw()`], for a text whose layout is already known: that of its content in the width of its
+/// box. Moving or turning a text does not change it.
+pub fn draw_laid_out(object: &Object, layout: &TextLayout, fonts: &Fonts) -> Vec<Draw> {
+    match &object.content {
+        Content::Text(text) if object.validate().is_ok() => {
+            draw_text(text, layout, &object.placement, object.opacity, fonts)
+        }
+        _ => draw(object, fonts),
+    }
+}
+
 /// A text already laid out, as [`draw()`] draws its object.
 pub(crate) fn draw_text(
     text: &TextBox,

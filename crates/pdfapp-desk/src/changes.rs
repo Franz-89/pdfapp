@@ -29,6 +29,12 @@ impl Changes {
     pub const PREVIEWS: Changes = Changes(1 << 7);
     /// Where the results go, also when another window chose it.
     pub const DESTINATION: Changes = Changes(1 << 8);
+    /// Something in the editor of the pages: ask for a new [`Frame`](crate::editor::Frame), and look
+    /// at [`Editor::take_events`](crate::editor::Editor::take_events).
+    pub const EDITOR: Changes = Changes(1 << 9);
+    /// There is a question before leaving a document, or there is no longer: see
+    /// [`Desk::leave_question`](crate::Desk::leave_question).
+    pub const QUESTION: Changes = Changes(1 << 10);
 
     pub fn contains(self, all: Changes) -> bool {
         self.0 & all.0 == all.0
@@ -70,6 +76,6 @@ pub enum DeskEvent {
     PasswordNeeded { file: FileId, title: String },
     /// The answer to a password. When it is not right the question stays open.
     PasswordTried { file: FileId, is_right: bool },
-    /// The answer to [`Desk::close`](crate::Desk::close): nothing is left to wait for.
+    /// The answer to [`Desk::close`](crate::Desk::close): nothing is left to wait for, nor to ask.
     CanClose,
 }

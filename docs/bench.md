@@ -229,6 +229,25 @@ going on (load average about 9). A frame of a 60 Hz screen lasts 16 ms.
 | Reading a list of 500 objects from JSON | 0.49 ms | 0.59 ms |
 | First text, reading the font | 0.01 ms | 0.40 ms |
 
+`cargo run --release -p pdfapp-desk --example editor_speed`: all that an app does after an event in the
+editor, without painting and without the engine: the event, the new frame, and what changed since the last.
+The document has 1,000 pages and 500 objects on the page in sight; the window is 1,500 × 900 at 200%.
+Same day and computer, with other builds going on, 200 times each.
+
+| Event | Median | Longest |
+|---|---|---|
+| The pointer moves and nothing is pressed | 0.03 ms | 1.7 ms |
+| One of the 500 objects is dragged | 0.03 ms | 0.12 ms |
+| All the 500 are dragged together | 0.21 ms | 0.32 ms |
+| Ten movements of the pen, in a line of up to 2,000 points | 0.90 ms | 2.2 ms |
+| A letter in a text | 0.04 ms | 0.09 ms |
+| The list of the 500 objects for a screen reader | 0.11 ms | 0.15 ms |
+| Undo | 0.09 ms | 0.10 ms |
+| A step of the wheel, five pages further | 0.01 ms | 0.04 ms |
+| A step of the zoom | 0.03 ms | 0.08 ms |
+
+After scrolling through the whole document the pictures kept take 255 MB, which is their limit.
+
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without

@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 use pdfapp_core::{
-    Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, PageSize,
-    PdfError, Secret, ToolId, texts,
+    Area, Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Layer,
+    PageBoxes, PageLayers, PageSize, PageText, PdfError, Query, Secret, ToolId, texts,
 };
 use pdfapp_desk::{
     AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
@@ -42,6 +42,28 @@ pub struct Says {
     pub inspected: usize,
     /// The names and the pages drawn.
     pub drawn: Vec<(String, u32)>,
+    /// The pieces of pages drawn for the editor, and those given up before.
+    pub areas: Vec<Area>,
+    pub given_up: usize,
+    /// The pages that cannot be drawn for the editor.
+    pub dead_pages: HashSet<u32>,
+    pub layers: HashMap<u32, PageLayers>,
+    pub texts: HashMap<u32, PageText>,
+    pub boxes: Vec<PageBoxes>,
+    /// So many of the next questions about layers, text and boxes are lost, as when the worker
+    /// dies.
+    pub loses: usize,
+    /// The next pieces of this page, so many, make the worker die.
+    pub kills: Option<(u32, usize)>,
+    /// The pages whose layers were asked for.
+    pub layers_asked: Vec<u32>,
+    /// Another program has changed the file.
+    pub is_changed: bool,
+    /// The next piece of a page says here that it has begun, and waits. When it can go on, the file
+    /// is another one.
+    pub waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// How many jobs have started.
+    pub jobs: usize,
 }
 
 pub fn document(pages: usize) -> DocInfo {
@@ -108,6 +130,15 @@ impl FakeService {
         self
     }
 
+    fn may_lose(&self) -> Result<(), PdfError> {
+        let mut says = self.says();
+        if says.loses > 0 {
+            says.loses -= 1;
+            return Err(PdfError::new(ErrorCode::Internal, "the worker died"));
+        }
+        Ok(())
+    }
+
     pub fn breaks(self, names: &[&str]) -> FakeService {
         self.says().broken = names.iter().map(|name| name.to_string()).collect();
         self
@@ -155,6 +186,90 @@ impl Service for FakeService {
         })
     }
 
+    /// Each layer has its colour, and no piece is plain.
+    fn render_area(
+        &self,
+        _: &InputFile,
+        area: Area,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        area.check()?;
+        let waits = self.says().waits.take();
+        if let Some((begun, go_on)) = waits {
+            begun.send(()).unwrap();
+            go_on.recv().unwrap();
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
+        let mut says = self.says();
+        if query.is_cancelled() {
+            says.given_up += 1;
+            return Ok(None);
+        }
+        if says.is_changed {
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
+        if let Some((page, left)) = &mut says.kills
+            && *page == area.page
+            && *left > 0
+        {
+            *left -= 1;
+            return Err(PdfError::new(ErrorCode::WorkerCrashed, ""));
+        }
+        if says.dead_pages.contains(&area.page) {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
+        says.areas.push(area);
+        let shade = match area.layer {
+            Layer::Page => 200,
+            Layer::Multiply => 100,
+            Layer::Above => 50,
+        };
+        let mut rgba = vec![shade; (area.width * area.height * 4) as usize];
+        rgba[0] = 1;
+        Ok(Some(Bitmap {
+            width: area.width,
+            height: area.height,
+            rgba,
+        }))
+    }
+
+    fn page_layers(&self, _: &InputFile, page: u32) -> Result<PageLayers, PdfError> {
+        self.says().layers_asked.push(page);
+        self.may_lose()?;
+        let nothing = PageLayers {
+            multiply: false,
+            above: false,
+            exact: true,
+        };
+        Ok(self.says().layers.get(&page).copied().unwrap_or(nothing))
+    }
+
+    fn text_lines(&self, _: &InputFile, page: u32) -> Result<PageText, PdfError> {
+        self.may_lose()?;
+        let nothing = PageText {
+            lines: Vec::new(),
+            complete: true,
+        };
+        Ok(self.says().texts.get(&page).cloned().unwrap_or(nothing))
+    }
+
+    fn boxes_above(&self, _: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+        self.may_lose()?;
+        Ok(self.says().boxes.clone())
+    }
+
+    fn picture(&self, file: &InputFile, max_px: u32) -> Result<Bitmap, PdfError> {
+        if self.says().broken.contains(&name(&file.path)) {
+            return Err(PdfError::new(ErrorCode::DamagedImage, ""));
+        }
+        let side = max_px.min(400);
+        Ok(Bitmap {
+            width: side,
+            height: side / 2,
+            rgba: vec![9; (side * (side / 2) * 4) as usize],
+        })
+    }
+
     fn submit(
         &self,
         job: JobSpec,
@@ -179,6 +294,7 @@ impl Service for FakeService {
             on_event(JobEvent::File(outcome));
             on_event(JobEvent::Finished { cancelled: false });
         } else {
+            says.jobs += 1;
             says.job = Some(job);
             says.on_event = Some(Arc::from(on_event));
         }
@@ -299,6 +415,14 @@ impl Bench {
             if !has_worked && !is_woken {
                 return;
             }
+        }
+    }
+
+    /// Long enough for all that was lost to be asked for again, or given up.
+    pub fn rest(&mut self) {
+        for _ in 0..10 {
+            self.background.advance(Duration::from_millis(200));
+            self.settle();
         }
     }
 

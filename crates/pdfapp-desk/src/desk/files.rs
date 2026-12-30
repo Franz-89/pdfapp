@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pdfapp_core::{Accepts, ToolSpec};
+use pdfapp_core::{Accepts, ToolId, ToolSpec};
 
+use super::leaving::without;
 use super::{Desk, Stage};
 use crate::changes::{Changes, DeskEvent};
+use crate::editor::Command;
 use crate::item::{FileId, Item};
 use crate::pages::{PageChooser, PageId, move_together, shifted};
 use crate::scan::{Found, files_in, only_files};
@@ -48,6 +50,7 @@ enum Place {
 
 /// The pages on screen have their own undo: it never reaches the files under them.
 enum Undoes {
+    Editor,
     Pages,
     Choice,
     Files,
@@ -60,9 +63,19 @@ impl Desk {
         self.stage != Stage::Running
     }
 
+    /// What is added goes on the pages of the document being edited, and not on the desk.
+    pub(super) fn adds_to_editor(&self) -> bool {
+        self.is_editing() && !self.files.is_empty()
+    }
+
     /// Whether the desk takes a file now, judging by its name.
     pub fn can_add(&self, path: &Path) -> bool {
         match self.tool {
+            // On the pages being edited go images, and not another document.
+            Some(_) if self.adds_to_editor() => {
+                let images = ToolId::ImagesToPdf.spec();
+                self.editor().is_some() && self.kinds().are_taken_by(images, path)
+            }
             // Among the pages of a document there can be images too.
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
                 self.kinds().are_taken_by(tool, path)
@@ -81,7 +94,10 @@ impl Desk {
                 .any(|kind| extension.eq_ignore_ascii_case(kind))
         };
         let kinds = self.kinds();
-        let may_be_a_folder = |path: &PathBuf| !kinds.have(path) && !is_other(path);
+        // The editor takes only files.
+        let takes_folders = !self.adds_to_editor();
+        let may_be_a_folder =
+            |path: &PathBuf| takes_folders && !kinds.have(path) && !is_other(path);
         self.can_add_files()
             && paths
                 .iter()
@@ -92,6 +108,7 @@ impl Desk {
     /// [`PhotoConverter`](crate::PhotoConverter) its photos are among the images.
     pub fn accepted_kinds(&self) -> Accepts {
         match self.tool {
+            Some(_) if self.adds_to_editor() => ToolId::ImagesToPdf.spec().accepts,
             Some(tool) if self.stage == Stage::Options && self.page_editor().is_none() => {
                 tool.accepts
             }
@@ -137,6 +154,9 @@ impl Desk {
             .into_iter()
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .collect();
+        if self.adds_to_editor() {
+            return self.add_to_editor(paths);
+        }
         self.adding.push_back(Adding {
             paths,
             has_only_files,
@@ -229,7 +249,13 @@ impl Desk {
             };
             return self.insert_pages(found, next);
         }
-        if self.stage == Stage::Results {
+        // With nothing that can be added the results stay where they are.
+        let has_some = found.files.iter().any(|path| self.can_add(path));
+        if self.stage == Stage::Results && has_some {
+            if self.editor.is_some() && self.has_unsaved_edits() {
+                self.asks_first(move |desk| desk.insert(found, place));
+                return;
+            }
             self.start_over(&found.files);
         }
 
@@ -252,6 +278,14 @@ impl Desk {
             }
         }
 
+        if self.is_editing() {
+            // Also when many come at once.
+            let room = 1_usize.saturating_sub(self.files.len());
+            if accepted.len() > room {
+                accepted.truncate(room);
+                self.tell_one_document();
+            }
+        }
         if !accepted.is_empty() {
             let new: Vec<FileId> = accepted
                 .into_iter()
@@ -325,8 +359,11 @@ impl Desk {
         if !self.can_edit_files() {
             return;
         }
-        let mut next = self.files.clone();
-        next.retain(|id| !ids.contains(id));
+        let next = without(&self.files, ids);
+        let these = ids.clone();
+        if self.asks_before_losing(&next, move |desk| desk.remove(&these)) {
+            return;
+        }
         self.did("app.action.remove");
         self.arrange(next);
         // Going on from the one that takes their place.
@@ -411,7 +448,9 @@ impl Desk {
 
     /// What undo is about now.
     fn undoes(&self) -> Undoes {
-        if self.stage == Stage::Options && self.page_editor().is_some() {
+        if self.editor().is_some() {
+            Undoes::Editor
+        } else if self.stage == Stage::Options && self.page_editor().is_some() {
             Undoes::Pages
         } else if self.stage == Stage::Options && self.page_chooser().is_some() {
             Undoes::Choice
@@ -425,6 +464,7 @@ impl Desk {
     /// The name of what undo would take back, when there is something.
     pub fn undo_name(&self) -> Option<String> {
         let name = match self.undoes() {
+            Undoes::Editor => self.editor()?.undo_key(),
             Undoes::Pages => self.page_editor()?.undo_name(),
             Undoes::Choice => self.page_chooser()?.undo_name(),
             Undoes::Files => self.undo.undo_name(),
@@ -435,6 +475,7 @@ impl Desk {
 
     pub fn redo_name(&self) -> Option<String> {
         let name = match self.undoes() {
+            Undoes::Editor => self.editor()?.redo_key(),
             Undoes::Pages => self.page_editor()?.redo_name(),
             Undoes::Choice => self.page_chooser()?.redo_name(),
             Undoes::Files => self.undo.redo_name(),
@@ -444,12 +485,17 @@ impl Desk {
     }
 
     /// Takes back the last change of what is on screen: to the pages of a document being put
-    /// together, to the pages chosen for a tool, or to the files.
+    /// together, to those of the document in the editor, to the pages chosen for a tool, or to the files.
     pub fn undo(&mut self) {
         match self.undoes() {
+            Undoes::Editor => drop(self.edit(|editor| editor.run(Command::Undo))),
             Undoes::Pages => self.edit_pages(|editor| editor.undo()),
             Undoes::Choice => self.change_choice(PageChooser::undo),
             Undoes::Files => {
+                let next = self.undo.undo_state().cloned();
+                if self.asks_before_going_to(next) {
+                    return;
+                }
                 let before = self.undo.undo(self.files.clone());
                 self.bring_back(before);
             }
@@ -459,14 +505,26 @@ impl Desk {
 
     pub fn redo(&mut self) {
         match self.undoes() {
+            Undoes::Editor => drop(self.edit(|editor| editor.run(Command::Redo))),
             Undoes::Pages => self.edit_pages(|editor| editor.redo()),
             Undoes::Choice => self.change_choice(PageChooser::redo),
             Undoes::Files => {
+                let next = self.undo.redo_state().cloned();
+                if self.asks_before_going_to(next) {
+                    return;
+                }
                 let after = self.undo.redo(self.files.clone());
                 self.bring_back(after);
             }
             Undoes::Nothing => {}
         }
+    }
+
+    /// Saving forgets what could be undone: these files are remembered here.
+    fn asks_before_going_to(&mut self, next: Option<Vec<FileId>>) -> bool {
+        let Some(next) = next else { return false };
+        let files = next.clone();
+        self.asks_before_losing(&next, move |desk| desk.bring_back(Some(files)))
     }
 
     fn bring_back(&mut self, files: Option<Vec<FileId>>) {

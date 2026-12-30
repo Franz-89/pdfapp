@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pdfapp_core::{FileOutcome, JobEvent, JobSpec, PdfError, Sandbox, ToolId};
+use pdfapp_core::{FileOutcome, InputFile, JobEvent, JobSpec, PdfError, Sandbox, ToolId};
 
 use super::{Desk, Stage, folder_of};
 use crate::changes::{Changes, DeskEvent};
@@ -120,7 +120,16 @@ impl Desk {
     /// Starts the job. When some files are locked their passwords are asked for first, one
     /// after the other: giving up on one leaves everything as it is, and those
     /// [skipped](Self::skip_password) are told among the results.
+    ///
+    /// With a document in the editor it saves it, and the editor stays as it is. Saving again, also
+    /// from beside the results, makes another file.
     pub fn start(&mut self) {
+        if !self.can_run() {
+            return;
+        }
+        if self.stage == Stage::Results {
+            self.go_back();
+        }
         if self.can_run() && !self.ask_first(super::passwords::Purpose::Start) {
             self.launch();
         }
@@ -145,13 +154,20 @@ impl Desk {
         }
     }
 
-    fn launch(&mut self) {
+    pub(super) fn launch(&mut self) {
+        let images = if self.is_editing() {
+            self.prepare_edits()
+        } else {
+            Vec::new()
+        };
         let (Some(tool), Some(form)) = (self.tool, &self.form) else {
             return;
         };
         let options = form.request();
         self.preferences.remember(tool.id, &options);
         let files = match self.page_editor() {
+            // Also when others have been added beside it.
+            _ if self.is_editing() => self.editor.iter().map(|one| one.file()).collect(),
             Some(editor) => editor.request().0,
             None => self.files.clone(),
         };
@@ -171,7 +187,12 @@ impl Desk {
         let order = Order {
             spec: JobSpec {
                 tool: tool.id,
-                inputs: self.those(&files).map(|(_, item)| item.input()).collect(),
+                inputs: self
+                    .those(&files)
+                    .map(|(_, item)| item.input())
+                    // What was added to the pages speaks of them in this order.
+                    .chain(images.iter().map(|image| InputFile::new(&image.path)))
+                    .collect(),
                 options,
                 dest: destination.clone().or(beside),
             },
@@ -208,7 +229,7 @@ impl Desk {
 
         let outbox = self.outbox.clone();
         let on_event = Box::new(move |event| {
-            let _kept = &folders;
+            let _kept = (&folders, &images);
             let is_last = matches!(event, JobEvent::Finished { .. });
             let message: super::Message =
                 Box::new(move |desk: &mut Desk| desk.job_event(run, event));
@@ -249,6 +270,7 @@ impl Desk {
             }
             Err(reason) => reason,
         };
+        self.edits_are_saved(false);
         let files = self.end_job().map(|job| job.files).unwrap_or_default();
         self.stage = Stage::Options;
         match reason {
@@ -268,9 +290,11 @@ impl Desk {
             NotStarted::Stopped => {}
         }
         self.changed(Changes::STAGE | Changes::OPTIONS);
+        self.close_if_asked();
     }
 
     fn job_event(&mut self, run: u64, event: JobEvent) {
+        let is_editing = self.is_editing();
         let Some(job) = self.job_of(run) else {
             return;
         };
@@ -279,20 +303,42 @@ impl Desk {
                 self.progress = f64::from(done) / f64::from(total.max(1));
                 self.changed(Changes::PROGRESS);
             }
-            JobEvent::File(outcome) => job.outcomes.push(outcome),
+            JobEvent::File(mut outcome) => {
+                // The images are files of ours, that nobody has heard of: unless one of them is the
+                // reason, it is about the document.
+                let about = outcome.error.as_ref().and_then(|error| error.input);
+                if is_editing && about.is_none_or(|input| input == 0) {
+                    outcome.inputs.truncate(1);
+                }
+                job.outcomes.push(outcome);
+            }
             JobEvent::Finished { cancelled } => self.finish(cancelled),
         }
     }
 
     /// The job is over, one way or another.
     fn end_job(&mut self) -> Option<Job> {
-        if std::mem::take(&mut self.is_closing) {
-            self.events.push(DeskEvent::CanClose);
-        }
         self.job.take()
     }
 
+    /// The window was waiting for the job. If something was added to a document meanwhile there is a
+    /// question first.
+    fn close_if_asked(&mut self) {
+        if std::mem::take(&mut self.is_closing) && !self.asks_before_closing() {
+            self.events.push(DeskEvent::CanClose);
+        }
+    }
+
     fn finish(&mut self, cancelled: bool) {
+        self.take_results(cancelled);
+        self.close_if_asked();
+        // Asked during the job, when the files are not looked at.
+        if self.accepts_new {
+            self.accept_new_document();
+        }
+    }
+
+    fn take_results(&mut self, cancelled: bool) {
         let (Some(job), Some(tool)) = (self.end_job(), self.tool) else {
             return;
         };
@@ -301,6 +347,12 @@ impl Desk {
             mut outcomes,
             ..
         } = job;
+        let is_made = outcomes.iter().any(|outcome| !outcome.outputs.is_empty());
+        if cancelled {
+            // Also when the file was already made: the person has changed their mind.
+            self.give_up_leaving();
+        }
+        self.edits_are_saved(is_made);
         if cancelled && outcomes.is_empty() {
             // Stopped before anything was done: there is nothing to show.
             self.stage = Stage::Options;
@@ -392,15 +444,23 @@ impl Desk {
         self.summary.as_ref()
     }
 
-    /// Closing the window now would stop a job: ask first.
+    /// Closing the window now would stop a job: ask first. When there is also something added to a
+    /// document that is in no file, it is [`close`](Self::close) that asks, only once.
     pub fn must_ask_to_close(&self) -> bool {
-        self.stage == Stage::Running
+        self.stage == Stage::Running && !self.has_unsaved_edits()
     }
 
     /// Closes the desk: stops the job, if there is one, and says with
     /// [`DeskEvent::CanClose`] when it is really over, with its temporary files removed. A
     /// program that never answers is waited for only some seconds. Then drop the desk.
+    ///
+    /// With something added to a document that is in no file, there is first a
+    /// [`leave_question`](Self::leave_question): the rest comes after the answer, or never if the
+    /// person stays.
     pub fn close(&mut self) {
+        if self.asks_before_closing() {
+            return;
+        }
         if self.stage != Stage::Running {
             self.events.push(DeskEvent::CanClose);
             return;
@@ -409,11 +469,7 @@ impl Desk {
         if std::mem::replace(&mut self.is_closing, true) {
             return;
         }
-        let give_up = |desk: &mut Desk| {
-            if std::mem::take(&mut desk.is_closing) {
-                desk.events.push(DeskEvent::CanClose);
-            }
-        };
+        let give_up = |desk: &mut Desk| desk.close_if_asked();
         self.outbox.send_after(PATIENCE, Box::new(give_up));
     }
 

@@ -729,9 +729,12 @@ name = "pdfapp-desk"
 version = "0.1.0"
 dependencies = [
  "pdfapp-core",
+ "pdfapp-page",
  "rustix",
+ "serde_json",
  "tempfile",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

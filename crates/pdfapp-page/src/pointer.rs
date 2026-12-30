@@ -3,6 +3,7 @@
 //! `reach` is how far from something the pointer still takes it, in points of the page: the app
 //! gives the same distance on the screen at every zoom.
 
+use std::borrow::Borrow;
 use std::collections::HashSet;
 
 use crate::draw::{Draw, arrow_half_width, marks};
@@ -116,8 +117,8 @@ pub enum Hit {
 /// A text, an image and a signature are taken anywhere in their box, and a text also where it goes
 /// on below it. The others are taken where they are painted: what is inside an empty rectangle can
 /// be reached.
-pub fn hit(
-    objects: &[Object],
+pub fn hit<O: Borrow<Object>>(
+    objects: &[O],
     page: PageKey,
     selected: &[ObjectId],
     at: Point,
@@ -131,7 +132,8 @@ pub fn hit(
         let there = objects
             .iter()
             .rev()
-            .filter(move |object| object.page == page);
+            .map(Borrow::borrow)
+            .filter(move |object: &&Object| object.page == page);
         there.filter(|object| object.validate().is_ok())
     };
     if !selected.is_empty() {

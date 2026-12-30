@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorCode, PdfError};
 
-pub use pdfapp_page::{Point, Quad};
+pub use pdfapp_page::{Point, Quad, Rect};
 
 /// The pictures of a page, from the bottom. What a person adds is drawn between the first and
 /// the others, as it will be in the saved file.
@@ -76,6 +76,15 @@ pub struct PageText {
     pub lines: Vec<TextLine>,
     /// Not so for a page with more text than is read: the rest is left out.
     pub complete: bool,
+}
+
+/// The form fields and annotations of a page that hide what is added under them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageBoxes {
+    /// 0-based.
+    pub page: u32,
+    /// On the page as it is displayed, in points from its top left corner.
+    pub boxes: Vec<Rect>,
 }
 
 /// The most pixels of one [`Area`]: a screen of 8K, four bytes each.

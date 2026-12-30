@@ -1,9 +1,9 @@
 //! What kind of document a file is.
 
-use pdfapp_core::{DocInfo, InputFile, PdfError};
+use pdfapp_core::{DocInfo, InputFile, PageBoxes, PdfError};
 
 use crate::document::{self, Traits};
-use crate::{damage, images, open};
+use crate::{damage, edits, images, open};
 
 /// An image, by its name, is a document with one page of its shape.
 pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
@@ -36,4 +36,23 @@ pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
         pdfa,
         tagged,
     })
+}
+
+/// More of them than a person could look at: the rest of a hostile document is left out.
+const MOST_BOXES: usize = 100_000;
+
+/// What hides what is added to the pages, for the pages where there is something.
+pub fn boxes_above(input: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
+    let pdf = open::pdf(input)?;
+    let mut left = MOST_BOXES;
+    let mut found = Vec::new();
+    for (page, dictionary) in (0..).zip(document::pages(&pdf)?) {
+        let mut boxes = edits::boxes_above(&dictionary);
+        boxes.truncate(left);
+        left -= boxes.len();
+        if !boxes.is_empty() {
+            found.push(PageBoxes { page, boxes });
+        }
+    }
+    Ok(found)
 }

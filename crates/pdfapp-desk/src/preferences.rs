@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 
 use pdfapp_core::{Options, Settings, ToolId};
 
+use crate::editor::Clip;
 use crate::layout::PageLayout;
 
 /// The habits shared by all the windows: a clone is the same. The core keeps them, and leaves
@@ -24,6 +25,7 @@ struct Shared {
     /// Called when it does, to tell the other windows. False when the window is gone.
     windows: RefCell<Vec<Box<dyn Fn() -> bool>>>,
     writer: Writer,
+    file: PathBuf,
 }
 
 impl Preferences {
@@ -34,7 +36,8 @@ impl Preferences {
             settings: RefCell::new(Settings::load(&file)),
             revision: Cell::new(0),
             windows: RefCell::default(),
-            writer: Writer::new(file),
+            writer: Writer::new(file.clone()),
+            file,
         }))
     }
 
@@ -83,6 +86,30 @@ impl Preferences {
         self.save();
     }
 
+    /// Where the signature is when the person has asked to keep it: only this user can read it, and it is
+    /// not encrypted. `None` when the settings are in no folder.
+    pub(crate) fn signature_file(&self) -> Option<PathBuf> {
+        let file = &self.0.file;
+        (!file.as_os_str().is_empty()).then(|| file.with_file_name("signature"))
+    }
+
+    /// Keeps a signature, in the background, or deletes the one kept. `failed` is called, from another
+    /// thread, when it could not be done.
+    pub(crate) fn keep_signature(
+        &self,
+        signature: Option<Clip>,
+        failed: impl FnOnce() + Send + 'static,
+    ) {
+        match self.signature_file() {
+            Some(file) => {
+                let order = Order::Signature(file, signature, Box::new(failed));
+                self.0.writer.send(order);
+            }
+            None if signature.is_some() => failed(),
+            None => {}
+        }
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.0.revision.get()
     }
@@ -110,6 +137,8 @@ struct Writer {
 
 enum Order {
     Write(Box<Settings>),
+    /// In this file, or nothing in it any more.
+    Signature(PathBuf, Option<Clip>, Box<dyn FnOnce() + Send>),
     /// Answers when everything before is written.
     Tell(mpsc::Sender<()>),
 }
@@ -124,8 +153,12 @@ impl Writer {
     }
 
     fn write(&self, settings: Settings) {
+        self.send(Order::Write(Box::new(settings)));
+    }
+
+    fn send(&self, order: Order) {
         if let Some(orders) = &self.orders {
-            let _ = orders.send(Order::Write(Box::new(settings)));
+            let _ = orders.send(order);
         }
     }
 
@@ -154,6 +187,20 @@ fn write_all(file: &Path, orders: &mpsc::Receiver<Order>) {
         match order {
             // Losing a habit is not worth disturbing anyone.
             Order::Write(settings) => drop(settings.save(file)),
+            Order::Signature(file, signature, failed) => {
+                let done = match signature {
+                    Some(signature) => signature
+                        .to_bytes()
+                        .and_then(|bytes| crate::editor::write_private(&file, &bytes)),
+                    None => match std::fs::remove_file(&file) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                        _ => Ok(()),
+                    },
+                };
+                if done.is_err() {
+                    failed();
+                }
+            }
             Order::Tell(tell) => drop(tell.send(())),
         }
     }

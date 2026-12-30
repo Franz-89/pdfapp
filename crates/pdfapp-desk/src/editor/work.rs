@@ -1,0 +1,470 @@
+//! What the editor asks to be done in the background, and what it does with the answers. The desk
+//! carries them: nothing here waits.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Query};
+use pdfapp_page::{PageKey, Point, Rect};
+
+use super::images::{self, Clip, Image, NotLoaded, Source};
+use super::pieces::{Key, SMALL, Sheet};
+use super::{Editor, Tool};
+use crate::service::Service;
+
+pub(crate) enum Work {
+    Piece(Key, Query),
+    Layers(u32, Query),
+    Text(u32, Query),
+    /// The fields and annotations of the whole document.
+    Above,
+    /// Wait a moment: the zoom may change again. Then [`Editor::settled`].
+    Settle(u64),
+    /// Wait so long before asking again for what was lost. Then [`Editor::rested`].
+    Rest(u64, Duration),
+    Load {
+        load: Load,
+        /// What the pictures already here take, in bytes.
+        taken: usize,
+        then: Arrival,
+    },
+    /// Keep this signature for the next times, or delete the one kept.
+    Remember(Option<Clip>),
+}
+
+pub(crate) enum Load {
+    Images(Vec<Source>),
+    Clip(Vec<u8>),
+}
+
+pub(crate) enum Loaded {
+    Images(Vec<Result<Arc<Image>, NotLoaded>>),
+    Clip(Option<Clip>),
+}
+
+/// What to do with something when it is loaded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Use {
+    OnPage {
+        page: PageKey,
+        at: Point,
+    },
+    /// Where it was on its page.
+    InPlace {
+        page: PageKey,
+    },
+    AsSignature {
+        remember: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Arrival {
+    pub then: Use,
+    /// What was selected when it was asked for: see `Editor::selections`.
+    pub selection: u64,
+}
+
+impl Load {
+    /// Blocks.
+    pub fn run(self, service: &dyn Service, mut taken: usize) -> Loaded {
+        match self {
+            Load::Images(sources) => {
+                let load = |source| {
+                    let image = images::load(service, source, images::size_to_show(taken));
+                    if let Ok(image) = &image {
+                        taken += image.shown.bitmap.rgba.len();
+                    }
+                    image
+                };
+                Loaded::Images(sources.into_iter().map(load).collect())
+            }
+            Load::Clip(bytes) => Loaded::Clip(Clip::from_bytes(service, &bytes)),
+        }
+    }
+}
+
+/// Why there is no answer from the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// The worker has died, or could not start. It may be the fault of what was asked, and it may
+    /// not: something else was being done for another page, or the system has ended it.
+    Worker,
+    /// The engine says that it cannot.
+    Page,
+    /// It took too long, which is a minute.
+    Time,
+}
+
+impl Lost {
+    pub fn of(code: ErrorCode) -> Lost {
+        match code {
+            ErrorCode::WorkerCrashed | ErrorCode::WorkerUnavailable | ErrorCode::Internal => {
+                Lost::Worker
+            }
+            ErrorCode::TimedOut => Lost::Time,
+            _ => Lost::Page,
+        }
+    }
+}
+
+/// How many times something was lost. It is asked for again a few times, and each time after a pause:
+/// what ends a worker, such as a system short of memory, may end the next one too if it starts at
+/// once.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Failures {
+    weight: u32,
+    /// The pause that has to end first.
+    pause: Option<u64>,
+}
+
+impl Failures {
+    /// So many times for a worker that died, and fewer for the rest.
+    const MOST: u32 = 4;
+
+    /// What is lost during a pause was asked before it, and was lost with the rest.
+    pub fn add(&mut self, lost: Lost, pause: u64) {
+        if self.is_resting() && lost != Lost::Time {
+            return;
+        }
+        self.weight += match lost {
+            Lost::Worker => 1,
+            Lost::Page => Self::MOST / 2,
+            Lost::Time => Self::MOST,
+        };
+        self.pause = Some(pause);
+    }
+
+    pub fn rested(&mut self, pause: u64) {
+        self.pause = self.pause.filter(|&waited| waited != pause);
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.pause.is_some()
+    }
+
+    /// It is given up.
+    pub fn are_too_many(&self) -> bool {
+        self.weight >= Self::MOST
+    }
+}
+
+/// How long the pauses are.
+const PAUSE: Duration = Duration::from_millis(150);
+
+/// What is asked of the engine about each page, one page at a time, and what it has answered. A
+/// request can be given up, as when the page is scrolled away. One that is lost, because the worker
+/// died while it was answering, is made again after a pause, and not for ever: a page that makes the
+/// worker die every time is shown without what is not known of it. The others do not wait for it.
+pub(super) struct Asked<T>(HashMap<u32, Answer<T>>);
+
+enum Answer<T> {
+    Waiting { query: Query, lost: Failures },
+    Known(T),
+    Lost(Failures),
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Asked<T> {
+        Asked(HashMap::new())
+    }
+}
+
+impl<T> Asked<T> {
+    pub fn get(&self, page: u32) -> Option<&T> {
+        match self.0.get(&page) {
+            Some(Answer::Known(known)) => Some(known),
+            _ => None,
+        }
+    }
+
+    /// The first of these that is to be asked for now.
+    fn ask(&mut self, pages: impl IntoIterator<Item = u32>) -> Option<(u32, Query)> {
+        let is_busy = |answer: &Answer<T>| matches!(answer, Answer::Waiting { query, .. } if !query.is_cancelled());
+        if self.0.values().any(is_busy) {
+            return None;
+        }
+        let page = pages.into_iter().find(|page| match self.0.get(page) {
+            None => true,
+            Some(Answer::Lost(lost)) => !lost.is_resting() && !lost.are_too_many(),
+            Some(Answer::Known(_) | Answer::Waiting { .. }) => false,
+        })?;
+        let lost = match self.0.get(&page) {
+            Some(Answer::Lost(lost)) => *lost,
+            _ => Failures::default(),
+        };
+        let query = Query::new();
+        let waiting = Answer::Waiting {
+            query: query.clone(),
+            lost,
+        };
+        self.0.insert(page, waiting);
+        Some((page, query))
+    }
+
+    /// `None` for one that was given up: it can be asked for again. One that was lost waits for the
+    /// end of this pause.
+    fn answer(&mut self, page: u32, answer: Option<Result<T, Lost>>, pause: u64) {
+        let mut lost = match self.0.remove(&page) {
+            Some(Answer::Waiting { lost, .. }) => lost,
+            _ => Failures::default(),
+        };
+        match answer {
+            Some(Ok(known)) => self.0.insert(page, Answer::Known(known)),
+            Some(Err(reason)) => {
+                lost.add(reason, pause);
+                self.0.insert(page, Answer::Lost(lost))
+            }
+            None if lost.weight > 0 => self.0.insert(page, Answer::Lost(lost)),
+            None => None,
+        };
+    }
+
+    fn rested(&mut self, pause: u64) {
+        for answer in self.0.values_mut() {
+            if let Answer::Lost(lost) = answer {
+                lost.rested(pause);
+            }
+        }
+    }
+
+    pub fn give_up(&mut self, is_gone: impl Fn(u32) -> bool) {
+        for (&page, answer) in &self.0 {
+            if let Answer::Waiting { query, .. } = answer
+                && is_gone(page)
+            {
+                query.cancel();
+            }
+        }
+    }
+
+    fn forget(&mut self, page: u32) {
+        self.0.remove(&page);
+    }
+
+    fn forget_beyond(&mut self, most: usize, is_kept: impl Fn(u32) -> bool) {
+        if self.0.len() > most {
+            self.0
+                .retain(|&page, answer| is_kept(page) || matches!(answer, Answer::Waiting { .. }));
+        }
+    }
+}
+
+/// The text of a page can be a megabyte.
+const MOST_TEXTS: usize = 24;
+
+impl Editor {
+    /// The next thing to do, if there is one. To ask again after every change and every answer.
+    pub(crate) fn next_work(&mut self) -> Option<Work> {
+        if let Some(work) = self.orders.pop_front() {
+            return Some(work);
+        }
+        if !self.has_screen || self.is_outdated {
+            return None;
+        }
+        if !self.is_planned {
+            self.is_planned = true;
+            let wanted = self.wanted();
+            self.pieces.want(wanted);
+            let visible = self.view.visible();
+            self.known.layers.give_up(|page| !visible.contains(&page));
+            self.known.texts.give_up(|page| !visible.contains(&page));
+        }
+        // What a page has over it, as soon as there is something to see of the page.
+        if let Some(work) = self.ask_layers(|editor, page| editor.pieces.has_some(page)) {
+            return Some(work);
+        }
+        if self.tool == Tool::Highlight
+            && let Some((page, query)) = self.known.texts.ask(self.view.visible())
+        {
+            let visible = self.view.visible();
+            self.known
+                .texts
+                .forget_beyond(MOST_TEXTS, |page| visible.contains(&page));
+            return Some(Work::Text(page, query));
+        }
+        if let Some((key, query)) = self.pieces.next() {
+            return Some(Work::Piece(key, query));
+        }
+        if let Some(work) = self.ask_layers(|_, _| true) {
+            return Some(work);
+        }
+        // It reads the whole document: what is seen goes first.
+        if self.known.above.ask(0..1).is_some() {
+            return Some(Work::Above);
+        }
+        None
+    }
+
+    fn ask_layers(&mut self, is_time: impl Fn(&Editor, u32) -> bool) -> Option<Work> {
+        let pages: Vec<u32> = self
+            .view
+            .visible()
+            .filter(|&page| is_time(self, page))
+            .collect();
+        let (page, query) = self.known.layers.ask(pages)?;
+        Some(Work::Layers(page, query))
+    }
+
+    pub(super) fn plan_again(&mut self) {
+        self.is_planned = false;
+    }
+
+    /// The pieces to have, the most urgent first: a small picture of the pages in sight, then the
+    /// sharp pieces of them from the middle of the window, then what is just out of it.
+    fn wanted(&self) -> Vec<Key> {
+        let visible = self.view.visible();
+        let mut wanted: Vec<Key> = Vec::new();
+        let mut add = |keys: Vec<Key>| {
+            for key in keys {
+                if !wanted.contains(&key) {
+                    wanted.push(key);
+                }
+            }
+        };
+        for page in visible.clone() {
+            add(self.small(PageKey(page)));
+        }
+        if self.is_settling {
+            return wanted;
+        }
+        let screen = self.view.screen();
+        add(self.sharp(visible.clone(), 0.0));
+        let before = visible.start.checked_sub(1);
+        let after = Some(visible.end).filter(|page| (*page as usize) < self.view.page_count());
+        for page in [after, before].into_iter().flatten() {
+            add(self.small(PageKey(page)));
+        }
+        let near =
+            visible.start.saturating_sub(1)..(visible.end + 1).min(self.view.page_count() as u32);
+        add(self.sharp(near, screen.height.max(screen.width) / 3.0));
+        wanted
+    }
+
+    /// The layers of a page that have something, as far as it is known.
+    fn layers(&self, page: u32) -> impl Iterator<Item = Layer> + use<> {
+        let known = self.known.layers.get(page).copied();
+        let has = |is_there: fn(&PageLayers) -> bool| known.as_ref().is_some_and(is_there);
+        let multiply = has(|layers| layers.multiply).then_some(Layer::Multiply);
+        let above = has(|layers| layers.above).then_some(Layer::Above);
+        [Some(Layer::Page), multiply, above].into_iter().flatten()
+    }
+
+    fn small(&self, page: PageKey) -> Vec<Key> {
+        let (wide, high) = self.view.pixels_of(page);
+        if wide.max(high) <= SMALL {
+            return Vec::new();
+        }
+        let size = self.page_size(page);
+        let scale = f64::from(SMALL) / size.width.max(size.height);
+        let side = |length: f64| (length * scale).round().max(1.0) as u32;
+        let sheet = Sheet::new(page.0, (side(size.width), side(size.height)), scale);
+        let whole = Rect::new(0.0, 0.0, f64::from(sheet.size.0), f64::from(sheet.size.1));
+        let mut keys = Vec::new();
+        for layer in self.layers(page.0) {
+            keys.extend(sheet.cells(whole).map(|cell| Key { sheet, layer, cell }));
+        }
+        keys
+    }
+
+    fn sharp(&self, pages: std::ops::Range<u32>, margin: f64) -> Vec<Key> {
+        let screen = self.view.screen();
+        let middle = Point::new(screen.width / 2.0, screen.height / 2.0);
+        let mut found: Vec<(u8, f64, Key)> = Vec::new();
+        for page in pages {
+            let page = PageKey(page);
+            let sheet = self.sheet(page);
+            let place = self.view.place(page);
+            let part = self.part_in_sight(page, margin);
+            for (rank, layer) in (0..).zip(self.layers(page.0)) {
+                for cell in sheet.cells(part) {
+                    let center = sheet.cell(cell).center() * (1.0 / screen.pixels);
+                    let at = Point::new(place.left, place.top) + center;
+                    found.push((rank, (at - middle).length(), Key { sheet, layer, cell }));
+                }
+            }
+        }
+        found.sort_by(|one, other| one.0.cmp(&other.0).then(one.1.total_cmp(&other.1)));
+        found.into_iter().map(|(_, _, key)| key).collect()
+    }
+
+    // ------------------------------------------------------------------------------ the answers
+
+    /// The number of the pause to wait for, when an answer was lost.
+    fn pause_after<T>(&mut self, answer: &Option<Result<T, Lost>>) -> u64 {
+        if let Some(Err(_)) = answer {
+            self.pauses += 1;
+            self.orders.push_back(Work::Rest(self.pauses, PAUSE));
+        }
+        self.pauses
+    }
+
+    /// The pause is over: what was lost can be asked for again.
+    pub(crate) fn rested(&mut self, pause: u64) {
+        self.pieces.rested(pause);
+        self.known.layers.rested(pause);
+        self.known.texts.rested(pause);
+        self.known.above.rested(pause);
+    }
+
+    pub(crate) fn piece_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
+        let pause = self.pause_after(&answer);
+        if self.pieces.done(key, answer, pause) {
+            self.changed();
+        }
+    }
+
+    pub(crate) fn layers_found(&mut self, page: u32, layers: Option<Result<PageLayers, Lost>>) {
+        let pause = self.pause_after(&layers);
+        self.known.layers.answer(page, layers, pause);
+        let found = self.known.layers.get(page);
+        if found.is_some_and(|layers| layers.multiply || layers.above) {
+            self.plan_again();
+        }
+    }
+
+    pub(crate) fn text_found(&mut self, page: u32, text: Option<Result<PageText, Lost>>) {
+        let pause = self.pause_after(&text);
+        let text = text.map(|text| text.map(Arc::new));
+        self.known.texts.answer(page, text, pause);
+        // A highlight already started may follow the words now.
+        if let Some(pointer) = self.pointer {
+            self.moved(pointer);
+        }
+    }
+
+    pub(crate) fn above_found(&mut self, boxes: Option<Result<Vec<PageBoxes>, Lost>>) {
+        let by_page = |boxes: Vec<PageBoxes>| {
+            let boxes = boxes.into_iter().map(|page| (page.page, page.boxes));
+            boxes.collect::<HashMap<u32, Vec<Rect>>>()
+        };
+        let pause = self.pause_after(&boxes);
+        let boxes = boxes.map(|boxes| boxes.map(by_page));
+        self.known.above.answer(0, boxes, pause);
+        self.looks.forget_covered();
+        self.tell_covered();
+        self.changed();
+    }
+
+    pub(crate) fn settled(&mut self, number: u64) {
+        if self.is_settling && number == self.settles {
+            self.is_settling = false;
+            self.plan_again();
+        }
+    }
+
+    /// Tries again to draw a page that could not be drawn.
+    pub fn try_page_again(&mut self, page: PageKey) {
+        self.pieces.try_again(page.0);
+        self.known.layers.forget(page.0);
+        self.plan_again();
+        self.changed();
+    }
+
+    /// What the pictures kept take, in bytes.
+    pub fn memory(&self) -> usize {
+        let images = self.images.iter();
+        self.pieces.bytes() + images.map(|one| one.shown.bitmap.rgba.len()).sum::<usize>()
+    }
+}

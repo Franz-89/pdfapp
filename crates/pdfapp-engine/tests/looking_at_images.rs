@@ -77,3 +77,35 @@ fn the_size_of_a_png_is_known_from_its_start() {
     assert_eq!((size.width, size.height), (450.0, 150.0));
     assert!(Renderer::new().render(&cut, 0, 100).is_err());
 }
+
+/// What an editor shows of a picture that a person adds: it must be the one that will be saved.
+#[test]
+fn a_picture_by_itself_is_upright_transparent_and_not_larger_than_it_is() {
+    let bench = Bench::new();
+    let mut renderer = Renderer::new();
+    let png = Png::new(60, 40, png::ColorType::Rgba, 8)
+        .pixels(|x, _| match x / 20 {
+            0 => vec![0, 0, 0, 0],
+            1 => vec![200, 100, 50, 128],
+            _ => vec![10, 20, 30, 255],
+        })
+        .build();
+    let clear = bench.file("clear.png", png);
+    let picture = renderer.picture(&clear, 2048).unwrap();
+    assert_eq!((picture.width, picture.height), (60, 40));
+    let at = |x: u32| {
+        let start = ((20 * 60 + x) * 4) as usize;
+        picture.rgba[start..start + 4].to_vec()
+    };
+    assert_eq!(at(10)[3], 0);
+    for (seen, wanted) in at(30).iter().zip([200u8, 100, 50, 128]) {
+        assert!(seen.abs_diff(wanted) <= 3, "{:?}", at(30));
+    }
+    assert_eq!(at(50), [10, 20, 30, 255]);
+
+    // To be shown turned to the right.
+    let lying = bench.file("lying.jpg", with_exif(&jpeg_at(60, 40, 96), 6, None));
+    let picture = renderer.picture(&lying, 30).unwrap();
+    assert_eq!((picture.width, picture.height), (20, 30));
+    assert!(renderer.picture(&bench.file("a.png", "no"), 30).is_err());
+}

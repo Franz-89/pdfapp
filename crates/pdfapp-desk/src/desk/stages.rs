@@ -60,8 +60,10 @@ impl Desk {
     /// The tools that take all the files on the desk and match the search: in their groups, or,
     /// while searching, in one list without a title, the best first.
     pub fn offered_tools(&self) -> Vec<ToolGroup> {
-        let offered: Vec<&ToolSpec> = tools()
-            .iter()
+        let editor = (self.offers_editor && self.files.len() < 2).then(|| ToolId::Edit.spec());
+        let offered: Vec<&ToolSpec> = editor
+            .into_iter()
+            .chain(tools())
             .filter(|tool| self.files.iter().all(|&id| self.is_taken_by(tool, id)))
             .filter(|tool| matches(view(self.lang, tool.id), &self.search))
             .collect();
@@ -80,6 +82,9 @@ impl Desk {
         if self.stage == Stage::Running || is_open {
             return;
         }
+        if tool == ToolId::Edit && self.files.len() > 1 {
+            return self.tell_one_document();
+        }
         let is_taken = |id: &FileId| self.is_taken_by(tool.spec(), *id);
         if !self.files.is_empty() && !self.files.iter().any(is_taken) {
             let name = view(self.lang, tool).name;
@@ -87,14 +92,17 @@ impl Desk {
             self.events.push(DeskEvent::Skipped { message });
             return;
         }
-        if self.stage == Stage::Results {
-            self.leave_results();
-        }
         let spec = tool.spec();
         let (kept, left): (Vec<FileId>, Vec<FileId>) = self
             .files
             .iter()
             .partition(|&&id| self.is_taken_by(spec, id));
+        if self.asks_before_losing(&kept, move |desk| desk.choose(tool)) {
+            return;
+        }
+        if self.stage == Stage::Results {
+            self.leave_results();
+        }
         self.files = kept;
         self.tool = Some(spec);
         self.start_failure = None;
@@ -141,6 +149,9 @@ impl Desk {
     pub fn continue_with_results(&mut self) {
         let Some(summary) = &self.summary else { return };
         if self.stage != Stage::Results || summary.created().is_empty() {
+            return;
+        }
+        if self.asks_first_and_stays(Desk::continue_with_results) {
             return;
         }
         // Not the originals that failed: they may be beside the results.

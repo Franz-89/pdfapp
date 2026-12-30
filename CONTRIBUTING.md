@@ -123,8 +123,14 @@ the Mac app through a bridge, in `macos/ffi`. The documentation of the crate say
   engine goes through `Desk::slowly`, and questions to the disk through `Desk::ask_disk`, which has threads
   of its own: a network share that no longer answers can take minutes. The answer may be about something
   that has changed meanwhile.
+- The editor of the pages is in `src/editor`: its documentation is the guide for the canvas of the apps. An app
+  passes on the pointer and the keys and paints a list; a rule about what a press or a key does goes here. While
+  something is dragged the document does not change: see `acting.rs`. `cargo run -p pdfapp-desk --example editor`
+  plays a session with the real worker, and `cargo run --release -p pdfapp-desk --example editor_speed` measures
+  the work of every frame.
 - Its tests are in `tests/desk`, with a false engine and the background run by hand: no waiting.
-  `random.rs` does things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker.
+  `random.rs`, `editor_random.rs` and `leaving.rs` do things in any order; `PDFAPP_STRESS=6000` makes it do more. `tests/engine.rs` has the real worker,
+  and `tests/dying_worker.rs` stops it and changes the file under it.
 - A text that names something of one system has a variant with `@windows` or `@linux` after its key.
 
 ## The Mac app

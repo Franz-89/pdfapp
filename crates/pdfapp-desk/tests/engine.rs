@@ -12,14 +12,19 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::{
     Engine, EngineConfig, InputFile, JobEvent, JobSpec, Lang, Notice, OptionValue, Options, Secret,
-    ToolId,
+    TextLine, ToolId,
 };
+use pdfapp_desk::editor::{Command, Modifiers, Pointer, Screen, Tool};
 use pdfapp_desk::{
     AdviceKind, Desk, DeskEvent, EngineService, FileId, FileState, Preferences, PreviewRequest,
     Service, Stage,
 };
+use pdfapp_page::{PageKey, Point, Quad, Rect};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, check, encrypt, labels, rotations};
 use tempfile::TempDir;
+
+#[path = "../examples/editor.rs"]
+mod editor;
 
 /// `cargo` does not say where the worker is. It is beside some folder with this test.
 fn worker() -> PathBuf {
@@ -426,4 +431,150 @@ fn a_file_whose_name_is_not_unicode_is_like_the_others() {
     assert_eq!(rotations(&made[0], None), [90, 90]);
     let expected = std::ffi::OsString::from_vec(b"caf\xe9-rotated.pdf".to_vec());
     assert_eq!(made[0].file_name(), Some(expected.as_os_str()));
+}
+
+/// The example of a whole session, which checks the saved file.
+#[test]
+fn a_document_is_edited_and_saved() {
+    needs_pdfium();
+    let folder = tempfile::tempdir().unwrap();
+    assert!(editor::session(&worker(), folder.path()).is_file());
+}
+
+/// Highlighting the words of real documents that go from right to left, and of lines that go both
+/// ways: what is taken is what is between the two points, whatever the order of the letters.
+///
+/// `cargo xtask corpus` downloads the documents. `PDFAPP_CORPUS_DIR` says where they are, when they
+/// are not in the repository.
+#[test]
+#[ignore = "needs the documents of cargo xtask corpus"]
+fn highlighting_arabic_takes_what_is_between_the_points() {
+    needs_pdfium();
+    let usual = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let corpus = std::env::var_os("PDFAPP_CORPUS_DIR").map_or(usual, PathBuf::from);
+    let (mut drags, mut lines_both_ways) = (0, 0);
+    for name in [
+        "pdfjs-arabic_rtl_logical_order.pdf",
+        "pdfjs-ArabicCIDTrueType.pdf",
+        "pdfjs-text_layer_arabic_forms.pdf",
+        "pypdf-habibi.pdf",
+        "pypdf-habibi-rotated.pdf",
+    ] {
+        let mut window = Window::new();
+        window.desk.offer_editor();
+        window.open(vec![(name, fs::read(corpus.join(name)).unwrap())]);
+        let service = EngineService::with_worker(worker(), Lang::En);
+        let path = window.originals[0].0.clone();
+        let text = service.text_lines(&InputFile::new(path), 0).unwrap();
+        window.desk.choose(ToolId::Edit);
+        window.wait(|window| window.desk.editor().is_some());
+        let screen = Screen {
+            width: 1400.0,
+            height: 1400.0,
+            pixels: 1.0,
+            per_point: 1.0,
+        };
+        window.desk.edit(|editor| {
+            editor.set_screen(screen);
+            editor.run(Command::FitPage);
+            editor.choose_tool(Tool::Highlight);
+        });
+        // The words come by themselves. Before them a drag along a line makes nothing as high as it.
+        let [start, end, _, below] = text.lines[0].quad.0;
+        let (middle, high) = ((below - start) * 0.5, (below - start).length());
+        let limit = Instant::now() + Duration::from_secs(20);
+        loop {
+            let made = window.highlighted(start + middle, end + middle).size();
+            if made.width.min(made.height) > high * 0.9 {
+                break;
+            }
+            assert!(Instant::now() < limit, "{name}: the words do not come");
+            let _ = window.woken.recv_timeout(Duration::from_millis(50));
+            window.desk.pump();
+        }
+        for line in text.lines.iter().filter(|line| line.chars.len() > 5) {
+            // Where two lines are one over the other the drag may be about the other.
+            let bounds = |line: &TextLine| Rect::around(line.quad.0).unwrap();
+            let touches = |other: &&TextLine| {
+                let (one, other) = (bounds(line), bounds(other));
+                one.left < other.right
+                    && other.left < one.right
+                    && one.top < other.bottom
+                    && other.top < one.bottom
+            };
+            if text.lines.iter().filter(touches).count() > 1 {
+                continue;
+            }
+            let [start, end, _, below] = line.quad.0;
+            let way = end - start;
+            let along = |point: Point| (point - start).dot(way) / way.dot(way);
+            let is_arabic = |c: char| ('\u{600}'..='\u{6ff}').contains(&c) || c >= '\u{fb50}';
+            let letters = || line.text.chars().filter(|c| c.is_alphabetic());
+            lines_both_ways += i32::from(letters().any(is_arabic) && !letters().all(is_arabic));
+            for (from, to) in [(0.1, 0.45), (0.3, 0.8), (0.62, 0.97), (0.001, 0.999)] {
+                let reach = |quad: &Quad| {
+                    let places = quad.0.map(along);
+                    let least = places.into_iter().fold(f64::MAX, f64::min);
+                    (least, places.into_iter().fold(f64::MIN, f64::max))
+                };
+                let taken = line.text.chars().zip(&line.chars).filter(|(_, quad)| {
+                    let (least, most) = reach(quad);
+                    (from..to).contains(&f64::midpoint(least, most))
+                });
+                let taken: Vec<_> = taken.collect();
+                if taken.iter().all(|(c, _)| c.is_whitespace()) {
+                    continue;
+                }
+                let least = taken.iter().map(|(_, quad)| reach(quad).0);
+                let most = taken.iter().map(|(_, quad)| reach(quad).1);
+                let expected = (
+                    least.fold(f64::MAX, f64::min),
+                    most.fold(f64::MIN, f64::max),
+                );
+                for (from, to) in [(from, to), (to, from)] {
+                    let place = |part: f64| start + way * part + (below - start) * 0.5;
+                    let made = window.highlighted(place(from), place(to));
+                    let corners = [
+                        Point::new(made.left, made.top),
+                        Point::new(made.right, made.top),
+                        Point::new(made.right, made.bottom),
+                        Point::new(made.left, made.bottom),
+                    ];
+                    let made = reach(&Quad(corners));
+                    let far = (made.0 - expected.0).abs().max((made.1 - expected.1).abs());
+                    assert!(
+                        far < 0.005,
+                        "{name}: {from} to {to}: {made:?}, {expected:?}"
+                    );
+                    drags += 1;
+                }
+            }
+        }
+    }
+    println!("{drags} drags, {lines_both_ways} lines that go both ways");
+    assert!(drags > 100 && lines_both_ways > 0);
+}
+
+impl Window {
+    /// Drags over the first page and gives where the highlight is. Then takes it back.
+    fn highlighted(&mut self, from: Point, to: Point) -> Rect {
+        let editor = self.desk.editor().unwrap();
+        let to_window = editor.view().to_window(PageKey(0));
+        let pointer = |point| Pointer {
+            at: to_window.apply(point),
+            held: Modifiers::default(),
+            clicks: 1,
+        };
+        let made = self.desk.edit(|editor| {
+            editor.press(pointer(from));
+            editor.moved(pointer(to));
+            editor.release(pointer(to));
+            let object = editor.objects().pop().expect("a highlight");
+            let bounds = editor.object(object.id).unwrap().bounds();
+            editor.run(Command::Undo);
+            editor.choose_tool(Tool::Highlight);
+            bounds
+        });
+        made.unwrap()
+    }
 }

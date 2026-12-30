@@ -1,0 +1,679 @@
+//! The pictures of the pages: which pieces to ask for next, which to keep, and what to show while
+//! the sharp ones are on their way.
+//!
+//! A page at a size in pixels is a grid of squares, for each of its layers. The worker keeps little,
+//! so what was drawn is kept here, up to a limit.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use pdfapp_core::{Area, Bitmap, Layer, Query};
+use pdfapp_page::Rect;
+
+use super::work::{Failures, Lost};
+
+/// The side of a piece, in pixels.
+pub(crate) const SIDE: u32 = 512;
+
+/// A page smaller than this is asked for only as it is. A larger one also in a small size, which is
+/// there at once and is shown larger until the rest comes.
+pub(crate) const SMALL: u32 = 768;
+
+/// How many are asked for at once: as many as the workers that look at pages.
+const AT_ONCE: usize = 2;
+
+/// A 5K window at any position takes some 90 MB for each layer that is not plain.
+const LIMIT: usize = 256 << 20;
+
+/// What a piece weighs besides its pixels.
+const ENTRY: usize = 512;
+
+/// Pixels that never change. An app can keep its own form of them, such as a texture, by `id`.
+#[derive(Debug)]
+pub struct Picture {
+    /// No other picture of this program has it.
+    pub id: u64,
+    pub bitmap: Bitmap,
+}
+
+impl Picture {
+    pub(crate) fn new(bitmap: Bitmap) -> Arc<Picture> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Picture { id, bitmap })
+    }
+}
+
+/// A part of a picture to stretch over a rectangle of the window.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub picture: Arc<Picture>,
+    /// In pixels of the picture.
+    pub from: Rect,
+    /// In the window.
+    pub to: Rect,
+}
+
+impl PartialEq for Piece {
+    fn eq(&self, other: &Piece) -> bool {
+        (self.picture.id, self.from, self.to) == (other.picture.id, other.from, other.to)
+    }
+}
+
+/// A page at a size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Sheet {
+    pub page: u32,
+    /// Of the whole page, in pixels.
+    pub size: (u32, u32),
+    /// Pixels in a point, as bits: it has to be a key.
+    scale: u64,
+}
+
+impl Sheet {
+    pub fn new(page: u32, size: (u32, u32), scale: f64) -> Sheet {
+        Sheet {
+            page,
+            size,
+            scale: scale.to_bits(),
+        }
+    }
+
+    /// The pieces that touch a rectangle of the page, in its pixels.
+    pub fn cells(&self, part: Rect) -> impl Iterator<Item = (u32, u32)> + use<> {
+        let side = f64::from(SIDE);
+        let count = |length: u32| length.div_ceil(SIDE);
+        let range = |from: f64, to: f64, length: u32| {
+            let first = (from / side).floor().max(0.0) as u32;
+            let last = (to / side).ceil().max(0.0) as u32;
+            first..last.min(count(length))
+        };
+        let columns = range(part.left, part.right, self.size.0);
+        range(part.top, part.bottom, self.size.1)
+            .flat_map(move |row| columns.clone().map(move |column| (column, row)))
+    }
+
+    /// Where a piece is on the page, in its pixels.
+    pub fn cell(&self, (column, row): (u32, u32)) -> Rect {
+        let (left, top) = (column * SIDE, row * SIDE);
+        Rect::new(
+            left.into(),
+            top.into(),
+            (left + SIDE).min(self.size.0).into(),
+            (top + SIDE).min(self.size.1).into(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Key {
+    pub sheet: Sheet,
+    pub layer: Layer,
+    pub cell: (u32, u32),
+}
+
+impl Key {
+    pub fn area(&self) -> Area {
+        let place = self.sheet.cell(self.cell);
+        Area {
+            page: self.sheet.page,
+            scale: f64::from_bits(self.sheet.scale),
+            x: place.left as u32,
+            y: place.top as u32,
+            width: place.size().width as u32,
+            height: place.size().height as u32,
+            layer: self.layer,
+        }
+    }
+
+    fn expected_cost(&self) -> usize {
+        let size = self.sheet.cell(self.cell).size();
+        (size.width * size.height) as usize * 4 + ENTRY
+    }
+}
+
+/// Those of a page in a size, by column and row.
+type Cells = HashMap<(u32, u32), Ready>;
+
+struct Ready {
+    /// Nothing when there is nothing to see in it.
+    picture: Option<Arc<Picture>>,
+    used: Cell<u64>,
+}
+
+impl Ready {
+    fn cost(&self) -> usize {
+        let pixels = self.picture.as_ref();
+        pixels.map_or(0, |picture| picture.bitmap.rgba.len()) + ENTRY
+    }
+}
+
+pub(crate) struct Pieces {
+    /// The most urgent first.
+    wanted: Vec<Key>,
+    drawing: HashMap<Key, Query>,
+    /// By page and layer, for each size drawn.
+    ready: HashMap<(u32, Layer), HashMap<Sheet, Cells>>,
+    bytes: usize,
+    limit: usize,
+    /// Grows at every use.
+    clock: Cell<u64>,
+    /// By page: how many times it could not be drawn, one after the other.
+    failures: HashMap<u32, Failures>,
+}
+
+impl Default for Pieces {
+    fn default() -> Pieces {
+        Pieces::with_limit(LIMIT)
+    }
+}
+
+impl Pieces {
+    pub fn with_limit(limit: usize) -> Pieces {
+        Pieces {
+            wanted: Vec::new(),
+            drawing: HashMap::new(),
+            ready: HashMap::new(),
+            bytes: 0,
+            limit,
+            clock: Cell::new(0),
+            failures: HashMap::new(),
+        }
+    }
+
+    /// Says what is needed now, the most urgent first. What is on its way and no longer in the list
+    /// is given up.
+    pub fn want(&mut self, wanted: Vec<Key>) {
+        if !self.drawing.is_empty() {
+            let still: HashSet<&Key> = wanted.iter().collect();
+            for (key, query) in &self.drawing {
+                if !still.contains(key) {
+                    query.cancel();
+                }
+            }
+        }
+        self.wanted = wanted;
+    }
+
+    /// The next one to ask for, if there is room for one more.
+    pub fn next(&mut self) -> Option<(Key, Query)> {
+        if self.drawing.len() >= AT_ONCE {
+            return None;
+        }
+        // When all that is wanted does not fit, the first are drawn and the others wait: otherwise
+        // they would push each other out for ever.
+        let mut room = self.limit;
+        let next = self.wanted.iter().find(|key| {
+            if room == 0 || !self.is_time_for(key.sheet.page) {
+                return false;
+            }
+            let ready = self.find(key).map(Ready::cost);
+            let cost = ready.unwrap_or_else(|| key.expected_cost());
+            let fits = cost <= room || room == self.limit;
+            room = if fits { room.saturating_sub(cost) } else { 0 };
+            fits && ready.is_none() && !self.drawing.contains_key(key)
+        });
+        let next = *next?;
+        let query = Query::new();
+        self.drawing.insert(next, query.clone());
+        Some((next, query))
+    }
+
+    /// Not for a page given up, nor for one of which something has just failed. After that only one
+    /// piece of it is drawn at a time: if it is the page, the others have a place left.
+    fn is_time_for(&self, page: u32) -> bool {
+        self.failures.get(&page).is_none_or(|failures| {
+            !failures.are_too_many()
+                && !failures.is_resting()
+                && self.drawing.keys().all(|key| key.sheet.page != page)
+        })
+    }
+
+    /// The pause with this number is over.
+    pub fn rested(&mut self, pause: u64) {
+        for failures in self.failures.values_mut() {
+            failures.rested(pause);
+        }
+    }
+
+    fn find(&self, key: &Key) -> Option<&Ready> {
+        self.ready
+            .get(&(key.sheet.page, key.layer))?
+            .get(&key.sheet)?
+            .get(&key.cell)
+    }
+
+    /// The answer for a piece: `None` when it was given up. One that failed waits for the end of
+    /// this pause. It says whether there is something new to show.
+    pub fn done(
+        &mut self,
+        key: Key,
+        answer: Option<Result<Option<Bitmap>, Lost>>,
+        pause: u64,
+    ) -> bool {
+        self.drawing.remove(&key);
+        let page = key.sheet.page;
+        let bitmap = match answer {
+            None => return false,
+            Some(Err(lost)) => {
+                self.failures.entry(page).or_default().add(lost, pause);
+                return self.has_failed(page);
+            }
+            Some(Ok(bitmap)) => bitmap,
+        };
+        self.try_again(page);
+        let ready = Ready {
+            picture: bitmap.map(Picture::new),
+            used: Cell::new(self.tick()),
+        };
+        self.bytes += ready.cost();
+        let sheets = self.ready.entry((page, key.layer)).or_default();
+        if let Some(old) = sheets.entry(key.sheet).or_default().insert(key.cell, ready) {
+            self.bytes -= old.cost();
+        }
+        self.make_room();
+        true
+    }
+
+    fn tick(&self) -> u64 {
+        self.clock.set(self.clock.get() + 1);
+        self.clock.get()
+    }
+
+    /// The page cannot be drawn: there is only a plain sheet to show.
+    pub fn has_failed(&self, page: u32) -> bool {
+        let failures = self.failures.get(&page);
+        failures.is_some_and(Failures::are_too_many)
+    }
+
+    pub fn try_again(&mut self, page: u32) {
+        self.failures.remove(&page);
+    }
+
+    /// Another version of the document. The answers still to come are about the one before, and are
+    /// nobody's: nothing waits for them.
+    pub fn clear(&mut self) {
+        self.want(Vec::new());
+        self.drawing.clear();
+        self.ready.clear();
+        self.failures.clear();
+        self.bytes = 0;
+    }
+
+    /// Lets go of the least used, those wanted now last of all, and of these the least urgent
+    /// first.
+    fn make_room(&mut self) {
+        if self.bytes <= self.limit {
+            return;
+        }
+        let places: HashMap<Key, u64> = self.wanted.iter().copied().zip(0..).collect();
+        let mut all: Vec<(Key, u64)> = Vec::new();
+        for (&(_, layer), sheets) in &self.ready {
+            for (&sheet, cells) in sheets {
+                for (&cell, ready) in cells {
+                    let key = Key { sheet, layer, cell };
+                    all.push((key, ready.used.get()));
+                }
+            }
+        }
+        all.sort_by_key(|(key, used)| match places.get(key) {
+            Some(place) => (1, u64::MAX - place),
+            None => (0, *used),
+        });
+        // Always one, however large.
+        all.pop();
+        for (key, _) in all {
+            if self.bytes <= self.limit {
+                break;
+            }
+            self.forget(key);
+        }
+    }
+
+    fn forget(&mut self, key: Key) {
+        let layer = (key.sheet.page, key.layer);
+        let Some(sheets) = self.ready.get_mut(&layer) else {
+            return;
+        };
+        if let Some(cells) = sheets.get_mut(&key.sheet) {
+            if let Some(old) = cells.remove(&key.cell) {
+                self.bytes -= old.cost();
+            }
+            if cells.is_empty() {
+                sheets.remove(&key.sheet);
+            }
+        }
+        if sheets.is_empty() {
+            self.ready.remove(&layer);
+        }
+    }
+
+    /// Something of the content of a page is there, in some size.
+    pub fn has_some(&self, page: u32) -> bool {
+        self.ready.contains_key(&(page, Layer::Page))
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// What there is to show of a layer in a part of the page, which is in pixels of `sheet`:
+    /// `place` is where the whole page is in the window. Each square has its own picture or, while
+    /// it is not there, a part of the same page in another size. No two of them are one over the
+    /// other, so that what is transparent is drawn once.
+    pub fn show(&self, sheet: Sheet, layer: Layer, part: Rect, place: Rect) -> Vec<Piece> {
+        let mut shown = Vec::new();
+        let Some(sheets) = self.ready.get(&(sheet.page, layer)) else {
+            return shown;
+        };
+        let used = self.tick();
+        // The nearest in size first, and of two the sharper.
+        let mut others: Vec<(&Sheet, &Cells)> = sheets
+            .iter()
+            .filter(|(other, _)| **other != sheet)
+            .collect();
+        let ratio = |other: &Sheet| f64::from(other.size.0) / f64::from(sheet.size.0);
+        others.sort_by(|(one, _), (two, _)| {
+            let far = |sheet: &Sheet| (ratio(sheet).ln().abs(), -ratio(sheet));
+            let ((one, sharp), (two, other)) = (far(one), far(two));
+            one.total_cmp(&two).then(sharp.total_cmp(&other))
+        });
+        let exact = sheets.get(&sheet);
+        let (wide, high) = (place.size().width, place.size().height);
+        let in_window = |cell: Rect, size: (u32, u32)| {
+            let x = |at: f64| place.left + at / f64::from(size.0) * wide;
+            let y = |at: f64| place.top + at / f64::from(size.1) * high;
+            Rect::new(x(cell.left), y(cell.top), x(cell.right), y(cell.bottom))
+        };
+        for cell in sheet.cells(part) {
+            let square = sheet.cell(cell);
+            if let Some(ready) = exact.and_then(|cells| cells.get(&cell)) {
+                ready.used.set(used);
+                if let Some(picture) = &ready.picture {
+                    shown.push(Piece {
+                        picture: picture.clone(),
+                        from: whole(picture),
+                        to: in_window(square, sheet.size),
+                    });
+                }
+                continue;
+            }
+            for (other, cells) in &others {
+                let (x, y) = (
+                    f64::from(other.size.0) / f64::from(sheet.size.0),
+                    f64::from(other.size.1) / f64::from(sheet.size.1),
+                );
+                let wanted = Rect::new(
+                    square.left * x,
+                    square.top * y,
+                    square.right * x,
+                    square.bottom * y,
+                );
+                let there: Option<Vec<_>> = other
+                    .cells(wanted)
+                    .map(|cell| Some((other.cell(cell), cells.get(&cell)?)))
+                    .collect();
+                let Some(there) = there else { continue };
+                for (own, ready) in there {
+                    ready.used.set(used);
+                    let Some(picture) = &ready.picture else {
+                        continue;
+                    };
+                    let common = Rect::new(
+                        own.left.max(wanted.left),
+                        own.top.max(wanted.top),
+                        own.right.min(wanted.right),
+                        own.bottom.min(wanted.bottom),
+                    );
+                    if common.left >= common.right || common.top >= common.bottom {
+                        continue;
+                    }
+                    shown.push(Piece {
+                        picture: picture.clone(),
+                        from: part_of(picture, own, common),
+                        to: in_window(common, other.size),
+                    });
+                }
+                break;
+            }
+        }
+        shown
+    }
+}
+
+fn whole(picture: &Picture) -> Rect {
+    let Bitmap { width, height, .. } = &picture.bitmap;
+    Rect::new(0.0, 0.0, f64::from(*width), f64::from(*height))
+}
+
+/// A part of what a picture shows, in its pixels: a plain one has only one.
+fn part_of(picture: &Picture, shows: Rect, part: Rect) -> Rect {
+    let whole = whole(picture);
+    if (whole.right, whole.bottom) == (1.0, 1.0) {
+        return whole;
+    }
+    Rect::new(
+        part.left - shows.left,
+        part.top - shows.top,
+        part.right - shows.left,
+        part.bottom - shows.top,
+    )
+}
+
+/// A picture as small as it can be: nothing when there is nothing to see in this layer, one pixel
+/// when it is plain, as most of a page is.
+pub(crate) fn simplified(bitmap: Bitmap, layer: Layer) -> Option<Bitmap> {
+    let pixels = bitmap.rgba.as_chunks::<4>().0;
+    let first = pixels.first().copied()?;
+    if pixels.iter().any(|pixel| *pixel != first) {
+        return Some(bitmap);
+    }
+    let is_nothing = match layer {
+        Layer::Page => false,
+        Layer::Multiply => first == [255; 4],
+        Layer::Above => first[3] == 0,
+    };
+    (!is_nothing).then(|| Bitmap {
+        width: 1,
+        height: 1,
+        rgba: first.to_vec(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: usize = (SIDE * SIDE * 4) as usize + ENTRY;
+
+    fn sheet(page: u32, side: u32) -> Sheet {
+        Sheet::new(page, (side, side), f64::from(side) / 100.0)
+    }
+
+    fn all_of(sheet: Sheet) -> Vec<Key> {
+        let whole = Rect::new(0.0, 0.0, sheet.size.0.into(), sheet.size.1.into());
+        let key = |cell| Key {
+            sheet,
+            layer: Layer::Page,
+            cell,
+        };
+        sheet.cells(whole).map(key).collect()
+    }
+
+    fn picture(key: &Key) -> Bitmap {
+        let area = key.area();
+        Bitmap {
+            width: area.width,
+            height: area.height,
+            rgba: vec![7; (area.width * area.height * 4) as usize],
+        }
+    }
+
+    /// Draws until there is nothing more to ask for.
+    fn draw_all(pieces: &mut Pieces) -> Vec<Key> {
+        let mut drawn = Vec::new();
+        while let Some((key, _)) = pieces.next() {
+            assert!(drawn.len() < 1000, "it never ends");
+            drawn.push(key);
+            pieces.done(key, Some(Ok(Some(picture(&key)))), 0);
+        }
+        drawn
+    }
+
+    fn covered(pieces: &[Piece]) -> f64 {
+        let area = |piece: &Piece| piece.to.size().width * piece.to.size().height;
+        pieces.iter().map(area).sum()
+    }
+
+    const PLACE: Rect = Rect::new(10.0, 20.0, 1010.0, 1020.0);
+    const WHOLE: Rect = Rect::new(0.0, 0.0, 1e9, 1e9);
+
+    #[test]
+    fn the_squares_of_a_page() {
+        let one = sheet(0, 1200);
+        assert_eq!(all_of(one).len(), 9);
+        let last = Key {
+            sheet: one,
+            layer: Layer::Above,
+            cell: (2, 1),
+        };
+        let area = last.area();
+        assert_eq!((area.x, area.y), (1024, 512));
+        assert_eq!((area.width, area.height), (176, 512));
+        let some: Vec<_> = one.cells(Rect::new(-50.0, 511.0, 512.0, 513.0)).collect();
+        assert_eq!(some, [(0, 0), (0, 1)]);
+        assert_eq!(one.cells(Rect::new(1e6, 0.0, 2e6, 9.0)).count(), 0);
+    }
+
+    #[test]
+    fn a_few_at_a_time_and_those_no_longer_wanted_are_given_up() {
+        let mut pieces = Pieces::default();
+        let keys = all_of(sheet(0, 1200));
+        pieces.want(keys.clone());
+        let started: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
+        assert_eq!(started.len(), AT_ONCE);
+        assert_eq!(started[0].0, keys[0]);
+        pieces.want(vec![keys[1], keys[5]]);
+        assert!(started[0].1.is_cancelled() && !started[1].1.is_cancelled());
+        assert!(!pieces.done(started[0].0, None, 0), "nothing new");
+        assert_eq!(pieces.next().unwrap().0, keys[5]);
+    }
+
+    #[test]
+    fn until_the_sharp_ones_come_another_size_is_stretched() {
+        let mut pieces = Pieces::default();
+        let (small, large) = (sheet(0, 600), sheet(0, 2400));
+        assert!(pieces.show(large, Layer::Page, WHOLE, PLACE).is_empty());
+        pieces.want(all_of(small));
+        draw_all(&mut pieces);
+        let shown = pieces.show(large, Layer::Page, WHOLE, PLACE);
+        // All the page, and nothing twice.
+        assert!((covered(&shown) - 1e6).abs() < 1.0, "{}", covered(&shown));
+
+        // One of the sharp ones: only its square is of it.
+        let first = all_of(large)[0];
+        pieces.want(vec![first]);
+        draw_all(&mut pieces);
+        let shown = pieces.show(large, Layer::Page, WHOLE, PLACE);
+        assert!((covered(&shown) - 1e6).abs() < 1.0);
+        let sharp = shown
+            .iter()
+            .filter(|piece| piece.from.size().width == 512.0 && piece.to.size().width < 300.0);
+        assert_eq!(sharp.count(), 1);
+        let top_left = &shown[0].to;
+        assert_eq!((top_left.left, top_left.top), (10.0, 20.0));
+        // Of another page or layer there is nothing.
+        assert!(
+            pieces
+                .show(sheet(1, 600), Layer::Page, WHOLE, PLACE)
+                .is_empty()
+        );
+        assert!(pieces.show(large, Layer::Above, WHOLE, PLACE).is_empty());
+    }
+
+    #[test]
+    fn memory_has_a_limit_and_what_is_wanted_goes_last() {
+        let mut pieces = Pieces::with_limit(5 * FULL);
+        for page in 0..4 {
+            pieces.want(all_of(sheet(page, 1024)));
+            draw_all(&mut pieces);
+            assert!(pieces.bytes() <= 5 * FULL);
+        }
+        let seen = |pieces: &Pieces, page| {
+            let shown = pieces.show(sheet(page, 1024), Layer::Page, WHOLE, PLACE);
+            shown.len()
+        };
+        assert_eq!([0, 1, 2, 3].map(|page| seen(&pieces, page)), [0, 0, 1, 4]);
+        // More than there is room for does not go round for ever.
+        pieces.want(all_of(sheet(9, 4096)));
+        assert_eq!(draw_all(&mut pieces).len(), 5);
+        // Even one that is larger than everything.
+        let mut pieces = Pieces::with_limit(10);
+        pieces.want(all_of(sheet(0, 1024)));
+        assert_eq!(draw_all(&mut pieces).len(), 1);
+        assert_eq!(seen(&pieces, 0), 1);
+    }
+
+    #[test]
+    fn a_page_that_fails_is_not_tried_for_ever() {
+        let mut pieces = Pieces::default();
+        pieces.want(all_of(sheet(3, 1024)));
+        // A worker that dies takes both that were being drawn: it is one death, and it may not be the
+        // fault of the page.
+        let both: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
+        assert_eq!(both.len(), AT_ONCE);
+        for (pause, (key, _)) in (0..).zip(both) {
+            assert!(!pieces.done(key, Some(Err(Lost::Worker)), pause));
+        }
+        for pause in 1..4 {
+            assert!(pieces.next().is_none(), "a pause");
+            // That of another does not end it.
+            pieces.rested(100);
+            assert!(pieces.next().is_none());
+            pieces.rested(pause - 1);
+            // One at a time from now on, and the page beside has its place.
+            pieces.want([all_of(sheet(3, 1024)), all_of(sheet(4, 1024))].concat());
+            let (key, _) = pieces.next().unwrap();
+            let (other, _) = pieces.next().unwrap();
+            assert_eq!((key.sheet.page, other.sheet.page), (3, 4));
+            pieces.done(other, None, 0);
+            assert_eq!(pieces.done(key, Some(Err(Lost::Worker)), pause), pause == 3);
+            pieces.want(all_of(sheet(3, 1024)));
+        }
+        pieces.rested(3);
+        assert!(pieces.has_failed(3) && pieces.next().is_none());
+        pieces.try_again(3);
+        assert_eq!(draw_all(&mut pieces).len(), 4);
+    }
+
+    /// The answers about the document of before never come here.
+    #[test]
+    fn another_document_does_not_wait_for_the_answers_about_the_one_before() {
+        let mut pieces = Pieces::default();
+        pieces.want(all_of(sheet(0, 1200)));
+        let started: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
+        pieces.clear();
+        assert!(started.iter().all(|(_, query)| query.is_cancelled()));
+        pieces.want(all_of(sheet(0, 1024)));
+        assert_eq!(draw_all(&mut pieces).len(), 4);
+    }
+
+    #[test]
+    fn a_plain_piece_takes_no_room() {
+        let plain = |pixel: [u8; 4]| Bitmap {
+            width: 2,
+            height: 2,
+            rgba: pixel.repeat(4),
+        };
+        let white = simplified(plain([255; 4]), Layer::Page).unwrap();
+        assert_eq!((white.width, white.height), (1, 1));
+        assert!(simplified(plain([255; 4]), Layer::Multiply).is_none());
+        assert!(simplified(plain([9, 9, 9, 0]), Layer::Above).is_none());
+        assert!(simplified(plain([9, 9, 9, 255]), Layer::Above).is_some());
+        let mut other = plain([1; 4]);
+        other.rgba[7] = 2;
+        assert_eq!(simplified(other.clone(), Layer::Above), Some(other));
+    }
+}

@@ -12,9 +12,13 @@ publish.workspace = true
 # pdfapp-core.
 [dependencies]
 pdfapp-core.workspace = true
+pdfapp-page.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 # To search without caring about accents.
 unicode-normalization.workspace = true
+# To leave out whole characters that the fonts do not have.
+unicode-segmentation = "1.14"
 
 # Whether the older Mac app that made a temporary folder is still running.
 [target.'cfg(target_os = "macos")'.dependencies]

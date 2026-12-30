@@ -318,7 +318,10 @@ impl Lease {
             }
             Request::Run(_) => worker.hold_nothing(),
             // Do not change what is open for drawing.
-            Request::Inspect { .. } | Request::Cancel => {}
+            Request::Inspect { .. }
+            | Request::BoxesAbove { .. }
+            | Request::Picture { .. }
+            | Request::Cancel => {}
         }
         match worker.ask(request, limit, query, on_progress) {
             Ok((Response::Failed(error), _)) => Err(error),

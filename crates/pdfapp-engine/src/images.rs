@@ -172,6 +172,24 @@ pub(crate) fn as_document(input: &InputFile) -> Result<QPdf, PdfError> {
 /// The size of the page of [`as_document`]. Only the headers are read: unpacking the pixels of
 /// a large PNG takes seconds.
 pub(crate) fn size_as_document(input: &InputFile) -> Result<PageSize, PdfError> {
+    let (width, height) = place(&shape(input)?, &ALONE).page;
+    Ok(PageSize {
+        width: width as f32,
+        height: height as f32,
+    })
+}
+
+/// Width and height in pixels, as seen.
+pub(crate) fn pixels(input: &InputFile) -> Result<(u32, u32), PdfError> {
+    let shape = shape(input)?;
+    Ok(if shape.orientation >= 5 {
+        (shape.height, shape.width)
+    } else {
+        (shape.width, shape.height)
+    })
+}
+
+fn shape(input: &InputFile) -> Result<Shape, PdfError> {
     let file = open::file(input)?;
     check_file(&file)?;
     let mut file = BufReader::new(file);
@@ -186,11 +204,7 @@ pub(crate) fn size_as_document(input: &InputFile) -> Result<PageSize, PdfError> 
         }
     };
     check_size(shape.width, shape.height)?;
-    let (width, height) = place(&shape, &ALONE).page;
-    Ok(PageSize {
-        width: width as f32,
-        height: height as f32,
-    })
+    Ok(shape)
 }
 
 /// Adds at the end of `pdf` a page that shows the image file.

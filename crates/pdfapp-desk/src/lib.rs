@@ -66,13 +66,20 @@
 //!   both, with [`Desk::with_background`].
 //! - To close a window: when [`Desk::must_ask_to_close`] says so, ask first. Then call
 //!   [`Desk::close`], wait for [`DeskEvent::CanClose`] while going on as usual, and drop the
-//!   desk.
-//! - To quit, after closing the windows, call [`Preferences::flush`] and
+//!   desk. Meanwhile there can be a [`Desk::leave_question`]: see below.
+//! - To quit close the windows in this way, one after the other. If one stays open, which is when
+//!   [`Desk::is_leaving`] is false again and [`DeskEvent::CanClose`] has not come, the person has
+//!   changed their mind. After closing them all, call [`Preferences::flush`] and
 //!   [`remove_temporary_files`].
 //! - When a window comes to the front call [`Desk::look_again`]: another program may have
 //!   changed the files.
 //! - At every movement tell the pages in sight with [`Desk::want_previews`]; a picture that is
 //!   ready comes with [`Changes::PREVIEWS`].
+//!
+//! # The editor of the pages
+//!
+//! With the tool "edit" the desk has a document in an editor: its pages on a canvas, and what a
+//! person adds to them. The module [`editor`] is the guide for the canvas of an app.
 //!
 //! # Tests
 //!
@@ -83,6 +90,7 @@ mod background;
 mod catalogue;
 mod changes;
 mod desk;
+pub mod editor;
 mod history;
 mod item;
 mod layout;
@@ -101,8 +109,8 @@ pub use background::{Background, Wake};
 pub use catalogue::{ToolGroup, ToolView};
 pub use changes::{Changes, DeskEvent};
 pub use desk::{
-    Advice, AdviceKind, Cut, Desk, Destination, FileView, PageCommand, PageSet, PageTile, PageView,
-    Stage,
+    Advice, AdviceKind, Cut, Desk, Destination, FileView, LeaveAnswer, LeaveQuestion, PageCommand,
+    PageSet, PageTile, PageView, Stage,
 };
 pub use item::{FileId, FileState};
 pub use layout::{Gap, PageLayout, Place, gap};

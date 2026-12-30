@@ -20,7 +20,7 @@ pub mod settings;
 mod stamp;
 pub mod texts;
 
-pub use area::{Area, Layer, PageLayers, PageText, Point, Quad, TextLine};
+pub use area::{Area, Layer, PageBoxes, PageLayers, PageText, Point, Quad, TextLine};
 pub use catalog::{
     Accepts, Grouping, OptionKind, OptionSpec, ToolId, ToolSpec, When, all_tools, tools,
 };
