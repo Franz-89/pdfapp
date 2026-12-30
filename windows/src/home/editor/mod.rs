@@ -17,11 +17,13 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
-    Answer, Command, Cursor, Editor, Entry, Event as Told, Item, Key, SheetState, Tool,
+    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture,
+    SheetState, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
 use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
@@ -81,6 +83,8 @@ pub struct Editing {
     typed: Option<(String, String)>,
     /// The same for the number of the page.
     typed_page: Option<String>,
+    /// What is being cut, until it is in the clipboard.
+    cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
     colors: Option<pdfapp_desk::editor::Property>,
     /// When the pages last scrolled by themselves, because of something dragged out of the window.
@@ -105,16 +109,19 @@ fn copied(editor: &mut Editor) -> Option<Copied> {
         });
     }
     let clip = editor.copy()?;
-    let only = match editor.selected() {
-        [only] => editor.object(*only),
-        _ => None,
-    };
-    let image = only.and_then(|only| only.content.image());
     Some(Copied {
         text: clip.text(),
         clip: Some(clip),
-        picture: image.and_then(|image| editor.picture(image)),
+        picture: only_picture(editor),
     })
+}
+
+/// What is selected, when it is only an image.
+fn only_picture(editor: &Editor) -> Option<Arc<Picture>> {
+    let [only] = editor.selected() else {
+        return None;
+    };
+    editor.picture(editor.object(*only)?.content.image()?)
 }
 
 pub fn id_of(object: ObjectId) -> Id {
@@ -295,9 +302,30 @@ impl Home {
     fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Ignored | Answer::Done => {}
-            Answer::Copy | Answer::Cut => {
+            Answer::Copy => {
                 if let Some(copied) = self.edit(copied).flatten() {
-                    let cuts = answer == Answer::Cut;
+                    let cuts = false;
+                    self.tasks.push(Task::Copy { copied, cuts });
+                }
+            }
+            Answer::Cut => {
+                self.editing.cut = self.edit(Editor::begin_cut).flatten();
+                let editor = self.desk.editor();
+                let copied = self
+                    .editing
+                    .cut
+                    .as_ref()
+                    .zip(editor)
+                    .map(|(cut, editor)| Copied {
+                        text: cut.text().map_or_else(
+                            || cut.clip().map_or_else(String::new, Clip::text),
+                            str::to_owned,
+                        ),
+                        clip: cut.clip().cloned(),
+                        picture: cut.clip().and_then(|_| only_picture(editor)),
+                    });
+                if let Some(copied) = copied {
+                    let cuts = true;
                     self.tasks.push(Task::Copy { copied, cuts });
                 }
             }
@@ -310,10 +338,11 @@ impl Home {
 
     /// What was to be cut is removed only when it is in the clipboard, which another program may hold.
     pub(super) fn copied(&mut self, cuts: bool, is_done: bool) {
+        let cut = self.editing.cut.take().filter(|_| cuts);
         if !is_done {
             self.say(self.text("app.editor.cannot-copy").to_owned());
-        } else if cuts {
-            self.edit(Editor::cut);
+        } else if let Some(cut) = cut {
+            self.edit(|editor| editor.finish_cut(&cut));
         }
     }
 
@@ -519,21 +548,6 @@ impl Home {
             self.desk.go_back();
         }
         self.desk.go_back();
-    }
-
-    /// The commands of the editor that have keys, with the keys.
-    pub(super) fn editor_shortcuts(&self) -> Vec<(String, String)> {
-        let menus = self.desk.editor().map_or_else(Vec::new, Editor::menus);
-        let entries = menus.into_iter().flat_map(|menu| menu.entries);
-        let line = |entry| match entry {
-            // What undo is about changes at every turn.
-            Entry::Item(item) => Some((
-                item.label.split(": ").next()?.to_owned(),
-                item.shortcut?.words,
-            )),
-            Entry::Line => None,
-        };
-        entries.filter_map(line).collect()
     }
 
     /// For the tests: where a point of the first page is in the window.

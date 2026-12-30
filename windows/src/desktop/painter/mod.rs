@@ -387,7 +387,7 @@ impl Painter {
         // SAFETY: as above.
         let ended = unsafe { canvas.target.EndDraw(None, None) };
         if let Some(device) = &mut self.device {
-            device.pictures.forget_old();
+            device.pictures.forget_old(scene.view.seen().is_some());
         }
         self.drawings.forget_old();
         #[cfg(debug_assertions)]

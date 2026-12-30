@@ -36,9 +36,9 @@ const FILES: u32 = CF_HDROP.0 as u32;
 struct Open;
 
 impl Open {
-    /// Another program can have it for a moment.
+    /// Another program can have it for a moment: up to half a second it is waited for.
     fn of(shell: &Shell) -> Option<Open> {
-        const TIMES: usize = 20;
+        const TIMES: usize = 50;
         for _ in 0..TIMES {
             // SAFETY: a window of ours.
             if unsafe { OpenClipboard(Some(shell.window())) }.is_ok() {

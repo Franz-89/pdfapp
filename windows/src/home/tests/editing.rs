@@ -1236,3 +1236,46 @@ fn what_cannot_be_copied_is_not_removed() {
     window.on_board(editor::Key::Character('x'), CTRL);
     assert_eq!(window.written(), "");
 }
+
+/// Turning something and going back have the same keys: on the pages they are only of the pages.
+#[test]
+fn alt_and_an_arrow_do_not_leave_the_document() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let alt = Held { alt: true, ..NONE };
+    assert!(window.on_board(editor::Key::Left, alt));
+    let angle = window.editor().object(id).unwrap().placement.angle;
+    assert_ne!(angle, 0.0);
+    window.edit(|editor| {
+        editor.key(editor::Key::Escape, editor::Modifiers::default());
+    });
+    assert!(window.editor().selected().is_empty());
+    assert!(
+        window.on_board(editor::Key::Left, alt),
+        "nobody else gets it"
+    );
+    assert!(window.has(BOARD));
+}
+
+#[test]
+fn the_keys_of_the_editor_are_listed_with_and_without_a_document() {
+    let listed = |window: &mut Window| -> Vec<String> {
+        window.pressing(ShortcutKey::Function(1), NONE);
+        let all = (0..200).map(|number| format!("shortcut.{number}"));
+        all.filter(|id| window.has(id))
+            .map(|id| window.name(&id).to_owned())
+            .collect()
+    };
+    let mut window = editing(1000.0);
+    let groups = window.home.desk.editor_shortcuts();
+    let rows: Vec<_> = groups.iter().flat_map(|group| &group.rows).collect();
+    assert!(rows.len() > 20);
+    for mut window in [window, Window::new(&[])] {
+        let lines = listed(&mut window);
+        for row in &rows {
+            let line = format!("{}: {}", row.label, row.keys.join(", "));
+            assert!(lines.contains(&line), "{line}");
+        }
+        assert!(lines.iter().any(|line| line.ends_with(": Ctrl+O")));
+    }
+}
