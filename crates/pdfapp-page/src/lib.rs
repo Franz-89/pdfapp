@@ -115,6 +115,7 @@
 //! Liberation Sans, Serif and Mono, in four styles, are inside the program: see `fonts/README.md`.
 //! [`Fonts::missing`] says which characters they cannot write.
 
+mod covered;
 mod draw;
 mod edits;
 mod fonts;
@@ -127,10 +128,11 @@ mod selection;
 mod text;
 mod typing;
 
+pub use covered::{OffPage, covered, off_page};
 pub use draw::{Blend, Cap, Draw, Join, Paint, draw, drawn_bounds, glyph_to_page};
 pub use edits::{
-    EditFile, EditList, EditsError, Invalid, MAX_CONTENT, MAX_JSON, MAX_LENGTH, MAX_OBJECTS,
-    MAX_POINTS, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem,
+    EditFile, EditList, EditsError, Invalid, JsonProblem, MAX_CONTENT, MAX_JSON, MAX_LENGTH,
+    MAX_OBJECTS, MAX_POINTS, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem,
 };
 pub use fonts::{Family, FontId, Fonts};
 pub use geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};

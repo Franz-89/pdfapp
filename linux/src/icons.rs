@@ -19,6 +19,7 @@ pub fn of(tool: ToolId) -> &'static str {
         ToolId::Protect => LOCKED,
         ToolId::Unlock => "changes-allow-symbolic",
         ToolId::Repair => "tool-repair-symbolic",
+        ToolId::Edit => "document-edit-symbolic",
     }
 }
 

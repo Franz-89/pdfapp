@@ -1,6 +1,9 @@
 //! The values chosen for the options of a tool.
 
 use std::collections::BTreeMap;
+use std::fmt;
+
+use pdfapp_page::EditList;
 
 use crate::catalog::{OptionKind, OptionSpec, ToolSpec, When};
 use crate::error::{ErrorCode, PdfError};
@@ -8,7 +11,7 @@ use crate::job::Secret;
 use crate::pages::{self, PageRef};
 
 /// Not serializable on purpose: it can hold a password, which must never reach the settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub enum OptionValue {
     /// For choices, texts and page ranges.
     Text(String),
@@ -16,6 +19,21 @@ pub enum OptionValue {
     Bool(bool),
     Password(Secret),
     Pages(Vec<PageRef>),
+    Edits(EditList),
+}
+
+/// Like the derived one, without what a person wrote on the pages: this ends up in logs.
+impl fmt::Debug for OptionValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OptionValue::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            OptionValue::Int(number) => f.debug_tuple("Int").field(number).finish(),
+            OptionValue::Bool(flag) => f.debug_tuple("Bool").field(flag).finish(),
+            OptionValue::Password(secret) => f.debug_tuple("Password").field(secret).finish(),
+            OptionValue::Pages(pages) => f.debug_tuple("Pages").field(pages).finish(),
+            OptionValue::Edits(list) => write!(f, "Edits({} objects)", list.objects.len()),
+        }
+    }
 }
 
 macro_rules! from {
@@ -35,6 +53,7 @@ from! {
     bool => Bool,
     Secret => Password,
     Vec<PageRef> => Pages,
+    EditList => Edits,
 }
 
 impl OptionKind {
@@ -55,6 +74,8 @@ impl OptionKind {
             },
             OptionKind::Password => Secret::new(text).into(),
             OptionKind::PageList => pages::parse_page_list(text)?.into(),
+            // They come with the files of the images: an interface reads them with `EditFile`.
+            OptionKind::Edits => return Err(invalid("a list of edits is not typed")),
         };
         self.check(&value)?;
         Ok(value)
@@ -93,6 +114,9 @@ impl OptionKind {
                     Err(invalid("a rotation is not 0, 90, 180 or 270"))
                 }
             }
+            (OptionKind::Edits, OptionValue::Edits(list)) => {
+                list.validate().map_err(|error| invalid(error.to_string()))
+            }
             (OptionKind::Bool { .. }, OptionValue::Bool(_))
             | (OptionKind::Text, OptionValue::Text(_))
             | (OptionKind::Password, OptionValue::Password(_)) => Ok(()),
@@ -107,7 +131,9 @@ impl OptionKind {
             OptionKind::Int { default, .. } => Some(default.into()),
             OptionKind::Bool { default } => Some(default.into()),
             OptionKind::PageRange { default } => default.map(Into::into),
-            OptionKind::Text | OptionKind::Password | OptionKind::PageList => None,
+            OptionKind::Text | OptionKind::Password | OptionKind::PageList | OptionKind::Edits => {
+                None
+            }
         }
     }
 }
@@ -121,7 +147,7 @@ fn invalid(detail: impl Into<String>) -> PdfError {
 /// The typed getters are for tools, which always receive [validated](Options::validated)
 /// options. Asking for a key that is not in the catalogue, or with the wrong type, is a bug
 /// and panics.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options(BTreeMap<String, OptionValue>);
 
 impl Options {
@@ -240,6 +266,14 @@ impl Options {
             _ => panic!("option {key} is not a list of pages"),
         }
     }
+
+    #[track_caller]
+    pub fn edits(&self, key: &str) -> &EditList {
+        match self.get(key) {
+            Some(OptionValue::Edits(list)) => list,
+            _ => panic!("option {key} is not a list of edits"),
+        }
+    }
 }
 
 /// An empty field in a form means "not given".
@@ -248,7 +282,8 @@ fn is_blank(value: &OptionValue) -> bool {
         OptionValue::Text(text) => text.trim().is_empty(),
         OptionValue::Password(secret) => secret.reveal().is_empty(),
         OptionValue::Pages(pages) => pages.is_empty(),
-        OptionValue::Int(_) | OptionValue::Bool(_) => false,
+        // A list without objects says to change nothing, which can be done.
+        OptionValue::Int(_) | OptionValue::Bool(_) | OptionValue::Edits(_) => false,
     }
 }
 
@@ -334,6 +369,38 @@ mod tests {
         let options = Options::new().with("angle", Secret::new("hunter2"));
         let error = options.validated(ToolId::Rotate.spec()).unwrap_err();
         assert!(!format!("{error:?} {options:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn edits_are_checked_and_what_they_say_is_never_shown() {
+        use pdfapp_page::{Content, Object, ObjectId, PageKey, Placement, Point, Size, TextBox};
+        let written = Object {
+            id: ObjectId(1),
+            page: PageKey(0),
+            placement: Placement {
+                center: Point::new(50.0, 50.0),
+                size: Size::new(90.0, 20.0),
+                angle: 0.0,
+            },
+            opacity: 1.0,
+            content: Content::Text(TextBox::new("hunter2")),
+        };
+        let mut wrong = written.clone();
+        wrong.placement.angle = f64::NAN;
+        let with = |object| Options::new().with("edits", EditList::new(vec![object]));
+
+        let valid = with(written).validated(ToolId::Edit.spec()).unwrap();
+        assert_eq!(valid.edits("edits").objects.len(), 1);
+        assert!(!format!("{valid:?}").contains("hunter2"));
+
+        let error = with(wrong).validated(ToolId::Edit.spec()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidOption);
+        assert!(error.detail.contains("placement.angle"), "{error}");
+        assert!(!format!("{error:?}").contains("hunter2"));
+        assert_eq!(
+            self::error(ToolId::Edit, Options::new()),
+            (ErrorCode::MissingOption, vec!["edits".to_owned()])
+        );
     }
 
     #[test]

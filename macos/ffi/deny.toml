@@ -23,7 +23,7 @@ unused-allowed-license = "allow"
 # UniFFI makes the code that joins Swift and Rust. The MPL covers only its own files, which we do not change, and
 # puts no condition on ours: the app carries its text and the address of its sources.
 exceptions = [
-    # The fonts inside pdfapp-page. We do not change them, and their text goes with the app.
+    # Only for the files of the fonts: see the same line in the root of the repository.
     { crate = "pdfapp-page", allow = ["OFL-1.1"] },
     { crate = "uniffi", allow = ["MPL-2.0"] },
     { crate = "uniffi_bindgen", allow = ["MPL-2.0"] },

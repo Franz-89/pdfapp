@@ -10,6 +10,7 @@ pub mod assemble;
 mod cells;
 pub mod damage;
 pub mod document;
+pub mod edits;
 pub mod images;
 pub mod inspect;
 pub mod open;

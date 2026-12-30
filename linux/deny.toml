@@ -21,7 +21,7 @@ allow = [
     "Zlib",
 ]
 unused-allowed-license = "allow"
-# The fonts that are inside pdfapp-page are under the Open Font License, which is not about the
+# The font files of this package are under the Open Font License, which covers only them: neither the
 # code nor the PDFs made with them. We do not change them, and their text goes with every program
 # that contains them.
 exceptions = [{ crate = "pdfapp-page", allow = ["OFL-1.1"] }]

@@ -9,7 +9,7 @@ use crate::object::{
     Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, TextBox,
 };
 use crate::outline;
-use crate::text::{PlacedGlyph, TextLayout};
+use crate::text::{PlacedGlyph, TextLayout, is_line_end};
 
 /// One thing to draw. They are painted in order, each over the one before. Everything is on the
 /// page, in points, with y going down.
@@ -38,7 +38,8 @@ pub enum Draw {
         size: f64,
         glyphs: Vec<PlacedGlyph>,
         /// What the line says, and the glyphs say which part of it they stand for. A character
-        /// that cannot be written is still in it, without a glyph.
+        /// that cannot be written is still in it, without a glyph. Where a paragraph ends there is
+        /// a space.
         text: String,
         to_page: Matrix,
         paint: Paint,
@@ -104,7 +105,7 @@ pub fn draw(object: &Object, fonts: &Fonts) -> Vec<Draw> {
     let draws = match &object.content {
         Content::Text(text) => {
             let layout = fonts.layout(text, object.placement.size.width);
-            write(text, &layout, &object.placement)
+            write(text, &layout, &object.placement, fonts)
         }
         Content::Image(image) | Content::Signature(Signature::Image(image)) => {
             let size = object.placement.size;
@@ -126,11 +127,12 @@ pub(crate) fn draw_text(
     layout: &TextLayout,
     placement: &Placement,
     opacity: f32,
+    fonts: &Fonts,
 ) -> Vec<Draw> {
     if opacity == 0.0 {
         return Vec::new();
     }
-    make_transparent(write(text, layout, placement), opacity)
+    make_transparent(write(text, layout, placement, fonts), opacity)
 }
 
 fn make_transparent(mut draws: Vec<Draw>, object_opacity: f32) -> Vec<Draw> {
@@ -176,7 +178,7 @@ pub(crate) fn marks(object: &Object) -> Vec<Draw> {
     }
 }
 
-fn write(text: &TextBox, layout: &TextLayout, placement: &Placement) -> Vec<Draw> {
+fn write(text: &TextBox, layout: &TextLayout, placement: &Placement, fonts: &Fonts) -> Vec<Draw> {
     let lines = layout.lines.iter().filter(|line| !line.glyphs.is_empty());
     lines
         .map(|line| {
@@ -186,11 +188,28 @@ fn write(text: &TextBox, layout: &TextLayout, placement: &Placement) -> Vec<Draw
                 let Range { start: from, end } = glyph.text;
                 glyph.text = from - start..end - start;
             }
+            let mut says = text.text[line.text.clone()].replace('\t', " ");
+            // Between the last word of a paragraph and the first of the next there is no space:
+            // without this one, which nobody sees, some readers copy them as one word. Not after a
+            // long word that goes on below.
+            let ends_here = text.text[line.text.end..]
+                .chars()
+                .next()
+                .is_none_or(is_line_end);
+            if let Some(last) = glyphs.last().filter(|_| ends_here && !says.ends_with(' ')) {
+                let after = last.at.x + fonts.advance(text.font_id(), last.glyph) * text.size;
+                glyphs.push(PlacedGlyph {
+                    glyph: fonts.space(text.font_id()),
+                    at: Point::new(after, line.baseline),
+                    text: says.len()..says.len() + 1,
+                });
+                says.push(' ');
+            }
             Draw::Glyphs {
                 font: text.font_id(),
                 size: text.size,
                 glyphs,
-                text: text.text[line.text.clone()].replace('\t', " "),
+                text: says,
                 to_page: placement.to_page(),
                 paint: plain(text.color),
             }

@@ -15,7 +15,9 @@
 mod build;
 mod check;
 mod measure;
+mod poppler;
 
 pub use build::{Page, PdfBuilder, RawPdf, numbered};
 pub use check::{Legacy, Permissions, check, encrypt, encrypt_legacy, labels, open, rotations};
 pub use measure::{MANY, book, to_measure};
+pub use poppler::poppler;

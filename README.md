@@ -24,6 +24,7 @@ take a package made by the automatic checks on GitHub: see [Get it](#get-it).
 | `protect` | Adds a password (AES-256) |
 | `unlock` | Removes the password and the restrictions, if you know the password |
 | `repair` | Recovers what it can from a damaged PDF |
+| `edit` | Adds text, images, highlights and shapes to the pages. [Only on the command line](#add-text-images-and-shapes-to-a-page), for now |
 
 In the three apps you drop files on the window, choose a tool and set its options. For Organize,
 Extract, Rotate and Split you see the pages one by one, and use the mouse or the keyboard. In
@@ -225,18 +226,109 @@ if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
 - The exit code is 0 when everything is done, 1 when at least one file failed, 2 for a mistake in
   the command, 130 when cancelled.
 
+### Add text, images and shapes to a page
+
+`edit` writes on the pages what a file in JSON says: text, images, highlights, shapes and lines drawn
+by hand. The original content of the pages stays as it is. The apps do not have this tool yet.
+
+```sh
+pdfapp edit contract.pdf --edits approved.json       # makes contract-edited.pdf
+```
+
+`approved.json`, for example, with `stamp.png` in the same folder:
+
+```json
+{
+  "version": 1,
+  "images": ["stamp.png"],
+  "objects": [
+    {
+      "page": 1,
+      "placement": {
+        "center": { "x": 200, "y": 100 },
+        "size": { "width": 300, "height": 40 }
+      },
+      "content": { "text": { "text": "Approved\nMario Rossi", "size": 14, "bold": true } }
+    },
+    {
+      "page": 1,
+      "placement": {
+        "center": { "x": 400, "y": 700 },
+        "size": { "width": 120, "height": 60 },
+        "angle": 350
+      },
+      "opacity": 0.8,
+      "content": { "image": 0 }
+    },
+    {
+      "page": 1,
+      "placement": {
+        "center": { "x": 300, "y": 300 },
+        "size": { "width": 200, "height": 16 }
+      },
+      "content": { "highlight": {} }
+    },
+    {
+      "page": 1,
+      "placement": { "from": { "x": 100, "y": 500 }, "to": { "x": 250, "y": 450 } },
+      "content": {
+        "shape": { "kind": "arrow", "stroke": { "color": "#d00000", "width": 2 } }
+      }
+    }
+  ]
+}
+```
+
+Measures are in points, 72 for each inch, on the page as you see it: they start from its top left corner
+and `y` goes down. `version` is always 1. The paths of `images` start from the folder of the JSON
+file, and an object uses an image by its place in the list, from 0. Objects are drawn in their order,
+each over the ones before.
+
+| Field | Meaning | When left out |
+|---|---|---|
+| `id` | a number from 1, not used by another object | a free one |
+| `page` | the page of the original document, from 1 | required |
+| `placement` | `center` (`x`, `y`) and `size` (`width`, `height`) of its box in points, and its `angle` in degrees, clockwise around the center. A line or an arrow can have `from` and `to` instead, its two ends | the angle is 0 |
+| `opacity` | from 0, invisible, to 1 | 1 |
+| `content` | one of those below, by its name | required |
+
+| Content | Fields |
+|---|---|
+| `text` | `text`, of at most 100,000 bytes, and if needed `font` (`sans`, `serif`, `mono`), `bold`, `italic`, `size` (12), `color` (`#000000`), `align` (`left`, `center`, `right`), `line_spacing` (1). It starts at the top of the box and wraps at its width; what is taller than the box goes on below it |
+| `image` | the index of the image, which fills the box |
+| `highlight` | if needed `color` (`#ffe600`) and `quads`, lists of four corners `[x, y]` as parts of the box from 0 to 1. Without them, the whole box |
+| `shape` | `kind` (`rectangle`, `ellipse`, `line`, `arrow`), and `stroke` (`color`, `width`), `fill` (a color) or both. A line and an arrow go from the middle of the left side of the box to the middle of the right one, and have only a `stroke` |
+| `ink` | `strokes`, lists of points `[x, y]` as parts of the box from 0 to 1, `width` in points, and if needed `color` |
+| `signature` | `{"image": 0}`, or `{"drawn": …}` with `strokes`, `width` in points, and if needed `color` and `drawn_size` (`width`, `height`): the pen gets thicker or thinner as the box changes from this size |
+
+Colors are written `"#rrggbb"`. A mistake in the file is told with its line, or with the number of the
+object and its field.
+
+- The text is real text: it can be selected, copied and searched. It uses the fonts in the program,
+  which have the Latin, Greek and Cyrillic letters. When a character is missing, nothing is written
+  and the program says which one it is.
+- A JPG goes in the PDF without being compressed again, and without its private notes: where and when
+  the photo was taken, the camera, the comments, the small copies. (`images-to-pdf` and `merge` still
+  copy a JPG whole, notes included.)
+- Form fields and annotations stay above what you add: a note says when they hide a part of it.
+  Another one says when something is out of the page.
+- After writing, the program looks for what it added as a reader would. If a page is broken in a way
+  that would hide it, no file is made and the program says which page it is.
+
 ## Known limits
 
 Of the tools:
 
-- **No Office files** (Word, Excel, PowerPoint), no OCR, and no editing of the text or images of a
-  page yet.
+- **No Office files** (Word, Excel, PowerPoint), no OCR, and no editing of the text or images that
+  are already on a page yet.
 - **A few PDFs cannot be opened** although other readers manage: one in our test collection has a
   broken index that the underlying library cannot rebuild, and Repair cannot save it either.
+- **A page with a drawing instruction that lacks its values** is shown only up to there by Poppler, the
+  engine of many Linux readers: what `edit` adds to such a page is not seen in those.
 - **Attached files encrypted on their own** (the pages are not) are not supported without the
   password, and the program says so.
-- **Forms that work only in Adobe Acrobat** (dynamic XFA) cannot be merged, split, organized or
-  extracted: they do not contain their real pages.
+- **Forms that work only in Adobe Acrobat** (dynamic XFA) cannot be merged, split, organized,
+  extracted or edited: they do not contain their real pages.
 - **A page that takes more than a minute to draw** is given up: PDF to images makes no images of
   that file, and says which page it was. A few hostile files have pages that never end.
 - **Signatures** do not survive a change: the program tells you. PDF/A conformance and
@@ -312,8 +404,9 @@ virtual machine, with the mouse, the keyboard alone and the text of the Orca scr
 
 - `pdfapp-core` is what every interface shares: the tools, their options, the jobs, the names of the
   results and the texts. It never opens a PDF.
-- `pdfapp-page` is what can be added to a page (text, shapes, images) and how it looks. No program
-  uses it yet: it is the base of the page editor.
+- `pdfapp-page` is what can be added to a page (text, shapes, images) and how it looks. The command
+  line reads it from a file and the engine writes it; it is also the base of the page editor of the
+  apps, still to come.
 - `pdfapp-worker` is a process that opens the PDFs; several run at once. If a broken file makes one
   crash, only that file fails.
 - `pdfapp-engine` holds the tools, on top of [qpdf](https://qpdf.org/) and

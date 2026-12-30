@@ -386,3 +386,43 @@ fn an_object_that_cannot_be_used_is_not_made() {
         Problem::TooLong { max: MAX_POINTS }
     );
 }
+
+#[test]
+fn a_mistake_in_the_json_has_a_kind_that_can_be_told_in_any_language() {
+    let kind = |json: &str| match EditFile::from_json(json) {
+        Err(EditsError::Json { problem, .. }) => problem,
+        other => panic!("{json}: {other:?}"),
+    };
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|&n| n.into()).collect() };
+    let page = |value: &str| {
+        let one = with(r#"{"image": 0}"#);
+        assert!(one.contains("\"page\": 1"), "{one}");
+        kind(&one.replacen("\"page\": 1", &format!("\"page\": {value}"), 1))
+    };
+    for value in ["1.5", "\"1\"", "0", "-1", "null"] {
+        assert_eq!(page(value), JsonProblem::Page, "{value}");
+    }
+    assert_eq!(kind("{"), JsonProblem::Syntax);
+    assert_eq!(kind("not json"), JsonProblem::Syntax);
+    assert_eq!(
+        kind("[1]"),
+        JsonProblem::NotAnObject(names(&["version", "objects"]))
+    );
+    let text = |fields: &str| kind(&with(&format!(r#"{{"text": {{{fields}}}}}"#)));
+    assert_eq!(text(""), JsonProblem::Missing("text".into()));
+    assert_eq!(text(r#""text": 3"#), JsonProblem::NotAText);
+    assert_eq!(text(r#""text": "a", "size": "b""#), JsonProblem::NotANumber);
+    assert_eq!(text(r#""text": "a", "bold": 1"#), JsonProblem::NotAFlag);
+    assert_eq!(text(r#""text": "a", "color": "red""#), JsonProblem::Color);
+    assert_eq!(
+        text(r#""text": "a", "text": "b""#),
+        JsonProblem::Twice("text".into())
+    );
+    let fonts = names(&["sans", "serif", "mono"]);
+    assert_eq!(
+        text(r#""text": "a", "font": "Arial""#),
+        JsonProblem::Unknown(fonts)
+    );
+    let image = |value: &str| kind(&with(&format!(r#"{{"image": {value}}}"#)));
+    assert_eq!(image("\"a.png\""), JsonProblem::Image);
+}

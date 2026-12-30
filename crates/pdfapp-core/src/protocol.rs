@@ -16,6 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 
+use pdfapp_page::EditList;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -233,6 +234,7 @@ pub(crate) mod wire {
             Bool(bool),
             Password(String),
             Pages(Vec<PageRef>),
+            Edits(EditList),
         }
 
         pub fn serialize<S: Serializer>(options: &Options, out: S) -> Result<S::Ok, S::Error> {
@@ -243,6 +245,7 @@ pub(crate) mod wire {
                     OptionValue::Bool(flag) => Value::Bool(*flag),
                     OptionValue::Password(secret) => Value::Password(secret.reveal().to_owned()),
                     OptionValue::Pages(pages) => Value::Pages(pages.clone()),
+                    OptionValue::Edits(list) => Value::Edits(list.clone()),
                 };
                 (key, value)
             }))
@@ -257,6 +260,7 @@ pub(crate) mod wire {
                     Value::Bool(flag) => OptionValue::Bool(flag),
                     Value::Password(text) => OptionValue::Password(Secret::new(text)),
                     Value::Pages(pages) => OptionValue::Pages(pages),
+                    Value::Edits(list) => OptionValue::Edits(list),
                 };
                 options.set(key, value);
             }

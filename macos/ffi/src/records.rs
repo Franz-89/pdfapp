@@ -225,7 +225,7 @@ impl From<desk::OptionView> for DeskOption {
             OptionValue::Text(text) => text.clone(),
             OptionValue::Int(number) => number.to_string(),
             OptionValue::Password(password) => password.reveal().to_owned(),
-            OptionValue::Bool(_) | OptionValue::Pages(_) => String::new(),
+            OptionValue::Bool(_) | OptionValue::Pages(_) | OptionValue::Edits(_) => String::new(),
         };
         let choices = option.choices.iter().map(|choice| OptionChoice {
             value: choice.value.to_owned(),
@@ -245,7 +245,7 @@ impl From<desk::OptionView> for DeskOption {
                 },
                 OptionKind::Text => OptionControl::Text { typed },
                 OptionKind::Password => OptionControl::Password { typed },
-                OptionKind::PageRange { .. } | OptionKind::PageList => {
+                OptionKind::PageRange { .. } | OptionKind::PageList | OptionKind::Edits => {
                     OptionControl::Pages { typed }
                 }
             },
