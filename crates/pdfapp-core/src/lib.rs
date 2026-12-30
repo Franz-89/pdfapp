@@ -4,6 +4,7 @@
 //! PDFs are never opened here. [`Engine`] starts `pdfapp-worker` processes and talks to them
 //! through [`protocol`], so a broken or hostile file can only take down a worker.
 
+pub mod area;
 pub mod catalog;
 pub mod engine;
 pub mod error;
@@ -18,6 +19,7 @@ pub mod settings;
 mod stamp;
 pub mod texts;
 
+pub use area::{Area, Layer, Point, Quad, TextLine};
 pub use catalog::{Accepts, Grouping, OptionKind, OptionSpec, ToolId, ToolSpec, When, tools};
 pub use engine::{Engine, EngineConfig, JobHandle};
 pub use error::{ErrorCode, PdfError};

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::APP_NAME;
+use crate::area::{Area, TextLine};
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
 use crate::protocol::{Request, Response};
@@ -160,7 +161,35 @@ impl Engine {
             page,
             max_px,
         };
+        self.bitmap(file, &request)
+    }
+
+    /// Draws a rectangle of a page, in one of its two layers. The pixels are RGBA with
+    /// straight (not premultiplied) alpha; what is outside the page is transparent. Blocks: do
+    /// not call it from the thread that draws.
+    pub fn render_area(&self, file: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
+        let request = Request::RenderArea {
+            input: file.clone(),
+            area,
+        };
+        self.bitmap(file, &request)
+    }
+
+    /// Where the lines of text of a page are, 0-based. None for a page without text, such as a
+    /// scan or an image. Blocks: do not call it from the thread that draws.
+    pub fn text_lines(&self, file: &InputFile, page: u32) -> Result<Vec<TextLine>, PdfError> {
+        let request = Request::TextLines {
+            input: file.clone(),
+            page,
+        };
         match self.query(file, &request)? {
+            (Response::Lines(lines), _) => Ok(lines),
+            _ => Err(unexpected()),
+        }
+    }
+
+    fn bitmap(&self, file: &InputFile, request: &Request) -> Result<Bitmap, PdfError> {
+        match self.query(file, request)? {
             (Response::Bitmap { width, height }, rgba)
                 if rgba.len() as u64 == u64::from(width) * u64::from(height) * 4 =>
             {

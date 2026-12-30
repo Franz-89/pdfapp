@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use pdfapp_core::{
-    Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec, Lang,
-    Notice, Options, Sandbox, Secret, ToolId,
+    Area, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobHandle, JobSpec,
+    Lang, Layer, Notice, Options, Sandbox, Secret, ToolId,
 };
 use tempfile::TempDir;
 
@@ -470,6 +470,19 @@ fn questions_about_a_document() {
     let bitmap = engine.render(&file("a.pdf"), 0, 100).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (2, 2));
     assert_eq!(bitmap.rgba, [7; 16]);
+
+    let area = Area {
+        page: 0,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 3,
+        height: 2,
+        layer: Layer::Above,
+    };
+    let bitmap = engine.render_area(&file("a.pdf"), area).unwrap();
+    assert_eq!((bitmap.width, bitmap.height), (3, 2));
+    assert!(engine.text_lines(&file("a.pdf"), 0).unwrap().is_empty());
 
     let code = |name: &str| engine.render(&file(name), 0, 100).unwrap_err().code;
     assert_eq!(code("crash.pdf"), ErrorCode::WorkerCrashed);

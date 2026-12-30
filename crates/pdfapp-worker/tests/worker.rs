@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::protocol::{Request, RunRequest, write_frame};
 use pdfapp_core::{
-    Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Options,
-    ToolId,
+    Area, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Layer,
+    Options, ToolId,
 };
 use pdfapp_testkit::{Permissions, RawPdf, check, encrypt, numbered, rotations};
 
@@ -189,6 +189,55 @@ fn a_page_that_pdfium_never_ends_is_given_up() {
     assert_eq!(of("good.pdf").error, None);
     // The two originals and the image of the other: nothing temporary.
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn an_area_and_the_lines_of_a_page_are_asked_of_a_worker() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = write(folder.path(), "a.pdf", numbered(2));
+    let engine = engine();
+    let area = Area {
+        page: 1,
+        scale: 2.0,
+        x: 0,
+        y: 1500,
+        width: 300,
+        height: 200,
+        layer: Layer::Page,
+    };
+    let bitmap = engine.render_area(&file, area).unwrap();
+    assert_eq!((bitmap.width, bitmap.height), (300, 200));
+    assert!(bitmap.rgba.as_chunks().0.contains(&[0, 0, 0, 255]));
+    let lines = engine.text_lines(&file, 1).unwrap();
+    assert_eq!(lines[0].text, "2");
+    assert_eq!(
+        engine.text_lines(&file, 2).unwrap_err().code,
+        ErrorCode::PageOutOfRange
+    );
+}
+
+#[test]
+fn an_area_of_a_page_that_never_ends_is_given_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = write(folder.path(), "endless.pdf", endless_second_page());
+    let engine = Engine::new(EngineConfig {
+        query_timeout: Duration::from_secs(5),
+        ..EngineConfig::new(WORKER)
+    })
+    .unwrap();
+    let area = |page| Area {
+        page,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 512,
+        height: 512,
+        layer: Layer::Page,
+    };
+    let error = engine.render_area(&file, area(1)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::TimedOut);
+    // Another worker takes over.
+    assert!(engine.render_area(&file, area(0)).is_ok());
 }
 
 fn many_files(folder: &Path) -> Vec<InputFile> {

@@ -46,6 +46,17 @@ fn main() {
                     &pixels,
                 );
             }
+            Request::RenderArea { area, .. } => {
+                let pixels = vec![7; area.width as usize * area.height as usize * 4];
+                answer(
+                    &Response::Bitmap {
+                        width: area.width,
+                        height: area.height,
+                    },
+                    &pixels,
+                );
+            }
+            Request::TextLines { .. } => answer(&Response::Lines(Vec::new()), &[]),
         }
     }
 }

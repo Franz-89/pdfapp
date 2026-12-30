@@ -101,14 +101,18 @@ fn rectangle(page: &QPdfDictionary, key: &str) -> Option<[f64; 4]> {
     (normal[0] < normal[2] && normal[1] < normal[3]).then_some(normal)
 }
 
+/// How many points one unit of the page is.
+pub fn user_unit(page: &QPdfDictionary) -> f64 {
+    page.get("/UserUnit")
+        .and_then(number)
+        .filter(|&unit| unit > 0.0)
+        .unwrap_or(1.0)
+}
+
 /// The size as displayed: after the rotation and with `/UserUnit`.
 pub fn displayed_size(page: &QPdfDictionary) -> PageSize {
     let [left, bottom, right, top] = visible_box(page);
-    let unit = page
-        .get("/UserUnit")
-        .and_then(number)
-        .filter(|&unit| unit > 0.0)
-        .unwrap_or(1.0);
+    let unit = user_unit(page);
     let (width, height) = (
         ((right - left) * unit) as f32,
         ((top - bottom) * unit) as f32,

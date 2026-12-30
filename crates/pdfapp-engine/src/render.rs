@@ -5,12 +5,13 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, pages};
+use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, PdfError, TextLine, pages};
 use pdfium_render::prelude::{PdfDocument, PdfRect, PdfRenderConfig, Pdfium};
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
 use crate::images;
 use crate::open::{self, qpdf_error};
+use crate::sheet::Sheets;
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
 pub(crate) const MAX_SIDE: u32 = 16_384;
@@ -28,7 +29,10 @@ struct OpenDocument {
     input: InputFile,
     /// To notice that the file has changed.
     version: Option<(u64, SystemTime)>,
-    document: PdfDocument<'static>,
+    /// For whole pages.
+    document: Option<PdfDocument<'static>>,
+    /// For areas and lines of text, which keep the page loaded.
+    sheets: Option<Sheets>,
 }
 
 impl Renderer {
@@ -141,7 +145,35 @@ impl Renderer {
         })
     }
 
+    /// Draws a rectangle of a page, in one of its two layers, with straight alpha. What is
+    /// outside the page is transparent.
+    pub fn render_area(&mut self, input: &InputFile, area: Area) -> Result<Bitmap, PdfError> {
+        self.sheets(input)?.render(area)
+    }
+
+    /// Where the lines of text of a page are, 0-based.
+    pub fn text_lines(&mut self, input: &InputFile, page: u32) -> Result<Vec<TextLine>, PdfError> {
+        self.sheets(input)?.text_lines(page)
+    }
+
     fn document(&mut self, input: &InputFile) -> Result<&PdfDocument<'static>, PdfError> {
+        let open = self.open(input);
+        if open.document.is_none() {
+            open.document = Some(load(input)?);
+        }
+        Ok(open.document.as_ref().expect("just loaded"))
+    }
+
+    fn sheets(&mut self, input: &InputFile) -> Result<&mut Sheets, PdfError> {
+        let open = self.open(input);
+        if open.sheets.is_none() {
+            open.sheets = Some(Sheets::load(input)?);
+        }
+        Ok(open.sheets.as_mut().expect("just loaded"))
+    }
+
+    /// What is open of this file, after letting go of any other one.
+    fn open(&mut self, input: &InputFile) -> &mut OpenDocument {
         let version = input
             .path
             .metadata()
@@ -151,15 +183,15 @@ impl Renderer {
             version.is_some() && open.version == version && open.input == *input
         };
         if !self.open.as_ref().is_some_and(same) {
-            // Closed first, so that there are never two in memory.
+            // Closed first, so that there are never two files in memory.
             self.open = None;
-            self.open = Some(OpenDocument {
-                document: load(input)?,
-                input: input.clone(),
-                version,
-            });
         }
-        Ok(&self.open.as_ref().expect("just opened").document)
+        self.open.get_or_insert_with(|| OpenDocument {
+            input: input.clone(),
+            version,
+            document: None,
+            sheets: None,
+        })
     }
 
     /// Whether a document is kept open.
@@ -208,7 +240,7 @@ fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
 }
 
 /// The document without protection.
-fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
+pub(crate) fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
     let mut writer = pdf.writer();
     // Streams are copied as they are: compressing them again would take seconds and several
     // times the size of a large file.

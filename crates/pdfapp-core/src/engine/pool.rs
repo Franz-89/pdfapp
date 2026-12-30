@@ -177,7 +177,9 @@ impl Lease {
     ) -> Result<(Response, Vec<u8>), PdfError> {
         let worker = self.worker.as_mut().expect("a lease has a worker");
         match request {
-            Request::Render { input, .. } => worker.last_file = Some(input.path.clone()),
+            Request::Render { input, .. }
+            | Request::RenderArea { input, .. }
+            | Request::TextLines { input, .. } => worker.last_file = Some(input.path.clone()),
             Request::Run(_) => worker.last_file = None,
             // Does not change what is open for drawing.
             Request::Inspect { .. } => {}

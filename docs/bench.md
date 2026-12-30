@@ -32,6 +32,7 @@ The command builds itself and the worker in release, then makes its documents in
 `target/bench/v1/` the first time (about 120 MB, the same on every run):
 
 - 100 pages of text, one in five with a photo;
+- the same kind of text, 1,000 pages of it;
 - 100 A4 pages of colour scans at 300 dpi, about 1.1 MB each;
 - the same scans split into 10 files of 10 pages.
 
@@ -42,6 +43,9 @@ other heavy programs first.
 
 - **First page:** from starting the engine (so from starting a new worker process) to having the
   pixels of page 1, drawn 1600 pixels high, of the 100 page text document.
+- **Area at 800%:** from starting the engine to having 2,000 × 1,400 pixels of page 1 at 800%, as
+  an editor zoomed in asks for them; of the 100 page document and of the 1,000 page one. **Another
+  area** is the screen to the right of it, asked next of the same engine.
 - **Merge** and **compress:** from submitting the job to a new engine until it finishes, which
   includes starting the workers and writing the result on disk. Compress uses the recommended
   level. Merge copies the pages as they are, without recompressing.
@@ -70,6 +74,19 @@ The Mac app opens in about 190 ms (median of 20 launches). The first launch afte
 
 The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold
 disk. For Windows and Linux there are only the measures of their apps below, on virtual machines.
+
+### Areas of a page
+
+2026-12-30, same computer, `cargo xtask bench --runs 9` (load average 3 to 7).
+
+| Action | Median | Range | Target | |
+|---|---|---|---|---|
+| Area of 2,000 × 1,400 pixels at 800%, with worker start, 100 pages | 50 ms | 49–53 ms | under 200 ms | met |
+| The same in a document of 1,000 pages | 56 ms | 55–58 ms | under 200 ms | met |
+| Another area of the same page | 29 ms | 29–32 ms | under 200 ms | met |
+
+The area of the 100 page document has the photo page; the pages are simple ones, so a heavy page
+takes longer the first time. Windows and Linux were not measured.
 
 ### The Windows app
 

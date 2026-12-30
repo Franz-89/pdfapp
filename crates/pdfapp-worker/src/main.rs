@@ -156,6 +156,18 @@ fn answer(renderer: &mut Renderer, request: &Request) -> Result<(Response, Vec<u
             } = renderer.render(input, *page, *max_px)?;
             Ok((Response::Bitmap { width, height }, rgba))
         }
+        Request::RenderArea { input, area } => {
+            let Bitmap {
+                width,
+                height,
+                rgba,
+            } = renderer.render_area(input, *area)?;
+            Ok((Response::Bitmap { width, height }, rgba))
+        }
+        Request::TextLines { input, page } => {
+            let lines = renderer.text_lines(input, *page)?;
+            Ok((Response::Lines(lines), Vec::new()))
+        }
     }
 }
 

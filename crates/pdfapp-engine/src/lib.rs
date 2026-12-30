@@ -16,6 +16,7 @@ mod paths;
 pub mod render;
 pub mod run;
 pub mod save;
+mod sheet;
 pub mod tools;
 
 pub use inspect::inspect;
