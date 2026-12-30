@@ -944,19 +944,31 @@ fn a_dropped_request_is_answered_at_once() {
     assert!(start.elapsed() < Duration::from_secs(5));
 }
 
+/// The time of a page is counted from when its document is open, and opening it has a limit of its
+/// own: here each takes a second, and the limit is a second and a half.
 #[test]
-fn a_request_can_have_a_shorter_limit() {
-    let desk = Desk::new(&["hang.pdf", "a.pdf"]);
-    let engine = engine(1);
-    let file = InputFile::new(desk.at("hang.pdf"));
+fn a_request_knows_when_its_document_is_open() {
+    let desk = Desk::new(&["opens.pdf"]);
+    let engine = Engine::new(EngineConfig {
+        max_workers: Some(1),
+        query_timeout: Duration::from_millis(1500),
+        ..EngineConfig::new(fake_worker())
+    })
+    .unwrap();
+    let file = InputFile::new(desk.at("opens.pdf"));
+    let query = Query::new();
     let start = Instant::now();
-    let query = Query::new().within(Duration::from_millis(300));
-    let error = engine.render_area_for(&file, dot(0), &query).unwrap_err();
-    assert_eq!(error.code, ErrorCode::TimedOut);
-    // Its worker is ended, and there is room for another.
-    let file = InputFile::new(desk.at("a.pdf"));
-    engine.render_area_for(&file, dot(0), &query).unwrap();
-    assert!(start.elapsed() < Duration::from_secs(5));
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| engine.render_area_for(&file, dot(0), &query));
+        while query.working_for().is_none() {
+            assert!(!asked.is_finished(), "it has not been told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() >= Duration::from_millis(1000));
+        assert!(asked.join().unwrap().unwrap().is_some());
+    });
+    let working = query.working_for().unwrap();
+    assert!(working >= Duration::from_millis(900) && working < start.elapsed());
 }
 
 #[test]

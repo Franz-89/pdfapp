@@ -1,8 +1,8 @@
 //! What goes with a request for a part of a page, so that it can be given up.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::stamp::Stamp;
 
@@ -12,7 +12,8 @@ use crate::stamp::Stamp;
 pub struct Query {
     cancelled: Arc<AtomicBool>,
     pub(crate) expected: Option<Stamp>,
-    pub(crate) limit: Option<Duration>,
+    /// When the worker had the document open.
+    begun: Arc<OnceLock<Instant>>,
 }
 
 impl Query {
@@ -27,11 +28,16 @@ impl Query {
         self
     }
 
-    /// Fails with `timed-out` when the answer takes longer than this, from when a worker begins. The
-    /// limit of the engine, which is for work that nobody is looking at, still holds.
-    pub fn within(mut self, limit: Duration) -> Query {
-        self.limit = Some(limit);
-        self
+    /// How long the page itself has been worked on. `None` while the request waits for a worker, the
+    /// worker starts or the document is being opened: a file can be slow to open, on a slow disk or
+    /// when it is damaged, with nothing wrong in its pages.
+    pub fn working_for(&self) -> Option<Duration> {
+        self.begun.get().map(Instant::elapsed)
+    }
+
+    /// The document is open. For whoever answers.
+    pub fn begin(&self) {
+        let _ = self.begun.set(Instant::now());
     }
 
     /// A request that waits is never sent; one that draws stops before its next drawing.

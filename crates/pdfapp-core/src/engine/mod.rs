@@ -334,8 +334,7 @@ impl Engine {
         let Some(mut lease) = lease else {
             return Ok(None);
         };
-        let usual = self.config.query_timeout;
-        let limit = Limit::Answer(query.limit.map_or(usual, |limit| limit.min(usual)));
+        let limit = Limit::Answer(self.config.query_timeout);
         let answer = lease.ask(request, limit, Some(query), |_, _| {});
         // At once, even if the worker is still drawing.
         if query.is_cancelled() {
