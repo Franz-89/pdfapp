@@ -309,6 +309,12 @@ impl Desk {
                 };
                 self.outbox.send_after(SETTLING, Box::new(settled));
             }
+            Work::Look(time) => {
+                let look = move |desk: &mut Desk| {
+                    desk.answer_editor(number, Editor::looked_at_time);
+                };
+                self.outbox.send_after(time, Box::new(look));
+            }
             Work::Rest(pause, time) => {
                 let rested = move |desk: &mut Desk| {
                     desk.answer_editor(number, |editor| editor.rested(pause));

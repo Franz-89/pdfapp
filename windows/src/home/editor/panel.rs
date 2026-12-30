@@ -430,6 +430,20 @@ impl Home {
         self.editing.typed = Some((id.to_owned(), text.to_owned()));
     }
 
+    /// Something selected will be different, once what is being written is used.
+    pub(in crate::home) fn is_writing_another_number(&self) -> bool {
+        let (Some((id, typed)), Some(editor)) = (&self.editing.typed, self.desk.editor()) else {
+            return false;
+        };
+        let change = property_of(id).and_then(|(property, _)| {
+            let now = self.number_of(property)?.value;
+            let now = now.and_then(|value| Change::number(property, value));
+            let next = editor.typed_number(property, typed)?;
+            Some(now != Some(next))
+        });
+        !editor.selected().is_empty() && change == Some(true)
+    }
+
     /// Enter in a field, or the keyboard has gone elsewhere. What is not a number leaves what was
     /// there.
     pub(in crate::home) fn use_typed_number(&mut self, has_left: bool) {

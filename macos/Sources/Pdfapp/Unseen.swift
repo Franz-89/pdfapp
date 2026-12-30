@@ -21,8 +21,43 @@ enum Unseen {
     /// To call before the first window, and in an app before `NSApplication.shared`.
     static func prepareIfNeeded() { _ = prepared }
 
+    /// The windows of this program that the system has inside a screen, from any thread.
+    nonisolated static func inSight() -> [String] {
+        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { $0[kCGWindowOwnerPID as String] as? Int32 == getpid() }.compactMap { window in
+            let bounds = CGRect(dictionaryRepresentation: window[kCGWindowBounds as String] as! CFDictionary) ?? .null
+            var screens: UInt32 = 0
+            CGGetDisplaysWithRect(bounds, 0, nil, &screens)
+            return screens > 0 ? "\(bounds)" : nil
+        }
+    }
+
+    /// Whatever shows itself, by a way that is not covered here, does not stay: the program ends. The same when it becomes
+    /// the one in front, which takes the keyboard. On a thread of its own, because an open menu keeps the main one.
+    private static func watch() {
+        let watcher = Thread {
+            while true {
+                let seen = inSight()
+                if !seen.isEmpty { end("a window came inside a screen, \(seen)") }
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() { end("it is the program in front") }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        watcher.name = "unseen"
+        watcher.start()
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
+            end("it has become active")
+        }
+    }
+
+    nonisolated private static func end(_ why: String) -> Never {
+        FileHandle.standardError.write(Data("Unseen: \(why). The program ends.\n".utf8))
+        _exit(86)
+    }
+
     private static let prepared: Void = {
         guard isOn else { return }
+        watch()
         // Read when the process presents itself to the system: later the icon would already be in the Dock.
         let about = unsafeBitCast(CFBundleGetInfoDictionary(CFBundleGetMainBundle()), to: CFMutableDictionary.self)
         (about as NSMutableDictionary)["LSBackgroundOnly"] = "1"
@@ -43,12 +78,44 @@ enum Unseen {
             (#selector(setter: NSWindow.alphaValue), #selector(NSWindow.unseenSetAlphaValue(_:))),
             (#selector(NSWindow.noResponder(for:)), #selector(NSWindow.unseenNoResponder(for:))),
         ] {
-            guard let one = class_getInstanceMethod(NSWindow.self, original),
-                let other = class_getInstanceMethod(NSWindow.self, replacement)
-            else { fatalError("no \(original)") }
-            method_exchangeImplementations(one, other)
+            exchange(NSWindow.self, original, replacement)
         }
+        // A menu follows the pointer over everything, and waits until something is chosen.
+        exchange(
+            NSMenu.self, #selector(NSMenu.popUp(positioning:at:in:)), #selector(NSMenu.unseenPopUp(positioning:at:in:)))
+        let ofClass: AnyClass = object_getClass(NSMenu.self)!
+        exchange(
+            ofClass, #selector(NSMenu.popUpContextMenu(_:with:for:)), #selector(NSMenu.unseenPopUpContext(_:with:for:)))
+        // A right click opens the menu of a view by a way of AppKit's own, and not by the one above.
+        exchange(NSView.self, #selector(NSView.rightMouseDown(with:)), #selector(NSView.unseenRightMouseDown(with:)))
+        // For the ways that nobody has thought of: a menu that begins to follow the pointer is closed at once.
+        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            let begun = Date()
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                Unseen.menu = menu
+                // It has only begun, and does not listen yet: again until it ends.
+                let closing = Timer(timeInterval: 0.01, repeats: true) { timer in
+                    menu.cancelTrackingWithoutAnimation()
+                    if timer.fireDate.timeIntervalSince(begun) > 1 { timer.invalidate() }
+                }
+                RunLoop.main.add(closing, forMode: .common)
+                RunLoop.main.add(closing, forMode: .eventTracking)
+            }
+        }
+        exchange(
+            NSApplication.self, #selector(NSApplication.orderFrontCharacterPalette(_:)),
+            #selector(NSApplication.unseenCharacterPalette(_:)))
     }()
+
+    private static func exchange(_ kind: AnyClass, _ original: Selector, _ replacement: Selector) {
+        guard let one = class_getInstanceMethod(kind, original), let other = class_getInstanceMethod(kind, replacement)
+        else { fatalError("no \(original)") }
+        method_exchangeImplementations(one, other)
+    }
+
+    /// The last menu that would have been shown, for the tests.
+    static var menu: NSMenu?
 
     /// For a picture of a window: a transparent one has nothing to show. It stays beyond the screens.
     static func withoutTransparency<Answer>(_ window: NSWindow, _ take: () -> Answer) -> Answer {
@@ -133,4 +200,26 @@ extension NSWindow {
 
     /// AppKit would play a sound for a key that nobody wants.
     @objc dynamic fileprivate func unseenNoResponder(for selector: Selector) {}
+}
+
+extension NSMenu {
+    @objc dynamic fileprivate func unseenPopUp(positioning item: NSMenuItem?, at place: NSPoint, in view: NSView?) -> Bool {
+        MainActor.assumeIsolated { Unseen.menu = self }
+        return false
+    }
+}
+
+extension NSMenu {
+    @objc dynamic fileprivate class func unseenPopUpContext(_ menu: NSMenu, with event: NSEvent, for view: NSView) {
+        MainActor.assumeIsolated { Unseen.menu = menu }
+    }
+}
+
+extension NSView {
+    @objc dynamic fileprivate func unseenRightMouseDown(with event: NSEvent) { Unseen.menu = menu(for: event) }
+}
+
+extension NSApplication {
+    /// It is the window of another program.
+    @objc dynamic fileprivate func unseenCharacterPalette(_ sender: Any?) {}
 }

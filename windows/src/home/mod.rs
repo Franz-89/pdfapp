@@ -518,7 +518,7 @@ impl App for Home {
             return APP_NAME.to_owned();
         }
         // As the programs of Windows that write in a document.
-        let mark = if self.desk.has_unsaved_edits() {
+        let mark = if self.desk.has_unsaved_edits() || self.is_writing_another_number() {
             "*"
         } else {
             ""

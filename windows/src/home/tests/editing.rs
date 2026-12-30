@@ -1124,3 +1124,88 @@ fn a_finger_that_is_gone_ends_where_it_was() {
     assert!(!window.view.finger_gone(7, NONE));
     assert!(window.view.finger_down(8, to, NONE, (false, false)));
 }
+
+/// Saved, and then a number is written: it is seen at once that there is something to save again.
+#[test]
+fn a_number_being_written_is_something_to_save() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    window.pressing(ShortcutKey::Letter('S'), CTRL);
+    window.finish_job();
+    assert!(!window.home.title().starts_with('*'));
+    window.write("property.width", "1.5");
+    assert!(!window.home.title().starts_with('*'), "it is as it was");
+    window.write("property.width", "12");
+    assert!(window.home.title().starts_with('*'));
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.has("dialog") && !window.tasks.contains(&Task::Leave));
+    assert_eq!(width_of(&window, id), 12.0);
+}
+
+#[test]
+fn near_the_edge_the_pages_scroll_also_from_the_inside() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    let place = window.view.board_place().unwrap();
+    let from = window.home.on_page(150.0, 100.0);
+    for (from_edge, scrolls) in [(-2.0, true), (2.0, true), (-200.0, false)] {
+        window.view.pointer_down(from, NONE);
+        window.settle();
+        for y in [from.y + 40.0, place.bottom() + from_edge] {
+            window.view.pointer_moved(point(from.x, y), NONE);
+            window.settle();
+        }
+        let before = window.editor().view().scroll();
+        for _ in 0..20 {
+            window.view.drag_further(NONE);
+            window.settle();
+        }
+        let after = window.editor().view().scroll();
+        assert_eq!(after.y > before.y, scrolls, "{from_edge} from the edge");
+        window.view.pointer_cancelled();
+        window.edit(|editor| editor.scroll_to(before.x, before.y));
+    }
+}
+
+#[test]
+fn the_words_on_a_page_that_cannot_be_drawn_scroll_with_it() {
+    let mut window = Window::sized(&["100 a.pdf"], size(1000.0, 700.0), 1.0, Lang::En);
+    window.engine.cannot_draw.lock().unwrap().push(0);
+    window.press("tool.edit");
+    let wait = |window: &mut Window| {
+        window.background.advance(std::time::Duration::from_secs(1));
+        window.settle();
+    };
+    wait(&mut window);
+    wait(&mut window);
+    assert!(window.has("editor.failed.1"));
+    let at = window.view.board_place().unwrap().center();
+    window.view.wheel_on_board(at, 0.0, 60.0, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    assert!(!App::has_only_board_news(&mut window.home));
+    // Where all of them can be drawn, only the pages are different.
+    let mut window = editing(1000.0);
+    let at = window.view.board_place().unwrap().center();
+    window.view.wheel_on_board(at, 0.0, 60.0, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    assert!(App::has_only_board_news(&mut window.home));
+}
+
+#[test]
+fn how_to_save_is_among_the_keys_of_a_document() {
+    let keys = |window: &mut Window| -> Vec<String> {
+        window.pressing(ShortcutKey::Function(1), NONE);
+        let all = (0..99).map(|number| format!("shortcut.{number}.keys"));
+        all.filter(|id| window.has(id))
+            .map(|id| window.name(&id).to_owned())
+            .collect()
+    };
+    assert!(keys(&mut editing(1000.0)).contains(&"Ctrl+S".to_owned()));
+    let mut window = Window::new(&["a.pdf"]);
+    assert!(!keys(&mut window).contains(&"Ctrl+S".to_owned()));
+}
