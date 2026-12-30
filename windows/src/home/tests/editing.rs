@@ -842,3 +842,79 @@ fn what_is_told_of_a_place_follows_a_scroll() {
         "{before:?} {after:?}"
     );
 }
+
+/// How thick the border of this thing is.
+fn width_of(window: &Window, id: ObjectId) -> f64 {
+    let object = window.editor().object(id).unwrap();
+    match &object.content {
+        pdfapp_page::Content::Shape(shape) => shape.stroke.as_ref().unwrap().width,
+        other => panic!("a shape, not {other:?}"),
+    }
+}
+
+/// A person who writes a number and then does something else has said how thick it is.
+#[test]
+fn a_number_that_is_written_counts_before_what_comes_next() {
+    type Act = fn(&mut Window);
+    let acts: [(&str, Act); 9] = [
+        ("Ctrl+S", |window| {
+            window.pressing(ShortcutKey::Letter('S'), CTRL);
+        }),
+        ("Save", |window| window.press("start")),
+        ("a menu", |window| window.press("editor.shapes")),
+        ("a tool", |window| window.press("editor.tool.select")),
+        ("a small page", |window| {
+            window.does(Event::Chosen(SHEETS.into(), [1].into()));
+        }),
+        ("another thing", |window| {
+            let at = window.home.on_page(300.0, 300.0);
+            window.click(at, false);
+        }),
+        ("a key on the pages", |window| {
+            window.view.set_focus(&BOARD.into());
+            window.on_board(editor::Key::Right, NONE);
+        }),
+        ("the way out", |window| window.press("back")),
+        ("closing", |window| {
+            window.home.close();
+            window.settle();
+        }),
+    ];
+    for (name, act) in acts {
+        let mut window = editing(1400.0);
+        let id = window.add_rectangle();
+        window.view.set_focus(&"property.width".into());
+        window.does(Event::Edited("property.width".into(), "9".to_owned()));
+        assert_ne!(width_of(&window, id), 9.0, "it is still being written");
+        act(&mut window);
+        if window.home.desk.editor().is_none() {
+            window.press("tool.edit");
+        }
+        assert_eq!(width_of(&window, id), 9.0, "{name}");
+    }
+}
+
+/// With the keyboard on a button that goes away once it is used, the pages have it.
+#[test]
+fn the_pages_have_the_keyboard_after_a_button_that_goes_away() {
+    let use_it = |window: &mut Window, id: &str| {
+        window.view.set_focus(&id.into());
+        assert_eq!(window.view.focus(), Some(&id.into()));
+        window.key(Key::Enter);
+        assert!(!window.has(id), "{id} goes away");
+        assert_eq!(window.view.focus(), Some(&BOARD.into()), "after {id}");
+    };
+    let mut window = editing(1400.0);
+    window.add_rectangle();
+    use_it(&mut window, "property.do.Delete");
+    window.add_rectangle();
+    window.press("start");
+    window.finish_job();
+    assert!(window.has("result.close"));
+    use_it(&mut window, "result.close");
+
+    std::fs::write(window.folder.path().join("a.pdf"), "count:5").unwrap();
+    window.does(Event::CameToFront);
+    window.settle();
+    use_it(&mut window, "editor.accept");
+}
