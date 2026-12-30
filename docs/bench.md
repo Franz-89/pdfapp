@@ -117,6 +117,16 @@ The same day, with a temporary tool that is not in the repository, on made docum
 | 600 dpi scan, 5 MB: the whole page, 4,000 pixels high | 227 ms |
 | Scroll step of 4 px with 1, 2 or 3 pages on the screen: text, 300 and 600 dpi scans | 0.7–1.6 ms |
 
+Memory of the workers, their footprints added up, while looking through whole pages at 200%, three
+in view, three requests at a time (same tool, same day):
+
+| Documents | Highest | 15 s after the last request |
+|---|---|---|
+| Text, 300 pages | 452 MB | 0 |
+| Scans at 300 dpi, 150 pages | 507 MB | 0 |
+| Scans at 600 dpi, 60 pages | 465 MB | 0 |
+| Two documents of 1,000 scans | 642 MB | 0 |
+
 Windows and Linux were not measured.
 
 ### The Windows app

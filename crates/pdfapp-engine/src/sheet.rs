@@ -57,7 +57,7 @@ const HEAVY_BLOCK: u32 = 4;
 
 /// What the loaded pages may weigh, by estimate: the pictures that PDFium holds decoded are
 /// most of it. The one in use stays whatever it weighs.
-const KEPT_PAGES: u64 = 256 << 20;
+const KEPT_PAGES: u64 = 96 << 20;
 
 /// Each open document holds its file.
 const MAX_DOCUMENTS: usize = 8;

@@ -48,6 +48,15 @@ pub struct Worker {
     /// The pages it has drawn last, the last one at the end. They may be still open in the
     /// worker, so they are quicker there.
     holds: Vec<(PathBuf, Option<u32>)>,
+    /// Looks at pages: see the pool.
+    pub viewer: bool,
+    pub idle_since: Instant,
+    /// The request was dropped, and its answer not yet taken.
+    pub owed: bool,
+    /// What the system last said of its memory, and when.
+    memory: (u64, Option<Instant>),
+    /// None on a system that does not tell.
+    system: Option<sysinfo::System>,
 }
 
 /// A handle to kill the process from another thread.
@@ -78,6 +87,11 @@ impl Worker {
             answers,
             ready,
             holds: Vec::new(),
+            viewer: false,
+            idle_since: Instant::now(),
+            owed: false,
+            memory: (0, None),
+            system: sysinfo::System::new().ok(),
         })
     }
 
@@ -118,7 +132,9 @@ impl Worker {
     }
 
     /// Sends a request and waits for its answer. After any error made here, and not by the
-    /// worker, the worker cannot be used again. When `query` is dropped, the worker is told.
+    /// worker, the worker cannot be used again. When `query` is dropped, the worker is told and
+    /// nothing is waited for: [`Response::Cancelled`] comes back at once, and the answer is
+    /// [`Worker::owed`].
     pub fn ask(
         &mut self,
         request: &Request,
@@ -132,16 +148,16 @@ impl Worker {
             Limit::None | Limit::Step(_) => None,
         };
         let mut since = Instant::now();
-        let mut told = false;
         loop {
-            if !told && query.is_some_and(Query::is_cancelled) {
-                told = true;
-                // If it is gone, waiting for the answer says so.
+            if query.is_some_and(Query::is_cancelled) {
+                // If it is gone, whoever takes the answer finds out.
                 let _ = protocol::write_frame(&mut self.requests, &Request::Cancel, &[]);
+                self.owed = true;
+                return Ok((Response::Cancelled, Vec::new()));
             }
             let left = wait.map(|limit| limit.saturating_sub(since.elapsed()));
-            // A query is looked at now and then, until the worker knows.
-            let slice = (query.is_some() && !told).then_some(Duration::from_millis(5));
+            // A query is looked at now and then.
+            let slice = query.map(|_| Duration::from_millis(5));
             let answer = match left.into_iter().chain(slice).min() {
                 None => self.answers.recv().map_err(|_| self.crashed())?,
                 Some(now) => match self.answers.recv_timeout(now) {
@@ -174,6 +190,31 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// The bytes of memory that the process takes. Asked of the system at most now and then:
+    /// some systems take milliseconds to tell.
+    pub fn memory(&mut self) -> u64 {
+        const AGAIN: Duration = Duration::from_millis(50);
+        if self.memory.1.is_none_or(|asked| asked.elapsed() >= AGAIN) {
+            let pid = sysinfo::Pid::from_u32(lock(&self.process.0).id());
+            let memory = self.system.as_mut().and_then(|system| {
+                system.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::Some(&[pid]),
+                    true,
+                    sysinfo::ProcessRefreshKind::nothing().with_memory(),
+                );
+                system.process(pid).map(sysinfo::Process::memory)
+            });
+            self.memory = (memory.unwrap_or(0), Some(Instant::now()));
+        }
+        self.memory.0
+    }
+
+    /// Takes and throws away the answer to a dropped request. False when there is none within
+    /// `limit`.
+    pub fn collect(&mut self, limit: Duration) -> bool {
+        matches!(self.answers.recv_timeout(limit), Ok(Ok(_)))
     }
 
     fn crashed(&self) -> Broken {
