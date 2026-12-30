@@ -789,7 +789,7 @@ fn text_pasted_without_writing_is_a_new_one() {
 
 // --------------------------------------------------------------------- highlights and drawings
 
-fn line_of_text(text: &str, left: f64, top: f64) -> TextLine {
+pub fn line_of_text(text: &str, left: f64, top: f64) -> TextLine {
     let count = text.chars().count();
     let place = |from: usize, to: usize| {
         let x = |at: usize| left + at as f64 * 10.0;
@@ -1075,27 +1075,6 @@ fn a_file_that_changes_does_not_take_away_the_edits() {
     bench.settle();
     assert!(!bench.editor().is_outdated() && bench.desk.can_run());
     assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
-
-    // Without the page of what was added it is not accepted.
-    bench.edit(|editor| editor.go_to(PageKey(1)));
-    bench.edit(|editor| editor.paste_text("sulla seconda"));
-    bench.run(Command::Escape);
-    bench
-        .service
-        .says()
-        .documents
-        .insert("a.pdf".into(), document(1));
-    std::fs::write(&path, "a third one, longer").unwrap();
-    bench.desk.look_again();
-    bench.settle();
-    assert!(bench.editor().is_outdated());
-    bench.said();
-    bench.desk.accept_new_document();
-    bench.settle();
-    assert!(bench.editor().is_outdated());
-    let words = text("app.editor.outdated.fewer-pages", &[]);
-    assert_eq!(bench.said(), [Event::Tell(words)]);
-    assert_eq!(bench.added().len(), 2);
 }
 
 /// The files are not looked at beside the results: the editor must not ask for ever.

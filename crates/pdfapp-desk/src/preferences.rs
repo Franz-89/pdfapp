@@ -93,10 +93,20 @@ impl Preferences {
         (!file.as_os_str().is_empty()).then(|| file.with_file_name("signature"))
     }
 
-    /// Keeps a signature, in the background, or deletes the one kept.
-    pub(crate) fn keep_signature(&self, signature: Option<Clip>) {
-        if let Some(file) = self.signature_file() {
-            self.0.writer.send(Order::Signature(file, signature));
+    /// Keeps a signature, in the background, or deletes the one kept. `failed` is called, from another
+    /// thread, when it could not be done.
+    pub(crate) fn keep_signature(
+        &self,
+        signature: Option<Clip>,
+        failed: impl FnOnce() + Send + 'static,
+    ) {
+        match self.signature_file() {
+            Some(file) => {
+                let order = Order::Signature(file, signature, Box::new(failed));
+                self.0.writer.send(order);
+            }
+            None if signature.is_some() => failed(),
+            None => {}
         }
     }
 
@@ -128,7 +138,7 @@ struct Writer {
 enum Order {
     Write(Box<Settings>),
     /// In this file, or nothing in it any more.
-    Signature(PathBuf, Option<Clip>),
+    Signature(PathBuf, Option<Clip>, Box<dyn FnOnce() + Send>),
     /// Answers when everything before is written.
     Tell(mpsc::Sender<()>),
 }
@@ -177,11 +187,20 @@ fn write_all(file: &Path, orders: &mpsc::Receiver<Order>) {
         match order {
             // Losing a habit is not worth disturbing anyone.
             Order::Write(settings) => drop(settings.save(file)),
-            Order::Signature(file, Some(signature)) => {
-                let bytes = signature.to_bytes();
-                drop(bytes.and_then(|bytes| crate::editor::write_private(&file, &bytes)));
+            Order::Signature(file, signature, failed) => {
+                let done = match signature {
+                    Some(signature) => signature
+                        .to_bytes()
+                        .and_then(|bytes| crate::editor::write_private(&file, &bytes)),
+                    None => match std::fs::remove_file(&file) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                        _ => Ok(()),
+                    },
+                };
+                if done.is_err() {
+                    failed();
+                }
             }
-            Order::Signature(file, None) => drop(std::fs::remove_file(file)),
             Order::Tell(tell) => drop(tell.send(())),
         }
     }

@@ -614,7 +614,8 @@ mod tests {
     #[test]
     fn resizing_the_window_keeps_what_is_at_the_top() {
         let mut view = view(&[(595.0, 842.0); 9]);
-        view.zoom_at(2.0, Point::new(0.0, 0.0));
+        // The zoom follows the window, so everything moves.
+        view.set_fit(Fit::Width);
         view.scroll_by(Point::new(0.0, 5432.0));
         let top = |view: &View| {
             let at = Point::new(view.screen().width / 2.0, 0.0);

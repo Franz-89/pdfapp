@@ -126,7 +126,12 @@ pub fn write(
             add_content(pdf, page, &before, &content).map_err(|why| not_editable(key.0, &why))?;
             let to_page = place::to_page(page);
             for one in &mut shown {
-                one.place = one.place.and_then(|place| place::around(to_page, place));
+                one.place = one.place.and_then(|around| {
+                    Some(look_back::Around {
+                        most: place::around(to_page, around.most)?,
+                        least: place::around(to_page, around.least)?,
+                    })
+                });
             }
             written.pages.push((key.0, shown));
             let PageSize { width, height } = document::displayed_size(page);

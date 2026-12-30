@@ -64,7 +64,10 @@ impl Tool for Edit {
         save::save_with(&pdf, &temp, |writer| {
             writer.minimum_pdf_version(written.version);
         })?;
-        edits::check(&temp, cx.input(), &written.pages)?;
+        let uncertain = edits::check(&temp, cx.input(), &written.pages)?;
+        if uncertain > 0 {
+            cx.notice(Notice::AddedUncertain(uncertain));
+        }
         Ok(vec![Produced {
             temp,
             suffix: Suffix::Tool,
