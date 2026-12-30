@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use pdfapp_core::Layer;
 use pdfapp_page::{
-    Handle, Object, PageKey, Point, Quad, Rect, handles, handles_around, move_objects,
+    Content, Handle, Object, PageKey, Point, Quad, Rect, handles, handles_around, move_objects,
 };
 
 use super::acting::Action;
@@ -257,11 +257,10 @@ impl Editor {
         }
         let chosen: Vec<Arc<Object>> = self.state.chosen();
         let chosen: Vec<Arc<Object>> = chosen.iter().map(|object| self.now(object)).collect();
-        over.extend(
-            chosen
-                .iter()
-                .map(|object| Over::Outline(self.outline(object))),
-        );
+        // The box of a line has no height: around it there would only be another line over it. Its
+        // ends have handles, and among many there is the box around them all.
+        let boxed = chosen.iter().filter(|object| !is_line(object));
+        over.extend(boxed.map(|object| Over::Outline(self.outline(object))));
         // While something is dragged the handles are in the way.
         if !matches!(self.action, Action::None | Action::Press { .. }) {
             return;
@@ -285,4 +284,8 @@ impl Editor {
             at: to_window.apply(at),
         }));
     }
+}
+
+fn is_line(object: &Object) -> bool {
+    matches!(&object.content, Content::Shape(shape) if shape.kind.is_line())
 }

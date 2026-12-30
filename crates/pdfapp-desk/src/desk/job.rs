@@ -295,6 +295,7 @@ impl Desk {
     }
 
     fn job_event(&mut self, run: u64, event: JobEvent) {
+        let is_editing = self.is_editing();
         let Some(job) = self.job_of(run) else {
             return;
         };
@@ -303,7 +304,15 @@ impl Desk {
                 self.progress = f64::from(done) / f64::from(total.max(1));
                 self.changed(Changes::PROGRESS);
             }
-            JobEvent::File(outcome) => job.outcomes.push(outcome),
+            JobEvent::File(mut outcome) => {
+                // The images are files of ours, that nobody has heard of: unless one of them is the
+                // reason, it is about the document.
+                let about = outcome.error.as_ref().and_then(|error| error.input);
+                if is_editing && about.is_none_or(|input| input == 0) {
+                    outcome.inputs.truncate(1);
+                }
+                job.outcomes.push(outcome);
+            }
             JobEvent::Finished { cancelled } => self.finish(cancelled),
         }
     }
@@ -324,6 +333,10 @@ impl Desk {
     fn finish(&mut self, cancelled: bool) {
         self.take_results(cancelled);
         self.close_if_asked();
+        // Asked during the job, when the files are not looked at.
+        if self.accepts_new {
+            self.accept_new_document();
+        }
     }
 
     fn take_results(&mut self, cancelled: bool) {

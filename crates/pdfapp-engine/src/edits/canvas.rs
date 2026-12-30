@@ -12,7 +12,7 @@ use pdfium_render::prelude::PdfPageObjectType;
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike};
 
 use super::font::UsedFont;
-use super::look_back::Shown;
+use super::look_back::{Around, Shown};
 use super::place::compose;
 use crate::assemble::object::{Id, id, is_exact, shallow_copy};
 use crate::document::dict;
@@ -208,9 +208,12 @@ impl<'a, 'b> Canvas<'a, 'b> {
             let furthest = sides
                 .into_iter()
                 .fold(0.0, |most: f64, v| most.max(v.abs()));
-            place.grown(2.0 + 2.0 * thickest(draws) + furthest * 1e-4)
+            (place, 2.0 + 2.0 * thickest(draws) + furthest * 1e-4)
         });
-        self.shown.push(Shown { kind, place });
+        self.shown.push(Shown {
+            kind,
+            place: place.map(|(place, room)| Around::new(place, room)),
+        });
     }
 
     /// The things of a list, each over the one before. Every one sets all that it depends on.
@@ -465,7 +468,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
                 self.path(&shape);
                 self.shown.push(Shown {
                     kind: PdfPageObjectType::Path,
-                    place: shape.bounds().map(|bounds| bounds.grown(2.0)),
+                    place: shape.bounds().map(|bounds| Around::new(bounds, 2.0)),
                 });
                 self.out.push_str("f\n");
             }

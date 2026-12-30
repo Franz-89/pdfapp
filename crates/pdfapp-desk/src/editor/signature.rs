@@ -139,7 +139,7 @@ impl Editor {
                 let scale =
                     (SIGNATURE.width / 2.0 / size.width).min(SIGNATURE.height / 2.0 / size.height);
                 object.placement.size = Size::new(size.width * scale, size.height * scale);
-                self.use_signature(Clip::new(vec![object], |_| None), remember);
+                self.use_signature(Clip::new(vec![object], |_| None), remember, true);
             }
             SignatureSource::File(path) => {
                 let load = Load::Images(vec![Source::File(path)]);
@@ -152,16 +152,18 @@ impl Editor {
         }
     }
 
-    pub(super) fn use_signature(&mut self, signature: Clip, remember: bool) {
+    pub(super) fn use_signature(&mut self, signature: Clip, remember: bool, selects: bool) {
         self.signature = Some(signature.clone());
         if remember {
             self.orders
                 .push_back(Work::Remember(Some(signature.clone())));
         }
-        self.choose_tool(Tool::Select);
+        if selects {
+            self.choose_tool(Tool::Select);
+        }
         let page = self.view.current_page();
         let at = self.middle_in_sight(page);
-        self.add_clip(&signature, page, Some(at), "app.editor.did.sign");
+        self.add_clip_as(&signature, page, Some(at), "app.editor.did.sign", selects);
         self.changed();
     }
 

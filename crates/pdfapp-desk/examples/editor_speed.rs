@@ -227,6 +227,9 @@ fn main() {
         desk.edit(|editor| editor.type_text("a"));
     });
     app.desk.edit(|editor| editor.run(Command::Escape));
+    app.measure("the list for a screen reader", |desk, _| {
+        black_box(desk.editor().map(|editor| editor.objects()));
+    });
     app.measure("undo and redo", |desk, i| {
         if i % 2 == 0 {
             desk.undo();

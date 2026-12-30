@@ -1266,3 +1266,102 @@ fn a_font_with_a_name_that_is_not_text_is_kept() {
     let bytes = std::fs::read(ran.only()).unwrap();
     assert!(bytes.windows(7).any(|bytes| bytes == b"/#cb#ce"));
 }
+
+struct Random(u64);
+
+impl Random {
+    fn between(&mut self, from: f64, to: f64) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        from + (to - from) * (self.0 % 100_000) as f64 / 100_000.0
+    }
+
+    /// A quick movement of the hand, whose points are some 40 points from each other: it turns a
+    /// little at every point, or anywhere, or goes round as in a spiral.
+    fn stroke(&mut self) -> Vec<Point> {
+        let mut at = Point::new(self.between(60.0, 500.0), self.between(60.0, 700.0));
+        let turns = [0.6, 1.5, 3.1][self.between(0.0, 3.0) as usize];
+        let is_spiral = self.between(0.0, 6.0) < 1.0;
+        let count = self.between(1.0, 40.0) as usize * if is_spiral { 3 } else { 1 };
+        let mut angle = self.between(0.0, 6.3);
+        let mut points = Vec::new();
+        for i in 0..count {
+            points.push(at);
+            let step = if is_spiral {
+                angle += 0.5;
+                2.0 + i as f64 / 2.0
+            } else {
+                angle += self.between(-turns, turns);
+                self.between(5.0, 45.0)
+            };
+            at = Point::new(
+                (at.x + step * angle.cos()).clamp(5.0, 590.0),
+                (at.y + step * angle.sin()).clamp(5.0, 837.0),
+            );
+        }
+        points
+    }
+}
+
+/// Whatever a person draws, writes or puts on a page can be saved, and nothing is said of its place:
+/// a false alarm would cost them the way to save all the rest. `PDFAPP_STRESS=100` makes it longer.
+#[test]
+fn whatever_is_added_can_be_saved() {
+    let bench = Bench::new();
+    let rounds = std::env::var("PDFAPP_STRESS").ok();
+    let rounds: u64 = rounds.and_then(|count| count.parse().ok()).unwrap_or(4);
+    const PAGES: u32 = 40;
+    const ON_PAGE: u32 = 20;
+    for round in 1..=rounds {
+        let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut pdf = PdfBuilder::new();
+        for page in 0..PAGES {
+            let page = Page::new("a").rotate([0, 90, 180, 270][page as usize % 4]);
+            pdf = pdf.page(page.entry("/UserUnit 1.5"));
+        }
+        let mut all = Vec::new();
+        for i in 0..PAGES * ON_PAGE {
+            let (id, page) = (u64::from(i) + 1, i / ON_PAGE);
+            let width = [0.1, 0.5, 2.0, 5.0, 30.0][random.between(0.0, 5.0) as usize];
+            let stroke = Stroke { color: BLUE, width };
+            let (x, y) = (random.between(0.0, 400.0), random.between(0.0, 700.0));
+            let place = Rect::new(
+                x,
+                y,
+                x + random.between(1.0, 200.0),
+                y + random.between(1.0, 200.0),
+            );
+            let mut made = match random.between(0.0, 10.0) as usize {
+                0..6 => {
+                    let lines = [random.stroke()];
+                    Object::ink(ObjectId(id), PageKey(page), &lines, stroke, 0.5).unwrap()
+                }
+                6 => object(
+                    id,
+                    page,
+                    place,
+                    shape(ShapeKind::Rectangle, Some(width), None),
+                ),
+                7 => object(
+                    id,
+                    page,
+                    place,
+                    shape(ShapeKind::Ellipse, Some(width), Some(RED)),
+                ),
+                8 => object(id, page, place, shape(ShapeKind::Arrow, Some(width), None)),
+                _ => text(id, page, place, "Ágreed, e\u{301} «Mario» j_"),
+            };
+            if random.between(0.0, 3.0) < 1.0 {
+                made.placement.angle = random.between(0.0, 360.0);
+                made.opacity = 0.5;
+            }
+            all.push(made);
+        }
+        let ran = edit(&bench, pdf.build(), all).unwrap_or_else(|error| {
+            panic!("round {round}: {error}");
+        });
+        let is_alarm = |notice: &&Notice| matches!(notice, Notice::AddedUncertain(_));
+        assert_eq!(ran.notices.iter().find(is_alarm), None, "round {round}");
+    }
+}

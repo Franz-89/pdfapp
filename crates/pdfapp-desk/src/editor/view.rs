@@ -32,6 +32,16 @@ const GAP: f64 = 16.0;
 pub(crate) const MIN_ZOOM: f64 = 0.25;
 pub(crate) const MAX_ZOOM: f64 = 8.0;
 
+/// Something that stays where it is in the window while the zoom or the window change: a point of a
+/// page and, when it is between two pages or beside them, how far it is from the nearest edge, in
+/// units of the window. What is around the pages has the same size at every zoom.
+#[derive(Clone, Copy, Debug)]
+struct Anchor {
+    page: PageKey,
+    on_page: Point,
+    beside: Point,
+}
+
 /// The pages one below the other, the zoom, and how far they are scrolled.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -44,8 +54,11 @@ pub struct View {
     fit: Option<Fit>,
     /// The page that the fit is about: another can be of another size.
     fitted: PageKey,
-    /// The point of the whole that is in the top left corner of the window.
+    /// The point of the whole that is in the top left corner of the window. While a fit is on the page
+    /// fitted, and with it all the others, is in the middle across.
     scroll: Point,
+    /// The window has said how large it is: until then the numbers in `screen` are of nobody.
+    has_screen: bool,
 }
 
 fn is_length(value: f64) -> bool {
@@ -79,6 +92,7 @@ impl View {
             fit: Some(Fit::Width),
             fitted: PageKey(0),
             scroll: Point::default(),
+            has_screen: false,
         }
     }
 
@@ -233,17 +247,58 @@ impl View {
         let is_real = [screen.width, screen.height, screen.pixels, screen.per_point]
             .into_iter()
             .all(is_length);
-        if !is_real || screen == self.screen {
+        if !is_real || self.has_screen && screen == self.screen {
             return false;
         }
-        // What was at the top stays at the top.
-        let top = Point::new(self.screen.width / 2.0, 0.0);
-        let page = self.page_near(top);
-        let on_page = self.to_page(page, top);
+        if !std::mem::replace(&mut self.has_screen, true) {
+            // Where things were in a window that was not there means nothing: only the page does.
+            let page = self.page_near(Point::new(self.screen.width / 2.0, GAP));
+            self.screen = screen;
+            self.follow_fit();
+            self.scroll.x = self.middle_across();
+            self.go_to(page);
+            return true;
+        }
+        // What was at the top stays at the top, and who is at one of the two ends stays there.
+        let anchor = self.anchor(Point::new(self.screen.width / 2.0, 0.0));
+        let most = self.content().height - self.screen.height;
+        let is_at_start = self.scroll.y <= 0.0;
+        let is_at_end = most > 0.0 && self.scroll.y >= most - 0.01;
         self.screen = screen;
         self.follow_fit();
-        self.bring(page, on_page, Point::new(screen.width / 2.0, 0.0));
+        self.bring(anchor, Point::new(screen.width / 2.0, 0.0));
+        if is_at_start {
+            self.scroll.y = 0.0;
+        } else if is_at_end {
+            self.scroll.y = f64::MAX;
+        }
+        self.stay_inside();
         true
+    }
+
+    /// A page before it is put on whole pixels: rounding at every step would make things drift.
+    fn exact_place(&self, page: PageKey) -> Rect {
+        let index = page.0 as usize;
+        let (origin, scale) = (self.origin(), self.scale());
+        let size = self.sizes[index];
+        let (width, height) = (size.width * scale, size.height * scale);
+        let left = origin.x + (self.content().width - width) / 2.0;
+        let top = origin.y + (index as f64 + 1.0) * GAP + self.before[index] * scale;
+        Rect::new(left, top, left + width, top + height)
+    }
+
+    fn anchor(&self, at: Point) -> Anchor {
+        let page = self.page_near(at);
+        let place = self.exact_place(page);
+        let nearest = Point::new(
+            at.x.clamp(place.left, place.right),
+            at.y.clamp(place.top, place.bottom),
+        );
+        Anchor {
+            page,
+            on_page: (nearest - Point::new(place.left, place.top)) * (1.0 / self.scale()),
+            beside: at - nearest,
+        }
     }
 
     fn follow_fit(&mut self) {
@@ -264,23 +319,48 @@ impl View {
         }
     }
 
-    /// Scrolls until a point of a page is at a point of the window, or as near as it can be.
-    fn bring(&mut self, page: PageKey, on_page: Point, at: Point) {
-        let now = self.to_window(page).apply(on_page);
-        self.scroll_by(now - at);
+    /// Scrolls until something is at a point of the window, or as near as it can be.
+    fn bring(&mut self, anchor: Anchor, at: Point) {
+        let place = self.exact_place(anchor.page);
+        let corner = Point::new(place.left, place.top);
+        let now = corner + anchor.on_page * self.scale() + anchor.beside;
+        self.shift(now - at);
     }
 
     /// Scrolls the pages up and to the left.
+    ///
+    /// While a fit is on nothing moves sideways, as a hand on a touchpad always does a little. A page
+    /// wider than the one fitted can be seen whole by going clearly sideways on it, which ends the
+    /// fit.
     pub(crate) fn scroll_by(&mut self, by: Point) {
-        if by.is_finite() {
-            self.scroll = self.scroll + by;
+        if !by.is_finite() {
+            return;
         }
+        if self.fit.is_some() && by.x.abs() > by.y.abs() {
+            let page = self.place(self.current_page());
+            if page.left < 0.0 || page.right > self.screen.width {
+                self.fit = None;
+            }
+        }
+        self.shift(by);
+    }
+
+    fn shift(&mut self, by: Point) {
+        self.scroll = self.scroll + by;
         self.stay_inside();
+    }
+
+    /// The middle of the pages, which are all one below the other, in the middle of the window.
+    fn middle_across(&self) -> f64 {
+        ((self.content().width - self.screen.width) / 2.0).max(0.0)
     }
 
     fn stay_inside(&mut self) {
         let content = self.content();
         let most = |content: f64, screen: f64| (content - screen).max(0.0);
+        if self.fit.is_some() {
+            self.scroll.x = self.middle_across();
+        }
         self.scroll = Point::new(
             self.scroll
                 .x
@@ -297,11 +377,10 @@ impl View {
             return;
         }
         let (least, most) = self.zooms();
-        let page = self.page_near(at);
-        let on_page = self.to_page(page, at);
+        let anchor = self.anchor(at);
         self.zoom = zoom.clamp(least, most);
         self.fit = None;
-        self.bring(page, on_page, at);
+        self.bring(anchor, at);
     }
 
     pub(crate) fn set_fit(&mut self, fit: Fit) {
@@ -317,8 +396,8 @@ impl View {
         if !at.is_finite() {
             return;
         }
-        let page = self.page_near(at);
-        let on_page = self.to_page(page, at);
+        let anchor = self.anchor(at);
+        let page = anchor.page;
         let before = self.zoom;
         let (least, most) = self.zooms();
         let fitting = self.zoom_for(self.sizes[page.0 as usize], Fit::Width);
@@ -328,17 +407,18 @@ impl View {
         }
         (self.fit, self.fitted) = (Some(Fit::Width), page);
         self.follow_fit();
-        self.bring(page, on_page, at);
+        self.bring(anchor, at);
     }
 
     /// The top of a page at the top of the window.
     pub(crate) fn go_to(&mut self, page: PageKey) {
         let page = PageKey(page.0.min(self.sizes.len() as u32 - 1));
-        self.bring(
+        let start = Anchor {
             page,
-            Point::new(0.0, 0.0),
-            Point::new(self.place(page).left, GAP),
-        );
+            on_page: Point::default(),
+            beside: Point::default(),
+        };
+        self.bring(start, Point::new(self.exact_place(page).left, GAP));
     }
 
     /// Scrolls as little as needed to show a rectangle of the window.
@@ -351,10 +431,18 @@ impl View {
                 (end - screen + margin).max(0.0)
             }
         };
-        self.scroll_by(Point::new(
+        let by = Point::new(
             along(place.left, place.right, self.screen.width),
             along(place.top, place.bottom, self.screen.height),
-        ));
+        );
+        if !by.is_finite() {
+            return;
+        }
+        if place.left < 0.0 || place.right > self.screen.width {
+            // It is on a page wider than the one fitted.
+            self.fit = None;
+        }
+        self.shift(by);
     }
 }
 
@@ -570,7 +658,8 @@ mod tests {
     #[test]
     fn resizing_the_window_keeps_what_is_at_the_top() {
         let mut view = view(&[(595.0, 842.0); 9]);
-        view.zoom_at(2.0, Point::new(0.0, 0.0));
+        // The zoom follows the window, so everything moves.
+        view.set_fit(Fit::Width);
         view.scroll_by(Point::new(0.0, 5432.0));
         let top = |view: &View| {
             let at = Point::new(view.screen().width / 2.0, 0.0);
@@ -589,5 +678,326 @@ mod tests {
             assert_eq!(after.0, before.0);
             assert!((after.1 - before.1).abs() < 1.0, "{after:?} {before:?}");
         }
+    }
+
+    fn resized(view: &mut View, width: f64, height: f64) {
+        let screen = Screen {
+            width,
+            height,
+            ..view.screen()
+        };
+        view.set_screen(screen);
+    }
+
+    #[test]
+    fn a_document_opens_at_its_top_and_stays_there() {
+        for page in [(595.0, 842.0), (300.0, 100.0), (2000.0, 1000.0)] {
+            for fit in [Some(Fit::Width), Some(Fit::Page), None] {
+                let mut view = view(&[page; 5]);
+                assert_eq!(view.scroll().y, 0.0, "opening");
+                match fit {
+                    Some(fit) => view.set_fit(fit),
+                    None => view.zoom_at(1.7, Point::new(0.0, 0.0)),
+                }
+                view.scroll_by(Point::new(0.0, -1e9));
+                for (width, height) in [(1300.0, 900.0), (700.0, 500.0), (1301.0, 1200.0)] {
+                    resized(&mut view, width, height);
+                    assert_eq!(view.scroll().y, 0.0, "{page:?} {fit:?} {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn who_is_at_the_end_stays_at_the_end() {
+        for fit in [Some(Fit::Width), None] {
+            let mut view = view(&[(595.0, 842.0); 5]);
+            match fit {
+                Some(fit) => view.set_fit(fit),
+                None => view.zoom_at(1.7, Point::new(0.0, 0.0)),
+            }
+            view.scroll_by(Point::new(0.0, 1e9));
+            for (width, height) in [(1300.0, 900.0), (700.0, 500.0), (1301.0, 1200.0)] {
+                resized(&mut view, width, height);
+                let end = view.content().height - height;
+                assert!((view.scroll().y - end).abs() < 1e-6, "{fit:?} {width}");
+            }
+        }
+    }
+
+    /// Between two pages and beside them nothing grows with the zoom.
+    #[test]
+    fn zooming_about_a_point_in_a_gap_comes_back() {
+        let mut view = view(&[(1595.0, 842.0); 6]);
+        view.zoom_at(1.0, Point::new(0.0, 0.0));
+        view.scroll_by(Point::new(300.0, 2.0 * 842.0));
+        // The middle of the space between two pages.
+        let gap = view.place(PageKey(2)).top - GAP / 2.0;
+        let gap = Point::new(400.0, gap);
+        assert!((0.0..700.0).contains(&gap.y));
+        let before = view.scroll();
+        for zoom in [1.3, 2.9, 7.7, 0.9, 1.0] {
+            view.zoom_at(zoom, gap);
+            let middle = view.place(PageKey(2)).top - GAP / 2.0;
+            assert!((middle - gap.y).abs() <= 0.51, "{zoom}: {middle}");
+        }
+        assert!(
+            (view.scroll() - before).length() < 1e-6,
+            "{:?}",
+            view.scroll()
+        );
+        // Many small steps, as with two fingers, do not drift.
+        for _ in 0..500 {
+            view.zoom_at(view.zoom() * 1.003, gap);
+        }
+        for _ in 0..500 {
+            view.zoom_at(view.zoom() / 1.003, gap);
+        }
+        assert!(
+            (view.scroll() - before).length() < 1e-3,
+            "{:?}",
+            view.scroll()
+        );
+    }
+
+    /// Pages of 595 and 842 points, as when some are turned, and of other widths.
+    const MIXED: [(f32, f32); 7] = [
+        (595.0, 842.0),
+        (842.0, 595.0),
+        (595.0, 842.0),
+        (300.0, 1200.0),
+        (1684.0, 1191.0),
+        (842.0, 595.0),
+        (595.0, 842.0),
+    ];
+
+    #[track_caller]
+    fn assert_fitted_is_whole(view: &View, said: &str) {
+        if view.fit().is_none() {
+            return;
+        }
+        let (place, width) = (view.place(view.fitted), view.screen().width);
+        assert!(
+            place.left >= -0.51 && place.right <= width + 0.51,
+            "{said}: {place:?}"
+        );
+        assert!(
+            (place.center().x - width / 2.0).abs() <= 1.01,
+            "{said}: {place:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_window_shows_the_page_in_its_middle() {
+        for first in 0..MIXED.len() {
+            let mut pages = MIXED.to_vec();
+            pages.rotate_left(first);
+            for (width, height) in [(712.0, 800.0), (250.0, 900.0), (2500.0, 700.0)] {
+                let sizes: Vec<PageSize> = pages
+                    .iter()
+                    .map(|&(width, height)| PageSize { width, height })
+                    .collect();
+                let mut view = View::new(&sizes);
+                resized(&mut view, width, height);
+                let said = format!("{first} {width}");
+                assert_fitted_is_whole(&view, &said);
+                assert_eq!(view.scroll().y, 0.0, "{said}");
+                // As the app has just said: 16 units on each side.
+                let place = view.place(PageKey(0));
+                if view.zoom() < MAX_ZOOM && view.zoom() > MIN_ZOOM {
+                    assert!((place.left - GAP).abs() <= 1.01, "{said}: {place:?}");
+                }
+                // Also when the same is asked again.
+                view.go_to(PageKey(0));
+                assert!((view.place(PageKey(0)).left - place.left).abs() < 0.01);
+            }
+        }
+        // A page asked for before there was a window.
+        let sizes = MIXED.map(|(width, height)| PageSize { width, height });
+        let mut view = View::new(&sizes);
+        view.go_to(PageKey(4));
+        resized(&mut view, 712.0, 800.0);
+        assert_eq!(view.current_page(), PageKey(4));
+        assert!((view.place(PageKey(4)).top - GAP).abs() <= 1.01);
+        // The window can be as large as the invented one.
+        let mut view = View::new(&sizes);
+        assert!(view.set_screen(view.screen()) && !view.set_screen(view.screen()));
+        assert_fitted_is_whole(&view, "as invented");
+    }
+
+    #[test]
+    fn a_fitted_page_stays_in_the_middle_among_wider_and_narrower_ones() {
+        for fit in [Fit::Width, Fit::Page] {
+            for page in 0..MIXED.len() as u32 {
+                let mut view = view(&MIXED);
+                view.go_to(PageKey(page));
+                view.set_fit(fit);
+                for other in (0..MIXED.len() as u32).chain([page]) {
+                    let said = format!("{fit:?} of {page}, at {other}");
+                    view.go_to(PageKey(other));
+                    assert_fitted_is_whole(&view, &said);
+                    // The panel beside the pages opens and closes.
+                    for width in [712.0, 1000.0, 300.0, 1000.0] {
+                        resized(&mut view, width, 700.0);
+                        assert_fitted_is_whole(&view, &said);
+                    }
+                    // A hand on a touchpad is never quite straight.
+                    view.scroll_by(Point::new(3.0, 40.0));
+                    assert_fitted_is_whole(&view, &said);
+                    assert_eq!(view.fit(), Some(fit), "{said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_wider_than_the_fitted_one_can_be_seen_whole() {
+        let mut view = view(&MIXED);
+        view.set_fit(Fit::Width);
+        view.go_to(PageKey(4));
+        let place = view.place(PageKey(4));
+        assert!(place.left < 0.0 && place.right > 1000.0);
+        view.scroll_by(Point::new(-1e5, 0.0));
+        assert!(view.place(PageKey(4)).left >= 0.0 && view.fit().is_none());
+        // On one that is whole there is nothing to see sideways.
+        view.go_to(PageKey(0));
+        view.set_fit(Fit::Width);
+        view.scroll_by(Point::new(500.0, 0.0));
+        assert_eq!(view.fit(), Some(Fit::Width));
+        assert_fitted_is_whole(&view, "sideways");
+    }
+
+    /// Whatever is done in whatever order: nothing moves by more than what was asked, what is kept in
+    /// place stays there, and there is never less to see than there can be.
+    #[test]
+    fn nothing_jumps_whatever_is_done() {
+        let rounds = std::env::var("PDFAPP_STRESS").ok();
+        let rounds: u64 = rounds.and_then(|rounds| rounds.parse().ok()).unwrap_or(300);
+        for seed in 1..=rounds {
+            let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut below = |most: usize| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                (random % most as u64) as usize
+            };
+            let count = 1 + below(9);
+            let sides = [595.0, 842.0, 300.0, 1684.0, 20.0, 5000.0];
+            let sizes: Vec<PageSize> = (0..count)
+                .map(|_| PageSize {
+                    width: sides[below(6)],
+                    height: sides[below(6)],
+                })
+                .collect();
+            let mut view = View::new(&sizes);
+            for step in 0..60 {
+                let what = below(8);
+                let said = format!("{seed}, step {step}, {what}");
+                let page = PageKey(below(count) as u32);
+                let screen = view.screen();
+                let at = Point::new(
+                    below(screen.width as usize) as f64,
+                    below(screen.height as usize) as f64,
+                );
+                let (before, scale) = (view.clone(), view.scale());
+                match what {
+                    0 | 1 => {
+                        let screen = Screen {
+                            width: 200.0 + below(2000) as f64,
+                            height: 150.0 + below(1200) as f64,
+                            pixels: [1.0, 1.25, 1.5, 2.0][below(4)],
+                            per_point: [1.0, 4.0 / 3.0][seed as usize % 2],
+                        };
+                        let top = view.anchor(Point::new(view.screen.width / 2.0, 0.0));
+                        view.set_screen(screen);
+                        if before.has_screen {
+                            let kept = Point::new(screen.width / 2.0, 0.0);
+                            assert_kept(&before, &view, top, kept, &said);
+                        } else {
+                            assert!(view.scroll.y <= view.content().height);
+                            assert_eq!(view.scroll().y, 0.0, "{said}: the top at first");
+                        }
+                    }
+                    _ if !view.has_screen => continue,
+                    2 | 3 => {
+                        let by = Point::new(below(800) as f64 - 400.0, below(3000) as f64 - 1500.0);
+                        view.scroll_by(by);
+                        let moved = view.scroll() - before.scroll();
+                        for (moved, by) in [(moved.x, by.x), (moved.y, by.y)] {
+                            assert!(moved.abs() <= by.abs() + 1e-6, "{said}");
+                            assert!(moved * by >= -1e-6, "{said}: the other way");
+                        }
+                    }
+                    4 => {
+                        let zoom = [0.1, 0.5, 1.0, 1.05, 3.0, 20.0][below(6)];
+                        let anchor = view.anchor(at);
+                        view.zoom_at(view.zoom() * zoom, at);
+                        assert_kept(&before, &view, anchor, at, &said);
+                    }
+                    5 => {
+                        let fit = [Fit::Width, Fit::Page][below(2)];
+                        let current = view.current_page();
+                        view.set_fit(fit);
+                        assert_eq!(view.fitted, current, "{said}");
+                    }
+                    6 => {
+                        view.go_to(page);
+                        let top = view.place(page).top;
+                        let is_at_end = view.scroll().y >= view.most_down() - 1e-6;
+                        assert!((top - GAP).abs() <= 1.01 || is_at_end, "{said}: {top}");
+                        assert_eq!(view.scale(), scale, "{said}");
+                    }
+                    _ => {
+                        let anchor = view.anchor(at);
+                        view.smart_zoom(at);
+                        assert_kept(&before, &view, anchor, at, &said);
+                    }
+                }
+                let (scroll, content) = (view.scroll(), view.content());
+                let across = (content.width - view.screen().width).max(0.0);
+                assert!((0.0..=across).contains(&scroll.x), "{said}: {scroll:?}");
+                assert!(
+                    (0.0..=view.most_down()).contains(&scroll.y),
+                    "{said}: {scroll:?}"
+                );
+                assert_fitted_is_whole(&view, &said);
+                assert!(!view.visible().is_empty() || view.screen().height < 2.0 * GAP);
+                // A larger window does not change the zoom, also when it would no longer allow it.
+                let (least, most) = view.zooms();
+                let least = least.min(before.zoom());
+                let zoom = view.zoom();
+                assert!(
+                    (least..=most).contains(&zoom),
+                    "{said}: {zoom}, {least} to {most}"
+                );
+            }
+        }
+    }
+
+    impl View {
+        fn most_down(&self) -> f64 {
+            (self.content().height - self.screen.height).max(0.0)
+        }
+    }
+
+    /// Something is where it was to stay, unless the end of the pages or a fit is in the way.
+    #[track_caller]
+    fn assert_kept(before: &View, view: &View, anchor: Anchor, at: Point, said: &str) {
+        let place = view.exact_place(anchor.page);
+        let corner = Point::new(place.left, place.top);
+        let now = corner + anchor.on_page * view.scale() + anchor.beside;
+        let (scroll, most) = (view.scroll(), view.most_down());
+        let was_at_end = before.scroll().y <= 0.0 || before.scroll().y >= before.most_down() - 0.01;
+        let is_held = scroll.y <= 0.0 || scroll.y >= most - 1e-6 || was_at_end;
+        assert!(
+            (now.y - at.y).abs() < 1e-3 || is_held,
+            "{said}: {now:?}, not {at:?}"
+        );
+        let across = view.content().width - view.screen().width;
+        let is_held = scroll.x <= 0.0 || scroll.x >= across - 1e-6 || view.fit().is_some();
+        assert!(
+            (now.x - at.x).abs() < 1e-3 || is_held,
+            "{said}: {now:?}, not {at:?}"
+        );
     }
 }

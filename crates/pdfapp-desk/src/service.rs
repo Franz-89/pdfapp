@@ -47,6 +47,32 @@ pub trait Service: Send + Sync + 'static {
         Err(no_editor())
     }
 
+    /// Like [`page_layers`](Self::page_layers), but `None` when the request was given up.
+    fn page_layers_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageLayers>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.page_layers(file, page).map(Some)
+    }
+
+    /// Like [`text_lines`](Self::text_lines), but `None` when the request was given up.
+    fn text_lines_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageText>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.text_lines(file, page).map(Some)
+    }
+
     /// The form fields and annotations of a document that hide what is added to its pages.
     fn boxes_above(&self, _file: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
         Err(no_editor())
@@ -186,6 +212,24 @@ impl Service for EngineService {
 
     fn text_lines(&self, file: &InputFile, page: u32) -> Result<PageText, PdfError> {
         self.engine()?.text_lines(file, page)
+    }
+
+    fn page_layers_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageLayers>, PdfError> {
+        self.engine()?.page_layers_for(file, page, query)
+    }
+
+    fn text_lines_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<PageText>, PdfError> {
+        self.engine()?.text_lines_for(file, page, query)
     }
 
     fn boxes_above(&self, file: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {
