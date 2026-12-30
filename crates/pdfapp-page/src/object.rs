@@ -10,6 +10,13 @@ use crate::fonts::{Family, FontId, Fonts};
 use crate::geometry::{Matrix, Point, Quad, Rect, Size};
 use crate::ink;
 
+// What is wrong with a value, as [`crate::JsonProblem`] recognizes it.
+pub(crate) const PAGE_NUMBER: &str = "a page is a whole number, and pages are numbered from 1";
+pub(crate) const IMAGE_PLACE: &str = "an image is given by its place in \"images\", from 0";
+pub(crate) const COLOR_CODE: &str = "a color is written as \"#rrggbb\"";
+pub(crate) const PLACEMENT_FIELDS: &str =
+    "a placement has \"center\" and \"size\", or \"from\" and \"to\" and nothing else";
+
 /// Which page of the original document, from 0, whatever its place becomes. In JSON it is the
 /// number people use, from 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,7 +36,7 @@ impl<'de> Deserialize<'de> for PageKey {
             .and_then(|number| number.checked_sub(1))
             .and_then(|index| u32::try_from(index).ok())
             .map(PageKey)
-            .ok_or_else(|| de::Error::custom("pages are numbered from 1"))
+            .ok_or_else(|| de::Error::custom(PAGE_NUMBER))
     }
 }
 
@@ -53,7 +60,7 @@ impl<'de> Deserialize<'de> for ImageRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<ImageRef, D::Error> {
         u32::deserialize(deserializer)
             .map(ImageRef)
-            .map_err(|_| de::Error::custom("an image is given by its place in \"images\", from 0"))
+            .map_err(|_| de::Error::custom(IMAGE_PLACE))
     }
 }
 
@@ -92,7 +99,7 @@ impl Serialize for Color {
 impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Color, D::Error> {
         let text = String::deserialize(deserializer)?;
-        Color::parse(&text).ok_or_else(|| de::Error::custom("a color is written as \"#rrggbb\""))
+        Color::parse(&text).ok_or_else(|| de::Error::custom(COLOR_CODE))
     }
 }
 
@@ -146,9 +153,7 @@ impl SavedPlacement {
                 from: Some(from),
                 to: Some(to),
             } => Ok(Placement::between(from, to)),
-            _ => Err(
-                "a placement has \"center\" and \"size\", or \"from\" and \"to\" and nothing else",
-            ),
+            _ => Err(PLACEMENT_FIELDS),
         }
     }
 }

@@ -5,6 +5,7 @@ mod hostile;
 mod looks;
 mod pictures;
 mod pointer;
+mod raster;
 mod text;
 mod typing;
 mod typing_model;

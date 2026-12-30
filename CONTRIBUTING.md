@@ -91,8 +91,11 @@ A tool may panic or crash on a hostile file: only that file fails. It must not l
 
 `crates/pdfapp-page` holds what a person adds to a page (text, images, highlights, shapes, drawings,
 signatures): their measures, the layout of the text, what they look like, what is under the pointer.
-No program uses it yet. The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units
-and the JSON format.
+The documentation of the crate (`cargo doc -p pdfapp-page --open`) has the units and the JSON format.
+
+`pdfapp edit` reads the objects from a file and the engine writes them, in `pdfapp-engine/src/edits.rs`.
+The apps do not have an editor yet, so the tool `edit` is in `catalog::all_tools` but not in
+`catalog::tools`, which is what they show.
 
 - **What is seen is what is saved.** The apps paint the list that `draw` gives and the engine writes the
   same list. Do not compute a shape or the place of a letter anywhere else.
@@ -360,6 +363,11 @@ cargo xtask bench        # the speed targets, see docs/bench.md
 The files are listed in `xtask/corpus.json`, each pinned by commit and SHA-256; they belong to
 their authors and are not part of the repository. To add one, add its entry and take the page count
 from `cargo xtask corpus-test --pages`. Treat them as hostile: open them only through the engine.
+
+With [Poppler](https://poppler.freedesktop.org/) installed (`pdftoppm`), the pages written by `edit` are
+also drawn by it: outside what was added, not one pixel may change for either program. The tests of
+`edit` use it too, and say when they do without. In CI the Linux job has it: there
+`PDFAPP_POPPLER=required` makes them fail instead.
 
 Something the program cannot do yet with a file is written in its entry as a `known_limit`, with
 the error codes it shows as: the file is still tried, and the test fails when it starts working or

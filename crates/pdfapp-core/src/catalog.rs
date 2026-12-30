@@ -23,6 +23,7 @@ pub enum ToolId {
     Protect,
     Unlock,
     Repair,
+    Edit,
 }
 
 impl ToolId {
@@ -40,12 +41,12 @@ impl ToolId {
             ToolId::Protect => "protect",
             ToolId::Unlock => "unlock",
             ToolId::Repair => "repair",
+            ToolId::Edit => "edit",
         }
     }
 
     pub fn spec(self) -> &'static ToolSpec {
-        TOOLS
-            .iter()
+        all_tools()
             .find(|spec| spec.id == self)
             .expect("every tool is in the catalogue")
     }
@@ -61,8 +62,7 @@ impl FromStr for ToolId {
     type Err = PdfError;
 
     fn from_str(name: &str) -> Result<Self, PdfError> {
-        TOOLS
-            .iter()
+        all_tools()
             .map(|spec| spec.id)
             .find(|id| id.as_str() == name)
             .ok_or_else(|| {
@@ -185,11 +185,19 @@ pub enum OptionKind {
     },
     /// An explicit list of pages, possibly from several files. See [`crate::PageRef`].
     PageList,
+    /// What to add to the pages. See [`pdfapp_page::EditList`].
+    Edits,
 }
 
-/// Every tool, in the order in which to show them.
+/// The tools that every interface can show, in their order: files, options and a button.
 pub fn tools() -> &'static [ToolSpec] {
     TOOLS
+}
+
+/// Also those that need more than options: an app shows one of them only when it has what it
+/// takes, such as an editor of the pages.
+pub fn all_tools() -> impl Iterator<Item = &'static ToolSpec> {
+    TOOLS.iter().chain([&EDIT])
 }
 
 /// The page range that means "every page".
@@ -337,6 +345,16 @@ const TOOLS: &[ToolSpec] = &[
     per_file(ToolId::Repair, &[]),
 ];
 
+/// The first file is the document, the others are the images that the edits use.
+const EDIT: ToolSpec = ToolSpec {
+    accepts: Accepts::PDF,
+    grouping: Grouping::Together,
+    ..per_file(
+        ToolId::Edit,
+        &[option("edits", OptionKind::Edits).required()],
+    )
+};
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -362,7 +380,12 @@ mod tests {
                 "repair"
             ]
         );
-        for spec in tools() {
+        assert_eq!(
+            all_tools().last().unwrap().id,
+            ToolId::Edit,
+            "only for who has an editor"
+        );
+        for spec in all_tools() {
             assert_eq!(spec.id.spec().id, spec.id);
             assert_eq!(spec.id.as_str().parse::<ToolId>().unwrap(), spec.id);
             assert_eq!(
@@ -378,7 +401,7 @@ mod tests {
 
     #[test]
     fn options_are_consistent() {
-        for spec in tools() {
+        for spec in all_tools() {
             let mut seen = HashSet::new();
             for option in spec.options {
                 let name = format!("{}.{}", spec.id, option.key);
@@ -399,6 +422,7 @@ mod tests {
                             OptionKind::Text
                                 | OptionKind::Password
                                 | OptionKind::PageList
+                                | OptionKind::Edits
                                 | OptionKind::PageRange { default: None }
                         ),
                         "{name} has a default, so it cannot be required"

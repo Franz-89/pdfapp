@@ -219,15 +219,18 @@ impl Fonts {
 /// As in a terminal.
 const TAB_SPACES: f64 = 8.0;
 
+/// What ends a paragraph, by itself or with another one.
+pub(crate) fn is_line_end(c: char) -> bool {
+    matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
 /// The parts between the ends of line, which all systems and Unicode write in their own way.
 fn paragraphs(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut next = Some(0);
     std::iter::from_fn(move || {
         let start = next?;
         let rest = &text[start..];
-        let end = rest
-            .char_indices()
-            .find(|&(_, c)| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}'));
+        let end = rest.char_indices().find(|&(_, c)| is_line_end(c));
         Some(match end {
             Some((at, c)) => {
                 let length = if rest[at..].starts_with("\r\n") {

@@ -278,7 +278,7 @@ impl Typing {
 
     /// The text as [`crate::draw()`] would draw its object, without laying it out again.
     pub fn draw(&self, placement: &Placement, opacity: f32, fonts: &Fonts) -> Vec<Draw> {
-        draw_text(&self.text, self.layout(fonts), placement, opacity)
+        draw_text(&self.text, self.layout(fonts), placement, opacity, fonts)
     }
 
     // --- Changes ---------------------------------------------------------------------------------

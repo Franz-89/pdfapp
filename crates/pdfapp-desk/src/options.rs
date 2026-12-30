@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use pdfapp_core::{
-    Lang, OptionKind, OptionSpec, OptionValue, Options, PdfError, Secret, ToolId, ToolSpec, pages,
-    texts,
+    EditList, Lang, OptionKind, OptionSpec, OptionValue, Options, PdfError, Secret, ToolId,
+    ToolSpec, pages, texts,
 };
 
 use crate::words::text;
@@ -118,7 +118,7 @@ impl OptionsForm {
             Some(OptionValue::Text(text)) => text.trim().is_empty(),
             Some(OptionValue::Password(password)) => password.reveal().is_empty(),
             Some(OptionValue::Pages(pages)) => pages.is_empty(),
-            Some(OptionValue::Int(_) | OptionValue::Bool(_)) => false,
+            Some(OptionValue::Int(_) | OptionValue::Bool(_) | OptionValue::Edits(_)) => false,
         }
     }
 
@@ -248,6 +248,7 @@ fn initial(kind: OptionKind) -> OptionValue {
         OptionKind::Bool { default } => default.into(),
         OptionKind::PageRange { .. } | OptionKind::Text | OptionKind::PageList => "".into(),
         OptionKind::Password => Secret::new("").into(),
+        OptionKind::Edits => EditList::default().into(),
     }
 }
 

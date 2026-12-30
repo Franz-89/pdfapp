@@ -2173,6 +2173,19 @@
  {
   "type": "archive",
   "archive-type": "tar-gzip",
+  "url": "https://static.crates.io/crates/subsetter/subsetter-0.2.6.crate",
+  "sha256": "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6",
+  "dest": "cargo/vendor/subsetter-0.2.6"
+ },
+ {
+  "type": "inline",
+  "contents": "{\"package\": \"38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6\", \"files\": {}}",
+  "dest": "cargo/vendor/subsetter-0.2.6",
+  "dest-filename": ".cargo-checksum.json"
+ },
+ {
+  "type": "archive",
+  "archive-type": "tar-gzip",
   "url": "https://static.crates.io/crates/syn/syn-2.0.119.crate",
   "sha256": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
   "dest": "cargo/vendor/syn-2.0.119"

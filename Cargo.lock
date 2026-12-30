@@ -801,7 +801,9 @@ dependencies = [
  "glob",
  "libc",
  "pdfapp-core",
+ "pdfapp-page",
  "pdfapp-testkit",
+ "png",
  "rpassword",
  "serde",
  "serde_json",
@@ -812,6 +814,7 @@ dependencies = [
 name = "pdfapp-core"
 version = "0.1.0"
 dependencies = [
+ "pdfapp-page",
  "serde",
  "serde_json",
  "sys-locale",
@@ -840,6 +843,7 @@ dependencies = [
  "jpeg-encoder",
  "mozjpeg-rs",
  "pdfapp-core",
+ "pdfapp-page",
  "pdfapp-testkit",
  "pdfium-render",
  "png",
@@ -847,7 +851,9 @@ dependencies = [
  "qpdf-sys",
  "rayon",
  "stringprep",
+ "subsetter",
  "tempfile",
+ "tiny-skia",
  "unicode-normalization",
  "zune-jpeg",
 ]
@@ -1249,6 +1255,15 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "subsetter"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6"
+dependencies = [
+ "rustc-hash",
+]
 
 [[package]]
 name = "syn"
@@ -1680,6 +1695,7 @@ version = "0.1.0"
 dependencies = [
  "jpeg-encoder",
  "pdfapp-core",
+ "pdfapp-page",
  "pdfapp-testkit",
  "png",
  "qpdf",
