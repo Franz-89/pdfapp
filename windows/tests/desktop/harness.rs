@@ -1019,7 +1019,23 @@ impl Drop for App<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let status = self.process.try_wait();
-            println!("the app: {status:x?}\n{}", errors());
+            // SAFETY: a message that does nothing, and the state of a button.
+            let (answers, is_down) = unsafe {
+                let time = 2000;
+                let how = SMTO_ABORTIFHUNG;
+                let sent = SendMessageTimeoutW(
+                    self.window,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    how,
+                    time,
+                    None,
+                );
+                (sent.0 != 0, GetAsyncKeyState(VK_LBUTTON.0.into()) < 0)
+            };
+            println!("the app: {status:x?}, it answers: {answers}, the button is down: {is_down}");
+            println!("{}", errors());
         }
         // Only when the test has failed: after `close` there is nothing to stop.
         let _ = self.process.kill();

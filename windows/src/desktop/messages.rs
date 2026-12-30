@@ -542,6 +542,12 @@ pub(super) unsafe extern "system" fn procedure(
         }
         Rc::increment_strong_count(pointer);
         let shell = Rc::from_raw(pointer);
+        // The others are noted when they are answered. This one may never be, and then it must be known
+        // whether it came.
+        #[cfg(debug_assertions)]
+        if message == WM_LBUTTONUP {
+            super::trace::note("up arrives");
+        }
         let answer = shell.message(message, wparam, lparam);
         #[cfg(debug_assertions)]
         super::trace::message(&shell, message, wparam, lparam);
