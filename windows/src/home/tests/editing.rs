@@ -1027,3 +1027,30 @@ fn how_to_save_is_among_the_keys_of_a_document() {
     let mut window = Window::new(&["a.pdf"]);
     assert!(!keys(&mut window).contains(&"Ctrl+S".to_owned()));
 }
+
+/// Whatever is above the pages, and at every scale of the screen.
+#[test]
+fn the_pages_and_what_is_told_of_them_are_on_whole_pixels() {
+    let mut moved = 0;
+    for (scale, text_scale) in [(1.0, 1.0), (1.25, 1.1), (1.5, 1.0), (1.5, 1.3), (1.75, 1.2)] {
+        let size = size(1000.0, 700.0);
+        let mut window = Window::sized(&["a.pdf"], size, text_scale, Lang::En);
+        window.press("tool.edit");
+        let before = window.view.board_place().unwrap();
+        window.scale = scale;
+        window.settle();
+        let board = window.view.board_place().unwrap();
+        moved += u32::from(before != board);
+        let is_whole = |value: f32| {
+            let pixels = value * scale;
+            (pixels - pixels.round()).abs() < 0.01
+        };
+        let page = window.view.item(&"editor.page.1".into()).unwrap();
+        for place in [board, page.rect] {
+            let sides = [place.x, place.y];
+            assert!(sides.into_iter().all(is_whole), "at {scale}: {place:?}");
+        }
+        assert_eq!(page.clip.intersect(&board), page.clip, "inside the board");
+    }
+    assert!(moved > 0, "in some of these it would not have been");
+}

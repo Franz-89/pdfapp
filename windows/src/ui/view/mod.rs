@@ -152,7 +152,8 @@ impl View {
             },
             cell: &|grid, index| app.cell(grid, index),
         };
-        let items = layout(app.view(), window, asks);
+        let mut items = layout(app.view(), window, asks);
+        self.put_board_on_pixels(&mut items);
         debug_assert_eq!(repeated(&items), None, "two elements with the same id");
 
         let had_dialog = self.has_dialog();
