@@ -56,6 +56,26 @@ pub fn find_text(language: Language, key: String, values: Vec<String>) -> Option
     Some(texts::format(lang, &key, &values))
 }
 
+/// For texts that have one form for a single thing and one for more: `key.one` and `key.many`.
+#[uniffi::export]
+pub fn count_in_words(language: Language, key: String, count: u64) -> String {
+    pdfapp_desk::counted(language.into(), &key, count as usize)
+}
+
+/// A whole number, with the thousands kept apart as the language does.
+#[uniffi::export]
+pub fn number_in_words(language: Language, number: u64) -> String {
+    pdfapp_desk::number(language.into(), number as usize)
+}
+
+/// How much is done, from 0 to 1, such as `25%`. Rounded down: 100% must mean that nothing is
+/// left.
+#[uniffi::export]
+pub fn progress_in_words(progress: f64) -> String {
+    // A little more, or 0.29 would be 28%.
+    pdfapp_desk::percent((progress * 100.0 + 1e-6).floor() / 100.0)
+}
+
 #[uniffi::export]
 pub fn app_name() -> String {
     core::APP_NAME.to_owned()

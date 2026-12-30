@@ -23,3 +23,14 @@ fn texts_have_values_and_a_missing_one_is_told_apart() {
     assert_eq!(language_named("it-IT".to_owned()), Language::Italian);
     assert_eq!(language_named("fr".to_owned()), Language::English);
 }
+
+#[test]
+fn numbers_are_written_as_the_language_does() {
+    let pages = |language, count| count_in_words(language, "app.pages".to_owned(), count);
+    assert_eq!(pages(Language::English, 1), "1 page");
+    assert_eq!(pages(Language::English, 1200), "1,200 pages");
+    assert_eq!(pages(Language::Italian, 1200), "1.200 pagine");
+    assert_eq!(number_in_words(Language::Italian, 12_345), "12.345");
+    let all = [0.0, 0.004, 0.29, 0.57, 0.999, 1.0].map(progress_in_words);
+    assert_eq!(all, ["0%", "0%", "29%", "57%", "99%", "100%"]);
+}

@@ -19,8 +19,57 @@ final class WorkspaceTests: DeskTestCase {
         }
         let workspace = makeWorkspace()
         workspace.add([URL(fileURLWithPath: inside.path, isDirectory: true)])
+        var told: [String] = []
+        workspace.onSkipped = { told.append($0) }
         settle { !workspace.files.isEmpty }
         XCTAssertEqual(workspace.names, ["z.png", "page 2.pdf", "page 10.pdf"])
+        XCTAssertEqual(told.count, 1, "the text and the app")
+    }
+
+    /// It can lead back to the folder itself, or into something that looks like a file.
+    func testAFolderThatIsOnlyLinkedIsLeftOutAndTold() throws {
+        let inside = folder.appendingPathComponent("dropped")
+        let package = folder.appendingPathComponent("Doc.rtfd")
+        for url in [inside, package] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        try Data(contentsOf: try pdf("a.pdf")).write(to: inside.appendingPathComponent("a.pdf"))
+        try Data(contentsOf: try pdf("b.pdf")).write(to: package.appendingPathComponent("inner.pdf"))
+        for (name, target) in [("parent", inside), ("package", package), ("looks like one.pdf", package)] {
+            try FileManager.default.createSymbolicLink(at: inside.appendingPathComponent(name), withDestinationURL: target)
+        }
+        // Putting files together takes the same one more than once.
+        for tool in ["merge", "organize"] {
+            let workspace = makeWorkspace()
+            var told: [String] = []
+            workspace.onSkipped = { told.append($0) }
+            workspace.choose(tool)
+            workspace.add([URL(fileURLWithPath: inside.path, isDirectory: true)])
+            settle { !told.isEmpty }
+            XCTAssertEqual(workspace.names, ["a.pdf"], tool)
+            XCTAssertEqual(told, [counted("app.skipped", 3)], tool)
+        }
+    }
+
+    /// The numbers of the desk and those of the views are written in the same way, whatever the region.
+    func testAWindowHasOneWayOfWritingNumbers() throws {
+        let controller = makeWindow()
+        add([try pdf("long.pdf", pages: 1200)], to: controller.workspace)
+        controller.workspace.choose("extract")
+        controller.window?.layoutIfNeeded()
+        let pages = counted("app.pages", 1200)
+        XCTAssertEqual(controller.window?.subtitle, pages)
+        let words = descendants(controller.window?.contentView, of: NSTextField.self).map(\.stringValue)
+        XCTAssertTrue(words.contains { $0.hasSuffix(" · \(pages)") }, "the bar under the pages")
+
+        // `formatted()` follows the region: nothing else in the sources can write a number.
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/Pdfapp").standardizedFileURL
+        let found = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        for file in (found?.allObjects as? [URL] ?? []) where file.pathExtension == "swift" {
+            let code = try String(contentsOf: file, encoding: .utf8)
+            for word in [".formatted(", "NumberFormatter(", "ByteCountFormatter"] {
+                XCTAssertFalse(code.contains(word), "\(word) in \(file.lastPathComponent)")
+            }
+        }
     }
 
     /// The Edit menu says what the desk would take back, also when nothing has told it.

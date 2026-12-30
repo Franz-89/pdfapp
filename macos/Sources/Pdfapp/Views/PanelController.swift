@@ -246,9 +246,7 @@ final class ProgressController: PanelPageController {
     private func refresh() {
         let (progress, isStopping) = (workspace.desk.progress(), workspace.desk.isStopping())
         bar.doubleValue = progress
-        // Rounded down: 100% must mean that nothing is left.
-        percent.stringValue = progress.formatted(
-            .percent.precision(.fractionLength(0)).rounded(rule: .down))
+        percent.stringValue = progressInWords(progress: progress)
         stop.isEnabled = !isStopping
         if isStopping { stop.title = text("app.progress.stopping") }
     }

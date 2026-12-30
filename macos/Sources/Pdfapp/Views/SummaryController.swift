@@ -53,7 +53,7 @@ final class SummaryController: PanelPageController {
         let label = Label(
             folders.count == 1
                 ? text("app.result.folder", FileManager.default.displayName(atPath: first.path))
-                : text("app.result.folders", folders.count.formatted()), lines: 2)
+                : text("app.result.folders", number(folders.count)), lines: 2)
         let line = NSStackView(views: [icon, label])
         line.alignment = .centerY
         line.spacing = 7

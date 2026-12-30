@@ -312,12 +312,12 @@ final class PagesEngineTests: DeskTestCase {
 /// Many files at once must not keep the window busy.
 @MainActor
 final class ManyFilesTests: DeskTestCase {
-    func testAThousandFilesAreQuick() throws {
+    func testThreeThousandFilesAreQuick() throws {
         try withThreads()
         let controller = makeWindow()
         let workspace = controller.workspace
         let one = try Data(contentsOf: try pdf("one.pdf"))
-        let urls = try (1...1000).map { number in
+        let urls = try (1...3000).map { number in
             let url = folder.appendingPathComponent("\(number).pdf")
             try one.write(to: url)
             return url
@@ -339,12 +339,14 @@ final class ManyFilesTests: DeskTestCase {
         turn { workspace.desk.canRun() }
         controller.start(nil)
         turn { workspace.stage == .results && !workspace.files.contains { $0.state == .checking } }
-        XCTAssertEqual(workspace.desk.summary()?.created.count, 1000)
+        XCTAssertEqual(workspace.desk.summary()?.created.count, 3000)
         workspace.act { $0.continueWithResults() }
         for word in ["r", "ro", "rot"] { workspace.act { $0.searchFor(typed: word) } }
-        XCTAssertEqual(workspace.desk.shown().count, 1000)
-        print("1000 files: \(Date().timeIntervalSince(start)) s, longest turn \(longest * 1000) ms")
+        XCTAssertEqual(workspace.desk.shown().count, 3000)
+        let seconds = Date().timeIntervalSince(start)
+        print("3000 files: \(seconds) s, longest turn \(longest * 1000) ms")
         // Far more than it takes, so that a busy computer does not fail.
+        XCTAssertLessThan(seconds, 20)
         XCTAssertLessThan(longest, 0.5)
     }
 }

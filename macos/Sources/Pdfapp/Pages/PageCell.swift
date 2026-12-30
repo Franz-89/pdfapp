@@ -97,7 +97,7 @@ final class PageCellView: NSView {
         sheet.pageSize = page.size?.cgSize
         if sheet.image !== image { sheet.image = image }
         sheet.setAngle(Int(page.angle), animated: isSame)
-        number.text = page.number.formatted(.number.grouping(.never))
+        number.text = String(page.number)
         detail.stringValue = page.detail ?? ""
         detail.isHidden = page.detail == nil
         dot.isHidden = page.tint == nil || page.detail == nil
