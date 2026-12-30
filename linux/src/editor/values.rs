@@ -299,6 +299,26 @@ impl Typed {
             glib::Propagation::Stop
         });
         field.add_controller(keys);
+        // Not a gesture: the buttons claim the press, and it would never hear of the release.
+        let click = gtk::EventControllerLegacy::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let over = Rc::downgrade(view);
+        click.connect_event(move |click, event| {
+            let is_release = matches!(
+                event.event_type(),
+                gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd
+            );
+            if is_release && is_on_a_button(click, event) {
+                let over = over.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(view) = over.upgrade() {
+                        view.take_the_keyboard();
+                    }
+                });
+            }
+            glib::Propagation::Proceed
+        });
+        field.add_controller(click);
 
         let row = adw::ActionRow::builder()
             .title(&about.label)
@@ -334,6 +354,21 @@ impl Typed {
         self.field.set_tooltip_text(is_mixed.then_some(words));
         self.field.update_property(&[Said::Description(words)]);
     }
+}
+
+/// On one of the two buttons of the field, and not where it is typed.
+fn is_on_a_button(controller: &gtk::EventControllerLegacy, event: &gdk::Event) -> bool {
+    let found = || {
+        let field = controller.widget()?;
+        let native = field.native()?;
+        let ((x, y), (left, top)) = (event.position()?, native.surface_transform());
+        let at = gtk::graphene::Point::new((x - left) as f32, (y - top) as f32);
+        let at = native.compute_point(&field, &at)?;
+        let under = field.pick(at.x().into(), at.y().into(), gtk::PickFlags::DEFAULT)?;
+        let button = gtk::Button::static_type();
+        Some(under.type_().is_a(button) || under.ancestor(button).is_some())
+    };
+    found().unwrap_or(false)
 }
 
 fn value_of(change: Change) -> Option<f64> {

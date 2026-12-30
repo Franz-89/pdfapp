@@ -6,6 +6,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_desk::editor::{Command, Editor, Entry, Item, Key, Shortcut};
 
+use pdfapp_page::Point;
+
 use super::EditorView;
 
 /// The group of the actions of a menu, for the widget that opens it.
@@ -16,6 +18,8 @@ pub struct Menu {
     pub model: gio::Menu,
     actions: gio::SimpleActionGroup,
     view: Rc<EditorView>,
+    /// Where it was opened on the pages: what is pasted from it goes there.
+    at: Option<Point>,
     count: usize,
 }
 
@@ -25,12 +29,14 @@ impl Menu {
             model: gio::Menu::new(),
             actions: gio::SimpleActionGroup::new(),
             view: view.clone(),
+            at: None,
             count: 0,
         }
     }
 
-    pub fn of(view: &Rc<EditorView>, entries: &[Entry]) -> Menu {
+    pub fn of(view: &Rc<EditorView>, entries: &[Entry], at: Option<Point>) -> Menu {
         let mut menu = Menu::new(view);
+        menu.at = at;
         let model = menu.model.clone();
         menu.add(&model, entries);
         menu
@@ -57,13 +63,15 @@ impl Menu {
             None => gio::SimpleAction::new(&name, None),
         };
         action.set_enabled(item.is_enabled);
-        let (view, command) = (Rc::downgrade(&self.view), item.command);
+        let (view, command, at) = (Rc::downgrade(&self.view), item.command, self.at);
         action.connect_activate(move |_, _| {
             let view = view.clone();
             // The menu is still open, and has the keyboard.
             glib::idle_add_local_once(move || {
                 if let Some(view) = view.upgrade() {
-                    view.run(command);
+                    view.run_at(command, at);
+                    // Also from a menu of the window: the button that opened it would keep it.
+                    view.take_the_keyboard();
                 }
             });
         });
@@ -131,7 +139,7 @@ impl EditorView {
         let Some(menu) = self.edit(|editor| Some(editor.open_menu(at))) else {
             return;
         };
-        let entries = Menu::of(self, &menu.entries);
+        let entries = Menu::of(self, &menu.entries, at);
         let popover = gtk::PopoverMenu::from_model(Some(&entries.model));
         entries.give_to(&popover);
         popover.set_parent(&self.over);

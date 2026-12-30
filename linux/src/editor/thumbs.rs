@@ -134,6 +134,20 @@ impl Thumbs {
                 view.canvas.grab_focus();
             }
         });
+        // Chosen with the pointer, and the keys are again for the pages. With the arrows they stay here.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let over = Rc::downgrade(view);
+        click.connect_released(move |_, _, _, _| {
+            let over = over.clone();
+            // The list takes the keyboard for the row after this.
+            glib::idle_add_local_once(move || {
+                if let Some(view) = over.upgrade() {
+                    view.take_the_keyboard();
+                }
+            });
+        });
+        self.list.add_controller(click);
         let place = self.root.vadjustment();
         let this = Rc::downgrade(self);
         place.connect_value_changed(move |_| {

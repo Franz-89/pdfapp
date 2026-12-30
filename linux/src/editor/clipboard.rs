@@ -8,6 +8,8 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_desk::editor::{Clip, Editor};
 
+use pdfapp_page::Point;
+
 use super::EditorView;
 
 glib::wrapper! {
@@ -97,12 +99,12 @@ impl EditorView {
         }
     }
 
-    pub(super) fn paste(self: &Rc<Self>) {
+    pub(super) fn paste(self: &Rc<Self>, at: Option<Point>) {
         let clipboard = self.canvas.clipboard();
         // From this window there is nothing to read.
         let ours = clipboard.content().and_downcast::<Copied>();
         if let Some(clip) = ours.and_then(|copied| copied.clip()) {
-            return self.edit(|editor| editor.paste(&clip, None));
+            return self.edit(|editor| editor.paste(&clip, at));
         }
         if !clipboard.formats().contain_mime_type(Clip::TYPE) {
             return;
@@ -113,7 +115,7 @@ impl EditorView {
                 return;
             };
             if let Some(view) = this.upgrade() {
-                view.edit(|editor| editor.paste_bytes(bytes, None));
+                view.edit(|editor| editor.paste_bytes(bytes, at));
             }
         });
     }

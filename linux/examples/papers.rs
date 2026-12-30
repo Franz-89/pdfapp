@@ -6,6 +6,8 @@
 //!                                 turned, noted, whose pages have annotations over them,
 //!                                 or named, whose pages have the name of the file too
 //! papers measure FOLDER            the documents that the app measures itself with
+//! papers draw PATH LONGEST PICTURE  the first page as the engine draws it, all in one picture, whose
+//!                                 longest side has so many pixels
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
 //!
@@ -13,6 +15,7 @@
 
 use std::path::Path;
 
+use pdfapp_core::{Engine, EngineConfig, InputFile};
 use pdfapp_testkit::{
     Page, PdfBuilder, Permissions, check, encrypt, labels, numbered, rotations, to_measure,
 };
@@ -38,10 +41,33 @@ fn main() {
                 .zip(rotations(path, password));
             pages.for_each(|(label, rotation)| println!("{label} {}", rotation.rem_euclid(360)));
         }
+        Some("draw") => {
+            let longest = word(2).map(|longest| longest.parse().expect("a number of pixels"));
+            draw(Path::new(&args[1]), longest.unwrap(), Path::new(&args[3]));
+        }
         // What `linux/tools/first_page.py` measures with.
         Some("measure") => to_measure(Path::new(&args[1])),
-        _ => panic!("papers make KIND PATH [PAGES] | papers read PATH [PASSWORD]"),
+        _ => panic!(
+            "papers make KIND PATH [PAGES] | papers draw PATH LONGEST PICTURE | papers read PATH [PASSWORD]"
+        ),
     }
+}
+
+/// Nothing of the app is in it: the worker opens the file and draws it.
+fn draw(path: &Path, longest: u32, picture: &Path) {
+    let here = std::env::current_exe().expect("this program has a path");
+    // It is beside the app, and this is in the folder of the examples.
+    let folder = here.parent().and_then(Path::parent).expect("a folder");
+    let engine = Engine::new(EngineConfig::new(folder.join("pdfapp-worker"))).expect("the worker");
+    let bitmap = engine
+        .render(&InputFile::new(path), 0, longest)
+        .expect("a page");
+    let mut bytes = format!("P6 {} {} 255\n", bitmap.width, bitmap.height).into_bytes();
+    for &[red, green, blue, alpha] in bitmap.rgba.as_chunks().0 {
+        assert_eq!(alpha, 255, "a page is opaque");
+        bytes.extend([red, green, blue]);
+    }
+    std::fs::write(picture, bytes).expect("the picture can be written");
 }
 
 fn make(kind: &str, pages: u32) -> Vec<u8> {

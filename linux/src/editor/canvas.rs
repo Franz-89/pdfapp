@@ -10,7 +10,7 @@ use std::sync::Arc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
-use pdfapp_desk::editor::{Damage, Frame, ObjectView, Picture, Screen, SheetState};
+use pdfapp_desk::editor::{Damage, Frame, Mark, ObjectView, Picture, Screen, SheetState};
 use pdfapp_linux::style;
 use pdfapp_page::{ImageRef, ObjectId, PageKey, Point, Rect};
 
@@ -172,6 +172,33 @@ impl Canvas {
             .iter()
             .map(|(page, _)| *page)
             .collect()
+    }
+
+    /// Something is to be seen of all the pages in sight.
+    pub fn is_drawn(&self) -> bool {
+        let frame = self.imp().frame.borrow();
+        let is_there = |frame: &Frame| {
+            let mut pages = frame.pages.iter();
+            pages.all(|page| page.sheet != SheetState::Waiting)
+        };
+        frame.as_ref().is_some_and(is_there)
+    }
+
+    /// And it is no longer something smaller made larger. What is all of one color has one pixel.
+    pub fn is_sharp(&self) -> bool {
+        let frame = self.imp().frame.borrow();
+        let is_sharp = |frame: &Frame| {
+            let mut marks = frame.pages.iter().flat_map(|page| &page.marks);
+            marks.all(|mark| match mark {
+                Mark::Piece(piece) | Mark::Multiply(piece) => {
+                    let (from, to) = (piece.from.size(), piece.to.size());
+                    let scale = to.width * frame.screen.pixels / from.width;
+                    (scale - 1.0).abs() < 0.01 || piece.picture.bitmap.width <= 1
+                }
+                _ => true,
+            })
+        };
+        self.is_drawn() && frame.as_ref().is_some_and(is_sharp)
     }
 
     /// The pages in sight that cannot be drawn.

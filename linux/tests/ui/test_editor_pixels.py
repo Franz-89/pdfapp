@@ -1,36 +1,51 @@
 """What is seen in the editor is what is saved.
 
-A document is changed, looked at and saved. The new file is then opened in the editor, at the same zoom: now
-the engine draws what was painted by the app, and the two pictures must be the same.
+A document is changed and saved. What was on the screen, pixel by pixel, is compared with the first page of the
+new file as the engine draws it: the worker opens it and makes one picture of all of it, in which nothing is
+painted by the app.
 """
 
 import subprocess
 import unittest
 
-from uitest import SHOTS, Case, pointer, wait
+from uitest import PAPERS, SHOTS, Case, pointer, wait
 
 A4 = (595, 842)
+# The engine is told only how long the longest side is: at these the other one has as many pixels in both.
+ZOOMS = (75, 150)
 TURNED = (842, 595)
-# How different a pixel can be, of 255, after mixing each with those around it: every program draws soft
-# edges in its own way. It is not to be made larger to let a test pass.
-TOLERANCE = 24
+# How different they can be, of 255. Neither is to be made larger to let a test pass.
+# A pixel, after mixing it with those around it: every program draws soft edges in its own way.
+EDGES = 24
+# A small area taken together, where soft edges make no difference: the colors, and what is missing.
+AREAS = 2.5
 
 
-def difference(one, other, to):
+def difference(one, other, mixing, to):
     """The largest difference between two pictures, in any color, after mixing near pixels."""
-    mixed = ["(", str(one), str(other), "-blur", "0x1", ")"]
-    command = ["magick", *mixed, "-compose", "difference", "-composite", str(to)]
+    both = ["(", str(one), str(other), "-blur", mixing, ")"]
+    command = ["magick", *both, "-compose", "difference", "-composite"]
+    # In 8 bits half a level is lost.
+    command += ["-depth", "16", str(to)]
     subprocess.run(command, check=True)
     command = ["magick", str(to), "-format", "%[fx:maxima*255]", "info:"]
     return float(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
 
 
+def differences(one, other, name):
+    """That of the edges, and that of the areas."""
+    return [
+        difference(one, other, mixing, SHOTS / f"{name}-{what}.png")
+        for what, mixing in (("edges", "0x1"), ("areas", "0x5"))
+    ]
+
+
 class Pixels(Case):
-    # The whole page is in sight at 100%.
+    # The whole page is in sight at 75%.
     size = (1600, 1300)
 
-    def edit(self, file, name, zoom, **looks):
-        app = self.open(file, name=name, **looks)
+    def edit(self, file, zoom, **looks):
+        app = self.open(file, **looks)
         app.settle()
         scale = looks.get("scale", 1)
         app.resize(self.size[0] * scale, self.size[1] * scale)
@@ -38,49 +53,57 @@ class Pixels(Case):
         app.zoom_to(zoom)
         return app
 
-    def compare(self, kind, draw, zooms=(100, 200), size=A4, **looks):
-        """Draws on a document, saves it, and compares what was seen with the new file."""
+    def compare(self, kind, draw, zooms=ZOOMS, size=A4, **looks):
+        """Draws on a document, saves it, and compares what is seen with the new file."""
         file = self.make(kind, "a.pdf", 1)
-        app = self.edit(file, "app", zooms[0], **looks)
+        app = self.edit(file, zooms[0], **looks)
         draw(app)
         app.key("Escape")
-        # A passing message is over the pages, and the new file has no reason for it.
+        # A passing message is over the pages.
         covered = app.text("app.editor.covered")
         wait("no message", lambda: not app.is_shown("label", covered))
         wait("nothing selected", lambda: app.chosen() == [])
-        seen = self.look(app, zooms, "app")
+        seen = {zoom: self.look(app, zoom, size) for zoom in zooms}
         app.click("app.editor.unsaved.save")
         new = self.folder / "a-edited.pdf"
         wait("the new file", new.exists)
         app.find("button", app.text("app.action.continue"))
         self.assertQuiet(app)
-        app.stop()
-        saved = self.reopened(new, zooms, "engine", looks)
-        plain = self.reopened(file, zooms, "plain", looks)
         for zoom in zooms:
-            to = SHOTS / f"{self.id().rsplit('.', 1)[-1]}-{zoom}-difference.png"
+            picture, place = seen[zoom]
+            name = f"{self.id().rsplit('.', 1)[-1]}-{zoom}"
             # Something was drawn, or all would be the same.
-            self.assertGreater(difference(seen[zoom], plain[zoom], to), 60)
-            found = difference(seen[zoom], saved[zoom], to)
-            print(f"{self.id().rsplit('.', 1)[-1]} at {zoom}%: {found:.1f} of 255")
-            self.assertLess(found, TOLERANCE, f"at {zoom}%")
+            before = self.drawn(file, place, SHOTS / f"{name}-before.png")
+            self.assertGreater(differences(picture, before, name)[1], 20)
+            saved = self.drawn(new, place, SHOTS / f"{name}-saved.png")
+            edges, areas = differences(picture, saved, name)
+            print(f"{name}%: edges {edges:.1f}, areas {areas:.1f} of 255")
+            with self.subTest(zoom=zoom):
+                self.assertLess(edges, EDGES)
+                self.assertLess(areas, AREAS)
+        return seen, new
 
-    def reopened(self, file, zooms, name, looks):
-        """As the engine draws it. One at a time: a second start only wakes up the first."""
-        app = self.edit(file, name, zooms[0], **looks)
-        pictures = self.look(app, zooms, name)
-        app.stop()
-        return pictures
+    def look(self, app, zoom, size):
+        """A picture of what is in sight of the page, and which part of the whole page it is: how large that
+        is in pixels, and where the part starts."""
+        app.zoom_to(zoom)
+        # The pointer is not to be in the picture, nor what it changes.
+        pointer("mousemove", 5, 5)
+        path = SHOTS / f"{self.id().rsplit('.', 1)[-1]}-{zoom}-seen.png"
+        return app.page_in_sight(1, zoom, size, path)
 
-    def look(self, app, zooms, name):
-        pictures = {}
-        for zoom in zooms:
-            app.zoom_to(zoom)
-            # The pointer is not to be in the picture, nor what it changes.
-            pointer("mousemove", 5, 5)
-            path = SHOTS / f"{self.id().rsplit('.', 1)[-1]}-{zoom}-{name}.png"
-            pictures[zoom] = app.pages_in_sight(path)
-        return pictures
+    def drawn(self, file, place, path):
+        """The same part of the page, drawn by the engine from a file."""
+        (width, height), (left, top), (across, down) = place
+        whole = self.folder / "whole.ppm"
+        longest = str(max(width, height))
+        subprocess.run([PAPERS, "draw", str(file), longest, str(whole)], check=True)
+        with open(whole, "rb") as picture:
+            head = picture.readline().split()
+        self.assertEqual((int(head[1]), int(head[2])), (width, height))
+        crop = f"{across}x{down}+{left}+{top}"
+        subprocess.run(["magick", str(whole), "-crop", crop, "+repage", str(path)], check=True)
+        return path
 
     def shapes(self, app, size=A4):
         """One of each, plain and then with a fill, thick and see-through."""
@@ -102,7 +125,7 @@ class Pixels(Case):
         self.compare("lease", self.shapes)
 
     def test_shapes_on_a_turned_page(self):
-        self.compare("turned", lambda app: self.shapes(app, TURNED))
+        self.compare("turned", lambda app: self.shapes(app, TURNED), size=TURNED)
 
     def test_shapes_turned(self):
         def draw(app):
@@ -131,8 +154,34 @@ class Pixels(Case):
         self.compare("noted", draw)
 
     def test_on_a_fine_screen(self):
-        self.size = (1200, 850)
-        self.compare("lease", self.shapes, zooms=(75, 150), scale=2)
+        # The page is narrower than the window, so where it starts is seen to the pixel.
+        self.compare("lease", self.shapes, zooms=(75,), scale=2)
+
+    def test_faults_are_noticed(self):
+        """What this comparison is worth: small faults, made in the picture of what was saved."""
+
+        def draw(app):
+            app.draw("rectangle", (100, 100), (300, 250))
+            app.set_color("app.editor.property.fill", "app.editor.color.blue")
+
+        seen, new = self.compare("lease", draw, zooms=(75,))
+        picture, place = seen[75]
+        saved = self.drawn(new, place, SHOTS / "fault-none.png")
+        (left, top), box = (105, 105), "190x140"
+        faults = {
+            # Of the fill, in one of its three parts.
+            "a color by 3 levels": ["-region", f"{box}+{left}+{top}", "-channel", "R"]
+            + ["-evaluate", "add", f"{300 / 255}%", "+channel", "+region"],
+            # The object with a little of what is around it.
+            "moved by 2 pixels": ["(", "+clone", "-crop", "206x156+97+97", "+repage", ")"]
+            + ["-geometry", "+99+97", "-compose", "over", "-composite"],
+        }
+        for fault, made in faults.items():
+            path = SHOTS / f"fault-{fault.replace(' ', '-')}.png"
+            subprocess.run(["magick", str(saved), *made, str(path)], check=True)
+            edges, areas = differences(picture, path, path.stem)
+            print(f"{fault}: edges {edges:.1f}, areas {areas:.1f} of 255")
+            self.assertTrue(edges >= EDGES or areas >= AREAS, fault)
 
 
 if __name__ == "__main__":

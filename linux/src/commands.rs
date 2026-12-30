@@ -376,8 +376,15 @@ fn run(window: &Rc<Window>, name: &str) {
         "earlier" => desk.shift(false),
         "later" => desk.shift(true),
         "select-all" => drop(desk.selection.select_all()),
-        "undo" => session.run(|desk| desk.undo()),
-        "redo" => session.run(|desk| desk.redo()),
+        "undo" | "redo" => {
+            session.run(|desk| match name {
+                "undo" => desk.undo(),
+                _ => desk.redo(),
+            });
+            if desk.editor.is_open() {
+                desk.editor.take_the_keyboard();
+            }
+        }
         "search" => window.panel.search(),
         "start" | "save" => window.panel.start(),
         "stop" => session.run(|desk| desk.stop()),

@@ -102,7 +102,7 @@ impl Foot {
             let entries = view
                 .session
                 .read(|desk| desk.editor().map(Editor::zoom_menu));
-            let menu = Menu::of(&view, &entries.unwrap_or_default());
+            let menu = Menu::of(&view, &entries.unwrap_or_default(), None);
             menu.give_to(button);
             button.set_menu_model(Some(&menu.model));
         });

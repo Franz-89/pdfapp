@@ -11,6 +11,7 @@
 //! - `thumbs`: the small pictures of the pages;
 //! - `strip`: what came of saving, and what to know about the document;
 //! - `clipboard`: what is copied;
+//! - `measure`: how fast it is;
 //! - `properties` and `values`: the panel on the right, which is in `crate::panel`.
 //!
 //! The canvas follows the editor at once. The rest waits for the end of the turn, and for the end of what
@@ -22,6 +23,7 @@ mod clipboard;
 mod elements;
 mod foot;
 mod keys;
+mod measure;
 mod menus;
 mod painting;
 mod pointer;
@@ -39,7 +41,7 @@ use gtk::glib;
 use pdfapp_core::texts;
 use pdfapp_desk::editor::{Answer, Command, Editor, Event, ObjectView, Tool};
 use pdfapp_desk::{Changes, FileId, Stage};
-use pdfapp_page::PageKey;
+use pdfapp_page::{PageKey, Point};
 
 pub use menus::{Menu, keys_of};
 
@@ -142,6 +144,7 @@ impl EditorView {
         view.bar.follow(&view);
         view.foot.follow(&view);
         view.thumbs.follow(&view);
+        measure::start_if_asked(&view);
         view
     }
 
@@ -192,6 +195,10 @@ impl EditorView {
         });
     }
 
+    fn session_window(&self) -> Option<gtk::Window> {
+        self.root.root().and_downcast()
+    }
+
     /// Does again, every time that something around the pages may be different, what `run` does.
     pub fn when_it_changes(&self, run: impl Fn() + 'static) {
         self.on_change.borrow_mut().push(Box::new(run));
@@ -206,16 +213,21 @@ impl EditorView {
 
     /// A command of a menu or of a button.
     pub fn run(self: &Rc<Self>, command: Command) {
+        self.run_at(command, None);
+    }
+
+    /// The same from a menu opened at a point of the pages. The point lives as long as the menu.
+    fn run_at(self: &Rc<Self>, command: Command, at: Option<Point>) {
         if let Some(answer) = self.edit(|editor| Some(editor.run(command))) {
-            self.answer(answer);
+            self.answer(answer, at);
         }
     }
 
     /// Does what is of the app in the answer to a key or to a command. False when there was nothing to do.
-    fn answer(self: &Rc<Self>, answer: Answer) -> bool {
+    fn answer(self: &Rc<Self>, answer: Answer, at: Option<Point>) -> bool {
         match answer {
             Answer::Copy | Answer::Cut => self.copy(answer == Answer::Cut),
-            Answer::Paste => self.paste(),
+            Answer::Paste => self.paste(at),
             Answer::Ignored | Answer::Done => {}
         }
         answer.is_for_us()
@@ -226,6 +238,7 @@ impl EditorView {
         if !self.session.read(|desk| desk.can_run()) {
             return;
         }
+        self.take_the_keyboard();
         if self.session.needs_destination() {
             choose_folder(&self.root, &self.session, |session| {
                 session.run(|desk| desk.start());

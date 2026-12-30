@@ -87,6 +87,8 @@ paper > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
 .pages .cut:hover, .pages .cut.made {{ color: var(--accent-color); }}
 .pages .cut.made image {{ background: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }}
 canvas {{ background: var(--sidebar-bg-color); }}
+/* It would tint the first line of what is seen of a page. */
+.editor-pages undershoot {{ background: none; box-shadow: none; }}
 .editor-bar {{ padding: 6px 12px; border-bottom: 1px solid var(--border-color); }}
 .editor-bar menubutton.chosen > button {{ background: color-mix(in srgb, currentColor 10%, transparent); }}
 .editor-foot {{ padding: 3px 6px; }}

@@ -26,7 +26,7 @@ pub fn follow(view: &Rc<EditorView>) {
             return glib::Propagation::Proceed;
         };
         let answer = view.edit(|editor| Some(editor.key(key, held(state))));
-        match answer.is_some_and(|answer| view.answer(answer)) {
+        match answer.is_some_and(|answer| view.answer(answer, None)) {
             true => glib::Propagation::Stop,
             false => glib::Propagation::Proceed,
         }

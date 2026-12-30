@@ -71,6 +71,13 @@ class Editing:
         pointer("mousemove", *self.on_screen(page, x, y, size))
         pointer("click", "--repeat", times, "--delay", 60, button)
 
+    def point_and_click(self, node, padding=0):
+        """A real click in the middle of something small: see `bounds`. GTK leaves out of the places that it
+        tells the `padding` of what is around it."""
+        left, top, width, height = self.bounds(node)
+        self.give_keyboard()
+        pointer("mousemove", left + width // 2 + padding, top + height // 2, "click", 1)
+
     def added(self):
         """The elements of what was added, in the order in which they are read."""
         found = []
@@ -109,17 +116,36 @@ class Editing:
         command = ["import", "-window", "root", "-crop", crop, "+repage", str(path)]
         subprocess.run(command, check=True)
 
-    def pages_in_sight(self, path):
-        """What is on the screen where the pages are, without the bars that scroll."""
+    def page_in_sight(self, number, zoom, size, path):
+        """Saves what is on the screen of a page. Gives, in pixels, the size of the whole page, where in it
+        the picture starts, and how large the picture is."""
 
         def pane():
             return next((n for n in self.all("scroll pane") if self.has_pages(n)), None)
 
-        canvas = wait("the pages", pane)
-        x, y, width, height = self.bounds(canvas)
-        self.wait_until_still(x, y, width - 20, height - 20)
-        self.save_part(path, x, y, width - 20, height - 20)
-        return path
+        x, y, width, height = self.bounds(wait("the pages", pane))
+        # Without the bars that scroll.
+        width, height = width - 20, height - 20
+        self.wait_until_still(x, y, width, height)
+        scale = int(self.env["GDK_SCALE"])
+        whole = [round(side * 96 / 72 * zoom / 100 * scale) for side in size]
+        left, top, _, _ = self.bounds(self.sheet(number))
+        if scale > 1:
+            # The accessibility tree counts in whole units, and a page starts at a pixel.
+            left = x + self.first_white(x, y + height // 2, width, 1)
+            top = y + self.first_white(x + width // 2, y, 1, height)
+        start = [max(left, x), max(top, y)]
+        end = [min(left + whole[0], x + width), min(top + whole[1], y + height)]
+        part = [b - a for a, b in zip(start, end)]
+        self.save_part(path, *start, *part)
+        return path, (tuple(whole), (start[0] - left, start[1] - top), tuple(part))
+
+    def first_white(self, x, y, width, height):
+        """Where the sheet starts along a line of the screen: around it there is a gray."""
+        crop = f"{width}x{height}+{x}+{y}"
+        command = ["import", "-window", "root", "-crop", crop, "-depth", "8", "rgb:-"]
+        line = subprocess.run(command, capture_output=True, check=True).stdout
+        return next(i for i in range(len(line) // 3) if line[i * 3 : i * 3 + 3] == b"\xff\xff\xff")
 
     def has_pages(self, pane):
         inside = pane.getChildAtIndex(0)
@@ -167,4 +193,7 @@ class Editing:
         """Presses one of the colors of a property."""
         colors = self.find("grouping", self.text(key))
         name = self.text(color)
-        self.press(next(n for n in colors if n is not None and n.name == name))
+        button = next(n for n in colors if n is not None and n.name == name)
+        self.press(button)
+        # GTK lets a moment pass before the click of a button pressed in this way.
+        wait(f"the color {name!r}", lambda: has_state(button, pyatspi.STATE_PRESSED))
