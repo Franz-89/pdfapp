@@ -178,6 +178,27 @@ mod tests {
     }
 
     #[test]
+    fn those_that_answer_equally_well_stay_in_their_order() {
+        let place = |id: &ToolId| tools().iter().position(|tool| tool.id == *id);
+        // Only spaces is no search: all of them, as they are.
+        let all: Vec<ToolId> = tools().iter().map(|tool| tool.id).collect();
+        assert_eq!(found(Lang::En, "  "), all);
+        let mut had_equals = false;
+        for word in ["pdf", "page", "file", "a", "e"] {
+            let found = found(Lang::En, word);
+            for pair in found.windows(2) {
+                let ranks = [0, 1].map(|at| rank(view(Lang::En, pair[at]).name, word));
+                assert!(ranks[0] <= ranks[1], "{word}: {pair:?}");
+                if ranks[0] == ranks[1] {
+                    had_equals = true;
+                    assert!(place(&pair[0]) < place(&pair[1]), "{word}: {pair:?}");
+                }
+            }
+        }
+        assert!(had_equals, "the test needs some");
+    }
+
+    #[test]
     fn the_name_counts_more_than_the_description() {
         let ranks = |name: &str| rank(name, "unita");
         let order = [
