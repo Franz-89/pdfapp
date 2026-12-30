@@ -23,6 +23,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private static let frameName = "main"
 
     init(workspace: Workspace) {
+        Unseen.prepareIfNeeded()
         self.workspace = workspace
         desk = DeskController(workspace: workspace, drop: drop)
         grid = PageGridController(workspace: workspace, drop: drop)
@@ -55,7 +56,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.delegate = self
         window.autorecalculatesKeyViewLoop = true
         window.center()
-        window.setFrameAutosaveName(Self.frameName)
+        // Its place beyond the screens is not one to come back to.
+        if !Unseen.isOn { window.setFrameAutosaveName(Self.frameName) }
 
         let toolbar = NSToolbar(identifier: "main")
         toolbar.delegate = self

@@ -46,7 +46,8 @@ other heavy programs first.
   includes starting the workers and writing the result on disk. Compress uses the recommended
   level. Merge copies the pages as they are, without recompressing.
 - **Start to usable window:** measured by each app itself, not by `cargo xtask bench`: started
-  with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits.
+  with `PDFAPP_MEASURE_LAUNCH=1`, it prints the milliseconds and quits. The Mac app also needs
+  `PDFAPP_SEEN=1`, or its window stays out of sight.
 
 The file cache of the system is warm: the documents are not read from a cold disk.
 

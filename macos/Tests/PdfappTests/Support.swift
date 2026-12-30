@@ -17,6 +17,12 @@ class DeskTestCase: XCTestCase {
 
     private struct Weak { weak var workspace: Workspace? }
 
+    /// The windows of the tests are real, and nobody sees them.
+    override class func setUp() {
+        super.setUp()
+        MainActor.assumeIsolated { Unseen.prepareIfNeeded() }
+    }
+
     override func setUp() async throws {
         guard let worker = ProcessInfo.processInfo.environment["PDFAPP_WORKER"] else {
             throw XCTSkip("PDFAPP_WORKER is not set")
@@ -26,7 +32,21 @@ class DeskTestCase: XCTestCase {
         app = .byHand(worker: worker, settings: settings, language: Texts.language, photos: SystemPhotos())
     }
 
-    override func tearDown() async throws { app = nil }
+    override func tearDown() async throws {
+        app = nil
+        XCTAssertEqual(Self.inSight(), [], "whoever is working on this computer sees it")
+    }
+
+    /// The windows of this program that the system has inside a screen.
+    static func inSight() -> [String] {
+        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { $0[kCGWindowOwnerPID as String] as? Int32 == getpid() }.compactMap { window in
+            let bounds = CGRect(dictionaryRepresentation: window[kCGWindowBounds as String] as! CFDictionary) ?? .null
+            var screens: UInt32 = 0
+            CGGetDisplaysWithRect(bounds, 0, nil, &screens)
+            return screens > 0 ? "\(bounds)" : nil
+        }
+    }
 
     /// The same, with the threads of the real app.
     func withThreads() throws {
@@ -69,9 +89,9 @@ class DeskTestCase: XCTestCase {
         settle()
     }
 
-    static let portrait = CGSize(width: 595, height: 842)
-    static let landscape = CGSize(width: 842, height: 595)
-    static let slide = CGSize(width: 960, height: 540)
+    nonisolated static let portrait = CGSize(width: 595, height: 842)
+    nonisolated static let landscape = CGSize(width: 842, height: 595)
+    nonisolated static let slide = CGSize(width: 960, height: 540)
 
     /// Pages all of one colour, `Self.ink`. Their sizes are taken in turn.
     @discardableResult

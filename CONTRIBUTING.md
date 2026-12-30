@@ -133,7 +133,11 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
 - Nothing that waits runs on the main thread.
 - A debug build can be brought to a state without clicking, for a screenshot. The steps are in
   `Rehearsal.swift`:
-  `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate run`
+  `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate wait=1 picture=/tmp/a.png quit`
+- `swift test`, the rehearsal and the measures never show a window, an icon in the Dock or a menu, and never take the
+  keyboard: see `Unseen.swift`. You can go on working. The windows are real, beyond the edge of the screens.
+  `PDFAPP_SEEN=1` shows them. The figures of a measure for `docs/bench.md` need it, because a window out of sight costs
+  less: run them when nobody is using the computer.
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
   `PDFAPP_MEASURE_PAGES=file.pdf` prints how long its pages take to be drawn and to scroll.
 

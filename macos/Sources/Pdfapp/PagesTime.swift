@@ -75,7 +75,7 @@ final class PagesTime {
             return String(format: "%.1f middle, %.1f 99%%, %.1f longest", middle, most, longest)
         }
         print("frames \(frames.count), work-ms \(told(frames)); from one to the next \(told(late))")
-        print("ready \(getpid())")
+        print("ready \(getpid())\(Unseen.remark)")
         fflush(stdout)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
     }

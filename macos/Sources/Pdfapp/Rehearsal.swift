@@ -2,19 +2,20 @@
     import AppKit
     import PdfappCore
 
-    /// Brings a window to a certain state from the command line, to look at it without clicking. Only in debug
-    /// builds. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
+    /// Brings a window to a certain state from the command line, without clicking and out of sight: see `Unseen`. Only
+    /// in debug builds. `picture=path.png` writes what the window shows. Each argument is a step: `add=path`, `tool=rotate`, `set=angle:180`, `password=x` (of the first
     /// locked file), `run`, `stop`, `back`, `continue`, `search=word`, `drop` (files over the window), `ask`
     /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `press=title` (a button of the
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
-    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `cli=folder` (the
+    /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `open=path` (as from Finder),
+    /// `windows` (prints them), `cli=folder` (the
     /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
     enum Rehearsal {
         static func beginIfAsked(_ controller: MainWindowController) {
             let arguments = CommandLine.arguments
             guard let index = arguments.firstIndex(of: "--rehearse") else { return }
-            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+            if !Unseen.isOn { DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) } }
             next(Array(arguments[(index + 1)...]), controller)
         }
 
@@ -88,6 +89,15 @@
                     let tool = CommandLineTool.bundled(name: appName(), in: URL(fileURLWithPath: value))
                     CommandLineSheet.show(tool, over: window)
                 }
+            // As Finder does.
+            case "open": (NSApp.delegate as? AppDelegate)?.application(NSApp, open: [URL(fileURLWithPath: value)])
+            case "windows":
+                for window in (NSApp.delegate as? AppDelegate)?.windows ?? [] {
+                    let stage = window.workspace.desk.stage()
+                    print("window: \(window.window?.title ?? "") \(window.window?.subtitle ?? ""), \(stage)")
+                }
+                fflush(stdout)
+            case "picture": picture(value, of: controller.window)
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
             case "light": NSApp.appearance = NSAppearance(named: .aqua)
             case "wait": pause = Double(value) ?? 0
@@ -106,6 +116,29 @@
             case "divide": grid.perform(.divide)
             case "reset": grid.perform(.reset)
             default: print("unknown command \(command)")
+            }
+        }
+
+        /// Writes what the window shows, with its sheet beside it as `name-sheet.png`. The program that takes pictures of
+        /// the screen does not see a window that is out of sight.
+        private static func picture(_ path: String, of window: NSWindow?) {
+            typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            // Swift no longer has the name of this function. It is only for the pictures of our own window.
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else {
+                return print("no picture")
+            }
+            let take = unsafeBitCast(symbol, to: Take.self)
+            for (window, name) in [(window, path), (window?.attachedSheet, path.replacingOccurrences(of: ".png", with: "-sheet.png"))] {
+                guard let window else { continue }
+                window.displayIfNeeded()
+                CATransaction.flush()
+                let image = Unseen.withoutTransparency(window) {
+                    // Only this window, without its shadow, in all its pixels.
+                    take(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue()
+                }
+                guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                else { print("no picture of \(name)"); continue }
+                try? data.write(to: URL(fileURLWithPath: name))
             }
         }
 

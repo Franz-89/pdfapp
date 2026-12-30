@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func newWindow(_ sender: Any?) { openWindow() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.activate()
+        if !Unseen.isOn { NSApp.activate() }
     }
 
     /// Coming back from another program, which may have changed the files.
