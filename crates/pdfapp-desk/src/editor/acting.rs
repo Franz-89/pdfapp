@@ -5,14 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_page::{
-    Content, Guide, Handle, Hit, Object, ObjectId, PageKey, Placement, Point, Quad, Rect, Shape,
-    ShapeKind, Size, Turning, align, bounds_of, hit, keep_on_page, move_objects, resize,
-    resize_objects, rotate, rotate_objects,
+    Content, Guide, Handle, Hit, ImageRef, Object, ObjectId, PageHit, PageKey, PieceId, Placement,
+    Point, Quad, Rect, Shape, ShapeKind, Size, Spot, To, Turning, align, bounds_of, hit,
+    keep_on_page, move_objects, piece_handles, resize, resize_objects, resize_picture, rotate,
+    rotate_objects, scale_line,
 };
 
 use super::drawing::Drawing;
+use super::hand::Phase;
 use super::state::Again;
-use super::work::Work;
+use super::work::{Moment, Work};
 use super::{Editor, KEPT_ON_PAGE, Merge, Modifiers, Tool, centered, fonts, is_text, lines};
 
 /// Where the pointer is, in the window.
@@ -73,6 +75,16 @@ pub(super) struct Early {
     reach: f64,
 }
 
+/// A click where there was nothing that was added, on a page whose pieces were not known yet.
+#[derive(Clone, Copy)]
+pub(super) struct EarlyClick {
+    pub page: PageKey,
+    pub at: Point,
+    pub clicks: u32,
+    /// Nothing comes of it if the person has done something else since.
+    pub since: Moment,
+}
+
 /// How long a highlight waits for the words after it was made.
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -119,6 +131,8 @@ pub(super) enum Action {
         start: Vec<Arc<Object>>,
         now: Vec<Arc<Object>>,
     },
+    /// Something of the original page is moved, made larger or turned.
+    Piece(Box<Held>),
     /// A rectangle that selects.
     Sweep {
         page: PageKey,
@@ -151,7 +165,23 @@ pub(super) enum On {
         /// It is under this one, which a click without a movement selects instead.
         under: Option<ObjectId>,
     },
+    /// Of the original page, with one of its handles or not.
+    Piece(PieceId, Option<Handle>),
     Nothing,
+}
+
+/// A drag of something of the original page. How it is now is in its [`super::hand::Hand`].
+pub(super) struct Held {
+    pub piece: PieceId,
+    handle: Option<Handle>,
+    /// Where the pointer was, on the page, and from there to the handle.
+    from: Point,
+    grip: Point,
+    /// As it was.
+    start: To,
+    spot: Spot,
+    others: Vec<Rect>,
+    pub guides: Vec<Guide>,
 }
 
 impl Action {
@@ -165,7 +195,7 @@ pub(super) const UNBORN: ObjectId = ObjectId(u64::MAX);
 
 impl Editor {
     /// In points of the page.
-    fn reach(&self) -> f64 {
+    pub(super) fn reach(&self) -> f64 {
         REACH / self.view.scale()
     }
 
@@ -249,12 +279,37 @@ impl Editor {
                 return start(page, On::Handle(handle));
             }
         }
+        if let Some(spot) = self.selected_spot() {
+            let page = spot.id.page;
+            let at = self.view.to_page(page, pointer.at);
+            if let Some(handle) = self.piece_handle_at(&spot, at) {
+                self.press_piece(spot.id);
+                return start(page, On::Piece(spot.id, Some(handle)));
+            }
+        }
         let adds = pointer.held.shift || pointer.held.primary;
         let found = hit(self.state.on(page), page, &[], at, reach, fonts());
         let Some(Hit::Object(id)) = found else {
+            let click = EarlyClick {
+                page,
+                at,
+                clicks: pointer.clicks,
+                since: self.moment(),
+            };
+            // With Shift nothing else is selected, but what is can be dragged straight.
+            let is_ours = adds && self.is_on_selected_piece(page, at);
+            if (!adds || is_ours)
+                && let Some(piece) = self.take_piece(click)
+            {
+                if self.may(pdfapp_page::Action::Move) {
+                    self.press_piece(piece);
+                }
+                return start(page, On::Piece(piece, None));
+            }
             if !adds || page != self.state.page {
                 self.deselect();
             }
+            self.wait_for_pieces(click, adds);
             return start(page, On::Nothing);
         };
         if pointer.clicks >= 2 && !adds && self.text_of(Hit::Object(id)).is_some() {
@@ -322,7 +377,17 @@ impl Editor {
                     self.say_selected();
                 }
             }
-            _ => self.deselect(),
+            _ => {
+                let click = EarlyClick {
+                    page,
+                    at: on_page,
+                    clicks: 1,
+                    since: self.moment(),
+                };
+                if self.take_piece(click).is_none() {
+                    self.deselect();
+                }
+            }
         }
     }
 
@@ -409,7 +474,22 @@ impl Editor {
         self.pointer = None;
         match action {
             Action::None | Action::InText => {}
+            Action::Press {
+                on: On::Piece(piece, handle),
+                ..
+            } => {
+                self.let_go_of_piece(piece);
+                let is_plain = !pointer.held.shift && !pointer.held.primary;
+                if handle.is_none() && is_plain {
+                    if self.can_write_in(piece) {
+                        self.write_in_line(piece, Some(pointer));
+                    } else {
+                        self.tell_refusal(piece, pdfapp_page::Action::Retype);
+                    }
+                }
+            }
             Action::Press { on, .. } => self.clicked(on, pointer),
+            Action::Piece(held) => self.end_drag_of_piece(&held),
             Action::Move { start, by, .. } => self.end_move(&start, by),
             Action::Resize { now, .. } => {
                 self.place("app.editor.did.resize", Merge::Never, owned(&now));
@@ -442,6 +522,11 @@ impl Editor {
         match std::mem::replace(&mut self.action, Action::None) {
             Action::None => return false,
             Action::Sweep { page, before, .. } => self.select(page, before),
+            Action::Press {
+                on: On::Piece(piece, _),
+                ..
+            } => self.let_go_of_piece(piece),
+            Action::Piece(held) => self.let_go_of_piece(held.piece),
             _ => {}
         }
         self.changed();
@@ -499,6 +584,7 @@ impl Editor {
             | Action::Sweep { page, .. }
             | Action::Create { page, .. } => Some(*page),
             Action::Draw(drawing) => Some(drawing.page),
+            Action::Piece(held) => Some(held.piece.page),
             Action::Move { .. } | Action::Resize { .. } | Action::Turn { .. } => {
                 Some(self.state.page)
             }
@@ -531,6 +617,12 @@ impl Editor {
             Action::Resize { handle, start, .. } => {
                 return self.handle_cursor(*handle, start);
             }
+            Action::Piece(held) => {
+                let angle = held.spot.placement.angle;
+                return held
+                    .handle
+                    .map_or(Cursor::Move, |handle| cursor_of(handle, angle));
+            }
             Action::None | Action::Press { .. } | Action::Sweep { .. } => {}
         }
         if self.is_in_text(at) {
@@ -554,9 +646,27 @@ impl Editor {
         {
             return self.handle_cursor(handle, &self.state.chosen());
         }
-        match find(page, &[]) {
-            Some(_) => Cursor::Move,
-            None => Cursor::Arrow,
+        if let Some(spot) = self.selected_spot()
+            && let Some(handle) = self.piece_handle_at(&spot, self.view.to_page(spot.id.page, at))
+        {
+            return cursor_of(handle, spot.placement.angle);
+        }
+        if find(page, &[]).is_some() {
+            return Cursor::Move;
+        }
+        let is_moved = |piece: PieceId| {
+            let piece = self.piece(piece);
+            piece.is_some_and(|piece| piece.may(pdfapp_page::Action::Move))
+        };
+        match self.piece_at(page, self.view.to_page(page, at)) {
+            Some(PageHit::Piece(piece)) if self.can_write_in(piece) => Cursor::Text,
+            Some(PageHit::Piece(piece)) if is_moved(piece) => Cursor::Move,
+            Some(PageHit::WholePage(piece))
+                if self.state.piece() == Some(piece) && is_moved(piece) =>
+            {
+                Cursor::Move
+            }
+            _ => Cursor::Arrow,
         }
     }
 
@@ -565,21 +675,16 @@ impl Editor {
             [object] => object.placement.angle,
             _ => 0.0,
         };
-        let angle = match handle {
-            Handle::Rotate => return Cursor::Rotate,
-            Handle::Start | Handle::End => return Cursor::Move,
-            Handle::Left | Handle::Right => 0.0,
-            Handle::Top | Handle::Bottom => 90.0,
-            Handle::TopLeft | Handle::BottomRight => 45.0,
-            Handle::TopRight | Handle::BottomLeft => 135.0,
-        };
-        Cursor::Resize((angle + turned).rem_euclid(180.0))
+        cursor_of(handle, turned)
     }
 
     // -------------------------------------------------------------------------------- dragging
 
     fn start_drag(&mut self, at: Point, page: PageKey, on: On) -> Action {
         let from = self.view.to_page(page, at);
+        if let On::Piece(piece, handle) = on {
+            return self.start_drag_of_piece(piece, handle, from);
+        }
         let start = self.state.chosen();
         let others = || {
             let on_page = self.state.on(page).iter();
@@ -636,6 +741,7 @@ impl Editor {
         match action {
             Action::None | Action::Press { .. } => {}
             Action::InText => self.drag_in_text(pointer),
+            Action::Piece(held) => self.follow_piece(held, pointer),
             Action::Move {
                 from,
                 bounds,
@@ -645,31 +751,9 @@ impl Editor {
                 ..
             } => {
                 let page = self.state.page;
-                let mut wanted = self.view.to_page(page, pointer.at) - *from;
-                if held.shift {
-                    // Along one side of the page only.
-                    if wanted.x.abs() > wanted.y.abs() {
-                        wanted.y = 0.0;
-                    } else {
-                        wanted.x = 0.0;
-                    }
-                }
+                let wanted = self.view.to_page(page, pointer.at) - *from;
                 let size = self.page_size(page);
-                guides.clear();
-                if !held.primary {
-                    let aligned = align(bounds.moved(wanted), size, others, near);
-                    let free =
-                        |along: f64, by: f64| if held.shift && along == 0.0 { 0.0 } else { by };
-                    wanted = Point::new(
-                        wanted.x + free(wanted.x, aligned.by.x),
-                        wanted.y + free(wanted.y, aligned.by.y),
-                    );
-                    *guides = aligned.guides;
-                }
-                *by = wanted + back_on_page(bounds.moved(wanted), size);
-                if *by != wanted {
-                    guides.clear();
-                }
+                (*by, *guides) = moved_by(wanted, held, *bounds, size, others, near);
             }
             Action::Resize {
                 handle,
@@ -707,11 +791,7 @@ impl Editor {
             }
             Action::Turn { start, now } => {
                 let to = self.view.to_page(self.state.page, pointer.at);
-                let turning = match held {
-                    Modifiers { shift: true, .. } => Turning::Steps,
-                    Modifiers { primary: true, .. } => Turning::Free,
-                    _ => Turning::Pulled,
-                };
+                let turning = turning(held);
                 *now = match &start[..] {
                     [object] => {
                         let mut changed = (**object).clone();
@@ -763,6 +843,118 @@ impl Editor {
                 self.draw_to(drawing, pointer.at);
                 drawing.update();
             }
+        }
+    }
+
+    // ----------------------------------------------------------- what was already on the page
+
+    /// The image in hand is another one from now on, also when it is let go.
+    pub(super) fn replace_in_hand(&mut self, id: PieceId, image: ImageRef, pixels: (u32, u32)) {
+        let Some(piece) = self.piece(id).cloned() else {
+            return;
+        };
+        let new = |to: &mut To| {
+            if let To::Picture(change) = to
+                && let Some(new) = piece.new_picture(Some(change), image, pixels)
+            {
+                *change = new;
+            }
+        };
+        if let Some(to) = self.hand_mut(id).and_then(|hand| hand.to.as_mut()) {
+            new(to);
+        }
+        if let Action::Piece(held) = &mut self.action
+            && held.piece == id
+        {
+            new(&mut held.start);
+            if let Some(spot) = piece.spot(Some(&held.start), None) {
+                held.spot = spot;
+            }
+        }
+    }
+
+    fn start_drag_of_piece(&mut self, id: PieceId, handle: Option<Handle>, from: Point) -> Action {
+        // A piece that cannot be moved is only selected.
+        let can_go = handle.is_some() || self.may(pdfapp_page::Action::Move);
+        let found = self.piece(id).filter(|_| can_go);
+        let found = found.and_then(|piece| Some((self.spot_now(piece)?, self.to_now(piece)?)));
+        let Some((spot, start)) = found else {
+            self.tell_refusal(id, pdfapp_page::Action::Move);
+            return Action::None;
+        };
+        let handles = piece_handles(&spot, self.reach());
+        let place = handles
+            .into_iter()
+            .find_map(|(other, place)| (Some(other) == handle).then_some(place));
+        let others = self.state.on(id.page).iter().map(|object| object.bounds());
+        let held = Held {
+            piece: id,
+            handle,
+            from,
+            grip: place.map_or(Point::default(), |place| place - from),
+            others: others.collect(),
+            start,
+            spot,
+            guides: Vec::new(),
+        };
+        self.take_in_hand(id, Phase::Moving);
+        Action::Piece(Box::new(held))
+    }
+
+    fn follow_piece(&mut self, drag: &mut Held, pointer: Pointer) {
+        let (page, held) = (drag.piece.page, pointer.held);
+        let at = self.view.to_page(page, pointer.at);
+        let near = ALIGNED / self.view.scale();
+        let bounds = Rect::around(drag.spot.quad.0).unwrap_or_default();
+        let size = self.page_size(page);
+        // What is already out of the page is not pulled in.
+        let mut to = nearest_in(self.sheet_of(page).and(bounds), at + drag.grip);
+        drag.guides.clear();
+        let mut now = drag.start.clone();
+        match (drag.handle, &mut now) {
+            (None, _) => {
+                let wanted = at - drag.from;
+                let (by, guides) = moved_by(wanted, held, bounds, size, &drag.others, near);
+                drag.guides = guides;
+                let piece = self.piece(drag.piece);
+                let Some(moved) = piece.and_then(|piece| piece.moved(Some(&drag.start), by)) else {
+                    return;
+                };
+                now = moved;
+            }
+            (Some(Handle::Rotate), To::Picture(change)) => {
+                change.placement = rotate(&change.placement, at, turning(held));
+            }
+            (Some(handle), To::Picture(change)) => {
+                let keeps = !held.shift;
+                if !held.primary && !keeps && change.placement.angle == 0.0 {
+                    let point = Rect::new(to.x, to.y, to.x, to.y);
+                    let aligned = align(point, size, &drag.others, near);
+                    to = to + aligned.by;
+                    drag.guides = along_handle(handle, aligned.guides);
+                }
+                change.placement = resize_picture(&change.placement, handle, to, keeps);
+            }
+            (Some(_), To::Line(change)) => change.scale = scale_line(&drag.spot, to),
+            (Some(_), To::Gone) => return,
+        }
+        if let Some(hand) = self.hand_mut(drag.piece) {
+            hand.to = Some(now);
+        }
+    }
+
+    fn end_drag_of_piece(&mut self, drag: &Held) {
+        let to = self.hand_mut(drag.piece).and_then(|hand| hand.to.take());
+        self.let_go_of_piece(drag.piece);
+        let name = match drag.handle {
+            None => "app.editor.did.move",
+            Some(Handle::Rotate) => "app.editor.did.turn",
+            Some(_) => "app.editor.did.resize",
+        };
+        if let Some(to) = to
+            && self.change_piece(drag.piece, name, Merge::Never, to)
+        {
+            self.say_place();
         }
     }
 
@@ -1099,6 +1291,62 @@ fn along_handle(handle: Handle, mut guides: Vec<Guide>) -> Vec<Guide> {
         }
     });
     guides
+}
+
+/// The arrows of a handle of something that is turned.
+fn cursor_of(handle: Handle, turned: f64) -> Cursor {
+    let angle = match handle {
+        Handle::Rotate => return Cursor::Rotate,
+        Handle::Start | Handle::End => return Cursor::Move,
+        Handle::Left | Handle::Right => 0.0,
+        Handle::Top | Handle::Bottom => 90.0,
+        Handle::TopLeft | Handle::BottomRight => 45.0,
+        Handle::TopRight | Handle::BottomLeft => 135.0,
+    };
+    Cursor::Resize((angle + turned).rem_euclid(180.0))
+}
+
+/// How much a box is moved when the pointer has gone so far: aligned with what is near, and with a part of
+/// it still on the page.
+fn moved_by(
+    mut wanted: Point,
+    held: Modifiers,
+    bounds: Rect,
+    page: Size,
+    others: &[Rect],
+    near: f64,
+) -> (Point, Vec<Guide>) {
+    if held.shift {
+        // Along one side of the page only.
+        if wanted.x.abs() > wanted.y.abs() {
+            wanted.y = 0.0;
+        } else {
+            wanted.x = 0.0;
+        }
+    }
+    let mut guides = Vec::new();
+    if !held.primary {
+        let aligned = align(bounds.moved(wanted), page, others, near);
+        let free = |along: f64, by: f64| if held.shift && along == 0.0 { 0.0 } else { by };
+        wanted = Point::new(
+            wanted.x + free(wanted.x, aligned.by.x),
+            wanted.y + free(wanted.y, aligned.by.y),
+        );
+        guides = aligned.guides;
+    }
+    let by = wanted + back_on_page(bounds.moved(wanted), page);
+    if by != wanted {
+        guides.clear();
+    }
+    (by, guides)
+}
+
+fn turning(held: Modifiers) -> Turning {
+    match held {
+        Modifiers { shift: true, .. } => Turning::Steps,
+        Modifiers { primary: true, .. } => Turning::Free,
+        _ => Turning::Pulled,
+    }
 }
 
 /// How much to move a box so that a part of it is on the page.

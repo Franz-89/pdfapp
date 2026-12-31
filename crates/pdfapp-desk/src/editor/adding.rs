@@ -10,7 +10,7 @@ use pdfapp_page::{
 
 use super::acting::{UNBORN, owned};
 use super::commands::COPY_STEP;
-use super::images::{Clip, Image, NotLoaded, Source, set_image};
+use super::images::{Clip, Image, NotLoaded, Source, numbered, set_image};
 use super::looks::fitting;
 use super::work::{Arrival, Load, Loaded, Moment, Use, Work};
 use super::{Editor, Merge, Tool, centered};
@@ -65,10 +65,23 @@ impl Editor {
     /// see [`Editor::is_loading`]. What cannot be used is told.
     pub fn add_images(&mut self, files: Vec<PathBuf>, at: Option<Point>) {
         if at.is_some() {
-            // Dropped there: if nothing came of the last paste, it has nothing to do with it.
+            // Dropped there: if nothing came of the last paste, or of the last request for an image, it has
+            // nothing to do with it.
             self.forget_paste();
         }
-        let sources = files.into_iter().map(Source::File).collect();
+        let mut sources: Vec<Source> = files.into_iter().map(Source::File).collect();
+        let replacing = self
+            .replacing
+            .take()
+            .filter(|(piece, since)| *since == self.moment() && self.state.piece() == Some(*piece));
+        if let Some((piece, _)) = replacing {
+            // One goes in the place of one.
+            sources.truncate(1);
+            if !sources.is_empty() {
+                self.start_load(Load::Images(sources), Use::InPlaceOf { piece });
+            }
+            return;
+        }
         self.load(sources, at);
     }
 
@@ -80,6 +93,7 @@ impl Editor {
 
     /// What comes now was not pasted.
     pub(crate) fn forget_paste(&mut self) {
+        self.replacing = None;
         self.pasting = None;
     }
 
@@ -169,11 +183,16 @@ impl Editor {
             (Loaded::Clip(Some(clip)), Use::InPlace { page }) => {
                 self.add_clip_as(&clip, page, None, "app.editor.did.paste", selects);
             }
+            (Loaded::Images(images), Use::InPlaceOf { piece }) => {
+                if let Some(image) = self.only_loaded(images).into_iter().next() {
+                    self.put_in_place_of(piece, image);
+                }
+            }
             (Loaded::Clip(None), _) => {
                 self.tell(self.text("app.editor.cannot-paste", &[]));
             }
             (Loaded::Images(_), Use::InPlace { .. })
-            | (Loaded::Clip(_), Use::AsSignature { .. }) => {}
+            | (Loaded::Clip(_), Use::AsSignature { .. } | Use::InPlaceOf { .. }) => {}
         }
     }
 
@@ -248,16 +267,8 @@ impl Editor {
     }
 
     /// The number of an image in this document.
-    fn keep_image(&mut self, image: Arc<Image>) -> ImageRef {
-        let known = self
-            .images
-            .iter()
-            .position(|other| Arc::ptr_eq(other, &image));
-        let place = known.unwrap_or_else(|| {
-            self.images.push(image);
-            self.images.len() - 1
-        });
-        ImageRef(place as u32)
+    pub(super) fn keep_image(&mut self, image: Arc<Image>) -> ImageRef {
+        numbered(&mut self.images, &image)
     }
 
     // --------------------------------------------------------------------------- copy and paste
@@ -428,11 +439,11 @@ impl Editor {
     pub fn paste_text(&mut self, text: &str) {
         self.pasting = None;
         self.give_up_action();
-        if text.trim().is_empty() && self.writing.is_none() {
+        if text.trim().is_empty() && !self.is_writing() {
             return;
         }
         self.confirm();
-        if self.writing.is_none() {
+        if !self.is_writing() {
             let page = self.view.current_page();
             let at = self.middle_in_sight(page);
             let width = self.page_size(page).width.min(250.0);

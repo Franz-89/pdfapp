@@ -202,6 +202,21 @@ impl Previews {
         std::mem::take(&mut self.drawn)
     }
 
+    /// The pictures of these pages are others now, though not of those kept here: whoever shows them is to
+    /// ask for them again.
+    pub fn are_different(&mut self, file: FileId, pages: &[u32]) {
+        let wanted = self.wanted.iter().copied();
+        let shown = wanted.filter(|one| one.file == file && pages.contains(&one.page));
+        self.drawn.extend(shown);
+    }
+
+    /// The pages of a file that are wanted, and in which size.
+    pub fn wanted_of(&self, file: FileId) -> (Vec<u32>, u32) {
+        let wanted: Vec<_> = self.wanted.iter().filter(|one| one.file == file).collect();
+        let pixels = wanted.iter().map(|one| one.pixels).max().unwrap_or(0);
+        (wanted.iter().map(|one| one.page).collect(), pixels)
+    }
+
     pub fn take_failed(&mut self) -> Vec<PreviewRequest> {
         std::mem::take(&mut self.not_drawn)
     }

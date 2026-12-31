@@ -5,7 +5,7 @@ use std::sync::Arc;
 use pdfapp_page::{Color, Handle, Matrix, ObjectId, PageKey, Point, Quad, Rect};
 
 use super::looks::Look;
-use super::pieces::{Picture, Piece};
+use super::tiles::{Picture, Tile};
 use super::view::Screen;
 
 /// All that is seen at a moment. Making one is cheap: make a new one at every change, and keep the
@@ -46,9 +46,9 @@ pub enum SheetState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     /// A part of the page.
-    Piece(Piece),
+    Tile(Tile),
     /// What the annotations of the page tint, over the objects: with the multiply blend mode.
-    Multiply(Piece),
+    Multiply(Tile),
     /// Something added. Paint `look.draws` with `to_window`, all moved by `by` points of the page.
     /// While an object is moved only `by` changes. A line that is being drawn is many of these with the
     /// same `id`, and only the last ones are new: what an app keeps, keep it by the number of the look.
@@ -61,8 +61,8 @@ pub enum Mark {
     SelectedText(Vec<Quad>),
     /// Letters being composed that the fonts do not have, for a font of the system.
     Letters(Letters),
-    /// Under a composition: from each first point to the second, in the window, one pixel wide or
-    /// a little more.
+    /// Under a composition, and in dots under the letters that a line of the document takes from another
+    /// font: from each first point to the second, in the window, one pixel wide or a little more.
     Underline(Vec<(Point, Point)>),
     /// The caret, in the window. Make it blink, and show it at once after each change.
     Caret { from: Point, to: Point },
@@ -123,7 +123,7 @@ impl Frame {
     pub fn picture(&self, id: u64) -> Option<&Arc<Picture>> {
         let marks = self.pages.iter().flat_map(|page| &page.marks);
         let mut pictures = marks.filter_map(|mark| match mark {
-            Mark::Piece(piece) | Mark::Multiply(piece) => Some(&piece.picture),
+            Mark::Tile(tile) | Mark::Multiply(tile) => Some(&tile.picture),
             _ => None,
         });
         pictures.find(|picture| picture.id == id)
@@ -245,7 +245,7 @@ fn around(corners: impl IntoIterator<Item = Point>) -> Option<Rect> {
 impl Mark {
     fn bounds(&self, to_window: Matrix) -> Option<Rect> {
         match self {
-            Mark::Piece(piece) | Mark::Multiply(piece) => Some(piece.to),
+            Mark::Tile(tile) | Mark::Multiply(tile) => Some(tile.to),
             Mark::Object { look, by, .. } => {
                 let place = Quad::from(look.bounds?.moved(*by));
                 around(place.0.map(|corner| to_window.apply(corner)))

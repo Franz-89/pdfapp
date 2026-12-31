@@ -577,8 +577,9 @@ impl EditorView {
             };
             let mut pages: Vec<PageView> = Vec::new();
             for object in objects {
-                match pages.last_mut().filter(|last| last.page == object.page) {
-                    Some(last) => last.objects.push(object),
+                // What is in the document comes after all that was added, on whatever page.
+                match pages.iter_mut().find(|page| page.page == object.page) {
+                    Some(page) => page.objects.push(object),
                     None => pages.push(page(object.page, vec![object])),
                 }
             }

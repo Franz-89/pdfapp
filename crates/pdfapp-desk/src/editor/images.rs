@@ -12,7 +12,7 @@ use std::sync::Arc;
 use pdfapp_core::{ErrorCode, InputFile, PdfError, ToolId};
 use pdfapp_page::{EditList, ImageRef, MAX_JSON, Object, Size};
 
-use super::pieces::Picture;
+use super::tiles::Picture;
 use crate::item::{display_name, guarded};
 use crate::photos;
 use crate::private::PrivateFolder;
@@ -252,16 +252,21 @@ pub(crate) fn with_only_used(
     for mut object in objects {
         if let Some(old) = object.content.image() {
             let Some(found) = image(old) else { continue };
-            let place = images.iter().position(|other| Arc::ptr_eq(other, &found));
-            let place = place.unwrap_or_else(|| {
-                images.push(found);
-                images.len() - 1
-            });
-            set_image(&mut object, ImageRef(place as u32));
+            set_image(&mut object, numbered(&mut images, &found));
         }
         kept.push(object);
     }
     (kept, images)
+}
+
+/// The number of an image in a list, where it is put if it is not there.
+pub(crate) fn numbered(images: &mut Vec<Arc<Image>>, image: &Arc<Image>) -> ImageRef {
+    let place = images.iter().position(|other| Arc::ptr_eq(other, image));
+    let place = place.unwrap_or_else(|| {
+        images.push(image.clone());
+        images.len() - 1
+    });
+    ImageRef(place as u32)
 }
 
 pub(crate) fn set_image(object: &mut Object, to: ImageRef) {

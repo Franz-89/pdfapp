@@ -64,7 +64,7 @@
 //! For each [`PageFrame`], from the first: paint `place` white, cut by it, paint its `marks` in order.
 //! Then, without the cut, [`Frame::over`]. Around the pages there is the background of the window.
 //!
-//! - [`Mark::Piece`]: the part `from` of a picture, stretched over `to`. A picture never changes: keep the
+//! - [`Mark::Tile`]: the part `from` of a picture, stretched over `to`. A picture never changes: keep the
 //!   texture made of it by [`Picture::id`], and let it go when no frame has had it for a while. Stretch
 //!   it smoothly. The pixels are RGBA, not multiplied by their alpha.
 //! - [`Mark::Object`]: paint [`Look::draws`], which are in points of the page, moved by `by`, with
@@ -100,7 +100,7 @@
 //!
 //! ## Through a bridge to another language
 //!
-//! A frame crosses the bridge at every movement, so only numbers cross: for a piece the [`Picture::id`], `from`,
+//! A frame crosses the bridge at every movement, so only numbers cross: for a tile the [`Picture::id`], `from`,
 //! `to` and whether it multiplies; for an object the [`Look::id`] and `by`; the rest as it is, which is short.
 //! The bridge keeps the last frame. When the other side meets a number that it does not know, it asks for the
 //! thing itself, once: [`Frame::picture`] for the pixels, [`Frame::look`] for the draws. It keeps what it made
@@ -221,6 +221,18 @@
 //! When the window is narrow the panel goes first, below 900 units, and then the small pictures, below 700; each
 //! with a button to show it over the pages.
 //!
+//! # What was already on the page
+//!
+//! The lines of text and the images of the document can be changed too, and an app has nothing to do for it:
+//! the same presses, keys, commands, controls of the panel and marks of a frame are for them. A click on a line
+//! writes in it, and [`Editor::is_writing`] is true as for a text that was added; its letters may have to come
+//! from the engine first, a tenth of a second at most. Enter ends the writing there. For
+//! [`Command::ReplaceImage`] there is [`Event::ChooseImages`], answered as always.
+//!
+//! What is being moved or written is a [`Mark::Object`] over the page, and goes back into the page when the
+//! engine has drawn it there. Its [`Look`] can have a [`Draw::Image`] whose number is not one of the images
+//! that were added: [`Editor::picture`] knows it too.
+//!
 //! # The clipboard
 //!
 //! [`Editor::run`] and [`Editor::key`] answer [`Answer::Copy`], [`Answer::Cut`] or [`Answer::Paste`]: the
@@ -256,7 +268,8 @@
 //!
 //! # Without seeing the screen, and without the pointer
 //!
-//! [`Editor::objects`] is the list of what was added, with a name, a place in the window and a state, in the
+//! [`Editor::objects`] is the list of what was added, and of the lines and images of the document in the pages in
+//! sight, with a name, a place in the window and a state, in the
 //! order in which it is read. Make of each an element of the accessibility of the system, inside that of its
 //! page, whose action to focus is [`Editor::focus`]. Tell each [`Event::Say`] as an announcement, and do not
 //! write it. The text being written is a text field: [`Editor::typing`] has its text, selection, lines and
@@ -266,7 +279,8 @@
 //! is in sight, Tab goes from an object to the next, the arrows move, with ⌘ or Ctrl they resize, with Alt
 //! they turn, Enter writes in a text.
 //!
-//! After the last object Tab is [`Answer::Ignored`], and so is Shift+Tab before the first: the focus goes on
+//! After what was added Tab goes to the lines and images of the document on the page in sight, and
+//! [`Command::OtherKind`] goes from one kind to the other. After the last one Tab is [`Answer::Ignored`], and so is Shift+Tab before the first: the focus goes on
 //! to the panel, or to what is before the canvas. The object stays selected, so the panel is about it and its
 //! colours and buttons can be reached. Coming back, from either side, is of the window: the key that brings
 //! the focus to the canvas is not given to the editor, and the app selects nothing by itself. So the focus is
@@ -309,8 +323,8 @@
 //!
 //! # Inside
 //!
-//! `view` is where the pages are; `pieces` their pictures; `state` what is on the pages, with cheap copies for
-//! undo; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
+//! `view` is where the pages are; `tiles` their pictures; `sets` with which changes they are drawn; `state` what
+//! is on the pages, with cheap copies for undo; `existing` what was already there and is changed, and `hand` how it is seen meanwhile; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
 //! `adding`, `images` and `signature` what comes from outside; `looks` and `painting` make the frame; `work` is what
 //! is asked of the background. Until the pointer is released nothing of `state` changes: what is seen
 //! meanwhile is in the action that is going on, and giving it up is forgetting it.
@@ -360,17 +374,22 @@ mod acting;
 mod adding;
 mod commands;
 mod drawing;
+mod existing;
+mod figures;
 mod frame;
+mod hand;
 mod images;
 mod keys;
 mod lines;
 mod looks;
 mod offers;
 mod painting;
-mod pieces;
+mod refusing;
+mod sets;
 mod signature;
 mod state;
 mod styles;
+mod tiles;
 mod told;
 mod view;
 mod words;
@@ -383,13 +402,14 @@ use std::sync::Arc;
 
 use pdfapp_core::{Lang, PageLayers, PageSize, PageText, Stamp};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId, PageKey,
-    Placement, Point, Rect, Size,
+    Content, EditList, Fonts, ImageRef, MAX_CHANGES, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId,
+    PageKey, PictureChange, PieceId, Pieces, Placement, Point, Rect, Size, To,
 };
 
 pub use acting::{Cursor, Pointer};
 pub use adding::Cut;
 pub use commands::{Command, Order};
+pub(crate) use figures::Wish;
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
 pub(crate) use keys::key_groups;
@@ -399,16 +419,16 @@ pub use offers::{
     Choice, ColorChoice, ContextMenu, Control, Entry, Field, Item, Menu, Number, Panel, Property,
     ToolGroup, ToolItem,
 };
-pub use pieces::{Picture, Piece};
 pub use signature::{SignatureSource, Signing, SigningWords};
 pub use styles::{Change, Properties, Shared};
+pub use tiles::{Picture, Tile};
 pub use view::{Fit, Screen, View};
 pub use words::ObjectView;
 
-use images::with_only_used;
 pub(crate) use images::{Image, write_private};
-pub(crate) use pieces::simplified;
+use images::{numbered, with_only_used};
 pub(crate) use styles::Styles;
+pub(crate) use tiles::simplified;
 use work::Asked;
 use work::{Arrival, Loaded, Moment};
 pub(crate) use work::{Lost, Work};
@@ -416,12 +436,16 @@ pub(crate) use work::{Lost, Work};
 use crate::FileId;
 use crate::history::History;
 use crate::words::text;
-use acting::{Action, Early};
+use acting::{Action, Early, EarlyClick};
+use figures::Figures;
+use hand::{Hand, LastLooks};
 use looks::Looks;
-use pieces::Pieces;
+use refusing::{Foreseen, Judged, Small};
+use sets::Sets;
 use state::State;
+use tiles::Tiles;
 use told::Events;
-use writing::Writing;
+use writing::{EarlyWriting, Writing};
 
 /// The fonts of the texts, for the shapes of their letters: see [`Fonts::outline`].
 pub fn fonts() -> &'static Fonts {
@@ -490,7 +514,8 @@ pub enum Event {
     Say(String),
     /// For everybody: a passing message.
     Tell(String),
-    /// Ask for the images, and give them to [`Editor::add_images`].
+    /// Ask for the images, and give them to [`Editor::add_images`] without a point. They can be to add, or
+    /// for [`Command::ReplaceImage`]: the editor knows.
     ChooseImages,
     /// There is no signature yet: show where to make one, and give it to
     /// [`Editor::sign_with`].
@@ -513,6 +538,7 @@ enum Merge {
 struct Known {
     layers: Asked<PageLayers>,
     texts: Asked<Arc<PageText>>,
+    pieces: Asked<Arc<Pieces>>,
     /// The form fields and annotations of the whole document, as if of its first page.
     above: Asked<HashMap<u32, Vec<Rect>>>,
 }
@@ -536,7 +562,10 @@ pub struct Editor {
     view: View,
     /// The app has said how large the window is.
     has_screen: bool,
-    pieces: Pieces,
+    tiles: Tiles,
+    sets: Sets,
+    /// The set with which each page could not be drawn, when it was told.
+    told_undrawn: HashMap<u32, sets::SetId>,
     known: Known,
     is_planned: bool,
     /// The zoom has just changed, and may change again at once.
@@ -565,6 +594,25 @@ pub struct Editor {
     /// Since it was pressed it has been away from the edges of the window.
     has_been_inside: bool,
     writing: Option<Writing>,
+    /// A line of the document to write in as soon as its letters are known.
+    waiting_for_letters: Option<EarlyWriting>,
+    /// What is being changed of the original pages, and what is on its way to its new place.
+    hands: Vec<Hand>,
+    figures: Figures,
+    last_looks: LastLooks,
+    /// Counts the waits for another key: see [`hand::Phase::Restless`].
+    waits: u64,
+    judged: Judged,
+    foreseen: Foreseen,
+    /// The pages beside the canvas, how large they are drawn there, and those drawn with their changes.
+    small_wanted: Vec<u32>,
+    small_pixels: u32,
+    small: HashMap<u32, Small>,
+    is_drawing_small: bool,
+    /// The changes about which the small pictures have waited long enough.
+    small_due: u64,
+    /// Those that are different from the last time the desk asked.
+    small_news: Vec<u32>,
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
@@ -578,11 +626,18 @@ pub struct Editor {
     /// When the person asked to paste. The app looks in the clipboard away from the thread of the
     /// interface, and may bring what it finds later.
     pasting: Option<Moment>,
+    /// The image of the document in the place of which goes the one that the app was asked for.
+    replacing: Option<(PieceId, Moment)>,
+    /// The last selected of what was added, and of what is in the document.
+    last_object: Option<ObjectId>,
+    last_piece: Option<PieceId>,
     /// A cut of a part of the text that waits for the end of what is being composed.
     cutting: Option<Cut>,
     /// The highlights that will follow the words of their page when they come.
     waiting_for_words: Vec<Early>,
-    /// Counts them.
+    /// A click on a page whose pieces were not known yet.
+    waiting_for_pieces: Option<EarlyClick>,
+    /// Counts the early highlights.
     early: u64,
     signature: Option<Clip>,
 
@@ -599,6 +654,9 @@ pub struct Editor {
     events: Events,
     is_changed: bool,
 }
+
+/// How long after the last change the small pictures are drawn again.
+const SMALL_WAITS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// More steps than anybody goes back.
 const MOST_STEPS: usize = 1000;
@@ -627,7 +685,9 @@ impl Editor {
             edition: 0,
             view: View::new(pages),
             has_screen: false,
-            pieces: Pieces::default(),
+            tiles: Tiles::default(),
+            sets: Sets::default(),
+            told_undrawn: HashMap::new(),
             known: Known::default(),
             is_planned: false,
             is_settling: false,
@@ -648,6 +708,19 @@ impl Editor {
             pointer: None,
             has_been_inside: false,
             writing: None,
+            waiting_for_letters: None,
+            hands: Vec::new(),
+            figures: Figures::default(),
+            last_looks: LastLooks::default(),
+            waits: 0,
+            judged: Judged::default(),
+            foreseen: Foreseen::default(),
+            small_wanted: Vec::new(),
+            small_pixels: 0,
+            small: HashMap::new(),
+            is_drawing_small: false,
+            small_due: 0,
+            small_news: Vec::new(),
             images: Vec::new(),
             loading: 0,
             asked: 0,
@@ -655,8 +728,12 @@ impl Editor {
             early_arrivals: HashMap::new(),
             touches: 0,
             pasting: None,
+            replacing: None,
+            last_object: None,
+            last_piece: None,
             cutting: None,
             waiting_for_words: Vec::new(),
+            waiting_for_pieces: None,
             early: 0,
             signature: None,
             looks: Looks::default(),
@@ -702,14 +779,17 @@ impl Editor {
 
     /// There is something on the pages that there are that no saved file has.
     pub(crate) fn has_new(&self) -> bool {
-        let is_saved = self.state.revision == self.saved;
+        let is_saved = self.is_as_saved();
         (!is_saved && !self.is_empty()) || self.is_writing_something()
     }
 
     /// Nothing has been added to the pages that there are: there is nothing to save.
     pub fn is_empty(&self) -> bool {
-        let is_there = self.state.pages().any(|page| self.is_there(page));
-        !is_there && !self.is_writing_something()
+        let mut edited = self.state.edited_pages();
+        let is_changed = |page: PageKey| !self.good_edits(page).is_empty();
+        let has_edits = edited.any(|page| self.is_there(page) && is_changed(page));
+        let has_added = self.state.pages().any(|page| self.is_there(page));
+        !has_added && !has_edits && !self.is_writing_something()
     }
 
     /// Nothing at all, not even something that undo could bring back.
@@ -746,9 +826,10 @@ impl Editor {
         self.action.is_going_on()
     }
 
-    /// Images are being read, to be added.
+    /// Something is still to be added: images are being read, or a line is not ready yet for what was typed in
+    /// it. A save waits for it.
     pub fn is_loading(&self) -> bool {
-        self.loading > 0
+        self.loading > 0 || self.has_early_text()
     }
 
     /// The document has changed on the disk since it was opened. What was added is still here, and
@@ -819,8 +900,23 @@ impl Editor {
     pub(crate) fn to_save(&self) -> (EditList, Vec<Arc<Image>>) {
         let there = self.state.all().filter(|object| self.is_there(object.page));
         let objects = there.map(|object| (**object).clone()).collect();
-        let (objects, images) = with_only_used(objects, |image| self.image(image).cloned());
-        (EditList::new(objects), images)
+        let (objects, mut images) = with_only_used(objects, |image| self.image(image).cloned());
+        let edited = self.state.edited_pages();
+        let mut changes = Vec::new();
+        for page in edited.filter(|page| self.is_there(*page)) {
+            let edits = self.good_edits(page);
+            changes.extend(edits.values().map(|edited| edited.change.clone()));
+        }
+        for change in &mut changes {
+            if let To::Picture(PictureChange {
+                image: Some(image), ..
+            }) = &mut change.to
+                && let Some(found) = self.image(*image)
+            {
+                *image = numbered(&mut images, found);
+            }
+        }
+        (EditList::new(objects).with_changes(changes), images)
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -844,7 +940,7 @@ impl Editor {
         if !self.is_outdated {
             self.is_outdated = true;
             self.is_held = false;
-            self.pieces.want(Vec::new());
+            self.tiles.want(Vec::new());
             self.changed();
         }
     }
@@ -914,14 +1010,26 @@ impl Editor {
         self.stamp = stamp;
         self.is_outdated = false;
         self.is_held = false;
-        self.pieces.clear();
+        self.tiles.clear();
+        self.sets.clear();
+        self.told_undrawn.clear();
         self.known.layers.give_up(|_| true);
         self.known.texts.give_up(|_| true);
+        self.known.pieces.give_up(|_| true);
+        self.waiting_for_pieces = None;
+        self.hands.clear();
+        self.figures.clear();
+        self.last_piece = None;
+        self.judged = Judged::default();
+        self.foreseen = Foreseen::default();
+        self.small.clear();
+        self.is_drawing_small = false;
         self.waiting_for_words.clear();
         self.known = Known::default();
         self.looks.forget_covered();
         self.leave_lost_page();
         self.tell_lost();
+        self.forget_unfit_edits();
         self.plan_again();
         self.changed();
     }
@@ -1087,9 +1195,10 @@ impl Editor {
 
     // ------------------------------------------------------------------------------ the objects
 
-    /// The numbers of the objects selected, all on one page.
+    /// The numbers of what is selected, all on one page, as in [`Editor::objects`]: some objects, or one
+    /// line or image of the document.
     pub fn selected(&self) -> &[ObjectId] {
-        &self.state.selected
+        self.state.selected_numbers()
     }
 
     /// The object as it is now, also in the middle of a drag.
@@ -1105,7 +1214,9 @@ impl Editor {
     /// The pixels to draw for an image of [`Look::draws`]. It can be smaller than the image: what is
     /// saved is all of it.
     pub fn picture(&self, image: ImageRef) -> Option<Arc<Picture>> {
-        self.image(image).map(|image| image.shown.clone())
+        let of_piece = || self.figures.picture(image).cloned();
+        let shown = self.image(image).map(|image| image.shown.clone());
+        shown.or_else(of_piece)
     }
 
     fn page_size(&self, page: PageKey) -> Size {
@@ -1148,6 +1259,11 @@ impl Editor {
 
     /// After the objects have changed.
     fn look_after(&mut self) {
+        // The pages may have to be drawn with other changes.
+        self.plan_again();
+        self.orders
+            .push_back(Work::SmallLater(self.state.revision, SMALL_WAITS));
+        self.forget_old_small();
         let there: HashSet<ObjectId> = self.state.all().map(|object| object.id).collect();
         self.looks.keep_only(|id| there.contains(&id));
         self.told_covered.retain(|id| there.contains(id));
@@ -1183,13 +1299,38 @@ impl Editor {
     /// Whether these can be added without going over the limits of a list. If not, it says so.
     fn has_room_for(&mut self, new: &[Object]) -> bool {
         let count = self.state.all().count() + new.len();
-        let old = self.state.all().map(|object| object.content.amount());
-        let content: usize = old.chain(new.iter().map(|o| o.content.amount())).sum();
-        let has_room = count <= MAX_OBJECTS && content <= MAX_CONTENT;
+        let content: usize = new.iter().map(|object| object.content.amount()).sum();
+        let content = content + self.amount_without(None);
+        self.is_within_limits(count <= MAX_OBJECTS && content <= MAX_CONTENT)
+    }
+
+    /// The same for a change of what was already there, in the place of the one there may be.
+    fn has_room_for_edit(&mut self, new: &sets::Edited) -> bool {
+        let piece = new.change.piece;
+        let others = self
+            .state
+            .all_edits()
+            .filter(|edited| edited.change.piece != piece);
+        let count = others.count() + 1;
+        let content = new.change.amount() + self.amount_without(Some(piece));
+        self.is_within_limits(count <= MAX_CHANGES && content <= MAX_CONTENT)
+    }
+
+    fn is_within_limits(&mut self, has_room: bool) -> bool {
         if !has_room {
             self.tell(self.text("app.editor.full", &[]));
         }
         has_room
+    }
+
+    /// What all that is added and changed takes of [`MAX_CONTENT`], but for the change of this piece.
+    fn amount_without(&self, piece: Option<PieceId>) -> usize {
+        let objects = self.state.all().map(|object| object.content.amount());
+        let edits = self.state.all_edits();
+        let edits = edits.filter(|edited| Some(edited.change.piece) != piece);
+        objects
+            .chain(edits.map(|edited| edited.change.amount()))
+            .sum()
     }
 
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they
@@ -1235,7 +1376,9 @@ impl Editor {
     }
 
     fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {
-        if (page, &ids) != (self.state.page, &self.state.selected) {
+        let is_other = (page, &ids) != (self.state.page, &self.state.selected);
+        if is_other || self.state.piece().is_some() {
+            self.remember_selected();
             self.state.select(page, ids);
             self.let_go_of_touched();
             self.selections += 1;
@@ -1244,9 +1387,31 @@ impl Editor {
         }
     }
 
-    /// Scrolls to an object if it is out of sight.
+    /// Before something else is: see [`Command::OtherKind`].
+    fn remember_selected(&mut self) {
+        let object = self.state.selected.first().copied();
+        self.last_object = object.or(self.last_object);
+        self.last_piece = self.state.piece().or(self.last_piece);
+    }
+
+    fn select_piece(&mut self, piece: PieceId) {
+        if self.state.piece() != Some(piece) {
+            self.remember_selected();
+            self.state.select_piece(piece);
+            self.let_go_of_touched();
+            self.selections += 1;
+            self.merge = Merge::Never;
+            self.changed();
+        }
+    }
+
+    /// Scrolls to what is selected if it is out of sight.
     fn reveal_selected(&mut self) {
-        if let Some(bounds) = self.state.bounds_of_chosen() {
+        let of_piece = || {
+            self.selected_spot()
+                .and_then(|spot| Rect::around(spot.quad.0))
+        };
+        if let Some(bounds) = self.state.bounds_of_chosen().or_else(of_piece) {
             self.reveal(self.state.page, bounds);
         }
     }

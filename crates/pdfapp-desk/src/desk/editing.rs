@@ -9,11 +9,11 @@ use super::away::cannot_be_read;
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
-use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Work, key_groups};
+use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Wish, Work, key_groups};
 use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
-/// How long after a change of the zoom the sharp pieces are asked for: it may still be changing.
+/// How long after a change of the zoom the sharp tiles are asked for: it may still be changing.
 const SETTLING: std::time::Duration = std::time::Duration::from_millis(60);
 
 impl Desk {
@@ -228,6 +228,12 @@ impl Desk {
         if editor.take_changed() {
             self.changes |= Changes::EDITOR;
         }
+        let file = editor.file();
+        let small = editor.take_small_news();
+        if !small.is_empty() {
+            self.previews.are_different(file, &small);
+            self.changes |= Changes::PREVIEWS;
+        }
         if was_ready != can_save {
             self.changes |= Changes::OPTIONS;
         }
@@ -333,13 +339,13 @@ impl Desk {
         let Some(editor) = &self.editor else { return };
         let number = editor.number();
         match work {
-            Work::Piece(key, query) => self.ask_of_document(
+            Work::Tile(key, changes, query) => self.ask_of_document(
                 query,
                 move |service, input, query| {
-                    let drawn = service.render_area(input, key.area(), query)?;
+                    let drawn = service.render_changed(input, key.area(), &changes, query)?;
                     Ok(drawn.map(|bitmap| crate::editor::simplified(bitmap, key.layer)))
                 },
-                move |editor, answer| editor.piece_done(key, answer),
+                move |editor, answer| editor.tile_done(key, answer),
             ),
             Work::Layers(page, query) => self.ask_of_document(
                 query,
@@ -351,6 +357,50 @@ impl Desk {
                 move |service, input, query| service.text_lines_for(input, page, query),
                 move |editor, answer| editor.text_found(page, answer),
             ),
+            Work::Pieces(page, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.pieces_for(input, page, query),
+                move |editor, answer| editor.pieces_found(page, answer),
+            ),
+            Work::Figure(piece, Wish::Letters, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.letters(input, piece, query),
+                move |editor, answer| editor.letters_found(piece, answer),
+            ),
+            Work::Figure(piece, Wish::Picture(sharp), query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.picture_of(input, piece, sharp.scale(), query),
+                move |editor, answer| editor.picture_found(piece, sharp, answer),
+            ),
+            Work::Foresee(page, set, changes, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.foresee(input, page, &changes, query),
+                move |editor, answer| editor.foreseen_on(page, set, answer),
+            ),
+            Work::SmallLater(revision, time) => {
+                let later = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.small_can_be_drawn(revision));
+                };
+                self.outbox.send_after(time, Box::new(later));
+            }
+            Work::Small(page, pixels, edits) => {
+                let changes = edits.values().map(|edited| edited.change.clone());
+                let changes: Vec<_> = changes.collect();
+                self.ask_of_document(
+                    Query::new(),
+                    move |service, input, _| {
+                        let drawn = service.render_with(input, page, pixels, &changes);
+                        drawn.map(Some)
+                    },
+                    move |editor, answer| editor.small_drawn(page, edits, answer),
+                );
+            }
+            Work::Rested(key, time) => {
+                let rested = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.hand_rested(key));
+                };
+                self.outbox.send_after(time, Box::new(rested));
+            }
             Work::Above => self.ask_of_document(
                 Query::new(),
                 move |service, input, _| service.boxes_above(input).map(Some),

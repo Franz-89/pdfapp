@@ -1240,7 +1240,7 @@ fn a_late_answer_about_the_document_of_before_is_nobodys() {
     let background = bench.background.clone();
     let slow = std::thread::spawn(move || background.run_all());
     let limit = Duration::from_secs(20);
-    has_begun.recv_timeout(limit).expect("a piece is asked for");
+    has_begun.recv_timeout(limit).expect("a tile is asked for");
 
     write_again(&mut bench, &path, 2);
     bench.desk.look_again();

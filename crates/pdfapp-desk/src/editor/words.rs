@@ -3,9 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pdfapp_page::{Content, Object, ObjectId, PageKey, Quad, Rect, ShapeKind};
+use pdfapp_page::{
+    Content, Object, ObjectId, PageKey, Piece, PieceKind, Quad, Rect, ShapeKind, To,
+};
 
 use super::Editor;
+use super::existing::number_of;
 use crate::words::counted;
 
 /// An object as a screen reader needs it.
@@ -30,6 +33,8 @@ pub struct ObjectView {
 enum Name {
     /// With what it says.
     Text(String),
+    /// A line of the document, with what it says.
+    Line(String),
     /// The key of a text.
     Kind(&'static str),
 }
@@ -37,12 +42,39 @@ enum Name {
 /// More of a text than this is not a name.
 const LONGEST: usize = 60;
 
+/// The start of a text, on one line. Only that is looked at: a text can be as long as a book.
+pub(super) fn shortened(text: &str) -> String {
+    let mut words = text.split_whitespace();
+    let mut short = words.next().unwrap_or_default().chars();
+    let mut start: String = short.by_ref().take(LONGEST).collect();
+    let mut count = start.chars().count();
+    let mut is_all = short.next().is_none();
+    for word in words {
+        let room = LONGEST.saturating_sub(count + 1);
+        if !is_all || room == 0 {
+            is_all = false;
+            break;
+        }
+        start.push(' ');
+        let mut letters = word.chars();
+        start.extend(letters.by_ref().take(room));
+        is_all = letters.next().is_none();
+        count = start.chars().count();
+    }
+    if !is_all {
+        start.push('…');
+    }
+    start
+}
+
 impl Editor {
-    /// All that was added, in the order in which it is read: page by page, from above. The focus
-    /// goes through them in the same order.
+    /// All that was added, in the order in which it is read: page by page, from above. Then the lines and
+    /// the images of the document that are on the pages in sight, in the order in which they are painted.
+    /// The focus goes through them in the same order.
     pub fn objects(&self) -> Vec<ObjectView> {
         let covered: HashSet<ObjectId> = self.covered().into_iter().collect();
         let selected: HashSet<ObjectId> = self.state.selected.iter().copied().collect();
+        let writing_in = self.writing.as_ref().and_then(|writing| writing.line());
         let mut views: Vec<ObjectView> = Vec::new();
         // To tell apart those that would have the same name.
         let mut names: Vec<Name> = Vec::new();
@@ -55,7 +87,30 @@ impl Editor {
                 ..self.view_of(&object, covered.contains(&id))
             });
         }
-        if let Some(writing) = &self.writing {
+        for page in self.view.visible().map(PageKey) {
+            for piece in self.pieces_to_reach(page) {
+                let writing = self.writing.as_ref();
+                let writing = writing.filter(|writing| writing.line() == Some(piece.id));
+                let quad = match writing {
+                    Some(writing) => Some(writing.object.placement.corners()),
+                    None => self.spot_now(piece).map(|spot| spot.quad),
+                };
+                let Some(quad) = quad else { continue };
+                let to_window = self.view.to_window(page);
+                let place = Rect::around(quad.0.map(|corner| to_window.apply(corner)));
+                names.push(self.name_of(piece));
+                views.push(ObjectView {
+                    id: number_of(piece.id),
+                    page,
+                    name: String::new(),
+                    place: place.unwrap_or_default(),
+                    is_selected: self.state.piece() == Some(piece.id),
+                    is_writing: writing_in == Some(piece.id),
+                    is_covered: false,
+                });
+            }
+        }
+        if let Some(writing) = self.writing.as_ref().filter(|_| writing_in.is_none()) {
             let object = Object {
                 content: Content::Text(writing.typing.text_box().clone()),
                 ..writing.object.clone()
@@ -126,27 +181,7 @@ impl Editor {
     fn name(&self, object: &Object) -> Name {
         Name::Kind(match &object.content {
             Content::Text(text) => {
-                // Only the start is looked at: a text can be as long as a book.
-                let mut words = text.text.split_whitespace();
-                let mut short = words.next().unwrap_or_default().chars();
-                let mut start: String = short.by_ref().take(LONGEST).collect();
-                let mut count = start.chars().count();
-                let mut is_all = short.next().is_none();
-                for word in words {
-                    let room = LONGEST.saturating_sub(count + 1);
-                    if !is_all || room == 0 {
-                        is_all = false;
-                        break;
-                    }
-                    start.push(' ');
-                    let mut letters = word.chars();
-                    start.extend(letters.by_ref().take(room));
-                    is_all = letters.next().is_none();
-                    count = start.chars().count();
-                }
-                if !is_all {
-                    start.push('…');
-                }
+                let start = shortened(&text.text);
                 if !start.is_empty() {
                     return Name::Text(start);
                 }
@@ -174,6 +209,10 @@ impl Editor {
             (Name::Text(words), Some(number)) => {
                 self.text("app.editor.object.text-numbered", &[words, number])
             }
+            (Name::Line(words), None) => self.text("app.editor.piece.line", &[words]),
+            (Name::Line(words), Some(number)) => {
+                self.text("app.editor.piece.line-numbered", &[words, number])
+            }
             (Name::Kind(key), None) => self.text(key, &[]),
             (Name::Kind(key), Some(number)) => self.text(
                 "app.editor.object.numbered",
@@ -187,7 +226,7 @@ impl Editor {
     /// What it is, without what it says.
     pub(super) fn kind(&self, object: &Object) -> String {
         match self.name(object) {
-            Name::Text(_) => self.text("app.editor.tool.text", &[]),
+            Name::Text(_) | Name::Line(_) => self.text("app.editor.tool.text", &[]),
             Name::Kind(key) => self.text(key, &[]),
         }
     }
@@ -202,8 +241,35 @@ impl Editor {
         self.name_in_words(&name, number, object.page)
     }
 
+    /// With what it says now, also while it is written.
+    fn name_of(&self, piece: &Piece) -> Name {
+        match (&piece.kind, self.to_now(piece)) {
+            (PieceKind::Line(line), to) => {
+                let new = match &to {
+                    Some(To::Line(change)) => change.text.as_ref(),
+                    _ => None,
+                };
+                Name::Line(shortened(new.unwrap_or(&line.text)))
+            }
+            (PieceKind::Picture(_), _) => Name::Kind("app.editor.piece.picture"),
+        }
+    }
+
+    /// As in [`Editor::objects`].
+    pub(super) fn name_of_piece(&self, piece: &Piece) -> String {
+        let name = self.name_of(piece);
+        let mut same = self.pieces_to_reach(piece.id.page);
+        same.retain(|other| self.name_of(other) == name);
+        let place = same.iter().position(|other| other.id == piece.id);
+        let number = place.filter(|_| same.len() > 1).map(|place| place + 1);
+        self.name_in_words(&name, number, piece.id.page)
+    }
+
     /// The only one selected, or how many they are.
     pub(super) fn name_of_selected(&self) -> String {
+        if let Some(piece) = self.state.piece().and_then(|piece| self.piece(piece)) {
+            return self.name_of_piece(piece);
+        }
         match self.state.only() {
             Some(only) => self.name_on_page(only),
             None => counted(self.lang, "app.editor.objects", self.state.selected.len()),
@@ -211,7 +277,7 @@ impl Editor {
     }
 
     pub(super) fn say_selected(&mut self) {
-        if !self.state.selected.is_empty() {
+        if self.state.has_selection() {
             let words = self.name_of_selected();
             self.say(self.text("app.editor.said.selected", &[&words]));
         }
@@ -227,12 +293,18 @@ impl Editor {
 
     /// Where what is selected is now, and how large, for who cannot see it.
     pub(super) fn say_place(&mut self) {
-        let Some(bounds) = self.state.bounds_of_chosen() else {
+        let of_piece = self.selected_spot();
+        let around_piece = of_piece.as_ref().and_then(|spot| Rect::around(spot.quad.0));
+        let Some(bounds) = self.state.bounds_of_chosen().or(around_piece) else {
             return;
         };
         let millimeters = |points: f64| format!("{:.0}", points * 25.4 / 72.0 + 0.0);
         let size = bounds.size();
-        let turned = self.state.only().map_or(0.0, |only| only.placement.angle);
+        let placement = match &of_piece {
+            Some(spot) => Some(spot.placement),
+            None => self.state.only().map(|only| only.placement),
+        };
+        let turned = placement.map_or(0.0, |placement| placement.angle);
         let mut words = self.text(
             "app.editor.said.place",
             &[

@@ -1,7 +1,11 @@
 //! Fonts, colours and widths: those of what is selected, or of what is made next.
 
-use pdfapp_page::{Align, Color, Content, Family, Object, ShapeKind, Signature, Stroke, TextBox};
+use pdfapp_page::{
+    Action, Align, Color, Content, Family, LineChange, LineLook, Object, PieceId, ShapeKind,
+    Signature, Stroke, TextBox, To,
+};
 
+use super::writing::Writing;
 use super::{Editor, Merge, Property, Tool};
 
 /// A property of what is selected.
@@ -120,7 +124,7 @@ impl Change {
     }
 
     /// The same for changes of the same property.
-    fn kind(&self) -> u8 {
+    pub(super) fn kind(&self) -> u8 {
         match self {
             Change::Font(_) => 0,
             Change::Bold(_) => 1,
@@ -397,8 +401,18 @@ impl Editor {
     pub fn properties(&self) -> Properties {
         let mut found = Properties::default();
         if let Some(writing) = &self.writing {
+            if let Some(line) = writing.line() {
+                let look = writing.typing.line_look();
+                self.add_line(&mut found, line, look.unwrap_or_default());
+                return found;
+            }
             found.opacity.add(writing.object.opacity);
             found.add_text(writing.typing.text_box());
+        } else if let Some(piece) = self.state.piece() {
+            let to = self.piece(piece).and_then(|piece| self.to_now(piece));
+            if let Some(To::Line(LineChange { scale, color, .. })) = to {
+                self.add_line(&mut found, piece, LineLook { scale, color });
+            }
         } else if !self.state.selected.is_empty() {
             for object in self.state.chosen() {
                 found.add(&object);
@@ -407,6 +421,22 @@ impl Editor {
             found.add(&sample);
         }
         found
+    }
+
+    /// Only what can be changed of a line of the document.
+    fn add_line(&self, found: &mut Properties, id: PieceId, look: LineLook) {
+        let Some(piece) = self.piece(id) else { return };
+        let Some(line) = piece.line() else { return };
+        if piece.may(Action::Restyle) {
+            found.text_size.add(line.size * look.scale);
+        }
+        if piece.may(Action::Recolor) {
+            found.color = match look.color.or(line.color) {
+                Some(color) => Shared::Same(color),
+                // Several, or one that cannot be said.
+                None => Shared::Mixed,
+            };
+        }
     }
 
     /// Changes a property of what is selected or being written, or of what the tool makes. What is
@@ -418,6 +448,12 @@ impl Editor {
         let Some(change) = change.within_limits() else {
             return;
         };
+        if let Some(line) = self.writing.as_ref().and_then(Writing::line) {
+            return self.restyle_line(line, change);
+        }
+        if let Some(piece) = self.state.piece().filter(|_| self.writing.is_none()) {
+            return self.restyle_piece(piece, change);
+        }
         if self.writing.is_some() {
             self.confirm();
             if let Change::Opacity(opacity) = change {

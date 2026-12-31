@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, move_objects, resize_objects,
+    Action, Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, To, move_objects,
+    resize_objects,
 };
 
 use super::acting::owned;
+use super::existing::{number_of, piece_with};
 use super::keys::{Answer, Focus, Key, Meaning, Modifiers, meaning};
 use super::{Editor, Event, Fit, Merge, Tool, fonts, is_text};
 use crate::history::History;
@@ -57,6 +59,11 @@ pub enum Command {
     /// Puts what is on pages that the document no longer has on its last page: see
     /// [`Editor::lost_text`].
     BringBack,
+    /// From what was added to the lines and images of the document, and back, for who uses the keyboard.
+    OtherKind,
+    /// Asks the app for an image, with [`Event::ChooseImages`], to put it in the place of the image of
+    /// the document that is selected.
+    ReplaceImage,
     /// To this zoom, 1 being 100%.
     Zoom(f64),
     /// Asks the app for a signature in the place of the one there is, with
@@ -82,6 +89,7 @@ impl Editor {
     /// Whether a command would do something now, to enable its button.
     pub fn can(&self, command: Command) -> bool {
         let selects = !self.state.selected.is_empty() && self.writing.is_none();
+        let selects_piece = self.state.piece().is_some() && self.writing.is_none();
         match command {
             Command::Undo => self.undo_key().is_some(),
             Command::Redo => self.redo_key().is_some(),
@@ -101,8 +109,16 @@ impl Editor {
                 self.action.is_going_on()
                     || self.writing.is_some()
                     || selects
+                    || selects_piece
                     || self.tool != Tool::Select
             }
+            Command::Delete if selects_piece => self.may(Action::Delete),
+            Command::Nudge(..) if selects_piece => self.may(Action::Move),
+            Command::Grow(..) if selects_piece => {
+                self.may(Action::Resize) || self.may(Action::Restyle)
+            }
+            Command::Turn(_) if selects_piece => self.may(Action::Turn),
+            Command::ReplaceImage => selects_piece && self.may(Action::Replace),
             Command::Cut | Command::Copy | Command::Delete => match &self.writing {
                 Some(writing) => !writing.typing.selection().is_empty(),
                 None => selects,
@@ -111,7 +127,12 @@ impl Editor {
             Command::Duplicate | Command::Nudge(..) | Command::Grow(..) | Command::Turn(_) => {
                 selects
             }
-            Command::Next | Command::Previous => !self.is_empty(),
+            Command::Next | Command::Previous => !self.order_of_focus().is_empty(),
+            Command::OtherKind => self.writing.is_none() && self.has_other_kind(),
+            Command::EditText if selects_piece => {
+                let piece = self.state.piece();
+                piece.is_some_and(|piece| self.can_write_in(piece))
+            }
             Command::EditText => selects && self.state.only().is_some_and(|only| is_text(only)),
             Command::Bold | Command::Italic => !self.properties().bold.is_absent(),
             Command::Insert => !matches!(self.tool, Tool::Select | Tool::Image | Tool::Ink),
@@ -124,6 +145,9 @@ impl Editor {
     /// Does it, if it can be done now.
     pub fn run(&mut self, command: Command) -> Answer {
         self.touched();
+        if let Some(answer) = self.keep_command(command) {
+            return answer;
+        }
         if command == Command::Paste {
             self.pasting = Some(self.moment());
         }
@@ -139,7 +163,10 @@ impl Editor {
                 }
             }
             _ if self.does(command) => Answer::Done,
-            _ => Answer::Ignored,
+            _ => {
+                self.tell_refused_command(command);
+                Answer::Ignored
+            }
         }
     }
 
@@ -184,11 +211,25 @@ impl Editor {
             Command::Delete => self.delete(),
             Command::Duplicate => self.duplicate(),
             Command::Arrange(order) => self.arrange(order),
-            Command::Nudge(x, y) => self.nudge(Point::new(x, y)),
-            Command::Grow(x, y) => self.grow(x, y),
-            Command::Turn(degrees) => self.turn(degrees),
+            Command::Nudge(x, y) => match self.state.piece() {
+                Some(piece) => self.nudge_piece(piece, Point::new(x, y)),
+                None => self.nudge(Point::new(x, y)),
+            },
+            Command::Grow(x, y) => match self.state.piece() {
+                Some(piece) => self.grow_piece(piece, x, y),
+                None => self.grow(x, y),
+            },
+            Command::Turn(degrees) => match self.state.piece() {
+                Some(piece) => self.turn_piece(piece, degrees),
+                None => self.turn(degrees),
+            },
+            Command::ReplaceImage => self.ask_to_replace(),
+            Command::OtherKind => self.go_to_other_kind(),
             Command::EditText => {
-                if let Some(id) = self.state.selected.first().copied() {
+                if let Some(piece) = self.state.piece() {
+                    self.press_piece(piece);
+                    self.write_in_line(piece, None);
+                } else if let Some(id) = self.state.selected.first().copied() {
                     self.write_in(id, None);
                 }
             }
@@ -248,9 +289,9 @@ impl Editor {
     }
 
     fn has_keys(&self) -> Focus {
-        if self.writing.is_some() {
+        if self.is_writing() {
             Focus::Text
-        } else if self.state.selected.is_empty() {
+        } else if !self.state.has_selection() {
             Focus::Pages
         } else {
             Focus::Objects
@@ -298,14 +339,14 @@ impl Editor {
         let inside = writing.filter(|writing| writing.is_new || writing.typing.can_undo());
         inside
             .map(|_| "app.editor.did.write")
-            .or_else(|| self.history.undo_name())
+            .or_else(|| self.history.name_after(true, self.steps(true)))
     }
 
     pub(crate) fn redo_key(&self) -> Option<&'static str> {
         match &self.writing {
             Some(writing) => writing.typing.can_redo().then_some("app.editor.did.write"),
             None if self.has_dropped() => Some("app.editor.did.write"),
-            None => self.history.redo_name(),
+            None => self.history.name_after(false, self.steps(false)),
         }
     }
 
@@ -358,25 +399,31 @@ impl Editor {
         said: &'static str,
     ) -> bool {
         let is_undo = said == "app.editor.said.undone";
-        let name = if is_undo {
-            self.history.undo_name()
-        } else {
-            self.history.redo_name()
-        };
-        let Some(state) = step(&mut self.history, self.state.clone()) else {
+        let steps = self.steps(is_undo);
+        let name = self.history.name_after(is_undo, steps);
+        let mut state = self.state.clone();
+        for _ in 0..steps {
+            let Some(next) = step(&mut self.history, state.clone()) else {
+                break;
+            };
+            state = next;
+        }
+        if steps == 0 {
             return false;
-        };
+        }
         let lost = self.lost();
         let before = std::mem::replace(&mut self.state, state);
         self.merge = Merge::Never;
         self.leave_lost_page();
         self.let_go_of_touched();
         self.look_after();
+        self.forget_unfit_edits();
         // It is not news: only what is hidden from now on is.
         self.told_covered = self.covered().into_iter().collect();
         if self.lost() > lost {
             self.tell_lost();
         }
+        self.tell_refused();
         // Where it acts, whatever is selected.
         if let Some((page, place)) = self.state.difference(&before)
             && self.is_there(page)
@@ -401,7 +448,7 @@ impl Editor {
             self.choose_tool(Tool::Select);
             return true;
         }
-        let was_selected = !self.state.selected.is_empty();
+        let was_selected = self.state.has_selection();
         self.deselect();
         was_selected
     }
@@ -429,6 +476,15 @@ impl Editor {
     /// Selects one object, as a screen reader does. Returns false when it is not there.
     pub fn focus(&mut self, id: ObjectId) -> bool {
         self.finish_writing();
+        if let Some(piece) = piece_with(id) {
+            if self.piece(piece).is_none() {
+                return false;
+            }
+            self.tool = Tool::Select;
+            self.select_piece(piece);
+            self.reveal_selected();
+            return true;
+        }
         let Some(object) = self.state.find(id) else {
             return false;
         };
@@ -439,13 +495,23 @@ impl Editor {
         true
     }
 
+    /// What was added, and then what is in the document on the page of what is selected, or in sight.
+    fn order_of_focus(&self) -> Vec<ObjectId> {
+        let selected = self.state.piece().map(|piece| piece.page);
+        let page = selected.unwrap_or_else(|| self.view.current_page());
+        let pieces = self.pieces_to_reach(page).into_iter();
+        let mut order = self.reading_order();
+        order.extend(pieces.map(|piece| number_of(piece.id)));
+        order
+    }
+
     /// Returns false after the last one: the focus goes on in the window. What is selected stays so,
     /// for the panel to be about it, and is still there when the focus comes back.
     fn focus_next(&mut self, by: isize) -> bool {
         self.finish_writing();
-        let order = self.reading_order();
+        let order = self.order_of_focus();
         let place = |id: &ObjectId| order.iter().position(|other| other == id);
-        let selected = &self.state.selected;
+        let selected = self.state.selected_numbers();
         let now = if by > 0 {
             selected.iter().filter_map(place).max()
         } else {
@@ -458,7 +524,8 @@ impl Editor {
                 let page = self.view.current_page();
                 let is_after = |id: &ObjectId| {
                     let object = self.state.find(*id);
-                    object.is_some_and(|object| object.page >= page)
+                    // Those of the document come after all that was added.
+                    object.is_none_or(|object| object.page >= page)
                 };
                 order.iter().position(is_after)
             }
@@ -481,6 +548,12 @@ impl Editor {
             return self.delete_to(pdfapp_page::Motion::Left);
         }
         let words = self.name_of_selected();
+        if let Some(piece) = self.state.piece() {
+            if self.change_piece(piece, "app.editor.did.delete", Merge::Never, To::Gone) {
+                self.say(self.text("app.editor.said.deleted", &[&words]));
+            }
+            return;
+        }
         let (page, ids) = (self.state.page, self.state.selected.clone());
         self.commit("app.editor.did.delete", Merge::Never, |state| {
             state.remove(page, &ids);

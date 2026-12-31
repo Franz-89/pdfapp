@@ -9,7 +9,7 @@ use pdfapp_core::{
     JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
-use pdfapp_page::FontId;
+use pdfapp_page::{Change, FontId, Letters, PieceId, Pieces, Warning};
 
 use crate::photos::{PhotoConverter, readable};
 use crate::private::{PrivateFolder, remove_abandoned};
@@ -46,6 +46,94 @@ pub trait Service: Send + Sync + 'static {
 
     /// Where the lines of text of a page, from 0, are.
     fn text_lines(&self, _file: &InputFile, _page: u32) -> Result<PageText, PdfError> {
+        Err(no_editor())
+    }
+
+    /// The lines of text and the images that are on a page, from 0, and that a person can change.
+    fn pieces(&self, _file: &InputFile, _page: u32) -> Result<Pieces, PdfError> {
+        Ok(Pieces {
+            pieces: Vec::new(),
+            is_complete: true,
+        })
+    }
+
+    /// Like [`pieces`](Self::pieces), but `None` when the request was given up.
+    fn pieces_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<Pieces>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.pieces(file, page).map(Some)
+    }
+
+    /// How a line of the original page is written, and what can be written in it. `None` when it was given
+    /// up.
+    fn letters(
+        &self,
+        _file: &InputFile,
+        _piece: PieceId,
+        _query: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        Err(no_editor())
+    }
+
+    /// One piece of the original page alone, on a transparent ground, with `scale` pixels in a point: the
+    /// part of the page that [`Piece::drawn_place`] says. `None` when it was given up.
+    ///
+    /// [`Piece::drawn_place`]: pdfapp_page::Piece::drawn_place
+    fn picture_of(
+        &self,
+        _file: &InputFile,
+        _piece: PieceId,
+        _scale: f64,
+        _query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        Err(no_editor())
+    }
+
+    /// Like [`render`](Self::render), with some of the pieces of the page changed: for the small pictures
+    /// beside the editor.
+    fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &[Change],
+    ) -> Result<Bitmap, PdfError> {
+        if changes.is_empty() {
+            return self.render(file, page, max_px);
+        }
+        Err(no_editor())
+    }
+
+    /// What will not come out as one expects of these changes of a page. `None` when it was given up.
+    fn foresee(
+        &self,
+        _file: &InputFile,
+        _page: u32,
+        _changes: &[Change],
+        _query: &Query,
+    ) -> Result<Option<Vec<Warning>>, PdfError> {
+        Ok(Some(Vec::new()))
+    }
+
+    /// Like [`render_area`](Self::render_area), with some of the pieces of the page changed, by the same
+    /// code that saves them. Asked for the content of the page, and for what is over it: a link goes with
+    /// its line.
+    fn render_changed(
+        &self,
+        file: &InputFile,
+        area: Area,
+        changes: &[Change],
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if changes.is_empty() {
+            return self.render_area(file, area, query);
+        }
         Err(no_editor())
     }
 

@@ -5,13 +5,15 @@ use std::sync::Arc;
 use pdfapp_core::Layer;
 use pdfapp_page::{
     Content, Handle, Object, PageKey, Placement, Point, Quad, Rect, Signature, Size, handles,
-    handles_around, move_objects,
+    handles_around, move_objects, piece_handles,
 };
 
 use super::acting::{Action, UNBORN};
 use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
 use super::looks::Placed;
-use super::pieces::Sheet;
+use super::sets::SetId;
+use super::tiles::Sheet;
+use super::work::changes;
 use super::writing::Writing;
 use super::{Editor, Tool, fonts};
 
@@ -67,11 +69,25 @@ impl Editor {
         let place = self.view.place(page);
         let sheet = self.sheet(page);
         let part = self.part_in_sight(page, 0.0);
-        let pieces = |layer| self.pieces.show(sheet, layer, part, place).into_iter();
-        let mut marks: Vec<Mark> = pieces(Layer::Page).map(Mark::Piece).collect();
+        let tiles = |layer| {
+            let set = if changes(layer) {
+                self.sets.shown(page.0)
+            } else {
+                SetId::ORIGINAL
+            };
+            let drawn = (sheet, layer, set);
+            // Only a part that has just come into the window may have to be taken from elsewhere.
+            let alike = if changes(layer) && !self.tiles.has_all(drawn, part) {
+                self.sets.alike(page.0, set)
+            } else {
+                Vec::new()
+            };
+            self.tiles.show(drawn, &alike, part, place).into_iter()
+        };
+        let mut marks: Vec<Mark> = tiles(Layer::Page).map(Mark::Tile).collect();
         let state = if !marks.is_empty() {
             SheetState::Drawn
-        } else if self.pieces.has_failed(page.0) {
+        } else if self.tiles.has_failed(page.0) {
             SheetState::Failed
         } else {
             SheetState::Waiting
@@ -81,9 +97,18 @@ impl Editor {
             pixel: 1.0 / (self.view.scale() * screen.pixels),
             window: Some(Rect::new(0.0, 0.0, screen.width, screen.height)),
         };
+        self.add_hands(page, &mut marks);
+        if let Some(writing) = &self.writing
+            && let Some(line) = writing.line()
+            && line.page == page
+        {
+            // Until the text is another one its letters are those of the page.
+            let is_painted = !self.is_seen_in_page(line) && self.is_out_of_page(line);
+            self.add_writing(writing, is_painted, seen, &mut marks);
+        }
         self.add_objects(page, seen, &mut marks);
-        marks.extend(pieces(Layer::Multiply).map(Mark::Multiply));
-        marks.extend(pieces(Layer::Above).map(Mark::Piece));
+        marks.extend(tiles(Layer::Multiply).map(Mark::Multiply));
+        marks.extend(tiles(Layer::Above).map(Mark::Tile));
         PageFrame {
             page,
             place,
@@ -123,7 +148,7 @@ impl Editor {
         for object in self.state.on(page) {
             match writing {
                 Some(writing) if writing.object.id == object.id => {
-                    self.add_writing(writing, seen, marks);
+                    self.add_writing(writing, true, seen, marks);
                 }
                 _ => {
                     let Placed { look, by } = self.placed(object, seen.pixel);
@@ -136,7 +161,7 @@ impl Editor {
             }
         }
         if let Some(writing) = writing.filter(|writing| writing.is_new) {
-            self.add_writing(writing, seen, marks);
+            self.add_writing(writing, true, seen, marks);
         }
         if let Action::Create {
             page: on,
@@ -195,7 +220,7 @@ impl Editor {
         }
     }
 
-    fn add_writing(&self, writing: &Writing, seen: Seen, marks: &mut Vec<Mark>) {
+    fn add_writing(&self, writing: &Writing, has_letters: bool, seen: Seen, marks: &mut Vec<Mark>) {
         let typing = &writing.typing;
         let object = &writing.object;
         let quads = |range| {
@@ -221,7 +246,12 @@ impl Editor {
                     && window.top <= place.bottom
             })
         };
-        let lines = writing.lines().into_iter().filter(is_seen);
+        let lines = if has_letters {
+            writing.lines()
+        } else {
+            Vec::new()
+        };
+        let lines = lines.into_iter().filter(is_seen);
         marks.extend(lines.map(|Placed { look, by }| Mark::Object {
             id: object.id,
             look,
@@ -248,6 +278,14 @@ impl Editor {
                 at: stand_in.at,
                 width: stand_in.width,
             }));
+        }
+        // A row of dots under the letters that another font lends.
+        let dots = typing.substituted(fonts()).into_iter().flat_map(quads);
+        let dots: Vec<_> = dots
+            .flat_map(|Quad([_, _, right, left])| dotted(left, right))
+            .collect();
+        if has_letters && !dots.is_empty() {
+            marks.push(Mark::Underline(dots));
         }
         if let Some(marked) = typing.marked() {
             let lines = quads(marked).map(|Quad([_, _, right, left])| (left, right));
@@ -278,6 +316,13 @@ impl Editor {
                     to: to_window.apply(guide.to),
                 }));
             }
+            Action::Piece(held) => {
+                let to_window = self.view.to_window(held.piece.page);
+                over.extend(held.guides.iter().map(|guide| Over::Guide {
+                    from: to_window.apply(guide.from),
+                    to: to_window.apply(guide.to),
+                }));
+            }
             Action::Sweep { page, from, to, .. } => over.extend(self.swept(*page, *from, *to)),
             Action::Create {
                 page,
@@ -301,17 +346,25 @@ impl Editor {
     fn outline(&self, object: &Object) -> Quad {
         let to_window = self.view.to_window(object.page);
         let out = out_of_box(object) + OUTLINE / self.view.scale();
-        let placement = Placement {
-            size: Size::new(
-                object.placement.size.width + 2.0 * out,
-                object.placement.size.height + 2.0 * out,
-            ),
-            ..object.placement
-        };
+        let placement = grown(&object.placement, out);
         Quad(placement.corners().0.map(|corner| to_window.apply(corner)))
     }
 
     fn add_selection(&self, over: &mut Vec<Over>) {
+        if let Some(spot) = self.selected_spot() {
+            let to_window = self.view.to_window(spot.id.page);
+            let out = OUTLINE / self.view.scale();
+            let around = grown(&spot.placement, out).corners();
+            over.push(Over::Outline(Quad(around.0.map(|p| to_window.apply(p)))));
+            // While it is dragged the handles are in the way.
+            if matches!(self.action, Action::None | Action::Press { .. }) {
+                let shown = piece_handles(&spot, HANDLE / self.view.scale()).into_iter();
+                over.extend(shown.map(|(handle, at)| Over::Handle {
+                    handle,
+                    at: to_window.apply(at),
+                }));
+            }
+        }
         if self.state.selected.is_empty() {
             return;
         }
@@ -343,6 +396,29 @@ impl Editor {
             handle,
             at: to_window.apply(at),
         }));
+    }
+}
+
+/// A line in short pieces, in units of the window.
+fn dotted(from: Point, to: Point) -> Vec<(Point, Point)> {
+    const DOT: f64 = 2.0;
+    const MOST: f64 = 1000.0;
+    let along = to - from;
+    let count = (along.length() / (2.0 * DOT)).ceil().clamp(1.0, MOST);
+    let step = along * (1.0 / count);
+    let dots = (0..count as u32).map(|i| {
+        let start = from + step * f64::from(i);
+        (start, start + step * 0.5)
+    });
+    dots.collect()
+}
+
+/// Larger by so much on every side.
+fn grown(placement: &Placement, by: f64) -> Placement {
+    let Size { width, height } = placement.size;
+    Placement {
+        size: Size::new(width + 2.0 * by, height + 2.0 * by),
+        ..*placement
     }
 }
 

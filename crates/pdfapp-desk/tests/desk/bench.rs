@@ -16,6 +16,9 @@ use pdfapp_desk::{
     AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
     RunningJob, Service,
 };
+use pdfapp_page::{
+    Change, Color, Letter, Letters, Matrix, Piece, PieceId, Pieces, Rect, Style, Warning, Written,
+};
 use tempfile::TempDir;
 
 use crate::photos::FakePhotos;
@@ -44,7 +47,7 @@ pub struct Says {
     pub inspected: usize,
     /// The names and the pages drawn.
     pub drawn: Vec<(String, u32)>,
-    /// The pieces of pages drawn for the editor, and those given up before.
+    /// The tiles of pages drawn for the editor, and those given up before.
     pub areas: Vec<Area>,
     pub given_up: usize,
     /// The pages that cannot be drawn.
@@ -52,10 +55,39 @@ pub struct Says {
     pub layers: HashMap<u32, PageLayers>,
     pub texts: HashMap<u32, PageText>,
     pub boxes: Vec<PageBoxes>,
+    /// What was already on each page. See [`color_of`].
+    pub pieces: HashMap<u32, Vec<Piece>>,
+    pub pieces_asked: Vec<u32>,
+    /// The tiles drawn with some changes.
+    pub changed_areas: Vec<(Area, Vec<Change>)>,
+    /// Pieces drawn alone, and how sharp.
+    pub alone: Vec<(PieceId, f64)>,
+    pub letters_asked: Vec<PieceId>,
+    /// The same with those that were given up or lost.
+    pub letters_begun: usize,
+    /// The engine is wrong about the letters of a line: they are these.
+    pub letters_say: Option<String>,
+    /// Nothing can be drawn alone.
+    pub loses_alone: bool,
+    /// What is foreseen of the changes of these pieces, and how many times it was asked.
+    pub warnings: Vec<Warning>,
+    pub foreseen: usize,
+    /// The same as the engine gives them, whatever is changed.
+    pub warnings_as_they_are: Vec<Warning>,
+    /// The small pictures drawn with changes: the page, the size and how many changes.
+    pub small: Vec<(u32, u32, usize)>,
+    /// The fonts of the document have no outlines.
+    pub has_no_outlines: bool,
+    /// Pages cannot be drawn with changes, for this reason.
+    pub refuses_changes: Option<ErrorCode>,
+    /// The engine never makes a page with one of these changes.
+    pub refuses: Option<fn(&Change) -> bool>,
+    /// The tiles asked for with some changes, also when they were refused.
+    pub changed_begun: usize,
     /// So many of the next questions about layers, text and boxes are lost, as when the worker
     /// dies.
     pub loses: usize,
-    /// The next pieces of this page, so many, make the worker die.
+    /// The next tiles of this page, so many, make the worker die.
     pub kills: Option<(u32, usize)>,
     /// The pages whose layers were asked for.
     pub layers_asked: Vec<u32>,
@@ -68,7 +100,7 @@ pub struct Says {
     pub tries: usize,
     /// What happens to the file while the next small picture is drawn.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
-    /// The next piece of a page says here that it has begun, and waits. When it can go on, the file
+    /// The next tile of a page says here that it has begun, and waits. When it can go on, the file
     /// is another one.
     pub waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// The next image to be read says here that it has begun, and waits.
@@ -165,6 +197,81 @@ impl FakeService {
     }
 }
 
+/// A line of a font where every letter is a square as wide as 8 points, and has nothing between them.
+pub fn letters_of(words: &str, has_outlines: bool) -> Letters {
+    const SIZE: f64 = 16.0;
+    let mut known: Vec<char> = Vec::new();
+    known.extend(words.chars().chain("abcdefghi 0123456789".chars()));
+    known.sort_unstable();
+    known.dedup();
+    let square =
+        pdfapp_page::Path::polygon(pdfapp_page::Quad::from(Rect::new(0.0, -0.5, 0.5, 0.0)).0);
+    let letters = known.iter().map(|&c| Letter {
+        text: c.to_string(),
+        outline: has_outlines.then(|| {
+            if c == ' ' {
+                Default::default()
+            } else {
+                square.clone()
+            }
+        }),
+        width: 0.5,
+    });
+    let style = Style {
+        letters: letters.collect(),
+        shape: Matrix::IDENTITY.after(SIZE, SIZE, Default::default()),
+        spacing: 0.0,
+        color: Color::BLACK,
+        similar: Default::default(),
+    };
+    let line = words.chars().enumerate().map(|(i, c)| Written {
+        style: 0,
+        letter: known.binary_search(&c).unwrap() as u32,
+        at: pdfapp_page::Point::new(8.0 * i as f64, 0.0),
+    });
+    Letters::new(vec![style], line.collect()).unwrap()
+}
+
+/// Where a piece is, the false engine paints this.
+pub fn color_of(piece: &Piece) -> [u8; 4] {
+    [(20 + 20 * piece.id.index % 220) as u8, 0, 0, 255]
+}
+
+/// Paints each piece where the changes leave it.
+fn paint(rgba: &mut [u8], area: Area, pieces: &[Piece], changes: &[Change]) {
+    for change in changes {
+        let piece = pieces.iter().find(|piece| piece.id == change.piece);
+        assert!(change.is_about(piece.expect("a piece of the page")));
+        assert_eq!(change.piece.page.0, area.page);
+    }
+    for piece in pieces {
+        let change = changes.iter().find(|change| change.piece == piece.id);
+        let Some(spot) = piece.spot(change.map(|change| &change.to), None) else {
+            continue;
+        };
+        let place = Rect::around(spot.quad.0).unwrap();
+        // The pixels whose middle is in it.
+        let pixels = |from: f64, to: f64, start: u32, length: u32| {
+            let at = |along: f64| {
+                (along * area.scale - 0.5 - f64::from(start))
+                    .ceil()
+                    .max(0.0)
+            };
+            let end = (at(to) as usize).min(length as usize);
+            (at(from) as usize).min(end)..end
+        };
+        let columns = pixels(place.left, place.right, area.x, area.width);
+        for y in pixels(place.top, place.bottom, area.y, area.height) {
+            let row = y * area.width as usize;
+            for pixel in rgba.as_chunks_mut::<4>().0[row..][..area.width as usize][columns.clone()]
+                .iter_mut()
+            {
+                *pixel = color_of(piece);
+            }
+        }
+    }
+}
+
 struct FakeJob(Arc<AtomicBool>);
 
 impl RunningJob for FakeJob {
@@ -215,11 +322,131 @@ impl Service for FakeService {
         })
     }
 
-    /// Each layer has its colour, and no piece is plain.
+    fn pieces(&self, _: &InputFile, page: u32) -> Result<Pieces, PdfError> {
+        self.says().pieces_asked.push(page);
+        self.may_lose()?;
+        Ok(Pieces {
+            pieces: self.says().pieces.get(&page).cloned().unwrap_or_default(),
+            is_complete: true,
+        })
+    }
+
+    fn letters(
+        &self,
+        _: &InputFile,
+        piece: PieceId,
+        query: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        self.says().letters_begun += 1;
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.may_lose()?;
+        let mut says = self.says();
+        says.letters_asked.push(piece);
+        if says.loses_alone {
+            return Err(PdfError::new(ErrorCode::PageNotEditable, ""));
+        }
+        let has_outlines = !says.has_no_outlines;
+        let found = says.pieces[&piece.page.0]
+            .iter()
+            .find(|one| one.id == piece);
+        let words = &found.and_then(Piece::line).expect("a line").text;
+        let words = says.letters_say.as_ref().unwrap_or(words);
+        if words.len() > pdfapp_page::MAX_LINE_TEXT {
+            return Err(PdfError::new(ErrorCode::PageNotEditable, "too long"));
+        }
+        Ok(Some(letters_of(words, has_outlines)))
+    }
+
+    fn foresee(
+        &self,
+        _: &InputFile,
+        page: u32,
+        changes: &[Change],
+        query: &Query,
+    ) -> Result<Option<Vec<Warning>>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        let mut says = self.says();
+        says.foreseen += 1;
+        if says
+            .refuses
+            .is_some_and(|refuses| changes.iter().any(refuses))
+        {
+            return Err(PdfError::new(ErrorCode::InvalidOption, "edits"));
+        }
+        let is_about = |warning: &&Warning| {
+            let mut changes = changes.iter();
+            warning.piece.page.0 == page && changes.any(|change| change.piece == warning.piece)
+        };
+        let about = says.warnings.iter().filter(is_about);
+        let all = about.chain(&says.warnings_as_they_are);
+        Ok(Some(all.copied().collect()))
+    }
+
+    /// Of one color, which says how many changes there are.
+    fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &[Change],
+    ) -> Result<Bitmap, PdfError> {
+        if changes.is_empty() {
+            return self.render(file, page, max_px);
+        }
+        self.says().small.push((page, max_px, changes.len()));
+        Ok(Bitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![changes.len() as u8; 4],
+        })
+    }
+
+    fn picture_of(
+        &self,
+        _: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.may_lose()?;
+        let mut says = self.says();
+        says.alone.push((piece, scale));
+        if says.loses_alone {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
+        let mut found = says.pieces[&piece.page.0].iter();
+        let found = found.find(|one| one.id == piece).expect("a piece");
+        let size = found.drawn_place().unwrap().size();
+        let (width, height) = ((size.width * scale) as u32, (size.height * scale) as u32);
+        Ok(Some(Bitmap {
+            width,
+            height,
+            rgba: color_of(found).repeat((width * height) as usize),
+        }))
+    }
+
     fn render_area(
+        &self,
+        file: &InputFile,
+        area: Area,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.render_changed(file, area, &[], query)
+    }
+
+    /// Each layer has its colour, and no tile is plain.
+    fn render_changed(
         &self,
         _: &InputFile,
         area: Area,
+        changes: &[Change],
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
         area.check()?;
@@ -252,6 +479,20 @@ impl Service for FakeService {
         if says.dead_pages.contains(&area.page) {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
         }
+        if !changes.is_empty() {
+            assert_ne!(area.layer, Layer::Multiply, "it never changes");
+            says.changed_begun += 1;
+            if let Some(code) = says.refuses_changes {
+                return Err(PdfError::new(code, ""));
+            }
+            if says
+                .refuses
+                .is_some_and(|refuses| changes.iter().any(refuses))
+            {
+                return Err(PdfError::new(ErrorCode::InvalidOption, "edits"));
+            }
+            says.changed_areas.push((area, changes.to_vec()));
+        }
         says.areas.push(area);
         let shade = match area.layer {
             Layer::Page => 200,
@@ -260,6 +501,13 @@ impl Service for FakeService {
         };
         let mut rgba = vec![shade; (area.width * area.height * 4) as usize];
         rgba[0] = 1;
+        if let Some(pieces) = says
+            .pieces
+            .get(&area.page)
+            .filter(|_| area.layer == Layer::Page)
+        {
+            paint(&mut rgba, area, pieces, changes);
+        }
         Ok(Some(Bitmap {
             width: area.width,
             height: area.height,
@@ -447,12 +695,16 @@ impl Bench {
         bench
     }
 
-    /// Until there is nothing more to do.
+    /// Until there is nothing more to do. What asks for itself again and again never comes to it, and fails.
     pub fn settle(&mut self) {
+        const MOST: usize = 5_000;
+        let mut done = 0;
         loop {
             let mut has_worked = false;
             while self.background.run_next() {
                 has_worked = true;
+                done += 1;
+                assert!(done < MOST, "it never ends");
             }
             self.background.advance(Duration::from_millis(30));
             let is_woken = self.wakes.swap(0, Ordering::SeqCst) > 0;
@@ -462,6 +714,28 @@ impl Bench {
                 return;
             }
         }
+    }
+
+    /// The next thing only, and what the desk makes of it. False when there was nothing.
+    pub fn step(&mut self) -> bool {
+        let has_worked = self.background.run_next();
+        self.wakes.store(0, Ordering::SeqCst);
+        self.desk.pump();
+        self.events.extend(self.desk.take_events());
+        has_worked
+    }
+
+    /// The same for one of those that wait, whichever, as with threads that are not all as quick. The
+    /// number is any.
+    pub fn step_at(&mut self, number: usize) -> bool {
+        let has_worked = match self.background.waiting() {
+            0 => self.background.run_next(),
+            waiting => self.background.run_at(number % waiting),
+        };
+        self.wakes.store(0, Ordering::SeqCst);
+        self.desk.pump();
+        self.events.extend(self.desk.take_events());
+        has_worked
     }
 
     /// Long enough for all that was lost to be asked for again, or given up.

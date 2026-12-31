@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use pdfapp_page::{Object, ObjectId, PageKey, Rect, bounds_of};
+use pdfapp_page::{Object, ObjectId, PageKey, PieceId, Rect, bounds_of};
+
+use super::existing::number_of;
+use super::sets::{Edited, Edits};
 
 /// The objects of a page. The states where they are the same share it.
 type OnPage = Arc<Vec<Arc<Object>>>;
@@ -13,8 +16,14 @@ type OnPage = Arc<Vec<Arc<Object>>>;
 pub(crate) struct State {
     /// Only the pages with something. From the back to the front.
     pages: BTreeMap<PageKey, OnPage>,
+    /// What is changed of what was already there. Only the pages with something.
+    edits: BTreeMap<PageKey, Edits>,
     /// All on one page.
     pub selected: Vec<ObjectId>,
+    /// Of what was already on the page. Never together with objects.
+    piece: Option<PieceId>,
+    /// Its number, as for an object.
+    number: Option<ObjectId>,
     pub page: PageKey,
     /// Tells it from every other, to know whether it is the one that was saved.
     pub revision: u64,
@@ -38,7 +47,70 @@ impl State {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty()
+        self.pages.is_empty() && self.edits.is_empty()
+    }
+
+    pub fn edits_on(&self, page: PageKey) -> Edits {
+        self.edits.get(&page).cloned().unwrap_or_default()
+    }
+
+    /// Page by page.
+    pub fn all_edits(&self) -> impl Iterator<Item = &Arc<Edited>> {
+        self.edits.values().flat_map(|edits| edits.values())
+    }
+
+    /// The pages with something changed of what was already there.
+    pub fn edited_pages(&self) -> impl Iterator<Item = PageKey> + '_ {
+        self.edits.keys().copied()
+    }
+
+    pub fn edit(&mut self, edited: Edited) {
+        let piece = edited.change.piece;
+        let edits = self.edits.entry(piece.page).or_default();
+        Arc::make_mut(edits).insert(piece, Arc::new(edited));
+    }
+
+    /// Leaves a piece as it was in the document.
+    pub fn forget_edit(&mut self, piece: PieceId) {
+        self.forget_edits(|edited| edited.change.piece == piece);
+    }
+
+    /// Leaves some pieces as they were in the document. Tells how many were changed.
+    pub fn forget_edits(&mut self, is_forgotten: impl Fn(&Edited) -> bool) -> usize {
+        let mut count = 0;
+        self.edits.retain(|_, edits| {
+            let gone = edits.values().filter(|edited| is_forgotten(edited)).count();
+            if gone > 0 {
+                Arc::make_mut(edits).retain(|_, edited| !is_forgotten(edited));
+            }
+            count += gone;
+            !edits.is_empty()
+        });
+        count
+    }
+
+    /// The piece of the page that is selected.
+    pub fn piece(&self) -> Option<PieceId> {
+        self.piece
+    }
+
+    pub fn select_piece(&mut self, piece: PieceId) {
+        self.select(piece.page, Vec::new());
+        self.piece = Some(piece);
+        self.number = Some(number_of(piece));
+    }
+
+    /// Those of the objects, or that of the piece.
+    pub fn selected_numbers(&self) -> &[ObjectId] {
+        if self.number.is_some() {
+            self.number.as_slice()
+        } else {
+            &self.selected
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.selected.is_empty() || self.piece.is_some()
     }
 
     pub fn find(&self, id: ObjectId) -> Option<&Arc<Object>> {
@@ -74,6 +146,11 @@ impl State {
 
     /// The same objects in the same places: only the selection can be different.
     pub fn has_same_objects(&self, other: &State) -> bool {
+        self.edits == other.edits && self.has_same_added(other)
+    }
+
+    /// The same, whatever is changed of what was there already.
+    pub fn has_same_added(&self, other: &State) -> bool {
         self.pages.len() == other.pages.len()
             && self
                 .pages
@@ -93,9 +170,12 @@ impl State {
     /// Where two states are different: on the first page that is, the box around what was added,
     /// changed or taken away.
     pub fn difference(&self, other: &State) -> Option<(PageKey, Rect)> {
-        let pages: BTreeSet<PageKey> = self.pages().chain(other.pages()).collect();
+        let edited = self.edited_pages().chain(other.edited_pages());
+        let pages = self.pages().chain(other.pages()).chain(edited);
+        let pages: BTreeSet<PageKey> = pages.collect();
         pages.into_iter().find_map(|page| {
             let (one, two) = (self.on(page), other.on(page));
+            let edited = changed_edits(&self.edits_on(page), &other.edits_on(page));
             let mut changed: Vec<&Object> = Vec::new();
             for (these, those) in [(one, two), (two, one)] {
                 let known: HashMap<ObjectId, &Arc<Object>> =
@@ -109,13 +189,16 @@ impl State {
                 // Only in another order.
                 changed.extend(one.iter().map(|object| &**object));
             }
-            Some((page, bounds_of(changed)?))
+            let places = bounds_of(changed).into_iter().chain(edited);
+            Some((page, places.reduce(Rect::and)?))
         })
     }
 
     pub fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {
         self.page = page;
         self.selected = ids;
+        self.piece = None;
+        self.number = None;
     }
 
     /// In front of all the others.
@@ -182,4 +265,21 @@ impl State {
             arrange(Arc::make_mut(objects));
         }
     }
+}
+
+/// Around the pieces that are not the same in two states, where they are in each.
+fn changed_edits(one: &Edits, two: &Edits) -> Option<Rect> {
+    let mut places = Vec::new();
+    for (these, those) in [(one, two), (two, one)] {
+        let changed = these
+            .iter()
+            .filter(|(id, edited)| those.get(id) != Some(edited));
+        for (id, edited) in changed {
+            places.extend(edited.now);
+            if !those.contains_key(id) || edited.now.is_none() {
+                places.push(edited.was);
+            }
+        }
+    }
+    places.into_iter().reduce(Rect::and)
 }

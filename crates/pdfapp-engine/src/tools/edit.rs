@@ -19,6 +19,11 @@ impl Tool for Edit {
             .map_err(|error| {
                 PdfError::new(ErrorCode::InvalidOption, error.to_string()).arg("edits")
             })?;
+        if !list.changes.is_empty() {
+            // Better than a file without them, which would look saved.
+            let detail = "changes to what is already on a page cannot be written yet";
+            return Err(PdfError::new(ErrorCode::InvalidOption, detail).arg("edits"));
+        }
         let fonts = Fonts::new();
         edits::check_characters(list, &fonts)?;
 

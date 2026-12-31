@@ -472,12 +472,24 @@ impl Desk {
     pub fn want_previews(&mut self, wanted: &[PreviewRequest]) {
         self.previews.want(wanted);
         self.draw_previews();
+        if let Some(editor) = &mut self.editor {
+            let (pages, pixels) = self.previews.wanted_of(editor.file());
+            editor.want_small(pages, pixels);
+            self.follow_editor();
+        }
     }
 
     /// The picture of a page, or the one in another size while this one is not ready. Never the
     /// one of a file as it was before a change, except beside the editor: its small pictures are of
     /// the document that is being edited until the person accepts the new one.
+    ///
+    /// Beside the editor it also has what is changed of what was already on the page. What was added is
+    /// painted over it: see [`Editor::marks_on_at`].
     pub fn preview(&self, request: PreviewRequest) -> Option<Arc<Bitmap>> {
+        let editor = self.editor_beside(request.file);
+        if let Some(changed) = editor.and_then(|editor| editor.small_picture(request.page)) {
+            return Some(changed.clone());
+        }
         self.previews
             .get(request, self.shown_version(request.file)?)
     }

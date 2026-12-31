@@ -229,7 +229,7 @@ class EditorTestCase: DeskTestCase {
         return url
     }
 
-    /// The sharp pieces are on screen.
+    /// The sharp tiles are on screen.
     func settleSharp() {
         show(controller)
         let limit = Date().addingTimeInterval(20)

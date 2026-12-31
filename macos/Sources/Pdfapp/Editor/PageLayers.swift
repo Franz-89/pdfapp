@@ -5,7 +5,7 @@ import PdfappCore
 /// paints only the squares that come in sight, and a change only the part of them where something is different.
 @MainActor
 final class PageLayers {
-    /// As large as the pieces that the engine draws, on the same grid.
+    /// As large as the tiles that the engine draws, on the same grid.
     static let side = 512
 
     let layer = CALayer()
@@ -93,14 +93,14 @@ final class PageLayers {
 /// Something to paint on a page, in pixels of the page. Those with the same number look the same.
 private struct Stroke {
     enum Number: Equatable {
-        case piece(UInt64, from: CGRect, to: [Int], multiplies: Bool)
+        case tile(UInt64, from: CGRect, to: [Int], multiplies: Bool)
         case object(UInt64, CGPoint, isQuick: Bool)
         case shape([CGPoint], CGColor)
         case letters(String, CGColor, CGAffineTransform)
     }
 
     enum What {
-        case piece(PaintedPicture, from: CGRect, to: CGRect, multiplies: Bool)
+        case tile(PaintedPicture, from: CGRect, to: CGRect, multiplies: Bool)
         case object(PaintedLook, CGAffineTransform, isQuick: Bool)
         case shape(CGPath, CGColor)
         case letters(CTLine, CGAffineTransform)
@@ -112,14 +112,14 @@ private struct Stroke {
 
     /// The whole square of this colour, when it is only that.
     func plain(over place: CGRect) -> CGColor? {
-        guard case .piece(.plain(let color), _, let to, false) = what, to.contains(place), color.alpha == 1 else { return nil }
+        guard case .tile(.plain(let color), _, let to, false) = what, to.contains(place), color.alpha == 1 else { return nil }
         return color
     }
 
     /// Only what is in some places, by which the context is cut.
     func paint(in context: CGContext, only: [CGRect]) {
         switch what {
-        case .piece(let picture, let from, let to, let multiplies):
+        case .tile(let picture, let from, let to, let multiplies):
             picture.paint(from: from, to: to, multiplies: multiplies, in: context)
         case .object(let look, let place, let isQuick):
             context.saveGState()
@@ -361,13 +361,13 @@ private final class Sheet {
             scaleX: toWindow.a * scale.x, y: toWindow.d * scale.y)
         return page.marks.compactMap { mark in
             switch mark {
-            case .piece(let id, let from, let to, let multiplies):
+            case .tile(let id, let from, let to, let multiplies):
                 guard let picture = painter.picture(id) else { return nil }
                 let to = to.cgRect.applying(local).onPixels
                 let sides = [to.minX, to.minY, to.maxX, to.maxY].map { Int(($0 * 16).rounded()) }
                 return Stroke(
-                    number: .piece(id, from: from.cgRect, to: sides, multiplies: multiplies),
-                    what: .piece(picture, from: from.cgRect, to: to, multiplies: multiplies), bounds: to)
+                    number: .tile(id, from: from.cgRect, to: sides, multiplies: multiplies),
+                    what: .tile(picture, from: from.cgRect, to: to, multiplies: multiplies), bounds: to)
             case .object(let object, let id, let by):
                 guard let look = painter.look(id, of: object), !look.bounds.isNull else { return nil }
                 let place = CGAffineTransform(translationX: by.x, y: by.y).concatenating(toPixels)
