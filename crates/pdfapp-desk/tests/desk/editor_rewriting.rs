@@ -711,6 +711,70 @@ fn what_was_being_composed_is_written_and_the_input_method_ends() {
     assert_eq!(bench.line_change().text.as_deref(), Some("Totalab 100"));
 }
 
+/// The worker dies with the letters of a line in which something was typed. They are asked for once more.
+#[test]
+fn a_dead_worker_does_not_lose_what_was_typed() {
+    let told = |which: &str| Event::Tell(text(which, &[]));
+    for is_left in [false, true] {
+        for (deaths, is_written) in [(1, true), (2, false)] {
+            let mut bench = open_on(pieces());
+            bench.said();
+            click_early(&mut bench, AFTER_TOTAL, 1);
+            bench.desk.edit(|editor| editor.type_text("a"));
+            if is_left {
+                bench.desk.edit(|editor| editor.choose_tool(Tool::Ink));
+            }
+            bench.service.says().loses = deaths;
+            bench.settle();
+            bench.rest();
+            assert_eq!(bench.service.says().letters_begun, 2);
+            assert!(!bench.editor().is_loading());
+            let said = bench.said();
+            assert!(!said.contains(&told("app.editor.cannot-write-here")));
+            assert_eq!(
+                !said.contains(&told("app.editor.typed-too-early")),
+                is_written
+            );
+            if is_written {
+                bench.run(Command::Escape);
+                let text = bench.line_change().text;
+                assert_eq!(text.as_deref(), Some("Totala 100"));
+            } else {
+                assert!(!bench.editor().is_unsaved());
+            }
+        }
+    }
+    // Who has only clicked clicks again.
+    let mut bench = open_on(pieces());
+    bench.said();
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.service.says().loses = 1;
+    bench.settle();
+    bench.rest();
+    assert_eq!(bench.service.says().letters_begun, 1);
+    assert!(bench.said().contains(&told("app.editor.cannot-write-here")));
+}
+
+/// The letters come between the key to paste and the image.
+#[test]
+fn an_image_pasted_beside_a_line_that_was_left_is_selected() {
+    let mut bench = open_on(pieces());
+    let new = bench.folder.path().join("new.png");
+    std::fs::write(&new, "an image").unwrap();
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    click_early(&mut bench, (500.0, 700.0), 1);
+    let answer = bench.desk.edit(|editor| editor.run(Command::Paste));
+    assert_eq!(answer, Some(Answer::Paste));
+    bench.settle();
+    assert!(bench.editor().is_unsaved() && !bench.editor().is_loading());
+    bench.edit(|editor| editor.add_images(vec![new], None));
+    let [selected] = bench.editor().selected() else {
+        panic!("the image is selected")
+    };
+    assert!(bench.editor().object(*selected).is_some());
+}
+
 #[test]
 fn nothing_typed_leaves_nothing_behind() {
     let mut bench = open_on(pieces());
@@ -734,8 +798,10 @@ fn what_is_typed_before_the_letters_come_is_not_saved_yet() {
     assert!(bench.editor().is_unsaved() && bench.desk.has_unsaved_edits());
     bench.desk.close();
     assert!(bench.desk.leave_question().is_some());
-    // Not without it.
+    // Not without it, and it is not an image.
     assert!(!bench.desk.can_run());
+    let words = text("app.editor.adding-text", &[]);
+    assert_eq!(bench.desk.what_is_missing(), Some(words));
     bench.desk.answer_leaving(pdfapp_desk::LeaveAnswer::Save);
     bench.settle();
     let To::Line(change) = &bench.saved().changes[0].to else {

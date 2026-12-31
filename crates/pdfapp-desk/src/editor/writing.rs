@@ -48,6 +48,8 @@ pub(super) struct EarlyWriting {
     since: u64,
     /// What has been done to it meanwhile, in order.
     kept: Vec<Early>,
+    /// Its letters were lost once, and were asked for again.
+    is_second_time: bool,
 }
 
 /// What a person does to a line that cannot be written in yet.
@@ -499,6 +501,7 @@ impl Editor {
             piece: id,
             since: self.selections,
             kept,
+            is_second_time: false,
         });
         self.write_if_waiting(id);
     }
@@ -572,6 +575,16 @@ impl Editor {
             let early = self.left_early.remove(place);
             self.write_aside(early);
         }
+    }
+
+    /// The worker has died with the letters of a line. The person has typed something in it, and will not click
+    /// it again for that: they are asked for once more.
+    pub(super) fn tries_again_for_text(&mut self, id: PieceId) -> bool {
+        let waiting = self.waiting_for_letters.iter_mut();
+        let mut all = waiting.chain(&mut self.left_early);
+        let of_line = |early: &&mut EarlyWriting| early.piece == id && early.has_text();
+        let early = all.find(of_line);
+        early.is_some_and(|early| !std::mem::replace(&mut early.is_second_time, true))
     }
 
     /// What was typed for a line can no longer be written in it.
@@ -679,7 +692,12 @@ impl Editor {
             self.let_go_of_piece(id);
             // An input method goes on by itself with what it was composing.
             self.has_unfinished_input |= early.is_composing();
-            return self.tell(self.text("app.editor.cannot-write-here", &[]));
+            let words = if early.has_text() {
+                "app.editor.typed-too-early"
+            } else {
+                "app.editor.cannot-write-here"
+            };
+            return self.tell(self.text(words, &[]));
         };
         self.take_in_hand(id, Phase::Pressed);
         self.writing = Some(writing);
