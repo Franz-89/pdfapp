@@ -275,8 +275,8 @@
 //! [`Desk::editor_shortcuts_of`] for one that has only some of the tools yet.
 //!
 //! On some keyboards, such as the French one, the row of the digits writes them only with Shift. Ctrl or ⌘ with
-//! 0, 1 or 2 works with Shift too. Without it, when the character is not a digit, give the place of the key:
-//! [`Key::Digit`].
+//! 0, 1 or 2 works with Shift too. An app that knows the place of a key gives both, the character and the digit
+//! of its place, to [`Editor::key_at`], for the keys of that row.
 //!
 //! With Alt, the left and right arrows turn what is selected, as in other programs that draw. On Windows and
 //! Linux the same keys go back, but never while the focus is on the pages: with nothing selected they do

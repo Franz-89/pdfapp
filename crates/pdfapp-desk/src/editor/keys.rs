@@ -28,8 +28,7 @@ pub enum Key {
     /// written goes to [`Editor::type_text`](super::Editor::type_text).
     Character(char),
     /// The key at the place of this digit in the row above the letters, from 0 to 9, whatever it writes. On a
-    /// French keyboard it writes a digit only with Shift. For an app that knows the place, when the
-    /// character is not a digit and Ctrl or ⌘ is held.
+    /// French keyboard it writes a digit only with Shift. See [`Editor::key_at`](super::Editor::key_at).
     Digit(u8),
 }
 
