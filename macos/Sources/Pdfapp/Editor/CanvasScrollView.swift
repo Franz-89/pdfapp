@@ -12,6 +12,8 @@ final class CanvasScrollView: NSScrollView {
     private var isLive = false
     /// The words on the pages that cannot be drawn.
     private var notices: [UInt32: FailedPageView] = [:]
+    /// What cannot be written, below the text being written.
+    private(set) var warning: WarningView?
 
     init(_ canvas: CanvasView) {
         self.canvas = canvas
@@ -81,6 +83,32 @@ final class CanvasScrollView: NSScrollView {
         canvas.setOverscroll(CGPoint(x: at.x - inside.x, y: at.y - inside.y))
         reflectScrolledClipView(contentView)
         showNotices(frame)
+        showWarning(frame)
+    }
+
+    private func showWarning(_ frame: EditorFrame) {
+        let words = frame.isWriting ? canvas.workspace.canvas.warning() : nil
+        let boxes = frame.over.compactMap { over -> CGRect? in
+            if case .outline(let quad) = over { quad.bounds } else { nil }
+        }
+        guard let words, let box = boxes.first else {
+            warning?.removeFromSuperview()
+            warning = nil
+            return
+        }
+        let shown = warning ?? WarningView()
+        if warning == nil {
+            warning = shown
+            addSubview(shown, positioned: .above, relativeTo: canvas)
+        }
+        let room = canvas.frame.insetBy(dx: 8, dy: 8)
+        let size = shown.show(words, width: min(320, room.width))
+        // Above the text when there is no room below.
+        let below = box.maxY + 10 + canvas.frame.minY
+        let y = below + size.height <= room.maxY ? below : box.minY - 10 - size.height + canvas.frame.minY
+        shown.frame = NSRect(
+            x: min(max(box.minX + canvas.frame.minX, room.minX), room.maxX - size.width),
+            y: min(max(y, room.minY), room.maxY - size.height), width: size.width, height: size.height)
     }
 
     private func showNotices(_ frame: EditorFrame) {
@@ -130,5 +158,45 @@ private final class FailedPageView: NSView {
     func height(for width: CGFloat) -> CGFloat {
         label.preferredMaxLayoutWidth = width
         return column.fittingSize.height
+    }
+}
+
+/// A line near the text, for as long as it is so.
+@MainActor
+final class WarningView: NSView {
+    private let label = Label("", font: .systemFont(ofSize: 12))
+    private let icon = symbolView("exclamationmark.triangle.fill", size: 12, weight: .medium, color: .systemOrange)
+
+    init() {
+        super.init(frame: .zero)
+        let background = NSVisualEffectView()
+        background.material = .popover
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 8
+        background.layer?.cornerCurve = .continuous
+        background.layer?.borderWidth = 0.5
+        background.layer?.borderColor = NSColor.separatorColor.cgColor
+        background.fill(self)
+        label.followsWidth = false
+        for part in [icon, label] as [NSView] { addSubview(part) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var isFlipped: Bool { true }
+    /// The pointer goes to the page below.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    var words: String { label.stringValue }
+
+    /// Gives how large it is.
+    func show(_ words: String, width: CGFloat) -> NSSize {
+        label.stringValue = words
+        label.preferredMaxLayoutWidth = width - 44
+        let size = label.intrinsicContentSize
+        icon.frame = NSRect(x: 10, y: 9, width: 16, height: 14)
+        label.frame = NSRect(x: 32, y: 8, width: width - 44, height: size.height)
+        return NSSize(width: min(width, ceil(size.width) + 44), height: ceil(size.height) + 16)
     }
 }

@@ -201,6 +201,12 @@ impl Desk {
         self.0.with(|desk| desk.can_add(&PathBuf::from(path)))
     }
 
+    /// Whether something dragged over the window could be dropped, without touching the disk.
+    pub fn could_drop(&self, paths: Vec<String>) -> bool {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        self.0.with(|desk| desk.could_drop(&paths))
+    }
+
     pub fn accepted_kinds(&self) -> FileKinds {
         self.0.with(|desk| desk.accepted_kinds().into())
     }

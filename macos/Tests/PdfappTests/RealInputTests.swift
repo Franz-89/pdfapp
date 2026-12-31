@@ -30,6 +30,7 @@ final class RealInputTests: EditorTestCase {
         NSApp.finishLaunching()
         try open(try contract(pages: 6))
         controller.window?.setFrameOrigin(NSPoint(x: 0, y: 0))
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
         controller.window?.makeKeyAndOrderFront(nil)
         let end = Date().addingTimeInterval(10)
@@ -42,6 +43,13 @@ final class RealInputTests: EditorTestCase {
         let end = Date().addingTimeInterval(seconds)
         while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
         settle()
+    }
+
+    /// Until it is so: this machine can be slow.
+    private func pump(line: UInt = #line, until isDone: () -> Bool) {
+        let end = Date().addingTimeInterval(10)
+        while !isDone(), Date() < end { pump(0.05) }
+        XCTAssertTrue(isDone(), "it takes too long", line: line)
     }
 
     private func click(_ view: NSView, _ at: NSPoint) throws {
@@ -57,8 +65,7 @@ final class RealInputTests: EditorTestCase {
         for _ in 0..<2 {
             let row = table.rect(ofRow: 1)
             try click(table, NSPoint(x: row.midX, y: row.midY))
-            XCTAssertEqual(table.selectedRow, 1)
-            XCTAssertTrue(controller.window?.firstResponder === canvas, "\(String(describing: controller.window?.firstResponder))")
+            pump { table.selectedRow == 1 && self.controller.window?.firstResponder === self.canvas }
         }
         let before = objects[0].place.left
         try press(.rightArrow)
@@ -80,9 +87,7 @@ final class RealInputTests: EditorTestCase {
                     charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
             NSApp.postEvent(key, atStart: false)
         }
-        pump(0.5)
-        XCTAssertEqual(objects.count, 0)
-        XCTAssertTrue(controller.window?.firstResponder === canvas)
+        pump { self.objects.isEmpty && self.controller.window?.firstResponder === self.canvas }
     }
 
     func testTheMenuOfARightClick() throws {
@@ -106,7 +111,7 @@ final class RealInputTests: EditorTestCase {
         }
         defer { NotificationCenter.default.removeObserver(watching) }
         NSApp.postEvent(try mouse(.rightMouseDown, try place(0, 100, 115)), atStart: false)
-        pump(2)
+        pump { opened != nil }
         XCTAssertTrue(opened?.items.contains { $0.title == text("app.editor.did.duplicate") } == true)
         XCTAssertTrue(objects[0].isSelected)
     }

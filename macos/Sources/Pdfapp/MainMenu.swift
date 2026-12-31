@@ -45,7 +45,7 @@ enum MainMenu {
         guard let first = menus.first else { return edit() }
         let made = NSMenu(title: first.label)
         let usual = edit().items
-        made.items = EditorToolbar.usable(first.entries).map { entry in
+        made.items = first.entries.map { entry in
             let action: Selector? =
                 switch entry?.command {
                 case .undo: Selector(("undo:"))
@@ -68,7 +68,7 @@ enum MainMenu {
 
     private static func editorTools(_ canvas: Canvas) -> NSMenu {
         let menu = NSMenu(title: text("app.tools"))
-        for tool in EditorToolbar.groups(canvas).flatMap(\.tools) {
+        for tool in canvas.tools().flatMap(\.tools) {
             let item = NSMenuItem(title: tool.label, action: #selector(MainWindowController.chooseEditorTool), keyEquivalent: "")
             item.representedObject = tool.tool
             item.toolTip = tool.hint
@@ -100,6 +100,7 @@ enum MainMenu {
             item("app.menu.about", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), values: name),
             item("app.menu.licenses", #selector(AppDelegate.showLicenses)),
             item("app.menu.command-line", #selector(AppDelegate.installCommandLine)),
+            item("app.menu.shortcuts", #selector(AppDelegate.showShortcuts)),
             .separator(),
             item("app.menu.services", nil),
             .separator(),
@@ -110,7 +111,7 @@ enum MainMenu {
             item("app.menu.quit", #selector(NSApplication.terminate(_:)), "q", values: name),
         ]
         let services = NSMenu()
-        menu.items[4].submenu = services
+        menu.items[5].submenu = services
         NSApp.servicesMenu = services
         return menu
     }
