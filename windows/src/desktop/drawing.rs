@@ -124,7 +124,13 @@ impl Shell {
     }
 
     pub(super) fn follow_theme(&self) {
-        self.caret_width.set(system::caret_width());
+        let width = system::caret_width();
+        if self.caret_width.replace(width) != width {
+            #[cfg(debug_assertions)]
+            super::trace::note(&format!("the caret is {width} wide"));
+            // Not only when it blinks: it may not.
+            self.redraw();
+        }
         system::refresh_menus();
         let palette = system::palette();
         if self.palette.replace(palette) == palette {
