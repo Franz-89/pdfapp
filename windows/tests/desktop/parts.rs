@@ -612,6 +612,57 @@ fn handles_guides_and_a_caret_leave_nothing_behind() {
     }
 }
 
+/// While a rectangle selects, what is beside the pages is about what is in it: not at every movement, but as
+/// soon as the hand is still, with the button down.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_panel_follows_a_hand_that_is_still() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    for (from, to) in [
+        ((100.0, 110.0), (180.0, 160.0)),
+        ((220.0, 200.0), (320.0, 260.0)),
+    ] {
+        choose_shape(&app, Lang::En, "rectangle");
+        pause(400);
+        drag(&app, on.at(from.0, from.1), on.at(to.0, to.1));
+    }
+    wait_objects(&app, 2);
+    // On nothing: neither of them is selected.
+    click_at(&app, on.at(450.0, 60.0));
+    let title = || app.by_id("property.title").name();
+    wait("nothing that is selected", || {
+        (title() == "Select").then_some(())
+    });
+    app.come_to_front();
+    let (from, to) = (on.at(60.0, 80.0), on.at(400.0, 290.0));
+    move_to(from.0, from.1);
+    {
+        let _held = HeldButton::press();
+        for part in 1..=6 {
+            move_to(
+                from.0 + (to.0 - from.0) * part / 6,
+                from.1 + (to.1 - from.1) * part / 6,
+            );
+            pause(12);
+        }
+        let start = Instant::now();
+        let mut said = title();
+        while said != "2 objects" && start.elapsed() < Duration::from_secs(1) {
+            pause(10);
+            said = title();
+        }
+        let time = start.elapsed();
+        println!("with the button down the panel says {said:?} after {time:?}");
+        assert_eq!(said, "2 objects", "the button is still down");
+    }
+    close(app);
+}
+
 /// With the button down and a hand that is still nothing is drawn, as with nobody there.
 #[test]
 #[ignore = "needs a desktop"]
