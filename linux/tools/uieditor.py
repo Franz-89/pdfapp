@@ -170,7 +170,7 @@ class Editing:
         return inside is not None and role(inside) == "grouping"
 
     def wait_until_still(self, x, y, width, height):
-        """The sharp pieces of the pages come one after the other."""
+        """The sharp pieces of the pages come one after the other. Gives what is seen then."""
         crop = f"{width}x{height}+{x}+{y}"
         command = ["import", "-window", "root", "-crop", crop, "-depth", "8", "rgb:-"]
         before, since = [None], [0.0]
@@ -180,9 +180,9 @@ class Editing:
             if now != before[0]:
                 before[0], since[0] = now, time.monotonic()
             # Before them there is a stretched picture, which does not move either.
-            return time.monotonic() - since[0] > 1.5
+            return now if time.monotonic() - since[0] > 1.5 else None
 
-        wait("the pages to be still", still)
+        return wait("the pages to be still", still)
 
     def zoom_to(self, percent):
         """With the menu below the pages."""

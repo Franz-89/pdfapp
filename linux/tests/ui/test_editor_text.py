@@ -73,6 +73,43 @@ class Text(Case):
         wait("nothing", lambda: app.names() == [])
         self.assertQuiet(app)
 
+    def test_what_is_around_the_pages_follows_a_pause(self):
+        """The small pictures show the text also while it is still being written."""
+        app, field = self.writing()
+        pages = app.find("list", app.text("app.editor.pages"))
+        left, top, width, _ = app.bounds(pages)
+        first = (left, top, width, 240)
+        before = app.wait_until_still(*first)
+        self.type("Mario Rossi, Bologna")
+        self.holds(app, field, "Mario Rossi, Bologna")
+        wait("the small picture", lambda: app.wait_until_still(*first) != before)
+        self.assertEqual(role(app.focused()), "text")
+        self.assertQuiet(app)
+
+    def test_the_digits_of_a_french_keyboard(self):
+        """They are written with Shift, and the shortcuts are of the keys."""
+        self.addCleanup(subprocess.run, ["setxkbmap", "us"])
+        subprocess.run(["setxkbmap", "fr"], check=True)
+        app = self.edit()
+
+        def zoom():
+            return next(n.name for n in app.all("button") if n.name.endswith("%"))
+
+        for keys, plain in (("ampersand", "1"), ("eacute", "2"), ("agrave", "0")):
+            with self.subTest(keys):
+                app.zoom_to(150)
+                app.key(f"ctrl+{keys}")
+                wait("another zoom", lambda: zoom() != "150%")
+                reached = zoom()
+                app.zoom_to(150)
+                app.key(f"ctrl+shift+{plain}")
+                wait("the same zoom", lambda: zoom() == reached)
+        # In a text they are what is written on them.
+        app, field = self.writing(app)
+        app.key("ampersand", "eacute", "1")
+        self.holds(app, field, "&é1")
+        self.assertQuiet(app)
+
     def test_words_and_lines_are_told(self):
         app, field = self.writing()
         self.type("Mario Rossi, via Roma")
