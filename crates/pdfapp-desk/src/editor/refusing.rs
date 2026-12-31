@@ -137,6 +137,9 @@ impl Editor {
         };
         let action = match command {
             Command::EditText => Action::Retype,
+            Command::Cut if piece.may(Action::Delete) => {
+                return self.tell(self.text("app.editor.cannot-cut-large", &[]));
+            }
             Command::Delete | Command::Cut => Action::Delete,
             Command::Nudge(..) => Action::Move,
             Command::Grow(..) if piece.line().is_some() => Action::Restyle,

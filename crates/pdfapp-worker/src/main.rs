@@ -236,12 +236,18 @@ fn answer(
             input,
             piece,
             scale,
+            is_copy,
         } => {
+            let drawn = if *is_copy {
+                renderer.copy_of(input, *piece, *scale)
+            } else {
+                renderer.picture_of(input, *piece, *scale)
+            };
             let Bitmap {
                 width,
                 height,
                 rgba,
-            } = renderer.picture_of(input, *piece, *scale)?;
+            } = drawn?;
             Ok((Response::Bitmap { width, height }, rgba))
         }
         Request::Foresee {

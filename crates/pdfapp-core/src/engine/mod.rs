@@ -369,6 +369,28 @@ impl Engine {
         scale: f64,
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
+        self.piece_alone(file, piece, scale, false, query)
+    }
+
+    /// The same to keep it, as when it is copied: with up to [`MOST_COPIED`](crate::MOST_COPIED) pixels.
+    pub fn copy_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.piece_alone(file, piece, scale, true, query)
+    }
+
+    fn piece_alone(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        is_copy: bool,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
         if !(scale.is_finite() && scale > 0.0) {
             let detail = format!("a piece at a scale of {scale}");
             return Err(PdfError::new(ErrorCode::RenderFailed, detail));
@@ -377,6 +399,7 @@ impl Engine {
             input: file.clone(),
             piece,
             scale,
+            is_copy,
         };
         match self.view(file, piece.page.0, &request, query)? {
             Some((Response::Bitmap { width, height }, rgba)) => {

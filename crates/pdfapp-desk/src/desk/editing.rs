@@ -375,9 +375,8 @@ impl Desk {
             Work::Copy(piece, scale, taken, query) => self.ask_of_document(
                 query,
                 move |service, input, query| {
-                    let drawn = service.picture_of(input, piece, scale, query)?;
-                    let image = drawn.map(|drawn| as_image(service, &drawn, taken));
-                    image.transpose().map_err(|not_loaded| not_loaded.error)
+                    let drawn = service.copy_of(input, piece, scale, query)?;
+                    drawn.map(|drawn| as_image(&drawn, taken)).transpose()
                 },
                 move |editor, answer| editor.piece_copied(piece, answer),
             ),

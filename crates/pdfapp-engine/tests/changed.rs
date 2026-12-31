@@ -308,6 +308,52 @@ fn a_piece_alone_has_its_own_ink_and_no_other() {
         .picture_of(&doc.input, title.id, 1000.0)
         .unwrap();
     assert_eq!(large.width.max(large.height), 2048);
+    // To keep it, it has all the pixels asked for.
+    let copy = doc.renderer.copy_of(&doc.input, title.id, 80.0).unwrap();
+    let wide = title.drawn_place().unwrap().size().width;
+    assert_eq!(f64::from(copy.width), (wide * 80.0).round());
+    assert!(copy.width > 2048);
+}
+
+/// Half of an image is hidden by its mask. In a picture that goes to other programs nothing of it is left.
+#[test]
+fn what_a_mask_hides_is_not_in_a_picture() {
+    let mut raw = RawPdf::new();
+    let mask = "/Type /XObject /Subtype /Image /Width 32 /Height 32 /BitsPerComponent 8 \
+                /ColorSpace /DeviceGray";
+    let half: Vec<u8> = (0..32 * 32)
+        .map(|at| if at % 32 < 16 { 255 } else { 0 })
+        .collect();
+    let mask = raw.add_stream(mask, &half);
+    let image = format!(
+        "/Type /XObject /Subtype /Image /Width 32 /Height 32 /BitsPerComponent 8 \
+         /ColorSpace /DeviceRGB /SMask {mask} 0 R"
+    );
+    let image = raw.add_stream(&image, &[200, 30, 30].repeat(32 * 32));
+    let content = raw.add_stream("", b"q 64 0 0 64 20 20 cm /I Do Q");
+    let tree = raw.reserve();
+    let page = raw.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 200 200] /Contents {content} 0 R \
+         /Resources << /XObject << /I {image} 0 R >> >> >>"
+    ));
+    raw.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+    );
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let mut doc = doc(raw.finish(root));
+    let piece = doc.renderer.pieces(&doc.input, 0).unwrap().pieces[0].id;
+    let pictures = [
+        doc.renderer.picture_of(&doc.input, piece, 2.0).unwrap(),
+        doc.renderer.copy_of(&doc.input, piece, 2.0).unwrap(),
+    ];
+    for picture in pictures {
+        let pixels = picture.rgba.as_chunks::<4>().0;
+        let hidden = pixels.iter().filter(|pixel| pixel[3] == 0);
+        assert!(hidden.clone().count() > 1000);
+        assert!({ hidden }.all(|pixel| *pixel == [0; 4]));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 255 && pixel[0] > 190));
+    }
 }
 
 #[test]

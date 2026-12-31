@@ -366,7 +366,6 @@ impl Editor {
             self.stop_waiting_for_letters();
         }
         self.write_what_was_left();
-        self.tell_what_is_copied();
         let work = self.next_thing();
         if matches!(
             work,
