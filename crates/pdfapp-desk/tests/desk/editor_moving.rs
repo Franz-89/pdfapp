@@ -696,6 +696,26 @@ fn an_image_that_comes_in_the_middle_of_a_drag_stays() {
     assert!(bench.editor().is_empty());
 }
 
+/// It may be the fault of something else that the worker has died.
+#[test]
+fn what_a_dead_worker_did_not_draw_is_asked_for_when_the_piece_is_taken_again() {
+    let mut bench = open_on(pieces());
+    bench.click(500.0, 500.0);
+    bench.press_at(IMAGE);
+    bench.service.says().loses = 1;
+    bench.settle();
+    bench.move_to((350.0, 330.0));
+    bench.rest();
+    assert_eq!(bench.in_hand(), []);
+    assert!(bench.service.says().alone.is_empty(), "not in the meantime");
+    bench.release_at(IMAGE);
+    bench.press_at(IMAGE);
+    bench.settle();
+    bench.move_to((350.0, 330.0));
+    bench.settle();
+    assert_eq!(bench.in_hand().len(), 1);
+}
+
 #[test]
 fn a_sharper_picture_is_asked_for_once() {
     let mut bench = open_on(pieces());

@@ -283,7 +283,7 @@ impl Editor {
             let page = spot.id.page;
             let at = self.view.to_page(page, pointer.at);
             if let Some(handle) = self.piece_handle_at(&spot, at) {
-                self.take_in_hand(spot.id, Phase::Pressed);
+                self.press_piece(spot.id);
                 return start(page, On::Piece(spot.id, Some(handle)));
             }
         }
@@ -302,7 +302,7 @@ impl Editor {
                 && let Some(piece) = self.take_piece(click)
             {
                 if self.may(pdfapp_page::Action::Move) {
-                    self.take_in_hand(piece, Phase::Pressed);
+                    self.press_piece(piece);
                 }
                 return start(page, On::Piece(piece, None));
             }

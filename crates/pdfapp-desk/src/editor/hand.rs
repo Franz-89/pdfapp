@@ -20,7 +20,7 @@ use pdfapp_page::{
 };
 
 use super::acting::UNBORN;
-use super::figures::{Sharp, Wish};
+use super::figures::{Outcome, Sharp, Wish};
 use super::frame::Mark;
 use super::looks::Look;
 use super::sets::{Edited, Edits};
@@ -131,6 +131,12 @@ impl Editor {
             (To::Line(before), To::Line(now)) => Some(edited.width? / before.scale * now.scale),
             _ => None,
         }
+    }
+
+    /// The person takes a piece, also one that was lost before.
+    pub(super) fn press_piece(&mut self, piece: PieceId) {
+        self.figures.taken_again(piece);
+        self.take_in_hand(piece, Phase::Pressed);
     }
 
     /// The person has taken a piece, or changes it.
@@ -339,9 +345,8 @@ impl Editor {
     }
 
     pub(crate) fn letters_found(&mut self, id: PieceId, letters: Option<Result<Letters, Lost>>) {
-        if self
-            .figures
-            .is_answered(id, Wish::Letters, letters.is_none())
+        let outcome = Outcome::of(&letters);
+        if self.figures.is_answered(id, Wish::Letters, outcome)
             && let Some(Ok(letters)) = letters
             && self.is_of(id, &letters)
         {
@@ -363,7 +368,8 @@ impl Editor {
     ) {
         let place = self.piece(id).and_then(Piece::drawn_place);
         let wish = Wish::Picture(sharp);
-        if self.figures.is_answered(id, wish, picture.is_none())
+        let outcome = Outcome::of(&picture);
+        if self.figures.is_answered(id, wish, outcome)
             && let (Some(Ok(bitmap)), Some(place)) = (picture, place)
         {
             let picture = Picture::new(bitmap);

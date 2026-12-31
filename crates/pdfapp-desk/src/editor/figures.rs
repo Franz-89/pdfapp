@@ -2,7 +2,9 @@
 //!
 //! There is one rule for asking. A [`Wish`] is asked once, and what comes of it is remembered, whatever it
 //! is: also that there is nothing. Only what nobody needs any more is given up. So nothing is asked for
-//! ever, however many pieces are taken and in whatever order the answers come.
+//! ever, however many pieces are taken and in whatever order the answers come. A worker that dies has not
+//! answered, and it may be the fault of something else: then it is asked again when the person takes the
+//! piece again, and only then.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use pdfapp_core::Query;
 use pdfapp_page::{ImageRef, Letters, PieceId, Rect};
 
 use super::tiles::Picture;
+use super::work::Lost;
 
 /// What can be asked about a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +42,27 @@ impl Sharp {
 enum Asked {
     Waiting(Query),
     Answered,
+    /// There will be no answer.
+    Died,
+}
+
+/// What has come of a wish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// The engine has answered, also that it cannot.
+    Answer,
+    GivenUp,
+    Died,
+}
+
+impl Outcome {
+    pub fn of<T>(answer: &Option<Result<T, Lost>>) -> Outcome {
+        match answer {
+            None => Outcome::GivenUp,
+            Some(Err(Lost::Worker)) => Outcome::Died,
+            Some(_) => Outcome::Answer,
+        }
+    }
 }
 
 pub(super) struct Alone {
@@ -121,7 +145,7 @@ impl Figures {
             .of
             .get(&piece)
             .and_then(|figure| figure.asked.get(&wish));
-        matches!(asked, Some(Asked::Answered))
+        matches!(asked, Some(Asked::Answered | Asked::Died))
     }
 
     /// `None` when there is nothing to ask: the same, or something better, was asked for already.
@@ -137,20 +161,33 @@ impl Figures {
         Some(query)
     }
 
-    /// What was asked for has an answer. False when nobody has asked, and when it had been given up and
-    /// there is `nothing` in it: then it may be asked again.
-    pub fn is_answered(&mut self, piece: PieceId, wish: Wish, nothing: bool) -> bool {
+    /// The person has taken this piece again.
+    pub fn taken_again(&mut self, piece: PieceId) {
+        if let Some(figure) = self.of.get_mut(&piece) {
+            figure
+                .asked
+                .retain(|_, asked| !matches!(asked, Asked::Died));
+        }
+    }
+
+    /// Something has come of what was asked for. False when nobody has asked, and when it had been given up:
+    /// then it may be asked again.
+    pub fn is_answered(&mut self, piece: PieceId, wish: Wish, outcome: Outcome) -> bool {
         let Some(figure) = self.of.get_mut(&piece) else {
             return false;
         };
         let Some(Asked::Waiting(query)) = figure.asked.get(&wish) else {
             return false;
         };
-        if nothing && query.is_cancelled() {
+        if outcome == Outcome::GivenUp && query.is_cancelled() {
             figure.asked.remove(&wish);
             return false;
         }
-        figure.asked.insert(wish, Asked::Answered);
+        let asked = match outcome {
+            Outcome::Died => Asked::Died,
+            Outcome::Answer | Outcome::GivenUp => Asked::Answered,
+        };
+        figure.asked.insert(wish, asked);
         true
     }
 
@@ -216,6 +253,7 @@ impl Figures {
             );
             figure.asked.retain(|wish, asked| match (asked, wish) {
                 (Asked::Waiting(_), _) => true,
+                (Asked::Died, _) => false,
                 (Asked::Answered, Wish::Letters) => has_letters,
                 (Asked::Answered, Wish::Picture(wished)) => sharp.is_some_and(|it| it >= *wished),
             });
