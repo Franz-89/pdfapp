@@ -537,6 +537,15 @@ impl EditorView {
         }
     }
 
+    /// The small pictures go away where they are over the pages. False when they are not.
+    pub fn uncover_the_pages(&self) -> bool {
+        let are_over = self.split.is_collapsed() && self.split.shows_sidebar();
+        if are_over {
+            self.leave_the_pictures();
+        }
+        are_over
+    }
+
     /// A page has been chosen: the small pictures have done their work, and where they are over the pages they
     /// go away.
     fn leave_the_pictures(&self) {

@@ -200,7 +200,7 @@ class Desktop(Case):
         self.assertEqual(flags, 1)
         self.assertIn("a.pdf", reason)
         # Also at the tools, where the pages are out of sight.
-        app.click("app.action.back")
+        app.click("app.menu.back")
         app.find("list item", app.text("tool.edit.name"))
         time.sleep(1)
         self.assertEqual(self.calls("Close"), [])

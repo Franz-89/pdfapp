@@ -110,6 +110,7 @@ pub fn accelerator(shortcut: &Shortcut) -> Option<String> {
         Key::Character('-') => gdk::Key::minus,
         // The letters and the digits are called as they are written.
         Key::Character(character) => gdk::Key::from_name(character.to_string())?,
+        Key::Digit(digit) => gdk::Key::from_name(digit.to_string())?,
     };
     let mut held = gdk::ModifierType::empty();
     held.set(gdk::ModifierType::SHIFT_MASK, shortcut.held.shift);

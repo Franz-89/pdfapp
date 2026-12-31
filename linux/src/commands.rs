@@ -341,6 +341,10 @@ fn pressed(window: &Weak<Window>, command: &Command, keys: &str) -> glib::Propag
     if command.name == "back" && keys == "Escape" && window.panel.has_just_stopped() {
         return glib::Propagation::Stop;
     }
+    // First what is over the pages goes away, wherever the keyboard is.
+    if command.name == "back" && keys == "Escape" && window.uncover_the_pages() {
+        return glib::Propagation::Stop;
+    }
     run(&window, command.name);
     glib::Propagation::Stop
 }
