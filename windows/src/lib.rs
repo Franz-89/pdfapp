@@ -39,6 +39,7 @@ pub fn start() -> std::process::ExitCode {
         "PDFAPP_MEASURE_LAUNCH",
         "PDFAPP_MEASURE_PAGES",
         "PDFAPP_MEASURE_EDITOR",
+        "PDFAPP_MEASURE_PIECES",
         "PDFAPP_MEASURE_FIRST_PAGE",
     ];
     let is_measured = measures.iter().any(|name| std::env::var_os(name).is_some());

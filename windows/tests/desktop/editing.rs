@@ -145,11 +145,33 @@ pub fn choose_shape(app: &App, lang: Lang, shape: &str) {
     app.pick(texts::get(lang, &format!("app.editor.tool.{shape}")));
 }
 
-pub fn objects(app: &App) -> Vec<Found> {
+/// What a person can take on the first page, what was already there too.
+fn things(app: &App) -> Vec<Found> {
     let Some(_) = app.look("editor.page.1") else {
         return Vec::new();
     };
     app.inside("editor.page.1", UIA_ListItemControlTypeId)
+}
+
+/// The numbers of what was already on the page begin from here.
+fn is_of_page(thing: &Found) -> bool {
+    let id = thing.id();
+    let number = id.rsplit('.').next().and_then(|number| number.parse().ok());
+    number.is_some_and(|number: u64| number >= 1 << 63)
+}
+
+/// What was added.
+pub fn objects(app: &App) -> Vec<Found> {
+    let mut things = things(app);
+    things.retain(|thing| !is_of_page(thing));
+    things
+}
+
+/// The lines and the images of the document.
+pub fn pieces(app: &App) -> Vec<Found> {
+    let mut things = things(app);
+    things.retain(is_of_page);
+    things
 }
 
 pub fn wait_objects(app: &App, count: usize) -> Vec<Found> {
@@ -193,7 +215,7 @@ pub fn marked(rotation: i32) -> Vec<u8> {
 }
 
 /// The first page as it is in the window, all of it: the pixels that a person sees.
-fn page_in_window(app: &App) -> Image {
+pub fn page_in_window(app: &App) -> Image {
     let image = still(app);
     let (place, corner) = (app.by_id("editor.page.1").place(), app.corner());
     image.part(RECT {
@@ -205,7 +227,7 @@ fn page_in_window(app: &App) -> Image {
 }
 
 /// The first page of a file drawn by the engine, with no part of the app: as large as the other.
-fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
+pub fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
     let longest = like.width.max(like.height) as u32;
     let bitmap = engine
         .render(&InputFile::new(file), 0, longest)
@@ -215,7 +237,7 @@ fn page_by_engine(engine: &EngineService, file: &Path, like: &Image) -> Image {
 
 /// What is lost in rounding, and what two programs that draw the same make different. The mistakes made
 /// on purpose are far over them.
-const LIMITS: Limits = Limits {
+pub const LIMITS: Limits = Limits {
     flat: 2,
     edge: 40,
     around: 48,
@@ -329,7 +351,7 @@ fn what_is_seen_is_what_is_saved() {
 /// With nothing selected, and gives the new file.
 pub fn save(app: &App, folder: &Folder) -> PathBuf {
     wait("nothing selected", || {
-        let is_free = objects(app).iter().all(|object| !object.is_selected());
+        let is_free = things(app).iter().all(|object| !object.is_selected());
         is_free.then_some(())
     });
     let _ = unsafe { SetCursorPos(0, 0) };
@@ -532,8 +554,16 @@ fn the_keyboard_is_enough_to_edit() {
     wait_objects(&app, 2);
     app.press(VK_ESCAPE);
     app.wait_for_focus(BOARD);
-    app.press(VK_TAB);
-    app.press(VK_TAB);
+    // The two things, then each line of the document, and then out of the pages.
+    let lines = pieces(&app);
+    assert!(lines.len() > 5, "{} lines", lines.len());
+    for _ in 0..2 {
+        app.press(VK_TAB);
+    }
+    for line in &lines {
+        app.press(VK_TAB);
+        app.wait_for_focus(&line.id());
+    }
     app.press(VK_TAB);
     app.wait_for_focus("editor.zoom-out");
 

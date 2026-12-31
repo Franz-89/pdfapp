@@ -45,6 +45,9 @@ pub struct Told {
 
 /// What is asked of the text at every change.
 struct Now {
+    /// Also before the letters of a line of the document have come: what is typed is kept, and an input
+    /// method that is off would let its keys go by.
+    takes_input: bool,
     of: Option<Id>,
     text: String,
     selection: Range<usize>,
@@ -175,10 +178,10 @@ impl Shell {
             self.app.borrow_mut().input_has_finished();
             self.is_finishing.set(false);
         }
-        let takes = Some(now.of.is_some());
+        let takes = Some(now.takes_input);
         let had = std::mem::replace(&mut self.told_text.borrow_mut().takes_input, takes);
         if had != takes {
-            self.take_input_methods(now.of.is_some());
+            self.take_input_methods(now.takes_input);
         }
         self.follow_caret(&now);
         let Now {
@@ -206,9 +209,11 @@ impl Shell {
         let app = self.app.borrow();
         let editor = app.editor();
         let must_finish = editor.is_some_and(Editor::must_finish_input_method);
+        let takes_input = editor.is_some_and(Editor::is_writing);
         let Some((editor, typing)) = editor.and_then(|editor| Some((editor, editor.typing()?)))
         else {
             return Now {
+                takes_input,
                 of: None,
                 text: String::new(),
                 selection: 0..0,
@@ -234,6 +239,7 @@ impl Shell {
         let mut writing = writing.filter(|element| element.is_writing());
         let of = writing.next().map(|element| element.id()).or(current);
         Now {
+            takes_input,
             of: of.or(view.board()).cloned(),
             text: typing.text().to_owned(),
             selection: typing.selection(),

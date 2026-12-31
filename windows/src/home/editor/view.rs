@@ -141,7 +141,9 @@ impl Home {
                     let node = if object.is_writing {
                         Node::writing(id, self.text("app.editor.tool.text"))
                     } else {
-                        Node::object(id, &object.name, object.is_selected)
+                        // Only what was added is an object of the editor.
+                        let is_of_page = editor.object(object.id).is_none();
+                        Node::object(id, &object.name, object.is_selected, is_of_page)
                     };
                     (at, node)
                 }));

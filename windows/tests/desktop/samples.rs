@@ -181,6 +181,83 @@ pub fn signed() -> Vec<u8> {
         .build()
 }
 
+/// The words of the lines of [`with_pieces`], each for what is done with it.
+pub const LINES: [&str; 6] = [
+    "Total 100",
+    "Moved words",
+    "Larger words",
+    "Red words",
+    "Deleted words",
+    "Kept words",
+];
+
+/// A page of 420 by 300 with six lines on the left and four images on the right, far from each other. Every
+/// image has a colour of its own and a darker corner, so that a turned one is seen.
+pub fn with_pieces(rotation: i32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let colors: [[u8; 3]; 4] = [[200, 60, 40], [40, 120, 200], [230, 180, 40], [60, 160, 90]];
+    let images = colors.map(|color| {
+        let mut pixels = color.repeat(12 * 8);
+        for row in 0..3 {
+            pixels[row * 36..row * 36 + 12].fill(30);
+        }
+        pdf.stream(
+            "/Type /XObject /Subtype /Image /Width 12 /Height 8 /ColorSpace /DeviceRGB \
+             /BitsPerComponent 8",
+            &pixels,
+        )
+    });
+    let names = (0..).zip(images);
+    let names: String = names
+        .map(|(at, number)| format!("/Im{at} {number} 0 R "))
+        .collect();
+    let mut page = Page::new("1")
+        .size(420, 300)
+        .rotate(rotation)
+        .entry(&format!("/Resources << /XObject << {names}>> >>"))
+        .draw("1 g 0 0 420 300 re f 0 g");
+    for (line, text) in (0..).zip(LINES) {
+        page = page.draw(&words(20, 260 - 32 * line, 16, text));
+    }
+    for at in 0..4 {
+        let (x, y) = (220 + 100 * (at % 2), 230 - 80 * (at / 2));
+        page = page.draw(&format!("q 60 0 0 40 {x} {y} cm /Im{at} Do Q"));
+    }
+    pdf.page(page).build()
+}
+
+/// Very many short lines on one page, as in a large table.
+pub fn crowded(lines: u32) -> Vec<u8> {
+    let mut page = Page::new("1").draw(WHITE_PAGE);
+    for line in 0..lines {
+        let (column, row) = (line % 20, line / 20);
+        page = page.draw(&words(
+            20 + 28 * column,
+            830 - 8 * row,
+            6,
+            &line.to_string(),
+        ));
+    }
+    PdfBuilder::new().page(page).build()
+}
+
+/// A page that is an image from edge to edge, as a scanner makes them.
+pub fn scan() -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let pixels: Vec<u8> = (0..60 * 85).map(|at| 215 + (at % 7) as u8 * 5).collect();
+    let image = pdf.stream(
+        "/Type /XObject /Subtype /Image /Width 60 /Height 85 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8",
+        &pixels,
+    );
+    let page = Page::new("1")
+        .entry(&format!("/Resources << /XObject << /Im {image} 0 R >> >>"))
+        .draw("q 595 0 0 842 0 0 cm /Im Do Q")
+        // As a program that reads scans writes them: to search for, and not to see.
+        .draw("BT 3 Tr /F1 24 Tf 72 600 Td (Unseen words) Tj ET");
+    pdf.page(page).build()
+}
+
 /// Without the table that says where everything is.
 pub fn damaged() -> Vec<u8> {
     let whole = lease(2);

@@ -26,9 +26,9 @@ use windows::core::HSTRING;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_CARET, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE,
-    TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_READING, TIMER_REST, TIMER_TELL, TIMER_TIP,
-    TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi,
-    instance, native, system,
+    TIMER_PAINT_AGAIN, TIMER_PIECES, TIMER_PROGRESS, TIMER_READING, TIMER_REST, TIMER_TELL,
+    TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE,
+    automation, gdi, instance, native, system,
 };
 #[cfg(debug_assertions)]
 use super::{WM_COUNT_DRAWINGS, WM_DRAW_WRONG, WM_LEAVE_THE_REST, WM_LOSE_DEVICE, WM_USE_JAPANESE};
@@ -125,6 +125,7 @@ impl Shell {
                     TIMER_READING => self.reading_takes_long(),
                     TIMER_TIP => self.tip_is_due(),
                     TIMER_MEASURE => self.go_on_measuring(),
+                    TIMER_PIECES => self.go_on_with_pieces(),
                     _ => return None,
                 }
                 DONE

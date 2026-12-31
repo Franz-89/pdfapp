@@ -5,10 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pdfapp_core::{
-    Area, Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, PageLayers,
-    PageSize, PdfError, Query, Secret,
+    Area, Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, PageChanges,
+    PageLayers, PageSize, PdfError, Query, Secret,
 };
 use pdfapp_desk::RunningJob;
+use pdfapp_page::{
+    Action, Color as Ink, Letter, Letters, Line, Matrix, PageKey, Path as Shape, Picture as Image,
+    Piece, PieceId, PieceKind, Pieces, Point as At, Quad, Rect as Place, Refusal, Style, WhyNot,
+    Written,
+};
 
 use super::super::*;
 use crate::ui::layout::tests::Typewriter;
@@ -22,6 +27,85 @@ pub struct Engine {
     pub drawn: Mutex<Vec<(u32, u32)>>,
     pub cannot_draw: Mutex<Vec<u32>>,
     pub job: Mutex<Option<(JobSpec, OnEvent)>>,
+    /// The lines and the images that are in every document.
+    pub pieces: Mutex<Vec<Piece>>,
+}
+
+/// Of a line made by [`line`], and all those of the alphabet: each is a square, as wide as half of the size.
+fn letters_of(line: &Line) -> Letters {
+    let mut known: Vec<char> = line.text.chars().collect();
+    known.extend("abcdefghijklmnopqrstuvwxyz 0123456789".chars());
+    known.sort_unstable();
+    known.dedup();
+    let square = Shape::polygon(Quad::from(Place::new(0.0, -0.5, 0.4, 0.0)).0);
+    let letter = |&letter: &char| Letter {
+        text: letter.to_string(),
+        outline: Some(square.clone()),
+        width: 0.5,
+    };
+    let style = Style {
+        letters: known.iter().map(letter).collect(),
+        shape: Matrix::IDENTITY.after(line.size, line.size, At::default()),
+        spacing: 0.0,
+        color: Ink::BLACK,
+        similar: Default::default(),
+    };
+    let written = line.text.chars().enumerate().map(|(at, letter)| Written {
+        style: 0,
+        letter: known.binary_search(&letter).unwrap() as u32,
+        at: At::new(line.size / 2.0 * at as f64, 0.0),
+    });
+    Letters::new(vec![style], written.collect()).unwrap()
+}
+
+fn piece(index: u32, place: Place, kind: PieceKind) -> Piece {
+    Piece {
+        id: PieceId {
+            page: PageKey(0),
+            index,
+        },
+        quad: place.into(),
+        kind,
+        refused: Vec::new(),
+    }
+}
+
+/// A line of the first page, in letters of 12 points.
+pub fn line(index: u32, words: &str, left: f64, top: f64) -> Piece {
+    let wide = 6.0 * words.chars().count() as f64;
+    let line = Line {
+        text: words.into(),
+        size: 12.0,
+        is_one_size: true,
+        color: Some(Ink::BLACK),
+        is_one_color: true,
+        is_cut: false,
+        start: At::new(left, top + 11.0),
+        angle: 0.0,
+    };
+    let place = Place::new(left, top, left + wide, top + 14.0);
+    piece(index, place, PieceKind::Line(line))
+}
+
+/// A line that can be moved and not written in.
+pub fn fixed_line(index: u32, words: &str, left: f64, top: f64) -> Piece {
+    Piece {
+        refused: vec![Refusal {
+            action: Action::Retype,
+            why: WhyNot::UnknownLetters,
+        }],
+        ..line(index, words, left, top)
+    }
+}
+
+pub fn image(index: u32, place: Place) -> Piece {
+    let picture = Image {
+        pixels: (300, 200),
+        whole: place.into(),
+        is_page: place.size().width > 500.0,
+        is_shaped: false,
+    };
+    piece(index, place, PieceKind::Picture(picture))
 }
 
 struct Job;
@@ -110,6 +194,61 @@ impl Service for Engine {
         }))
     }
 
+    fn render_changed(
+        &self,
+        file: &InputFile,
+        area: Area,
+        _: &PageChanges,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.render_area(file, area, query)
+    }
+
+    fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        pixels: u32,
+        _: &PageChanges,
+    ) -> Result<Bitmap, PdfError> {
+        self.render(file, page, pixels)
+    }
+
+    fn pieces(&self, _: &InputFile, page: u32) -> Result<Pieces, PdfError> {
+        let mut pieces = self.pieces.lock().unwrap().clone();
+        pieces.retain(|piece| piece.id.page.0 == page);
+        Ok(Pieces {
+            pieces,
+            is_complete: true,
+        })
+    }
+
+    fn letters(
+        &self,
+        _: &InputFile,
+        piece: PieceId,
+        _: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        let pieces = self.pieces.lock().unwrap();
+        let found = pieces.iter().find(|one| one.id == piece);
+        let line = found.and_then(Piece::line).expect("a line of the page");
+        Ok(Some(letters_of(line)))
+    }
+
+    fn picture_of(
+        &self,
+        _: &InputFile,
+        _: PieceId,
+        _: f64,
+        _: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        Ok(Some(Bitmap {
+            width: 2,
+            height: 2,
+            rgba: vec![90; 16],
+        }))
+    }
+
     fn page_layers(&self, _: &InputFile, _: u32) -> Result<PageLayers, PdfError> {
         Ok(PageLayers {
             multiply: false,
@@ -153,8 +292,12 @@ impl Window {
     }
 
     pub fn sized(names: &[&str], size: Size, text_scale: f32, lang: Lang) -> Window {
+        Window::over(Engine::default(), names, size, text_scale, lang)
+    }
+
+    pub fn over(engine: Engine, names: &[&str], size: Size, text_scale: f32, lang: Lang) -> Window {
         let folder = tempfile::tempdir().unwrap();
-        let engine = Arc::new(Engine::default());
+        let engine = Arc::new(engine);
         let background = Background::by_hand();
         let files = names.iter().map(|name| place(&folder, name)).collect();
         let mut home = Home::with_background(

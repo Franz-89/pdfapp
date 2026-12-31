@@ -26,6 +26,7 @@ use crate::found::Found;
 use crate::harness::{App, Desktop, wait};
 use crate::input::{key, send};
 use crate::outside::drop_files;
+use crate::pieces::{center, piece};
 use crate::samples::{Folder, lease, photo};
 use crate::screen::{Screen, Theme};
 
@@ -58,7 +59,7 @@ pub fn written(on: &Found) -> String {
     unsafe { range.GetText(-1) }.unwrap().to_string()
 }
 
-fn wait_written(on: &Found, expected: &str) {
+pub fn wait_written(on: &Found, expected: &str) {
     let mut last = String::new();
     wait(&format!("the text {expected:?}"), || {
         let now = written(on);
@@ -215,7 +216,7 @@ fn accents_with_two_keys_and_letters_that_cannot_be_saved() {
 }
 
 /// Where the input method was installed for this test, it has to be there.
-fn not_tried(why: &str) {
+pub fn not_tried(why: &str) {
     assert!(std::env::var_os("PDFAPP_HAS_JAPANESE").is_none(), "{why}");
     println!("not tried: {why}");
 }
@@ -276,6 +277,22 @@ fn a_word_composed_in_japanese() {
     wait("the input method to have finished", || {
         objects(&app).is_empty().then_some(())
     });
+
+    // In a line of the document, right after the click: the input method is on before its letters are there.
+    click_at(&app, center(piece(&app, "1. Section").place()));
+    app.press(VK_N);
+    app.press(VK_I);
+    let line = crate::pieces::field(&app);
+    wait("a word being composed in the line", || {
+        written(&line).contains('に').then_some(())
+    });
+    still(&app);
+    app.shot("pieces-composing");
+    app.press(VK_RETURN);
+    let warning = app.by_id("editor.warning");
+    assert!(warning.name().contains('に'), "{}", warning.name());
+    wait_written(&line, "1. Section");
+    app.press(VK_ESCAPE);
     app.close();
 }
 
@@ -315,7 +332,7 @@ impl Clipboard {
         Clipboard
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         unsafe {
             let memory = GetClipboardData(CF_UNICODETEXT.0 as u32).unwrap();
             let memory = HGLOBAL(memory.0);

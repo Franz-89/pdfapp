@@ -248,6 +248,16 @@ impl Shell {
         self.ask_for_a_frame();
     }
 
+    /// The document is known, and its first page has been seen.
+    pub(super) fn is_ready_to_edit(&self) -> bool {
+        let view = self.view();
+        let sheet = |item: &crate::ui::Item| {
+            let sheet = item.element().and_then(|element| element.as_sheet());
+            sheet.is_some_and(|sheet| sheet.picture.is_some())
+        };
+        view.element(&"tool.edit".into()).is_some() && view.items().iter().any(sheet)
+    }
+
     /// Goes on with the next thing. Returns whether this is what is being measured.
     pub(super) fn next_board_frame(&self) -> bool {
         let Some(stage) = self.board_stage() else {
@@ -267,19 +277,10 @@ impl Shell {
                 Stage::Done
             }
             Stage::Waiting => {
-                let id = "tool.edit".into();
-                let is_known = {
-                    let view = self.view();
-                    let sheet = |item: &crate::ui::Item| {
-                        let sheet = item.element().and_then(|element| element.as_sheet());
-                        sheet.is_some_and(|sheet| sheet.picture.is_some())
-                    };
-                    view.element(&id).is_some() && view.items().iter().any(sheet)
-                };
-                if is_known {
+                if self.is_ready_to_edit() {
                     let now = Instant::now();
                     self.with_board(|measured| measured.stage = Stage::Opening(now, false));
-                    self.tell(Event::Pressed(id));
+                    self.tell(Event::Pressed("tool.edit".into()));
                 }
                 self.redraw();
                 return true;
@@ -470,7 +471,7 @@ impl Shell {
         self.key_on_page(Key::Character('z'), Held { ctrl: true, ..NONE });
     }
 
-    fn key_on_page(&self, key: Key, held: Held) {
+    pub(super) fn key_on_page(&self, key: Key, held: Held) {
         self.app.borrow_mut().board_key(key, held);
         self.follow();
     }
@@ -502,7 +503,12 @@ impl Shell {
 
     fn things(&self) -> usize {
         let app = self.app.borrow();
-        app.editor().map_or(0, |editor| editor.objects().len())
+        // Not what is in the document, which comes when the engine has read it.
+        app.editor().map_or(0, |editor| {
+            let objects = editor.objects().into_iter();
+            let added = objects.filter(|object| editor.object(object.id).is_some());
+            added.count()
+        })
     }
 
     /// As the clipboard gives it, in the form that has to be turned into a file.

@@ -1,0 +1,293 @@
+//! The lines and the images that were already in the document, in the window.
+
+use pdfapp_desk::editor::{self, Command as Edit, Cursor};
+use pdfapp_page::{Piece, Rect as Place};
+
+use super::bench::{CTRL, Engine, NONE, Window, fixed_line, image, line, place};
+use super::pages::text;
+use super::*;
+use crate::home::editor::BOARD;
+use crate::ui::{Change, Element, News, Point, Role, Typed};
+
+const LINE: &str = "editor.object.9223372036854775808";
+const FIXED: &str = "editor.object.9223372036854775809";
+const PICTURE: &str = "editor.object.9223372036854775810";
+/// As these tests hear it, on any system.
+const REPLACE: &str = "Replace Image…";
+
+fn editing_with(pieces: Vec<Piece>) -> Window {
+    let engine = Engine::default();
+    *engine.pieces.lock().unwrap() = pieces;
+    let mut window = Window::over(engine, &["a.pdf"], size(1000.0, 700.0), 1.0, Lang::En);
+    window.press("tool.edit");
+    assert!(window.has(BOARD));
+    window
+}
+
+/// A line, one in which nobody can write, and an image, all in sight.
+fn some() -> Window {
+    editing_with(vec![
+        line(0, "total 100", 100.0, 100.0),
+        fixed_line(1, "secret", 100.0, 140.0),
+        image(2, Place::new(300.0, 200.0, 400.0, 260.0)),
+    ])
+}
+
+impl Window {
+    fn at(&self, x: f64, y: f64) -> Point {
+        self.home.on_page(x, y)
+    }
+
+    fn cursor(&self, x: f64, y: f64) -> Cursor {
+        self.home.board_cursor(self.at(x, y))
+    }
+
+    fn told(&self) -> &str {
+        self.view.told_focus().unwrap().as_str()
+    }
+
+    fn enabled_in_menu(&mut self) -> Vec<String> {
+        let menu = self.menu().into_iter();
+        menu.filter(|(.., is_enabled)| *is_enabled)
+            .map(|(_, name, _)| name)
+            .collect()
+    }
+}
+
+#[test]
+fn a_screen_reader_finds_the_lines_and_the_images() {
+    let mut window = some();
+    let names: Vec<&str> = window.objects().into_iter().map(Element::name).collect();
+    assert_eq!(
+        names,
+        [
+            "Line: total 100, page 1",
+            "Line: secret, page 1",
+            "Image of the document, page 1"
+        ]
+    );
+    for id in [LINE, FIXED, PICTURE] {
+        assert_eq!(window.view.parent(&id.into()), Some("editor.page.1".into()));
+        assert_eq!(window.element(id).unwrap().is_selected(), Some(false));
+    }
+    let on_page = |window: &Window| {
+        let found = window.view.item(&PICTURE.into()).unwrap().rect;
+        let (corner, end) = (window.at(300.0, 200.0), window.at(400.0, 260.0));
+        let far = [
+            found.x - corner.x,
+            found.y - corner.y,
+            found.right() - end.x,
+            found.bottom() - end.y,
+        ];
+        assert!(far.iter().all(|far| far.abs() < 1.0), "{far:?}");
+    };
+    on_page(&window);
+    window.edit(|editor| editor.scroll_by(0.0, 60.0));
+    on_page(&window);
+    window.does(Event::Pressed("editor.zoom-in".into()));
+    on_page(&window);
+
+    // Reached as who listens does.
+    assert!(window.view.set_focus(&PICTURE.into()));
+    window.settle();
+    assert_eq!(window.told(), PICTURE);
+    assert_eq!(window.element(PICTURE).unwrap().is_selected(), Some(true));
+    assert_eq!(
+        window.name("property.title"),
+        "Image of the document, page 1"
+    );
+}
+
+#[test]
+fn a_click_on_a_line_writes_in_it_and_on_another_says_why_not() {
+    let mut window = some();
+    assert_eq!(window.cursor(110.0, 107.0), Cursor::Text);
+    assert_eq!(window.cursor(110.0, 147.0), Cursor::Move);
+    assert_eq!(window.cursor(350.0, 230.0), Cursor::Move);
+    assert_eq!(window.cursor(500.0, 600.0), Cursor::Arrow);
+    // After the last letter.
+    window.click_page_at(153.5, 107.0);
+    assert!(window.editor().is_writing());
+    assert_eq!(window.told(), LINE);
+    assert_eq!(window.element(LINE).unwrap().role(), Role::Edit);
+    window.does(Event::Typed(Typed::Letters("0 euro".to_owned())));
+    assert_eq!(window.written(), "total 1000 euro");
+    window.on_board(editor::Key::Enter, NONE);
+    assert!(!window.editor().is_writing());
+    assert_eq!(window.name(LINE), "Line: total 1000 euro, page 1");
+    assert_eq!(window.element(LINE).unwrap().role(), Role::ListItem);
+
+    window.click_page_at(110.0, 147.0);
+    assert!(!window.editor().is_writing());
+    let said = window.name("desk.toast");
+    assert!(said.contains("cannot be rewritten"), "{said}");
+    assert!(
+        window
+            .name("property.note.0")
+            .contains("cannot be rewritten")
+    );
+}
+
+/// The element is the same, and what can be done in it is not.
+#[test]
+fn who_listens_hears_that_a_line_is_now_a_field_and_that_it_no_longer_is() {
+    let mut window = some();
+    window.view.set_focus(&LINE.into());
+    window.settle();
+    window.view.take_changes();
+    let is_told = |window: &mut Window| {
+        let changes = window.view.take_changes();
+        changes.contains(&Change::Focus(Some(LINE.into())))
+    };
+    window.on_board(editor::Key::Enter, NONE);
+    assert_eq!(window.element(LINE).unwrap().role(), Role::Edit);
+    assert!(is_told(&mut window), "it is a field");
+    window.does(Event::Typed(Typed::Letters("a".to_owned())));
+    assert!(!is_told(&mut window), "nothing is different for a letter");
+    window.on_board(editor::Key::Enter, NONE);
+    assert!(is_told(&mut window), "it is a line again");
+}
+
+/// The letters of the line come from the engine a moment after the click.
+#[test]
+fn until_its_letters_come_a_line_is_not_a_field() {
+    let mut window = some();
+    let at = window.at(110.0, 107.0);
+    window.view.pointer_down(at, NONE);
+    window.view.pointer_up(at, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    window.show();
+    let editor = window.editor();
+    assert!(editor.is_writing() && editor.typing().is_none());
+    assert_eq!(window.element(LINE).unwrap().role(), Role::ListItem);
+    assert_eq!(window.told(), LINE);
+    window
+        .home
+        .handle(Event::Typed(Typed::Letters("x".to_owned())));
+    window.settle();
+    assert_eq!(window.element(LINE).unwrap().role(), Role::Edit);
+    assert!(window.written().contains('x'));
+}
+
+#[test]
+fn letters_in_a_line_and_a_drag_of_it_ask_only_for_the_pages() {
+    let mut window = some();
+    window.click_page_at(110.0, 107.0);
+    // The first one also makes something to save.
+    window.does(Event::Typed(Typed::Letters("a".into())));
+    for _ in 0..3 {
+        window.home.handle(Event::Typed(Typed::Letters("a".into())));
+        assert_eq!(window.home.take_news(), News::Board);
+    }
+    window.settle();
+    window.on_board(editor::Key::Escape, NONE);
+    let from = window.at(350.0, 230.0);
+    window.view.pointer_down(from, NONE);
+    window.settle();
+    for step in 1..5 {
+        window
+            .view
+            .pointer_moved(point(from.x + 9.0 * step as f32, from.y), NONE);
+        for event in window.view.take_events() {
+            window.home.handle(event);
+        }
+        assert_eq!(window.home.take_news(), News::Board);
+    }
+}
+
+#[test]
+fn an_image_is_moved_and_its_place_is_told() {
+    let mut window = some();
+    let before = window.view.item(&PICTURE.into()).unwrap().rect;
+    window.drag_on_page((350.0, 230.0), (390.0, 330.0));
+    let after = window.view.item(&PICTURE.into()).unwrap().rect;
+    let scale = window.at(1.0, 0.0).x - window.at(0.0, 0.0).x;
+    let (right, down) = ((after.x - before.x) / scale, (after.y - before.y) / scale);
+    assert!(
+        (right - 40.0).abs() < 6.0 && (down - 100.0).abs() < 6.0,
+        "{right} {down}"
+    );
+    window.pressing(ShortcutKey::Letter('Z'), CTRL);
+    assert_eq!(window.view.item(&PICTURE.into()).unwrap().rect, before);
+}
+
+#[test]
+fn the_menu_of_a_piece_and_the_button_that_replaces_an_image() {
+    let mut window = some();
+    let at = window.at(350.0, 230.0);
+    window.view.menu_at(at);
+    window.settle();
+    let menu = window.enabled_in_menu();
+    for wanted in [text("app.menu.remove"), REPLACE] {
+        assert!(menu.iter().any(|name| name == wanted), "{wanted}: {menu:?}");
+    }
+    assert_eq!(window.told(), PICTURE);
+    let at = window.at(110.0, 147.0);
+    window.view.menu_at(at);
+    window.settle();
+    let menu = window.enabled_in_menu();
+    assert!(!menu.iter().any(|name| name == REPLACE), "{menu:?}");
+
+    window.click_page_at(350.0, 230.0);
+    window.tasks.clear();
+    window.press(&format!("property.do.{:?}", Edit::ReplaceImage));
+    let asks = |task: &Task| matches!(task, Task::ChooseFiles(kinds) if kinds.images && !kinds.pdf);
+    assert!(window.tasks.iter().any(asks));
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+    let logo = place(&window.folder, "logo.png");
+    window.does(Event::FilesChosen(vec![logo.clone()]));
+    assert_eq!(window.objects().len(), 3, "in the place of the old one");
+    assert!(window.home.desk.has_unsaved_edits());
+    window.press("start");
+    let (job, _) = window.engine.job.lock().unwrap().take().expect("a job");
+    let words = format!("{job:?}");
+    assert!(words.contains("logo.png"), "{words}");
+}
+
+/// The page of a scan is an image as large as it: what was added over it is found first, as it is seen first.
+#[test]
+fn what_was_added_is_found_over_a_scan() {
+    let whole = Place::new(0.0, 0.0, 595.0, 842.0);
+    let mut window = editing_with(vec![image(0, whole), line(1, "words", 100.0, 300.0)]);
+    let id = window.add_rectangle();
+    let added = format!("editor.object.{}", id.0);
+    let found = |window: &Window, x: f64, y: f64| {
+        let at = window.at(x, y);
+        window.view.element_at(at).unwrap().as_str().to_owned()
+    };
+    assert_eq!(found(&window, 150.0, 125.0), added);
+    assert_eq!(
+        found(&window, 105.0, 307.0),
+        FIXED,
+        "the line is over the scan"
+    );
+    assert_eq!(found(&window, 400.0, 400.0), LINE, "the scan");
+}
+
+#[test]
+fn a_line_half_written_is_something_to_save() {
+    let mut window = some();
+    window.click_page_at(110.0, 107.0);
+    window.does(Event::Typed(Typed::Letters("abc".to_owned())));
+    assert!(!App::close(&mut window.home));
+    window.settle();
+    assert!(window.has("dialog"), "it asks");
+}
+
+#[test]
+fn two_thousand_lines_are_all_there() {
+    let many = (0..2000).map(|at| {
+        let (column, row) = (f64::from(at % 20), f64::from(at / 20));
+        line(at, &at.to_string(), 10.0 + 28.0 * column, 10.0 + 8.0 * row)
+    });
+    let mut window = editing_with(many.collect());
+    assert_eq!(window.objects().len(), 2000);
+    window.view.take_changes();
+    // A letter and a drag do not make them again: see the test about the news.
+    window.click_page_at(12.0, 57.0);
+    assert!(window.editor().is_writing());
+    let changes = window.view.take_changes();
+    assert!(changes.len() < 12, "{} things are told", changes.len());
+}
