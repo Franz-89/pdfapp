@@ -755,6 +755,16 @@ fn a_corrected_text_is_read_in_its_order() {
     };
     // A digit as wide as the one before it.
     reads("BT /F1 12 Tf 50 200 Td (250.00) Tj ET", "250.00", "258.00");
+    // In one operator: some readers put a space, or another line, between two.
+    let after = change(
+        "BT /F1 12 Tf 50 200 Td (250.00) Tj ET",
+        &[("250.00", retyped("258.00"))],
+    );
+    let page = after.page;
+    assert_eq!(
+        (page.shows.len(), page.letters(&page.shows[0]).len()),
+        (1, 6)
+    );
     reads(
         "BT /F1 12 Tf 50 200 Td (2) Tj (50.) Tj (00) Tj ET",
         "250.00",
@@ -772,6 +782,31 @@ fn a_corrected_text_is_read_in_its_order() {
     reads(mixed, "one more test", "one or more test");
     reads(mixed, "one more test", "ones mere tests");
     reads(mixed, "one more test", "test more one");
+    // With another line in the same operator.
+    let contents = "BT /F1 12 Tf 50 200 Td [(1) -900 (Foo) -20000 (2)] TJ 0 -20 Td (Next) Tj ET";
+    let order = |text: &str| {
+        let after = change(contents, &[("1 Foo", retyped(text))]);
+        assert_eq!(after.lines(), [text, "2", "Next"]);
+        after.text()
+    };
+    assert_eq!(
+        (order("1 oof"), order("3 Bar"), order("1 Foo Foo")),
+        (
+            "1oof2Next".into(),
+            "3Bar2Next".into(),
+            "1FooFoo2Next".into()
+        )
+    );
+    let after = change(contents, &[("1 Foo", moved(3.0, -9.0))]);
+    assert_eq!(
+        (after.text(), after.same()),
+        ("1Foo2Next".into(), "2Next".into())
+    );
+    let after = change(
+        contents,
+        &[("2", retyped("37")), ("1 Foo", retyped("4 Fuu"))],
+    );
+    assert_eq!(after.text(), "4Fuu37Next");
     // Written from the end.
     let turned = "BT /F1 12 Tf 86 200 Td (words) Tj 1 0 0 rg -36 0 Td (Some) Tj ET";
     reads(turned, "Some words", "Some new words");
@@ -885,7 +920,9 @@ fn mixed_line(random: &mut impl FnMut(u32) -> u32, y: u32) -> String {
         let size = ["10", "9.5", "10"][random(3) as usize];
         let color = ["0 g", "1 0 0 rg", "0 .5 0 sc"][random(3) as usize];
         let state = ["0 Tc 0 Ts", ".2 Tc 0 Ts", "0 Tc .5 Ts"][random(3) as usize];
-        let show = format!("{color} {state} /F1 {size} Tf 1 0 0 1 {x} {y} Tm ({word}) Tj");
+        // Sometimes the operator goes on with another line, far away.
+        let far = if random(3) == 0 { "-22000 (Z)" } else { "0" };
+        let show = format!("{color} {state} /F1 {size} Tf 1 0 0 1 {x} {y} Tm [({word}) {far}] TJ");
         content += &if is_one {
             format!("{show} ")
         } else {
@@ -931,18 +968,22 @@ fn a_new_text_is_read_in_its_order_on_many_pages() {
             "{page}: {:?} {content}",
             after.lines()
         );
-        let is_near = |y: f64| (y - 200.0).abs() < 2.0;
-        let seen = after.after.iter().filter(|one| is_near(one.y));
+        let is_near = |x: f64, y: f64| (y - 200.0).abs() < 2.0 && x < 230.0;
+        let seen = after.after.iter().filter(|one| is_near(one.x, one.y));
         let seen: String = seen.map(|one| one.c).collect();
         assert_eq!(seen, text.replace(' ', ""), "{page}: {text}\n{content}");
-        let own = after.page.letters.iter().filter(|one| is_near(one.start.y));
+        let own = after
+            .page
+            .letters
+            .iter()
+            .filter(|one| is_near(one.start.x, one.start.y));
         let own: String = own.filter_map(|one| one.characters.as_deref()).collect();
         assert_eq!(
             own.replace(' ', ""),
             text.replace(' ', ""),
             "{page}\n{content}"
         );
-        for one in after.before.iter().filter(|one| !is_near(one.y)) {
+        for one in after.before.iter().filter(|one| !is_near(one.x, one.y)) {
             assert!(after.after.contains(one), "{page}: {one:?}\n{content}");
         }
     }
@@ -1016,4 +1057,31 @@ fn the_changes_of_a_page_are_foreseen_together() {
     assert_eq!(told([(0, moved(0.0, 40.0)), (1, moved(0.0, 40.0))]), [1]);
     assert!(told([(0, moved(0.0, 40.0)), (1, To::Gone)]).is_empty());
     assert_eq!(told([(0, moved(0.0, 40.0)), (2, To::Gone)]), [0]);
+}
+
+/// Some programs write a tab as a letter, and fonts say so.
+#[test]
+fn a_line_with_a_tab_can_be_written_again() {
+    let mut raw = RawPdf::new();
+    let map = "4 beginbfchar <20> <0020> <61> <0041> <62> <0009> <63> <0043> endbfchar";
+    let map = raw.add_stream("", map.as_bytes());
+    let fonts =
+        format!("/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {map} 0 R >>");
+    let content = b"BT /F1 12 Tf 50 200 Td (abc) Tj ET \
+                    /P << /ActualText (Two\\nlines) >> BDC BT /F1 12 Tf 50 100 Td (c) Tj ET EMC";
+    let pdf = document(raw, &fonts, "", content);
+    let after = try_change(&pdf, &[("A C", retyped("C A C"))]).unwrap();
+    assert_eq!(after.lines()[0], "C A C");
+    assert_eq!(
+        after.page.marks[0].actual_text.as_deref(),
+        Some("Two lines")
+    );
+    // The new space is the usual one, and the tab is still the tab.
+    let codes = after
+        .page
+        .letters
+        .iter()
+        .take(5)
+        .map(|one| one.code.value as u8);
+    assert_eq!(codes.collect::<Vec<u8>>(), b"c abc");
 }

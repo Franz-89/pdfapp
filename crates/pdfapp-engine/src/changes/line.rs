@@ -132,6 +132,8 @@ impl Plan {
         let mut host = None;
         // The last letter that has stayed, while nothing new follows it.
         let mut last = None;
+        // Where the next new letter goes, among those of a show.
+        let mut place = None;
         for ((show, new), next) in letters.into_iter().zip(next.into_iter().skip(1)) {
             let is_later = host.is_none_or(|host| show > host);
             if let Glyph::Own(letter) = new.glyph
@@ -141,6 +143,7 @@ impl Plan {
                 let colors = &mut self.shows.entry(show).or_default().colors;
                 colors.extend(new.color.map(|color| (letter, color)));
                 (host, last) = (Some(show), Some(letter));
+                place = Some((show, letter + 1));
                 continue;
             }
             // Its own operator, unless letters after it are in one before.
@@ -149,7 +152,17 @@ impl Plan {
             if let Glyph::Own(letter) = new.glyph {
                 self.shows.entry(show).or_default().gone.insert(letter);
             }
-            self.shows.entry(at).or_default().added.push(new);
+            // After the letters of the line that stayed there, and before those of another line.
+            let before = match place {
+                Some((show, before)) if show == at => before,
+                _ => {
+                    let own = line.letters.iter().map(|one| one.letter);
+                    let own = own.filter(|letter| page.letters[*letter as usize].show == at);
+                    own.min().unwrap_or(u32::MAX)
+                }
+            };
+            place = Some((at, before));
+            self.shows.entry(at).or_default().added.push((before, new));
             (host, last) = (Some(at), None);
         }
     }
@@ -179,15 +192,17 @@ impl Plan {
         } else {
             for (host, new) in to.shown.into_iter().chain(to.unseen) {
                 let host = self.shows.entry(host).or_default();
+                let mut before = u32::MAX;
                 if let Glyph::Own(letter) = new.glyph {
-                    let before = page.letters[letter as usize].start;
-                    if new.scale == 1.0 && (new.at - before).length() < STILL {
+                    let start = page.letters[letter as usize].start;
+                    if new.scale == 1.0 && (new.at - start).length() < STILL {
                         host.colors.extend(new.color.map(|color| (letter, color)));
                         continue;
                     }
                     host.gone.insert(letter);
+                    before = letter;
                 }
-                host.added.push(new);
+                host.added.push((before, new));
             }
         }
         if to.says_other {

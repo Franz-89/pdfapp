@@ -7,6 +7,7 @@ use pdfapp_page::Matrix;
 use qpdf::{QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
 use super::budget::Budget;
+use super::font::on_one_line;
 use super::layers::Layers;
 use super::walk::text_string;
 use crate::assemble::object::{Id, id, is_name, name, string};
@@ -138,7 +139,7 @@ impl Resources {
                 actual_text: text
                     .and_then(|text| string(&text))
                     .filter(|text| budget.keep(text.len()))
-                    .map(|text| text_string(&text).into()),
+                    .map(|text| on_one_line(&text_string(&text)).into()),
                 is_hidden,
             })
         });
