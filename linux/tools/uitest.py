@@ -131,6 +131,11 @@ class Case(unittest.TestCase):
         self.addCleanup(lambda: app.process.poll() is None and app.screenshot())
         return app
 
+    def give_up_pages_soon(self):
+        """A page that cannot be drawn is given up after some seconds, and not after a minute."""
+        os.environ["PDFAPP_PAGE_SECONDS"] = "5"
+        self.addCleanup(os.environ.pop, "PDFAPP_PAGE_SECONDS")
+
     def make(self, kind, name, pages=3):
         return make(kind, self.folder / name, pages)
 

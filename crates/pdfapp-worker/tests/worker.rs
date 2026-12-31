@@ -13,7 +13,7 @@ use pdfapp_core::{
     Options, PageChanges, Query, ToolId,
 };
 use pdfapp_page::{Change, To};
-use pdfapp_testkit::{Permissions, RawPdf, check, encrypt, numbered, rotations};
+use pdfapp_testkit::{Permissions, check, encrypt, numbered, rotations, with_endless_page};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_pdfapp-worker");
 
@@ -133,41 +133,10 @@ fn an_abandoned_worker_ends_and_cleans_up() {
     assert!(!staging.exists(), "the temporary files are still there");
 }
 
-/// Two pages; drawing the second never ends, because its pattern repeats a million times a
-/// million times.
-fn endless_second_page() -> Vec<u8> {
-    let mut pdf = RawPdf::new();
-    let catalog = pdf.reserve();
-    let pages = pdf.reserve();
-    let size = "[0 0 1200 1200]";
-    let pattern = pdf.add_stream(
-        &format!(
-            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox {size} \
-             /XStep 0.001 /YStep 0.001 /Resources << >>"
-        ),
-        b"q 1100 1100 100 100 re f Q",
-    );
-    let empty = pdf.add_stream("", b"");
-    let tiled = pdf.add_stream("", b"q /Pattern cs /P1 scn 0 0 1200 1200 re f Q");
-    let first = pdf.add(format!(
-        "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {empty} 0 R >>"
-    ));
-    let second = pdf.add(format!(
-        "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {tiled} 0 R \
-         /Resources << /Pattern << /P1 {pattern} 0 R >> >> >>"
-    ));
-    pdf.set(
-        pages,
-        format!("<< /Type /Pages /Kids [{first} 0 R {second} 0 R] /Count 2 >>"),
-    );
-    pdf.set(catalog, format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
-    pdf.finish(catalog)
-}
-
 #[test]
 fn a_page_that_pdfium_never_ends_is_given_up() {
     let folder = tempfile::tempdir().unwrap();
-    let endless = write(folder.path(), "endless.pdf", endless_second_page());
+    let endless = write(folder.path(), "endless.pdf", with_endless_page(2));
     let good = write(folder.path(), "good.pdf", numbered(1));
     let engine = Engine::new(EngineConfig {
         lang: Lang::En,
@@ -285,7 +254,7 @@ fn a_changed_page_is_asked_of_a_worker() {
 #[test]
 fn an_area_of_a_page_that_never_ends_is_given_up() {
     let folder = tempfile::tempdir().unwrap();
-    let file = write(folder.path(), "endless.pdf", endless_second_page());
+    let file = write(folder.path(), "endless.pdf", with_endless_page(2));
     let engine = Engine::new(EngineConfig {
         query_timeout: Duration::from_secs(5),
         ..EngineConfig::new(WORKER)

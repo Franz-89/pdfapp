@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WA_ACTIVE, WM_ACTIVA
 
 use crate::ears::Heard;
 use crate::found::Found;
-use crate::harness::{App, Desktop, wait};
+use crate::harness::{App, Desktop, give_up_pages_soon, wait};
 use crate::input::{HeldButton, key, move_to, send};
 use crate::outside::drop_files;
 use crate::samples::{Folder, crowded, report_of};
@@ -484,6 +484,7 @@ fn a_thousand_pages_are_at_hand() {
 fn files_with_problems_among_the_pages() {
     let desktop = Desktop::take();
     let folder = Folder::new();
+    give_up_pages_soon();
     let app = organize_later(&desktop, folder.torn("torn.pdf"));
     let none = format!("Page 2, {}", text("app.pages.no-preview"));
     wait_pages(&app, &["Page 1".to_owned(), none, "Page 3".to_owned()]);

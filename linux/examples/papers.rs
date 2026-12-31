@@ -21,6 +21,7 @@ use std::path::Path;
 use pdfapp_core::{Engine, EngineConfig, InputFile};
 use pdfapp_testkit::{
     Page, PdfBuilder, Permissions, check, encrypt, labels, numbered, rotations, to_measure,
+    with_endless_page,
 };
 
 fn main() {
@@ -111,11 +112,8 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             let color = format!("{:.1} {:.1} 0.5 rg", part(page), part(page / 6));
             Page::new(page.to_string()).draw(&format!("{color} 0 0 595 842 re f"))
         }),
-        // The page in the middle says that it is something else: it cannot be drawn.
-        "torn" => document(pages, |page| match page {
-            2 => lease(page).entry("/Type /Outlines"),
-            _ => lease(page),
-        }),
+        // The second page cannot be drawn: with `PDFAPP_PAGE_SECONDS` it is given up soon.
+        "torn" => with_endless_page(pages as usize),
         "turned" => document(pages, |page| lease(page).rotate(90)),
         "noted" => noted(pages),
         "letter" => letters(pages, 0),

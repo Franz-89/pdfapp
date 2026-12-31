@@ -51,6 +51,16 @@ pub struct EngineConfig {
     pub sandbox: Sandbox,
 }
 
+/// Many times what the largest page takes on a slow computer.
+fn longest_page() -> Duration {
+    // So that a test of an app has not to wait for a minute until a page is given up.
+    #[cfg(debug_assertions)]
+    if let Ok(Ok(seconds)) = std::env::var("PDFAPP_PAGE_SECONDS").map(|value| value.parse()) {
+        return Duration::from_secs(seconds);
+    }
+    Duration::from_secs(60)
+}
+
 impl EngineConfig {
     pub fn new(worker: impl Into<PathBuf>) -> EngineConfig {
         EngineConfig {
@@ -58,8 +68,7 @@ impl EngineConfig {
             max_workers: None,
             lang: Lang::system(),
             query_timeout: Duration::from_secs(60),
-            // Many times what the largest page takes on a slow computer.
-            page_timeout: Duration::from_secs(60),
+            page_timeout: longest_page(),
             view_idle: Duration::from_secs(12),
             view_memory: 256 << 20,
             sandbox: Sandbox::of_this_program(),

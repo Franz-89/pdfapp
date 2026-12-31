@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -331,6 +332,7 @@ def main():
         heavy,
     )
     mixed = gallery.make(("report", "Yearly report.pdf", 6), ("slides", "Workshop slides.pdf", 9))
+    os.environ["PDFAPP_PAGE_SECONDS"] = "5"
     [torn] = gallery.make(("torn", "Old lease.pdf", 5))
     [sizes] = gallery.make(("sizes", "Mixed sizes.pdf", 14))
     [long] = gallery.make(("lease", "Long agreement.pdf", 1200))

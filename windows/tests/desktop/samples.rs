@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, numbered};
+use pdfapp_testkit::{Page, PdfBuilder, Permissions, encrypt, numbered, with_endless_page};
 use tempfile::TempDir;
 
 /// A folder with the documents of a test.
@@ -36,13 +36,9 @@ impl Folder {
         self.add(name, &pdf.build())
     }
 
-    /// The second page cannot be drawn.
+    /// The second page cannot be drawn: see [`give_up_pages_soon`](crate::harness::give_up_pages_soon).
     pub fn torn(&self, name: &str) -> PathBuf {
-        let pdf = PdfBuilder::new()
-            .page(Page::new("1"))
-            .page(Page::new("2").entry("/Type /Outlines"))
-            .page(Page::new("3"));
-        self.add(name, &pdf.build())
+        self.add(name, &with_endless_page(3))
     }
 
     pub fn locked(&self, name: &str, password: &str) -> PathBuf {

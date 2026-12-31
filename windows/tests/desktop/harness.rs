@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread::sleep;
@@ -224,7 +224,17 @@ fn command(habits: &TempDir) -> Command {
     command.env("APPDATA", habits.path());
     command.env("PDFAPP_WORKER", worker());
     command.env("PDFAPP_TRACE_INPUT", "1");
+    if GIVES_UP_SOON.swap(false, Ordering::Relaxed) {
+        command.env("PDFAPP_PAGE_SECONDS", "5");
+    }
     command
+}
+
+static GIVES_UP_SOON: AtomicBool = AtomicBool::new(false);
+
+/// The next app does not wait for a minute until it gives up a page that cannot be drawn.
+pub fn give_up_pages_soon() {
+    GIVES_UP_SOON.store(true, Ordering::Relaxed);
 }
 
 /// Cargo does not say where the worker is. It is beside some folder with this test.

@@ -438,6 +438,7 @@ class Pages(Case):
         self.assertQuiet(app)
 
     def test_a_page_that_cannot_be_drawn_is_told(self):
+        self.give_up_pages_soon()
         app = self.organize(self.make("torn", "a.pdf", 3))
         page = lambda place: app.text("app.pages.label", place)
         app.settle_pages(page(1), f"{page(2)}, {app.text('app.pages.no-preview')}", page(3))
