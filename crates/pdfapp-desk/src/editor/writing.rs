@@ -52,7 +52,8 @@ pub(super) struct EarlyWriting {
 
 /// What a person does to a line that cannot be written in yet.
 pub(super) enum Early {
-    Press(Pointer),
+    /// With its place on the page: the window may show another part of it when the letters come.
+    Press(Pointer, Point),
     Text(String, Option<Range<usize>>),
     /// It does not come from an input method.
     Ours(String),
@@ -136,7 +137,13 @@ impl Editor {
         let writing = self.writing.as_ref();
         writing.is_some_and(|writing| {
             writing.is_different() && !(writing.is_new && writing.is_empty())
-        })
+        }) || self.has_early_text()
+    }
+
+    /// Something was typed in a line whose letters are still to come.
+    pub(super) fn has_early_text(&self) -> bool {
+        let early = self.waiting_for_letters.as_ref();
+        self.awaits_letters() && early.is_some_and(EarlyWriting::has_text)
     }
 
     // ------------------------------------------------------------------------------- the keys
@@ -347,11 +354,12 @@ impl Editor {
     pub(super) fn press_in_text(&mut self, pointer: Pointer) -> bool {
         if self.awaits_letters() {
             let page = self.view.page_near(pointer.at);
-            let found = self.piece_at(page, self.view.to_page(page, pointer.at));
+            let at = self.view.to_page(page, pointer.at);
+            let found = self.piece_at(page, at);
             let line = self.waiting_for_letters.as_ref().map(|early| early.piece);
             let is_on_it = matches!(found, Some(PageHit::Piece(piece)) if Some(piece) == line);
             if is_on_it {
-                self.keep_early(Early::Press(pointer));
+                self.keep_early(Early::Press(pointer, at));
             }
             return is_on_it;
         }
@@ -463,10 +471,14 @@ impl Editor {
         self.finish_writing();
         self.select_piece(id);
         self.take_in_hand(id, Phase::Pressed);
+        let press = pointer.map(|pointer| {
+            let at = self.view.to_page(id.page, pointer.at);
+            Early::Press(pointer, at)
+        });
         self.waiting_for_letters = Some(EarlyWriting {
             piece: id,
             since: self.selections,
-            kept: pointer.map(Early::Press).into_iter().collect(),
+            kept: press.into_iter().collect(),
         });
         self.write_if_waiting(id);
     }
@@ -514,7 +526,7 @@ impl Editor {
         if let Some(early) = self.waiting_for_letters.take() {
             self.let_go_of_piece(early.piece);
             if early.has_text() {
-                self.tell(self.text("app.editor.cannot-write-here", &[]));
+                self.tell(self.text("app.editor.typed-too-early", &[]));
             }
         }
     }
@@ -574,7 +586,7 @@ impl Editor {
         self.say(self.text("app.editor.said.writing", &[]));
         // Its box is known only now.
         self.typing_does(|_| ());
-        if !matches!(early.kept.first(), Some(Early::Press(_))) {
+        if !matches!(early.kept.first(), Some(Early::Press(..))) {
             self.reveal_caret();
         }
         for kept in early.kept {
@@ -588,8 +600,10 @@ impl Editor {
 
     fn do_early(&mut self, early: Early) {
         match early {
-            Early::Press(pointer) => {
-                self.press_text(pointer);
+            Early::Press(pointer, at) => {
+                let page = self.writing.as_ref().map(|writing| writing.object.page);
+                let at = page.map_or(pointer.at, |page| self.view.to_window(page).apply(at));
+                self.press_text(Pointer { at, ..pointer });
                 if !matches!(self.action, super::acting::Action::InText) {
                     // The button has been released.
                     self.typing_does(|typing| {

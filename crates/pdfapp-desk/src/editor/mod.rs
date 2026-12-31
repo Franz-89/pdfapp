@@ -826,9 +826,10 @@ impl Editor {
         self.action.is_going_on()
     }
 
-    /// Images are being read, to be added.
+    /// Something is still to be added: images are being read, or a line is not ready yet for what was typed in
+    /// it. A save waits for it.
     pub fn is_loading(&self) -> bool {
-        self.loading > 0
+        self.loading > 0 || self.has_early_text()
     }
 
     /// The document has changed on the disk since it was opened. What was added is still here, and

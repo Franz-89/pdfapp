@@ -73,6 +73,11 @@ impl<T> History<T> {
         self.back.len()
     }
 
+    /// How things were before each step that was done, from the last one.
+    pub fn before(&self) -> impl Iterator<Item = &T> {
+        self.back.iter().rev().map(|(_, state)| state)
+    }
+
     /// How things were at each step, from the first to the last that can be done again. The current one is after
     /// those [`done`](Self::done).
     pub fn moments<'a>(&'a self, current: &'a T) -> Vec<&'a T> {

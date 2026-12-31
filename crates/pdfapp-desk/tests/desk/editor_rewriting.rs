@@ -484,7 +484,7 @@ fn the_last_of_the_lines_clicked_is_written_in() {
 
 #[test]
 fn what_was_typed_for_a_line_that_was_left_is_told() {
-    let told = Event::Tell(text("app.editor.cannot-write-here", &[]));
+    let told = Event::Tell(text("app.editor.typed-too-early", &[]));
     for (typed, is_told) in [("a", true), ("", false)] {
         let mut bench = open_on(pieces());
         click_early(&mut bench, AFTER_TOTAL, 1);
@@ -494,6 +494,38 @@ fn what_was_typed_for_a_line_that_was_left_is_told() {
         assert_eq!(bench.said().contains(&told), is_told);
         assert!(!bench.editor().is_unsaved());
     }
+}
+
+/// Who closes the window at once is asked, and a save has what was typed.
+#[test]
+fn what_is_typed_before_the_letters_come_is_not_saved_yet() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    assert!(!bench.editor().is_unsaved());
+    bench.desk.edit(|editor| editor.type_text("a"));
+    assert!(bench.editor().is_unsaved() && bench.desk.has_unsaved_edits());
+    bench.desk.close();
+    assert!(bench.desk.leave_question().is_some());
+    // Not without it.
+    assert!(!bench.desk.can_run());
+    bench.desk.answer_leaving(pdfapp_desk::LeaveAnswer::Save);
+    bench.settle();
+    let To::Line(change) = &bench.saved().changes[0].to else {
+        panic!()
+    };
+    assert_eq!(change.text.as_deref(), Some("Totala 100"));
+}
+
+#[test]
+fn a_zoom_before_the_letters_come_does_not_move_the_caret() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench
+        .desk
+        .edit(|editor| editor.zoom_to(2.0, Point::new(700.0, 500.0)));
+    bench.settle();
+    assert_eq!(bench.text(), "Totala 100");
 }
 
 #[test]
