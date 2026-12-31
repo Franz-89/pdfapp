@@ -22,25 +22,26 @@ pub struct Last {
     pub time: u32,
 }
 
-/// Those after the last message and before this one, which is at `now`, from the oldest. Windows gives
-/// them from the newest.
-fn between(history: &[Last], last: Last, now: POINT) -> Vec<POINT> {
-    let is_new = |point: &&Last| {
+/// Those after the last message and before this one, `now`, from the oldest. Windows gives them from the
+/// newest.
+fn between(history: &[Last], last: Last, now: Last) -> Vec<POINT> {
+    // The first is told by the message itself.
+    let is_told = history.first().is_some_and(|first| first.at == now.at);
+    let history = &history[usize::from(is_told)..];
+    let is_new = |point: &Last| {
         // The clock goes round, and stands still for some milliseconds.
         let later = point.time.wrapping_sub(last.time) as i32;
         later > 0 || later == 0 && point.at != last.at
     };
-    let mut new: Vec<POINT> = history
-        .iter()
-        .take_while(is_new)
-        .map(|point| point.at)
-        .collect();
-    if new.first() == Some(&now) {
-        // It is told by the message itself.
-        new.remove(0);
+    let end = history.iter().position(|point| !is_new(point));
+    let new = &history[..end.unwrap_or(history.len())];
+    // At the same place and at the same moment as before: nothing has moved, or it has gone around and
+    // come back. Then the place is there once more, and what is between them is new.
+    let is_same = now.at == last.at && now.time == last.time;
+    if is_same && end.is_none_or(|end| history[end].at != last.at) {
+        return Vec::new();
     }
-    new.reverse();
-    new
+    new.iter().rev().map(|point| point.at).collect()
 }
 
 impl Shell {
@@ -100,11 +101,13 @@ impl Shell {
                 time: point.time,
             })
             .collect();
-        let places = between(&history, last, now).into_iter().map(|mut at| {
-            // SAFETY: a window of ours, and a point of the screen.
-            let _ = unsafe { ScreenToClient(self.window(), &mut at) };
-            self.logical(at)
-        });
+        let places = between(&history, last, Last { at: now, time })
+            .into_iter()
+            .map(|mut at| {
+                // SAFETY: a window of ours, and a point of the screen.
+                let _ = unsafe { ScreenToClient(self.window(), &mut at) };
+                self.logical(at)
+            });
         places.collect()
     }
 }
@@ -121,8 +124,7 @@ mod tests {
     #[test]
     fn only_what_is_new_is_added_and_from_the_oldest() {
         let of = |history: &[Last], before: Last| -> Vec<i32> {
-            let now = POINT { x: 9, y: 0 };
-            let places = between(history, before, now);
+            let places = between(history, before, last(9, 30));
             places.iter().map(|at| at.x).collect()
         };
         let history = [
@@ -140,8 +142,20 @@ mod tests {
         // Without that of the message, all of them are new.
         assert_eq!(of(&history[1..], last(3, 10)), [5, 7]);
         assert_eq!(of(&[], last(3, 10)), [0; 0]);
+        // Around, and back to where it was pressed, before the clock has gone on.
+        let around = [
+            last(9, 30),
+            last(7, 30),
+            last(5, 30),
+            last(9, 30),
+            last(1, 30),
+        ];
+        assert_eq!(of(&around, last(9, 30)), [5, 7]);
+        let pressed_later = [last(9, 30), last(7, 30), last(9, 25), last(1, 20)];
+        assert_eq!(of(&pressed_later, last(9, 30)), [7]);
         // The clock has gone round.
         let round = [last(9, 5), last(7, 2), last(5, u32::MAX - 3)];
-        assert_eq!(of(&round, last(5, u32::MAX - 3)), [7]);
+        let places = between(&round, last(5, u32::MAX - 3), last(9, 5));
+        assert_eq!(places.iter().map(|at| at.x).collect::<Vec<_>>(), [7]);
     }
 }

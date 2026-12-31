@@ -92,7 +92,15 @@ fn put_popup_away(window: HWND, owner: u32) {
         .args(["/FO", "CSV", "/NH", "/FI", &filter])
         .output();
     let who = who.map(|told| String::from_utf8_lossy(&told.stdout).trim().to_owned());
-    println!("a popup of another program is put away: {who:?}");
+    let mut place = RECT::default();
+    let mut title = [0_u16; 200];
+    // SAFETY: places for the results.
+    let length = unsafe {
+        let _ = GetWindowRect(window, &mut place);
+        GetWindowTextW(window, &mut title)
+    };
+    let title = String::from_utf16_lossy(&title[..length.max(0) as usize]);
+    println!("a popup of another program is put away: {who:?}, {title:?}, at {place:?}");
     screen_shot("popup-of-another");
     // SAFETY: a window that is gone is not found.
     let _ = unsafe { ShowWindow(window, SW_HIDE) };
@@ -206,7 +214,7 @@ fn errors_file() -> PathBuf {
     Path::new(PICTURES).join("app-errors.txt")
 }
 
-fn errors() -> String {
+pub fn errors() -> String {
     std::fs::read_to_string(errors_file()).unwrap_or_default()
 }
 
@@ -797,8 +805,11 @@ impl App<'_> {
                     self.process.id(),
                     errors()
                 );
-                let count = LOST.fetch_add(1, Ordering::SeqCst) + 1;
-                assert!(count < 2, "{count} clicks have been lost");
+                // What another program has taken, the app has not lost.
+                if owner == self.process.id() {
+                    let count = LOST.fetch_add(1, Ordering::SeqCst) + 1;
+                    assert!(count < 2, "{count} clicks have been lost");
+                }
             }
             if is_lost || !self.is_in_front() {
                 self.click(&still_there);

@@ -2,6 +2,9 @@
 //! from another program.
 
 use pdfapp_core::{Lang, texts};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::*;
@@ -10,9 +13,10 @@ use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSORINFO, GetCursorInfo, IDC_APPSTARTING, LoadCursorW, PostMessageW, SPI_GETCARETWIDTH,
-    SPI_SETCARETWIDTH, SPIF_SENDCHANGE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SystemParametersInfoW, WM_APP, WM_CHAR, WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN,
+    CURSORINFO, GetCursorInfo, GetWindowThreadProcessId, IDC_APPSTARTING, LoadCursorW,
+    PostMessageW, SPI_GETCARETWIDTH, SPI_SETCARETWIDTH, SPIF_SENDCHANGE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW, WM_APP, WM_CHAR,
+    WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN,
 };
 use windows::core::{PCWSTR, w};
 
@@ -20,6 +24,7 @@ use crate::ears::Heard;
 use crate::editing::{BOARD, check_rest, click_at, editing, objects, sheet, still, wait_objects};
 use crate::found::Found;
 use crate::harness::{App, Desktop, wait};
+use crate::input::{key, send};
 use crate::outside::drop_files;
 use crate::samples::{Folder, lease, photo};
 use crate::screen::{Screen, Theme};
@@ -65,21 +70,29 @@ fn wait_written(on: &Found, expected: &str) {
     });
 }
 
+/// The keyboard of the United States that writes accents.
+const WITH_ACCENTS: PCWSTR = w!("00020409");
+
 /// Another keyboard for the app, as when a person chooses it in the task bar.
 fn use_keyboard(app: &App, name: PCWSTR) -> bool {
     unsafe {
         let Ok(layout) = LoadKeyboardLayoutW(name, KLF_NOTELLSHELL) else {
             return false;
         };
-        let layout = LPARAM(layout.0 as isize);
-        PostMessageW(
+        let asked = PostMessageW(
             Some(app.window),
             WM_INPUTLANGCHANGEREQUEST,
             WPARAM(0),
-            layout,
-        )
-        .is_ok()
-            && app.answers()
+            LPARAM(layout.0 as isize),
+        );
+        let thread = GetWindowThreadProcessId(app.window, None);
+        let start = Instant::now();
+        while GetKeyboardLayout(thread) != layout && start.elapsed().as_secs() < 2 {
+            sleep(Duration::from_millis(5));
+        }
+        let now = GetKeyboardLayout(thread);
+        println!("the keyboard is {now:?} after {:?}", start.elapsed());
+        asked.is_ok() && app.answers()
     }
 }
 
@@ -175,8 +188,8 @@ fn accents_with_two_keys_and_letters_that_cannot_be_saved() {
     let file = folder.add("Lease agreement.pdf", &lease(2));
     let app = editing(&desktop, &file);
     let field = begin(&app);
-    // The keyboard of the United States that writes accents.
-    assert!(use_keyboard(&app, w!("00020409")));
+    assert!(use_keyboard(&app, WITH_ACCENTS));
+    still(&app);
     app.press(VK_OEM_7);
     app.press(VK_E);
     app.press_with_shift(VK_OEM_3);
@@ -795,5 +808,107 @@ fn a_large_image_shows_that_it_is_coming() {
     wait_objects(&app, 1);
     println!("the image is there after {:?}", start.elapsed());
     wait("the pointer of always", || (!pointer_waits()).then_some(()));
+    app.close_without_saving();
+}
+
+/// An accent and its letter are two keys, and Windows keeps the first until the second: whoever writes
+/// Spanish, Portuguese or French so must not lose one.
+#[test]
+#[ignore = "needs a desktop"]
+fn no_accent_is_lost() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    assert!(use_keyboard(&app, WITH_ACCENTS));
+    still(&app);
+    let settled = |field: &Found, letters: usize| {
+        let start = Instant::now();
+        loop {
+            let now = written(field);
+            if now.chars().count() >= letters || start.elapsed().as_secs() >= 5 {
+                break now;
+            }
+            sleep(Duration::from_millis(10));
+        }
+    };
+    let the_text = || {
+        wait("the text with the keyboard", || {
+            app.focused()
+                .filter(|found| found.id().starts_with("editor.object."))
+        })
+    };
+
+    // At the very start of a text: in the same moment as the click, or as soon as it is there.
+    let mut lost = Vec::new();
+    for number in 0..30 {
+        app.use_it("editor.tool.text");
+        let at = sheet(&app, WIDTH).at(90.0, 60.0);
+        app.come_to_front();
+        crate::input::move_to(at.0, at.1);
+        let press = |flags| crate::input::mouse(0, 0, 0, flags);
+        let click = [press(MOUSEEVENTF_LEFTDOWN), press(MOUSEEVENTF_LEFTUP)];
+        let keys = [VK_OEM_7, VK_E].map(|which| [key(which, 0, false), key(which, 0, true)]);
+        if number % 2 == 0 {
+            send(&[click, keys[0], keys[1]].concat());
+        } else {
+            send(&click);
+            the_text();
+            send(&keys.concat());
+        }
+        let now = settled(&the_text(), 1);
+        if now != "é" {
+            println!(
+                "text {number} is {now:?}; the app says:\n{}",
+                crate::harness::errors()
+            );
+            lost.push((number, now));
+        }
+        app.press(VK_ESCAPE);
+        app.press(VK_DELETE);
+        wait_objects(&app, 0);
+    }
+    println!("lost at the start of a text: {lost:?}");
+
+    // One after the other, for some seconds: the caret blinks meanwhile, and the text is told.
+    let field = begin(&app);
+    for _ in 0..200 {
+        app.press(VK_OEM_7);
+        app.press(VK_E);
+    }
+    let now = settled(&field, 200);
+    let right = now.chars().filter(|letter| *letter == 'é').count();
+    println!("one after the other: {right} of 200");
+    // The accent waits for its letter while the caret blinks.
+    app.press_with(&CTRL, VK_A);
+    for _ in 0..5 {
+        app.press(VK_OEM_7);
+        sleep(Duration::from_millis(1300));
+        app.press(VK_E);
+    }
+    let slow = settled(&field, 5);
+    println!("with a caret that blinks between the two: {slow:?}");
+
+    // The keyboard is changed, and the accent comes at once. Not of the app: only to know it.
+    let mut lost_after_a_change = 0;
+    for _ in 0..20 {
+        app.press_with(&CTRL, VK_A);
+        app.press(VK_BACK);
+        wait("an empty text", || written(&field).is_empty().then_some(()));
+        use_keyboard(&app, w!("00000409"));
+        use_keyboard(&app, WITH_ACCENTS);
+        send(
+            &[VK_OEM_7, VK_E]
+                .map(|which| [key(which, 0, false), key(which, 0, true)])
+                .concat(),
+        );
+        let now = settled(&field, 1);
+        lost_after_a_change += usize::from(now != "é");
+    }
+    println!("lost just after a change of keyboard: {lost_after_a_change} of 20");
+    assert!(lost.is_empty(), "{lost:?}");
+    assert_eq!(right, 200, "{now}");
+    assert_eq!(slow, "ééééé");
     app.close_without_saving();
 }
