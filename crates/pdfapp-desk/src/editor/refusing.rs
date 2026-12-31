@@ -87,6 +87,7 @@ fn foreseen(what: Surprise) -> &'static str {
         Surprise::OffPage => "app.editor.foreseen.off-page",
         Surprise::OnTop => "app.editor.foreseen.on-top",
         Surprise::OtherColor => "app.editor.foreseen.other-color",
+        Surprise::NoteStays => "app.editor.foreseen.note-stays",
         Surprise::StaysElsewhere => "app.editor.foreseen.stays-elsewhere",
     }
 }

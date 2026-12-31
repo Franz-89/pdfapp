@@ -212,8 +212,11 @@ impl Renderer {
     }
 
     /// Opens the document for what a person changes, as [`Renderer::open_for_areas`].
-    pub fn open_original(&mut self, input: &InputFile) -> Result<(), PdfError> {
-        self.originals.open(input).map(drop)
+    pub fn open_original(&mut self, input: &InputFile, page: u32) -> Result<(), PdfError> {
+        if images::is_image(input) {
+            return Ok(());
+        }
+        self.originals.open(input, page)
     }
 
     /// The lines of text and the images of a page, 0-based, that a person can change.
