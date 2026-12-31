@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use pdfapp_core::{Lang, texts};
 use pdfapp_desk::editor::{Command, Editor, Entry, Item, Key, Shortcut};
 
 use pdfapp_page::Point;
@@ -119,9 +120,58 @@ pub fn accelerator(shortcut: &Shortcut) -> Option<String> {
     Some(gtk::accelerator_name(key, held).into())
 }
 
-/// The keys of a command, for the window of the shortcuts.
-pub fn keys_of(item: &Item) -> Option<String> {
-    item.shortcut.as_ref().and_then(accelerator)
+/// Keys as people write them in this language, such as "Ctrl+Maiusc+Z" or "Alt+←→", as GTK writes them, for the
+/// window of the shortcuts, which draws each key. Several are apart with a space.
+pub fn accelerators(written: &str, lang: Lang) -> Option<String> {
+    let name = |key: &str| texts::get(lang, key);
+    let mut key = written;
+    let mut held = String::new();
+    for (word, sign) in [
+        ("Ctrl", "<Control>"),
+        ("Alt", "<Alt>"),
+        (name("app.key.shift"), "<Shift>"),
+    ] {
+        if let Some(rest) = key
+            .strip_prefix(word)
+            .and_then(|rest| rest.strip_prefix('+'))
+        {
+            (key, held) = (rest, held + sign);
+        }
+    }
+    let named = [
+        (name("app.key.delete"), "Delete"),
+        (name("app.key.enter"), "Return"),
+        (name("app.key.page-up"), "Page_Up"),
+        (name("app.key.page-down"), "Page_Down"),
+        (name("app.key.tab"), "Tab"),
+        (name("app.key.space"), "space"),
+        (name("app.key.home"), "Home"),
+        (name("app.key.end"), "End"),
+        ("Esc", "Escape"),
+        ("F2", "F2"),
+    ];
+    if let Some((_, key)) = named.iter().find(|(word, _)| *word == key) {
+        return Some(format!("{held}{key}"));
+    }
+    // Only the arrows are written together: a word that is not here is no key.
+    let is_one = key.chars().count() == 1;
+    let one = |sign: char| {
+        let key = match sign {
+            '←' => "Left".to_owned(),
+            '→' => "Right".to_owned(),
+            '↑' => "Up".to_owned(),
+            '↓' => "Down".to_owned(),
+            '⌫' => "BackSpace".to_owned(),
+            '+' => "plus".to_owned(),
+            '-' => "minus".to_owned(),
+            sign if is_one && sign.is_ascii_alphanumeric() => sign.to_lowercase().to_string(),
+            _ => return None,
+        };
+        Some(format!("{held}{key}"))
+    };
+    let keys: Option<Vec<String>> = key.chars().map(one).collect();
+    keys.filter(|keys| !keys.is_empty())
+        .map(|keys| keys.join(" "))
 }
 
 /// The words of a button with only an icon: what it does and its keys.
@@ -164,5 +214,23 @@ impl EditorView {
             });
         });
         popover.popup();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn written_keys_become_those_of_gtk() {
+        let it = |written| accelerators(written, Lang::It).unwrap();
+        assert_eq!(it("Ctrl+Maiusc+Z"), "<Control><Shift>z");
+        assert_eq!(it("Pag giù"), "Page_Down");
+        assert_eq!(it("Alt+←→"), "<Alt>Left <Alt>Right");
+        assert_eq!(it("Ctrl++"), "<Control>plus");
+        let en = |written| accelerators(written, Lang::En).unwrap();
+        assert_eq!(en("Shift+Tab"), "<Shift>Tab");
+        assert_eq!(en("Del"), "Delete");
+        assert_eq!(accelerators("Meta+Q", Lang::En), None);
     }
 }

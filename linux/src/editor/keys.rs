@@ -10,9 +10,8 @@ use super::EditorView;
 use super::pointer::held;
 
 pub fn follow(view: &Rc<EditorView>) {
-    let keys = gtk::EventControllerKey::new();
     let this = Rc::downgrade(view);
-    keys.connect_key_pressed(move |_, value, code, state| {
+    view.keys.connect_key_pressed(move |_, value, code, state| {
         let Some(view) = this.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -25,13 +24,44 @@ pub fn follow(view: &Rc<EditorView>) {
         let Some(key) = key_of(&view, value, code, state) else {
             return glib::Propagation::Proceed;
         };
-        let answer = view.edit(|editor| Some(editor.key(key, held(state))));
+        let is_letters =
+            matches!(key, Key::Backspace | Key::Delete | Key::Enter) && view.is_writing();
+        if !is_letters {
+            view.is_all_different.set(true);
+        }
+        let digit = digit_of(code);
+        let selection = || {
+            view.session
+                .read(|desk| Some(desk.editor()?.typing()?.selection()))
+        };
+        let before = selection();
+        let answer = view.write(|editor| {
+            Some(match (key, digit) {
+                (Key::Character(character), Some(digit)) => {
+                    editor.key_at(character, digit, held(state))
+                }
+                _ => editor.key(key, held(state)),
+            })
+        });
+        if selection() != before {
+            view.give_the_selection();
+        }
         match answer.is_some_and(|answer| view.answer(answer, None)) {
             true => glib::Propagation::Stop,
             false => glib::Propagation::Proceed,
         }
     });
-    view.canvas.add_controller(keys);
+    view.canvas.add_controller(view.keys.clone());
+}
+
+/// The digit of a key of the row above the letters, which on some keyboards is written only with Shift. The keys
+/// have the same numbers on X11 and Wayland, whatever is written on them.
+fn digit_of(code: u32) -> Option<u8> {
+    match code {
+        10..=18 => Some((code - 9) as u8),
+        19 => Some(0),
+        _ => None,
+    }
 }
 
 fn key_of(view: &EditorView, value: gdk::Key, code: u32, state: gdk::ModifierType) -> Option<Key> {

@@ -93,6 +93,9 @@ canvas {{ background: var(--sidebar-bg-color); }}
 .desk.open.editing {{ background: none; box-shadow: none; }}
 .desk.open .drop-frame {{ background: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
   box-shadow: inset 0 0 0 2px var(--accent-color); }}
+/* Beside the longest names of the panel, such as Dimensione. */
+button.pill.narrow {{ padding-left: 12px; padding-right: 12px; }}
+spinbutton.narrow > button {{ min-width: 26px; padding-left: 0; padding-right: 0; }}
 .editor-bar {{ padding: 6px 12px; border-bottom: 1px solid var(--border-color); }}
 .editor-bar menubutton.chosen > button {{ background: color-mix(in srgb, currentColor 10%, transparent); }}
 .editor-foot {{ padding: 3px 6px; }}
@@ -108,6 +111,7 @@ canvas {{ background: var(--sidebar-bg-color); }}
 .thumbs > row:selected .pill {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
 .fallen {{ color: rgb(0 0 0 / 75%); }}
 .fallen button {{ color: rgb(0 0 0 / 85%); background: rgb(0 0 0 / 10%); }}
+.warning-below {{ padding: 6px 10px; border-radius: 9px; font-size: smaller; }}
 .strip {{ padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border-color); }}
 .strip .message {{ font-size: smaller; }}
 .swatch {{ padding: 4px; min-width: 22px; min-height: 22px; }}

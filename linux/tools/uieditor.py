@@ -11,6 +11,9 @@ import pyatspi
 from uibasics import drag, has_state, pointer, role, wait
 
 
+SHAPES = ("rectangle", "ellipse", "line", "arrow")
+
+
 class Editing:
     def edit(self):
         """Chooses the tool that edits, and waits for the first page to be there."""
@@ -38,7 +41,7 @@ class Editing:
     def tool(self, tool):
         """Presses the button of a tool, also when it is under the one of its group."""
         name = self.text(f"app.editor.tool.{tool}")
-        if tool in ("rectangle", "ellipse", "line", "arrow"):
+        if tool in SHAPES:
             shapes = self.text("app.editor.tool.shapes")
 
             def opened():
@@ -47,7 +50,16 @@ class Editing:
 
             self.press(wait("the button of the shapes", opened))
         self.press(self.find("toggle button", name))
-        wait("the menu gone", lambda: not self.is_shown("toggle button", name) or tool == "select")
+        if tool in SHAPES:
+            wait("the menu gone", lambda: not self.is_shown("toggle button", name))
+        else:
+            # GTK lets a moment pass before the click of a button pressed in this way.
+            chosen = self.find("toggle button", name)
+            wait(f"the tool {tool}", lambda: has_state(chosen, pyatspi.STATE_PRESSED))
+
+    def tool_now(self, tool):
+        """Presses the button of a tool that does something at once, and is not chosen after it."""
+        self.press(self.find("toggle button", self.text(f"app.editor.tool.{tool}")))
 
     def draw(self, tool, start, end, page=1, size=(595, 842), held=()):
         """Chooses a tool and drags with it from a point of a page to another."""
@@ -65,6 +77,17 @@ class Editing:
         pointer("mouseup", 1)
         for key in held:
             pointer("keyup", key)
+
+    def draw_by_hand(self, points, page=1, size=(595, 842), pause=0.004):
+        """A line through some points of a page. Without a pause it is quicker than the frames of the window."""
+        before = len(self.added())
+        self.tool("ink")
+        self.give_keyboard()
+        places = [self.on_screen(page, *point, size) for point in points]
+        moves = [["mousemove", str(x), str(y)] + (["sleep", str(pause)] if pause else []) for x, y in places]
+        command = [*moves[0], "mousedown", "1", *sum(moves[1:], []), "mouseup", "1"]
+        subprocess.run(["xdotool", *command], check=True)
+        wait("the line", lambda: len(self.added()) == before + 1)
 
     def click_at(self, x, y, page=1, size=(595, 842), button=1, times=1):
         self.give_keyboard()
@@ -158,7 +181,7 @@ class Editing:
         return inside is not None and role(inside) == "grouping"
 
     def wait_until_still(self, x, y, width, height):
-        """The sharp pieces of the pages come one after the other."""
+        """The sharp pieces of the pages come one after the other. Gives what is seen then."""
         crop = f"{width}x{height}+{x}+{y}"
         command = ["import", "-window", "root", "-crop", crop, "-depth", "8", "rgb:-"]
         before, since = [None], [0.0]
@@ -168,9 +191,9 @@ class Editing:
             if now != before[0]:
                 before[0], since[0] = now, time.monotonic()
             # Before them there is a stretched picture, which does not move either.
-            return time.monotonic() - since[0] > 1.5
+            return now if time.monotonic() - since[0] > 1.5 else None
 
-        wait("the pages to be still", still)
+        return wait("the pages to be still", still)
 
     def zoom_to(self, percent):
         """With the menu below the pages."""

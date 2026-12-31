@@ -9,14 +9,17 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::glib;
 use pdfapp_core::ToolId;
-use pdfapp_desk::editor::{Editor, Pointer, Tool};
-use pdfapp_page::{PageKey, Point};
+use pdfapp_desk::editor::{Change, Command, Editor, Pointer, Tool};
+use pdfapp_page::{Motion, PageKey, Point};
 
 use super::EditorView;
 
 const VARIABLE: &str = "PDFAPP_MEASURE_EDITOR";
 /// How many frames something is dragged for, and scrolled for.
 const FRAMES: usize = 240;
+const LETTERS: usize = 60;
+/// How many frames a line is drawn by hand for.
+const STROKE: usize = 200;
 /// How many things are on the page while one of them is dragged.
 const THINGS: usize = 20;
 /// Longer than anything here takes.
@@ -112,6 +115,88 @@ async fn measure(view: &Rc<EditorView>) {
         next(&painted).await;
     }
     tell("scrolling", &painted);
+
+    view.edit(|editor| editor.go_to(PageKey(0)));
+    for (points, opacity) in [(6_000, 1.0), (6_000, 0.5), (20_000, 1.0), (20_000, 0.5)] {
+        glib::timeout_future(Duration::from_secs(1)).await;
+        view.edit(|editor| editor.choose_tool(Tool::Ink));
+        view.edit(|editor| editor.change(Change::Opacity(opacity)));
+        // As somebody who covers a page without lifting the pen.
+        let place = |step: usize| {
+            let turn = step as f64 / 12.0;
+            let (line, along) = (step / 1_000, (step % 1_000) as f64 / 1_000.0);
+            let (x, y) = (60.0 + along * 450.0, 90.0 + line as f64 * 22.0);
+            pointer(at(x + turn.sin() * 8.0, y + turn.cos() * 9.0))
+        };
+        let from = place(0);
+        view.edit(|editor| editor.press(from));
+        let drawn: Vec<Pointer> = (1..points).map(place).collect();
+        view.edit(|editor| editor.moved_through(&drawn));
+        glib::timeout_future(Duration::from_secs(1)).await;
+        painted.borrow_mut().clear();
+        let mut times = Vec::new();
+        for step in points..points + STROKE {
+            let to = place(step);
+            let start = work();
+            view.edit(|editor| editor.moved(to));
+            next(&painted).await;
+            times.push(work() - start);
+        }
+        times.sort_by(f64::total_cmp);
+        let what = format!(
+            "drawing by hand after {points} points at {:.0}%, of work {:.1} ms, longest {:.1} ms",
+            opacity * 100.0,
+            times[STROKE / 2],
+            times[STROKE - 1]
+        );
+        tell(&what, &painted);
+        let to = place(points + STROKE);
+        view.edit(|editor| editor.release(to));
+        view.run(Command::Undo);
+    }
+
+    for letters in [1_000, 100_000] {
+        view.edit(|editor| editor.zoom_to(1.0, Point::default()));
+        view.edit(|editor| editor.go_to(PageKey(0)));
+        view.edit(|editor| editor.choose_tool(Tool::Text));
+        drag(view, at(60.0, 60.0), [at(500.0, 100.0)]);
+        let words = "Some words of a contract, one after the other. ".repeat(letters / 47);
+        view.edit(|editor| editor.type_text(&words));
+        // In sight, with all the rest after it.
+        view.edit(|editor| editor.go(Motion::TextStart, false));
+        view.edit(|editor| editor.go(Motion::Down, false));
+        glib::timeout_future(Duration::from_secs(3)).await;
+        let length = view
+            .session
+            .read(|desk| Some(desk.editor()?.typing()?.text().len()));
+        let mut times = Vec::new();
+        let worked = work();
+        for _ in 0..LETTERS {
+            // As somebody who writes quickly.
+            glib::timeout_future(Duration::from_millis(60)).await;
+            let start = Instant::now();
+            view.write(|editor| editor.type_text("a"));
+            next(&painted).await;
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+        let worked = (work() - worked) / LETTERS as f64;
+        times.sort_by(f64::total_cmp);
+        println!(
+            "a letter after {}: seen after {:.1} ms, longest {:.1} ms, of work {worked:.1} ms",
+            length.unwrap_or_default(),
+            times[LETTERS / 2],
+            times[LETTERS - 1]
+        );
+        view.edit(|editor| editor.choose_tool(Tool::Select));
+        view.run(Command::Undo);
+    }
+}
+
+/// How long this thread has worked since it began, in milliseconds.
+fn work() -> f64 {
+    let told = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    let nanoseconds = told.split(' ').next().and_then(|first| first.parse().ok());
+    nanoseconds.unwrap_or(f64::NAN) / 1e6
 }
 
 fn pointer(at: Point) -> Pointer {

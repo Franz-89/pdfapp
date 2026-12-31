@@ -10,7 +10,9 @@ import time
 import unittest
 from pathlib import Path
 
-from uitest import BINARY, Case, pointer, read, wait
+import pyatspi
+
+from uitest import BINARY, PAPERS, Case, drag, has_state, picture, pointer, read, wait
 
 HERE = Path(__file__).parent
 
@@ -170,6 +172,42 @@ class Desktop(Case):
         self.assertEqual([path.name for path in chosen.iterdir()], ["b-edited.pdf"])
         self.assertEqual(self.files().count("b-edited.pdf"), 1)
 
+    def test_an_image_as_signature(self):
+        """One that is none, or that is cut short, leaves the sheet as it is, with what was drawn."""
+        false = self.folder / "false.png"
+        false.write_bytes(b"this is no image")
+        whole = picture(self.folder / "true.png", 300, 120)
+        cut = self.folder / "cut.png"
+        cut.write_bytes(whole.read_bytes()[: whole.stat().st_size // 2])
+        self.answer(files=[false])
+        app = self.open_with_portals(self.make("lease", "a.pdf", 2))
+        app.settle()
+        app.resize(1200, 800)
+        app.edit()
+        app.tool_now("signature")
+        paper = app.find("image", app.text("app.editor.signature.draw"))
+        left, top, _, _ = app.bounds(paper)
+        app.wait_until_still(left, top, 480, 180)
+        drag((left + 60, top + 60), (left + 200, top + 120))
+        pointer("mouseup", 1)
+        sign = app.find("button", app.text("app.editor.signature.use"))
+        wait("a line", lambda: has_state(sign, pyatspi.STATE_SENSITIVE))
+        app.click("app.editor.signature.image")
+        wait("the question", lambda: len(self.calls("ChooseFiles")) == 1)
+        wait("the message", lambda: any("false.png" in n.name for n in app.all("label")))
+        app.screenshot("signature-no-image", is_still=False)
+        self.assertTrue(has_state(sign, pyatspi.STATE_SENSITIVE))
+        self.answer(files=[cut])
+        app.click("app.editor.signature.image")
+        wait("the message", lambda: any("cut.png" in n.name for n in app.all("label")))
+        self.assertTrue(has_state(sign, pyatspi.STATE_SENSITIVE))
+        self.assertEqual(app.added(), [])
+        self.answer(files=[whole])
+        app.click("app.editor.signature.image")
+        wait("the signature", lambda: len(app.added()) == 1)
+        self.assertFalse(app.is_shown("image", app.text("app.editor.signature.draw")))
+        self.assertQuiet(app)
+
     def test_no_folder_no_closing(self):
         """Who sends the question about the folder away has not said to lose anything."""
         self.answer(cancels=True)
@@ -210,6 +248,19 @@ class Desktop(Case):
         wait("the session to be free", lambda: self.calls("Close"))
         self.assertQuiet(app)
 
+    def assertSaved(self):
+        """There is one new file, whole, and what was added is in it."""
+        made = [name for name in self.files() if name.startswith("a-edited")]
+        self.assertEqual(made, ["a-edited.pdf"])
+        drawn = []
+        for name in ("a.pdf", "a-edited.pdf"):
+            picture = self.folder / f"{name}.ppm"
+            subprocess.run([PAPERS, "draw", str(self.folder / name), "400", str(picture)], check=True)
+            drawn.append(picture.read_bytes())
+            picture.unlink()
+        self.assertEqual(len(drawn[0]), len(drawn[1]))
+        self.assertNotEqual(*drawn)
+
     def test_told_to_end_it_saves(self):
         """At the end of the session nobody can answer any more: what was added goes in a new file. The
         system can send more than one of them, one right after the other."""
@@ -219,9 +270,33 @@ class Desktop(Case):
                 app = self.edited(self.make("lease", "a.pdf", 2))
                 for one in told:
                     app.process.send_signal(one)
-                self.assertEqual(app.process.wait(timeout=30), 0)
-                made = [name for name in self.files() if name.startswith("a-edited")]
-                self.assertEqual(made, ["a-edited.pdf"])
+                code = app.process.wait(timeout=30)
+                # First what matters most to who was working.
+                self.assertSaved()
+                self.assertEqual(code, 0)
+                (self.folder / "a-edited.pdf").unlink()
+
+    def test_signals_that_arrive_together(self):
+        """Each one interrupted the one before, on the small stack that Rust has for them. On some processors there
+        was no room for three, and the app fell before saving anything. Here there is room for one."""
+        small = self.preloaded("small_signal_stack.c")
+        end, closed, stop = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
+        # The first two are what the system sends at the end of a session.
+        for told in ([end, closed], [end, closed, stop]):
+            with self.subTest(told=[one.name for one in told]):
+                app = self.edited(self.make("lease", "a.pdf", 2), **small)
+                # On one processor, and with all of them there when it goes on, the same thread has them all.
+                for thread in os.listdir(f"/proc/{app.process.pid}/task"):
+                    os.sched_setaffinity(int(thread), {min(os.sched_getaffinity(0))})
+                app.process.send_signal(signal.SIGSTOP)
+                state = Path(f"/proc/{app.process.pid}/stat")
+                wait("the app to stop", lambda: ") T " in state.read_text())
+                for one in told:
+                    app.process.send_signal(one)
+                app.process.send_signal(signal.SIGCONT)
+                code = app.process.wait(timeout=30)
+                self.assertSaved()
+                self.assertEqual(code, 0)
                 (self.folder / "a-edited.pdf").unlink()
 
     def test_told_to_end_while_it_saves_on_a_dead_disk(self):

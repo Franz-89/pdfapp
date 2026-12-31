@@ -1,11 +1,13 @@
 """Takes a picture of every screen, to look at them: `ui.sh gallery --lang it --scheme dark`."""
 
 import argparse
+import math
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
-from uitest import App, OtherProgram, drag, make, picture, pointer
+from uitest import App, Keeper, OtherProgram, drag, make, picture, pointer, role, wait
 
 
 class Gallery:
@@ -144,6 +146,67 @@ def shapes(app):
     app.draw("arrow", (90, 330), (300, 250))
 
 
+def write(app, text, at):
+    app.tool("text")
+    app.click_at(*at)
+    wait("the text", lambda: app.focused() is not None and role(app.focused()) == "text")
+    subprocess.run(["xdotool", "type", "--delay", "20", text], check=True)
+
+
+def writing(app):
+    write(app, "Mario Rossi", (70, 40))
+    app.key("ctrl+a")
+
+
+def not_written(app):
+    write(app, "Mario Rossi \u65e5\u672c", (70, 40))
+    said = app.text("app.editor.missing", "\u672c")
+    app.find("label", said)
+
+
+def several_texts(app):
+    write(app, "Mario Rossi", (70, 40))
+    app.key("Escape")
+    write(app, "Bologna, 31/12/2026", (330, 40))
+    app.key("Escape")
+    # With larger text the panel is away.
+    if app.is_shown("spin button", app.text("app.editor.property.size")):
+        app.set_number("app.editor.property.size", "20")
+    app.key("ctrl+a")
+
+
+def with_image(app):
+    folder = Path(tempfile.mkdtemp())
+    with Keeper() as keeper:
+        keeper.give("image/png", picture(folder / "photo.png", 480, 300))
+        app.key("ctrl+v")
+        wait("the image", lambda: app.added())
+    shutil.rmtree(folder)
+
+
+def by_hand(app):
+    app.draw_by_hand([(80 + 6 * n, 60 + 22 * math.sin(n / 3)) for n in range(70)])
+    app.draw("highlight", (70, 160), (420, 240))
+
+
+def signing(app):
+    app.tool_now("signature")
+    left, top, _, _ = app.bounds(app.find("image", app.text("app.editor.signature.draw")))
+    app.wait_until_still(left, top, 480, 180)
+    places = [(left + 90 + 4 * n, top + 90 + int(45 * math.sin(n / 4))) for n in range(70)]
+    pointer("mousemove", *places[0], "mousedown", 1)
+    for place in places[1:]:
+        pointer("mousemove", *place)
+    pointer("mouseup", 1)
+
+
+def with_signature(app):
+    signing(app)
+    app.click("app.editor.signature.use")
+    wait("the signature", lambda: app.added())
+    app.tool("signature")
+
+
 def saved(app):
     app.click("app.editor.unsaved.save")
     app.find("button", app.text("app.action.continue"))
@@ -280,6 +343,14 @@ def main():
     show("67-editor-not-drawn", edited(fallen), torn)
     show("68-editor-signed", edited(shapes), signed)
     show("69-editor-window-menu", edited(shapes, key("F10")), lease)
+    show("70-writing", edited(writing), lease)
+    show("71-writing-not-written", edited(not_written), lease)
+    show("72-editor-texts", edited(several_texts), lease)
+    show("73-editor-image", edited(with_image), lease)
+    show("74-editor-shortcuts", edited(shapes, key("ctrl+question")), lease)
+    show("75-editor-by-hand", edited(by_hand), lease)
+    show("76-editor-signing", edited(signing), lease)
+    show("77-editor-signed", edited(with_signature), lease)
     show("30-menu", key("F10"), report)
     show("31-context", key("shift+F10"), *three)
     show("32-shortcuts", key("ctrl+question"), report)

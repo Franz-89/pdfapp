@@ -467,10 +467,8 @@ impl Window {
     /// [`Self::hold_the_session`]. Who goes on all the same, or ends the app from outside, sends one of these
     /// signals, or two of them one after the other, and there may be nobody to answer a question any more.
     fn listen_to_the_system(self: &Rc<Self>) {
-        const CLOSED: i32 = 1;
-        const STOP: i32 = 2;
-        const END: i32 = 15;
-        for signal in [CLOSED, STOP, END] {
+        const ENDS: [i32; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+        for signal in ENDS {
             let this = Rc::downgrade(self);
             glib_unix::unix_signal_add_local(signal, move || {
                 this.upgrade().map_or(glib::ControlFlow::Break, |window| {
@@ -479,6 +477,7 @@ impl Window {
                 })
             });
         }
+        crate::signals::give_room(&ENDS);
     }
 
     /// What was added, also the text being written, is saved in a new file as always. Only when there is no
@@ -487,7 +486,8 @@ impl Window {
         if self.is_ending.replace(true) {
             return;
         }
-        self.desk.editor.confirm_typed();
+        self.desk.editor.finish_signing();
+        self.desk.editor.finish_what_is_begun();
         // A question that is open may be about something else, and its answer would do that.
         self.session
             .run(|desk| desk.answer_leaving(LeaveAnswer::Stay));
@@ -525,6 +525,11 @@ impl Window {
 
     /// It really closes when the job has cleaned up after itself.
     fn close(self: &Rc<Self>) -> glib::Propagation {
+        // What is drawn on the sheet to sign on is nowhere else: it is to be used or sent away first.
+        if self.desk.editor.is_signing() {
+            self.root.error_bell();
+            return glib::Propagation::Stop;
+        }
         self.desk.editor.confirm_typed();
         if !self.session.read(|desk| desk.must_ask_to_close()) {
             self.session.run(Desk::close);

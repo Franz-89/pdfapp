@@ -767,6 +767,7 @@ dependencies = [
  "glib-unix",
  "gtk4",
  "libadwaita",
+ "libc",
  "pdfapp-core",
  "pdfapp-desk",
  "pdfapp-page",

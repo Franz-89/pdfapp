@@ -15,7 +15,7 @@ def main():
         app = App("editor", [f"{folder}/first.pdf"], extra={"PDFAPP_MEASURE_EDITOR": "1"}, scale=scale)
         try:
             app.resize(width * scale, height * scale)
-            app.process.wait(timeout=120)
+            app.process.wait(timeout=600)
             print(app.log())
         finally:
             app.stop()

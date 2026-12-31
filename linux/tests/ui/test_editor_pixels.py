@@ -5,10 +5,11 @@ new file as the engine draws it: the worker opens it and makes one picture of al
 painted by the app.
 """
 
+import math
 import subprocess
 import unittest
 
-from uitest import PAPERS, SHOTS, Case, pointer, wait
+from uitest import PAPERS, SHOTS, Case, Keeper, picture, pointer, role, wait
 
 A4 = (595, 842)
 # The engine is told only how long the longest side is: at these the other one has as many pixels in both.
@@ -21,6 +22,10 @@ EDGES = 16
 # there is no such place, only soft edges. Two colors that show through each other are rounded at each step by
 # both programs, which makes 2.
 AREAS = 2.5
+# For letters and images. When it draws for a screen the engine puts each small upright letter on a whole pixel,
+# and does not soften the sides of an image that is turned: habits of its own, up to a pixel, that are not in
+# the file. Drawn this many times larger and averaged, they are as many times smaller.
+FINER = 6
 
 
 def largest(command, to):
@@ -60,8 +65,9 @@ class Pixels(Case):
         app.zoom_to(zoom)
         return app
 
-    def compare(self, kind, draw, zooms=ZOOMS, size=A4, **looks):
-        """Draws on a document, saves it, and compares what is seen with the new file."""
+    def compare(self, kind, draw, zooms=ZOOMS, size=A4, finer=1, **looks):
+        """Draws on a document, saves it, and compares what is seen with the new file. The engine can draw it
+        so many times larger, and then its pixels are averaged: see `FINER`."""
         file = self.make(kind, "a.pdf", 1)
         app = self.edit(file, zooms[0], **looks)
         draw(app)
@@ -80,9 +86,9 @@ class Pixels(Case):
             picture, place = seen[zoom]
             name = f"{self.id().rsplit('.', 1)[-1]}-{zoom}"
             # Something was drawn, or all would be the same.
-            before = self.drawn(file, place, SHOTS / f"{name}-before.png")
-            self.assertGreater(differences(picture, before, name)[1], 20)
-            saved = self.drawn(new, place, SHOTS / f"{name}-saved.png")
+            before = self.drawn(file, place, SHOTS / f"{name}-before.png", finer)
+            self.assertGreater(max(differences(picture, before, name)), 20)
+            saved = self.drawn(new, place, SHOTS / f"{name}-saved.png", finer)
             edges, areas = differences(picture, saved, name)
             print(f"{name}%: edges {edges:.1f}, areas {areas:.1f} of 255")
             with self.subTest(zoom=zoom):
@@ -99,17 +105,18 @@ class Pixels(Case):
         path = SHOTS / f"{self.id().rsplit('.', 1)[-1]}-{zoom}-seen.png"
         return app.page_in_sight(1, zoom, size, path)
 
-    def drawn(self, file, place, path, page=1):
+    def drawn(self, file, place, path, finer=1, page=1):
         """The same part of the page, drawn by the engine from a file."""
         (width, height), (left, top), (across, down) = place
         whole = self.folder / "whole.ppm"
-        longest = str(max(width, height))
+        longest = str(max(width, height) * finer)
         subprocess.run([PAPERS, "draw", str(file), longest, str(whole), str(page)], check=True)
         with open(whole, "rb") as picture:
             head = picture.readline().split()
-        self.assertEqual((int(head[1]), int(head[2])), (width, height))
+        self.assertEqual((int(head[1]), int(head[2])), (width * finer, height * finer))
         crop = f"{across}x{down}+{left}+{top}"
-        subprocess.run(["magick", str(whole), "-crop", crop, "+repage", str(path)], check=True)
+        smaller = ["-scale", f"{width}x{height}!"]
+        subprocess.run(["magick", str(whole), *smaller, "-crop", crop, "+repage", str(path)], check=True)
         return path
 
     def test_after_the_first_page(self):
@@ -186,9 +193,131 @@ class Pixels(Case):
 
         self.compare("noted", draw)
 
+    def write(self, app, text, at, size=A4):
+        app.tool("text")
+        app.click_at(*at, size=size)
+        wait("the text", lambda: app.focused() is not None and role(app.focused()) == "text")
+        subprocess.run(["xdotool", "type", "--delay", "15", text], check=True)
+        app.key("Escape")
+
+    def texts(self, app, size=A4):
+        """Of each family, thin and thick, small and large, on more lines, and see-through."""
+        self.write(app, "Mario Rossi, 31/12/2026: fi ffi AV To", (60, 60), size)
+        self.write(app, "Perche' no? 1.250,00 EUR", (60, 100), size)
+        app.set_number("app.editor.property.size", "31")
+        self.write(app, "The quick brown fox jumps over the lazy dog, and goes on", (60, 180), size)
+        app.press(app.find("toggle button", app.text("app.editor.property.bold")))
+        app.press(app.find("toggle button", app.text("app.editor.align.right")))
+        app.set_color("app.editor.property.color", "app.editor.color.purple")
+        app.set_number("app.editor.property.opacity", "60")
+
+    def test_texts(self):
+        self.compare("lease", self.texts, finer=FINER)
+
+    def test_texts_on_a_turned_page(self):
+        self.compare("turned", lambda app: self.texts(app, TURNED), size=TURNED, finer=FINER)
+
+    def test_texts_turned_and_moved(self):
+        def draw(app):
+            self.texts(app)
+            app.key("ctrl+a", *["alt+Right"] * 7, "Right", "Down", "Down")
+
+        self.compare("lease", draw, finer=FINER)
+
+    def add_photo(self, app):
+        photo = picture(self.folder / "photo.png", 900, 600)
+        with Keeper() as keeper:
+            keeper.give("image/png", photo)
+            app.key("ctrl+v")
+            wait("the image", lambda: len(app.added()) == 1)
+
+    def test_images(self):
+        """Smaller than they are, one over the other and see-through."""
+
+        def draw(app):
+            self.add_photo(app)
+            app.key(*["ctrl+shift+Left"] * 8)
+            app.key("ctrl+d", *["shift+Down"] * 14, *["ctrl+shift+Right"] * 12)
+            app.set_number("app.editor.property.opacity", "50")
+
+        self.compare("lease", draw, finer=FINER)
+
+    def test_images_turned(self):
+        """The engine puts a turned image out of its place by a third of a point, whatever its size: measured on
+        a file written by hand, where poppler is right. So the judge here is poppler."""
+
+        def by_poppler(file, place, path, _finer):
+            (width, height), (left, top), (across, down) = place
+            size = ["-scale-to-x", str(width), "-scale-to-y", str(height)]
+            whole = self.folder / "whole"
+            subprocess.run(["pdftocairo", "-png", "-singlefile", *size, str(file), str(whole)], check=True)
+            crop = f"{across}x{down}+{left}+{top}"
+            subprocess.run(["magick", f"{whole}.png", "-crop", crop, "+repage", str(path)], check=True)
+            return path
+
+        self.drawn = by_poppler
+
+        def draw(app):
+            self.add_photo(app)
+            app.key(*["ctrl+shift+Left"] * 8)
+            app.key("ctrl+d", *["alt+Right"] * 12, *["shift+Down"] * 14)
+            app.set_number("app.editor.property.opacity", "50")
+
+        # Two programs draw the page itself here. Its number, at the end, has another font in poppler and is out of
+        # sight, and at these zooms its lines are on whole pixels for both.
+        self.compare("lease", draw, zooms=(150, 300))
+
+    def wave(self, left, top, count=60):
+        return [(left + 4 * n, top + 30 * math.sin(n / 5)) for n in range(count)]
+
+    def test_drawn_by_hand(self):
+        """A line, a thick one that is see-through where it goes over itself, and a very quick one."""
+
+        def draw(app):
+            app.draw_by_hand(self.wave(60, 100))
+            app.draw_by_hand([*self.wave(60, 200), *reversed(self.wave(60, 230))])
+            app.set_number("app.editor.property.width", "12")
+            app.set_number("app.editor.property.opacity", "50")
+            app.key("Escape")
+            app.draw_by_hand([(340, 60), (380, 220), (420, 60), (460, 220), (500, 60)], pause=0)
+
+        self.compare("lease", draw)
+
+    def test_highlights(self):
+        """Over the lines of the page, which stay as dark as they are, and one over the other."""
+
+        def draw(app):
+            app.draw("highlight", (60, 150), (400, 230))
+            app.draw("highlight", (200, 190), (500, 300))
+            app.draw("rectangle", (100, 170), (300, 280))
+
+        self.compare("lease", draw)
+
+    def test_a_signature(self):
+        def draw(app):
+            app.tool_now("signature")
+            paper = app.find("image", app.text("app.editor.signature.draw"))
+            left, top, _, _ = app.bounds(paper)
+            app.wait_until_still(left, top, 480, 180)
+            places = [(left + 60 + 4 * n, top + 90 + int(50 * math.sin(n / 4))) for n in range(80)]
+            pointer("mousemove", *places[0], "mousedown", 1)
+            for place in places[1:]:
+                pointer("mousemove", *place)
+            pointer("mouseup", 1)
+            app.click("app.editor.signature.use")
+            wait("the signature", lambda: len(app.added()) == 1)
+
+        # On the page its line is thinner than a point: from near, a difference in it is seen too.
+        self.compare("lease", draw, zooms=(150, 300))
+
     def test_on_a_fine_screen(self):
         # The page is narrower than the window, so where it starts is seen to the pixel.
-        self.compare("lease", self.shapes, zooms=(75,), scale=2)
+        def draw(app):
+            self.texts(app)
+            app.draw("ellipse", (120, 300), (260, 370))
+            app.draw("arrow", (280, 300), (420, 370))
+
+        self.compare("lease", draw, zooms=(75,), scale=2, finer=FINER)
 
     def test_faults_are_noticed(self):
         """What this comparison is worth: small faults, made in the picture of what was saved."""

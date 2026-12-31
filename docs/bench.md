@@ -34,10 +34,10 @@ A document of 100 pages of text. Release builds.
 | Longest frame while something is dragged | 15.1 ms | x64 29.1 ms, ARM64 15.1 ms | 21.8 ms | under 33 ms |
 | Longest frame while scrolling | 8.3 ms | x64 5.1 ms, ARM64 6.1 ms | 19.6 ms | under 33 ms |
 | Sharp after a change of the zoom | 106 ms | x64 100 ms, ARM64 121 ms | 93–106 ms | under 200 ms |
-| A letter in a text of 100,000: middle, longest | 5.9 ms, 99% in 10.4 ms | x64 18, 93 ms; ARM64 14, 52 ms | 20, 39 ms | under 33 ms |
+| A letter in a text of 100,000: middle, longest | 5.9 ms, 99% in 10.4 ms | x64 18, 93 ms; ARM64 14, 52 ms | 20, 47 ms | under 33 ms |
 | A movement in a line by hand of 6,000 points: middle, and transparent | 1.1, 1.4 ms | x64 4.4, 4.5 ms; ARM64 4.0, 4.3 ms | 1.9, 2.3 ms | under 33 ms |
 | The same with 20,000 points | 1.6, 1.8 ms | x64 7.8, 8.2 ms; ARM64 5.4, 5.8 ms | 1.5, 2.0 ms | under 33 ms |
-| An image of 6000 × 5000 pasted, until it is on the page | not measured | x64 1.6 s, ARM64 1.3 s, without the last change to the engine | PNG 0.7–0.9 s, JPEG 0.4 s | none set |
+| An image of 6000 × 5000 pasted, until it is on the page | not measured | not in this table yet | PNG 0.7–0.9 s, JPEG 0.4 s | none set |
 
 - **Mac:** the figures are the work of the app for a frame, not what the screen shows, and the computer had other
   builds going on. That evening, short of memory, single frames took up to 368 ms: the system had taken the
@@ -47,11 +47,11 @@ A document of 100 pages of text. Release builds.
   about 100,000 letters without paragraphs, a letter that makes the lines wrap again does **not** meet the target: 4 of
   20 took more than 33 ms. The window answers while an image is pasted, and after 0.7 seconds it shows that something
   is coming.
-- **Linux:** much the same with GL done by the processor. The longest letter in a long text, 39 ms (44 with GL), is over
-  the target; of 1,600 movements in long lines none is. In a window of 1600 × 1000 two frames in all the runs were
-  over the target: 34.0 ms while dragging (GL) and 90.9 ms while scrolling (cairo). On a whole screen of
-  3840 × 2160 at 200% the zoom does **not** meet its target: sharp after 330 to 410 ms (260 to 295 with GL). It answers
-  at once, with the picture of before made larger.
+- **Linux:** much the same with GL done by the processor. In a long text single letters are over the target: the
+  longest took 35 to 47 ms in each of six runs. Of 1,600 movements in long lines none is. In a window of 1600 × 1000
+  two frames in all the runs were over it: 34.0 ms while dragging (GL) and 90.9 ms while scrolling (cairo). On a
+  whole screen of 3840 × 2160 at 200% the zoom does **not** meet its target: sharp after 330 to 410 ms (260 to 295
+  with GL). It answers at once, with the picture of before made larger.
 - The start of the three apps did not change with the editor.
 
 ### The work behind it

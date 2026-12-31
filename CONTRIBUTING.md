@@ -214,6 +214,7 @@ too, the same commands run in a container: it needs Docker and about 5 GB.
 linux/tools/container.sh                    # everything CI does, in the container
 linux/tools/container.sh check.sh build ui  # some steps: build, lint, test, ui, release
 linux/tools/container.sh ui.sh test_window.py                 # the UI tests of one file
+linux/tools/container.sh ui.sh part editor  # one of the three parts that CI runs apart: app, editor, pixels
 linux/tools/container.sh ui.sh shot --lang it --scheme dark --scale 2 --size 720x540
 linux/tools/container.sh ui.sh gallery      # a picture of every screen
 (cd linux && cargo deny check licenses)     # this one needs no GTK
@@ -271,6 +272,11 @@ cargo test -p pdfapp-windows --test desktop -- --ignored    # on Windows: uses t
 **The last command needs a desktop that nobody is using**: it types, moves the mouse, and changes the theme,
 the size of the texts and the scale of the screen, then puts them back. It leaves pictures of every
 screen in `target/tmp/windows-app`; in CI they are the artifacts `windows-app-*`. Look at them.
+
+A test can look at the window in two ways. `App::client` and `App::shot` ask the window for a picture, and it
+draws itself again to give it: right for how something looks, but a part that had stayed old is new by then. To
+know what the app really has on the screen use `App::on_screen`, which copies the screen: the window must be in
+front, whole, with nothing over it.
 
 - What a window shows is a tree of `Node`s that the app builds again after every event. Everything that
   can be read or used has a name and an id, which is also how the tests find it.

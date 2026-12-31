@@ -4,7 +4,7 @@
 //! It is a [`gtk::Scrollable`], so the bars that scroll are those of a [`gtk::ScrolledWindow`]. Places in
 //! the window of the editor are not exactly those of the widget: see [`Canvas::shift`].
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use adw::prelude::*;
@@ -12,10 +12,12 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 use pdfapp_desk::editor::{Damage, Frame, Mark, ObjectView, Picture, Screen, SheetState};
 use pdfapp_linux::style;
-use pdfapp_page::{ImageRef, ObjectId, PageKey, Point, Rect};
+use pdfapp_page::{Color, ImageRef, ObjectId, PageKey, Point, Rect};
 
-use super::elements::{ObjectElement, PageElement};
-use super::painting::{Ink, Painter};
+use super::elements::{Element, PageElement};
+use super::painting::{Ink, Painter, With, solid};
+use super::text_element::TextElement;
+use crate::session::Session;
 
 /// The 96ths of an inch in a point.
 const PER_POINT: f64 = 96.0 / 72.0;
@@ -38,6 +40,9 @@ pub struct Asks {
     pub resized: Box<dyn Fn()>,
     /// The bars have been moved: how far, across and down.
     pub scrolled: Box<dyn Fn(f64, f64)>,
+    /// The color of the text being written.
+    pub ink: Box<dyn Fn() -> Option<Color>>,
+    pub session: Weak<Session>,
     pub picture: Box<dyn Fn(ImageRef) -> Option<Arc<Picture>>>,
     /// A screen reader puts the keyboard on something that was added.
     pub focused: Box<dyn Fn(ObjectId)>,
@@ -117,6 +122,10 @@ impl Canvas {
         if damage == Damage::Nothing {
             return;
         }
+        let caret = caret_of(&frame);
+        if caret != imp.frame.borrow().as_ref().and_then(caret_of) {
+            imp.show_the_caret(caret.is_some());
+        }
         imp.frame.replace(Some(frame));
         imp.shown.set(imp.shown.get() + 1);
         // GTK compares what it paints with the last time, and paints only what is different.
@@ -152,9 +161,44 @@ impl Canvas {
     }
 
     /// The element of something that was added.
-    pub fn element_of(&self, id: ObjectId) -> Option<ObjectElement> {
+    pub fn element_of(&self, id: ObjectId) -> Option<Element> {
         let pages = self.imp().pages.borrow();
         pages.iter().find_map(|page| page.element_of(id))
+    }
+
+    /// The letters of the text being written are different, and the rest is not.
+    pub fn tell_what_is_written(&self) {
+        if let Some(text) = self.text() {
+            text.tell_what_changed();
+        }
+    }
+
+    /// The text that is being written.
+    pub fn written(&self) -> Option<ObjectId> {
+        self.text().map(|text| text.id())
+    }
+
+    fn text(&self) -> Option<TextElement> {
+        let pages = self.imp().pages.borrow();
+        pages.iter().find_map(PageElement::text)
+    }
+
+    /// A line to read under the text being written, which is there.
+    pub fn set_warning(&self, warning: Option<(&str, Rect)>) {
+        let imp = self.imp();
+        let is_there = warning.is_some();
+        if let Some((words, under)) = warning {
+            imp.warned.set(under);
+            if imp.warning.label() != words {
+                imp.warning.set_label(words);
+            }
+        }
+        if imp.warning.is_visible() != is_there {
+            imp.warning.set_visible(is_there);
+        }
+        if is_there {
+            self.queue_allocate();
+        }
     }
 
     /// What is written on the pages that cannot be drawn, one for each.
@@ -216,9 +260,18 @@ impl Canvas {
     }
 }
 
+fn caret_of(frame: &Frame) -> Option<(Point, Point)> {
+    let mut marks = frame.pages.iter().flat_map(|page| &page.marks);
+    marks.find_map(|mark| match mark {
+        Mark::Caret { from, to } => Some((*from, *to)),
+        _ => None,
+    })
+}
+
 mod imp {
     use std::cell::{Cell, OnceCell, RefCell};
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
 
     use pdfapp_page::Size;
 
@@ -231,6 +284,12 @@ mod imp {
         pub painter: Rc<Painter>,
         pub is_being_placed: Cell<bool>,
         pub shown: Cell<u64>,
+        /// The caret is seen, now that it blinks.
+        is_caret_on: Cell<bool>,
+        blinking: RefCell<Option<glib::SourceId>>,
+        pub warning: gtk::Label,
+        /// What the warning is about.
+        pub warned: Cell<Rect>,
         /// The bars follow the editor, and not the person.
         is_following: Cell<bool>,
         bars: RefCell<[Option<(gtk::Adjustment, glib::SignalHandlerId)>; 2]>,
@@ -293,6 +352,13 @@ mod imp {
             let canvas = self.obj();
             canvas.set_focusable(true);
             canvas.set_overflow(gtk::Overflow::Hidden);
+            self.warning.set_wrap(true);
+            self.warning.set_xalign(0.0);
+            self.warning.set_max_width_chars(48);
+            self.warning.set_can_target(false);
+            self.warning.set_visible(false);
+            self.warning.set_css_classes(&["osd", "warning-below"]);
+            self.warning.set_parent(&*canvas);
         }
 
         fn dispose(&self) {
@@ -301,6 +367,10 @@ mod imp {
             }
             for page in self.pages.take() {
                 page.unparent();
+            }
+            self.warning.unparent();
+            if let Some(blinking) = self.blinking.take() {
+                blinking.remove();
             }
             for (bar, heard) in self.bars.take().into_iter().flatten() {
                 bar.disconnect(heard);
@@ -359,8 +429,42 @@ mod imp {
             self.is_following.set(false);
         }
 
+        /// It is seen at once after each change, and then blinks as everywhere in the system: for a while, not
+        /// to keep the computer awake.
+        pub fn show_the_caret(&self, is_there: bool) {
+            if let Some(blinking) = self.blinking.take() {
+                blinking.remove();
+            }
+            self.is_caret_on.set(is_there);
+            let settings = gtk::Settings::default().filter(|_| is_there);
+            let Some(settings) = settings.filter(|settings| settings.is_gtk_cursor_blink()) else {
+                return;
+            };
+            let half =
+                Duration::from_millis((settings.gtk_cursor_blink_time() / 2).max(100) as u64);
+            let last = Duration::from_secs(settings.gtk_cursor_blink_timeout().max(1) as u64);
+            let (start, this) = (Instant::now(), self.obj().downgrade());
+            let blinking = glib::timeout_add_local(half, move || {
+                let Some(canvas) = this.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let imp = canvas.imp();
+                let is_over = start.elapsed() > last;
+                imp.is_caret_on.set(is_over || !imp.is_caret_on.get());
+                canvas.queue_draw();
+                if is_over {
+                    imp.blinking.take();
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+            self.blinking.replace(Some(blinking));
+        }
+
         pub fn has_children(&self) -> bool {
-            !self.pages.borrow().is_empty() || !self.fallen.borrow().is_empty()
+            self.warning.is_visible()
+                || !self.pages.borrow().is_empty()
+                || !self.fallen.borrow().is_empty()
         }
 
         pub fn show_elements(&self, views: Vec<PageView>) {
@@ -378,7 +482,11 @@ mod imp {
                     }
                 };
                 let this = canvas.downgrade();
-                page.show(view, move |id| {
+                let session = self
+                    .asks
+                    .get()
+                    .map_or_else(Weak::new, |asks| asks.session.clone());
+                page.show(view, &session, move |id| {
                     if let Some(canvas) = this.upgrade()
                         && let Some(asks) = canvas.imp().asks.get()
                     {
@@ -421,6 +529,22 @@ mod imp {
                 let there = move_to(place.left, place.top);
                 page.allocate(width.max(1), height.max(1), -1, Some(there));
             }
+            if self.warning.is_visible() {
+                let (under, room) = (self.warned.get(), self.obj().width());
+                let (_, natural, _, _) = self.warning.measure(gtk::Orientation::Horizontal, -1);
+                let width = natural.min(room - 16).max(1);
+                let height = self.warning.measure(gtk::Orientation::Vertical, width).1;
+                // Under the text, or over it where there is no room, and never out of sight.
+                let last = f64::from(self.obj().height() - height - 8);
+                let below = under.bottom + 8.0;
+                let top = match below > last {
+                    true => (under.top - f64::from(height) - 8.0).max(8.0),
+                    false => below.max(8.0),
+                };
+                let left = under.left.clamp(8.0, f64::from((room - width - 8).max(8)));
+                let there = move_to(left.round(), top.round());
+                self.warning.allocate(width, height, -1, Some(there));
+            }
             for (page, words) in &*self.fallen.borrow() {
                 let place = shown(*page);
                 words.set_child_visible(place.is_some());
@@ -444,6 +568,7 @@ mod imp {
             for (_, words) in &*self.fallen.borrow() {
                 words.measure(orientation, -1);
             }
+            self.warning.measure(orientation, -1);
             (160, 400, -1, -1)
         }
 
@@ -458,8 +583,11 @@ mod imp {
 
         fn realize(&self) {
             self.parent_realize();
+            let native = self.obj().native();
+            let renderer = native.as_ref().and_then(|native| native.renderer());
+            self.painter.paint_for(renderer.as_ref());
             // The window has gone to another screen.
-            let surface = self.obj().native().and_then(|native| native.surface());
+            let surface = native.and_then(|native| native.surface());
             if let Some(surface) = surface {
                 let this = self.obj().downgrade();
                 surface.connect_scale_notify(move |_| {
@@ -480,16 +608,30 @@ mod imp {
                     accent: gdk::RGBA::parse(accent).unwrap_or(gdk::RGBA::BLACK),
                     edge: look.is_high_contrast().then(|| canvas.color()),
                     pixel: 1.0 / frame.screen.pixels,
+                    caret: self
+                        .asks
+                        .get()
+                        .filter(|_| self.is_caret_on.get())
+                        .and_then(|asks| (asks.ink)())
+                        .map(solid),
                 };
                 let picture = |image| self.asks.get().and_then(|asks| (asks.picture)(image));
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(shift.0 as f32, shift.1 as f32));
-                self.painter.paint(snapshot, frame, &ink, &picture);
+                let letters = |text: &str| canvas.create_pango_layout(Some(text));
+                let with = With {
+                    pixels: frame.screen.pixels,
+                    pictures: &picture,
+                    letters: &letters,
+                    accent: ink.accent,
+                };
+                self.painter.paint(snapshot, frame, &ink, with);
                 snapshot.restore();
             }
             for (_, words) in &*self.fallen.borrow() {
                 canvas.snapshot_child(words, snapshot);
             }
+            canvas.snapshot_child(&self.warning, snapshot);
         }
 
         /// Tab goes from an object to the next in the editor, and then out of here: it does not stop

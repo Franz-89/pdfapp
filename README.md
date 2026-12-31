@@ -400,15 +400,15 @@ Of the apps:
 
 Much is checked by automatic tests, but these things have not been tried by a person, or on real devices.
 
-**On every system**
+**On every system**, about Edit:
 
 - The saved files in Adobe Acrobat. They were compared with the page on the screen using other programs.
-- A real pen, a touch screen, and gestures on a touchpad in Edit.
-- Screen readers by ear (VoiceOver, Narrator, NVDA, JAWS, Orca) in Edit: the tests read what they are given.
-- Dictation and the panels with emoji; pasting to and from Word, Excel and other real programs.
-- Input methods, for languages that make a word from several keys: only Japanese was tried, by the tests, on
-  Windows for x64 and on Linux.
-- A real French keyboard, where the digits need Shift.
+- A real pen, a real touch screen, and gestures on a touchpad.
+- Screen readers by ear (VoiceOver, Narrator, NVDA, JAWS, Orca): the tests read what they are given.
+- Input methods, for languages that make a word from several keys: the tests tried only Japanese, on Linux and
+  on Windows for x64. Not Chinese or Korean, nor fcitx on Linux.
+- Dictation, the panels with emoji, a real French keyboard, and pasting to and from Word, Excel and other real
+  programs.
 
 **Windows** has run only on GitHub's machines, which are virtual and have no graphics card (Windows
 Server 2025 for x64, Windows 11 for ARM64).
@@ -418,10 +418,12 @@ Server 2025 for x64, Windows 11 for ARM64).
 - The SmartScreen and Smart App Control warnings, an account that is not an administrator, an update
   from an older version, and starting the app by name from the Win+R box.
 
-**Linux** was tried by hand on one desktop only, GNOME 51 on Wayland (Fedora 45, ARM64) in a virtual
-machine, and before Edit was there. Edit was tried by the tests alone, on X11.
+**Linux** was tried by hand only before Edit was there, on GNOME 51 with Wayland (Fedora 45, ARM64) in a
+virtual machine. Edit has run only in the tests, on X11 and without a graphics card.
 
-- Edit on Wayland, with a graphics card, at scales such as 125%, and at the end of a real session.
+- Edit on Wayland, on a real graphics card, at scales such as 125% and 150%, and at the end of a real session.
+- Drawing with a finger after a long press: it opened the menu. This is corrected, but only the counting of the
+  fingers was tested afterwards.
 - A real computer, two screens, KDE and other desktops, other distributions, and x86_64 by hand.
 - A desktop with an old file portal (the service that hands files to a sandbox; before version
   1.19). There the app should ask where to save.

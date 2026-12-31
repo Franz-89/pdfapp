@@ -470,19 +470,24 @@ fn a_double_tap_zooms_only_where_there_is_nothing() {
     assert!((zoom(&bench) - 2.0 * fitted).abs() < 1e-9);
 }
 
-#[test]
-fn numbers_are_written_as_in_the_language_of_the_app() {
+fn open_in(lang: Lang) -> Bench {
     let mut bench = open(1);
     bench.desk = pdfapp_desk::Desk::with_background(
         bench.service.clone(),
         bench.preferences.clone(),
-        Lang::It,
+        lang,
         std::sync::Arc::new(|| {}),
         bench.background.clone(),
     );
     bench.add(&["a.pdf"]);
     bench.choose(pdfapp_core::ToolId::Edit);
     bench.edit(|editor| editor.set_screen(SCREEN));
+    bench
+}
+
+#[test]
+fn numbers_are_written_as_in_the_language_of_the_app() {
+    let mut bench = open_in(Lang::It);
     bench.tool(Tool::Text);
     let spacing = number(&bench, Property::LineSpacing);
     assert_eq!(spacing.usual_words, ["1", "1,15", "1,5", "2"]);
@@ -987,5 +992,22 @@ fn a_letter_in_a_long_text_makes_only_its_lines_again() {
         );
         // Its name is only the start.
         assert!(bench.added()[0].len() < 100);
+    }
+}
+
+/// A name is heard, and "Text:" with nothing after it sounds like something that was lost.
+#[test]
+fn a_text_without_words_yet_is_only_a_text() {
+    for (lang, name, full) in [
+        (Lang::En, "Text, page 1", "Text: ciao, page 1"),
+        (Lang::It, "Testo, pagina 1", "Testo: ciao, pagina 1"),
+    ] {
+        let mut bench = open_in(lang);
+        bench.write(100.0, 100.0, "");
+        assert_eq!(bench.added(), [name]);
+        bench.edit(|editor| editor.type_text(" \n"));
+        assert_eq!(bench.added(), [name]);
+        bench.edit(|editor| editor.type_text("ciao"));
+        assert_eq!(bench.added(), [full]);
     }
 }
