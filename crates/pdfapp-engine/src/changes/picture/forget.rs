@@ -11,7 +11,7 @@ use qpdf::{
 
 use crate::assemble::object::{Id, id, is_name};
 use crate::assemble::resources::add_names;
-use crate::content::bytes;
+use crate::content::bytes::{Budget, MOST, decoded};
 use crate::document::{self, array, dict};
 
 /// Values looked at in a document. In a larger one what was taken away stays in the file, unseen.
@@ -37,7 +37,7 @@ pub fn after_all(pdf: &QPdf, removed: &[Id]) -> Result<(), PdfError> {
     }
     let mut tags = Vec::new();
     // Forms that have no list draw what is in those of others.
-    let mut borrowed = HashSet::new();
+    let mut borrowers = Vec::new();
     let is_whole = look(pdf, |object, entries| {
         let is_stream = object.get_type() == QPdfObjectType::Stream;
         if let Some(resources) = entries.get("/Resources").and_then(dict) {
@@ -53,7 +53,7 @@ pub fn after_all(pdf: &QPdf, removed: &[Id]) -> Result<(), PdfError> {
                 users.push((resources, Vec::new()));
             }
         } else if is_stream && is_name(entries, "/Subtype", "/Form") {
-            add_all(std::slice::from_ref(object), &mut borrowed);
+            borrowers.push(object.clone());
         }
         if entries.has("/K") {
             tags.push(entries.as_object().clone());
@@ -63,6 +63,8 @@ pub fn after_all(pdf: &QPdf, removed: &[Id]) -> Result<(), PdfError> {
         return Ok(());
     }
 
+    let budget = Budget::default();
+    let borrowed = names_in(&borrowers, &budget);
     let mut listed = Vec::new();
     let mut drawn: HashSet<Id> = HashSet::new();
     for (resources, contents) in users {
@@ -77,15 +79,14 @@ pub fn after_all(pdf: &QPdf, removed: &[Id]) -> Result<(), PdfError> {
         if names.is_empty() {
             continue;
         }
-        let mut said = HashSet::new();
-        add_all(&contents, &mut said);
-        let is_said = |name: &String| said.contains(name) || borrowed.contains(name);
-        drawn.extend(
-            names
-                .iter()
-                .filter(|(name, _)| is_said(name))
-                .map(|one| one.1),
-        );
+        let said = names_in(&contents, &budget);
+        let is_said = |name: &String| {
+            let mut all = [&said, &borrowed].into_iter();
+            // What cannot be read could draw anything.
+            all.any(|names| names.as_ref().is_none_or(|names| names.contains(name)))
+        };
+        let drawn_here = names.iter().filter(|(name, _)| is_said(name));
+        drawn.extend(drawn_here.map(|(_, image)| *image));
         listed.push((list, names));
     }
     let is_gone = |image: &Id| removed.contains(image) && !drawn.contains(image);
@@ -113,12 +114,14 @@ pub fn after_all(pdf: &QPdf, removed: &[Id]) -> Result<(), PdfError> {
     Ok(())
 }
 
-fn add_all(contents: &[QPdfObject], names: &mut HashSet<String>) {
-    for content in contents {
-        if let Some(content) = bytes::decoded(content.clone()) {
-            add_names(&content, names);
-        }
+/// `None` when one of them cannot be read.
+fn names_in(contents: &[QPdfObject], budget: &Budget) -> Option<HashSet<String>> {
+    let mut names = HashSet::new();
+    let streams = contents.iter();
+    for content in streams.filter(|one| one.get_type() == QPdfObjectType::Stream) {
+        add_names(&decoded(content.clone(), MOST, budget)?, &mut names);
     }
+    Some(names)
 }
 
 /// Looks once at each dictionary that the document reaches, with the object that has it. `false`

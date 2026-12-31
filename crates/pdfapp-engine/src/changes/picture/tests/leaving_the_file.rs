@@ -12,8 +12,8 @@ fn old_images(pdf: &QPdf) -> usize {
     let objects = (1..500).filter_map(|number| pdf.get_object_by_id(number, 0));
     let streams = objects.filter(|object| object.get_type() == QPdfObjectType::Stream);
     let is_it = |stream: &QPdfStream| {
-        let data = stream.get_data(StreamDecodeLevel::All).unwrap();
-        *data.as_ref() == *COLORS.concat()
+        let data = stream.get_data(StreamDecodeLevel::All);
+        data.is_ok_and(|data| *data.as_ref() == *COLORS.concat())
     };
     streams.map(QPdfStream::from).filter(is_it).count()
 }
@@ -61,6 +61,35 @@ fn a_picture_that_nothing_draws_leaves_the_file() {
         let result = changed(&listed(pages), &[(0, 0, Do::Move(9.0, 9.0))]);
         assert_eq!(old_images(&result), 1, "case {number}");
     }
+}
+
+/// Nobody can tell what a broken content draws: it could be the image.
+#[test]
+fn a_picture_stays_for_a_content_that_cannot_be_read() {
+    let left = |list_form: bool, break_page: bool| {
+        let mut raw = RawPdf::new();
+        let entries = format!("{IMAGE} /ColorSpace /DeviceRGB");
+        let image = raw.add_stream(&entries, &COLORS.concat());
+        let broken = "/Subtype /Form /BBox [0 0 9 9] /Filter /FlateDecode";
+        let broken = raw.add_stream(broken, b"this is not compressed");
+        let form = if list_form {
+            format!("/F {broken} 0 R")
+        } else {
+            String::new()
+        };
+        let entries = format!("/Resources << /XObject << /I {image} 0 R {form} >> >>");
+        let pdf = open(&with_pages(raw, &[ALONE, NOTHING], &entries, ["", ""]));
+        if break_page {
+            let content = pdf.get_object_by_id(broken as u32, 0).unwrap();
+            pdf.get_page(1).unwrap().set("/Contents", content);
+        }
+        let deleted = change(&pictures(&pdf, 0)[0], Do::Delete);
+        write(&pdf, vec![deleted]).unwrap();
+        old_images(&open(&to_memory(&pdf).unwrap()))
+    };
+    assert_eq!(left(false, false), 0);
+    assert_eq!(left(false, true), 1);
+    assert_eq!(left(true, false), 1);
 }
 
 #[test]

@@ -8,7 +8,8 @@ use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPd
 use super::Changing;
 use crate::assemble::object::{Id, id};
 use crate::assemble::resources::add_names;
-use crate::content::{PageContent, bytes};
+use crate::content::PageContent;
+use crate::content::bytes::{Budget, MOST, decoded};
 use crate::document::{self, array, dict};
 
 /// How far out of its page something can be without a word, in points.
@@ -85,6 +86,7 @@ fn stays_elsewhere(pdf: &QPdf, page: &PageContent, images: &[u32]) -> bool {
     let mut look = Look {
         objects,
         forms: HashMap::new(),
+        budget: Budget::default(),
     };
     let pages = document::pages(pdf).unwrap_or_default();
     let others = (0..).zip(pages).filter(|(index, _)| *index != page.index);
@@ -101,6 +103,7 @@ struct Look {
     objects: HashSet<Id>,
     /// Whether each form draws one of them. Not while it is being looked at.
     forms: HashMap<Id, bool>,
+    budget: Budget,
 }
 
 impl Look {
@@ -126,7 +129,7 @@ impl Look {
         }
         let mut said = HashSet::new();
         for content in contents {
-            if let Some(content) = bytes::decoded(content.clone()) {
+            if let Some(content) = decoded(content.clone(), MOST, &self.budget) {
                 add_names(&content, &mut said);
             }
         }
