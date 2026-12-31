@@ -362,6 +362,7 @@ impl Editor {
         if self.waiting_for_letters.is_some() && !self.awaits_letters() {
             self.stop_waiting_for_letters();
         }
+        self.write_what_was_left();
         let work = self.next_thing();
         if matches!(
             work,

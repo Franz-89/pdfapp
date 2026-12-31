@@ -596,6 +596,10 @@ pub struct Editor {
     writing: Option<Writing>,
     /// A line of the document to write in as soon as its letters are known.
     waiting_for_letters: Option<EarlyWriting>,
+    /// Those that were left before that, with something typed in them.
+    left_early: Vec<EarlyWriting>,
+    /// What is being written now is one of those, and not what the person sees.
+    is_writing_aside: bool,
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
@@ -709,6 +713,8 @@ impl Editor {
             has_been_inside: false,
             writing: None,
             waiting_for_letters: None,
+            left_early: Vec::new(),
+            is_writing_aside: false,
             hands: Vec::new(),
             figures: Figures::default(),
             last_looks: LastLooks::default(),
@@ -1004,6 +1010,7 @@ impl Editor {
     pub(crate) fn renew(&mut self, version: u32, stamp: Option<Stamp>, pages: &[PageSize]) {
         // On its page, before the page is another one or is no longer there.
         self.finish();
+        self.give_up_what_was_left();
         self.edition += 1;
         let (screen, zoom) = (self.view.screen(), self.view.zoom());
         let page = self.view.current_page();

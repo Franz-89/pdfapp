@@ -73,6 +73,10 @@ impl EarlyWriting {
         };
         self.kept.iter().any(is_text)
     }
+
+    fn is_composing(&self) -> bool {
+        matches!(self.kept.last(), Some(Early::Compose(text, ..)) if !text.is_empty())
+    }
 }
 
 impl Writing {
@@ -143,7 +147,8 @@ impl Editor {
     /// Something was typed in a line whose letters are still to come.
     pub(super) fn has_early_text(&self) -> bool {
         let early = self.waiting_for_letters.as_ref();
-        self.awaits_letters() && early.is_some_and(EarlyWriting::has_text)
+        let is_waiting = self.awaits_letters() && early.is_some_and(EarlyWriting::has_text);
+        is_waiting || !self.left_early.is_empty()
     }
 
     // ------------------------------------------------------------------------------- the keys
@@ -158,7 +163,11 @@ impl Editor {
     /// text deletes it.
     pub fn replace_text(&mut self, new: &str, range: Option<Range<usize>>) {
         if self.awaits_letters() {
-            return self.keep_early(Early::Text(new.to_owned(), range));
+            // As when it is there: see [`Editor::must_finish_input_method`].
+            if !self.has_unfinished_input {
+                self.keep_early(Early::Text(new.to_owned(), range));
+            }
+            return;
         }
         if new.is_empty() && range.is_none() && !self.is_composing() {
             return;
@@ -222,7 +231,10 @@ impl Editor {
     /// have is seen, as [`Mark::Letters`](super::Mark::Letters), until it is confirmed.
     pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
         if self.awaits_letters() {
-            return self.keep_early(Early::Compose(new.to_owned(), selected, range));
+            if !self.has_unfinished_input {
+                self.keep_early(Early::Compose(new.to_owned(), selected, range));
+            }
+            return;
         }
         if new.is_empty() && !self.is_composing() {
             // Some systems say so after every word.
@@ -242,7 +254,12 @@ impl Editor {
     /// lost, and when the system asks. All the commands do it by themselves.
     pub fn confirm(&mut self) {
         if self.awaits_letters() {
-            return self.keep_early(Early::Confirm);
+            let early = self.waiting_for_letters.as_ref();
+            if early.is_some_and(EarlyWriting::is_composing) {
+                self.has_unfinished_input = true;
+                self.keep_early(Early::Confirm);
+            }
+            return;
         }
         let Some(writing) = &self.writing else { return };
         let Some(marked) = writing.typing.marked() else {
@@ -471,14 +488,17 @@ impl Editor {
         self.finish_writing();
         self.select_piece(id);
         self.take_in_hand(id, Phase::Pressed);
-        let press = pointer.map(|pointer| {
+        // Who comes back to it goes on.
+        let left = self.lines_left_early().position(|left| left == id);
+        let mut kept = left.map_or(Vec::new(), |left| self.left_early.remove(left).kept);
+        kept.extend(pointer.map(|pointer| {
             let at = self.view.to_page(id.page, pointer.at);
             Early::Press(pointer, at)
-        });
+        }));
         self.waiting_for_letters = Some(EarlyWriting {
             piece: id,
             since: self.selections,
-            kept: press.into_iter().collect(),
+            kept,
         });
         self.write_if_waiting(id);
     }
@@ -521,50 +541,109 @@ impl Editor {
         Some(Answer::Done)
     }
 
-    /// The person has gone on with something else before the line could be written in.
+    /// The person has gone on with something else before the line could be written in. What was typed in it is
+    /// written when its letters come.
     pub(super) fn stop_waiting_for_letters(&mut self) {
         if let Some(early) = self.waiting_for_letters.take() {
             self.let_go_of_piece(early.piece);
+            self.has_unfinished_input |= early.is_composing();
             if early.has_text() {
-                self.tell(self.text("app.editor.typed-too-early", &[]));
+                self.left_early.push(early);
             }
         }
     }
 
-    /// The letters of a line have come, or never will.
-    pub(super) fn write_if_waiting(&mut self, id: PieceId) {
-        if !self.awaits_letters() {
-            return self.stop_waiting_for_letters();
-        }
-        let letters = self.letters(id).cloned();
-        if letters.is_none() && !self.has_no_letters(id) {
+    /// The lines that were left before their letters came, whose letters are still needed.
+    pub(super) fn lines_left_early(&self) -> impl Iterator<Item = PieceId> {
+        self.left_early.iter().map(|early| early.piece)
+    }
+
+    /// Writes what was typed in the lines that were left, if it can be: not in the middle of a drag, which may
+    /// be of the same line.
+    pub(super) fn write_what_was_left(&mut self) {
+        if self.left_early.is_empty() || self.action.is_going_on() {
             return;
         }
-        let Some(early) = self.waiting_for_letters.take_if(|early| early.piece == id) else {
-            return;
+        let next = |editor: &Editor| {
+            let is_known = |id| editor.letters(id).is_some() || editor.has_no_letters(id);
+            editor.lines_left_early().position(is_known)
         };
-        let found = self.piece(id).and_then(|piece| {
-            let start = self.to_now(piece)?;
-            let To::Line(change) = &start else {
-                return None;
+        while let Some(place) = next(self) {
+            let early = self.left_early.remove(place);
+            self.write_aside(early);
+        }
+    }
+
+    /// What was typed for a line can no longer be written in it.
+    pub(super) fn give_up_what_was_left(&mut self) {
+        if !self.left_early.is_empty() {
+            self.left_early.clear();
+            self.tell(self.text("app.editor.typed-too-early", &[]));
+        }
+    }
+
+    /// Writes in a line without the person seeing it done: what they are writing, what is selected and what is in
+    /// sight stay as they are. One step of undo, as always.
+    fn write_aside(&mut self, early: EarlyWriting) {
+        let Some(writing) = self.writing_in(early.piece) else {
+            return self.tell(self.text("app.editor.typed-too-early", &[]));
+        };
+        let theirs = (
+            self.writing.replace(writing),
+            self.waiting_for_letters.take(),
+            self.warning.take(),
+            std::mem::take(&mut self.has_unfinished_input),
+        );
+        let touches = self.touches;
+        self.is_writing_aside = true;
+        self.typing_does(|_| ());
+        for kept in early.kept {
+            let typing = self.typing();
+            let is_of_text = match &kept {
+                Early::Command(Command::Undo) => typing.is_some_and(Typing::can_undo),
+                Early::Command(command) => matches!(
+                    command,
+                    Command::Redo | Command::SelectAll | Command::Delete | Command::Escape
+                ),
+                _ => true,
             };
-            let stop = self.system.word_stop();
-            let typing = Typing::in_line(piece, letters?, Some(change), stop)?;
-            Some((typing, change.moved, start))
-        });
-        let Some((typing, moved, start)) = found else {
-            self.let_go_of_piece(id);
-            // An input method goes on by itself with what it was composing.
-            let composes =
-                matches!(early.kept.last(), Some(Early::Compose(text, ..)) if !text.is_empty());
-            self.has_unfinished_input |= composes;
-            return self.tell(self.text("app.editor.cannot-write-here", &[]));
+            if is_of_text {
+                self.do_early(kept);
+            }
+            if self.writing.is_none() {
+                break;
+            }
+        }
+        let missing = self.warning.take();
+        self.finish_writing();
+        if let Some(missing) = missing {
+            self.tell(missing);
+        }
+        self.is_writing_aside = false;
+        self.touches = touches;
+        (
+            self.writing,
+            self.waiting_for_letters,
+            self.warning,
+            self.has_unfinished_input,
+        ) = theirs;
+        self.changed();
+    }
+
+    /// A line that is about to be written in, with its letters. `None` when it cannot be.
+    fn writing_in(&self, id: PieceId) -> Option<Writing> {
+        let piece = self.piece(id)?;
+        let start = self.to_now(piece)?;
+        let To::Line(change) = &start else {
+            return None;
         };
+        let letters = self.letters(id)?.clone();
+        let stop = self.system.word_stop();
+        let typing = Typing::in_line(piece, letters, Some(change), stop)?;
         let was = typing.letters().map_or(0, |letters| letters.text().len());
         let taken = self.amount_without(Some(id)) + was;
         let room = MAX_CONTENT.saturating_sub(taken).min(MAX_LINE_TEXT);
-        self.take_in_hand(id, Phase::Pressed);
-        self.writing = Some(Writing {
+        Some(Writing {
             object: Object {
                 id: number_of(id),
                 page: id.page,
@@ -579,16 +658,39 @@ impl Editor {
             is_seen: Cell::new(false),
             line: Some(InLine {
                 piece: id,
-                moved,
+                moved: change.moved,
                 start,
             }),
-        });
+        })
+    }
+
+    /// The letters of a line have come, or never will.
+    pub(super) fn write_if_waiting(&mut self, id: PieceId) {
+        if !self.awaits_letters() {
+            return self.stop_waiting_for_letters();
+        }
+        if self.letters(id).is_none() && !self.has_no_letters(id) {
+            return;
+        }
+        let Some(early) = self.waiting_for_letters.take_if(|early| early.piece == id) else {
+            return;
+        };
+        let Some(writing) = self.writing_in(id) else {
+            self.let_go_of_piece(id);
+            // An input method goes on by itself with what it was composing.
+            self.has_unfinished_input |= early.is_composing();
+            return self.tell(self.text("app.editor.cannot-write-here", &[]));
+        };
+        self.take_in_hand(id, Phase::Pressed);
+        self.writing = Some(writing);
         self.say(self.text("app.editor.said.writing", &[]));
         // Its box is known only now.
         self.typing_does(|_| ());
         if !matches!(early.kept.first(), Some(Early::Press(..))) {
             self.reveal_caret();
         }
+        // What the input method is still to be told is about what follows.
+        let is_unfinished = std::mem::take(&mut self.has_unfinished_input);
         for kept in early.kept {
             self.do_early(kept);
             if !self.is_writing_in(id) {
@@ -596,6 +698,7 @@ impl Editor {
                 break;
             }
         }
+        self.has_unfinished_input |= is_unfinished;
     }
 
     fn do_early(&mut self, early: Early) {
@@ -615,7 +718,13 @@ impl Editor {
             Early::Text(text, range) => self.replace_text(&text, range),
             Early::Ours(text) => self.write_ours(&text),
             Early::Compose(text, selected, range) => self.compose(&text, selected, range),
-            Early::Confirm => self.confirm(),
+            Early::Confirm => {
+                // The input method was told then, and may have finished already.
+                let is_unfinished = self.has_unfinished_input;
+                self.confirm();
+                self.input_method_finished();
+                self.has_unfinished_input = is_unfinished;
+            }
             Early::Go(motion, extend) => self.go(motion, extend),
             Early::DeleteTo(motion) => self.delete_to(motion),
             Early::Select(anchor, head) => self.select_text(anchor, head),
@@ -735,8 +844,10 @@ impl Editor {
     /// Something happens to the text being written, and the caret stays in sight.
     pub(super) fn with_typing<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
         let answer = self.typing_does(work)?;
-        self.reveal_caret();
-        self.go_on_cutting();
+        if !self.is_writing_aside {
+            self.reveal_caret();
+            self.go_on_cutting();
+        }
         Some(answer)
     }
 

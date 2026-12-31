@@ -346,6 +346,9 @@ impl Service for FakeService {
         self.may_lose()?;
         let mut says = self.says();
         says.letters_asked.push(piece);
+        if says.is_changed {
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
         if says.loses_alone {
             return Err(PdfError::new(ErrorCode::PageNotEditable, ""));
         }
