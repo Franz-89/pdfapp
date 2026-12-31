@@ -6,6 +6,7 @@
 //! something else would cut it there.
 
 mod around;
+mod foresee;
 mod forget;
 mod leave;
 #[cfg(test)]
@@ -29,6 +30,7 @@ use crate::edits::matrix;
 use crate::edits::place::{compose, reverse};
 use crate::images::Embedded;
 
+pub use self::foresee::foresee;
 pub use self::forget::after_all;
 
 /// How far something can go out of a crop without a person seeing that it is cut, in points.
@@ -64,11 +66,7 @@ pub fn change(
     changes: &[(&[u32], &Piece, &To)],
     out: &mut Out,
 ) -> Result<(), PdfError> {
-    let mut all = Changing {
-        page,
-        leaving: Leaving::new(page),
-        written: Written::default(),
-    };
+    let mut all = Changing::new(page);
     for &(images, piece, to) in changes {
         let Some((&last, others)) = images.split_last() else {
             continue;
@@ -138,7 +136,15 @@ struct Changing<'a> {
     written: Written,
 }
 
-impl Changing<'_> {
+impl<'a> Changing<'a> {
+    fn new(page: &'a PageContent) -> Changing<'a> {
+        Changing {
+            page,
+            leaving: Leaving::new(page),
+            written: Written::default(),
+        }
+    }
+
     /// Takes away the operator that draws it.
     fn remove(&mut self, index: u32, out: &mut Out) {
         self.put(index, Vec::new(), out);
@@ -192,8 +198,9 @@ impl Changing<'_> {
             .collect()
     }
 
-    /// `by` is from the page as it is seen to where each point of it goes.
-    fn move_by(&mut self, index: u32, piece: &Piece, by: Matrix) {
+    /// `by` is from the page as it is seen to where each point of it goes. `false` when a crop cuts
+    /// it there all the same.
+    fn move_by(&mut self, index: u32, piece: &Piece, by: Matrix) -> bool {
         let page = self.page;
         let image = &page.images[index as usize];
         let place = Place::around(page, image);
@@ -205,7 +212,8 @@ impl Changing<'_> {
         let units = Around::of(page, place.start()).to_view;
         let mut before = Vec::new();
         transform(between(units, compose(by, units)), &mut before);
-        if self.leaving.leave(&place, &crops, &to) {
+        let is_free = self.leaving.leave(&place, &crops, &to);
+        if is_free {
             // What was hidden of it stays hidden.
             for crop in crops.iter().map(|&crop| &page.crops[crop as usize]) {
                 if !self.holds(crop, &whole) {
@@ -214,6 +222,19 @@ impl Changing<'_> {
             }
         }
         self.wrap(&place, before);
+        is_free
+    }
+
+    /// Lets a new image be seen in the place of an old one. `false` when a crop cuts it all the same.
+    /// In a shape it is cut on purpose.
+    fn free(&mut self, index: u32, piece: &Piece, to: &[Point]) -> bool {
+        if piece.picture().is_some_and(|picture| picture.is_shaped) {
+            return true;
+        }
+        let image = &self.page.images[index as usize];
+        let place = Place::only(image.at);
+        let crops = self.crops_around(image, &place, |crop| !self.holds(crop, to));
+        self.leaving.leave(&place, &crops, to)
     }
 
     fn replace(
@@ -251,11 +272,8 @@ impl Changing<'_> {
             }
             transform(own, &mut content);
         } else {
-            let place = Place::only(image.at);
-            let to = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
-            let to = to.map(|corner| new.place.apply(corner));
-            let crops = self.crops_around(image, &place, |crop| !self.holds(crop, &to));
-            self.leaving.leave(&place, &crops, &to);
+            let square = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
+            self.free(index, piece, &square.map(|corner| new.place.apply(corner)));
             transform(between(units, compose(new.place, upright)), &mut content);
         }
         let layer = image.object.and_then(|(number, generation)| {

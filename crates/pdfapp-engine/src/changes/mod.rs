@@ -14,7 +14,8 @@ mod write;
 use std::collections::BTreeMap;
 
 use pdfapp_core::{ErrorCode, PdfError};
-use pdfapp_page::{Change, PageKey, Piece};
+use pdfapp_page::{Change, PageKey, Piece, Warning};
+use qpdf::QPdf;
 
 pub use self::out::Out;
 use self::uses::Uses;
@@ -72,6 +73,22 @@ pub fn apply(
     }
     picture::after_all(pdf, &removed)?;
     Ok(done)
+}
+
+/// What will not come out as a person expects of the changes of a page, from 0. Nothing is written.
+pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>, PdfError> {
+    let content = ContentReader::new(pdf)?.page(page)?;
+    let pieces = Pieces::of(&content);
+    let mut warnings = Vec::new();
+    for (index, change) in changes.iter().enumerate() {
+        let (piece, original) = found(&pieces, index, change)?;
+        if let Original::Images(images) = original {
+            let surprises = picture::foresee(pdf, &content, images, piece, &change.to);
+            let piece = piece.id;
+            warnings.extend(surprises.into_iter().map(|what| Warning { piece, what }));
+        }
+    }
+    Ok(warnings)
 }
 
 /// The piece that a change is about, if it is still the one that was changed.
