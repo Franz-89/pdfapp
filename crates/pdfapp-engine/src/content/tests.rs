@@ -716,6 +716,13 @@ fn damage_is_never_a_crash() {
             page.font(show);
             page.operation(show.at);
         }
+        for line in page.lines() {
+            for one in &line.letters {
+                let text = one.text.start as usize..one.text.end as usize;
+                assert!(line.text.get(text).is_some());
+            }
+            assert!(line.quad.0.iter().all(|corner| corner.is_finite()));
+        }
     }
     assert!(read_pages > 1000, "{read_pages}");
 }

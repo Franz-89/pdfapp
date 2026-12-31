@@ -5,13 +5,15 @@ use std::collections::BTreeSet;
 use super::font::Font;
 use super::lines::{InLine, Line};
 use super::reading::is_right_to_left;
-use super::{PageContent, Show};
+use super::{PageContent, Show, Space};
 
 /// Something a person does to a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Retype,
     Move,
+    Resize,
+    Recolor,
     Delete,
 }
 
@@ -19,7 +21,7 @@ pub enum Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Obstacle {
     /// Its letters are not seen, as the words that a program recognised in a scan: what is seen is
-    /// a picture.
+    /// a picture. Or they are painted with no ink.
     Invisible,
     /// The letters cut what is painted after them.
     Cuts,
@@ -34,16 +36,18 @@ pub enum Obstacle {
     EastAsian,
     /// The document does not say which character some letters are.
     UnknownCharacters,
+    /// Its letters are drawings that have their colors.
+    OwnColors,
 }
 
 impl Obstacle {
-    /// The others still let the letters be moved, and deleted, as they are.
     pub fn is_for(self, change: Change) -> bool {
-        let is_for_all = matches!(
-            self,
-            Obstacle::Invisible | Obstacle::Cuts | Obstacle::UnknownFont
-        );
-        is_for_all || change == Change::Retype
+        match self {
+            Obstacle::Invisible | Obstacle::Cuts | Obstacle::UnknownFont => true,
+            Obstacle::OwnColors => change == Change::Recolor,
+            // The letters can still be changed as they are, without knowing what they say.
+            _ => change == Change::Retype,
+        }
     }
 }
 
@@ -89,11 +93,13 @@ pub fn obstacles(
 }
 
 fn of_show(show: &Show, font: &Font) -> impl Iterator<Item = Obstacle> {
+    let has_no_ink = matches!(show.paint().space, Some((_, Space::Nothing)));
     let obstacles = [
-        (show.state.mode == 3, Obstacle::Invisible),
+        (show.state.mode == 3 || has_no_ink, Obstacle::Invisible),
         (show.state.mode > 3, Obstacle::Cuts),
         (!font.is_known, Obstacle::UnknownFont),
         (font.is_vertical, Obstacle::Vertical),
+        (font.has_own_colors, Obstacle::OwnColors),
     ];
     obstacles
         .into_iter()

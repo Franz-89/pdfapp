@@ -52,6 +52,8 @@ fn print(input: &InputFile, page: u32) -> Result<(), PdfError> {
                 "quad": line.quad.0.map(|p| [p.x, p.y]),
                 "size": line.size,
                 "color": format!("{:?}", line.color),
+                "is_one_color": line.is_one_color,
+                "is_one_size": line.is_one_size,
                 "obstacles": format!("{:?}", line.obstacles),
                 "operators": shows.len(),
             })

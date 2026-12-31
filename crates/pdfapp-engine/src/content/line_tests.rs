@@ -192,8 +192,14 @@ fn right_to_left_words_are_read_from_the_right() {
             line.obstacle_to(Change::Retype),
             Some(Obstacle::RightToLeft)
         );
-        assert_eq!(line.obstacle_to(Change::Move), None);
-        assert_eq!(line.obstacle_to(Change::Delete), None);
+        for change in [
+            Change::Move,
+            Change::Resize,
+            Change::Recolor,
+            Change::Delete,
+        ] {
+            assert_eq!(line.obstacle_to(change), None);
+        }
     }
 }
 
@@ -223,12 +229,34 @@ fn each_obstacle_is_told() {
     assert_eq!(alone(plain("BT /F1 9 Tf (a) Tj ET")), []);
     let invisible = plain("BT /F1 9 Tf 3 Tr (a) Tj ET");
     let line = &invisible.lines()[0];
-    for change in [Change::Retype, Change::Move, Change::Delete] {
+    for change in [
+        Change::Retype,
+        Change::Move,
+        Change::Recolor,
+        Change::Delete,
+    ] {
         assert_eq!(line.obstacle_to(change), Some(Obstacle::Invisible));
     }
     assert_eq!(alone(plain("BT /F1 9 Tf 7 Tr (a) Tj ET")), [Obstacle::Cuts]);
     let no_font = alone(plain("BT /F7 9 Tf (a) Tj ET"));
     assert_eq!(no_font, [Obstacle::UnknownFont]);
+    let others = "/ColorSpace << /N [/Separation /None /DeviceGray 9 0 R] >>";
+    let content = b"BT /N cs 1 scn /F1 9 Tf (a) Tj ET";
+    let no_ink = read(&document(RawPdf::new(), HELVETICA, others, content));
+    assert_eq!(alone(no_ink), [Obstacle::Invisible]);
+
+    let mut raw = RawPdf::new();
+    let drawing = raw.add_stream("", b"1 0 d0 1 0 0 rg 0 0 1 1 re f");
+    let drawn = format!(
+        "/F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /FirstChar 97 /LastChar 97 /Widths [1] /CharProcs << /a {drawing} 0 R >> \
+         /Encoding << /Differences [97 /a] >> >>"
+    );
+    let drawn = read(&document(raw, &drawn, "", b"BT /F3 9 Tf (a) Tj ET"));
+    let line = &drawn.lines()[0];
+    assert_eq!(line.obstacle_to(Change::Recolor), Some(Obstacle::OwnColors));
+    assert_eq!(line.obstacle_to(Change::Retype), None);
+
     let han = "1 beginbfchar <0001> <4e00> endbfchar";
     let han = alone(mapped(han, "BT /F2 9 Tf <0001> Tj ET"));
     assert_eq!(han, [Obstacle::EastAsian]);
@@ -275,6 +303,33 @@ fn a_line_has_a_color_only_when_it_is_one() {
         colors,
         [Some(Color::Rgb(green)), None, Some(Color::Rgb(red))]
     );
+    let one: Vec<bool> = lines.iter().map(|line| line.is_one_color).collect();
+    assert_eq!(one, [true, false, true]);
+    // An ink of its own, chosen twice in the same way, then in another.
+    let others = "/ColorSpace << /S [/Separation /Gold /DeviceGray 9 0 R] >>";
+    let content =
+        b"BT /F1 9 Tf /S cs .5 scn (a) Tj /S cs .5 scn (b) Tj 0 50 Td (c) Tj 1 scn (d) Tj ET";
+    let lines = read(&document(RawPdf::new(), HELVETICA, others, content)).lines();
+    let inks: Vec<_> = lines
+        .iter()
+        .map(|line| (line.color, line.is_one_color))
+        .collect();
+    assert_eq!(inks, [(None, false), (None, true)]);
+}
+
+#[test]
+fn a_line_says_how_large_it_is_and_what_is_over_it() {
+    let page = plain(
+        "BT /F1 9 Tf (one) Tj /F1 6 Tf 3 Ts (2) Tj /F1 9 Tf 0 Ts 0 50 Td (two) Tj ET \
+         BI /W 1 /H 1 /BPC 8 /CS /G ID x EI BT 0 50 Td ( ) Tj ET",
+    );
+    let lines = page.lines();
+    let found: Vec<_> = lines
+        .iter()
+        .map(|line| (line.is_one_size, line.painted))
+        .collect();
+    assert_eq!(found, [(true, 2), (false, 1)]);
+    assert_eq!(page.images[0].painted, 3);
 }
 
 #[test]

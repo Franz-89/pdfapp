@@ -11,7 +11,7 @@ use pdfapp_page::{Point, Quad};
 
 use super::obstacles::{Obstacle, obstacles};
 use super::reading::{self, Seen};
-use super::{Color, Letter, PageContent};
+use super::{Color, Letter, PageContent, Show};
 
 /// Letters farther than this are in two lines, or in two columns.
 const GAP: f64 = 1.5;
@@ -43,8 +43,13 @@ pub struct Line {
     pub letters: Vec<InLine>,
     /// Of its largest letters on the page as it is seen, in points.
     pub size: f64,
+    /// All its letters are as large.
+    pub is_one_size: bool,
     /// `None` when there are more, or when it is one that [`Color`] cannot say.
     pub color: Option<Color>,
+    pub is_one_color: bool,
+    /// The last of its operators in [`PageContent::painted`]: what comes later is over it.
+    pub painted: u32,
     /// What does not let a person change it.
     pub obstacles: Vec<Obstacle>,
 }
@@ -380,17 +385,22 @@ fn line(page: &PageContent, mut piece: Piece, id: u32, has_shadow: bool) -> Line
     piece.letters.sort_by(|a, b| a.start.total_cmp(&b.start));
     let (text, letters) = reading::text(page, &seen(page, &piece.letters));
     let has_copies = has_shadow || letters.iter().any(|one| one.is_copy);
-    let first = &page.letters[piece.letters[0].index as usize];
-    let color = page.show(first).color();
-    let mut shows: Vec<u32> = piece
+    let shows: BTreeSet<u32> = piece
         .letters
         .iter()
-        .map(|one| page.letters[one.index as usize].show)
+        .map(|one| &page.letters[one.index as usize])
+        .filter(|letter| !is_blank(letter))
+        .map(|letter| letter.show)
         .collect();
-    shows.dedup();
-    let is_one = shows
+    let shows: Vec<&Show> = shows
         .iter()
-        .all(|&show| page.shows[show as usize].color() == color);
+        .map(|&show| &page.shows[show as usize])
+        .collect();
+    let paint = shows[0].paint();
+    let is_one_color = shows
+        .iter()
+        .all(|show| page.is_same_paint(paint, show.paint()));
+    let is_as_large = |show: &&Show| (show.size() - piece.size).abs() < 0.01 * piece.size;
     let scale = page.to_view.a.hypot(page.to_view.b);
     Line {
         id,
@@ -399,7 +409,10 @@ fn line(page: &PageContent, mut piece: Piece, id: u32, has_shadow: bool) -> Line
         text,
         letters,
         size: piece.size * scale,
-        color: color.filter(|_| is_one),
+        is_one_size: shows.iter().all(is_as_large),
+        color: paint.color.filter(|_| is_one_color),
+        is_one_color,
+        painted: shows.iter().map(|show| show.painted).max().unwrap_or(0),
     }
 }
 
