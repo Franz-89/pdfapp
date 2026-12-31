@@ -46,6 +46,8 @@ impl Shell {
             self.set_timer(TIMER_PAINT_AGAIN, Some(500));
             return;
         };
+        #[cfg(debug_assertions)]
+        self.drawings.set(self.drawings.get() + 1);
         self.measure_drawing(times);
         self.measure_board(times);
         self.measure_first_page();
