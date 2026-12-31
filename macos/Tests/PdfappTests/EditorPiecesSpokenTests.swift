@@ -81,6 +81,35 @@ final class EditorPiecesSpokenTests: DocumentCase {
         XCTAssertEqual(element.accessibilityFrame(), .zero, "it is no longer there")
     }
 
+    /// What VoiceOver is told while a person clicks, writes and scrolls.
+    func testWhoListensIsToldOnlyWhatHasChanged() throws {
+        try openDocument(try letter())
+        _ = try said()
+        var told: [(element: Any, what: NSAccessibility.Notification)] = []
+        canvas.spoken.tell = { told.append(($0, $1)) }
+        try writeIn("euro")
+        settle()
+        let focus = told.filter { $0.what == .focusedUIElementChanged }
+        XCTAssertTrue(focus.last?.element is SpokenText, "the field, when its letters have come: \(told)")
+        told = []
+        canvas.insertText("x", replacementRange: nowhere)
+        settle()
+        XCTAssertTrue(told.contains { $0.what == .valueChanged && $0.element is SpokenText })
+        XCTAssertFalse(told.contains { $0.what == .focusedUIElementChanged })
+        canvas.run(.escape)
+        XCTAssertTrue(told.last { $0.what == .focusedUIElementChanged }.map { !($0.element is SpokenText) } == true)
+        settleInPage()
+        told = []
+        for _ in 0..<5 { workspace.edit { $0.scrollBy(x: 0, y: 10) } }
+        XCTAssertEqual(told.count, 0, "nothing for a movement: \(told)")
+        // One that goes is told, once.
+        try click(0, try middle(try line("fox")))
+        settleInPage()
+        workspace.edit { _ = $0.focus(id: try! self.line("fox").id) }
+        canvas.run(.delete)
+        XCTAssertEqual(told.filter { $0.what == .uiElementDestroyed }.count, 1)
+    }
+
     /// Who reads the screen asks for all the elements at once, and then for each. And nobody pays when nobody asks.
     func testAPageWithTwoThousandLines() throws {
         try openDocument(try crowded())
@@ -99,7 +128,6 @@ final class EditorPiecesSpokenTests: DocumentCase {
         let frames = cost { elements.forEach { _ = ($0.accessibilityFrame(), $0.accessibilityLabel(), $0.isAccessibilityFocused()) } }
         let heard = cost(scrolled)
         let selecting = try cost { try self.click(0, try self.middle(try self.line("n 777"))) }
-        print("SPOKEN yard \(yard * 1000) ms; silent \(silent), first \(first), frames \(frames), heard \(heard), selecting \(selecting)")
         XCTAssertLessThan(first, 10)
         XCTAssertLessThan(frames, 5)
         XCTAssertLessThan(heard, silent * 2 + 2, "a movement makes the list again")

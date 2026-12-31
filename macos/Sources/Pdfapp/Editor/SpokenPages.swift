@@ -21,6 +21,8 @@ final class SpokenPages {
     private struct Selected: Equatable {
         let objects: [UInt64]
         let isWriting: Bool
+        /// The letters of a line of the document can come after the click.
+        let hasLetters: Bool
     }
 
     private struct Known {
@@ -36,6 +38,9 @@ final class SpokenPages {
     }
 
     init(_ view: CanvasView) { self.view = view }
+
+    /// Tells who listens. The tests listen here.
+    var tell: (Any, NSAccessibility.Notification) -> Void = { NSAccessibility.post(element: $0, notification: $1) }
 
     private var canvas: Canvas { view.workspace.canvas }
 
@@ -112,8 +117,8 @@ final class SpokenPages {
     func followLetters(_ change: CanvasView.Written) -> Bool {
         guard spoken != nil || isOld, let focusedObject, let element = objects[focusedObject] as? SpokenText else { return false }
         (spoken, isOld) = (nil, true)
-        if change == .text { NSAccessibility.post(element: element, notification: .valueChanged) }
-        NSAccessibility.post(element: element, notification: .selectedTextChanged)
+        if change == .text { tell(element, .valueChanged) }
+        tell(element, .selectedTextChanged)
         return true
     }
 
@@ -123,8 +128,8 @@ final class SpokenPages {
         let hasOtherLetters = isOld || spoken?.text != typing.text
         (spoken, isOld) = (typing, false)
         guard isNew, let element = focused() else { return }
-        if hasOtherLetters { NSAccessibility.post(element: element, notification: .valueChanged) }
-        NSAccessibility.post(element: element, notification: .selectedTextChanged)
+        if hasOtherLetters { tell(element, .valueChanged) }
+        tell(element, .selectedTextChanged)
     }
 
     private var spoken: EditorTyping?
@@ -171,19 +176,19 @@ final class SpokenPages {
         guard !objects.isEmpty, !canvas.isWriting() else { return }
         let found = found()
         for (id, element) in objects where found.places[id] == nil {
-            NSAccessibility.post(element: element, notification: .uiElementDestroyed)
+            tell(element, .uiElementDestroyed)
             objects[id] = nil
         }
     }
 
     /// Takes who listens to what has just been selected.
     func follow() {
-        let selected = Selected(objects: canvas.selected(), isWriting: canvas.isWriting())
+        let selected = Selected(objects: canvas.selected(), isWriting: canvas.isWriting(), hasLetters: canvas.selectedSpan() != nil)
         guard selected != before else { return }
         before = selected
         guard isHeard else {
             // Whoever comes later asks what has the focus.
-            NSAccessibility.post(element: view, notification: .focusedUIElementChanged)
+            tell(view, .focusedUIElementChanged)
             return
         }
         tellGone()
@@ -191,7 +196,7 @@ final class SpokenPages {
         guard now?.object.id != focusedObject || now is SpokenText != wasText else { return }
         (focusedObject, wasText, isOld) = (now?.object.id, now is SpokenText, false)
         // With nothing selected who listens is back on the pages.
-        NSAccessibility.post(element: now ?? view, notification: .focusedUIElementChanged)
+        tell(now ?? view, .focusedUIElementChanged)
     }
 
     private var wasText = false
