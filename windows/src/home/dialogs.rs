@@ -2,6 +2,7 @@
 //! read, such as the keys.
 
 use pdfapp_core::{APP_NAME, Secret};
+use pdfapp_desk::editor::Signing;
 use pdfapp_desk::{FileId, LeaveAnswer, LeaveQuestion};
 
 use super::Home;
@@ -15,6 +16,8 @@ pub enum Dialog {
     Stop,
     /// What was added to a document is in no file: the desk asks.
     Leave,
+    /// A signature is being drawn, and whether it is to be remembered.
+    Sign(Signing, bool),
     Shortcuts,
     About,
 }
@@ -53,7 +56,7 @@ fn answers(buttons: Vec<Node>) -> Node {
 }
 
 /// Three share the line only while their words fit.
-fn many_answers(buttons: Vec<Node>, text_scale: f32) -> Node {
+pub(super) fn many_answers(buttons: Vec<Node>, text_scale: f32) -> Node {
     if text_scale > 1.2 && buttons.len() > 2 {
         Node::column(buttons).spacing(8.0).width(Length::Fill)
     } else {
@@ -70,14 +73,22 @@ impl Home {
         let dialog = match self.dialog.as_ref()? {
             Dialog::Password(asked) => self.password_view(asked),
             Dialog::Stop => self.stop_view(),
+            Dialog::Sign(signing, remembers) => self.sign_view(signing, *remembers)?,
             Dialog::Leave => self.leave_view(&self.desk.leave_question()?),
             Dialog::Shortcuts => self.shortcuts_view(),
             Dialog::About => self.about_view(),
         };
         let is_leaving = matches!(self.dialog, Some(Dialog::Leave));
+        let is_signing = matches!(self.dialog, Some(Dialog::Sign(..)));
         let has_three = is_leaving || self.desk.passwords_after_this() > 0;
         let width = if has_three { 470.0 } else { 420.0 };
         let width = width * (1.0 + (self.room.text_scale - 1.0) * 0.45);
+        // The sheet to sign on is always as wide.
+        let width = if is_signing {
+            width.max(self.least_to_sign())
+        } else {
+            width
+        };
         let width = width.min(self.room.size.width - 48.0);
         let shade = Node::column(vec![dialog.width(Length::Fixed(width))])
             .align(Align::Center, Align::Center)
@@ -87,7 +98,7 @@ impl Home {
         Some(shade)
     }
 
-    fn dialog_with(&self, name: &str, children: Vec<Node>) -> Node {
+    pub(super) fn dialog_with(&self, name: &str, children: Vec<Node>) -> Node {
         Node::dialog("dialog", name, children)
             .spacing(12.0)
             .padding([24.0; 4])
@@ -226,20 +237,38 @@ impl Home {
             .spacing(16.0)
             .width(Length::Fill)
         };
-        let mut lines: Vec<Node> = Vec::new();
-        let of_editor = self.editor_shortcuts();
-        let first = first + of_editor.len();
-        if !of_editor.is_empty() {
-            let name = pdfapp_core::texts::tool_name(self.lang, pdfapp_core::ToolId::Edit);
-            lines.push(Node::text("shortcuts.editor", name, TextStyle::Strong).heading(2));
-            lines.extend((others.len()..).zip(of_editor).map(line));
-            lines.push(Node::space(0.0, 4.0));
-        }
-        lines.extend(others.into_iter().enumerate().map(line));
+        let title_of =
+            |id: String, name: &str, level| Node::text(id, name, TextStyle::Strong).heading(level);
+        let gap = || Node::space(0.0, 4.0);
+        let after_pages = first + of_pages.len();
+        let mut lines: Vec<Node> = others.into_iter().enumerate().map(line).collect();
+        lines.push(gap());
         let pages = self.text("app.group.pages");
-        lines.push(Node::space(0.0, 4.0));
-        lines.push(Node::text("shortcuts.pages", pages, TextStyle::Strong).heading(2));
+        lines.push(title_of("shortcuts.pages".to_owned(), pages, 2));
         lines.extend((first..).zip(of_pages).map(line));
+
+        // Those of a document come first while there is one.
+        let name = pdfapp_core::texts::tool_name(self.lang, pdfapp_core::ToolId::Edit);
+        let mut of_editor = vec![title_of("shortcuts.editor".to_owned(), name, 2)];
+        let mut next = after_pages;
+        for (index, group) in self.desk.editor_shortcuts().into_iter().enumerate() {
+            of_editor.push(title_of(
+                format!("shortcuts.editor.{index}"),
+                &group.title,
+                3,
+            ));
+            for row in group.rows {
+                of_editor.push(line((next, (row.label, row.keys.join(", ")))));
+                next += 1;
+            }
+            of_editor.push(gap());
+        }
+        let lines: Vec<Node> = if self.is_editing() {
+            of_editor.into_iter().chain(lines).collect()
+        } else {
+            lines.push(gap());
+            lines.into_iter().chain(of_editor).collect()
+        };
         let list = Node::column(lines).spacing(8.0).width(Length::Fill);
         let height = (self.room.size.height - 48.0).min(560.0 * self.room.text_scale);
         self.dialog_with(
@@ -304,6 +333,7 @@ impl Home {
                 self.desk.skip_password();
             }
             ("dialog.cancel", _) => self.dialog = None,
+            (_, Some(Dialog::Sign(..))) => self.sign_pressed(id),
             _ => {}
         }
     }

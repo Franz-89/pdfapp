@@ -223,6 +223,16 @@ Of the 6 times only the first draws new pictures: for the others they are still 
 In that run the app started in 77 to 87 ms on x64 and 89 to 103 ms on ARM64. Before the editor the same
 kind of machines took 80 to 95 ms and 56 to 104 ms, so it does not start later.
 
+A pasted image that has to be turned into a file first, as the oldest programs give it, takes longer.
+2026-12-31, on the same kind of machines, from the pixels until the image is on the page. One run each.
+
+| Image | x64 | ARM64 |
+|---|---|---|
+| 6,000 x 5,000, 30 million pixels | 4.5 s | 4.4 s |
+| 12,000 x 9,000, 108 million pixels | 12.7 s | 13.1 s |
+
+The window answers meanwhile, and after 0.7 seconds it shows that something is coming.
+
 ### The Linux app
 
 2026-12-28, in a **virtual machine without a graphics card**: Fedora 45 for ARM64 with GNOME 51 on

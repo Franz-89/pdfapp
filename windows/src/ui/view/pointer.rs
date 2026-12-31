@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use super::dragging::Drag;
 use super::{ScrollBar, View};
-use crate::ui::app::{Event, Held, MenuPlace, Moved, Sweep};
-use crate::ui::element::{Element, Id, Role};
-use crate::ui::geometry::{Point, Rect};
+use crate::ui::app::{Event, Held, MenuPlace, Moved, Pen, Sweep};
+use crate::ui::element::{Content, Element, Id, Role};
+use crate::ui::geometry::{Point, Rect, point};
 use crate::ui::grid::{Dragging, Sheets};
 use crate::ui::layout::Item;
 
@@ -47,6 +47,19 @@ impl View {
         (element.is_control() && element.is_enabled() && !is_beside && !is_board).then_some(element)
     }
 
+    /// A sheet to draw on.
+    pub fn pad_at(&self, at: Point) -> Option<&Id> {
+        let id = self.element_at(at)?;
+        let element = self.element(id)?;
+        matches!(element.content(), Content::Pad { .. }).then_some(id)
+    }
+
+    /// The same point, from the corner of the sheet.
+    pub(super) fn on_pad(&self, pad: &Id, at: Point) -> Option<Point> {
+        let place = self.item(pad)?.rect;
+        Some(point(at.x - place.x, at.y - place.y))
+    }
+
     /// Is on a link, which has its own pointer.
     pub fn is_link_at(&self, at: Point) -> bool {
         self.bar_at(at).is_none()
@@ -72,10 +85,19 @@ impl View {
 
     /// The window has moved under a mouse that lies still: nobody is using it.
     pub fn moved_under_pointer(&mut self, at: Point) {
-        self.pointer = at;
+        if self.is_for_holder() {
+            self.pointer = at;
+        }
     }
 
     pub fn pointer_moved(&mut self, at: Point, held: Held) {
+        if self.is_for_holder() {
+            self.move_pointer(at, held);
+        }
+    }
+
+    /// The same, for what is known to be for us.
+    pub(super) fn move_pointer(&mut self, at: Point, held: Held) {
         // Windows says it also when something has appeared under a pointer that is still.
         self.is_pointing |= at != self.pointer;
         (self.pointer, self.held) = (at, held);
@@ -112,6 +134,9 @@ impl View {
     }
 
     pub fn pointer_left(&mut self) {
+        if !self.is_for_holder() {
+            return;
+        }
         self.leave_board();
         if self.hover.take().is_some() | self.bar_hover.take().is_some() {
             self.redraw = true;
@@ -125,12 +150,15 @@ impl View {
     }
 
     pub fn pointer_down(&mut self, at: Point, held: Held) {
+        if !self.takes_hold() {
+            return;
+        }
         self.count_click(at, false);
         self.press(at, held);
     }
 
     fn press(&mut self, at: Point, held: Held) {
-        self.pointer_moved(at, held);
+        self.move_pointer(at, held);
         self.is_pointing = true;
         // Who clicks has seen where.
         self.rested();
@@ -148,6 +176,13 @@ impl View {
             return;
         }
         if self.press_board(at) {
+            return;
+        }
+        if let Some(pad) = self.pad_at(at).cloned() {
+            if let Some(at) = self.on_pad(&pad, at) {
+                self.events.push(Event::Pen(pad.clone(), Pen::Down(at)));
+            }
+            self.drag = Some(Drag::Pad(pad));
             return;
         }
         let Some(element) = self.control_at(at) else {
@@ -215,8 +250,11 @@ impl View {
     /// pressed twice, or three times, on "Start", it must not reach "Stop". What was there
     /// already is used as always.
     pub fn pointer_again(&mut self, at: Point, held: Held) {
+        if !self.takes_hold() {
+            return;
+        }
         if self.is_replaced_at(at) {
-            self.pointer_moved(at, held);
+            self.move_pointer(at, held);
         } else {
             self.count_click(at, true);
             self.press(at, held);
@@ -233,6 +271,9 @@ impl View {
 
     /// As [`pointer_again`](Self::pointer_again), and Windows says that it is a double click.
     pub fn pointer_twice(&mut self, at: Point, held: Held) {
+        if !self.takes_hold() {
+            return;
+        }
         let cell = self.element_at(at).filter(|id| {
             let first = self
                 .before
@@ -354,6 +395,9 @@ impl View {
     }
 
     pub fn pointer_up(&mut self, at: Point, held: Held) {
+        if !self.is_for_holder() {
+            return;
+        }
         (self.pointer, self.held) = (at, held);
         let is_copy = self.carried().is_some_and(|carried| carried.is_copy);
         if self.is_dragging() {
@@ -382,12 +426,17 @@ impl View {
                     // A click where a rectangle could have started is over too.
                     _ => self.events.push(Event::Swept(grid, Sweep::Ends)),
                 }
+                self.move_pointer(at, held);
+                return;
+            }
+            Some(Drag::Pad(pad)) => {
+                self.events.push(Event::Pen(pad, Pen::Up));
                 self.pointer_moved(at, held);
                 return;
             }
             Some(Drag::Board) => {
                 self.release_board(at);
-                self.pointer_moved(at, held);
+                self.move_pointer(at, held);
                 return;
             }
             Some(drag) => {
@@ -395,7 +444,7 @@ impl View {
                     self.events.push(Event::Swept(grid, Sweep::Ends));
                 }
                 self.redraw = true;
-                self.pointer_moved(at, held);
+                self.move_pointer(at, held);
                 return;
             }
             None => {}

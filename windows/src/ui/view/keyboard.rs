@@ -230,7 +230,9 @@ impl View {
         let Some(element) = self.element(&id) else {
             return false;
         };
-        if element.is_native() || !element.is_control() {
+        // On a board the keys are for the app.
+        let is_board = element.as_board().is_some();
+        if element.is_native() || !element.is_control() || is_board {
             return false;
         }
         self.by_keyboard = true;

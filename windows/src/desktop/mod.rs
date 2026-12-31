@@ -7,6 +7,7 @@
 mod automation;
 mod board;
 mod choose;
+mod clipboard;
 mod drawing;
 mod drop;
 mod first_page;
@@ -20,6 +21,7 @@ mod messages;
 mod native;
 mod open;
 mod painter;
+mod reading;
 mod release;
 mod system;
 mod taskbar;
@@ -30,6 +32,8 @@ mod told;
 mod touch;
 #[cfg(debug_assertions)]
 mod trace;
+mod traces;
+mod writing;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::VecDeque;
@@ -50,7 +54,8 @@ use windows::core::{PCWSTR, Result};
 use crate::home::{LEAST_WINDOW, WINDOW};
 use crate::identity::WINDOW_CLASS;
 use crate::ui::{
-    App, Color, Content, Element, Event, Id, Palette, Point, Rect, Room, Task, View, point, size,
+    App, Color, Content, Copied, Element, Event, Id, Palette, Point, Rect, Room, Task, View, point,
+    size,
 };
 use first_page::FirstPage;
 use inbox::Inbox;
@@ -85,10 +90,19 @@ const WM_USE_WAITING: u32 = WM_APP;
 #[cfg(debug_assertions)]
 const WM_LOSE_DEVICE: u32 = WM_APP + 1;
 
+/// Sent by the tests to a debug build: the Japanese input method, open, as when a person chooses it in
+/// the task bar. From another program it stays closed.
+#[cfg(debug_assertions)]
+const WM_USE_JAPANESE: u32 = WM_APP + 6;
+
 /// Sent by the tests to a debug build: from now on the large pages are drawn with the mistake that has
 /// this number.
 #[cfg(debug_assertions)]
 const WM_DRAW_WRONG: u32 = WM_APP + 7;
+
+/// Sent by the tests to a debug build: how many times the window has been drawn.
+#[cfg(debug_assertions)]
+const WM_COUNT_DRAWINGS: u32 = WM_APP + 8;
 
 /// The background has something to say, or there is something in the inbox.
 const WM_WAKE: u32 = WM_APP + 2;
@@ -117,6 +131,10 @@ const TIMER_MEASURE: usize = 8;
 const TIMER_FOLLOW: usize = 9;
 /// Until a finger has stayed still for long enough.
 const TIMER_FINGER: usize = 10;
+/// Until the caret of a text is seen, or no longer.
+const TIMER_CARET: usize = 11;
+/// An image has taken long enough to be told of.
+const TIMER_READING: usize = 12;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -174,9 +192,25 @@ pub struct Shell {
     /// The button of the mouse has gone down on the window, and its release has not come. How many times
     /// in a row it was found up.
     is_mouse_held: Cell<bool>,
+    /// For the places between two messages.
+    mouse_told: Cell<traces::Last>,
     looks_without: Cell<u8>,
     /// Where the mouse was last, on the screen.
     mouse_at: Cell<POINT>,
+    /// What was copied from here, for as long as it is in the clipboard.
+    copied: RefCell<Option<Copied>>,
+    /// What is known outside of the text being written.
+    told_text: RefCell<writing::Told>,
+    is_caret_seen: Cell<bool>,
+    #[cfg(debug_assertions)]
+    drawings: Cell<usize>,
+    reading: reading::Reading,
+    /// That images are being read was noticed, and then shown.
+    told_reading: Cell<Option<bool>>,
+    /// As the person has chosen it in Windows, in pixels.
+    caret_width: Cell<u32>,
+    /// An input method is being told to finish: what it answers meanwhile does not count.
+    is_finishing: Cell<bool>,
     /// What we have asked to draw again, and whether it is all of the window.
     parts_wanted: RefCell<Vec<Rect>>,
     wants_all: Cell<bool>,
@@ -254,8 +288,18 @@ impl Shell {
             is_drag_timed: Cell::new(false),
             pressed_at: Cell::default(),
             is_mouse_held: Cell::default(),
+            mouse_told: Cell::default(),
             looks_without: Cell::default(),
             mouse_at: Cell::default(),
+            copied: RefCell::default(),
+            told_text: RefCell::default(),
+            is_caret_seen: Cell::new(true),
+            #[cfg(debug_assertions)]
+            drawings: Cell::default(),
+            reading: reading::Reading::default(),
+            told_reading: Cell::default(),
+            caret_width: Cell::new(system::caret_width()),
+            is_finishing: Cell::new(false),
             parts_wanted: RefCell::default(),
             wants_all: Cell::new(true),
             is_blocking_end: Cell::new(false),
@@ -513,9 +557,11 @@ impl Shell {
         }
         self.keep_progress_moving();
         self.keep_dragging();
+        self.keep_telling_of_images();
         let progress = self.app.borrow().progress();
         self.taskbar.borrow_mut().show(self.window(), progress);
         self.show_tip();
+        self.tend_the_text();
     }
 
     /// The tip of what is under the pointer.

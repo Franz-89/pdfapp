@@ -7,7 +7,7 @@ use super::bench::{CTRL, NONE, SHIFT, Window, place};
 use super::pages::text;
 use super::*;
 use crate::home::editor::BOARD;
-use crate::ui::{Change, Hand, Point};
+use crate::ui::{Change, Hand, Pasted, Point, Typed};
 
 /// The document "a.pdf" being edited, in a window this wide.
 fn editing(width: f32) -> Window {
@@ -262,7 +262,12 @@ fn everything_is_done_with_the_keyboard() {
         "destination.choose",
         "back",
         "editor.tool.select",
+        "editor.tool.text",
+        "editor.tool.image",
+        "editor.tool.highlight",
         "editor.shapes",
+        "editor.tool.ink",
+        "editor.tool.signature",
         "desk.menu",
     ];
     assert_eq!(order[..wanted.len()], wanted, "{order:?}");
@@ -665,16 +670,17 @@ fn a_document_that_changes_on_the_disk_is_told_and_accepted() {
 }
 
 #[test]
-fn only_the_tools_that_are_ready_are_offered() {
+fn every_tool_is_offered() {
     let window = editing(1000.0);
     let has = |tool: Tool| {
         let word = format!("editor.tool.{}", format!("{tool:?}").to_lowercase());
         window.has(&word)
     };
-    assert!(has(Tool::Select));
-    assert!(!has(Tool::Signature) && !has(Tool::Text));
-    assert!(window.editor().can(Edit::ZoomIn));
-    let _ = place;
+    let shapes = [Tool::Rectangle, Tool::Ellipse, Tool::Line, Tool::Arrow];
+    for tool in Tool::ALL {
+        assert_ne!(has(tool), shapes.contains(&tool), "{tool:?}");
+    }
+    assert!(window.has("editor.shapes") && window.editor().can(Edit::ZoomIn));
 }
 
 #[test]
@@ -769,6 +775,369 @@ fn a_document_opens_at_its_top() {
     for width in [1000.0, 1400.0, 880.0] {
         assert_eq!(editing(width).editor().view().scroll().y, 0.0, "{width}");
     }
+}
+
+impl Window {
+    /// A new text on the first page, being written.
+    fn write_on_page(&mut self, words: &str) {
+        self.press("editor.tool.text");
+        self.click_page_at(100.0, 100.0);
+        assert!(self.editor().is_writing());
+        self.does(Event::Typed(Typed::Letters(words.to_owned())));
+    }
+
+    fn written(&self) -> &str {
+        self.editor().typing().expect("a text").text()
+    }
+}
+
+#[test]
+fn a_text_is_written_and_read_as_a_text() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Così è 😀");
+    assert_eq!(window.written(), "Così è ", "without what cannot be saved");
+    let warning = window.name("editor.warning");
+    assert!(warning.contains('😀'), "{warning}");
+    let place = window.view.item(&"editor.warning".into()).unwrap().rect;
+    let board = window.view.board_place().unwrap();
+    assert!(place.height > 10.0 && place.bottom() <= board.bottom());
+
+    // For who listens it is a field, and has the keyboard.
+    let told = window.view.told_focus().unwrap().clone();
+    let text = window.view.element(&told).unwrap();
+    assert!(text.is_writing() && text.role() == crate::ui::Role::Edit);
+    assert_eq!(text.name(), "Text");
+
+    // Letters are not keys.
+    assert!(!window.on_board(editor::Key::Character('a'), NONE));
+    assert!(window.on_board(editor::Key::Enter, NONE));
+    window.does(Event::Typed(Typed::Letters("ok".to_owned())));
+    assert_eq!(window.written(), "Così è \nok");
+    assert!(
+        !window.has("editor.warning"),
+        "it was about the letters of before"
+    );
+    assert!(window.on_board(editor::Key::Escape, NONE));
+    assert!(!window.editor().is_writing());
+    let [only] = window.objects()[..] else {
+        panic!("one text");
+    };
+    assert_eq!(only.name(), "Text: Così è ok, page 1");
+}
+
+#[test]
+fn what_an_input_method_composes_is_decided_or_given_up() {
+    let mut window = editing(1000.0);
+    window.write_on_page("a ");
+    let compose = |window: &mut Window, letters: &str, caret: usize| {
+        window.does(Event::Typed(Typed::Composing(letters.to_owned(), caret)));
+    };
+    compose(&mut window, "にほ", 2);
+    assert_eq!(window.written(), "a にほ");
+    compose(&mut window, "nihon", 3);
+    assert_eq!(window.editor().typing().unwrap().head().index, 5);
+    window.does(Event::Typed(Typed::Letters("Nihon".to_owned())));
+    assert_eq!(window.written(), "a Nihon");
+    compose(&mut window, "x", 1);
+    window.does(Event::Typed(Typed::GivenUp));
+    assert_eq!(window.written(), "a Nihon");
+    // When the keyboard goes elsewhere it stays, and the input method has to be told.
+    compose(&mut window, "y", 1);
+    window.does(Event::Typed(Typed::Kept));
+    assert_eq!(window.written(), "a Nihony");
+    assert!(window.editor().must_finish_input_method());
+    App::input_has_finished(&mut window.home);
+    assert!(!window.editor().must_finish_input_method());
+}
+
+#[test]
+fn the_style_of_a_text_has_its_signs() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Mario");
+    assert!(window.on_board(editor::Key::Character('a'), CTRL));
+    let style = |window: &Window| window.editor().typing().unwrap().text_box().clone();
+    window.press("property.bold");
+    window.press("property.align.2");
+    assert_eq!(window.name("property.font"), "Font: Sans serif");
+    window.press("property.font");
+    window.pick(text("app.editor.font.serif"));
+    assert_eq!(window.name("property.font"), "Font: Serif");
+    let now = style(&window);
+    assert!(now.bold && !now.italic);
+    assert_eq!(now.align, pdfapp_page::Align::Right);
+    assert_eq!(now.font, pdfapp_page::Family::Serif);
+    let is_on = |window: &Window, id: &str| {
+        let button = window.element(id).unwrap().as_button().copied().unwrap();
+        assert!(button.toggles);
+        button.is_on
+    };
+    assert_eq!(is_on(&window, "property.bold"), Some(true));
+    assert_eq!(is_on(&window, "property.align.2"), Some(true));
+    assert_eq!(is_on(&window, "property.align.0"), Some(false));
+    assert!(window.editor().is_writing(), "it goes on");
+}
+
+#[test]
+fn texts_and_things_are_copied_each_in_its_way() {
+    let mut window = editing(1000.0);
+    window.write_on_page("Mario Rossi");
+    window.on_board(editor::Key::Character('a'), CTRL);
+    window.on_board(editor::Key::Character('c'), CTRL);
+    let copied = window.copied.clone().unwrap();
+    assert_eq!(copied.text, "Mario Rossi");
+    assert!(copied.clip.is_none());
+    window.on_board(editor::Key::End, NONE);
+    window.on_board(editor::Key::Character('v'), CTRL);
+    assert_eq!(window.written(), "Mario RossiMario Rossi");
+    window.on_board(editor::Key::Escape, NONE);
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert!(window.objects().is_empty());
+    let copied = window.copied.clone().unwrap();
+    assert!(copied.clip.is_some());
+    assert_eq!(
+        copied.text, "Mario RossiMario Rossi",
+        "for the other programs"
+    );
+    window.on_board(editor::Key::Character('v'), CTRL);
+    assert_eq!(window.objects().len(), 1);
+
+    // A text from elsewhere is a new one.
+    window.on_board(editor::Key::Escape, NONE);
+    window.does(Event::Pasted(Pasted::Text("Dublin".to_owned())));
+    assert_eq!(window.written(), "Dublin");
+}
+
+#[test]
+fn images_come_from_files_from_other_windows_and_from_the_clipboard() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.image");
+    let asks = |task: &Task| matches!(task, Task::ChooseFiles(kinds) if kinds.images && !kinds.pdf);
+    assert!(window.tasks.iter().any(asks));
+    let logo = place(&window.folder, "logo.png");
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 4, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[90; 24]).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(&logo, &bytes).unwrap();
+    window.does(Event::FilesChosen(vec![logo.clone()]));
+    assert_eq!(window.objects().len(), 1);
+    assert_eq!(window.objects()[0].name(), "Image, page 1");
+    assert!(!window.view.seen().unwrap().images.is_empty());
+
+    // Where it is left.
+    let at = window.home.on_page(400.0, 500.0);
+    window.does(Event::DroppedAt(vec![logo], at));
+    assert_eq!(window.objects().len(), 2);
+    let id = window.editor().selected()[0];
+    let center = window.editor().object(id).unwrap().placement.center;
+    assert!((center.x - 400.0).abs() < 2.0 && (center.y - 500.0).abs() < 2.0);
+    // Alone it is an image for the other programs too.
+    window.on_board(editor::Key::Character('c'), CTRL);
+    assert!(window.copied.as_ref().unwrap().picture.is_some());
+
+    window.does(Event::Pasted(Pasted::Image(bytes)));
+    assert_eq!(window.objects().len(), 3);
+    // Another document has no place here.
+    let other = place(&window.folder, "b.pdf");
+    window.does(Event::DroppedAt(vec![other], at));
+    assert!(window.name("desk.toast").contains("One document"));
+}
+
+#[test]
+fn a_space_on_the_pages_is_for_the_text() {
+    let mut window = editing(1000.0);
+    window.write_on_page("a");
+    window.view.rested();
+    // From the first key on.
+    window.view.uses_keys();
+    window.view.take_redraw();
+    assert!(!window.view.key_down(Key::Space, NONE));
+    assert!(!window.view.take_redraw());
+}
+
+#[test]
+fn lines_are_drawn_by_hand_one_after_the_other() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.ink");
+    window.drag_on_page((100.0, 100.0), (200.0, 150.0));
+    window.drag_on_page((100.0, 200.0), (200.0, 250.0));
+    assert_eq!(window.editor().tool(), Tool::Ink, "it stays");
+    let drawings = window.objects();
+    assert!(!drawings.is_empty());
+    assert!(drawings.iter().all(|one| one.name().starts_with("Drawing")));
+    window.on_board(editor::Key::Escape, NONE);
+    window.press("editor.tool.highlight");
+    window.drag_on_page((100.0, 400.0), (250.0, 430.0));
+    let has_highlight = |window: &Window| {
+        let mut objects = window.objects().into_iter();
+        objects.any(|object| object.name().starts_with("Highlight"))
+    };
+    assert!(has_highlight(&window));
+}
+
+#[test]
+fn no_movement_of_a_hand_that_draws_is_lost() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.ink");
+    let from = window.home.on_page(100.0, 100.0);
+    window.view.pointer_down(from, NONE);
+    for step in 1..=5 {
+        window
+            .view
+            .pointer_moved(point(from.x + step as f32, from.y), NONE);
+    }
+    let moves = window.view.take_events().into_iter();
+    let moves = moves.filter(|event| matches!(event, Event::Board(Hand::Move(_))));
+    assert_eq!(moves.count(), 5);
+}
+
+impl Window {
+    fn sign_on_pad(&mut self) {
+        let place = self.view.item(&"dialog.pad".into()).unwrap().rect;
+        let at = |x: f32, y: f32| point(place.x + x, place.y + y);
+        self.drag(at(60.0, 90.0), at(200.0, 60.0));
+        self.drag(at(220.0, 80.0), at(300.0, 110.0));
+    }
+}
+
+#[test]
+fn a_signature_is_drawn_once_and_put_with_a_click() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    assert!(window.name("dialog").contains("signature"));
+    assert!(!window.element("dialog.sign").unwrap().is_enabled());
+    // Who does not draw has another way, and starts from there.
+    assert_eq!(window.view.focus(), Some(&"dialog.image".into()));
+    window.sign_on_pad();
+    let has_marks = |window: &Window| {
+        let pad = window.element("dialog.pad").unwrap().content();
+        matches!(pad, Content::Pad { marks: Some(_) })
+    };
+    assert!(has_marks(&window));
+    window.press("dialog.undo");
+    assert!(has_marks(&window), "only the last line");
+    window.press("dialog.clear");
+    assert!(!has_marks(&window));
+    window.sign_on_pad();
+    window.press("dialog.sign");
+    assert!(!window.has("dialog"));
+    let [only] = window.objects()[..] else {
+        panic!("one signature");
+    };
+    assert_eq!(only.name(), "Signature, page 1");
+    assert_eq!(window.view.focus(), Some(&BOARD.into()));
+
+    // From now on a click is enough.
+    window.on_board(editor::Key::Escape, NONE);
+    window.press("editor.tool.signature");
+    assert!(!window.has("dialog"));
+    window.click_page_at(400.0, 600.0);
+    assert_eq!(window.objects().len(), 2);
+    // The panel shows it, and can forget it.
+    let drawn = |window: &Window| {
+        let items = window.view.items().iter();
+        items
+            .filter(|item| matches!(item.drawn, crate::ui::Drawn::Drawing(_)))
+            .count()
+    };
+    assert_eq!(drawn(&window), 1);
+    window.press("property.do.ForgetSignature");
+    assert_eq!(window.objects().len(), 2, "those on the pages stay");
+}
+
+#[test]
+fn a_signature_is_kept_only_when_it_is_asked_for() {
+    for remembers in [false, true] {
+        let mut window = editing(1000.0);
+        window.press("editor.tool.signature");
+        assert!(matches!(
+            window.element("dialog.remember").unwrap().content(),
+            Content::CheckBox { checked: false }
+        ));
+        if remembers {
+            window.press("dialog.remember");
+        }
+        window.sign_on_pad();
+        window.press("dialog.sign");
+        window.home.preferences.flush();
+        let kept = window.folder.path().join("signature");
+        assert_eq!(kept.exists(), remembers);
+    }
+}
+
+#[test]
+fn a_signature_can_be_an_image_and_can_be_given_up() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    window.press("dialog.image");
+    let asks = |task: &Task| matches!(task, Task::ChooseFiles(kinds) if kinds.images && !kinds.pdf);
+    assert!(window.tasks.iter().any(asks));
+    let logo = place(&window.folder, "signature.png");
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 4, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[90; 24]).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(&logo, &bytes).unwrap();
+    window.does(Event::FilesChosen(vec![logo]));
+    assert!(!window.has("dialog"));
+    assert_eq!(window.objects()[0].name(), "Signature, page 1");
+
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    window.pressing(ShortcutKey::Escape, NONE);
+    assert!(!window.has("dialog") && window.objects().is_empty());
+}
+
+#[test]
+fn where_one_signs_fits_in_the_smallest_window() {
+    for (scale, lang) in [(1.0, Lang::En), (1.5, Lang::It), (2.25, Lang::It)] {
+        let mut window = Window::sized(&["a.pdf"], LEAST_WINDOW, scale, lang);
+        window.press("tool.edit");
+        window.press("editor.tool.signature");
+        check_places(&window, &format!("signing at {scale}"));
+        let pad = window.view.item(&"dialog.pad".into()).unwrap().rect;
+        assert_eq!((pad.width, pad.height), (480.0, 180.0));
+        let seen = window.view.item(&"dialog.pad".into()).unwrap().visible();
+        assert_eq!(seen.width, 480.0, "at {scale}");
+        // What is on the sides cannot be reached by scrolling.
+        let dialog = window.view.item(&"dialog".into()).unwrap().rect;
+        for id in ["dialog.image", "dialog.undo", "dialog.clear"] {
+            let item = window.view.item(&id.into()).unwrap();
+            let (place, seen) = (item.rect, item.visible());
+            // One further down is not seen at all yet.
+            assert!(
+                seen.is_empty() || seen.width == place.width,
+                "{id} at {scale}: {place:?} {seen:?}"
+            );
+            assert!(
+                place.x >= dialog.x + 16.0 && place.right() <= dialog.right() - 16.0,
+                "{id} at {scale}: {place:?} {dialog:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn where_one_signs_goes_with_the_document() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    assert!(window.has("dialog.pad"));
+    let file = window.editor().file();
+    window.home.desk.remove(&[file].into());
+    window.settle();
+    assert!(!window.has(BOARD) && !window.has("dialog"));
+    let takes = |window: &Window| {
+        window.home.takes(Shortcut {
+            key: ShortcutKey::Function(1),
+            held: NONE,
+            in_field: false,
+        })
+    };
+    assert!(takes(&window), "no dialog is left waiting");
 }
 
 /// A person who clicks beside the pages, and then uses the keys, means what is on the pages.
@@ -1028,6 +1397,114 @@ fn how_to_save_is_among_the_keys_of_a_document() {
     assert!(!keys(&mut window).contains(&"Ctrl+S".to_owned()));
 }
 
+/// Another program can have the clipboard, for as long as it likes.
+#[test]
+fn what_cannot_be_copied_is_not_removed() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    let cannot = text("app.editor.cannot-copy");
+    window.is_clipboard_held = true;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert_eq!(window.objects().len(), 1);
+    assert_eq!(window.name("desk.toast"), cannot);
+    window.is_clipboard_held = false;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert!(window.objects().is_empty() && window.copied.is_some());
+
+    // The same with a part of a text.
+    window.write_on_page("Mario");
+    window.on_board(editor::Key::Character('a'), CTRL);
+    window.is_clipboard_held = true;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert_eq!(window.written(), "Mario");
+    window.on_board(editor::Key::Character('c'), CTRL);
+    assert_eq!(window.name("desk.toast"), cannot);
+    window.is_clipboard_held = false;
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert_eq!(window.written(), "");
+}
+
+#[test]
+fn a_signature_that_is_being_drawn_waits_under_a_question() {
+    let signing = || {
+        let mut window = editing(1000.0);
+        window.add_rectangle();
+        window.press("editor.tool.signature");
+        window.sign_on_pad();
+        window.press("dialog.remember");
+        App::close(&mut window.home);
+        window.settle();
+        assert!(window.has("dialog.save") && !window.has("dialog.pad"));
+        window
+    };
+    let mut window = signing();
+    // Asked twice, there is still one question.
+    App::close(&mut window.home);
+    window.settle();
+    window.press("dialog.cancel");
+    let pad = window.element("dialog.pad").expect("it is back").content();
+    assert!(matches!(pad, Content::Pad { marks: Some(_) }));
+    window.press("dialog.sign");
+    assert!(!window.has("dialog"));
+    let is_signed = |element: &&Element| element.name().starts_with("Signature");
+    assert!(window.objects().iter().any(is_signed));
+
+    let mut window = signing();
+    window.press("dialog.save");
+    assert!(!window.has("dialog.pad"), "nobody signs while it is saved");
+    window.finish_job();
+    assert!(window.tasks.contains(&Task::Leave));
+
+    let mut window = signing();
+    window.press("dialog.discard");
+    assert!(window.tasks.contains(&Task::Leave) && !window.has("dialog"));
+}
+
+/// Turning something and going back have the same keys: on the pages they are only of the pages.
+#[test]
+fn alt_and_an_arrow_do_not_leave_the_document() {
+    let mut window = editing(1000.0);
+    let id = window.add_rectangle();
+    let alt = Held { alt: true, ..NONE };
+    assert!(window.on_board(editor::Key::Left, alt));
+    let angle = window.editor().object(id).unwrap().placement.angle;
+    assert_ne!(angle, 0.0);
+    window.edit(|editor| {
+        editor.key(editor::Key::Escape, editor::Modifiers::default());
+    });
+    assert!(window.editor().selected().is_empty());
+    // The editor knows on what system it is, and on a Mac the arrows do not go back.
+    #[cfg(windows)]
+    assert!(
+        window.on_board(editor::Key::Left, alt),
+        "nobody else gets it"
+    );
+    assert!(window.has(BOARD));
+}
+
+#[test]
+fn the_keys_of_the_editor_are_listed_with_and_without_a_document() {
+    let listed = |window: &mut Window| -> Vec<String> {
+        window.pressing(ShortcutKey::Function(1), NONE);
+        let all = (0..200).map(|number| format!("shortcut.{number}"));
+        all.filter(|id| window.has(id))
+            .map(|id| window.name(&id).to_owned())
+            .collect()
+    };
+    let window = editing(1000.0);
+    let groups = window.home.desk.editor_shortcuts();
+    let rows: Vec<_> = groups.iter().flat_map(|group| &group.rows).collect();
+    assert!(rows.len() > 20);
+    for mut window in [window, Window::new(&[])] {
+        let lines = listed(&mut window);
+        for row in &rows {
+            let line = format!("{}: {}", row.label, row.keys.join(", "));
+            assert!(lines.contains(&line), "{line}");
+        }
+        assert!(lines.iter().any(|line| line.ends_with(": Ctrl+O")));
+    }
+}
+
 /// Whatever is above the pages, and at every scale of the screen.
 #[test]
 fn the_pages_and_what_is_told_of_them_are_on_whole_pixels() {
@@ -1053,4 +1530,261 @@ fn the_pages_and_what_is_told_of_them_are_on_whole_pixels() {
         assert_eq!(page.clip.intersect(&board), page.clip, "inside the board");
     }
     assert!(moved > 0, "in some of these it would not have been");
+}
+
+/// Nothing else happens on the pages, and where to sign is there at once.
+#[test]
+fn a_new_signature_is_asked_for_at_once() {
+    let mut window = editing(1400.0);
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    window.press("dialog.sign");
+    assert_eq!(window.objects().len(), 1);
+    window.press("editor.tool.signature");
+    assert!(!window.has("dialog"), "there is one to put already");
+    window.press("property.do.NewSignature");
+    assert!(window.has("dialog.pad"));
+    // Without having drawn, the one of before is still there.
+    window.press("dialog.cancel");
+    assert!(!window.has("dialog"));
+    window.click_page_at(450.0, 80.0);
+    assert_eq!(window.objects().len(), 2);
+}
+
+/// Also just above the height from which on nothing scrolls.
+#[test]
+fn where_one_signs_fits_at_every_height() {
+    for lang in [Lang::En, Lang::It] {
+        for text_scale in [1.0, 1.25] {
+            for height in (540..=860).step_by(10) {
+                let size = size(LEAST_WINDOW.width, height as f32);
+                let mut window = Window::sized(&["a.pdf"], size, text_scale, lang);
+                window.press("tool.edit");
+                window.press("editor.tool.signature");
+                let what = format!("signing in {height} at {text_scale}");
+                check_places(&window, &what);
+                let dialog = window.view.item(&"dialog".into()).unwrap().rect;
+                assert!(dialog.height <= height as f32 - 16.0, "{what}: {dialog:?}");
+            }
+        }
+    }
+}
+
+/// Left, top, width and height of the only thing there is.
+fn only_box(window: &Window) -> [i32; 4] {
+    let all = window.editor().objects();
+    assert_eq!(all.len(), 1);
+    window.box_of(all[0].id)
+}
+
+/// A mouse lies on the page while a pen draws, and a hand lies beside it.
+#[test]
+fn what_a_pen_draws_is_only_of_the_pen() {
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    let on = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    let (from, middle, to) = (
+        on(&window, 100.0, 100.0),
+        on(&window, 150.0, 120.0),
+        on(&window, 200.0, 150.0),
+    );
+    let far = on(&window, 400.0, 400.0);
+    window.view.finger_down(7, from, NONE, (false, true));
+    window.settle();
+    window.view.finger_moved(7, middle, NONE);
+    window.settle();
+    // The mouse: all that it can do.
+    window.view.moved_under_pointer(far);
+    window.view.pointer_moved(far, NONE);
+    window.view.pointer_down(far, NONE);
+    window.view.pointer_up(far, NONE);
+    window.view.pointer_twice(far, NONE);
+    window.view.pointer_left();
+    window.view.mouse_is_taken();
+    window.settle();
+    // And the hand, whose fingers are followed, for nothing, until they go.
+    assert!(window.view.finger_down(8, far, NONE, (false, false)));
+    assert!(window.view.finger_moved(8, middle, NONE));
+    window.settle();
+    assert!(window.view.is_on_board(), "the pen goes on");
+    window.view.finger_moved(7, to, NONE);
+    window.settle();
+    assert!(window.view.finger_up(8, far, NONE));
+    window.settle();
+    window.view.finger_up(7, to, NONE);
+    window.settle();
+    assert_eq!(only_box(&window), [100, 100, 100, 50]);
+    // Then the mouse has the window again.
+    window.click(far, false);
+    assert!(window.editor().selected().is_empty());
+}
+
+#[test]
+fn what_a_mouse_or_a_finger_drags_is_only_of_that_one() {
+    // A finger and a pen while the mouse draws.
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    let on = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    let (from, to) = (on(&window, 100.0, 100.0), on(&window, 200.0, 150.0));
+    let far = on(&window, 400.0, 400.0);
+    window.view.pointer_down(from, NONE);
+    window.settle();
+    window.view.pointer_moved(to, NONE);
+    window.settle();
+    for (number, is_pen) in [(1, false), (2, true)] {
+        assert!(window.view.finger_down(number, far, NONE, (false, is_pen)));
+        assert!(window.view.finger_moved(number, from, NONE));
+        window.settle();
+    }
+    assert!(window.view.finger_up(1, from, NONE));
+    window.settle();
+    window.view.pointer_up(to, NONE);
+    window.settle();
+    assert_eq!(only_box(&window), [100, 100, 100, 50]);
+    // The one that is still down begins nothing.
+    assert!(window.view.finger_moved(2, far, NONE));
+    assert!(window.view.finger_up(2, far, NONE));
+    window.settle();
+    assert_eq!(window.objects().len(), 1);
+
+    // A pen while a finger draws.
+    let mut window = editing(1000.0);
+    window.choose_shape("Rectangle");
+    window.view.finger_down(1, from, NONE, (false, false));
+    window.settle();
+    window.view.finger_moved(1, to, NONE);
+    window.settle();
+    assert!(window.view.finger_down(2, far, NONE, (false, true)));
+    assert!(window.view.finger_moved(2, from, NONE));
+    window.settle();
+    window.view.finger_up(1, to, NONE);
+    window.settle();
+    assert_eq!(only_box(&window), [100, 100, 100, 50]);
+}
+
+/// Where the window does not follow the fingers Windows makes a mouse of them, beside the real one.
+#[test]
+fn a_mouse_made_of_a_finger_is_another_mouse() {
+    use crate::ui::Source;
+    let mut window = Window::sized(&["100 a.pdf"], size(1000.0, 700.0), 1.0, Lang::En);
+    window.press("tool.edit");
+    let place = window.view.board_place().unwrap();
+    let bar = point(place.right() - 4.0, place.y + 20.0);
+    let far = place.center();
+    let scroll = |window: &Window| window.editor().view().scroll().y;
+    window.view.comes_from(Source::MadeOfFinger);
+    window.view.pointer_down(bar, NONE);
+    window.view.pointer_moved(point(bar.x, bar.y + 40.0), NONE);
+    window.settle();
+    let now = scroll(&window);
+    assert!(now > 0.0);
+    window.view.comes_from(Source::Mouse);
+    assert!(window.view.is_of_another());
+    window.view.pointer_moved(far, NONE);
+    window.view.pointer_down(far, NONE);
+    window.view.pointer_up(far, NONE);
+    window.settle();
+    assert_eq!(scroll(&window), now);
+    window.view.comes_from(Source::MadeOfFinger);
+    window.view.pointer_moved(point(bar.x, bar.y + 80.0), NONE);
+    window.settle();
+    assert!(scroll(&window) > now, "it still has the bar");
+    // It has gone without a word: who presses then is not kept out for ever.
+    window
+        .view
+        .hears_nothing_for(std::time::Duration::from_secs(2));
+    let now = scroll(&window);
+    window.view.comes_from(Source::Mouse);
+    window.view.pointer_down(far, NONE);
+    window.view.pointer_moved(point(far.x, far.y + 30.0), NONE);
+    window.view.pointer_up(far, NONE);
+    window.settle();
+    assert_eq!(scroll(&window), now);
+    window.view.comes_from(Source::MadeOfFinger);
+    assert!(!window.view.is_of_another());
+}
+
+#[test]
+fn several_images_that_cannot_be_read_are_all_told() {
+    let mut window = editing(1000.0);
+    // They are there no more.
+    let paths = ["one.png", "two.png", "three.png"].map(|name| window.folder.path().join(name));
+    let at = window.home.on_page(200.0, 200.0);
+    window.does(Event::DroppedAt(paths.to_vec(), at));
+    let toast = window.name("desk.toast").to_owned();
+    for name in ["one", "two", "three"] {
+        assert!(toast.contains(name), "{name} is not in {toast:?}");
+    }
+    check_places(&window, "three messages");
+    // Once they have gone, they do not come back with the next one.
+    window.does(Event::TimeIsUp);
+    assert!(!window.has("desk.toast"));
+    window.does(Event::DroppedAt(vec![paths[1].clone()], at));
+    let toast = window.name("desk.toast");
+    assert!(
+        toast.contains("two") && !toast.contains("one.png"),
+        "{toast:?}"
+    );
+}
+
+#[test]
+fn a_drawn_signature_is_not_lost_by_closing_the_window() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.tasks.contains(&Task::Leave), "nothing was drawn");
+
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    App::close(&mut window.home);
+    window.settle();
+    assert!(!window.tasks.contains(&Task::Leave) && window.has("dialog.pad"));
+    assert_eq!(window.view.focus(), Some(&"dialog.sign".into()));
+    // Given up on purpose, the window closes.
+    window.press("dialog.cancel");
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.tasks.contains(&Task::Leave));
+}
+
+/// The sheet to sign on is as the pages: a mouse that lies there does not touch what a pen draws.
+#[test]
+fn a_mouse_does_not_touch_a_signature_that_a_pen_draws() {
+    let lines = |with_mouse: bool| {
+        let mut window = editing(1000.0);
+        window.press("editor.tool.signature");
+        let place = window.view.item(&"dialog.pad".into()).unwrap().rect;
+        let at = |x: f32, y: f32| point(place.x + x, place.y + y);
+        window
+            .view
+            .finger_down(3, at(40.0, 90.0), NONE, (false, true));
+        for step in 1..=20 {
+            window
+                .view
+                .finger_moved(3, at(40.0 + step as f32 * 10.0, 90.0), NONE);
+            if with_mouse {
+                window.view.pointer_moved(at(400.0, 20.0), NONE);
+                window.view.pointer_down(at(400.0, 20.0), NONE);
+                window.view.pointer_up(at(400.0, 20.0), NONE);
+            }
+            window.settle();
+        }
+        window.view.finger_up(3, at(240.0, 90.0), NONE);
+        window.settle();
+        let drawn = format!("{:?}", window.element("dialog.pad").unwrap().content());
+        // Every drawing has a number of its own.
+        drawn.split_once("draws:").expect("a line").1.to_owned()
+    };
+    assert_eq!(lines(false), lines(true));
+}
+
+#[test]
+fn an_image_that_takes_long_is_told() {
+    let mut window = editing(1000.0);
+    window.does(Event::StillReading);
+    let words = text("app.editor.loading").to_owned();
+    assert!(window.tasks.contains(&Task::Say(words)));
+    assert!(!window.has("desk.toast"), "it takes no place on the pages");
 }

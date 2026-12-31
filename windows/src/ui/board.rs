@@ -7,12 +7,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use pdfapp_desk::editor::{Damage, Editor, Frame, Mark, Picture, Pointer, Screen};
+use pdfapp_desk::editor::{Damage, Editor, Frame, Look, Mark, Picture, Pointer, Screen};
 use pdfapp_page::{Draw, ImageRef, Point as At};
 
 use super::app::Held;
 use super::element::Id;
 use super::geometry::{Point, Rect, rect};
+use super::palette::Color;
 
 /// The element where the pages are.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,6 +67,19 @@ impl Images {
         )
     }
 
+    /// Of a signature, which has at most one, and is not on a page.
+    pub fn for_signature(look: &Look, picture: Option<Arc<Picture>>) -> Images {
+        let image = look.draws.iter().find_map(|draw| match draw {
+            Draw::Image { image, .. } => Some(*image),
+            _ => None,
+        });
+        Images(image.zip(picture).into_iter().collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn get(&self, image: ImageRef) -> Option<&Arc<Picture>> {
         let found = self.0.iter().find(|(one, _)| *one == image);
         found.map(|(_, picture)| picture)
@@ -77,6 +91,8 @@ impl Images {
 pub struct Seen {
     pub frame: Frame,
     pub images: Images,
+    /// Of the text being written, and of its caret.
+    pub ink: Color,
     /// How large all the pages are together, and how far they are scrolled.
     pub content: (f32, f32),
     pub scroll: (f32, f32),

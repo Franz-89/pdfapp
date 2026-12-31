@@ -398,6 +398,10 @@ pub enum Content {
     Grid(Grid),
     Cell(Box<Cell>),
     Page(Box<Page>),
+    /// A sheet to draw on, with what has been drawn, and some words while it is empty.
+    Pad {
+        marks: Option<Marks>,
+    },
     /// The large pages of a document being edited: see [`Board`].
     Board(Board),
     /// One of the pages of a board, with what was added to it.
@@ -405,6 +409,8 @@ pub enum Content {
     /// Something added to a page of a board. The board draws it, and has the keyboard for it.
     Object {
         selected: bool,
+        /// It is a text, and it is being written.
+        is_writing: bool,
     },
 }
 
@@ -524,6 +530,9 @@ impl Element {
             Content::Button(_) => Role::Button,
             Content::CheckBox { .. } => Role::CheckBox,
             Content::Radio { .. } | Content::Swatch { .. } => Role::RadioButton,
+            Content::Object {
+                is_writing: true, ..
+            } => Role::Edit,
             Content::Row { .. } | Content::Cell(_) | Content::Page(_) | Content::Object { .. } => {
                 Role::ListItem
             }
@@ -533,7 +542,7 @@ impl Element {
             Content::Combo { .. } => Role::ComboBox,
             Content::List | Content::Grid(_) | Content::Leaf => Role::List,
             Content::Board(_) => Role::Board,
-            Content::Choice | Content::Group => Role::Group,
+            Content::Choice | Content::Group | Content::Pad { .. } => Role::Group,
             Content::Scroll => Role::ScrollArea,
             Content::Dialog => Role::Dialog,
         }
@@ -579,7 +588,10 @@ impl Element {
         match self.content {
             Content::Radio { selected }
             | Content::Swatch { selected, .. }
-            | Content::Object { selected } => Some(selected),
+            | Content::Object {
+                selected,
+                is_writing: false,
+            } => Some(selected),
             Content::Row { selected, .. } => selected,
             Content::Cell(ref cell) => Some(cell.is_selected),
             Content::Page(ref page) => Some(page.is_selected),
@@ -600,6 +612,17 @@ impl Element {
             Content::Grid(grid) => Some(grid),
             _ => None,
         }
+    }
+
+    /// The text that is being written on a board.
+    pub fn is_writing(&self) -> bool {
+        matches!(
+            self.content,
+            Content::Object {
+                is_writing: true,
+                ..
+            }
+        )
     }
 
     pub fn as_board(&self) -> Option<&Board> {

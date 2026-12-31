@@ -6,31 +6,38 @@
 //! - `view`: the window, and the pages with what is on them;
 //! - `bar`: the tools above, and what is told of the job;
 //! - `panel`: the properties of what is selected;
-//! - `sheets`: the small pages on the left.
+//! - `sheets`: the small pages on the left;
+//! - `sign`: where a signature is made.
 
 mod bar;
 mod panel;
 mod sheets;
+mod sign;
 mod view;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
-    Answer, Clip, Command, Cursor, Editor, Entry, Event as Told, Item, Key, SheetState, Tool,
+    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture,
+    SheetState, SignatureSource, Signing, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
-use pdfapp_page::{ObjectId, PageKey, Point as At};
+use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
 
 use super::Home;
+use super::dialogs::Dialog;
 use super::menus::MenuAction;
 use crate::ui::board::{Images, on_board, screen};
 use crate::ui::view::modifiers;
 use crate::ui::{
-    Hand, Held, Id, Keys, MenuItem, MenuPlace, Point, Rect, Seen, Shortcut, ShortcutKey, Task,
-    point,
+    Color, Copied, Hand, Held, Id, Keys, MenuItem, MenuPlace, Pasted, Point, Rect, Seen, Shortcut,
+    ShortcutKey, Task, Typed, point,
 };
 
 pub use panel::property_of;
@@ -45,12 +52,17 @@ const OBJECT: &str = "editor.object.";
 const MESSAGE: Duration = Duration::from_secs(6);
 
 /// Those that this window can use.
-const TOOLS: [Tool; 5] = [
+const TOOLS: [Tool; 10] = [
     Tool::Select,
+    Tool::Text,
+    Tool::Image,
+    Tool::Highlight,
     Tool::Rectangle,
     Tool::Ellipse,
     Tool::Line,
     Tool::Arrow,
+    Tool::Ink,
+    Tool::Signature,
 ];
 
 /// What the window remembers of the document that is being edited.
@@ -77,7 +89,10 @@ pub struct Editing {
     typed: Option<(String, String)>,
     /// The same for the number of the page.
     typed_page: Option<String>,
-    copied: Option<Clip>,
+    /// The messages that are in the window now.
+    said: Vec<String>,
+    /// What is being cut, until it is in the clipboard.
+    cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
     colors: Option<pdfapp_desk::editor::Property>,
     /// When the pages last scrolled by themselves, because of something dragged out of the window.
@@ -87,6 +102,43 @@ pub struct Editing {
     shows_sheets: bool,
 }
 
+/// Those that can be put on a page.
+const IMAGES: Accepts = Accepts {
+    pdf: false,
+    images: true,
+};
+
+/// What is selected, in all the forms in which it can be used elsewhere.
+fn copied(editor: &mut Editor) -> Option<Copied> {
+    if editor.is_writing() {
+        return Some(Copied {
+            text: editor.copy_text()?,
+            ..Copied::default()
+        });
+    }
+    let clip = editor.copy()?;
+    Some(Copied {
+        text: clip.text(),
+        clip: Some(clip),
+        picture: only_picture(editor),
+    })
+}
+
+/// One under the other, and dots for those that would be too many.
+fn lines_of(all: &[String], most: usize) -> String {
+    let dots = (all.len() > most).then(|| "…".to_owned());
+    let lines: Vec<String> = all.iter().take(most).cloned().chain(dots).collect();
+    lines.join("\n")
+}
+
+/// What is selected, when it is only an image.
+fn only_picture(editor: &Editor) -> Option<Arc<Picture>> {
+    let [only] = editor.selected() else {
+        return None;
+    };
+    editor.picture(editor.object(*only)?.content.image()?)
+}
+
 pub fn id_of(object: ObjectId) -> Id {
     format!("{OBJECT}{}", object.0).into()
 }
@@ -94,6 +146,13 @@ pub fn id_of(object: ObjectId) -> Id {
 fn object_of(id: &Id) -> Option<ObjectId> {
     let number = id.as_str().strip_prefix(OBJECT)?;
     number.parse().ok().map(ObjectId)
+}
+
+/// The colour of the text being written.
+fn ink_of(editor: &Editor) -> Color {
+    let ink = editor.typing().map(|typing| typing.text_box().color);
+    let pdfapp_page::Color(red, green, blue) = ink.unwrap_or(pdfapp_page::Color::BLACK);
+    Color { red, green, blue }
 }
 
 impl Home {
@@ -130,6 +189,7 @@ impl Home {
         let marks = frame.pages.iter().flat_map(|page| &page.marks);
         Some(Seen {
             images: Images::of(editor, marks),
+            ink: ink_of(editor),
             frame,
             content: (content.width as f32, content.height as f32),
             scroll: (scroll.x as f32, scroll.y as f32),
@@ -152,11 +212,13 @@ impl Home {
     pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
-            // A colour or a copy can be for the next document too.
-            let copied = self.editing.copied.take();
+            // It would wait for an answer, unseen.
+            self.under = None;
+            if matches!(self.dialog, Some(Dialog::Sign(..))) {
+                self.dialog = None;
+            }
             self.editing = Editing {
                 file,
-                copied,
                 ..Editing::default()
             };
             if let Some(editor) = self.desk.editor() {
@@ -168,16 +230,20 @@ impl Home {
                 }
             }
         }
-        if !changes.contains(Changes::EDITOR) || file.is_none() {
+        if file.is_none() {
             return;
         }
+        // Also when nothing on the pages is different: it may have only something to ask.
         for told in self.edit(Editor::take_events).unwrap_or_default() {
             match told {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
-                Told::Tell(words) => self.say_for(words, MESSAGE),
-                // Of the tools that are not here yet.
-                Told::ChooseImages | Told::MakeSignature => {}
+                Told::Tell(words) => self.say_too(words),
+                Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
+                Told::MakeSignature => self.dialog = Some(Dialog::Sign(Signing::default(), false)),
             }
+        }
+        if !changes.contains(Changes::EDITOR) {
+            return;
         }
         self.follow_the_page();
         // The words on a page that cannot be drawn go with it, and are not of the board.
@@ -259,20 +325,119 @@ impl Home {
     fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Ignored | Answer::Done => {}
-            Answer::Copy | Answer::Cut => {
-                if let Some(clip) = self.edit(Editor::copy).flatten() {
-                    self.editing.copied = Some(clip);
-                    if answer == Answer::Cut {
-                        self.edit(Editor::cut);
-                    }
+            Answer::Copy => {
+                if let Some(copied) = self.edit(copied).flatten() {
+                    let cuts = false;
+                    self.tasks.push(Task::Copy { copied, cuts });
+                }
+            }
+            Answer::Cut => {
+                self.editing.cut = self.edit(Editor::begin_cut).flatten();
+                let editor = self.desk.editor();
+                let copied = self
+                    .editing
+                    .cut
+                    .as_ref()
+                    .zip(editor)
+                    .map(|(cut, editor)| Copied {
+                        text: cut.text().map_or_else(
+                            || cut.clip().map_or_else(String::new, Clip::text),
+                            str::to_owned,
+                        ),
+                        clip: cut.clip().cloned(),
+                        picture: cut.clip().and_then(|_| only_picture(editor)),
+                    });
+                if let Some(copied) = copied {
+                    let cuts = true;
+                    self.tasks.push(Task::Copy { copied, cuts });
                 }
             }
             Answer::Paste => {
-                if let Some(clip) = self.editing.copied.clone() {
-                    self.edit(|editor| editor.paste(&clip, None));
-                }
+                let only_text = self.desk.editor().is_some_and(Editor::is_writing);
+                self.tasks.push(Task::Paste { only_text });
             }
         }
+    }
+
+    /// What was to be cut is removed only when it is in the clipboard, which another program may hold.
+    pub(super) fn copied(&mut self, cuts: bool, is_done: bool) {
+        let cut = self.editing.cut.take().filter(|_| cuts);
+        if !is_done {
+            self.say(self.text("app.editor.cannot-copy").to_owned());
+        } else if let Some(cut) = cut {
+            self.edit(|editor| editor.finish_cut(&cut));
+        }
+    }
+
+    pub(super) fn pasted(&mut self, pasted: Pasted) {
+        self.edit(|editor| match pasted {
+            Pasted::Clip(clip) => editor.paste(&clip, None),
+            Pasted::Objects(bytes) => editor.paste_bytes(bytes, None),
+            Pasted::Image(bytes) => editor.add_image_bytes(bytes, None),
+            Pasted::Files(files) => editor.add_images(files, None),
+            Pasted::Text(text) => editor.paste_text(&text),
+        });
+    }
+
+    /// Of several images that cannot be read each is told by itself, and all of them are to be seen: what
+    /// comes while the last message is still there is written under it.
+    fn say_too(&mut self, words: String) {
+        const MOST: usize = 6;
+        let is_there = !self.editing.said.is_empty()
+            && self.toast.as_deref() == Some(&*lines_of(&self.editing.said, MOST));
+        if !is_there {
+            self.editing.said.clear();
+        }
+        if !self.editing.said.contains(&words) {
+            self.editing.said.push(words.clone());
+        }
+        self.say_for(words, MESSAGE);
+        self.toast = Some(lines_of(&self.editing.said, MOST));
+    }
+
+    pub(super) fn typed_on_board(&mut self, typed: Typed) {
+        self.edit(|editor| match typed {
+            Typed::Letters(letters) => editor.type_text(&letters),
+            Typed::Composing(text, caret) => {
+                let caret = Counted::Utf16.to_bytes(&text, caret..caret);
+                editor.compose(&text, caret, None);
+            }
+            Typed::GivenUp => {
+                if editor
+                    .typing()
+                    .is_some_and(|typing| typing.marked().is_some())
+                {
+                    editor.compose("", 0..0, None);
+                }
+            }
+            Typed::Kept => editor.confirm(),
+        });
+    }
+
+    pub(super) fn select_text(&mut self, part: std::ops::Range<usize>) {
+        self.edit(|editor| editor.select_text(part.start, part.end));
+    }
+
+    /// Images go where they were left. What else can be done with a file is said by the desk.
+    pub(super) fn dropped_on_board(&mut self, files: Vec<PathBuf>, at: Point) {
+        self.is_dragged_over = false;
+        let at = on_board(at, self.editing.place);
+        let (images, others): (Vec<PathBuf>, Vec<PathBuf>) =
+            files.into_iter().partition(|file| IMAGES.path(file));
+        self.edit(|editor| editor.add_images(images, Some(at)));
+        self.add(others, None);
+    }
+
+    pub(super) fn images_chosen(&mut self, files: Vec<PathBuf>) {
+        if let Some(Dialog::Sign(_, remembers)) = self.dialog {
+            if let Some(file) = files.into_iter().next() {
+                self.dialog = None;
+                self.sign(SignatureSource::File(file), remembers);
+            }
+            return;
+        }
+        self.edit(|editor| editor.add_images(files, None));
+        self.tasks.push(Task::Focus(BOARD.into()));
     }
 
     /// The keys with Ctrl do the same with the keyboard on a button beside the pages.
@@ -429,21 +594,6 @@ impl Home {
             self.desk.go_back();
         }
         self.desk.go_back();
-    }
-
-    /// The commands of the editor that have keys, with the keys.
-    pub(super) fn editor_shortcuts(&self) -> Vec<(String, String)> {
-        let menus = self.desk.editor().map_or_else(Vec::new, Editor::menus);
-        let entries = menus.into_iter().flat_map(|menu| menu.entries);
-        let line = |entry| match entry {
-            // What undo is about changes at every turn.
-            Entry::Item(item) => Some((
-                item.label.split(": ").next()?.to_owned(),
-                item.shortcut?.words,
-            )),
-            Entry::Line => None,
-        };
-        entries.filter_map(line).collect()
     }
 
     /// For the tests: where a point of the first page is in the window.

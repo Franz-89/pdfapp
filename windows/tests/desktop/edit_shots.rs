@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use pdfapp_core::Lang;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use crate::editing::{BOARD, choose_shape, drag, edit, sheet, still};
+use crate::editing::{BOARD, choose_shape, click_at, drag, edit, sheet, still};
 use crate::harness::App;
 use crate::samples::{Folder, lease};
 
@@ -35,6 +35,43 @@ pub fn walk_editor<'a>(
         app.use_it("editor.show-panel");
         app.wait_gone("panel");
     }
+    app.press(VK_ESCAPE);
+    app.use_it("editor.tool.text");
+    click_at(&app, on.at(330.0, 60.0));
+    app.by_id("editor.board");
+    app.write("Così è deciso, a Dublino 😀");
+    app.by_id("editor.warning");
+    app.press_with(&[VK_CONTROL, VK_SHIFT], VK_LEFT);
+    still(&app);
+    shot(&app, "editor-text");
+    app.press(VK_ESCAPE);
+    app.press(VK_ESCAPE);
+    app.use_it("editor.tool.highlight");
+    drag(&app, on.at(75.0, 125.0), on.at(200.0, 127.0));
+    app.use_it("editor.tool.ink");
+    drag(&app, on.at(300.0, 118.0), on.at(420.0, 128.0));
+    app.press(VK_ESCAPE);
+    app.use_it("editor.tool.signature");
+    let pad = app.by_id("dialog.pad").place();
+    let inside = |x: i32, y: i32| {
+        let part = |a: i32, b: i32, share: i32| a + (b - a) * share / 100;
+        (part(pad.left, pad.right, x), part(pad.top, pad.bottom, y))
+    };
+    still(&app);
+    shot(&app, "editor-signing-empty");
+    for (from, to) in [
+        ((20, 70), (40, 20)),
+        ((40, 20), (48, 75)),
+        ((48, 75), (80, 55)),
+    ] {
+        drag(&app, inside(from.0, from.1), inside(to.0, to.1));
+    }
+    still(&app);
+    shot(&app, "editor-signing");
+    app.use_it("dialog.sign");
+    app.wait_gone("dialog");
+    still(&app);
+    shot(&app, "editor-signed");
     app.press_with(&[VK_CONTROL], VK_S);
     app.by_id("result.title");
     still(&app);

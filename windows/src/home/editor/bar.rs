@@ -47,6 +47,8 @@ fn icon_of(tool: Tool) -> Icon {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Named,
+    /// Without the symbols: which tool it is, the words say better.
+    Words,
     Symbols,
     /// On two lines, when not even the symbols fit in one.
     Divided,
@@ -64,23 +66,23 @@ fn offered(editor: &Editor) -> Vec<ToolGroup> {
 
 impl Home {
     pub(super) fn editor_bar(&self, editor: &Editor) -> Node {
-        let forms = [Form::Named, Form::Symbols, Form::Divided];
+        let forms = [Form::Named, Form::Words, Form::Symbols, Form::Divided];
         let forms = forms.map(|form| self.bar_in(editor, form)).to_vec();
         let name = texts::tool_name(self.lang, ToolId::Edit);
         Node::group("editor.bar", name, vec![Node::first_that_fits(forms)]).width(Length::Fill)
     }
 
     fn bar_in(&self, editor: &Editor, form: Form) -> Node {
-        let is_named = form == Form::Named;
         let short = || {
             let line = line(true).height(Length::Fixed(20.0 * self.room.text_scale));
             Node::line(vec![line]).padding([4.0, 0.0, 4.0, 0.0])
         };
         let button = |id: &str, name: &str, icon: Icon| {
-            if is_named {
-                Node::button(id, name, ButtonKind::Quiet).icon(icon)
-            } else {
-                Node::symbol(id, name, icon)
+            let named = || Node::button(id, name, ButtonKind::Quiet);
+            match form {
+                Form::Named => named().icon(icon),
+                Form::Words if icon != Icon::Back => named(),
+                _ => Node::symbol(id, name, icon),
             }
         };
         let back = self.text("app.tools");

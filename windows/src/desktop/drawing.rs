@@ -28,6 +28,10 @@ impl Shell {
                     scale: self.scale(),
                     is_active: self.is_active(),
                     phase: phase(),
+                    caret: self.wide_caret(),
+                    is_caret_seen: self.is_caret_seen.get()
+                        && self.is_active()
+                        && view.has_keyboard_on_board(),
                 };
                 self.painter
                     .borrow_mut()
@@ -42,6 +46,8 @@ impl Shell {
             self.set_timer(TIMER_PAINT_AGAIN, Some(500));
             return;
         };
+        #[cfg(debug_assertions)]
+        self.drawings.set(self.drawings.get() + 1);
         self.measure_drawing(times);
         self.measure_board(times);
         self.measure_first_page();
@@ -118,6 +124,8 @@ impl Shell {
     }
 
     pub(super) fn follow_theme(&self) {
+        // Not only when it blinks: it may not.
+        self.read_caret_width();
         system::refresh_menus();
         let palette = system::palette();
         if self.palette.replace(palette) == palette {

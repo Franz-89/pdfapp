@@ -126,6 +126,10 @@ impl<'a> Canvas<'a> {
                 self.icon(*icon, place, place.width.min(place.height), color)?;
             }
             Drawn::Picture(Picture::Share(share)) => self.share(*share, place),
+            Drawn::Drawing(marks) => {
+                self.paper(place);
+                self.marks_on_sheet(marks, place)?;
+            }
             Drawn::Element(element) => {
                 let view = self.scene.view;
                 let mut look = view.look(element);

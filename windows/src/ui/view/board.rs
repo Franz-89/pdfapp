@@ -219,14 +219,6 @@ impl View {
     // The pointer.
 
     fn hand(&mut self, hand: Hand) {
-        // Only the last of many movements counts.
-        if let (Hand::Move(_), Some(Event::Board(Hand::Move(last)))) =
-            (hand, self.events.last_mut())
-            && let Hand::Move(now) = hand
-        {
-            *last = now;
-            return;
-        }
         self.events.push(Event::Board(hand));
     }
 
@@ -335,6 +327,11 @@ impl View {
     }
 
     /// Something is dragged on the board: time to call it at every frame.
+    /// A line is being drawn on a sheet of its own.
+    pub fn is_on_pad(&self) -> bool {
+        matches!(self.drag, Some(Drag::Pad(_)))
+    }
+
     pub fn is_on_board(&self) -> bool {
         matches!(self.drag, Some(Drag::Board))
     }
