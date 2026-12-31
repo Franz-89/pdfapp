@@ -53,7 +53,7 @@ fn pattern(on: &Found) -> IUIAutomationTextPattern2 {
     unsafe { on.0.GetCurrentPatternAs(UIA_TextPattern2Id) }.unwrap()
 }
 
-fn written(on: &Found) -> String {
+pub fn written(on: &Found) -> String {
     let range = unsafe { pattern(on).DocumentRange() }.unwrap();
     unsafe { range.GetText(-1) }.unwrap().to_string()
 }

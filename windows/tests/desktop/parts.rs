@@ -14,10 +14,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::editing::{BOARD, choose_shape, click_at, editing, marked, still, wait_objects};
-use crate::harness::{App, Desktop};
+use crate::harness::{App, Desktop, errors, wait};
+use crate::image::Image;
 use crate::input::{HeldButton, move_to};
 use crate::samples::{Folder, lease};
 use crate::screen::{Screen, Theme};
+use crate::writing::written;
 
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 /// By their numbers in the app.
@@ -110,42 +112,46 @@ impl<'a> Watch<'a> {
         let _ = unsafe { RedrawWindow(Some(self.app.window), None, None, RDW_UPDATENOW) };
     }
 
-    /// Whether nothing more is drawn, for a moment.
-    fn rests(&self) -> bool {
+    /// What is on the screen when it is still: menus go away slowly, and pictures of the pages arrive.
+    fn still(&self) -> Option<Image> {
         let start = Instant::now();
-        let mut last = self.app.drawings();
-        let mut since = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
-            let now = self.app.drawings();
-            if now != last {
-                (last, since) = (now, Instant::now());
+        let mut last = self.app.on_screen();
+        while start.elapsed() < Duration::from_secs(3) {
+            pause(100);
+            let now = self.app.on_screen();
+            if now.count_unlike(&last) == 0 {
+                return Some(now);
             }
-            if since.elapsed() > Duration::from_millis(90) {
-                return true;
-            }
-            pause(10);
+            last = now;
         }
-        false
+        None
     }
 
     fn look(&mut self, what: &str) {
-        if !self.rests() {
-            self.disturbed += 1;
-            return;
-        }
-        let before = self.app.drawings();
-        let parts = self.app.on_screen();
+        let parts = self.still();
         // All of it, without the mistake.
         self.tell(7, RIGHT);
         self.draw_now();
         let all = self.app.on_screen();
-        let is_alone = self.app.drawings() == before + 1;
+        // Still the same a little later, or something else has happened meanwhile.
+        pause(100);
+        let is_still = all.count_unlike(&self.app.on_screen()) == 0;
         self.tell(7, self.fault);
         self.draw_now();
-        if !is_alone {
+        let Some(parts) = parts.filter(|_| is_still) else {
             self.disturbed += 1;
+            if self.disturbed <= 2 {
+                let said = errors();
+                let lines: Vec<&str> = said.lines().collect();
+                let last = &lines[lines.len().saturating_sub(30)..];
+                println!(
+                    "{}, after {what}: disturbed; the app says:\n{}",
+                    self.name,
+                    last.join("\n")
+                );
+            }
             return;
-        }
+        };
         self.compared += 1;
         let different = parts.count_unlike(&all);
         if different > 0 {
@@ -223,6 +229,8 @@ fn random_session(desktop: &Desktop, file: &PathBuf, seed: u64, steps: usize, fa
             0..=2 => {
                 let shape = chance.one_of(&["rectangle", "ellipse", "arrow", "line"]);
                 choose_shape(&app, Lang::En, shape);
+                // The menu of Windows goes away slowly, over the window.
+                pause(400);
                 "drawing a shape"
             }
             3..=5 => {
@@ -395,16 +403,57 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
 
         app.use_it("editor.tool.text");
         click_at(&app, (board.left + 200, board.top + 120));
-        app.write(&"The quick brown fox jumps over the lazy dog. ".repeat(130));
+        let words = "The quick brown fox jumps over the lazy dog. ".repeat(130);
+        app.write(&words);
+        let field = wait("the text with the keyboard", || {
+            app.focused()
+                .filter(|found| found.id().starts_with("editor.object."))
+        });
+        wait("the end of a long text", || {
+            (written(&field).len() == words.len()).then_some(())
+        });
         app.press_with(&CTRL, VK_HOME);
         for step in 0..16 {
             app.write(["a", "W", " ", "i"][step % 4]);
-            pause(100);
+            pause(200);
             watch.look("a letter in a long text");
         }
         watch.ends();
         close(app);
     }
+}
+
+/// With the button down and a hand that is still nothing is drawn, as with nobody there.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_window_rests_under_a_hand_that_is_still() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let board = app.by_id(BOARD).place();
+    let from = (board.left + 200, board.top + 200);
+    for what in ["a shape", "a line"] {
+        match what {
+            "a shape" => choose_shape(&app, Lang::En, "ellipse"),
+            _ => app.use_it("editor.tool.ink"),
+        }
+        pause(400);
+        app.come_to_front();
+        move_to(from.0, from.1);
+        let _held = HeldButton::press();
+        for step in 1..=10 {
+            move_to(from.0 + step * 12, from.1 + step * 9);
+            pause(10);
+        }
+        pause(300);
+        let count = app.drawings_in(Duration::from_secs(2));
+        println!("under a hand that is still, drawing {what}: {count} drawings in 2 s");
+        assert!(count <= 1, "{what}: {count}; the app says:\n{}", errors());
+    }
+    app.press(VK_ESCAPE);
+    app.close_without_saving();
 }
 
 /// Each movement draws all of the window here: nothing may stay old, and there is no part to be too narrow.

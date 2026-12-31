@@ -404,11 +404,11 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
             };
             app.wait_at_rest();
             let all = app.on_screen();
-            if now != all {
+            if now.count_unlike(&all) > 0 {
                 now.save(&format!("part-{scale}-{what}"));
                 all.save(&format!("all-{scale}-{what}"));
             }
-            assert!(now == all, "{what} at {scale}%");
+            assert_eq!(now.count_unlike(&all), 0, "{what} at {scale}%");
         };
         same("drawn");
         for (from, to) in [

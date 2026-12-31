@@ -221,6 +221,10 @@ impl Home {
         self.tell_failure();
         self.tell_adding();
         self.take_editor(changes, is_passing);
+        if is_passing && !has_news && self.tasks.is_empty() && self.is_editing() {
+            // Nothing at all is news, as when time passes with the button down: that is not everything.
+            self.editing.has_nothing_new();
+        }
         if self.dialog.is_none() && !self.is_leaving {
             // The question has its answer, and the person stays: what was drawn is still there.
             self.dialog = self.under.take();

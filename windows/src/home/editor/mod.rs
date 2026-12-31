@@ -159,6 +159,13 @@ fn ink_of(editor: &Editor) -> Color {
     Color { red, green, blue }
 }
 
+impl Editing {
+    /// The window has nothing to show again.
+    pub(super) fn has_nothing_new(&mut self) {
+        self.has_only_board_news = true;
+    }
+}
+
 impl Home {
     pub(super) fn is_editing(&self) -> bool {
         self.desk.editor().is_some()

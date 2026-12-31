@@ -49,6 +49,11 @@ impl Shell {
         };
         #[cfg(debug_assertions)]
         self.drawings.set(self.drawings.get() + 1);
+        #[cfg(debug_assertions)]
+        super::trace::note(&match parts.len() {
+            0 => "all is drawn".to_owned(),
+            count => format!("{count} parts are drawn, such as {:?}", parts[0]),
+        });
         self.measure_drawing(times);
         self.measure_board(times);
         self.measure_first_page();

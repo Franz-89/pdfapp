@@ -1930,3 +1930,52 @@ fn a_letter_that_cannot_be_written_is_told_at_once() {
     assert!(!waits("a"), "and it goes away");
     assert!(waits("b"));
 }
+
+/// While a hand is still, with the button down, time passes many times in a second: that must cost nothing.
+#[test]
+fn a_hand_that_is_still_changes_nothing() {
+    let kinds = [
+        "a shape",
+        "a line",
+        "a highlight",
+        "moving",
+        "resizing",
+        "selecting",
+    ];
+    for what in kinds {
+        let mut window = editing(1000.0);
+        window.choose_shape("Rectangle");
+        window.drag_on_page((100.0, 100.0), (200.0, 160.0));
+        let from = match what {
+            "moving" => (100.0, 130.0),
+            "resizing" => (200.0, 160.0),
+            _ => (300.0, 300.0),
+        };
+        match what {
+            "a shape" => window.choose_shape("Ellipse"),
+            "a line" => window.press("editor.tool.ink"),
+            "a highlight" => window.press("editor.tool.highlight"),
+            "selecting" => window.click_page_at(450.0, 600.0),
+            _ => {}
+        }
+        let at = |window: &Window, far: f64| window.home.on_page(from.0 + far, from.1 + far);
+        let place = at(&window, 0.0);
+        window.view.pointer_down(place, NONE);
+        window.settle();
+        for step in 1..5 {
+            let place = at(&window, f64::from(step) * 9.0);
+            window.view.pointer_moved(place, NONE);
+            window.settle();
+        }
+        window.view.take_redraw();
+        window.view.take_damage();
+        for _ in 0..3 {
+            window.home.handle(Event::Board(Hand::Wait));
+            assert!(App::has_only_board_news(&mut window.home), "{what}");
+            let seen = window.home.board();
+            window.view.see(seen);
+            assert!(!window.view.take_redraw(), "{what}");
+            assert!(window.view.take_damage().is_empty(), "{what}");
+        }
+    }
+}

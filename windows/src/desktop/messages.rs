@@ -116,7 +116,11 @@ impl Shell {
                         self.set_timer(TIMER_PAINT_AGAIN, None);
                         self.redraw();
                     }
-                    TIMER_PROGRESS => self.redraw(),
+                    TIMER_PROGRESS => {
+                        #[cfg(debug_assertions)]
+                        super::trace::note("something moves by itself");
+                        self.redraw();
+                    }
                     TIMER_TELL => self.tell_all(),
                     TIMER_READING => self.reading_takes_long(),
                     TIMER_TIP => self.tip_is_due(),
