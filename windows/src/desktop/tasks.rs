@@ -5,7 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, EndMenu, PostMessag
 
 use super::told::Told;
 use super::{Shell, TIMER_WAIT, WM_PERFORM, automation, choose, menu, open, system};
-use crate::ui::{Element, Event, Id, MenuItem, MenuPlace, Task};
+use crate::ui::{Element, Event, Id, MenuItem, MenuPlace, Put, Task};
 
 impl Shell {
     /// Does at once what is quick, and leaves the rest for when nothing is in progress. Returns
@@ -39,11 +39,16 @@ impl Shell {
                 Task::ChooseFolder { start, button } => {
                     choose::folder(self.window(), start, button, self.inbox.clone());
                 }
-                Task::Copy { copied, cuts } => {
-                    let is_done = self.copy(copied);
-                    if cuts || !is_done {
+                Task::WillCopy => self.will_copy(),
+                Task::Copy {
+                    copied,
+                    cuts,
+                    is_late,
+                } => {
+                    let how = self.copy(copied, is_late);
+                    if cuts || how != Put::Done {
                         // Before any key that is already waiting, as all that the inbox has.
-                        self.inbox.send(Event::Copied { cuts, is_done });
+                        self.inbox.send(Event::Copied { cuts, how });
                     }
                 }
                 Task::Paste { only_text } => self.paste(only_text),

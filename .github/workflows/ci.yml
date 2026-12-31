@@ -438,6 +438,19 @@ jobs:
           Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
           Get-Content editor.txt
 
+      # Two thousand lines on a page: some are written in and dragged.
+      - name: How quick the lines of a document are
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          PDFAPP_MEASURE_PIECES: 1
+          PDFAPP_MEASURE_PIECES_FILE: pieces.txt
+          PDFAPP_WORKER: target/release/pdfapp-worker.exe
+        run: |
+          Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/crowded.pdf
+          Get-Content pieces.txt
+
       # From the file given to an open window until its first page is on the screen, and the memory.
       - name: The first page and the memory
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

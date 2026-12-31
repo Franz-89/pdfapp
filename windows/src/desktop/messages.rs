@@ -26,9 +26,9 @@ use windows::core::HSTRING;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_CARET, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE,
-    TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_READING, TIMER_REST, TIMER_TELL, TIMER_TIP,
-    TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi,
-    instance, native, system,
+    TIMER_PAINT_AGAIN, TIMER_PIECES, TIMER_PROGRESS, TIMER_READING, TIMER_REST, TIMER_TELL,
+    TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE,
+    automation, gdi, instance, native, system,
 };
 #[cfg(debug_assertions)]
 use super::{WM_COUNT_DRAWINGS, WM_DRAW_WRONG, WM_LEAVE_THE_REST, WM_LOSE_DEVICE, WM_USE_JAPANESE};
@@ -125,6 +125,7 @@ impl Shell {
                     TIMER_READING => self.reading_takes_long(),
                     TIMER_TIP => self.tip_is_due(),
                     TIMER_MEASURE => self.go_on_measuring(),
+                    TIMER_PIECES => self.go_on_with_pieces(),
                     _ => return None,
                 }
                 DONE
@@ -456,6 +457,9 @@ impl Shell {
             #[cfg(debug_assertions)]
             WM_LEAVE_THE_REST => {
                 self.leaves_the_rest.set(wparam.0 != 0);
+                if wparam.0 == 0 {
+                    self.rebuild();
+                }
                 DONE
             }
             #[cfg(debug_assertions)]
@@ -512,6 +516,11 @@ impl Shell {
         if has_events {
             self.rebuild();
         } else if has_news {
+            #[cfg(debug_assertions)]
+            if self.leaves_the_rest.get() {
+                self.follow_only_on_the_pages();
+                return;
+            }
             self.follow();
         }
     }
@@ -548,6 +557,17 @@ impl Shell {
     pub(super) fn dragged_over(&self, is_over: bool) {
         self.app.borrow_mut().dragged_over(is_over);
         self.rebuild();
+    }
+
+    /// At every movement of what is held over the window.
+    pub(super) fn dragged_to(&self, files: &[PathBuf], at: Point) {
+        let is_on_board = self.view.borrow().is_over_board(at);
+        let at = is_on_board.then_some(at);
+        // Out of the condition, or the app would still be in use while it is shown.
+        let is_other = self.app.borrow_mut().dragged_to(files, at);
+        if is_other {
+            self.rebuild();
+        }
     }
 
     pub(super) fn drop_over(&self, at: Option<Point>) -> Option<usize> {

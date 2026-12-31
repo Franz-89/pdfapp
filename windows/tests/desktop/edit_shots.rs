@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 
-use pdfapp_core::Lang;
+use pdfapp_core::{Lang, texts};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::editing::{BOARD, choose_shape, click_at, drag, edit, sheet, still};
 use crate::harness::App;
-use crate::samples::{Folder, lease};
+use crate::pieces::{center, field, piece};
+use crate::samples::{Folder, LINES, lease, with_pieces};
 
 /// The editor in the look of now.
 pub fn walk_editor<'a>(
@@ -77,4 +78,30 @@ pub fn walk_editor<'a>(
     still(&app);
     shot(&app, "editor-saved");
     app.close();
+
+    let pieces = folder.add("Rent in Dublin.pdf", &with_pieces(0));
+    let app = open(std::slice::from_ref(&pieces));
+    app.wait_files(1);
+    edit(&app);
+    click_at(&app, center(piece(&app, LINES[0]).place()));
+    field(&app);
+    app.press(VK_END);
+    // The document does not have the last letter: a similar font lends it.
+    app.write("0 è");
+    if app.look("panel").is_none() {
+        app.use_it("editor.show-panel");
+        app.by_id("panel");
+    }
+    still(&app);
+    shot(&app, "editor-line");
+    if app.look("editor.show-panel").is_some() {
+        app.use_it("editor.show-panel");
+        app.wait_gone("panel");
+    }
+    app.press(VK_ESCAPE);
+    let image = texts::get(lang, "app.editor.piece.picture");
+    click_at(&app, center(piece(&app, image).place()));
+    still(&app);
+    shot(&app, "editor-image-of-the-document");
+    app.close_without_saving();
 }

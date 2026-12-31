@@ -42,6 +42,19 @@ impl Shell {
         self.apply();
     }
 
+    /// For the tests of what is drawn of a change. The small picture of a page comes half a second after it, and
+    /// draws all of the window: what the pages have left old would no longer be seen.
+    #[cfg(debug_assertions)]
+    pub(super) fn follow_only_on_the_pages(&self) {
+        let seen = {
+            let mut app = self.app.borrow_mut();
+            app.take_news();
+            app.board()
+        };
+        self.view.borrow_mut().see(seen);
+        self.apply();
+    }
+
     fn show_the_rest_later(&self) {
         let is_long = {
             let app = self.app.borrow();

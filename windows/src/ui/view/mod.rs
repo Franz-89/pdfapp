@@ -233,7 +233,11 @@ impl View {
         self.compare_selections(old);
         let current = |items: &[Item]| {
             let mut boards = items.iter().filter_map(|item| item.element()?.as_board());
-            boards.next().and_then(|board| board.current.clone())
+            let current = boards.next()?.current.clone()?;
+            // The same one can begin to be written, and end.
+            let mut elements = items.iter().filter_map(Item::element);
+            let element = elements.find(|element| *element.id() == current);
+            Some((current, element.is_some_and(Element::is_writing)))
         };
         if self.has_keyboard_on_board() && current(old) != current(&self.items) {
             self.changes.push(Change::Focus(self.focus.clone()));
@@ -406,11 +410,31 @@ impl View {
 
     /// The innermost element at a point.
     pub fn element_at(&self, at: Point) -> Option<&Id> {
-        self.items
-            .iter()
-            .rev()
-            .find(|item| item.element().is_some() && item.is_at(at) && !item.is_covered)
-            .and_then(|item| item.element().map(Element::id))
+        let is_there =
+            |item: &&Item| item.element().is_some() && item.is_at(at) && !item.is_covered;
+        // What was already on a page comes after what is over it.
+        let mut of_page: Option<&Item> = None;
+        let mut found = None;
+        for (index, item) in self.items.iter().enumerate().rev() {
+            if !is_there(&item) {
+                continue;
+            }
+            let is_of_page = matches!(
+                item.element().map(Element::content),
+                Some(Content::Object {
+                    is_of_page: true,
+                    ..
+                })
+            );
+            if is_of_page {
+                of_page = of_page.or(Some(item));
+                continue;
+            }
+            let is_around = of_page.is_some_and(|of_page| of_page.parent == Some(index));
+            found = if is_around { of_page } else { Some(item) };
+            break;
+        }
+        found?.element().map(Element::id)
     }
 
     pub fn focus(&self) -> Option<&Id> {

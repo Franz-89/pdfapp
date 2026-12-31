@@ -16,6 +16,7 @@ pub mod instance;
 mod keyboard;
 mod measure;
 mod measure_board;
+mod measure_pieces;
 mod menu;
 mod messages;
 mod native;
@@ -61,6 +62,7 @@ use first_page::FirstPage;
 use inbox::Inbox;
 use measure::Measured;
 use measure_board::MeasuredBoard;
+use measure_pieces::MeasuredPieces;
 use native::{Natives, Wants};
 use painter::Painter;
 use system::LaunchTime;
@@ -140,6 +142,8 @@ const TIMER_FINGER: usize = 10;
 const TIMER_CARET: usize = 11;
 /// An image has taken long enough to be told of.
 const TIMER_READING: usize = 12;
+/// Between a thing that is measured by itself and the next.
+const TIMER_PIECES: usize = 13;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -173,6 +177,7 @@ pub struct Shell {
     launch: RefCell<Option<LaunchTime>>,
     measured: RefCell<Option<Measured>>,
     measured_board: RefCell<Option<MeasuredBoard>>,
+    measured_pieces: RefCell<Option<MeasuredPieces>>,
     first_page: RefCell<Option<FirstPage>>,
     painted: Cell<bool>,
     has_timer: Cell<bool>,
@@ -204,6 +209,8 @@ pub struct Shell {
     mouse_at: Cell<POINT>,
     /// What was copied from here, for as long as it is in the clipboard.
     copied: RefCell<Option<Copied>>,
+    /// The number that the clipboard had when something was asked for that comes later.
+    copies_since: Cell<Option<u32>>,
     /// What is known outside of the text being written.
     told_text: RefCell<writing::Told>,
     is_caret_seen: Cell<bool>,
@@ -276,6 +283,7 @@ impl Shell {
             launch: RefCell::new(launch),
             measured: RefCell::new(Measured::if_asked()),
             measured_board: RefCell::new(MeasuredBoard::if_asked()),
+            measured_pieces: RefCell::new(MeasuredPieces::if_asked()),
             first_page: RefCell::new(FirstPage::if_asked()),
             painted: Cell::new(false),
             has_timer: Cell::new(false),
@@ -299,6 +307,7 @@ impl Shell {
             looks_without: Cell::default(),
             mouse_at: Cell::default(),
             copied: RefCell::default(),
+            copies_since: Cell::default(),
             told_text: RefCell::default(),
             is_caret_seen: Cell::new(true),
             #[cfg(debug_assertions)]

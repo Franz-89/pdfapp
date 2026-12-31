@@ -370,11 +370,17 @@ impl Node {
         Node::element(id, name, Content::Leaf, Kind::Board(things))
     }
 
-    /// Something added to a page.
-    pub fn object(id: impl Into<Id>, name: impl Into<String>, selected: bool) -> Node {
+    /// Something on a page, which was added or `is_of_page`.
+    pub fn object(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        selected: bool,
+        is_of_page: bool,
+    ) -> Node {
         let content = Content::Object {
             selected,
             is_writing: false,
+            is_of_page,
         };
         Node::element(id, name, content, Kind::Leaf)
     }
@@ -384,6 +390,7 @@ impl Node {
         let content = Content::Object {
             selected: true,
             is_writing: true,
+            is_of_page: false,
         };
         Node::element(id, name, content, Kind::Leaf)
     }

@@ -202,6 +202,7 @@ output; on Windows the same name with `_FILE` at the end names a file to write i
 | `PDFAPP_MEASURE_PAGES` | How long the frames take while the pages of a long document scroll. On the Mac it is the path of the document, elsewhere `1` |
 | `PDFAPP_MEASURE_FIRST_PAGE` | Windows and Linux: until the first page of a document given to the window is seen, five times, and the memory with 0, 1 and 300 files. On Windows it is a folder with `first.pdf`, which the test `a_thousand_pages_to_measure` leaves in `target/tmp/measure` |
 | `PDFAPP_MEASURE_EDITOR` | The table of the page editor. On the Mac it is the path of the document, elsewhere `1`. On Linux `pieces` measures the lines and images of the document |
+| `PDFAPP_MEASURE_PIECES=1` | Windows: from a click on a line of the document to the caret, a letter in it, dragging it, and until the page has it. The test `a_thousand_pages_to_measure` leaves `target/tmp/crowded.pdf`, with two thousand lines |
 
 - **Mac:** add `PDFAPP_SEEN=1` for the start and for figures of what the screen shows, when nobody is using the
   computer: see the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#rules). `PDFAPP_MEASURE_IMAGE=photo.jpg` drags that

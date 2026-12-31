@@ -5,10 +5,11 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pdfapp_desk::editor::{Clip, Picture};
+use pdfapp_core::Bitmap;
+use pdfapp_desk::editor::Clip;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Gdi::{
     BI_BITFIELDS, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
@@ -16,7 +17,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -26,7 +28,7 @@ use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Error, HSTRING, Result, w};
 
 use super::Shell;
-use crate::ui::{Copied, Event, Pasted};
+use crate::ui::{Copied, Event, Pasted, Put};
 
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
 const IMAGE: u32 = CF_DIB.0 as u32;
@@ -132,11 +134,31 @@ fn text_of(bytes: &[u8]) -> String {
 }
 
 impl Shell {
-    /// Returns whether all of it is there now: what is cut may be removed only then.
-    pub(super) fn copy(&self, copied: Copied) -> bool {
+    /// In the same moment as the key: what comes in the clipboard from here on is newer than what was asked for.
+    pub(super) fn will_copy(&self) {
+        // SAFETY: only reads.
+        self.copies_since
+            .set(Some(unsafe { GetClipboardSequenceNumber() }));
+    }
+
+    /// Whether somebody has copied something since then. When what is there is ours the number is another one also
+    /// because a form of it was asked for, and made only then.
+    fn is_overtaken(&self) -> bool {
+        // SAFETY: only reads.
+        let (now, owner) = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };
+        let is_ours = owner.is_ok_and(|owner| owner == self.window());
+        self.copies_since.get() != Some(now) && !is_ours
+    }
+
+    /// What is cut may be removed only when all of it is there.
+    pub(super) fn copy(&self, copied: Copied, is_late: bool) -> Put {
         let Some(_open) = Open::of(self) else {
-            return false;
+            return Put::Busy;
         };
+        // Now that nobody else can put anything there.
+        if is_late && self.is_overtaken() {
+            return Put::Overtaken;
+        }
         let text: Vec<u8> = copied
             .text
             .replace('\n', "\r\n")
@@ -150,7 +172,7 @@ impl Shell {
         // empty now.
         unsafe {
             if EmptyClipboard().is_err() {
-                return false;
+                return Put::Busy;
             }
             // Without the data: they are asked for later.
             if has_objects {
@@ -163,7 +185,7 @@ impl Shell {
         }
         let is_there = !has_text || put(TEXT, &text).is_ok();
         self.copied.replace(Some(copied));
-        is_there
+        if is_there { Put::Done } else { Put::Busy }
     }
 
     /// Somebody wants what was copied, in a format in which it is not there yet. The clipboard is open.
@@ -172,10 +194,14 @@ impl Shell {
         let Some(copied) = &*copied else {
             return;
         };
+        // What is shown of a large image has fewer pixels than its file.
+        let whole = copied.clip.as_ref().and_then(Clip::png);
         let bytes = if format == objects() {
             copied.clip.as_ref().and_then(|clip| clip.to_bytes().ok())
         } else if format == png() {
-            copied.picture.as_ref().and_then(|picture| {
+            let whole = whole.and_then(|file| std::fs::read(file).ok());
+            let shown = || {
+                let picture = copied.picture.as_ref()?;
                 let bitmap = &picture.bitmap;
                 written(
                     bitmap.width,
@@ -183,9 +209,14 @@ impl Shell {
                     &bitmap.rgba,
                     png::ColorType::Rgba,
                 )
-            })
+            };
+            whole.or_else(shown)
         } else if format == IMAGE {
-            copied.picture.as_ref().map(|picture| dib_of(picture))
+            let shown = || Some(copied.picture.as_ref()?.bitmap.clone());
+            whole
+                .and_then(pixels_of)
+                .or_else(shown)
+                .map(|all| dib_of(&all))
         } else {
             None
         };
@@ -309,9 +340,44 @@ fn header(width: i32, height: i32) -> BITMAPINFOHEADER {
     }
 }
 
+/// All those of a PNG.
+fn pixels_of(file: &Path) -> Option<Bitmap> {
+    let file = std::io::BufReader::new(std::fs::File::open(file).ok()?);
+    let mut decoder = png::Decoder::new(file);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    pixels.truncate(frame.buffer_size());
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => pixels,
+        png::ColorType::Rgb => {
+            let pixels = pixels.as_chunks::<3>().0.iter();
+            pixels
+                .flat_map(|&[red, green, blue]| [red, green, blue, 255])
+                .collect()
+        }
+        png::ColorType::Grayscale => pixels
+            .iter()
+            .flat_map(|&gray| [gray, gray, gray, 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => {
+            let pixels = pixels.as_chunks::<2>().0.iter();
+            pixels
+                .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
+                .collect()
+        }
+        png::ColorType::Indexed => return None,
+    };
+    Some(Bitmap {
+        width: frame.width,
+        height: frame.height,
+        rgba,
+    })
+}
+
 /// As the oldest programs want it: from below, and on white where it can be seen through.
-fn dib_of(picture: &Picture) -> Vec<u8> {
-    let bitmap = &picture.bitmap;
+fn dib_of(bitmap: &Bitmap) -> Vec<u8> {
     let header = header(bitmap.width as i32, bitmap.height as i32);
     // SAFETY: a structure of numbers, without room between them.
     let start = unsafe {

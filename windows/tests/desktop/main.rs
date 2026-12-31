@@ -24,6 +24,7 @@ mod outside;
 mod page_shots;
 mod pages;
 mod parts;
+mod pieces;
 mod samples;
 mod screen;
 mod shots;
