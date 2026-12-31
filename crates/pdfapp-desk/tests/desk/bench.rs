@@ -63,6 +63,12 @@ pub struct Says {
     /// Pieces drawn alone, and how sharp.
     pub alone: Vec<(PieceId, f64)>,
     pub letters_asked: Vec<PieceId>,
+    /// The same with those that were given up or lost.
+    pub letters_begun: usize,
+    /// The engine is wrong about the letters of a line: they are these.
+    pub letters_say: Option<String>,
+    /// Nothing can be drawn alone.
+    pub loses_alone: bool,
     /// The fonts of the document have no outlines.
     pub has_no_outlines: bool,
     /// Pages cannot be drawn with changes, for this reason.
@@ -217,7 +223,7 @@ pub fn letters_of(words: &str, has_outlines: bool) -> Letters {
 
 /// Where a piece is, the false engine paints this.
 pub fn color_of(piece: &Piece) -> [u8; 4] {
-    [20 + 20 * piece.id.index as u8, 0, 0, 255]
+    [(20 + 20 * piece.id.index % 220) as u8, 0, 0, 255]
 }
 
 /// Paints each piece where the changes leave it.
@@ -320,17 +326,25 @@ impl Service for FakeService {
         piece: PieceId,
         query: &Query,
     ) -> Result<Option<Letters>, PdfError> {
+        self.says().letters_begun += 1;
         if query.is_cancelled() {
             return Ok(None);
         }
         self.may_lose()?;
         let mut says = self.says();
         says.letters_asked.push(piece);
+        if says.loses_alone {
+            return Err(PdfError::new(ErrorCode::PageNotEditable, ""));
+        }
         let has_outlines = !says.has_no_outlines;
         let found = says.pieces[&piece.page.0]
             .iter()
             .find(|one| one.id == piece);
         let words = &found.and_then(Piece::line).expect("a line").text;
+        let words = says.letters_say.as_ref().unwrap_or(words);
+        if words.len() > pdfapp_page::MAX_LINE_TEXT {
+            return Err(PdfError::new(ErrorCode::PageNotEditable, "too long"));
+        }
         Ok(Some(letters_of(words, has_outlines)))
     }
 
@@ -347,6 +361,9 @@ impl Service for FakeService {
         self.may_lose()?;
         let mut says = self.says();
         says.alone.push((piece, scale));
+        if says.loses_alone {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
         let mut found = says.pieces[&piece.page.0].iter();
         let found = found.find(|one| one.id == piece).expect("a piece");
         let size = found.drawn_place().unwrap().size();
@@ -406,7 +423,7 @@ impl Service for FakeService {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
         }
         if !changes.is_empty() {
-            assert_eq!(area.layer, Layer::Page, "nothing else changes");
+            assert_ne!(area.layer, Layer::Multiply, "it never changes");
             if let Some(code) = says.refuses_changes {
                 return Err(PdfError::new(code, ""));
             }
@@ -634,6 +651,19 @@ impl Bench {
     /// The next thing only, and what the desk makes of it. False when there was nothing.
     pub fn step(&mut self) -> bool {
         let has_worked = self.background.run_next();
+        self.wakes.store(0, Ordering::SeqCst);
+        self.desk.pump();
+        self.events.extend(self.desk.take_events());
+        has_worked
+    }
+
+    /// The same for one of those that wait, whichever, as with threads that are not all as quick. The
+    /// number is any.
+    pub fn step_at(&mut self, number: usize) -> bool {
+        let has_worked = match self.background.waiting() {
+            0 => self.background.run_next(),
+            waiting => self.background.run_at(number % waiting),
+        };
         self.wakes.store(0, Ordering::SeqCst);
         self.desk.pump();
         self.events.extend(self.desk.take_events());

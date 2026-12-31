@@ -141,6 +141,9 @@ impl Editor {
     /// Does it, if it can be done now.
     pub fn run(&mut self, command: Command) -> Answer {
         self.touched();
+        if let Some(answer) = self.keep_command(command) {
+            return answer;
+        }
         if command == Command::Paste {
             self.pasting = Some(self.moment());
         }
@@ -216,6 +219,7 @@ impl Editor {
             Command::ReplaceImage => self.ask_to_replace(),
             Command::EditText => {
                 if let Some(piece) = self.state.piece() {
+                    self.press_piece(piece);
                     self.write_in_line(piece, None);
                 } else if let Some(id) = self.state.selected.first().copied() {
                     self.write_in(id, None);
@@ -277,7 +281,7 @@ impl Editor {
     }
 
     fn has_keys(&self) -> Focus {
-        if self.writing.is_some() {
+        if self.is_writing() {
             Focus::Text
         } else if !self.state.has_selection() {
             Focus::Pages
