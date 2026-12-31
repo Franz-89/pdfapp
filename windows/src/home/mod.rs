@@ -786,6 +786,13 @@ impl App for Home {
 
     fn dragged_over(&mut self, is_over: bool) {
         self.is_dragged_over = is_over;
+        if !is_over {
+            self.held_over_board(&[], None);
+        }
+    }
+
+    fn dragged_to(&mut self, files: &[PathBuf], at: Option<Point>) -> bool {
+        self.held_over_board(files, at)
     }
 
     fn progress(&self) -> Option<f64> {

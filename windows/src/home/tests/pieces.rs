@@ -1,6 +1,6 @@
 //! The lines and the images that were already in the document, in the window.
 
-use pdfapp_desk::editor::{self, Command as Edit, Cursor};
+use pdfapp_desk::editor::{self, Command as Edit, Cursor, Over};
 use pdfapp_page::{Piece, Rect as Place};
 
 use super::bench::{CTRL, Engine, NONE, Window, fixed_line, image, line, place};
@@ -244,6 +244,56 @@ fn the_menu_of_a_piece_and_the_button_that_replaces_an_image() {
     let (job, _) = window.engine.job.lock().unwrap().take().expect("a job");
     let words = format!("{job:?}");
     assert!(words.contains("logo.png"), "{words}");
+}
+
+#[test]
+fn an_image_left_on_the_one_that_is_selected_takes_its_place() {
+    let mut window = some();
+    let paths: Vec<_> = ["one.png", "two.png"]
+        .map(|name| place(&window.folder, name))
+        .into();
+    let at = window.at(350.0, 230.0);
+    let signs = |window: &Window| {
+        let over = &window.view.seen().unwrap().frame.over;
+        let is_sign = |over: &&Over| matches!(over, Over::Sweep(_));
+        over.iter().filter(is_sign).count()
+    };
+    let hold = |window: &mut Window, files: usize| {
+        window.home.dragged_over(true);
+        window.home.dragged_to(&paths[..files], Some(at));
+        window.show();
+    };
+    // Not selected: one more image.
+    hold(&mut window, 1);
+    assert_eq!(signs(&window), 0);
+    window.click_page_at(350.0, 230.0);
+    hold(&mut window, 2);
+    assert_eq!(signs(&window), 0, "two cannot take the place of one");
+    hold(&mut window, 1);
+    assert_eq!(signs(&window), 1);
+    assert!(!window.home.dragged_to(&paths[..1], Some(at)), "as before");
+    window.home.dragged_over(false);
+    window.show();
+    assert_eq!(signs(&window), 0, "it has gone elsewhere");
+
+    window.does(Event::DroppedAt(paths[..1].to_vec(), at));
+    assert_eq!(window.objects().len(), 3, "in the place of the old one");
+    window.does(Event::DroppedAt(paths.clone(), at));
+    assert_eq!(window.objects().len(), 5);
+}
+
+#[test]
+fn what_is_in_the_document_is_copied_and_cut() {
+    let mut window = some();
+    window.click_page_at(110.0, 147.0);
+    window.on_board(editor::Key::Character('c'), CTRL);
+    assert_eq!(window.copied.as_ref().unwrap().text, "secret");
+    window.click_page_at(350.0, 230.0);
+    window.on_board(editor::Key::Character('x'), CTRL);
+    assert!(window.copied.as_ref().unwrap().picture.is_some());
+    assert_eq!(window.objects().len(), 2, "it was cut");
+    window.on_board(editor::Key::Character('v'), CTRL);
+    assert_eq!(window.objects().len(), 3);
 }
 
 /// The page of a scan is an image as large as it: what was added over it is found first, as it is seen first.

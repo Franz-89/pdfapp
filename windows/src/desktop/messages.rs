@@ -551,6 +551,17 @@ impl Shell {
         self.rebuild();
     }
 
+    /// At every movement of what is held over the window.
+    pub(super) fn dragged_to(&self, files: &[PathBuf], at: Point) {
+        let is_on_board = self.view.borrow().is_over_board(at);
+        let at = is_on_board.then_some(at);
+        // Out of the condition, or the app would still be in use while it is shown.
+        let is_other = self.app.borrow_mut().dragged_to(files, at);
+        if is_other {
+            self.rebuild();
+        }
+    }
+
     pub(super) fn drop_over(&self, at: Option<Point>) -> Option<usize> {
         let position = self.view.borrow_mut().drop_over(at);
         self.settle();

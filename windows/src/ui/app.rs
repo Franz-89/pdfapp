@@ -419,6 +419,11 @@ pub trait App {
     /// Something is being dragged over the window, or has left.
     fn dragged_over(&mut self, _is_over: bool) {}
 
+    /// These files are held here, or no longer over the large pages. Returns whether to show the window again.
+    fn dragged_to(&mut self, _files: &[PathBuf], _at: Option<Point>) -> bool {
+        false
+    }
+
     /// How far the work in progress is, for the task bar.
     fn progress(&self) -> Option<f64> {
         None

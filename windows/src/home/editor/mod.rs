@@ -19,16 +19,15 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
-    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture, Pointer,
+    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Over, Pointer,
     SheetState, SignatureSource, Signing, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
-use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
+use pdfapp_page::{Counted, ObjectId, PageKey, Point as At, Quad, Rect as Around};
 
 use super::Home;
 use super::dialogs::Dialog;
@@ -93,6 +92,8 @@ pub struct Editing {
     asks_to_sign: bool,
     /// What is said under the text that is being written.
     warned: Option<String>,
+    /// What an image that is held over it would take the place of.
+    drops_on: Option<ObjectId>,
     /// What is being cut, until it is in the clipboard.
     cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
@@ -121,8 +122,8 @@ fn copied(editor: &mut Editor) -> Option<Copied> {
     let clip = editor.copy()?;
     Some(Copied {
         text: clip.text(),
+        picture: clip.picture().cloned(),
         clip: Some(clip),
-        picture: only_picture(editor),
     })
 }
 
@@ -131,14 +132,6 @@ fn lines_of(all: &[String], most: usize) -> String {
     let dots = (all.len() > most).then(|| "…".to_owned());
     let lines: Vec<String> = all.iter().take(most).cloned().chain(dots).collect();
     lines.join("\n")
-}
-
-/// What is selected, when it is only an image.
-fn only_picture(editor: &Editor) -> Option<Arc<Picture>> {
-    let [only] = editor.selected() else {
-        return None;
-    };
-    editor.picture(editor.object(*only)?.content.image()?)
 }
 
 pub fn id_of(object: ObjectId) -> Id {
@@ -184,7 +177,15 @@ impl Home {
         let editor = self.desk.editor()?;
         let view = editor.view();
         let (content, scroll) = (view.content(), view.scroll());
-        let frame = editor.frame();
+        let mut frame = editor.frame();
+        if self.drops_on_image() {
+            // It is the one that is selected.
+            let around = frame.over.iter().find_map(|over| match over {
+                Over::Outline(Quad(corners)) => Around::around(*corners),
+                _ => None,
+            });
+            frame.over.extend(around.map(Over::Sweep));
+        }
         let mut pages = frame.pages.iter();
         let has_failed = pages.any(|page| page.sheet == SheetState::Failed);
         self.editing.has_failed.set(has_failed);
@@ -355,20 +356,14 @@ impl Home {
             }
             Answer::Cut => {
                 self.editing.cut = self.edit(Editor::begin_cut).flatten();
-                let editor = self.desk.editor();
-                let copied = self
-                    .editing
-                    .cut
-                    .as_ref()
-                    .zip(editor)
-                    .map(|(cut, editor)| Copied {
-                        text: cut.text().map_or_else(
-                            || cut.clip().map_or_else(String::new, Clip::text),
-                            str::to_owned,
-                        ),
-                        clip: cut.clip().cloned(),
-                        picture: cut.clip().and_then(|_| only_picture(editor)),
-                    });
+                let copied = self.editing.cut.as_ref().map(|cut| Copied {
+                    text: cut.text().map_or_else(
+                        || cut.clip().map_or_else(String::new, Clip::text),
+                        str::to_owned,
+                    ),
+                    clip: cut.clip().cloned(),
+                    picture: cut.clip().and_then(Clip::picture).cloned(),
+                });
                 if let Some(copied) = copied {
                     let cuts = true;
                     self.tasks.push(Task::Copy { copied, cuts });
@@ -446,8 +441,25 @@ impl Home {
         let at = on_board(at, self.editing.place);
         let (images, others): (Vec<PathBuf>, Vec<PathBuf>) =
             files.into_iter().partition(|file| IMAGES.path(file));
-        self.edit(|editor| editor.add_images(images, Some(at)));
+        self.editing.drops_on = None;
+        self.edit(|editor| editor.drop_images(images, at));
         self.add(others, None);
+    }
+
+    /// What one image that is held over the pages would take the place of, to show it. Returns whether that is
+    /// something else than before.
+    pub(super) fn held_over_board(&mut self, files: &[PathBuf], at: Option<Point>) -> bool {
+        let mut images = files.iter().filter(|file| IMAGES.path(file));
+        let is_one = images.next().is_some() && images.next().is_none();
+        let place = self.editing.place;
+        let editor = self.desk.editor().filter(|_| is_one);
+        let drops_on = editor.and_then(|editor| editor.drop_target(on_board(at?, place)));
+        std::mem::replace(&mut self.editing.drops_on, drops_on) != drops_on
+    }
+
+    /// The image of the document that would be replaced has its own sign, and the pages have none.
+    pub(super) fn drops_on_image(&self) -> bool {
+        self.editing.drops_on.is_some()
     }
 
     pub(super) fn images_chosen(&mut self, files: Vec<PathBuf>) {

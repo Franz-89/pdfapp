@@ -229,7 +229,7 @@ impl Home {
     }
 
     pub(super) fn drop_frame(&self) -> Option<Node> {
-        self.is_dragged_over.then(|| {
+        (self.is_dragged_over && !self.drops_on_image()).then(|| {
             let frame = Node::column(Vec::new())
                 .width(Length::Fill)
                 .height(Length::Fill)

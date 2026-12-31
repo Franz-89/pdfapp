@@ -6,27 +6,30 @@ use std::time::{Duration, Instant};
 use pdfapp_core::{Lang, texts};
 use pdfapp_desk::EngineService;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
+use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSORINFO, GetCursorInfo, IDC_ARROW, IDC_IBEAM, IDC_SIZEALL, LoadCursorW, SetCursorPos,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 use crate::ears::Heard;
 use crate::editing::{
-    BOARD, LIMITS, click_at, drag, edit, editing, page_by_engine, page_in_window, pieces, save,
-    still,
+    BOARD, LIMITS, click_at, drag, edit, editing, objects, page_by_engine, page_in_window, pieces,
+    save, still, wait_objects,
 };
 use crate::found::Found;
 use crate::harness::{App, Desktop, wait, worker};
 use crate::image::Image;
 use crate::input::move_to;
 use crate::narrator::Narrator;
+use crate::outside::drop_files;
 use crate::samples::{Folder, LINES, photo, scan, with_pieces};
 use crate::screen::{Screen, Theme};
 use crate::writing::{Clipboard, wait_written, written};
@@ -382,6 +385,52 @@ fn a_line_is_corrected_with_the_keys_and_told() {
     narrator.press_with(&[VK_MENU], VK_RIGHT);
     narrator.press_with(&CTRL, VK_Z);
     drop(narrator);
+    app.close_without_saving();
+}
+
+/// The image of the document that is selected says that it will be replaced, and is. Another program gets what
+/// is copied of a document.
+#[test]
+#[ignore = "needs a desktop"]
+fn an_image_is_replaced_by_one_that_is_left_on_it_and_copied() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("pieces.pdf", &with_pieces(0));
+    let new = folder.add("new.png", &photo(90, 60));
+    let app = editing(&desktop, &file);
+    let count = pieces(&app).len();
+    let at = center(piece(&app, "document 1,").place());
+    click_at(&app, at);
+    app.press_with(&CTRL, VK_C);
+    let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    wait("the image for the others", || {
+        unsafe { IsClipboardFormatAvailable(png) }.ok()
+    });
+    let before = still(&app);
+    let is_taken = drop_files(std::slice::from_ref(&new), at, || {
+        std::thread::sleep(Duration::from_millis(200));
+        app.shot("pieces-held-over-an-image");
+    });
+    assert!(is_taken);
+    app.come_to_front();
+    app.press(VK_ESCAPE);
+    wait("another image", || (still(&app) != before).then_some(()));
+    assert_eq!((pieces(&app).len(), objects(&app).len()), (count, 0));
+    // It is no longer selected: the next one is added.
+    assert!(drop_files(&[new], at, || {}));
+    wait_objects(&app, 1);
+    select(&app, LINES[5]);
+    app.press_with(&CTRL, VK_X);
+    wait("the words for the others", || {
+        let format = CF_UNICODETEXT.0 as u32;
+        unsafe { IsClipboardFormatAvailable(format) }.ok()?;
+        (Clipboard::open().text() == LINES[5]).then_some(())
+    });
+    wait("a line less", || {
+        (pieces(&app).len() == count - 1).then_some(())
+    });
     app.close_without_saving();
 }
 
