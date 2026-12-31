@@ -317,6 +317,13 @@ fn letters_that_come_late_find_the_person_where_they_are() {
     bench.settle();
     assert_eq!(bench.editor().typing().unwrap().head().index, 5);
 
+    // Another tool is chosen meanwhile.
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.choose_tool(Tool::Ink));
+    bench.settle();
+    assert!(!bench.editor().is_writing());
+
     // Something else is done meanwhile.
     let mut bench = open_on(pieces());
     click_early(&mut bench, AFTER_TOTAL, 1);
@@ -386,6 +393,28 @@ fn what_is_done_before_the_letters_come_is_done_when_they_do() {
     }
 }
 
+/// The page without a line is drawn from the click on, and what is over the page with it.
+#[test]
+fn all_that_changes_with_a_line_is_drawn_ahead() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().pieces.insert(0, pieces());
+    let layers = pdfapp_core::PageLayers {
+        multiply: true,
+        above: true,
+        exact: true,
+    };
+    service.says().layers.insert(0, layers);
+    let mut bench = crate::editor::open_with(service);
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    let says = bench.service.says();
+    let layers: std::collections::HashSet<_> = says
+        .changed_areas
+        .iter()
+        .map(|(area, _)| format!("{:?}", area.layer))
+        .collect();
+    assert_eq!(layers, ["Page", "Above"].map(str::to_owned).into());
+}
+
 #[test]
 fn enter_before_the_letters_come_ends_the_writing() {
     let mut bench = open_on(pieces());
@@ -394,6 +423,7 @@ fn enter_before_the_letters_come_ends_the_writing() {
     bench.desk.edit(|editor| editor.key(Key::Enter, NONE));
     // Not for the line as a whole, which is selected then.
     bench.desk.edit(|editor| editor.key(Key::Backspace, NONE));
+    bench.desk.edit(|editor| editor.run(Command::Delete));
     bench.settle();
     assert!(!bench.editor().is_writing());
     assert_eq!(bench.line_change().text.as_deref(), Some("Totala 100"));
@@ -433,7 +463,8 @@ fn the_last_of_the_lines_clicked_is_written_in() {
         }
         bench.rest();
         bench.types("a");
-        assert!(bench.service.says().letters_asked.len() <= 3);
+        // Those that nobody needs any more are not even begun.
+        assert_eq!(bench.service.says().letters_asked.len(), 1);
         bench.run(Command::Escape);
         bench.save();
         let [change] = &bench.saved().changes[..] else {
