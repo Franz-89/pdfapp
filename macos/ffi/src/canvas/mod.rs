@@ -140,6 +140,7 @@ records::same! { LeaveAnswer = pdfapp_desk::LeaveAnswer { Save, Discard, Stay } 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct EditorObject {
     pub id: u64,
+    pub kind: EditorObjectKind,
     pub page: u32,
     pub name: String,
     /// In the window, also when it is out of sight.
@@ -457,6 +458,7 @@ impl Canvas {
         let objects = self.read(Editor::objects).unwrap_or_default();
         let objects = objects.into_iter().map(|object| EditorObject {
             id: object.id.0,
+            kind: object.kind.into(),
             page: object.page.0,
             name: object.name,
             place: object.place.into(),

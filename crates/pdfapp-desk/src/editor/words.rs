@@ -11,10 +11,60 @@ use super::Editor;
 use super::existing::number_of;
 use crate::words::counted;
 
+/// What an element of a page is, for the role that a screen reader gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    /// Added by the person, as those up to [`ObjectKind::Signature`].
+    Text,
+    Image,
+    /// A rectangle, an ellipse, a line or an arrow.
+    Shape,
+    /// By hand.
+    Drawing,
+    Highlight,
+    /// Drawn by hand or an image.
+    Signature,
+    /// Of the document itself, as those that follow: a line of text.
+    Line,
+    Picture,
+    /// An image as large as its page, such as a scan.
+    PagePicture,
+}
+
+impl ObjectKind {
+    fn of(object: &Object) -> ObjectKind {
+        match &object.content {
+            Content::Text(_) => ObjectKind::Text,
+            Content::Image(_) => ObjectKind::Image,
+            Content::Shape(_) => ObjectKind::Shape,
+            Content::Ink(_) => ObjectKind::Drawing,
+            Content::Highlight(_) => ObjectKind::Highlight,
+            Content::Signature(_) => ObjectKind::Signature,
+        }
+    }
+
+    fn of_piece(piece: &Piece) -> ObjectKind {
+        match &piece.kind {
+            PieceKind::Line(_) => ObjectKind::Line,
+            PieceKind::Picture(picture) if picture.is_page => ObjectKind::PagePicture,
+            PieceKind::Picture(_) => ObjectKind::Picture,
+        }
+    }
+
+    /// It was already on the page, and nobody has added it.
+    pub fn is_of_document(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::Line | ObjectKind::Picture | ObjectKind::PagePicture
+        )
+    }
+}
+
 /// An object as a screen reader needs it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectView {
     pub id: ObjectId,
+    pub kind: ObjectKind,
     pub page: PageKey,
     /// Such as "Text: Mario Rossi, page 1". When others on the page would have the same one, each has its
     /// number in the order of the page: "Rectangle 2, page 1". A text without words is "Text, page 1".
@@ -101,6 +151,7 @@ impl Editor {
                 names.push(self.name_of(piece));
                 views.push(ObjectView {
                     id: number_of(piece.id),
+                    kind: ObjectKind::of_piece(piece),
                     page,
                     name: String::new(),
                     place: place.unwrap_or_default(),
@@ -149,6 +200,7 @@ impl Editor {
         let writing = self.writing.as_ref();
         ObjectView {
             id: object.id,
+            kind: ObjectKind::of(object),
             page: object.page,
             name: String::new(),
             place: place.unwrap_or_default(),
