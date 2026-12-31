@@ -27,8 +27,8 @@ pub use place::boxes_above;
 
 use crate::changes;
 use crate::document::{self, array, dict};
-use canvas::{Canvas, matrix};
-pub(crate) use canvas::{Resources, Shared, own};
+use canvas::Canvas;
+pub(crate) use canvas::{Resources, Shared, matrix, own};
 
 /// What came of writing the edits.
 pub struct Written {
