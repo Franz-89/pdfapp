@@ -87,6 +87,19 @@ impl Image {
         self.near_corner(x, self.height - 1 - y, false)
     }
 
+    /// How many pixels are not exactly the same.
+    pub fn count_unlike(&self, other: &Image) -> usize {
+        assert_eq!((self.width, self.height), (other.width, other.height));
+        let (ours, theirs) = (
+            self.pixels.as_chunks::<3>().0,
+            other.pixels.as_chunks::<3>().0,
+        );
+        ours.iter()
+            .zip(theirs)
+            .filter(|(one, other)| one != other)
+            .count()
+    }
+
     pub fn part(&self, place: windows::Win32::Foundation::RECT) -> Image {
         let rows = (place.top..place.bottom).flat_map(|y| {
             let row = |x: i32| ((y * self.width + x) * 3) as usize;

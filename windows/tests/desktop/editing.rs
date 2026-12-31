@@ -1197,3 +1197,109 @@ fn a_line_is_where_the_hand_has_been() {
     near("a circle in one moment", circle, wanted, 8);
     app.close_without_saving();
 }
+
+/// Of a change only the parts that are different are drawn, and it must be the same as all of the window. A
+/// moment later all of it is drawn anyway, which would hide a mistake: here it is not. And a mistake made on
+/// purpose, parts that are drawn too narrow, must be noticed each time. These are the changes that are drawn
+/// so: a key that is not a letter draws all of the window.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_part_that_is_drawn_too_narrow_is_noticed() {
+    const RIGHT: usize = 0;
+    const NARROW: usize = 7;
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    for fault in [RIGHT, NARROW] {
+        let app = editing(&desktop, &file);
+        let tell = |message: u32, what: usize| unsafe {
+            SendMessageW(app.window, WM_APP + message, Some(WPARAM(what)), None)
+        };
+        let draw_now = || {
+            let _ = unsafe { RedrawWindow(Some(app.window), None, None, RDW_UPDATENOW) };
+        };
+        // From here on all is drawn with this mistake, and all of the window without it.
+        let begin = || {
+            still(&app);
+            tell(7, fault);
+            tell(9, 1);
+            draw_now();
+        };
+        let check = |what: &str| {
+            // The app has to hear of it first.
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(app.answers());
+            draw_now();
+            let parts = app.client();
+            tell(7, RIGHT);
+            draw_now();
+            // A caret can have gone meanwhile, or come: then it is the same a little later.
+            let start = Instant::now();
+            let different = loop {
+                let different = parts.count_unlike(&app.client());
+                if different == 0 || start.elapsed() > Duration::from_millis(1300) {
+                    break different;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            };
+            println!("{what}, with the mistake {fault}: {different} pixels");
+            if (different > 0) != (fault == NARROW) {
+                parts.save(&format!("narrow-{fault}-{}", what.replace(' ', "-")));
+            }
+            assert_eq!(different > 0, fault == NARROW, "{what}: {different} pixels");
+            tell(9, 0);
+        };
+        still(&app);
+        let before = app.drawings();
+        app.client();
+        // Or every picture would be of all of the window.
+        assert_eq!(app.drawings(), before, "to take a picture draws the window");
+        let on = sheet(&app, 612.0);
+        choose_shape(&app, Lang::En, "ellipse");
+        drag(&app, on.at(100.0, 100.0), on.at(260.0, 200.0));
+        wait_objects(&app, 1);
+
+        still(&app);
+        app.come_to_front();
+        let from = on.at(180.0, 101.0);
+        move_to(from.0, from.1);
+        {
+            begin();
+            let _held = HeldButton::press();
+            for step in 1..=5 {
+                move_to(from.0 + step * 9, from.1 + step * 6);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            check("a shape that is dragged");
+        }
+
+        app.use_it("editor.tool.ink");
+        still(&app);
+        app.come_to_front();
+        let start = on.at(120.0, 330.0);
+        move_to(start.0, start.1);
+        {
+            begin();
+            let _held = HeldButton::press();
+            for step in 1..=30 {
+                let turn = f64::from(step) * 0.4;
+                let to = on.at(120.0 + turn * 14.0, 330.0 + turn.sin() * 40.0);
+                move_to(to.0, to.1);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            check("a line that is drawn");
+        }
+        app.press(VK_ESCAPE);
+
+        app.use_it("editor.tool.text");
+        click_at(&app, on.at(100.0, 420.0));
+        app.write("Mario Rossi");
+        app.press(VK_HOME);
+        begin();
+        app.write("W");
+        check("a letter at the start of a text");
+        app.close_without_saving();
+    }
+}

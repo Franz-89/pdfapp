@@ -709,7 +709,9 @@ mod tests {
         assert!(png_of(&with(&whole, 20, u32::MAX)).is_some());
     }
 
-    /// Some bytes just before memory that nobody can touch: to read one more ends the program.
+    /// Some bytes just before memory that nobody can touch: for us, to read one more ends the program. Not
+    /// for the calls of Windows that read pixels: they stop there, and say that all went well. So this does
+    /// not prove that they read only what is there: what they are asked for has to be looked at.
     struct Guarded(*mut u8, usize);
 
     impl Guarded {
@@ -743,7 +745,7 @@ mod tests {
         }
     }
 
-    /// Whatever another program writes in a header, Windows reads only what is there: headers of every
+    /// Whatever another program writes in a header, Windows is asked only for what is there: headers of every
     /// size and kind, few and many colours, rows from above and from below, and bytes that are missing.
     #[test]
     fn whatever_the_header_says_only_what_is_there_is_read() {
@@ -809,7 +811,15 @@ mod tests {
             if let Some(dib) = Dib::read(held) {
                 let end = dib.pixels.as_ptr_range().end;
                 assert!(end <= held.as_ptr_range().end);
-                assert_eq!(dib.pixels.len(), row * height.unsigned_abs() as usize);
+                // Windows gets a header of ours, and is asked for all the rows that it speaks of. As many
+                // bytes as those take are there, and all of them are of what was given.
+                let known = Known::of(&dib).header;
+                let bits = known.biWidth as usize * usize::from(known.biBitCount);
+                let asked = bits.div_ceil(32) * 4 * known.biHeight.unsigned_abs() as usize;
+                assert_eq!(dib.pixels.len(), asked);
+                assert!(dib.pixels.as_ptr() >= held.as_ptr());
+                assert_eq!(dib.height, known.biHeight);
+                assert_eq!(asked, row * height.unsigned_abs() as usize);
             }
             if png_of(held).is_some() {
                 images += 1;

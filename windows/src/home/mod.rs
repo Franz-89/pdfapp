@@ -783,8 +783,9 @@ impl App for Home {
         self.use_typed_number(true);
         if self.has_half_a_signature() && !self.desk.has_unsaved_edits() {
             // As with every dialog of Windows, the window under it does not close: what was drawn is in no
-            // file, and nobody would ask about it.
-            self.tasks.push(Task::Focus("dialog.sign".into()));
+            // file, and nobody would ask about it. The dialog says so.
+            self.asks_to_sign();
+            self.look();
         } else if self.desk.must_ask_to_close() {
             self.ask(Dialog::Stop);
         } else {

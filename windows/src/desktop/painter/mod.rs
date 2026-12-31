@@ -382,7 +382,23 @@ impl Painter {
         }
         let mut canvas = Canvas::new(self, target, brush, scene);
         canvas.keep_board();
-        let drawn = parts.iter().try_for_each(|part| canvas.draw_part(*part));
+        let is_short = canvas.painter.fault == Some(Fault::Short);
+        let drawn = parts.iter().try_for_each(|part| {
+            let mut part = *part;
+            // All of the window is always right: it is what a part is compared with.
+            if is_short && part.width < whole.width - 1.0 {
+                part = rect(
+                    part.x + fault::SIDE,
+                    part.y,
+                    part.width - 2.0 * fault::SIDE,
+                    part.height,
+                );
+                if part.width <= 0.0 {
+                    return Ok(());
+                }
+            }
+            canvas.draw_part(part)
+        });
         let asked = Instant::now();
         // SAFETY: as above.
         let ended = unsafe { canvas.target.EndDraw(None, None) };

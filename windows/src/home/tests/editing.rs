@@ -7,7 +7,7 @@ use super::bench::{CTRL, NONE, SHIFT, Window, place};
 use super::pages::text;
 use super::*;
 use crate::home::editor::BOARD;
-use crate::ui::{Change, Hand, Pasted, Point, Typed};
+use crate::ui::{Change, Hand, Pasted, Pen, Point, Typed};
 
 /// The document "a.pdf" being edited, in a window this wide.
 fn editing(width: f32) -> Window {
@@ -1575,8 +1575,26 @@ fn where_one_signs_fits_at_every_height() {
                 window.press("editor.tool.signature");
                 let what = format!("signing in {height} at {text_scale}");
                 check_places(&window, &what);
-                let dialog = window.view.item(&"dialog".into()).unwrap().rect;
-                assert!(dialog.height <= height as f32 - 16.0, "{what}: {dialog:?}");
+                let fits = |window: &Window, what: &str| {
+                    check_places(window, what);
+                    let dialog = window.view.item(&"dialog".into()).unwrap().rect;
+                    assert!(dialog.height <= height as f32 - 16.0, "{what}: {dialog:?}");
+                };
+                fits(&window, &what);
+                // With one line more, after having tried to close the window.
+                window.does(Event::Pen(
+                    "dialog.pad".into(),
+                    Pen::Down(point(60.0, 90.0)),
+                ));
+                window.does(Event::Pen(
+                    "dialog.pad".into(),
+                    Pen::Moves(point(200.0, 60.0)),
+                ));
+                window.does(Event::Pen("dialog.pad".into(), Pen::Up));
+                App::close(&mut window.home);
+                window.settle();
+                assert!(window.has("dialog.warning"));
+                fits(&window, &format!("{what}, and closing"));
             }
         }
     }
@@ -1754,6 +1772,12 @@ fn a_drawn_signature_is_not_lost_by_closing_the_window() {
     window.settle();
     assert!(!window.tasks.contains(&Task::Leave) && window.has("dialog.pad"));
     assert_eq!(window.view.focus(), Some(&"dialog.sign".into()));
+    // It is seen why, and heard, also the second time.
+    let why = text("app.editor.unsaved.detail");
+    assert_eq!(window.name("dialog.warning"), why);
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.tasks.contains(&Task::Say(why.to_owned())));
     // Given up on purpose, the window closes.
     window.press("dialog.cancel");
     App::close(&mut window.home);

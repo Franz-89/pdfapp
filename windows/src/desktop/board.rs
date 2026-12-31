@@ -41,6 +41,8 @@ impl Shell {
             typing.is_some_and(|typing| typing.text().len() > LONG)
         };
         let pause = if is_long { LONG_STILL } else { STILL };
+        #[cfg(debug_assertions)]
+        let is_dragging = is_dragging || self.leaves_the_rest.get();
         self.set_timer(TIMER_FOLLOW, (!is_dragging).then_some(pause));
     }
 

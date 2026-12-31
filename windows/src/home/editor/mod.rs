@@ -91,6 +91,8 @@ pub struct Editing {
     typed_page: Option<String>,
     /// The messages that are in the window now.
     said: Vec<String>,
+    /// The window was to be closed with a signature that is drawn and not used.
+    asks_to_sign: bool,
     /// What is said under the text that is being written.
     warned: Option<String>,
     /// What is being cut, until it is in the clipboard.
@@ -241,7 +243,10 @@ impl Home {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
                 Told::Tell(words) => self.say_too(words),
                 Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
-                Told::MakeSignature => self.dialog = Some(Dialog::Sign(Signing::default(), false)),
+                Told::MakeSignature => {
+                    self.editing.asks_to_sign = false;
+                    self.dialog = Some(Dialog::Sign(Signing::default(), false));
+                }
             }
         }
         if !changes.contains(Changes::EDITOR) {

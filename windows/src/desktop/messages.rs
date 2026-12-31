@@ -31,7 +31,7 @@ use super::{
     instance, native, system,
 };
 #[cfg(debug_assertions)]
-use super::{WM_COUNT_DRAWINGS, WM_DRAW_WRONG, WM_LOSE_DEVICE, WM_USE_JAPANESE};
+use super::{WM_COUNT_DRAWINGS, WM_DRAW_WRONG, WM_LEAVE_THE_REST, WM_LOSE_DEVICE, WM_USE_JAPANESE};
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
@@ -449,6 +449,11 @@ impl Shell {
             }
             #[cfg(debug_assertions)]
             WM_COUNT_DRAWINGS => Some(LRESULT(self.drawings.get() as isize)),
+            #[cfg(debug_assertions)]
+            WM_LEAVE_THE_REST => {
+                self.leaves_the_rest.set(wparam.0 != 0);
+                DONE
+            }
             #[cfg(debug_assertions)]
             WM_USE_JAPANESE => Some(LRESULT(self.use_japanese().into())),
             #[cfg(debug_assertions)]
