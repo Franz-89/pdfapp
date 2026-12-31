@@ -98,8 +98,13 @@ fn is_button_down() -> bool {
 
 /// Whether the message in hand was made by Windows from a finger or a pen.
 fn is_of_finger() -> bool {
-    const SIGNATURE: u32 = 0xFF51_5700;
     // SAFETY: only reads.
     let extra = unsafe { GetMessageExtraInfo() };
-    extra.0 as u32 & 0xFFFF_FF00 == SIGNATURE
+    has_mark_of_finger(extra.0 as usize)
+}
+
+/// What Windows adds to a movement that it has made from a finger or a pen.
+pub(super) fn has_mark_of_finger(extra: usize) -> bool {
+    const SIGNATURE: u32 = 0xFF51_5700;
+    extra as u32 & 0xFFFF_FF00 == SIGNATURE
 }

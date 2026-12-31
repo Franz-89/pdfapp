@@ -12,6 +12,7 @@ use pdfapp_desk::editor::Tool;
 
 use super::Shell;
 use super::messages::client_point;
+use super::release::has_mark_of_finger;
 use crate::ui::Point;
 
 /// Where the mouse was at the last message, on the screen, and when.
@@ -21,9 +22,9 @@ pub struct Last {
     pub time: u32,
 }
 
-/// Those after the last message and before this one, from the oldest. Windows gives them from the newest,
-/// which is that of this message.
-fn between(history: &[Last], last: Last) -> Vec<POINT> {
+/// Those after the last message and before this one, which is at `now`, from the oldest. Windows gives
+/// them from the newest.
+fn between(history: &[Last], last: Last, now: POINT) -> Vec<POINT> {
     let is_new = |point: &&Last| {
         // The clock goes round, and stands still for some milliseconds.
         let later = point.time.wrapping_sub(last.time) as i32;
@@ -31,10 +32,13 @@ fn between(history: &[Last], last: Last) -> Vec<POINT> {
     };
     let mut new: Vec<POINT> = history
         .iter()
-        .skip(1)
         .take_while(is_new)
         .map(|point| point.at)
         .collect();
+    if new.first() == Some(&now) {
+        // It is told by the message itself.
+        new.remove(0);
+    }
     new.reverse();
     new
 }
@@ -86,6 +90,8 @@ impl Shell {
             unsafe { GetMouseMovePointsEx(size, &start, &mut history, GMMP_USE_DISPLAY_POINTS) };
         let history: Vec<Last> = history[..usize::try_from(count).unwrap_or(0).min(MOST)]
             .iter()
+            // A pen that is over the screen without touching it is in the same history.
+            .filter(|point| !has_mark_of_finger(point.dwExtraInfo))
             .map(|point| Last {
                 at: POINT {
                     x: i32::from(point.x as i16),
@@ -94,7 +100,7 @@ impl Shell {
                 time: point.time,
             })
             .collect();
-        let places = between(&history, last).into_iter().map(|mut at| {
+        let places = between(&history, last, now).into_iter().map(|mut at| {
             // SAFETY: a window of ours, and a point of the screen.
             let _ = unsafe { ScreenToClient(self.window(), &mut at) };
             self.logical(at)
@@ -115,7 +121,9 @@ mod tests {
     #[test]
     fn only_what_is_new_is_added_and_from_the_oldest() {
         let of = |history: &[Last], before: Last| -> Vec<i32> {
-            between(history, before).iter().map(|at| at.x).collect()
+            let now = POINT { x: 9, y: 0 };
+            let places = between(history, before, now);
+            places.iter().map(|at| at.x).collect()
         };
         let history = [
             last(9, 30),
@@ -127,8 +135,10 @@ mod tests {
         assert_eq!(of(&history, last(3, 10)), [5, 7]);
         // What came before the press, and what was told, is not drawn again.
         assert_eq!(of(&history, last(5, 20)), [7]);
-        assert_eq!(of(&history, last(9, 30)), [7]);
+        assert_eq!(of(&history, last(9, 30)), [0; 0]);
         assert_eq!(of(&history[..1], last(3, 10)), [0; 0]);
+        // Without that of the message, all of them are new.
+        assert_eq!(of(&history[1..], last(3, 10)), [5, 7]);
         assert_eq!(of(&[], last(3, 10)), [0; 0]);
         // The clock has gone round.
         let round = [last(9, 5), last(7, 2), last(5, u32::MAX - 3)];
