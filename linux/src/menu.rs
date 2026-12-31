@@ -198,10 +198,7 @@ pub fn open_with_the_keyboard<V: WithMenu + 'static>(view: &Rc<V>, menu: &gio::M
 
 pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
     let dialog = adw::ShortcutsDialog::new();
-    let groups = session.read(|desk| {
-        desk.editor()
-            .map(|_| desk.editor_shortcuts_of(&editor::OFFERED))
-    });
+    let groups = session.read(|desk| desk.editor().map(|_| desk.editor_shortcuts()));
     let is_editing = groups.is_some();
     for group in groups.unwrap_or_default() {
         let section = adw::ShortcutsSection::new(Some(&group.title));

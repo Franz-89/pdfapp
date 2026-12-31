@@ -179,9 +179,13 @@ fn follow_the_press(view: &Rc<EditorView>) {
         if let Some((x, y)) = drag.start_point() {
             let at = (x + across, y + down);
             view.hand.at.set(at);
-            let moved = pointer(&view, at.0, at.1, drag.current_event_state());
-            let mut all = places_before(&view, drag, moved);
-            all.push(moved);
+            let held = drag.current_event_state();
+            let mut all = places_before(&view.canvas, drag);
+            all.push(at);
+            let all: Vec<Pointer> = all
+                .into_iter()
+                .map(|(x, y)| pointer(&view, x, y, held))
+                .collect();
             view.edit(|editor| editor.moved_through(&all));
         }
     });
@@ -211,30 +215,23 @@ fn follow_the_press(view: &Rc<EditorView>) {
 }
 
 /// GTK gives one movement for each frame. Where the pointer was between that and the one before is in its history,
-/// in the places of the surface of the window: a line drawn quickly by hand needs them all.
-fn places_before(
-    view: &EditorView,
+/// in the places of the surface of the window: a line drawn quickly by hand needs them all. In the places of
+/// the widget.
+pub fn places_before(
+    widget: &impl IsA<gtk::Widget>,
     gesture: &impl IsA<gtk::EventController>,
-    now: Pointer,
-) -> Vec<Pointer> {
+) -> Vec<(f64, f64)> {
     let event = gesture.current_event();
-    let Some(event) = event.filter(|event| event.event_type() == gdk::EventType::MotionNotify)
-    else {
-        return Vec::new();
-    };
-    let Some(native) = view.canvas.native() else {
+    let event = event.filter(|event| event.event_type() == gdk::EventType::MotionNotify);
+    let (Some(event), Some(native)) = (event, widget.native()) else {
         return Vec::new();
     };
     let (left, top) = native.surface_transform();
     let place = |moment: gdk::TimeCoord| {
         let axes = moment.axes();
         let at = graphene::Point::new((axes[1] - left) as f32, (axes[2] - top) as f32);
-        let at = native.compute_point(&view.canvas, &at)?;
-        let at = view.canvas.to_editor(f64::from(at.x()), f64::from(at.y()));
-        Some(Pointer {
-            held: now.held,
-            ..Pointer::new(at.x, at.y)
-        })
+        let at = native.compute_point(widget, &at)?;
+        Some((f64::from(at.x()), f64::from(at.y())))
     };
     event.history().into_iter().filter_map(place).collect()
 }

@@ -157,6 +157,23 @@ impl Painter {
         snapshot.append_node(pile.into_node());
     }
 
+    /// The same for what is on no page, such as a signature.
+    pub fn paint_looks(
+        &self,
+        snapshot: &gtk::Snapshot,
+        below: &gsk::RenderNode,
+        looks: &[Arc<Look>],
+        to_window: Matrix,
+        with: With<'_>,
+    ) {
+        let mut pile = Pile::default();
+        pile.put(below.clone());
+        for look in looks {
+            self.put_look(&mut pile, look, Point::default(), to_window, with);
+        }
+        snapshot.append_node(pile.into_node());
+    }
+
     /// How GTK paints the window of the pages.
     pub fn paint_for(&self, renderer: Option<&gsk::Renderer>) {
         let is_cairo = renderer.is_some_and(|renderer| renderer.is::<gsk::CairoRenderer>());
@@ -213,10 +230,27 @@ impl Painter {
         gsk::ClipNode::new(pile.into_node(), &place).upcast()
     }
 
-    fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
+    fn put_look(&self, pile: &mut Pile, look: &Look, by: Point, to_window: Matrix, with: With<'_>) {
         let With {
             pixels, pictures, ..
         } = with;
+        let (drawn, whole, on_pixels) = drawn(look, by, to_window, pixels);
+        let parts = kept(&self.looks, drawn, || self.parts(look, on_pixels, pictures));
+        let from_pixels = (1.0 / pixels) as f32;
+        let to_window = gsk::Transform::new()
+            .scale(from_pixels, from_pixels)
+            .translate(&point(whole));
+        for part in parts.iter() {
+            let node = gsk::TransformNode::new(&part.node, Some(&to_window)).upcast();
+            match part.is_multiplied {
+                true => pile.multiply(node),
+                false => pile.put(node),
+            }
+        }
+    }
+
+    fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
+        let pixels = with.pixels;
         match mark {
             Mark::Piece(piece) => {
                 if let Some(node) = self.piece(piece, pixels) {
@@ -228,21 +262,7 @@ impl Painter {
                     pile.multiply(node);
                 }
             }
-            Mark::Object { look, by, .. } => {
-                let (drawn, whole, on_pixels) = drawn(look, *by, to_window, pixels);
-                let parts = kept(&self.looks, drawn, || self.parts(look, on_pixels, pictures));
-                let from_pixels = (1.0 / pixels) as f32;
-                let to_window = gsk::Transform::new()
-                    .scale(from_pixels, from_pixels)
-                    .translate(&point(whole));
-                for part in parts.iter() {
-                    let node = gsk::TransformNode::new(&part.node, Some(&to_window)).upcast();
-                    match part.is_multiplied {
-                        true => pile.multiply(node),
-                        false => pile.put(node),
-                    }
-                }
-            }
+            Mark::Object { look, by, .. } => self.put_look(pile, look, *by, to_window, with),
             Mark::SelectedText(quads) => {
                 let mut behind = with.accent;
                 behind.set_alpha(0.3);

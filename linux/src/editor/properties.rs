@@ -12,6 +12,7 @@ use gtk::{gdk, glib};
 use pdfapp_desk::editor::{Command, Control, Field, Item, Panel, Property as Which};
 
 use super::EditorView;
+use super::signing::Shown;
 use super::values::{Row, Value};
 use crate::destination::DestinationRow;
 use crate::field::rows;
@@ -30,6 +31,7 @@ pub struct PropertiesPage {
     values: RefCell<Vec<Value>>,
     /// What the values were made for: with the same, they are only filled again.
     made_for: RefCell<Vec<(Which, Vec<String>)>>,
+    signature: Shown,
     buttons: gtk::Box,
     shown: RefCell<Vec<(Command, gtk::Button)>>,
     advice: Notes,
@@ -52,7 +54,10 @@ impl PropertiesPage {
         let (notes, fields, buttons) = (column(8), column(18), column(8));
         let advice = Notes::new(&session);
         page.body.append(&notes);
+        let name = session.text("app.editor.tool.signature");
+        let signature = Shown::new(view.canvas.painter(), name);
         page.body.append(&fields);
+        page.body.append(&signature);
         page.body.append(&buttons);
         page.body.append(&advice.root);
         let destination = DestinationRow::new(&session);
@@ -84,6 +89,7 @@ impl PropertiesPage {
             fields,
             values: RefCell::default(),
             made_for: RefCell::default(),
+            signature,
             buttons,
             shown: RefCell::default(),
             advice,
@@ -111,6 +117,7 @@ impl PropertiesPage {
         }
         self.show_notes(&panel.notes);
         self.show_fields(&view, &panel);
+        self.show_the_signature(&panel);
         self.show_buttons(&view, &panel.buttons);
         self.advice.refresh();
         self.destination.refresh();
@@ -122,6 +129,20 @@ impl PropertiesPage {
         };
         self.needs.set_label(needs.as_deref().unwrap_or_default());
         self.needs.set_visible(needs.is_some());
+    }
+
+    /// Above the button that makes another.
+    fn show_the_signature(&self, panel: &Panel) {
+        let has_button = |item: &Item| item.command == Command::NewSignature;
+        let is_here = panel.buttons.iter().any(has_button);
+        let (look, picture) = self
+            .session
+            .read(|desk| {
+                let editor = desk.editor().filter(|_| is_here)?;
+                Some((editor.signature_look(), editor.signature_picture()))
+            })
+            .unwrap_or_default();
+        self.signature.show(look, picture);
     }
 
     fn show_notes(&self, notes: &[String]) {
@@ -220,6 +241,7 @@ impl PropertiesPage {
             }
             let button = |item: &Item| {
                 let button = wide_button(&item.label, false);
+                button.add_css_class("narrow");
                 if let Some(shortcut) = &item.shortcut {
                     button.set_tooltip_text(Some(&shortcut.words));
                 }

@@ -33,6 +33,7 @@ pub(crate) mod painting;
 mod pointer;
 pub mod properties;
 mod room;
+mod signing;
 mod strip;
 mod text_element;
 mod thumbs;
@@ -47,7 +48,7 @@ use adw::prelude::*;
 use gtk::accessible::Property;
 use gtk::glib;
 use pdfapp_core::texts;
-use pdfapp_desk::editor::{Answer, Command, Editor, Event, ObjectView, Tool};
+use pdfapp_desk::editor::{Answer, Command, Editor, Event, ObjectView};
 use pdfapp_desk::{Changes, FileId, Stage};
 use pdfapp_page::{ObjectId, PageKey, Point, Rect};
 
@@ -62,17 +63,6 @@ use foot::Foot;
 use room::Room;
 use strip::Strip;
 use thumbs::Thumbs;
-
-/// The tools that this window has everything for.
-pub const OFFERED: [Tool; 7] = [
-    Tool::Select,
-    Tool::Text,
-    Tool::Image,
-    Tool::Rectangle,
-    Tool::Ellipse,
-    Tool::Line,
-    Tool::Arrow,
-];
 
 /// How wide the small pictures are, with what is around them.
 pub const PICTURES_WIDTH: f64 = thumbs::ROOM;
@@ -100,6 +90,7 @@ pub struct EditorView {
     split: adw::OverlaySplitView,
     messages: adw::ToastOverlay,
     message: RefCell<Option<adw::Toast>>,
+    sheet: RefCell<Option<Rc<signing::SigningSheet>>>,
     /// The document on screen.
     file: Cell<Option<FileId>>,
     is_looking_around: Cell<bool>,
@@ -173,6 +164,7 @@ impl EditorView {
             split,
             messages,
             message: RefCell::default(),
+            sheet: RefCell::default(),
             file: Cell::default(),
             is_looking_around: Cell::default(),
             is_all_different: Cell::default(),
@@ -391,6 +383,7 @@ impl EditorView {
             if before.is_some() {
                 self.canvas.clear();
                 self.thumbs.clear();
+                self.leave_the_sheet();
                 self.look_around_later();
             }
             return;
@@ -452,8 +445,7 @@ impl EditorView {
                 .announce(&words, gtk::AccessibleAnnouncementPriority::Medium),
             Event::Tell(words) => self.show_message(&words),
             Event::ChooseImages => self.choose_images(),
-            // That tool is not offered yet.
-            Event::MakeSignature => {}
+            Event::MakeSignature => self.ask_to_sign(),
         }
     }
 
@@ -467,7 +459,7 @@ impl EditorView {
         if let Some(before) = self.message.replace(Some(message.clone())) {
             before.dismiss();
         }
-        self.messages.add_toast(message);
+        self.messages().add_toast(message);
     }
 
     /// Looks at all that is around the pages at the end of this turn, before the next frame.
