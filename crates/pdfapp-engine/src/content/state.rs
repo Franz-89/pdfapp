@@ -73,8 +73,12 @@ pub struct State {
     pub is_blended: bool,
     /// A drawing says how much each point is seen.
     pub is_masked: bool,
+    /// The operation that chose that drawing.
+    pub masked_by: Option<At>,
     /// Nothing outside this box is seen, on the page as it is written. What clips can be smaller.
     pub clip: Option<Rect>,
+    /// The last thing that clips, in [`PageContent::crops`](super::PageContent::crops).
+    pub crop: Option<u32>,
 }
 
 impl Default for State {
@@ -99,7 +103,9 @@ impl Default for State {
             stroke_alpha: 1.0,
             is_blended: false,
             is_masked: false,
+            masked_by: None,
             clip: None,
+            crop: None,
         }
     }
 }
@@ -124,13 +130,8 @@ impl State {
         self.text = self.line;
     }
 
-    /// Nothing outside the box around these points of the content is seen any more.
-    pub fn clip_to(&mut self, points: impl IntoIterator<Item = Point>) {
-        let points = points.into_iter().map(|point| self.to_page.apply(point));
-        // Without a path readers cut nothing.
-        let Some(new) = Rect::around(points) else {
-            return;
-        };
+    /// Nothing outside this box is seen any more.
+    pub fn clip_to(&mut self, new: Rect) {
         self.clip = Some(self.clip.map_or(new, |old| {
             let (left, top) = (new.left.max(old.left), new.top.max(old.top));
             let (right, bottom) = (new.right.min(old.right), new.bottom.min(old.bottom));

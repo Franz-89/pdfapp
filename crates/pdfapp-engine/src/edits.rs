@@ -27,13 +27,15 @@ pub use place::boxes_above;
 
 use crate::changes;
 use crate::document::{self, array, dict};
-use canvas::{Canvas, matrix};
-pub(crate) use canvas::{Resources, Shared, decimal, own};
+use canvas::Canvas;
+pub(crate) use canvas::{Resources, Shared, decimal, matrix, own};
 
 /// What came of writing the edits.
 pub struct Written {
     /// The pages where something that was there is another way, from 0.
     pub changed: Vec<u32>,
+    /// How many images that were deleted or replaced are still in the file.
+    pub staying: u32,
     /// Those to which something was added, from 0, and what a reader must find at their end: for [`check`].
     pub pages: Vec<(u32, Vec<Shown>)>,
     /// How many objects are under a form field or an annotation.
@@ -119,11 +121,12 @@ pub fn write(
         |pages: &mut dyn Iterator<Item = PageKey>| pages.collect::<BTreeSet<_>>().len() as u32;
     let to_change = count(&mut list.changes.iter().map(|change| change.piece.page));
     let total = to_change + by_page.len() as u32;
-    let changed = changes::apply(&mut shared, &list.changes, &mut |done| {
+    let applied = changes::apply(&mut shared, &list.changes, &mut |done| {
         progress(done, total)
     })?;
     let mut written = Written {
-        changed,
+        changed: applied.pages,
+        staying: applied.staying,
         pages: Vec::new(),
         covered: 0,
         off_page: 0,

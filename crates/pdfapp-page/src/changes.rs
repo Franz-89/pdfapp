@@ -131,7 +131,7 @@ pub enum Surprise {
     OnTop,
     /// A transparency or a blend makes its color another one.
     OtherColor,
-    /// The same image is used elsewhere too, and stays there.
+    /// The same image, or the same drawing with this text, is used elsewhere too, and stays there.
     StaysElsewhere,
 }
 

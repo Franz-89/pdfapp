@@ -1,15 +1,13 @@
 //! The lines and the images of a page as the apps know them.
 
 use pdfapp_page::{
-    Action, MAX_LINE_TEXT, PageKey, Picture, Piece, PieceId, PieceKind, Quad, Refusal, WhyNot,
+    Action, MAX_LINE_TEXT, PageKey, Piece, PieceId, PieceKind, Quad, Refusal, WhyNot,
 };
 
 use super::lines::Line;
 use super::obstacles::Obstacle;
-use super::{Color, Image, PageContent};
-
-/// An image that covers so much of its page is a scan, or a background.
-const WHOLE_PAGE: f64 = 0.9;
+use super::pictures::{self, Seen};
+use super::{Color, PageContent};
 
 pub struct Pieces {
     /// Those that a person can take. One that is not seen, or whose numbers make no sense, is left
@@ -28,19 +26,34 @@ pub enum Original {
 impl Pieces {
     pub fn of(page: &PageContent) -> Pieces {
         let lines = page.lines().into_iter();
-        let mut all: Vec<(u32, Original)> = lines
-            .map(|line| (line.painted, Original::Line(Box::new(line))))
+        let mut all: Vec<(u32, Original, Option<Seen>)> = lines
+            .map(|line| (line.painted, Original::Line(Box::new(line)), None))
             .collect();
-        let images = (0..).zip(&page.images);
-        all.extend(images.map(|(index, image)| (image.painted, Original::Images(vec![index]))));
+        all.extend(pictures::of(page).into_iter().map(|found| {
+            let painted = found
+                .images
+                .last()
+                .map(|&last| page.images[last as usize].painted);
+            let original = Original::Images(found.images);
+            (painted.unwrap_or_default(), original, found.seen)
+        }));
+        let mut images = page.images.iter();
+        let is_any_too_deep = images.any(|image| page.is_too_deep(image.state.crop));
         // Two lines can share an operator: they stay in the order in which they are read.
-        all.sort_by_key(|(painted, _)| *painted);
-        let originals: Vec<Original> = all.into_iter().map(|(_, original)| original).collect();
+        all.sort_by_key(|(painted, ..)| *painted);
         let key = PageKey(page.index);
-        let pieces = (0..).zip(&originals).filter_map(|(index, original)| {
-            let (quad, kind, refused) = match original {
-                Original::Line(line) => seen_line(page, line),
-                Original::Images(images) => seen_image(page, &page.images[images[0] as usize])?,
+        let mut pieces = Vec::new();
+        let mut originals = Vec::with_capacity(all.len());
+        for (index, (_, original, picture)) in (0..).zip(all) {
+            let seen = match &original {
+                Original::Line(line) => Some(seen_line(page, line)),
+                Original::Images(_) => {
+                    picture.map(|one| (one.quad, PieceKind::Picture(one.picture), one.refused))
+                }
+            };
+            originals.push(original);
+            let Some((quad, kind, refused)) = seen else {
+                continue;
             };
             let piece = Piece {
                 id: PieceId { page: key, index },
@@ -48,12 +61,14 @@ impl Pieces {
                 kind,
                 refused,
             };
-            piece.validate().is_ok().then_some(piece)
-        });
+            if piece.validate().is_ok() {
+                pieces.push(piece);
+            }
+        }
         Pieces {
             seen: pdfapp_page::Pieces {
-                pieces: pieces.collect(),
-                is_complete: page.is_complete,
+                pieces,
+                is_complete: page.is_complete && !is_any_too_deep,
             },
             originals,
         }
@@ -111,24 +126,6 @@ fn why(obstacle: Obstacle) -> WhyNot {
     }
 }
 
-/// `None` for one that is not seen.
-fn seen_image(page: &PageContent, image: &Image) -> Option<(Quad, PieceKind, Vec<Refusal>)> {
-    let seen = image.seen(page).filter(|_| !image.is_hidden)?;
-    let whole = image.quad(page.to_view);
-    let kind = PieceKind::Picture(Picture {
-        pixels: image.pixels,
-        whole,
-        is_page: image.share_of_page(page) >= WHOLE_PAGE,
-        is_shaped: false,
-    });
-    let quad = if image.is_slanted() {
-        whole
-    } else {
-        seen.into()
-    };
-    Some((quad, kind, Vec::new()))
-}
-
 /// A color as a screen shows it.
 pub fn seen_color(color: Color) -> pdfapp_page::Color {
     let byte = |part: f64| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -173,15 +170,4 @@ fn printed([cyan, magenta, yellow, black]: [f64; 4]) -> [f64; 3] {
         }
     }
     seen
-}
-
-impl Image {
-    /// Not along the sides of the page.
-    fn is_slanted(&self) -> bool {
-        let m = self.to_page;
-        let small = 1e-6 * (m.a.abs() + m.b.abs() + m.c.abs() + m.d.abs());
-        let is_level = m.b.abs() <= small && m.c.abs() <= small;
-        let is_upright = m.a.abs() <= small && m.d.abs() <= small;
-        !is_level && !is_upright
-    }
 }

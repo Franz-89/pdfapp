@@ -11,11 +11,13 @@ use pdfapp_core::PdfError;
 use pdfapp_page::{Color, FontId, Fonts, LineChange, Matrix, Point, Rect, Source, Surprise, To};
 
 use super::letters::{self, LineLetters};
+use super::out::Untold;
+use super::picture::is_only_about;
 use super::show::{self, ShowChange};
 use super::{Out, ink, marks};
 use crate::content::font::Code;
 use crate::content::lines::Line;
-use crate::content::{PageContent, Show};
+use crate::content::{At, PageContent, Show};
 use crate::edits::{missing_characters, place};
 
 /// A letter nearer than this to where it was has not moved, in points.
@@ -62,9 +64,7 @@ pub fn change(
             To::Picture(_) => return Err(super::refused(*index, "a line is not an image")),
         }
     }
-    for mark in &plan.marks {
-        marks::forget_text(page, *mark, out);
-    }
+    plan.forget_words(page, out);
     for (index, change) in &plan.shows {
         show::write(page, &page.shows[*index as usize], change, out)?;
     }
@@ -82,6 +82,8 @@ struct Plan {
     shows: BTreeMap<u32, ShowChange>,
     /// The marks around letters that do not say any more what they said.
     marks: BTreeSet<u32>,
+    /// Those letters.
+    unsaid: HashSet<u32>,
     /// The lines drawn over all the rest, where nothing cuts them: each letter with the show whose
     /// state it has.
     lifted: Vec<Vec<(u32, Added)>>,
@@ -95,10 +97,40 @@ impl Plan {
 
     /// The marks around a letter say something that is not true any more.
     fn unsay(&mut self, page: &PageContent, letter: u32) {
+        self.unsaid.insert(letter);
         let mut mark = page.show(&page.letters[letter as usize]).mark;
         // Those around one that is known are known.
         while let Some(index) = mark.filter(|&index| self.marks.insert(index)) {
             mark = page.marks[index as usize].parent;
+        }
+    }
+
+    /// Takes away the words of the marks, and asks for those of the accessibility tags.
+    fn forget_words(&self, page: &PageContent, out: &mut Out) {
+        if self.marks.is_empty() {
+            return;
+        }
+        // Where nothing is shown but those letters.
+        let is_blank = |letter: u32| {
+            let says = page.letters[letter as usize].characters.as_deref();
+            says.is_some_and(|text| text.chars().all(char::is_whitespace))
+        };
+        let shows = page.shows.iter().filter(|show| {
+            let mut letters = show.letters.clone();
+            letters.all(|letter| self.unsaid.contains(&letter) || is_blank(letter))
+        });
+        let places: HashSet<At> = shows.map(|show| show.at).collect();
+        for &mark in &self.marks {
+            let at = page.marks[mark as usize].at;
+            let is_all = page.is_complete && is_only_about(page, at, &places);
+            marks::forget_text(page, mark, is_all, out);
+            let number = marks::number_of(page, mark);
+            out.untold.extend(number.map(|mark| Untold {
+                run: at.run,
+                mark,
+                is_all,
+                is_text: true,
+            }));
         }
     }
 

@@ -54,6 +54,7 @@ impl Tool for Edit {
             (written.covered, Notice::ObjectsCovered as fn(u32) -> Notice),
             (written.off_page, Notice::ObjectsOffPage),
             (written.cut_texts, Notice::TextsCut),
+            (written.staying, Notice::PicturesStay),
         ] {
             if count > 0 {
                 cx.notice(notice(count));

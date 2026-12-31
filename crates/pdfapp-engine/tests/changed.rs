@@ -19,8 +19,11 @@ fn document() -> Vec<u8> {
     let mut raw = RawPdf::new();
     let tree = raw.reserve();
     let hidden = raw.add("<< /Type /OCG /Name (Hidden) >>");
-    let gray = "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray";
-    let image = raw.add_stream(&format!("/Type /XObject /Subtype /Image {gray}"), b"\x50");
+    let gray = "/Width 32 /Height 32 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let image = raw.add_stream(
+        &format!("/Type /XObject /Subtype /Image {gray}"),
+        &[*b"PZPd"; 256].concat(),
+    );
     let inner = "BT /F1 9 Tf 5 5 Td (In a form) Tj ET 0 0 1 rg 0 0 60 2 re f";
     let form = raw.add_stream("/Subtype /Form /BBox [0 0 80 20]", inner.as_bytes());
     let mut pages = Vec::new();

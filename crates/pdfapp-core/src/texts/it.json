@@ -147,6 +147,7 @@
   "notice.objects-off-page": "Oggetti che non è possibile vedere perché si trovano fuori dalla pagina: {0}.",
   "notice.added-uncertain": "Controlla il nuovo file: ciò che hai aggiunto potrebbe non essere esattamente al suo posto. Pagine da controllare: {0}.",
   "notice.texts-cut": "Testi che escono dalla pagina e di cui quindi non è possibile vedere una parte: {0}.",
+  "notice.pictures-stay": "Immagini eliminate o sostituite che sono ancora presenti nel file, anche se non sono visibili, perché altri elementi del file le usano o potrebbero usarle: {0}.",
   "notice.tags-lost": "I tag di accessibilità sono stati persi.",
   "notice.xfa-removed": "La versione del modulo per Adobe Acrobat (XFA) non è nel nuovo file. I campi del modulo normali sono presenti.",
   "notice.password-removed": "Il nuovo file non ha una password.",
