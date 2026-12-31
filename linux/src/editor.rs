@@ -41,6 +41,7 @@ mod values;
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -48,7 +49,7 @@ use gtk::glib;
 use pdfapp_core::texts;
 use pdfapp_desk::editor::{Answer, Command, Editor, Event, ObjectView, Tool};
 use pdfapp_desk::{Changes, FileId, Stage};
-use pdfapp_page::{PageKey, Point};
+use pdfapp_page::{ObjectId, PageKey, Point, Rect};
 
 pub use menus::{Menu, accelerators};
 
@@ -76,6 +77,9 @@ pub const OFFERED: [Tool; 7] = [
 /// How wide the small pictures are, with what is around them.
 pub const PICTURES_WIDTH: f64 = thumbs::ROOM;
 
+/// How long nothing is written before what is around the pages follows the text.
+const PAUSE: Duration = Duration::from_millis(500);
+
 /// How long a passing message stays, in seconds.
 const TOLD_FOR: u32 = 6;
 
@@ -99,6 +103,12 @@ pub struct EditorView {
     /// The document on screen.
     file: Cell<Option<FileId>>,
     is_looking_around: Cell<bool>,
+    /// More than the letters of a text is different since the last look around.
+    is_all_different: Cell<bool>,
+    /// The look at all the rest, for when the person stops writing.
+    pause: RefCell<Option<glib::SourceId>>,
+    /// How far the pages were scrolled at the last look, and the zoom.
+    looked_from: Cell<(Point, f64)>,
     /// What to do again when something around the pages may be different.
     on_change: RefCell<Vec<Box<dyn Fn()>>>,
     on_leaving: RefCell<Vec<Box<dyn Fn()>>>,
@@ -165,6 +175,9 @@ impl EditorView {
             message: RefCell::default(),
             file: Cell::default(),
             is_looking_around: Cell::default(),
+            is_all_different: Cell::default(),
+            pause: RefCell::default(),
+            looked_from: Cell::default(),
             on_change: RefCell::default(),
             on_leaving: RefCell::default(),
         });
@@ -244,6 +257,17 @@ impl EditorView {
 
     /// Does something with the document, if there is one.
     pub(crate) fn edit<T: Default>(&self, work: impl FnOnce(&mut Editor) -> T) -> T {
+        self.is_all_different.set(true);
+        self.do_in_editor(work)
+    }
+
+    /// The same for the letters of the text that is being written: they come one after the other, and what is
+    /// around the pages can wait for a pause.
+    pub(crate) fn write<T: Default>(&self, work: impl FnOnce(&mut Editor) -> T) -> T {
+        self.do_in_editor(work)
+    }
+
+    fn do_in_editor<T: Default>(&self, work: impl FnOnce(&mut Editor) -> T) -> T {
         let done = self.session.run(|desk| desk.edit(work));
         if let Some(view) = self.this.upgrade() {
             view.look_after_the_input();
@@ -316,7 +340,9 @@ impl EditorView {
         if !self.has_keyboard() && !self.canvas.grab_focus() {
             return false;
         }
-        self.follow_the_selection();
+        // The element is there a moment longer than the text is written.
+        let written = self.canvas.written().filter(|_| self.is_writing());
+        self.follow_the_selection(written);
         true
     }
 
@@ -332,16 +358,13 @@ impl EditorView {
     }
 
     /// While the pages have the keyboard, it is on the element of what is selected: a screen reader says it.
-    fn follow_the_selection(&self) {
+    fn follow_the_selection(&self, written: Option<ObjectId>) {
         if !self.has_keyboard() {
             return;
         }
-        let selected = self.session.read(|desk| {
-            let editor = desk.editor()?;
-            let mut objects = editor.objects().into_iter();
-            let written = objects.find(|object| object.is_writing);
-            let written = written.map(|object| object.id);
-            written.or_else(|| editor.selected().first().copied())
+        let selected = written.or_else(|| {
+            self.session
+                .read(|desk| desk.editor()?.selected().first().copied())
         });
         let element = selected.and_then(|id| self.canvas.element_of(id));
         match element.as_ref().map(elements::Element::widget) {
@@ -377,8 +400,11 @@ impl EditorView {
             // Its size did not change, but this document has not heard it.
             self.tell_the_size();
         }
+        if is_new || changes != Changes::EDITOR {
+            self.is_all_different.set(true);
+        }
         if changes.contains(Changes::EDITOR) || is_new {
-            let events = self.edit(Editor::take_events);
+            let events = self.do_in_editor(Editor::take_events);
             self.look_after_the_input();
             self.show_the_frame();
             events.into_iter().for_each(|event| self.tell(event));
@@ -466,18 +492,56 @@ impl EditorView {
         }
         if self.is_open() {
             self.bar.refresh(&self.session);
-            self.foot.refresh(&self.session);
-            self.thumbs.refresh();
-            self.show_the_elements();
-            self.show_the_fallen();
-            self.show_the_warning();
-            self.follow_the_selection();
+            let view = |desk: &pdfapp_desk::Desk| {
+                let editor = desk.editor()?;
+                let from = (editor.view().scroll(), editor.view().zoom());
+                Some((editor.is_writing(), from))
+            };
+            let (is_writing, from) = self.session.read(view).unwrap_or_default();
+            let has_moved = self.looked_from.replace(from) != from;
+            if self.is_all_different.take() || has_moved || !is_writing {
+                self.look_at_all();
+            } else {
+                self.canvas.tell_what_is_written();
+                self.look_at_all_after_a_pause();
+            }
         }
         self.on_change.borrow().iter().for_each(|run| run());
     }
 
+    fn look_at_all(self: &Rc<Self>) {
+        if let Some(pause) = self.pause.take() {
+            pause.remove();
+        }
+        self.foot.refresh(&self.session);
+        self.thumbs.refresh();
+        let objects = self.session.read(|desk| desk.editor().map(Editor::objects));
+        let objects = objects.unwrap_or_default();
+        let written = objects.iter().find(|object| object.is_writing);
+        let written = written.map(|object| (object.id, object.place));
+        self.show_the_elements(objects);
+        self.show_the_fallen();
+        self.show_the_warning(written.map(|(_, place)| place));
+        self.follow_the_selection(written.map(|(id, _)| id));
+    }
+
+    /// The text can be very long, and all that was added is looked at again.
+    fn look_at_all_after_a_pause(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        let pause = glib::timeout_add_local_once(PAUSE, move || {
+            if let Some(view) = this.upgrade() {
+                view.pause.take();
+                view.is_all_different.set(true);
+                view.look_around();
+            }
+        });
+        if let Some(before) = self.pause.replace(Some(pause)) {
+            before.remove();
+        }
+    }
+
     /// The pages in sight and those with something on them.
-    fn show_the_elements(&self) {
+    fn show_the_elements(&self, objects: Vec<ObjectView>) {
         let lang = self.session.lang;
         let pages = self.session.read(|desk| {
             let Some(editor) = desk.editor() else {
@@ -496,7 +560,7 @@ impl EditorView {
                 objects,
             };
             let mut pages: Vec<PageView> = Vec::new();
-            for object in editor.objects() {
+            for object in objects {
                 match pages.last_mut().filter(|last| last.page == object.page) {
                     Some(last) => last.objects.push(object),
                     None => pages.push(page(object.page, vec![object])),
@@ -520,16 +584,11 @@ impl EditorView {
     }
 
     /// It is among the notes of the panel too, but who writes looks at the text.
-    fn show_the_warning(&self) {
-        let warning = self.session.read(|desk| {
-            let editor = desk.editor().filter(|editor| editor.is_writing())?;
-            let words = editor.warning()?.to_owned();
-            let object = editor.objects().into_iter().find(|one| one.is_writing)?;
-            Some((words, object.place))
-        });
-        let warning = warning.as_ref();
-        self.canvas
-            .set_warning(warning.map(|(words, place)| (words.as_str(), *place)));
+    fn show_the_warning(&self, written: Option<Rect>) {
+        let words = self
+            .session
+            .read(|desk| Some(desk.editor()?.warning()?.to_owned()));
+        self.canvas.set_warning(words.as_deref().zip(written));
     }
 
     /// What is written on the pages that cannot be drawn.

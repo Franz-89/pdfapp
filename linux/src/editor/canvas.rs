@@ -16,6 +16,7 @@ use pdfapp_page::{Color, ImageRef, ObjectId, PageKey, Point, Rect};
 
 use super::elements::{Element, PageElement};
 use super::painting::{Ink, Painter, With, solid};
+use super::text_element::TextElement;
 use crate::session::Session;
 
 /// The 96ths of an inch in a point.
@@ -163,6 +164,23 @@ impl Canvas {
     pub fn element_of(&self, id: ObjectId) -> Option<Element> {
         let pages = self.imp().pages.borrow();
         pages.iter().find_map(|page| page.element_of(id))
+    }
+
+    /// The letters of the text being written are different, and the rest is not.
+    pub fn tell_what_is_written(&self) {
+        if let Some(text) = self.text() {
+            text.tell_what_changed();
+        }
+    }
+
+    /// The text that is being written.
+    pub fn written(&self) -> Option<ObjectId> {
+        self.text().map(|text| text.id())
+    }
+
+    fn text(&self) -> Option<TextElement> {
+        let pages = self.imp().pages.borrow();
+        pages.iter().find_map(PageElement::text)
     }
 
     /// A line to read under the text being written, which is there.
@@ -565,8 +583,11 @@ mod imp {
 
         fn realize(&self) {
             self.parent_realize();
+            let native = self.obj().native();
+            let renderer = native.as_ref().and_then(|native| native.renderer());
+            self.painter.paint_for(renderer.as_ref());
             // The window has gone to another screen.
-            let surface = self.obj().native().and_then(|native| native.surface());
+            let surface = native.and_then(|native| native.surface());
             if let Some(surface) = surface {
                 let this = self.obj().downgrade();
                 surface.connect_scale_notify(move |_| {

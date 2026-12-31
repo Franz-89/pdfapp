@@ -48,30 +48,29 @@ impl TextElement {
     }
 
     /// Only the part that is different, or a screen reader would say everything again at each letter.
-    fn tell_what_changed(&self) {
+    pub fn tell_what_changed(&self) {
         let imp = self.imp();
-        let Some((now, caret, selection)) = imp.with(|typing| {
-            Some((
-                typing.text().to_owned(),
-                typing.head().index,
-                typing.selection(),
-            ))
-        }) else {
+        let change = |typing: &Typing| {
+            let before = imp.text.borrow();
+            let (removed, added) = difference(&before, typing.text());
+            let letters = typing.text()[added].to_owned();
+            Some((removed, letters, typing.head().index, typing.selection()))
+        };
+        let Some((removed, letters, caret, selection)) = imp.with(change) else {
             return;
         };
-        let before = imp.text.borrow().clone();
-        if before != now {
-            let (removed, added) = difference(&before, &now);
-            // Whoever is told that something goes away asks what it was: it is still there until then.
-            if !removed.is_empty() {
-                let what = gtk::AccessibleTextContentChange::Remove;
-                self.update_contents(what, removed.start as u32, removed.end as u32);
-            }
-            imp.text.replace(now);
-            if !added.is_empty() {
-                let what = gtk::AccessibleTextContentChange::Insert;
-                self.update_contents(what, added.start as u32, added.end as u32);
-            }
+        let start = in_characters(&imp.text.borrow(), removed.start) as u32;
+        // Whoever is told that something goes away asks what it was: it is still there until then.
+        if !removed.is_empty() {
+            let count = imp.text.borrow()[removed.clone()].chars().count() as u32;
+            let what = gtk::AccessibleTextContentChange::Remove;
+            self.update_contents(what, start, start + count);
+        }
+        imp.text.borrow_mut().replace_range(removed, &letters);
+        if !letters.is_empty() {
+            let count = letters.chars().count() as u32;
+            let what = gtk::AccessibleTextContentChange::Insert;
+            self.update_contents(what, start, start + count);
         }
         if imp.caret.replace(caret) != caret {
             self.update_caret_position();
@@ -83,13 +82,16 @@ impl TextElement {
     }
 }
 
-/// What to take away from a text and then what to add, in characters, to make another of it.
+/// What to take away from a text and then what to add, in bytes, to make another of it.
 fn difference(before: &str, now: &str) -> (Range<usize>, Range<usize>) {
-    let (long, short): (Vec<char>, Vec<char>) = (before.chars().collect(), now.chars().collect());
-    let start = long.iter().zip(&short).take_while(|(a, b)| a == b).count();
+    let (long, short) = (before.as_bytes(), now.as_bytes());
+    let same = long.iter().zip(short).take_while(|(a, b)| a == b).count();
+    // Two characters can begin alike, and end alike.
+    let start = before.floor_char_boundary(same);
     let ends = long[start..].iter().rev().zip(short[start..].iter().rev());
-    let end = ends.take_while(|(a, b)| a == b).count();
-    (start..long.len() - end, start..short.len() - end)
+    let same = ends.take_while(|(a, b)| a == b).count();
+    let end = before.ceil_char_boundary(long.len() - same);
+    (start..end, start..short.len() - (long.len() - end))
 }
 
 mod imp {
@@ -139,8 +141,8 @@ mod imp {
         fn select(&self, anchor: usize, head: usize) -> bool {
             let session = self.session.get().and_then(Weak::upgrade);
             let Some(session) = session else { return false };
-            let text = self.text.borrow().clone();
-            let (anchor, head) = (in_bytes(&text, anchor), in_bytes(&text, head));
+            let place = |characters| in_bytes(&self.text.borrow(), characters);
+            let (anchor, head) = (place(anchor), place(head));
             let done = session.run(|desk| desk.edit(|editor| editor.select_text(anchor, head)));
             done.is_some()
         }
@@ -163,7 +165,7 @@ mod imp {
         }
 
         fn contents_at(&self, offset: u32, by: By) -> Option<(u32, u32, glib::Bytes)> {
-            let text = self.text.borrow().clone();
+            let text = self.text.borrow();
             let at = in_bytes(&text, offset as usize);
             let range = self.with(|typing| {
                 Some(match by {
@@ -206,7 +208,7 @@ mod imp {
         }
 
         fn extents(&self, start: u32, end: u32) -> Option<graphene::Rect> {
-            let text = self.text.borrow().clone();
+            let text = self.text.borrow();
             let range = in_bytes(&text, start as usize)..in_bytes(&text, end as usize);
             let session = self.session.get()?.upgrade()?;
             let quads = session.read(|desk| Some(desk.editor()?.text_quads(range)))?;
@@ -239,9 +241,12 @@ mod tests {
 
     #[test]
     fn only_what_changed_is_told() {
-        assert_eq!(difference("ciao", "ciaòo"), (3..3, 3..4));
+        assert_eq!(difference("ciao", "ciaòo"), (3..3, 3..5));
         assert_eq!(difference("aaa", "aa"), (2..3, 2..2));
         assert_eq!(difference("Mario Rossi", "Mario Bianchi"), (6..10, 6..12));
-        assert_eq!(difference("", "è"), (0..0, 0..1));
+        // They begin with the same byte, and then end with the same one.
+        assert_eq!(difference("xèy", "xéy"), (1..3, 1..3));
+        assert_eq!(difference("à", "aĠ"), (0..2, 0..3));
+        assert_eq!(difference("", "è"), (0..0, 0..2));
     }
 }

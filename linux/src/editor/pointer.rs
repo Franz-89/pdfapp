@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, glib, graphene};
 use pdfapp_desk::editor::{Cursor, Editor, Modifiers, Pointer};
 use pdfapp_page::Point;
 
@@ -25,6 +25,8 @@ pub struct Hand {
     /// Where the pointer was seen last, in the widget.
     at: Cell<(f64, f64)>,
     is_pressed: Cell<bool>,
+    /// By a finger, and not by a pen or a mouse: what one began is not for the other.
+    is_finger: Cell<bool>,
     fingers: Cell<usize>,
     /// There were two fingers, and some are still there: they no longer draw.
     was_two: Cell<bool>,
@@ -108,7 +110,10 @@ fn count_the_fingers(view: &Rc<EditorView>) {
                 hand.fingers.set(hand.fingers.get() + 1);
                 if hand.fingers.get() == 2 {
                     hand.was_two.set(true);
-                    give_up(&view);
+                    // A hand leaning on the screen takes nothing from the pen that it holds.
+                    if hand.is_finger.get() {
+                        give_up(&view);
+                    }
                 }
             }
             gdk::EventType::TouchEnd | gdk::EventType::TouchCancel => {
@@ -142,20 +147,23 @@ fn follow_the_press(view: &Rc<EditorView>) {
         .build();
     let this = Rc::downgrade(view);
     click.connect_pressed(move |click, clicks, x, y| {
-        let Some(view) = this.upgrade().filter(|view| !view.hand.was_two.get()) else {
+        let is_finger = is_finger(click);
+        let is_free = |view: &Rc<EditorView>| !(is_finger && view.hand.was_two.get());
+        let Some(view) = this.upgrade().filter(is_free) else {
             return;
         };
         stop_scrolling(&view);
         view.confirm_typed();
         view.take_the_keyboard();
         view.hand.at.set((x, y));
-        if clicks == 2 && is_finger(click) {
+        if clicks == 2 && is_finger {
             let at = view.canvas.to_editor(x, y);
             if view.edit(|editor| editor.double_tap(at)) {
                 return;
             }
         }
         view.hand.is_pressed.set(true);
+        view.hand.is_finger.set(is_finger);
         let pressed = Pointer {
             clicks: clicks.max(1) as u32,
             ..pointer(&view, x, y, click.current_event_state())
@@ -172,7 +180,9 @@ fn follow_the_press(view: &Rc<EditorView>) {
             let at = (x + across, y + down);
             view.hand.at.set(at);
             let moved = pointer(&view, at.0, at.1, drag.current_event_state());
-            view.edit(|editor| editor.moved(moved));
+            let mut all = places_before(&view, drag, moved);
+            all.push(moved);
+            view.edit(|editor| editor.moved_through(&all));
         }
     });
     let this = Rc::downgrade(view);
@@ -198,6 +208,35 @@ fn follow_the_press(view: &Rc<EditorView>) {
     view.canvas.add_controller(click.clone());
     view.canvas.add_controller(drag.clone());
     drag.group_with(&click);
+}
+
+/// GTK gives one movement for each frame. Where the pointer was between that and the one before is in its history,
+/// in the places of the surface of the window: a line drawn quickly by hand needs them all.
+fn places_before(
+    view: &EditorView,
+    gesture: &impl IsA<gtk::EventController>,
+    now: Pointer,
+) -> Vec<Pointer> {
+    let event = gesture.current_event();
+    let Some(event) = event.filter(|event| event.event_type() == gdk::EventType::MotionNotify)
+    else {
+        return Vec::new();
+    };
+    let Some(native) = view.canvas.native() else {
+        return Vec::new();
+    };
+    let (left, top) = native.surface_transform();
+    let place = |moment: gdk::TimeCoord| {
+        let axes = moment.axes();
+        let at = graphene::Point::new((axes[1] - left) as f32, (axes[2] - top) as f32);
+        let at = native.compute_point(&view.canvas, &at)?;
+        let at = view.canvas.to_editor(f64::from(at.x()), f64::from(at.y()));
+        Some(Pointer {
+            held: now.held,
+            ..Pointer::new(at.x, at.y)
+        })
+    };
+    event.history().into_iter().filter_map(place).collect()
 }
 
 fn is_finger(gesture: &impl IsA<gtk::EventController>) -> bool {
@@ -361,7 +400,9 @@ fn follow_two_fingers(view: &Rc<EditorView>) {
         before.set((1.0, pinch.bounding_box_center()));
         if let Some(view) = this.upgrade() {
             stop_scrolling(&view);
-            give_up(&view);
+            if view.hand.is_finger.get() {
+                give_up(&view);
+            }
         }
     });
     let this = Rc::downgrade(view);
@@ -370,6 +411,10 @@ fn follow_two_fingers(view: &Rc<EditorView>) {
             return;
         };
         let (scale_before, center_before) = last.replace((scale, Some(center)));
+        // The pages do not move under a pen.
+        if view.hand.is_pressed.get() {
+            return;
+        }
         let at = view.canvas.to_editor(center.0, center.1);
         let moved = center_before.map_or((0.0, 0.0), |before| {
             (before.0 - center.0, before.1 - center.1)

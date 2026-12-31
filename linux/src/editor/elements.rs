@@ -86,6 +86,15 @@ impl PageElement {
         objects.iter().find(|object| object.id() == id).cloned()
     }
 
+    /// The text that is being written, when it is on this page.
+    pub fn text(&self) -> Option<TextElement> {
+        let objects = self.imp().objects.borrow();
+        objects.iter().find_map(|object| match object {
+            Element::Text(text) => Some(text.clone()),
+            Element::Object(_) => None,
+        })
+    }
+
     pub fn show(
         &self,
         view: PageView,

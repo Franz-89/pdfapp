@@ -11,15 +11,19 @@
 //! The nodes of an object are in pixels of the screen, and not in points of the page with a scale around
 //! them: with a graphics card GTK draws a path in a picture that has a whole number of the units of the path,
 //! and stretches it, so the far end of an arrow would be almost a pixel out of place.
+//!
+//! Without a graphics card GTK goes through the whole path of every node at each frame, also of those out of
+//! the part that is painted: a page of letters would take 60 ms at each letter, and at each blink of the caret.
+//! There a shape is a drawing of cairo, which skips by itself what is not touched. The pixels are the same.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gtk::{gdk, graphene, gsk, prelude::*};
+use gtk::{cairo, gdk, graphene, gsk, prelude::*};
 use pdfapp_desk::editor::{Frame, Look, Mark, Over, PageFrame, Picture, Piece, fonts};
 use pdfapp_page::{
     Blend, Cap, Color, Draw, Handle, ImageRef, Join, Matrix, PageKey, Paint, Path, Point, Quad,
@@ -85,6 +89,8 @@ pub struct Painter {
     looks: RefCell<HashMap<Drawn, Kept<Rc<[Part]>>>>,
     /// The pages as they were painted last: the same page is the same node.
     pages: RefCell<HashMap<PageKey, (PageFrame, gsk::RenderNode)>>,
+    /// GTK paints without a graphics card.
+    is_cairo: Cell<bool>,
 }
 
 fn kept<K: Eq + Hash, T: Clone>(
@@ -149,6 +155,14 @@ impl Painter {
             self.put(&mut pile, mark, to_window, with);
         }
         snapshot.append_node(pile.into_node());
+    }
+
+    /// How GTK paints the window of the pages.
+    pub fn paint_for(&self, renderer: Option<&gsk::Renderer>) {
+        let is_cairo = renderer.is_some_and(|renderer| renderer.is::<gsk::CairoRenderer>());
+        if self.is_cairo.replace(is_cairo) != is_cairo {
+            self.forget_all();
+        }
     }
 
     /// The document has been closed.
@@ -343,12 +357,22 @@ impl Painter {
         snapshot.to_node()
     }
 
+    fn fill(&self, snapshot: &gtk::Snapshot, path: &gsk::Path, color: &gdk::RGBA) {
+        match path.bounds().filter(|_| self.is_cairo.get()) {
+            Some(place) => {
+                let context = drawing(snapshot, &place, color);
+                path.to_cairo(&context);
+                let _ = context.fill();
+            }
+            None => snapshot.append_fill(path, gsk::FillRule::Winding, color),
+        }
+    }
+
     /// `to` goes from points of the page to pixels: it moves and makes larger, and does not turn.
     fn append(&self, snapshot: &gtk::Snapshot, draw: &Draw, to: Matrix, pictures: Pictures<'_>) {
         match draw {
             Draw::Fill { path, paint } => {
-                let path = path_of([(path, to)]);
-                snapshot.append_fill(&path, gsk::FillRule::Winding, &color_of(paint));
+                self.fill(snapshot, &path_of([(path, to)]), &color_of(paint));
             }
             Draw::Stroke {
                 path,
@@ -369,7 +393,17 @@ impl Painter {
                 // That of a PDF.
                 stroke.set_miter_limit(10.0);
                 let path = path_of([(path, to)]);
-                snapshot.append_stroke(&path, &stroke, &color_of(paint));
+                let color = color_of(paint);
+                match path.stroke_bounds(&stroke).filter(|_| self.is_cairo.get()) {
+                    Some(place) => {
+                        let context = drawing(snapshot, &place, &color);
+                        path.to_cairo(&context);
+                        stroke.to_cairo(&context);
+                        // It can only fail when there is no memory left.
+                        let _ = context.stroke();
+                    }
+                    None => snapshot.append_stroke(&path, &stroke, &color),
+                }
             }
             Draw::Glyphs {
                 font,
@@ -383,8 +417,7 @@ impl Painter {
                     let to_page = glyph_to_page(*to_page, *size, glyph);
                     (fonts().outline(*font, glyph.glyph), then(to_page, to))
                 });
-                let path = path_of(outlines);
-                snapshot.append_fill(&path, gsk::FillRule::Winding, &color_of(paint));
+                self.fill(snapshot, &path_of(outlines), &color_of(paint));
             }
             Draw::Image {
                 image,
@@ -626,6 +659,20 @@ fn filled(path: &gsk::Path, color: &gdk::RGBA) -> gsk::RenderNode {
     let inside = path.bounds().unwrap_or_else(graphene::Rect::zero);
     let color = gsk::ColorNode::new(color, &inside);
     gsk::FillNode::new(&color, path, gsk::FillRule::Winding).upcast()
+}
+
+/// Where to draw something with cairo, on whole pixels: what is out of them is cut.
+fn drawing(snapshot: &gtk::Snapshot, place: &graphene::Rect, color: &gdk::RGBA) -> cairo::Context {
+    let place = place.inset_r(-1.0, -1.0).round_extents();
+    let context = snapshot.append_cairo(&place);
+    let part = |of: f32| f64::from(of);
+    context.set_source_rgba(
+        part(color.red()),
+        part(color.green()),
+        part(color.blue()),
+        part(color.alpha()),
+    );
+    context
 }
 
 fn straight(from: Point, to: Point) -> gsk::Path {

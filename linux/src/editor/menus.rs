@@ -111,6 +111,7 @@ pub fn accelerator(shortcut: &Shortcut) -> Option<String> {
         Key::Character('-') => gdk::Key::minus,
         // The letters and the digits are called as they are written.
         Key::Character(character) => gdk::Key::from_name(character.to_string())?,
+        Key::Digit(digit) => gdk::Key::from_name(digit.to_string())?,
     };
     let mut held = gdk::ModifierType::empty();
     held.set(gdk::ModifierType::SHIFT_MASK, shortcut.held.shift);
@@ -152,6 +153,8 @@ pub fn accelerators(written: &str, lang: Lang) -> Option<String> {
     if let Some((_, key)) = named.iter().find(|(word, _)| *word == key) {
         return Some(format!("{held}{key}"));
     }
+    // Only the arrows are written together: a word that is not here is no key.
+    let is_one = key.chars().count() == 1;
     let one = |sign: char| {
         let key = match sign {
             '←' => "Left".to_owned(),
@@ -161,7 +164,7 @@ pub fn accelerators(written: &str, lang: Lang) -> Option<String> {
             '⌫' => "BackSpace".to_owned(),
             '+' => "plus".to_owned(),
             '-' => "minus".to_owned(),
-            sign if sign.is_ascii_alphanumeric() => sign.to_lowercase().to_string(),
+            sign if is_one && sign.is_ascii_alphanumeric() => sign.to_lowercase().to_string(),
             _ => return None,
         };
         Some(format!("{held}{key}"))

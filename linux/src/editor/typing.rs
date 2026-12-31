@@ -42,7 +42,7 @@ impl EditorView {
             self.drop_the_input_method();
         }
         if must_finish {
-            self.edit(Editor::input_method_finished);
+            self.write(Editor::input_method_finished);
         }
         if is_writing && self.input.method.borrow().is_none() {
             self.take_an_input_method();
@@ -79,14 +79,16 @@ impl EditorView {
         let mut heard = Vec::new();
         let view = this();
         heard.push(method.connect_commit(move |_, letters| {
-            with(&view, &|view| view.edit(|editor| editor.type_text(letters)));
+            with(&view, &|view| {
+                view.write(|editor| editor.type_text(letters))
+            });
         }));
         let view = this();
         heard.push(method.connect_preedit_changed(move |method| {
             let (letters, _, caret) = method.preedit_string();
             let caret = in_bytes(&letters, caret.max(0) as usize);
             with(&view, &|view| {
-                view.edit(|editor| editor.compose(&letters, caret..caret, None));
+                view.write(|editor| editor.compose(&letters, caret..caret, None));
             });
         }));
         let view = this();
@@ -127,7 +129,7 @@ impl EditorView {
                 around(typing.text(), caret, offset, count)
             });
             range.is_some_and(|range| {
-                view.edit(|editor| editor.replace_text("", Some(range)));
+                view.write(|editor| editor.replace_text("", Some(range)));
                 true
             })
         }));

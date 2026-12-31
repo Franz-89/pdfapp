@@ -211,7 +211,9 @@ impl Thumbs {
         let shown = self.session.read(|desk| {
             let editor = desk.editor()?;
             let size = editor.view().page_size(page)?;
-            Some((size, editor.marks_on(page), editor.page_count()))
+            let pixels = scale_of(size) * f64::from(row.thumb.scale_factor());
+            let marks = editor.marks_on_at(page, pixels);
+            Some((size, marks, editor.page_count()))
         });
         let Some((size, marks, count)) = shown else {
             return;
@@ -329,6 +331,11 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+/// Units of the window in a point of the page.
+fn scale_of(page: Size) -> f64 {
+    (WIDTH / page.width).min(HEIGHT / page.height)
+}
+
 impl Thumb {
     fn page(&self) -> PageKey {
         self.imp().page.get()
@@ -337,7 +344,7 @@ impl Thumb {
     /// Of the sheet, in units of the window.
     fn size(&self) -> Option<(f64, f64)> {
         let page = self.imp().on_paper.get()?;
-        let scale = (WIDTH / page.width).min(HEIGHT / page.height);
+        let scale = scale_of(page);
         Some((
             (page.width * scale).round().max(1.0),
             (page.height * scale).round().max(1.0),
