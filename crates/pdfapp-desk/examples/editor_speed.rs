@@ -34,6 +34,7 @@ impl Service for Noise {
             signed: false,
             pdfa: false,
             tagged: false,
+            needs_adobe: false,
         })
     }
 
