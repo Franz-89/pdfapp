@@ -153,7 +153,7 @@ impl Bench {
         bitmap.rgba[first..first + 4].try_into().unwrap()
     }
 
-    fn press_and_release(&mut self, x: f64, y: f64, clicks: u32) {
+    pub fn press_and_release(&mut self, x: f64, y: f64, clicks: u32) {
         let pointer = self.pointer(x, y, NONE, clicks);
         self.desk.edit(|editor| editor.press(pointer));
         self.desk.edit(|editor| editor.release(pointer));

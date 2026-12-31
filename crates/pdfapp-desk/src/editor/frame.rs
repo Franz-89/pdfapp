@@ -61,8 +61,8 @@ pub enum Mark {
     SelectedText(Vec<Quad>),
     /// Letters being composed that the fonts do not have, for a font of the system.
     Letters(Letters),
-    /// Under a composition: from each first point to the second, in the window, one pixel wide or
-    /// a little more.
+    /// Under a composition, and in dots under the letters that a line of the document takes from another
+    /// font: from each first point to the second, in the window, one pixel wide or a little more.
     Underline(Vec<(Point, Point)>),
     /// The caret, in the window. Make it blink, and show it at once after each change.
     Caret { from: Point, to: Point },

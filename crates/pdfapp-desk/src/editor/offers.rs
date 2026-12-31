@@ -672,6 +672,7 @@ impl Editor {
         if self.is_about_signature() {
             notes.push(self.text("app.editor.signature.note", &[]));
         }
+        notes.extend(self.notes_of_piece());
         if self.has_similar_letters() {
             notes.push(self.text("app.editor.similar-letters", &[]));
         }

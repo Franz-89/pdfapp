@@ -163,6 +163,11 @@ impl Sets {
         self.find(piece.page.0, set)?.edits.get(&piece)
     }
 
+    pub fn edits(&self, page: u32, set: SetId) -> Edits {
+        let found = self.find(page, set);
+        found.map_or_else(Edits::default, |known| known.edits.clone())
+    }
+
     pub fn changes(&self, page: u32, set: SetId) -> Arc<Vec<Change>> {
         let found = self.find(page, set);
         found.map_or_else(Arc::default, |known| known.list.clone())

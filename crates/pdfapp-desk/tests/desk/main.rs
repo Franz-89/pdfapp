@@ -11,6 +11,7 @@ mod editor_moving;
 mod editor_offers;
 mod editor_random;
 mod editor_rewriting;
+mod editor_telling;
 mod files;
 mod job;
 mod leaving;

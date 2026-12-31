@@ -10,7 +10,8 @@ use pdfapp_page::{Change, PageKey, PieceId, Pieces, Point, Rect};
 
 use super::figures::Wish;
 use super::images::{self, Clip, Image, NotLoaded, Source};
-use super::sets::SetId;
+use super::refusing::Small;
+use super::sets::{Edits, SetId};
 use super::tiles::{Key, SMALL, Sheet, Tiles};
 use super::{Early, Editor, Tool};
 use crate::service::Service;
@@ -24,6 +25,12 @@ pub(crate) enum Work {
     Pieces(u32, Query),
     /// What draws a piece of the original page alone.
     Figure(PieceId, Wish, Query),
+    /// What will not come out as one expects of a page with these changes.
+    Foresee(u32, SetId, Arc<Vec<Change>>, Query),
+    /// Wait so long, and then [`Editor::small_can_be_drawn`] about this revision.
+    SmallLater(u64, Duration),
+    /// A small picture of a page with its changes, with the longest side of so many pixels.
+    Small(u32, u32, Edits),
     /// Wait so long for the next key. Then [`Editor::hand_rested`].
     Rested(u64, Duration),
     /// The fields and annotations of the whole document.
@@ -123,6 +130,8 @@ pub(crate) enum Lost {
     Worker,
     /// The engine says that it cannot.
     Page,
+    /// The engine says that what was asked for can never be done, such as a change of the page.
+    Refused,
     /// It took too long, which is a minute.
     Time,
 }
@@ -134,6 +143,10 @@ impl Lost {
                 Lost::Worker
             }
             ErrorCode::TimedOut => Lost::Time,
+            ErrorCode::InvalidOption
+            | ErrorCode::MissingCharacters
+            | ErrorCode::ObjectPageOutOfRange
+            | ErrorCode::PageNotEditable => Lost::Refused,
             _ => Lost::Page,
         }
     }
@@ -159,7 +172,7 @@ impl Failures {
     pub fn add(&mut self, lost: Lost, pause: u64) {
         self.weight += match lost {
             Lost::Worker => 1,
-            Lost::Page => Self::MOST / 2,
+            Lost::Page | Lost::Refused => Self::MOST / 2,
             Lost::Time => Self::MOST,
         };
         self.pause = Some(pause);
@@ -441,7 +454,10 @@ impl Editor {
         if self.known.above.ask(0..1).is_some() {
             return Some(Work::Above);
         }
-        None
+        if let Some(work) = self.ask_what_is_foreseen() {
+            return Some(work);
+        }
+        self.ask_small()
     }
 
     fn ask_layers(&mut self, is_time: impl Fn(&Tiles, u32) -> bool) -> Option<Work> {
@@ -476,7 +492,10 @@ impl Editor {
     fn follow_changes(&mut self) {
         let visible = self.view.visible();
         let near = visible.start.saturating_sub(1)..visible.end + 1;
-        for page in near {
+        // What is foreseen is told of the others too.
+        let edited = self.state.edited_pages().map(|page| page.0);
+        let edited: Vec<u32> = edited.filter(|page| !near.contains(page)).collect();
+        for page in near.chain(edited) {
             // Of a document that was opened again it is not known yet whether they still fit.
             let is_checked = self.known.pieces.get(page).is_some();
             let (edits, ahead) = if is_checked {
@@ -489,6 +508,9 @@ impl Editor {
             if self.sets.wish(page, &edits) {
                 // It may be the change before that could not be drawn.
                 self.tiles.try_again(page);
+            }
+            if self.sets.wished(page) == SetId::ORIGINAL {
+                self.foreseen.forget(page);
             }
         }
         self.show_what_has_come();
@@ -534,6 +556,74 @@ impl Editor {
             }
         }
         self.put_down_what_is_seen();
+    }
+
+    // ------------------------------------------------------------------- the small pictures
+
+    /// The pages of which the app shows a small picture, and how large they are drawn.
+    pub(crate) fn want_small(&mut self, pages: Vec<u32>, pixels: u32) {
+        (self.small_wanted, self.small_pixels) = (pages, pixels);
+    }
+
+    /// Nothing comes of it when there was another change since.
+    pub(crate) fn small_can_be_drawn(&mut self, revision: u64) {
+        self.small_due = revision;
+    }
+
+    /// One at a time, when there is nothing else to do and the last change was a while ago.
+    fn ask_small(&mut self) -> Option<Work> {
+        if self.is_drawing_small || self.small_due != self.state.revision {
+            return None;
+        }
+        let is_old = |page: &u32| {
+            let edits = self.good_edits(PageKey(*page));
+            let there = self.small.get(page);
+            !edits.is_empty()
+                && self.known.pieces.get(*page).is_some()
+                && there.is_none_or(|small| small.edits != edits)
+        };
+        let page = self.small_wanted.iter().copied().find(is_old)?;
+        self.is_drawing_small = true;
+        let edits = self.good_edits(PageKey(page));
+        Some(Work::Small(page, self.small_pixels, edits))
+    }
+
+    pub(crate) fn small_drawn(
+        &mut self,
+        page: u32,
+        edits: Edits,
+        drawn: Option<Result<Bitmap, Lost>>,
+    ) {
+        self.is_drawing_small = false;
+        let Some(drawn) = drawn else { return };
+        let before = self.small.remove(&page).and_then(|small| small.bitmap);
+        let bitmap = drawn.ok().map(Arc::new);
+        if bitmap.is_some() {
+            self.small_news.push(page);
+        }
+        let bitmap = bitmap.or(before);
+        self.small.insert(page, Small { edits, bitmap });
+        self.forget_old_small();
+    }
+
+    /// A page without changes has the picture of the document again, at once.
+    pub(super) fn forget_old_small(&mut self) {
+        let pages: Vec<u32> = self.small.keys().copied().collect();
+        for page in pages {
+            if self.good_edits(PageKey(page)).is_empty() {
+                self.small.remove(&page);
+                self.small_news.push(page);
+            }
+        }
+    }
+
+    /// The small picture of a page with its changes, or with those it had until a moment ago.
+    pub(crate) fn small_picture(&self, page: u32) -> Option<&Arc<Bitmap>> {
+        self.small.get(&page)?.bitmap.as_ref()
+    }
+
+    pub(crate) fn take_small_news(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.small_news)
     }
 
     pub(super) fn plan_again(&mut self) {
@@ -713,6 +803,16 @@ impl Editor {
     }
 
     pub(crate) fn tile_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
+        let page = PageKey(key.sheet.page);
+        match answer {
+            // It is not the page that is wrong.
+            Some(Err(Lost::Refused)) if self.is_refused(page, key.set) => {
+                self.tiles.done(key, None, 0);
+                return;
+            }
+            Some(Ok(_)) => self.is_sound(page, key.set),
+            _ => {}
+        }
         let pause = self.pause_after(&answer);
         if self.tiles.done(key, answer, pause) {
             self.show_what_has_come();

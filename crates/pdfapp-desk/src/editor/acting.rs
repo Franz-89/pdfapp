@@ -480,8 +480,12 @@ impl Editor {
             } => {
                 self.let_go_of_piece(piece);
                 let is_plain = !pointer.held.shift && !pointer.held.primary;
-                if handle.is_none() && is_plain && self.can_write_in(piece) {
-                    self.write_in_line(piece, Some(pointer));
+                if handle.is_none() && is_plain {
+                    if self.can_write_in(piece) {
+                        self.write_in_line(piece, Some(pointer));
+                    } else {
+                        self.tell_refusal(piece, pdfapp_page::Action::Retype);
+                    }
                 }
             }
             Action::Press { on, .. } => self.clicked(on, pointer),
@@ -875,6 +879,7 @@ impl Editor {
         let found = self.piece(id).filter(|_| can_go);
         let found = found.and_then(|piece| Some((self.spot_now(piece)?, self.to_now(piece)?)));
         let Some((spot, start)) = found else {
+            self.tell_refusal(id, pdfapp_page::Action::Move);
             return Action::None;
         };
         let handles = piece_handles(&spot, self.reach());

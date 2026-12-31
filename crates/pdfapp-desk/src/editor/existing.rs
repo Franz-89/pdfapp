@@ -122,6 +122,12 @@ impl Editor {
         let Some(edited) = edited.filter(|edited| piece.accepts(&edited.change.to)) else {
             return false;
         };
+        if self.is_known_refused(id, &edited.change.to) {
+            // The person tries again what was refused.
+            self.tell(self.text("app.editor.change-refused", &[]));
+            self.changed();
+            return false;
+        }
         let is_gone = edited.now.is_none();
         if !self.has_room_for_edit(&edited) {
             return false;

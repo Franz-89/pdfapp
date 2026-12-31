@@ -17,7 +17,7 @@ use pdfapp_desk::{
     RunningJob, Service,
 };
 use pdfapp_page::{
-    Change, Color, Letter, Letters, Matrix, Piece, PieceId, Pieces, Rect, Style, Written,
+    Change, Color, Letter, Letters, Matrix, Piece, PieceId, Pieces, Rect, Style, Warning, Written,
 };
 use tempfile::TempDir;
 
@@ -69,10 +69,21 @@ pub struct Says {
     pub letters_say: Option<String>,
     /// Nothing can be drawn alone.
     pub loses_alone: bool,
+    /// What is foreseen of the changes of these pieces, and how many times it was asked.
+    pub warnings: Vec<Warning>,
+    pub foreseen: usize,
+    /// The same as the engine gives them, whatever is changed.
+    pub warnings_as_they_are: Vec<Warning>,
+    /// The small pictures drawn with changes: the page, the size and how many changes.
+    pub small: Vec<(u32, u32, usize)>,
     /// The fonts of the document have no outlines.
     pub has_no_outlines: bool,
     /// Pages cannot be drawn with changes, for this reason.
     pub refuses_changes: Option<ErrorCode>,
+    /// The engine never makes a page with one of these changes.
+    pub refuses: Option<fn(&Change) -> bool>,
+    /// The tiles asked for with some changes, also when they were refused.
+    pub changed_begun: usize,
     /// So many of the next questions about layers, text and boxes are lost, as when the worker
     /// dies.
     pub loses: usize,
@@ -348,6 +359,52 @@ impl Service for FakeService {
         Ok(Some(letters_of(words, has_outlines)))
     }
 
+    fn foresee(
+        &self,
+        _: &InputFile,
+        page: u32,
+        changes: &[Change],
+        query: &Query,
+    ) -> Result<Option<Vec<Warning>>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        let mut says = self.says();
+        says.foreseen += 1;
+        if says
+            .refuses
+            .is_some_and(|refuses| changes.iter().any(refuses))
+        {
+            return Err(PdfError::new(ErrorCode::InvalidOption, "edits"));
+        }
+        let is_about = |warning: &&Warning| {
+            let mut changes = changes.iter();
+            warning.piece.page.0 == page && changes.any(|change| change.piece == warning.piece)
+        };
+        let about = says.warnings.iter().filter(is_about);
+        let all = about.chain(&says.warnings_as_they_are);
+        Ok(Some(all.copied().collect()))
+    }
+
+    /// Of one color, which says how many changes there are.
+    fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &[Change],
+    ) -> Result<Bitmap, PdfError> {
+        if changes.is_empty() {
+            return self.render(file, page, max_px);
+        }
+        self.says().small.push((page, max_px, changes.len()));
+        Ok(Bitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![changes.len() as u8; 4],
+        })
+    }
+
     fn picture_of(
         &self,
         _: &InputFile,
@@ -424,8 +481,15 @@ impl Service for FakeService {
         }
         if !changes.is_empty() {
             assert_ne!(area.layer, Layer::Multiply, "it never changes");
+            says.changed_begun += 1;
             if let Some(code) = says.refuses_changes {
                 return Err(PdfError::new(code, ""));
+            }
+            if says
+                .refuses
+                .is_some_and(|refuses| changes.iter().any(refuses))
+            {
+                return Err(PdfError::new(ErrorCode::InvalidOption, "edits"));
             }
             says.changed_areas.push((area, changes.to_vec()));
         }

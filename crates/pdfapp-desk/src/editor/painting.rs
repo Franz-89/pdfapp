@@ -279,6 +279,14 @@ impl Editor {
                 width: stand_in.width,
             }));
         }
+        // A row of dots under the letters that another font lends.
+        let dots = typing.substituted(fonts()).into_iter().flat_map(quads);
+        let dots: Vec<_> = dots
+            .flat_map(|Quad([_, _, right, left])| dotted(left, right))
+            .collect();
+        if has_letters && !dots.is_empty() {
+            marks.push(Mark::Underline(dots));
+        }
         if let Some(marked) = typing.marked() {
             let lines = quads(marked).map(|Quad([_, _, right, left])| (left, right));
             marks.push(Mark::Underline(lines.collect()));
@@ -389,6 +397,20 @@ impl Editor {
             at: to_window.apply(at),
         }));
     }
+}
+
+/// A line in short pieces, in units of the window.
+fn dotted(from: Point, to: Point) -> Vec<(Point, Point)> {
+    const DOT: f64 = 2.0;
+    const MOST: f64 = 1000.0;
+    let along = to - from;
+    let count = (along.length() / (2.0 * DOT)).ceil().clamp(1.0, MOST);
+    let step = along * (1.0 / count);
+    let dots = (0..count as u32).map(|i| {
+        let start = from + step * f64::from(i);
+        (start, start + step * 0.5)
+    });
+    dots.collect()
 }
 
 /// Larger by so much on every side.

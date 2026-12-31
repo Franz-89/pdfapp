@@ -382,6 +382,7 @@ mod lines;
 mod looks;
 mod offers;
 mod painting;
+mod refusing;
 mod sets;
 mod signature;
 mod state;
@@ -437,6 +438,7 @@ use acting::{Action, Early, EarlyClick};
 use figures::Figures;
 use hand::{Hand, LastLooks};
 use looks::Looks;
+use refusing::{Foreseen, Judged, Small};
 use sets::Sets;
 use state::State;
 use tiles::Tiles;
@@ -598,6 +600,17 @@ pub struct Editor {
     last_looks: LastLooks,
     /// Counts the waits for another key: see [`hand::Phase::Restless`].
     waits: u64,
+    judged: Judged,
+    foreseen: Foreseen,
+    /// The pages beside the canvas, how large they are drawn there, and those drawn with their changes.
+    small_wanted: Vec<u32>,
+    small_pixels: u32,
+    small: HashMap<u32, Small>,
+    is_drawing_small: bool,
+    /// The changes about which the small pictures have waited long enough.
+    small_due: u64,
+    /// Those that are different from the last time the desk asked.
+    small_news: Vec<u32>,
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
@@ -636,6 +649,9 @@ pub struct Editor {
     events: Events,
     is_changed: bool,
 }
+
+/// How long after the last change the small pictures are drawn again.
+const SMALL_WAITS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// More steps than anybody goes back.
 const MOST_STEPS: usize = 1000;
@@ -692,6 +708,14 @@ impl Editor {
             figures: Figures::default(),
             last_looks: LastLooks::default(),
             waits: 0,
+            judged: Judged::default(),
+            foreseen: Foreseen::default(),
+            small_wanted: Vec::new(),
+            small_pixels: 0,
+            small: HashMap::new(),
+            is_drawing_small: false,
+            small_due: 0,
+            small_news: Vec::new(),
             images: Vec::new(),
             loading: 0,
             asked: 0,
@@ -748,14 +772,17 @@ impl Editor {
 
     /// There is something on the pages that there are that no saved file has.
     pub(crate) fn has_new(&self) -> bool {
-        let is_saved = self.state.revision == self.saved;
+        let is_saved = self.is_as_saved();
         (!is_saved && !self.is_empty()) || self.is_writing_something()
     }
 
     /// Nothing has been added to the pages that there are: there is nothing to save.
     pub fn is_empty(&self) -> bool {
-        let mut pages = self.state.pages().chain(self.state.edited_pages());
-        !pages.any(|page| self.is_there(page)) && !self.is_writing_something()
+        let mut edited = self.state.edited_pages();
+        let is_changed = |page: PageKey| !self.good_edits(page).is_empty();
+        let has_edits = edited.any(|page| self.is_there(page) && is_changed(page));
+        let has_added = self.state.pages().any(|page| self.is_there(page));
+        !has_added && !has_edits && !self.is_writing_something()
     }
 
     /// Nothing at all, not even something that undo could bring back.
@@ -867,10 +894,12 @@ impl Editor {
         let there = self.state.all().filter(|object| self.is_there(object.page));
         let objects = there.map(|object| (**object).clone()).collect();
         let (objects, mut images) = with_only_used(objects, |image| self.image(image).cloned());
-        let edits = self.state.all_edits().map(|edited| edited.change.clone());
-        let mut changes: Vec<_> = edits
-            .filter(|change| self.is_there(change.piece.page))
-            .collect();
+        let edited = self.state.edited_pages();
+        let mut changes = Vec::new();
+        for page in edited.filter(|page| self.is_there(*page)) {
+            let edits = self.good_edits(page);
+            changes.extend(edits.values().map(|edited| edited.change.clone()));
+        }
         for change in &mut changes {
             if let To::Picture(PictureChange {
                 image: Some(image), ..
@@ -983,6 +1012,10 @@ impl Editor {
         self.waiting_for_pieces = None;
         self.hands.clear();
         self.figures.clear();
+        self.judged = Judged::default();
+        self.foreseen = Foreseen::default();
+        self.small.clear();
+        self.is_drawing_small = false;
         self.waiting_for_words.clear();
         self.known = Known::default();
         self.looks.forget_covered();
@@ -1219,6 +1252,9 @@ impl Editor {
     fn look_after(&mut self) {
         // The pages may have to be drawn with other changes.
         self.plan_again();
+        self.orders
+            .push_back(Work::SmallLater(self.state.revision, SMALL_WAITS));
+        self.forget_old_small();
         let there: HashSet<ObjectId> = self.state.all().map(|object| object.id).collect();
         self.looks.keep_only(|id| there.contains(&id));
         self.told_covered.retain(|id| there.contains(id));

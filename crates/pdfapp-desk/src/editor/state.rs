@@ -133,8 +133,12 @@ impl State {
 
     /// The same objects in the same places: only the selection can be different.
     pub fn has_same_objects(&self, other: &State) -> bool {
-        self.edits == other.edits
-            && self.pages.len() == other.pages.len()
+        self.edits == other.edits && self.has_same_added(other)
+    }
+
+    /// The same, whatever is changed of what was there already.
+    pub fn has_same_added(&self, other: &State) -> bool {
+        self.pages.len() == other.pages.len()
             && self
                 .pages
                 .iter()

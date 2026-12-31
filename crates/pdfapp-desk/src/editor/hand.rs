@@ -118,8 +118,7 @@ impl Editor {
 
     /// How the state says that it is.
     pub(super) fn to_settled(&self, piece: &Piece) -> Option<To> {
-        let edits = self.state.edits_on(piece.id.page);
-        match edits.get(&piece.id) {
+        match self.good_edit(piece.id) {
             Some(edited) => Some(edited.change.to.clone()),
             None => unchanged(piece),
         }
@@ -127,8 +126,7 @@ impl Editor {
 
     /// The width of a line with a new text, when it is so many times larger.
     pub(super) fn width_now(&self, piece: &Piece, to: &To) -> Option<f64> {
-        let edits = self.state.edits_on(piece.id.page);
-        let edited = edits.get(&piece.id)?;
+        let edited = self.good_edit(piece.id)?;
         match (&edited.change.to, to) {
             (To::Line(before), To::Line(now)) => Some(edited.width? / before.scale * now.scale),
             _ => None,
@@ -205,7 +203,7 @@ impl Editor {
     }
 
     fn edits_without(&self, page: PageKey, is_out: impl Fn(&Hand) -> bool) -> Edits {
-        let mut edits = self.state.edits_on(page);
+        let mut edits = self.edits_to_try(page);
         let out = self.hands.iter().filter(|hand| hand.piece.page == page);
         for hand in out.filter(|hand| is_out(hand)) {
             let piece = self.piece(hand.piece);
@@ -213,7 +211,9 @@ impl Editor {
             let piece = piece.filter(|piece| piece.may(Action::Delete));
             let gone = piece.and_then(|piece| {
                 let change = pdfapp_page::Change::new(piece, To::Gone);
-                Edited::new(piece, change, None)
+                let gone = Edited::new(piece, change, None)?;
+                // The engine may not make the page without it.
+                self.can_try(&edits, &gone).then_some(gone)
             });
             if let Some(gone) = gone {
                 Arc::make_mut(&mut edits).insert(hand.piece, Arc::new(gone));

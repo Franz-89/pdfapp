@@ -159,7 +159,10 @@ impl Editor {
                 }
             }
             _ if self.does(command) => Answer::Done,
-            _ => Answer::Ignored,
+            _ => {
+                self.tell_refused_command(command);
+                Answer::Ignored
+            }
         }
     }
 
@@ -331,14 +334,14 @@ impl Editor {
         let inside = writing.filter(|writing| writing.is_new || writing.typing.can_undo());
         inside
             .map(|_| "app.editor.did.write")
-            .or_else(|| self.history.undo_name())
+            .or_else(|| self.history.name_after(true, self.steps(true)))
     }
 
     pub(crate) fn redo_key(&self) -> Option<&'static str> {
         match &self.writing {
             Some(writing) => writing.typing.can_redo().then_some("app.editor.did.write"),
             None if self.has_dropped() => Some("app.editor.did.write"),
-            None => self.history.redo_name(),
+            None => self.history.name_after(false, self.steps(false)),
         }
     }
 
@@ -391,14 +394,18 @@ impl Editor {
         said: &'static str,
     ) -> bool {
         let is_undo = said == "app.editor.said.undone";
-        let name = if is_undo {
-            self.history.undo_name()
-        } else {
-            self.history.redo_name()
-        };
-        let Some(state) = step(&mut self.history, self.state.clone()) else {
+        let steps = self.steps(is_undo);
+        let name = self.history.name_after(is_undo, steps);
+        let mut state = self.state.clone();
+        for _ in 0..steps {
+            let Some(next) = step(&mut self.history, state.clone()) else {
+                break;
+            };
+            state = next;
+        }
+        if steps == 0 {
             return false;
-        };
+        }
         let lost = self.lost();
         let before = std::mem::replace(&mut self.state, state);
         self.merge = Merge::Never;
@@ -411,6 +418,7 @@ impl Editor {
         if self.lost() > lost {
             self.tell_lost();
         }
+        self.tell_refused();
         // Where it acts, whatever is selected.
         if let Some((page, place)) = self.state.difference(&before)
             && self.is_there(page)
