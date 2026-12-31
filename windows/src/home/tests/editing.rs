@@ -1780,6 +1780,7 @@ fn a_mouse_does_not_touch_a_signature_that_a_pen_draws() {
     assert_eq!(lines(false), lines(true));
 }
 
+#[test]
 fn an_image_that_takes_long_is_told() {
     let mut window = editing(1000.0);
     window.does(Event::StillReading);
