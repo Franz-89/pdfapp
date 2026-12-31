@@ -55,6 +55,8 @@ impl Thumbs {
         let list = gtk::ListView::builder()
             .model(&selection)
             .css_classes(["thumbs"])
+            // One stop for Tab, and not one for each page: the arrows go from one to the next.
+            .tab_behavior(gtk::ListTabBehavior::Item)
             .build();
         list.update_property(&[Property::Label(session.text("app.editor.pages"))]);
         let root = gtk::ScrolledWindow::builder()
@@ -131,7 +133,7 @@ impl Thumbs {
         self.list.connect_activate(move |_, place| {
             if let Some(view) = over.upgrade() {
                 view.edit(|editor| editor.go_to(PageKey(place)));
-                view.canvas.grab_focus();
+                view.leave_the_pictures();
             }
         });
         // Chosen with the pointer, and the keys are again for the pages. With the arrows they stay here.
@@ -143,7 +145,7 @@ impl Thumbs {
             // The list takes the keyboard for the row after this.
             glib::idle_add_local_once(move || {
                 if let Some(view) = over.upgrade() {
-                    view.take_the_keyboard();
+                    view.leave_the_pictures();
                 }
             });
         });
@@ -190,10 +192,10 @@ impl Thumbs {
             self.pages.splice(0, 0, &pages.collect::<Vec<_>>());
         }
         if self.selection.selected() != current {
-            // Without the focus: the keyboard may be on the pages.
             self.selection.set_selected(current);
+            // Where the keyboard goes in, when it comes: from outside this does not call it here.
             self.list
-                .scroll_to(current, gtk::ListScrollFlags::NONE, None);
+                .scroll_to(current, gtk::ListScrollFlags::FOCUS, None);
         }
         self.is_following.set(false);
         for (item, row) in &*self.rows.borrow() {

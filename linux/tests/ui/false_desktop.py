@@ -86,14 +86,14 @@ def main():
         with open(log, "a", encoding="utf-8") as out:
             out.write(json.dumps([method, *details]) + "\n")
 
-    def request(sender, options, results):
+    def request(sender, options, results, is_cancelled=False):
         """The answer to a question comes later, from an object made for it."""
         token = options.get("handle_token", "t")
         name = sender.lstrip(":").replace(".", "_")
         path = f"/org/freedesktop/portal/desktop/request/{name}/{token}"
 
         def answer():
-            values = GLib.Variant("(ua{sv})", (0, results))
+            values = GLib.Variant("(ua{sv})", (int(is_cancelled), results))
             bus.emit_signal(sender, path, "org.freedesktop.portal.Request", "Response", values)
             return False
 
@@ -119,8 +119,10 @@ def main():
             is_folder = values[2].get("directory", False)
             write("ChooseFolder" if is_folder else "ChooseFiles", values[1])
             uris = [known["folder"]] if is_folder else known["files"]
-            results = {"uris": GLib.Variant("as", uris)}
-            invocation.return_value(request(sender, values[2], results))
+            is_cancelled = known.get("cancels", False)
+            # The real one gives an empty list then: GTK does not look whether there is one.
+            results = {"uris": GLib.Variant("as", [] if is_cancelled else uris)}
+            invocation.return_value(request(sender, values[2], results, is_cancelled))
         elif method == "Inhibit":
             write(method, values[1], values[2]["reason"])
             # It lasts until its object is closed.

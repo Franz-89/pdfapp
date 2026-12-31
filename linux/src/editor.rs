@@ -35,7 +35,7 @@ mod thumbs;
 mod values;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -66,10 +66,14 @@ pub const OFFERED: [Tool; 5] = [
     Tool::Arrow,
 ];
 
+/// How wide the small pictures are, with what is around them.
+pub const PICTURES_WIDTH: f64 = thumbs::ROOM;
+
 /// How long a passing message stays, in seconds.
 const TOLD_FOR: u32 = 6;
 
 pub struct EditorView {
+    this: Weak<EditorView>,
     pub root: Room,
     pub(crate) session: Rc<Session>,
     pub(crate) canvas: Canvas,
@@ -102,6 +106,12 @@ impl EditorView {
             .vexpand(true)
             .build();
         let over = gtk::Overlay::builder().child(&scrolled).build();
+        // Seen while files are held over the window: the frame of the desk is behind the pages.
+        let frame = gtk::Box::builder()
+            .css_classes(["drop-frame"])
+            .can_target(false)
+            .build();
+        over.add_overlay(&frame);
         let messages = adw::ToastOverlay::new();
         messages.set_child(Some(&over));
         let thumbs = Thumbs::new(session, &canvas);
@@ -110,6 +120,8 @@ impl EditorView {
             .sidebar(&thumbs.root)
             .min_sidebar_width(thumbs::ROOM)
             .max_sidebar_width(thumbs::ROOM)
+            // They do not grow with the text, as they would by themselves.
+            .sidebar_width_unit(adw::LengthUnit::Px)
             .vexpand(true)
             .css_classes(["editor-pages"])
             .build();
@@ -126,7 +138,8 @@ impl EditorView {
         column.append(&foot.root);
         let root = Room::with(&column);
 
-        let view = Rc::new(EditorView {
+        let view = Rc::new_cyclic(|this| EditorView {
+            this: this.clone(),
             root,
             session: session.clone(),
             canvas,
@@ -387,10 +400,11 @@ impl EditorView {
                 .canvas
                 .announce(&words, gtk::AccessibleAnnouncementPriority::Medium),
             Event::Tell(words) => {
-                let message = adw::Toast::builder()
-                    .title(glib::markup_escape_text(&words))
-                    .timeout(TOLD_FOR)
-                    .build();
+                let message = adw::Toast::builder().timeout(TOLD_FOR).build();
+                // Its own title is of one line, and cuts what does not fit.
+                let line = crate::panel::words(&words, &["heading"]);
+                line.set_max_width_chars(60);
+                message.set_custom_title(Some(&line));
                 if let Some(before) = self.message.replace(Some(message.clone())) {
                     before.dismiss();
                 }
@@ -516,9 +530,31 @@ impl EditorView {
 
     /// Where there is little room the small pictures are away, and a button shows them over the pages.
     pub fn set_narrow(&self, is_narrow: bool) {
-        self.split.set_collapsed(is_narrow);
-        self.split.set_show_sidebar(!is_narrow);
-        self.foot.set_narrow(is_narrow);
+        if self.split.is_collapsed() != is_narrow {
+            self.split.set_collapsed(is_narrow);
+            self.split.set_show_sidebar(!is_narrow);
+            self.foot.set_narrow(is_narrow);
+        }
+    }
+
+    /// A page has been chosen: the small pictures have done their work, and where they are over the pages they
+    /// go away.
+    fn leave_the_pictures(&self) {
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(false);
+        }
+        self.take_the_keyboard();
+    }
+
+    /// After a menu that was opened from a button: when it was sent away the button would keep the keyboard.
+    pub fn after_a_menu(&self, button: &impl IsA<gtk::Widget>) {
+        let (this, button) = (self.this.clone(), button.clone().upcast::<gtk::Widget>());
+        glib::idle_add_local_once(move || {
+            let has_keyboard = button.is_focus() || holder(&button).is_some();
+            if let Some(view) = this.upgrade().filter(|view| has_keyboard && view.is_open()) {
+                view.take_the_keyboard();
+            }
+        });
     }
 
     /// It is being saved.

@@ -108,6 +108,13 @@ impl Foot {
         });
 
         let this = Rc::downgrade(view);
+        self.zoom.connect_active_notify(move |button| {
+            if let Some(view) = this.upgrade().filter(|_| !button.is_active()) {
+                view.after_a_menu(button);
+            }
+        });
+
+        let this = Rc::downgrade(view);
         self.words.connect_clicked(move |_| {
             if let Some(view) = this.upgrade() {
                 let foot = &view.foot;

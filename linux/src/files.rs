@@ -58,8 +58,18 @@ pub fn choose_folder(
     session: &Rc<Session>,
     then: impl FnOnce(&Rc<Session>) + 'static,
 ) {
+    let (widget, session) = (widget.clone().upcast::<gtk::Widget>(), session.clone());
+    glib::spawn_future_local(async move {
+        if ask_folder(&widget, &session).await {
+            then(&session);
+        }
+    });
+}
+
+/// Asks where to save. False when the person has changed their mind.
+pub async fn ask_folder(widget: &impl IsA<gtk::Widget>, session: &Rc<Session>) -> bool {
     let Some(window) = window_of(widget) else {
-        return;
+        return false;
     };
     let dialog = gtk::FileDialog::builder()
         .title(session.text("app.destination"))
@@ -70,16 +80,13 @@ pub fn choose_folder(
     if let Some(folder) = start {
         dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
     }
-    let session = session.clone();
-    glib::spawn_future_local(async move {
-        let Ok(folder) = dialog.select_folder_future(Some(&window)).await else {
-            return;
-        };
-        let Some(folder) = folder.path() else { return };
-        let folder = pdfapp_linux::portal::real_paths(vec![folder]).await.pop();
-        session.run(|desk| desk.set_destination(folder));
-        then(&session);
-    });
+    let folder = dialog.select_folder_future(Some(&window)).await;
+    let Some(folder) = folder.ok().and_then(|folder| folder.path()) else {
+        return false;
+    };
+    let folder = pdfapp_linux::portal::real_paths(vec![folder]).await.pop();
+    session.run(|desk| desk.set_destination(folder));
+    true
 }
 
 /// Opens a file with the program the person uses for it.

@@ -208,6 +208,54 @@ class Around(Case):
         wait("the panel away", lambda: not app.is_shown("spin button", opacity))
         self.assertQuiet(app)
 
+    def test_the_page_has_most_of_the_room(self):
+        """The small pictures do not grow with the text, and go away where the page would have less than half."""
+        app = None
+        for scale in (1, 1.5, 2):
+            if app is not None:
+                app.stop()
+            app = self.with_shape(text_scale=scale)
+            pages = app.text("app.editor.pages")
+            for width in (1300, 1000, 760):
+                with self.subTest(text=scale, width=width):
+                    app.resize(width, 700)
+                    wait("the window", lambda: app.width() == width)
+                    app.wait_until_still(0, 0, width, 700)
+                    pane = next(n for n in app.all("scroll pane") if app.has_pages(n))
+                    page, small = app.bounds(pane)[2], 0
+                    if app.is_shown("list", pages):
+                        small = app.bounds(app.find("list", pages))[2]
+                    print(f"text {scale} window {width}: small pictures {small}, page {page}")
+                    self.assertLess(small, 200)
+                    self.assertGreaterEqual(page, small)
+                    self.assertGreaterEqual(page, 300)
+
+    def test_searching_from_a_narrow_window(self):
+        app = self.with_shape()
+        app.resize(660, 600)
+        opacity = app.text("app.editor.property.opacity")
+        wait("the panel away", lambda: not app.is_shown("spin button", opacity))
+        app.key("ctrl+f")
+        search = app.find("entry", app.text("app.search"))
+        wait("the search", lambda: app.is_in(search))
+        self.assertQuiet(app)
+
+    def test_a_page_chosen_in_a_narrow_window(self):
+        app = self.with_shape()
+        app.resize(660, 600)
+        pages = app.text("app.editor.pages")
+        wait("the small pictures away", lambda: not app.is_shown("list", pages))
+        app.press(app.find("toggle button", pages))
+        listed = app.find("list", pages)
+        # They slide in.
+        app.wait_until_still(0, 0, 660, 600)
+        second = app.text("app.editor.page-of", 2, 3)
+        app.point_and_click(next(n for n in listed if n is not None and n.name == second))
+        app.find("button", second)
+        wait("they go away", lambda: not app.is_shown("list", pages))
+        wait("the keyboard on the pages", lambda: app.is_in(app.find("grouping", "contract.pdf")))
+        self.assertQuiet(app)
+
     def test_the_document_changes_on_the_disk(self):
         app = self.with_shape()
         self.make("report", "contract.pdf", 4)
