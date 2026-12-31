@@ -1,12 +1,15 @@
 //! What the names in a content stand for.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use pdfapp_page::Matrix;
 use qpdf::{QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
+use super::budget::Budget;
 use super::layers::Layers;
+use super::walk::text_string;
 use crate::assemble::object::{Id, id, is_name, name, string};
 use crate::document::{array, dict, number};
 
@@ -35,6 +38,8 @@ pub struct Picture {
     pub is_stencil: bool,
     /// Parts of it are not seen, as it says itself.
     pub has_mask: bool,
+    /// The same for images whose colors are written in the same way.
+    pub colors: u64,
     pub is_hidden: bool,
 }
 
@@ -54,6 +59,7 @@ pub struct Look {
     pub font: Option<(QPdfDictionary, f64)>,
     pub fill_alpha: Option<f64>,
     pub stroke_alpha: Option<f64>,
+    pub line_width: Option<f64>,
     /// Mixes its color with what is below in a way of its own.
     pub is_blended: Option<bool>,
     /// A drawing says how much each point is seen.
@@ -62,8 +68,8 @@ pub struct Look {
 
 /// An entry of `/Properties`, for marked content.
 pub struct Properties {
-    /// The bytes of `/ActualText`.
-    pub actual_text: Option<Vec<u8>>,
+    /// `/ActualText`, the same for all the marks that have it.
+    pub actual_text: Option<Rc<str>>,
     pub is_hidden: bool,
 }
 
@@ -96,12 +102,17 @@ impl Resources {
         part.get(&format!("/{name}"))
     }
 
-    pub fn drawing(&mut self, name: &[u8], layers: &Layers) -> Option<Rc<Drawing>> {
+    pub fn drawing(
+        &mut self,
+        name: &[u8],
+        layers: &Layers,
+        budget: &Budget,
+    ) -> Option<Rc<Drawing>> {
         if let Some(known) = self.drawings.get(name) {
             return known.clone();
         }
         let found = self.find("/XObject", name);
-        let found = found.and_then(|object| Drawing::of(object, layers).map(Rc::new));
+        let found = found.and_then(|object| Drawing::of(object, layers, budget).map(Rc::new));
         self.drawings.insert(name.to_vec(), found.clone());
         found
     }
@@ -116,15 +127,23 @@ impl Resources {
         found
     }
 
-    pub fn properties(&mut self, name: &[u8], layers: &Layers) -> Option<Rc<Properties>> {
+    pub fn properties(
+        &mut self,
+        name: &[u8],
+        layers: &Layers,
+        budget: &Budget,
+    ) -> Option<Rc<Properties>> {
         if let Some(known) = self.properties.get(name) {
             return known.clone();
         }
         let found = self.find("/Properties", name).map(|entry| {
-            let is_hidden = layers.hide(&entry);
+            let is_hidden = layers.hide(&entry, budget);
             let text = dict(entry).and_then(|entries| entries.get("/ActualText"));
             Rc::new(Properties {
-                actual_text: text.and_then(|text| string(&text)),
+                actual_text: text
+                    .and_then(|text| string(&text))
+                    .filter(|text| budget.keep(text.len()))
+                    .map(|text| text_string(&text).into()),
                 is_hidden,
             })
         });
@@ -181,13 +200,15 @@ fn space_of(object: QPdfObject) -> Space {
 }
 
 impl Drawing {
-    fn of(object: QPdfObject, layers: &Layers) -> Option<Drawing> {
+    fn of(object: QPdfObject, layers: &Layers, budget: &Budget) -> Option<Drawing> {
         if object.get_type() != QPdfObjectType::Stream {
             return None;
         }
         let object_id = id(&object);
         let entries = QPdfStream::from(object.clone()).get_dictionary();
-        let is_hidden = entries.get("/OC").is_some_and(|layer| layers.hide(&layer));
+        let is_hidden = entries
+            .get("/OC")
+            .is_some_and(|layer| layers.hide(&layer, budget));
         if is_name(&entries, "/Subtype", "/Image") {
             let side = |key| entries.get(key).and_then(number).unwrap_or(0.0) as u32;
             let is_true =
@@ -197,6 +218,7 @@ impl Drawing {
                 pixels: (side("/Width"), side("/Height")),
                 is_stencil: entries.get("/ImageMask").is_some_and(is_true),
                 has_mask: entries.has("/SMask") || entries.has("/Mask"),
+                colors: colors(&entries),
                 is_hidden,
             }));
         }
@@ -215,6 +237,21 @@ impl Drawing {
     }
 }
 
+fn colors(image: &QPdfDictionary) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for key in ["/ColorSpace", "/BitsPerComponent", "/Filter", "/Decode"] {
+        if let Some(value) = image.get(key) {
+            // Two profiles can be the same: then two strips are two pictures, as when in doubt.
+            match id(&value) {
+                Some(id) => id.hash(&mut hasher),
+                None => value.to_binary().hash(&mut hasher),
+            }
+        }
+        key.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 impl Look {
     fn of(state: &QPdfDictionary) -> Look {
         let alpha = |key| state.get(key).and_then(number);
@@ -226,6 +263,7 @@ impl Look {
             font: font(),
             fill_alpha: alpha("/ca"),
             stroke_alpha: alpha("/CA"),
+            line_width: alpha("/LW"),
             is_blended: state.get("/BM").map(|mode| {
                 let first = array(mode.clone()).and_then(|modes| modes.get(0));
                 let mode = name(&first.unwrap_or(mode));

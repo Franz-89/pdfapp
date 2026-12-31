@@ -5,11 +5,9 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 use super::blocks::Blocks;
+use super::budget::Budget;
 use crate::assemble::object::Id;
 use crate::edits::ending::{Reader, is_delimiter, is_space};
-
-/// The densest maps have less than one million.
-const MOST_OPERATIONS: usize = 8 << 20;
 
 /// The content of a page or of a form.
 #[derive(Debug)]
@@ -21,8 +19,7 @@ pub struct Stream {
     pub parts: Vec<Part>,
     /// In order, without anything in common.
     pub operations: Vec<Operation>,
-    /// When not, it has more operations than are read.
-    pub is_whole: bool,
+
     blocks: OnceCell<Blocks>,
 }
 
@@ -48,8 +45,8 @@ impl Operation {
 }
 
 impl Stream {
-    /// `pieces` are the objects of the content, decoded.
-    pub fn new(object: Option<Id>, pieces: Vec<(Option<Id>, Vec<u8>)>) -> Stream {
+    /// `pieces` are the objects of the content, decoded. When the budget ends, so do the operations.
+    pub fn new(object: Option<Id>, pieces: Vec<(Option<Id>, Vec<u8>)>, budget: &Budget) -> Stream {
         let mut bytes = Vec::with_capacity(pieces.iter().map(|(_, piece)| piece.len() + 1).sum());
         let mut parts = Vec::with_capacity(pieces.len());
         for (object, piece) in pieces {
@@ -62,13 +59,13 @@ impl Stream {
             let range = start..bytes.len();
             parts.push(Part { object, range });
         }
-        let (operations, is_whole) = split(&bytes);
+        let operations = split(&bytes, budget);
         Stream {
             object,
             bytes,
             parts,
             operations,
-            is_whole,
+
             blocks: OnceCell::new(),
         }
     }
@@ -110,7 +107,12 @@ impl Stream {
         let mut result = Vec::with_capacity(part.len());
         let mut kept = part.start;
         for (range, bytes) in changes {
-            push_apart(&mut result, &self.bytes[kept..range.start]);
+            let before = &self.bytes[kept..range.start];
+            push_apart(&mut result, before);
+            // Only at the end: a comment before an operation has ended.
+            if range.start == part.end && ends_in_comment(before) {
+                result.push(b'\n');
+            }
             push_apart(&mut result, bytes);
             if ends_in_comment(bytes) {
                 result.push(b'\n');
@@ -161,21 +163,23 @@ fn word_length(word: &[u8]) -> usize {
         .unwrap_or(word.len())
 }
 
-/// The operations, and whether they are all.
-fn split(bytes: &[u8]) -> (Vec<Operation>, bool) {
-    let mut reader = Reader::new(bytes);
+fn split(bytes: &[u8], budget: &Budget) -> Vec<Operation> {
+    let mut reader = Reader::within(bytes, budget.work_left());
     let mut operations = Vec::new();
+    if !budget.work(bytes.len()) {
+        return operations;
+    }
     loop {
-        let start = reader.at();
+        let (start, left) = (reader.at(), reader.left());
         let Some((operator, word)) = reader.operator() else {
-            return (operations, true);
+            return operations;
         };
-        if operations.len() == MOST_OPERATIONS {
-            return (operations, false);
-        }
         if word == b"BI" && reader.inline_image().is_none() {
             // It has fewer bytes than it says. PDFium goes on after the next `EI`.
             while reader.operator().is_some_and(|(_, word)| word != b"EI") {}
+        }
+        if !budget.work(left - reader.left()) || !budget.keep_one::<Operation>() {
+            return operations;
         }
         operations.push(Operation {
             start: (start + blank_length(&bytes[start..operator])) as u32,
@@ -206,7 +210,7 @@ mod tests {
     use super::*;
 
     fn stream(content: &[u8]) -> Stream {
-        Stream::new(None, vec![(None, content.to_vec())])
+        Stream::new(None, vec![(None, content.to_vec())], &Budget::default())
     }
 
     fn pieces(content: &[u8]) -> Vec<(String, String)> {
@@ -282,6 +286,11 @@ mod tests {
         let end = stream.bytes.len();
         let after = stream.spliced(20..end, [(end..end, b"q".as_slice()), (end..end, b"Q")]);
         assert_eq!(after, b"Tj 5 w[]0 d ET q Q");
+        let open = self::stream(b"q Q %end");
+        assert_eq!(
+            open.spliced(0..8, [(8..8, b"q".as_slice())]),
+            b"q Q %end\nq"
+        );
     }
 
     /// Contents written close together, cut at random and with anything put in: each operation that
@@ -335,7 +344,7 @@ mod tests {
                         continue;
                     }
                 };
-                let put = Stream::new(None, vec![(None, new.to_vec())]);
+                let put = self::stream(new);
                 expected.extend(operators(&put));
                 if range.is_empty() {
                     expected.push(stream.operator(operation).to_vec());
@@ -343,7 +352,7 @@ mod tests {
                 changes.push((range, new));
             }
             let after = stream.spliced(0..content.len(), changes);
-            let read = Stream::new(None, vec![(None, after.clone())]);
+            let read = Stream::new(None, vec![(None, after.clone())], &Budget::default());
             let (before, after) = (content.escape_ascii(), after.escape_ascii());
             assert_eq!(operators(&read), expected, "{before} -> {after}");
         }
@@ -355,7 +364,7 @@ mod tests {
             (Some((4, 0)), b"/F1 9".to_vec()),
             (Some((5, 0)), b"Tf q".to_vec()),
         ];
-        let stream = Stream::new(None, pieces);
+        let stream = Stream::new(None, pieces, &Budget::default());
         assert_eq!(stream.operator(stream.operations[0]), b"Tf");
         assert_eq!(stream.operands(stream.operations[0]), b"/F1 9\n");
         assert_eq!(stream.parts[0].range, 0..5);

@@ -159,7 +159,12 @@ impl PageContent {
         indexes.map(|index| (index, &self.crops[index as usize]))
     }
 
-    /// `None` when nothing is seen of it, or when it is not worth to find out.
+    /// Whether something has too many crops around it to find out what is seen of it.
+    pub fn is_too_deep(&self, crop: Option<u32>) -> bool {
+        self.crops_from(crop).nth(DEEPEST).is_some()
+    }
+
+    /// `None` when nothing is seen of it, or when it is [too deep](Self::is_too_deep).
     pub fn left_by_crops(&self, shape: Vec<Point>, crop: Option<u32>) -> Option<Left> {
         let mut left = Left {
             shape,

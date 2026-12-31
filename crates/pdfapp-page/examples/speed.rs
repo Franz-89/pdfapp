@@ -110,6 +110,7 @@ fn key_in_a_line(fonts: &Fonts) {
             is_one_size: true,
             color: Some(Color::BLACK),
             is_one_color: true,
+            is_cut: false,
             start: Point::new(50.0, 101.0),
             angle: 0.0,
         }),

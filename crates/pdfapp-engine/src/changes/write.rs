@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use pdfapp_core::PdfError;
+use pdfapp_page::Matrix;
 use qpdf::{QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
 
 use super::out::{Out, RunOut};
@@ -57,7 +58,7 @@ pub fn page(
     }
     if !out.after.is_empty() {
         let before = pdf.new_stream(b"q\n");
-        add_content(pdf, page, &before, &out.after)
+        add_content(pdf, page, &before, Matrix::IDENTITY, &out.after)
             .map_err(|why| not_editable(content.index, &why))?;
     }
     Ok(())
