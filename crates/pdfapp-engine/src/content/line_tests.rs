@@ -3,12 +3,12 @@
 use std::time::{Duration, Instant};
 
 use pdfapp_core::InputFile;
-use pdfapp_page::Point;
+use pdfapp_page::{Action, Point};
 use pdfapp_testkit::{Page, PdfBuilder, RawPdf};
 use qpdf::QPdf;
 
 use super::lines::Line;
-use super::obstacles::{Action, Obstacle};
+use super::obstacles::Obstacle;
 use super::tests::{HELVETICA, composite, document, plain, read};
 use super::{Color, ContentReader, PageContent};
 use crate::Renderer;
@@ -194,7 +194,7 @@ fn right_to_left_words_are_read_from_the_right() {
         );
         for action in [
             Action::Move,
-            Action::Resize,
+            Action::Restyle,
             Action::Recolor,
             Action::Delete,
         ] {

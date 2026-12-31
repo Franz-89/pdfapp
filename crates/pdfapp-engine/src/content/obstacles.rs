@@ -2,20 +2,12 @@
 
 use std::collections::BTreeSet;
 
+use pdfapp_page::Action;
+
 use super::font::Font;
 use super::lines::{InLine, Line};
 use super::reading::is_right_to_left;
 use super::{PageContent, Show, Space};
-
-/// Something a person does to a line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Retype,
-    Move,
-    Resize,
-    Recolor,
-    Delete,
-}
 
 /// Why a line cannot be changed. The first ones are the most important.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

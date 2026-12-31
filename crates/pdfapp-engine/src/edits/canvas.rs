@@ -134,7 +134,7 @@ impl Resources {
     }
 
     /// The name of an object, which is given one if needed.
-    fn name(&mut self, part: &'static str, object: &QPdfObject) -> String {
+    pub fn name(&mut self, part: &'static str, object: &QPdfObject) -> String {
         let known = id(object).and_then(|id| self.names.get(&id));
         if let Some(name) = known {
             return name.clone();
@@ -166,7 +166,7 @@ impl Resources {
 
 /// A copy that can be changed. A dictionary with names that cannot be read as they are is not
 /// copied, as they would be lost: one more name in it changes nothing for the others that use it.
-fn own(dictionary: &QPdfDictionary) -> QPdfDictionary {
+pub fn own(dictionary: &QPdfDictionary) -> QPdfDictionary {
     if dictionary.keys().iter().all(|key| is_exact(key)) {
         shallow_copy(dictionary)
     } else {

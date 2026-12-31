@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pdfapp_page::{Matrix, Point, Rect};
+use pdfapp_page::{Matrix, Point};
 use qpdf::QPdfDictionary;
 
 use super::operands::{Operand, Operands};
@@ -64,32 +64,13 @@ struct Place {
     is_hidden: bool,
 }
 
-pub fn page(
-    reader: &mut ContentReader,
-    content: Stream,
-    resources: Option<QPdfDictionary>,
-    to_view: Matrix,
-    sides: Rect,
-) -> PageContent {
+/// `start` has only the content of the page, and nothing of what it paints.
+pub fn page(reader: &mut ContentReader, start: PageContent) -> PageContent {
+    let resources = start.resources[0].clone().and_then(dict);
     let mut walk = Walk {
         reader,
-        bytes: content.bytes.len(),
-        page: PageContent {
-            streams: vec![Rc::new(content)],
-            runs: vec![Run {
-                stream: 0,
-                drawn_by: None,
-            }],
-            fonts: Vec::new(),
-            marks: Vec::new(),
-            shows: Vec::new(),
-            letters: Vec::new(),
-            images: Vec::new(),
-            painted: Vec::new(),
-            to_view,
-            sides,
-            is_complete: true,
-        },
+        bytes: start.streams[0].bytes.len(),
+        page: start,
         resources: vec![Resources::new(resources)],
         forms: HashMap::new(),
         fonts: HashMap::new(),
@@ -359,11 +340,13 @@ impl Walk<'_> {
             return Err(TooMuch);
         }
         let run = self.page.runs.len() as u32;
+        state.transform(form.matrix);
         self.page.runs.push(Run {
             stream,
             drawn_by: Some(at),
+            resources: resources as u32,
+            to_page: state.to_page,
         });
-        state.transform(form.matrix);
         state.text = Matrix::IDENTITY;
         state.line = Matrix::IDENTITY;
         if let Some([left, bottom, right, top]) = form.sides {
@@ -396,6 +379,7 @@ impl Walk<'_> {
             let resources = match form.resources.clone().and_then(dict) {
                 Some(own) => {
                     self.resources.push(Resources::new(Some(own)));
+                    self.page.resources.push(form.resources.clone());
                     self.resources.len() - 1
                 }
                 None => around,

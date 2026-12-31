@@ -17,8 +17,9 @@ pub mod lines;
 pub mod obstacles;
 mod operands;
 mod operations;
+pub mod pieces;
 mod reading;
-mod resources;
+pub(crate) mod resources;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -39,7 +40,7 @@ pub use self::operations::{Operation, Part, Stream};
 pub use self::resources::Space;
 pub use self::state::{Color, Paint, State};
 use crate::assemble::object::{Id, id};
-use crate::document::{self, array, dict};
+use crate::document::{self, array};
 use crate::edits::{not_editable, place};
 
 /// Reads the pages of a document. It keeps the fonts, which many pages share.
@@ -52,10 +53,16 @@ pub struct ContentReader {
 /// What is painted on a page. The numbers in it are indexes in its lists, and are the same each
 /// time the same page is read.
 pub struct PageContent {
+    /// Of the page, from 0.
+    pub index: u32,
     /// The first is the content of the page, the others are the forms that it draws.
     pub streams: Vec<Rc<Stream>>,
     /// Each time a content is drawn: a form can be drawn more than once. The first is the page.
     pub runs: Vec<Run>,
+    /// What the names in the contents stand for. The first are those of the page.
+    pub resources: Vec<Option<QPdfObject>>,
+    /// Those of the page are written where other pages can find them too.
+    pub inherits_resources: bool,
     pub fonts: Vec<Rc<Font>>,
     pub marks: Vec<Mark>,
     pub shows: Vec<Show>,
@@ -81,12 +88,16 @@ pub struct At {
     pub operation: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
     /// In [`PageContent::streams`].
     pub stream: u32,
     /// The operation that draws the form. `None` for the page.
     pub drawn_by: Option<At>,
+    /// In [`PageContent::resources`]: those of the form, or else those around it.
+    pub resources: u32,
+    /// From the units of the content to the page as it is written.
+    pub to_page: Matrix,
 }
 
 /// A piece of the content with a name or a meaning, from `BDC` to `EMC`.
@@ -177,11 +188,33 @@ impl ContentReader {
         let page = self.pages.get(index as usize);
         let page = page.ok_or_else(|| not_editable(index, "there is no such page"))?;
         let content = content_of(page).map_err(|why| not_editable(index, why))?;
-        let resources = document::inherited(page, "/Resources").and_then(dict);
+        let resources = document::inherited(page, "/Resources");
+        let inherits_resources = resources.is_some() && !page.has("/Resources");
         let to_view = place::reverse(place::to_page(page));
         let [left, bottom, right, top] = document::visible_box(page);
         let sides = Rect::new(left, bottom, right, top);
-        Ok(walk::page(self, content, resources, to_view, sides))
+        let start = PageContent {
+            index,
+            streams: vec![Rc::new(content)],
+            runs: vec![Run {
+                stream: 0,
+                drawn_by: None,
+                resources: 0,
+                to_page: Matrix::IDENTITY,
+            }],
+            resources: vec![resources],
+            inherits_resources,
+            fonts: Vec::new(),
+            marks: Vec::new(),
+            shows: Vec::new(),
+            letters: Vec::new(),
+            images: Vec::new(),
+            painted: Vec::new(),
+            to_view,
+            sides,
+            is_complete: true,
+        };
+        Ok(walk::page(self, start))
     }
 
     /// The font, read once when others can refer to it.
@@ -226,7 +259,15 @@ impl PageContent {
     }
 
     pub fn stream(&self, at: At) -> &Stream {
-        &self.streams[self.runs[at.run as usize].stream as usize]
+        self.stream_of(at.run)
+    }
+
+    pub fn stream_of(&self, run: u32) -> &Stream {
+        &self.streams[self.runs[run as usize].stream as usize]
+    }
+
+    pub fn resources_of(&self, run: u32) -> Option<&QPdfObject> {
+        self.resources[self.runs[run as usize].resources as usize].as_ref()
     }
 
     pub fn operation(&self, at: At) -> Operation {
