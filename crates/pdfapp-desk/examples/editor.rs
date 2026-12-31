@@ -218,6 +218,9 @@ pub fn session(worker: &Path, folder: &Path) -> PathBuf {
         "Highlight, page 1",
         "Text: Agreed, Mario Rossi, page 1",
         "Image, page 1",
+        // What was in the document comes after.
+        "Line: one, page 1",
+        "Line: The parties agree, page 1",
     ];
     assert_eq!(names, expected);
 

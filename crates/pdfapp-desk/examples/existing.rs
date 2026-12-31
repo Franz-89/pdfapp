@@ -21,7 +21,7 @@ use pdfapp_page::{Action, Color, ObjectId, PageKey, Piece, Point, Rect};
 
 #[allow(dead_code)]
 #[path = "editor.rs"]
-mod session;
+pub mod session;
 
 use session::App;
 
@@ -43,7 +43,7 @@ fn main() {
         for page in pages {
             let folder = folder.path().join(page.to_string());
             std::fs::create_dir(&folder).expect("a folder");
-            let played = catch_unwind(AssertUnwindSafe(|| play(&worker, &file, page, &folder)));
+            let played = catch_unwind(AssertUnwindSafe(|| play(&worker, &file, page, &folder, 14)));
             match played {
                 Ok(Some(played)) => {
                     let is_same = played.difference.is_none();
@@ -331,8 +331,9 @@ fn center(piece: &Piece) -> Point {
     around.unwrap_or_default().center()
 }
 
-/// `None` when there is nothing on the page that can be changed.
-pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Played> {
+/// Changes one thing of each kind, and then so many more. `None` when there is nothing on the page that can be
+/// changed.
+pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path, more: usize) -> Option<Played> {
     let copy = folder.join("document.pdf");
     std::fs::copy(file, &copy).expect("a copy of the document");
     let logo = folder.join("logo.png");
@@ -421,7 +422,7 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Play
     }
     play.run(Command::Undo, "undone");
     play.run(Command::Redo, "done again");
-    play.anything(&pieces, 14);
+    play.anything(&pieces, more);
     play.app.edit(|editor| editor.run(Command::Escape));
     play.app.wait_for_quiet();
     if !play.app.desk.can_run() {
