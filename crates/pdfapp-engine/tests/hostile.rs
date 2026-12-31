@@ -351,8 +351,10 @@ fn page(more: &str) -> String {
     format!("<< /Type /Page /MediaBox [0 0 200 200] {more} >>")
 }
 
+type MakeFile = fn() -> Vec<u8>;
+
 /// Page trees that ask for more than they are. They are opened, drawn, turned and repaired.
-const TREES: [(&str, fn() -> Vec<u8>); 6] = [
+const TREES: [(&str, MakeFile); 6] = [
     ("too many pages", || doubled(40, &page(""))),
     ("many pages with a large dictionary", || {
         let entries: String = (0..9000).map(|key| format!("/K{key} 0 ")).collect();
