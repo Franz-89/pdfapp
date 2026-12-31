@@ -510,7 +510,7 @@ impl Image {
 }
 
 /// What is in both, if anything.
-fn shared(a: Rect, b: Rect) -> Option<Rect> {
+pub(crate) fn shared(a: Rect, b: Rect) -> Option<Rect> {
     let (left, top) = (a.left.max(b.left), a.top.max(b.top));
     let (right, bottom) = (a.right.min(b.right), a.bottom.min(b.bottom));
     (left < right && top < bottom).then(|| Rect::new(left, top, right, bottom))

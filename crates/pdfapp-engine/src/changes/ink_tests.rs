@@ -185,7 +185,7 @@ fn every_letter_of_a_new_text_is_seen_on_many_pages() {
         last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (last >> 8) % below
     };
-    for number in 0..160 {
+    for number in 0..240 {
         // Each word with its panel, its crop or its layer, in any order.
         let mut words = vec![("Total", 50, 29), ("250.00", 90, 39), ("EUR", 134, 27)];
         let mut content = String::new();
@@ -194,8 +194,14 @@ fn every_letter_of_a_new_text_is_seen_on_many_pages() {
             let (word, x, width) = words.remove(random(words.len() as u32) as usize);
             let color = ["0 g", "0 0 1 rg", ".5 g"][random(3) as usize];
             let show = format!("{color} BT /F1 12 Tf 1 0 0 1 {x} 200 Tm ({word}) Tj ET");
-            content += &match random(6) {
-                0 | 1 => format!("1 1 0 rg {} 190 {width} 30 re f {show} ", x - 1),
+            // It can go a little under the word before.
+            let left = x - 1 - random(7);
+            content += &match random(9) {
+                0 | 1 => format!("1 1 0 rg {left} 190 {width} 30 re f {show} "),
+                6 => {
+                    format!("1 1 0 rg {left} 190 {width} 10 re {left} 200 {width} 20 re f {show} ")
+                }
+                7 => format!("30 w 1 1 0 RG {left} 205 m {} 205 l S {show} ", x + width),
                 2 if !was_cropped => {
                     was_cropped = true;
                     format!("q {} 196 {width} 16 re W n {show} Q ", x - 1)

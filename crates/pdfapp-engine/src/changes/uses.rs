@@ -17,6 +17,11 @@ const MOST_VALUES: usize = 200_000;
 pub struct Uses(Option<Option<HashMap<Id, u32>>>);
 
 impl Uses {
+    /// As if everything were used elsewhere too, so that only copies change.
+    pub fn everywhere() -> Uses {
+        Uses(Some(None))
+    }
+
     /// Whether nothing else in the document refers to an object. One that is written where it is
     /// used has no number, and is used once.
     pub fn is_only(&mut self, pdf: &QPdf, object: &QPdfObject) -> bool {
