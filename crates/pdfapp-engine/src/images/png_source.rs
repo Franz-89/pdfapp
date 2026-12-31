@@ -249,12 +249,17 @@ fn smallest(
 pub(super) fn reduced(pdf: &QPdf, bytes: &[u8], longest: u32) -> Result<Image, PdfError> {
     let failed = |error: png::DecodingError| damaged(format!("PNG: {error}"));
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    // Palettes become colors, and a transparent color becomes transparency.
+    // Palettes become colors, with their transparency.
     decoder.set_transformations(Transformations::normalize_to_color8());
     let header = decoder.read_header_info().map_err(failed)?;
     check_size(header.width, header.height)?;
     let mut reader = decoder.read_info().map_err(failed)?;
     let info = reader.info();
+    if info.trns.is_some() && info.color_type != ColorType::Indexed {
+        // One color stands for "nothing". It must not be mixed with the others, and PDFium takes care of
+        // that when it knows which one it is, as the readers of the saved document do.
+        return load(pdf, bytes, Effort::ToLook);
+    }
     let (width, height, interlaced) = (info.width, info.height, info.interlaced);
     let profile = info.icc_profile.as_ref().map(|p| p.to_vec());
     let shape = shape_of(info);

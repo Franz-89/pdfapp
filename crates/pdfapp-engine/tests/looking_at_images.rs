@@ -224,3 +224,37 @@ fn a_png_cut_short_makes_no_picture() {
         assert_eq!(error.code, ErrorCode::DamagedImage);
     }
 }
+
+/// A color that stands for "nothing" is not a color of the picture: mixed with those beside it, it
+/// would be a fringe that the saved document does not have.
+#[test]
+fn a_transparent_color_leaves_no_fringe() {
+    let bench = Bench::new();
+    let (width, height) = (1300, 950);
+    let is_shape = |x: u32, y: u32| ((x + y / 3) / 40).is_multiple_of(2);
+    let mut color = Png::new(width, height, png::ColorType::Rgb, 8).pixels(|x, y| {
+        if is_shape(x, y) {
+            vec![0, 160, 0]
+        } else {
+            vec![255, 0, 255]
+        }
+    });
+    color.transparency = Some(vec![0, 255, 0, 0, 0, 255]);
+    let mut gray = Png::new(width, height, png::ColorType::Grayscale, 8)
+        .pixels(|x, y| vec![if is_shape(x, y) { 0 } else { 255 }]);
+    gray.transparency = Some(vec![0, 255]);
+    for (name, png) in [("color.png", color), ("gray.png", gray)] {
+        let file = bench.file(name, png.build());
+        for longest in [64, 256, 512, 1300] {
+            let picture = Renderer::new().picture(&file, longest).unwrap();
+            let pixels = picture.rgba.as_chunks::<4>().0;
+            let seen = pixels.iter().filter(|pixel| pixel[3] > 0);
+            let worst = seen.map(|pixel| pixel[0].max(pixel[2])).max();
+            assert!(worst.unwrap() <= 2, "{name} {longest}: {worst:?}");
+            // Half of it is there.
+            let there: f64 = pixels.iter().map(|pixel| f64::from(pixel[3]) / 255.0).sum();
+            let part = there / pixels.len() as f64;
+            assert!((0.45..0.55).contains(&part), "{name} {longest}: {part}");
+        }
+    }
+}
