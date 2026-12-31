@@ -2,6 +2,8 @@
 # Runs the app on a screen without a monitor (Xvfb) with its own session bus.
 #   ui.sh                    every test of linux/tests/ui
 #   ui.sh test_window.py     the tests of one file
+#   ui.sh part PART          a part of them, for three computers: `pixels`, the comparison of the editor with the
+#                            saved file; `editor`, the other files of the editor; `app`, all the rest
 #   ui.sh shot [--size 960x640] [--scale 2] [--scheme dark] [--lang it] [--name x]
 #                            opens the app like this and takes a picture of the window
 #   ui.sh gallery [--only x] a picture of every screen, with the same choices as shot
@@ -55,8 +57,23 @@ case ${1:-} in
         dbus-run-session -- python3 "$tools/$script.py" "$@"
         ;;
     *)
-        if ! dbus-run-session -- python3 -m unittest discover -v \
-            -s "$root/linux/tests/ui" -p "${1:-test_*.py}"; then
+        tests="$root/linux/tests/ui"
+        if [ "${1:-}" = part ]; then
+            # A new file is in one of them by itself.
+            files=$(cd "$tests" && ls test_*.py)
+            case ${2:-} in
+                pixels) files=$(grep '^test_editor_pixels' <<<"$files") ;;
+                editor) files=$(grep '^test_editor' <<<"$files" | grep -v '^test_editor_pixels') ;;
+                app) files=$(grep -v '^test_editor' <<<"$files") ;;
+                *) echo "ui.sh: a part is pixels, editor or app" >&2 && exit 2 ;;
+            esac
+            export PYTHONPATH="$tests:$PYTHONPATH"
+            # shellcheck disable=SC2086 # One word for each file.
+            set -- -v ${files//.py/}
+        else
+            set -- discover -v -s "$tests" -p "${1:-test_*.py}"
+        fi
+        if ! dbus-run-session -- python3 -m unittest "$@"; then
             echo "UI tests FAILED. Pictures and logs: $PDFAPP_SHOTS" >&2
             exit 1
         fi
