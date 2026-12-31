@@ -397,11 +397,13 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
         wait_objects(&app, 1);
         app.by_id("property.fill.5").select();
         let same = |what: &str| {
-            let now = still(&app);
+            app.wait_at_rest();
+            let now = app.on_screen();
             let _ = unsafe {
                 RedrawWindow(Some(app.window), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
             };
-            let all = still(&app);
+            app.wait_at_rest();
+            let all = app.on_screen();
             if now != all {
                 now.save(&format!("part-{scale}-{what}"));
                 all.save(&format!("all-{scale}-{what}"));
@@ -1232,13 +1234,13 @@ fn a_part_that_is_drawn_too_narrow_is_noticed() {
             std::thread::sleep(Duration::from_millis(150));
             assert!(app.answers());
             draw_now();
-            let parts = app.client();
+            let parts = app.on_screen();
             tell(7, RIGHT);
             draw_now();
             // A caret can have gone meanwhile, or come: then it is the same a little later.
             let start = Instant::now();
             let different = loop {
-                let different = parts.count_unlike(&app.client());
+                let different = parts.count_unlike(&app.on_screen());
                 if different == 0 || start.elapsed() > Duration::from_millis(1300) {
                     break different;
                 }
@@ -1252,10 +1254,18 @@ fn a_part_that_is_drawn_too_narrow_is_noticed() {
             tell(9, 0);
         };
         still(&app);
-        let before = app.drawings();
-        app.client();
+        app.wait_at_rest();
+        let drawings = |picture: &dyn Fn() -> Image| {
+            let before = app.drawings();
+            for _ in 0..5 {
+                picture();
+            }
+            app.drawings() - before
+        };
+        let (asked, seen) = (drawings(&|| app.client()), drawings(&|| app.on_screen()));
+        println!("for 5 pictures the window is drawn {asked} times, and {seen} from the screen");
         // Or every picture would be of all of the window.
-        assert_eq!(app.drawings(), before, "to take a picture draws the window");
+        assert_eq!(seen, 0);
         let on = sheet(&app, 612.0);
         choose_shape(&app, Lang::En, "ellipse");
         drag(&app, on.at(100.0, 100.0), on.at(260.0, 200.0));
