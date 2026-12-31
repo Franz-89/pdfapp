@@ -30,6 +30,20 @@ pub struct LineLetters {
     pub line: Vec<Option<u32>>,
 }
 
+impl LineLetters {
+    /// The show of a letter of the line and its style, or those of the nearest one before it that is
+    /// not only white.
+    pub fn among(&self, page: &PageContent, index: u32) -> Option<(u32, u32)> {
+        let index = index as usize;
+        let before = (0..=index).rev();
+        let at = before.chain(index..self.line.len());
+        let mut found = at.filter_map(|at| Some((at, (*self.line.get(at)?)?)));
+        let (at, letter) = found.next()?;
+        let style = self.letters.line().get(at)?.style;
+        Some((page.letters[letter as usize].show, style))
+    }
+}
+
 pub struct StyleSource {
     /// In [`PageContent::shows`]: one that has this style.
     pub show: u32,

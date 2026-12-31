@@ -8,20 +8,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfapp_core::PdfError;
-use pdfapp_page::{Color, FontId, Fonts, LineChange, Matrix, Point, Rect, Source, Surprise, To};
+use pdfapp_page::{
+    Color, FontId, Fonts, LineChange, Matrix, PlacedLetter, Point, Rect, Rewritten, Source,
+    Surprise, To,
+};
 
+use super::check::Asked;
 use super::letters::{self, LineLetters};
 use super::near::Near;
 use super::show::{self, ShowChange};
-use super::{Out, ink, marks};
+use super::way::{Judge, ROOM, Way, Written, own_ink};
+use super::{Out, ink, marks, not_possible};
 use crate::content::font::Code;
 use crate::content::lines::Line;
 use crate::content::reading::is_right_to_left;
-use crate::content::{Letter, PageContent, Show, State};
-use crate::edits::{missing_characters, place};
-
-/// A letter nearer than this to where it was has not moved, in points.
-const STILL: f64 = 1e-4;
+use crate::content::{Letter, PageContent, Show};
+use crate::edits::{missing_characters, place, wrong_way};
 
 /// What is shown where a letter goes.
 #[derive(Clone, Debug)]
@@ -46,25 +48,39 @@ pub struct Added {
     pub color: Option<Color>,
     /// The show whose looks it has.
     pub looks: u32,
+    /// The show among whose letters it stands.
+    pub stands: u32,
 }
 
 /// Every line of a page that changes, with its place in the list of changes. Once for each page: two
 /// lines can share an operator.
-pub fn change(
+pub fn change<'a>(
     page: &PageContent,
-    changes: &[(usize, &Line, &To)],
+    changes: &[(usize, &'a Line, &To)],
     out: &mut Out,
-) -> Result<(), PdfError> {
+) -> Result<Vec<Asked<'a>>, PdfError> {
     let covers = covers(page);
     let mut plan = Plan::default();
-    for (index, line, to) in changes {
+    let mut asked = Vec::with_capacity(changes.len());
+    for &(index, line, to) in changes {
         match to {
-            To::Gone => plan.remove_line(page, line),
+            To::Gone => {
+                plan.remove_line(page, line);
+                asked.push(Asked {
+                    index,
+                    line,
+                    letters: Vec::new(),
+                    unseen: Vec::new(),
+                    is_in_order: true,
+                    is_cut: false,
+                });
+            }
             To::Line(change) => {
-                let places = Places::of(page, line, change, *index, out.shared.fonts, &covers)?;
+                let places = Places::of(page, line, change, index, out.shared.fonts, &covers)?;
+                asked.push(places.asked(index, line));
                 plan.change(page, line, places);
             }
-            To::Picture(_) => return Err(super::refused(*index, "a line is not an image")),
+            To::Picture(_) => return Err(super::refused(index, "a line is not an image")),
         }
     }
     for mark in &plan.marks {
@@ -77,7 +93,7 @@ pub fn change(
         let line = show::lifted(page, line, out)?;
         out.draw_after(&line);
     }
-    Ok(())
+    Ok(asked)
 }
 
 /// What happens to the shows of a page.
@@ -87,9 +103,8 @@ struct Plan {
     shows: BTreeMap<u32, ShowChange>,
     /// The marks around letters that do not say any more what they said.
     marks: BTreeSet<u32>,
-    /// The lines drawn over all the rest, where nothing cuts them: each letter with the show whose
-    /// state it has.
-    lifted: Vec<Vec<(u32, Added)>>,
+    /// The lines drawn over all the rest, where nothing cuts them.
+    lifted: Vec<Vec<Added>>,
 }
 
 impl Plan {
@@ -107,66 +122,6 @@ impl Plan {
         }
     }
 
-    /// The letters of a new text one after the other in the content too, because that is how programs
-    /// read it, copy it and search in it. A letter that has not moved keeps its bytes as long as
-    /// nothing new must come before it.
-    fn write_in_order(&mut self, page: &PageContent, line: &Line, letters: Vec<(u32, Added)>) {
-        let is_still = |new: &Added| match new.glyph {
-            Glyph::Own(letter) => {
-                let before = page.letters[letter as usize].start;
-                new.scale == 1.0 && (new.at - before).length() < STILL
-            }
-            _ => false,
-        };
-        // For each letter, the first show that one after it could stay in.
-        let mut next = vec![u32::MAX; letters.len() + 1];
-        for (index, (show, new)) in letters.iter().enumerate().rev() {
-            let own = if is_still(new) { *show } else { u32::MAX };
-            next[index] = next[index + 1].min(own);
-        }
-        let first = line
-            .letters
-            .iter()
-            .map(|one| page.letters[one.letter as usize].show)
-            .min();
-        let mut host = None;
-        // The last letter that has stayed, while nothing new follows it.
-        let mut last = None;
-        // Where the next new letter goes, among those of a show.
-        let mut place = None;
-        for ((show, new), next) in letters.into_iter().zip(next.into_iter().skip(1)) {
-            let is_later = host.is_none_or(|host| show > host);
-            if let Glyph::Own(letter) = new.glyph
-                && is_still(&new)
-                && (is_later || (host == Some(show) && last.is_some_and(|last| letter > last)))
-            {
-                let colors = &mut self.shows.entry(show).or_default().colors;
-                colors.extend(new.color.map(|color| (letter, color)));
-                (host, last) = (Some(show), Some(letter));
-                place = Some((show, letter + 1));
-                continue;
-            }
-            // Its own operator, unless letters after it are in one before.
-            let own = Some(show).filter(|show| is_later && *show <= next);
-            let at = own.or(host).or(first).unwrap_or(show);
-            if let Glyph::Own(letter) = new.glyph {
-                self.shows.entry(show).or_default().gone.insert(letter);
-            }
-            // After the letters of the line that stayed there, and before those of another line.
-            let before = match place {
-                Some((show, before)) if show == at => before,
-                _ => {
-                    let own = line.letters.iter().map(|one| one.letter);
-                    let own = own.filter(|letter| page.letters[*letter as usize].show == at);
-                    own.min().unwrap_or(u32::MAX)
-                }
-            };
-            place = Some((at, before));
-            self.shows.entry(at).or_default().added.push((before, new));
-            (host, last) = (Some(at), None);
-        }
-    }
-
     fn remove_line(&mut self, page: &PageContent, line: &Line) {
         for letter in line.all_letters() {
             self.show_of(page, letter).gone.insert(letter);
@@ -176,39 +131,35 @@ impl Plan {
 
     fn change(&mut self, page: &PageContent, line: &Line, to: Places) {
         let mut left: BTreeSet<u32> = line.letters.iter().map(|one| one.letter).collect();
-        for (_, new) in &to.shown {
-            if let Glyph::Own(letter) = new.glyph {
-                left.remove(&letter);
-            }
-        }
-        if to.is_lifted {
-            for one in &line.letters {
-                self.unsay(page, one.letter);
-            }
-            left.extend(line.all_letters());
-            self.lifted.push(to.shown);
-        } else if to.says_other && can_mix(page, line) {
-            self.write_in_order(page, line, to.shown);
-        } else {
-            for (host, new) in to.shown.into_iter().chain(to.unseen) {
-                let host = self.shows.entry(host).or_default();
-                let mut before = u32::MAX;
-                if let Glyph::Own(letter) = new.glyph {
-                    let start = page.letters[letter as usize].start;
-                    if new.scale == 1.0 && (new.at - start).length() < STILL {
-                        host.colors.extend(new.color.map(|color| (letter, color)));
-                        continue;
-                    }
-                    host.gone.insert(letter);
-                    before = letter;
+        let is_on_top = matches!(to.way, Way::OnTop(_));
+        if let Way::OnTop(letters) = to.way {
+            left.extend(&line.unseen);
+            self.lifted.push(letters);
+        } else if let Way::InOperators(letters) = to.way {
+            for one in letters.into_iter().chain(to.unseen) {
+                let own = match one.letter.glyph {
+                    Glyph::Own(letter) => Some(letter),
+                    _ => None,
+                };
+                let host = self.shows.entry(one.host).or_default();
+                if let Some(letter) = own.filter(|_| one.stays) {
+                    left.remove(&letter);
+                    let color = one.letter.color.map(|color| (letter, color));
+                    host.colors.extend(color);
+                    continue;
                 }
-                host.added.push((before, new));
+                host.added.push((one.before, one.letter));
+                if let Some(letter) = own {
+                    self.show_of(page, letter).gone.insert(letter);
+                }
             }
         }
-        if to.says_other {
+        if to.says_other || is_on_top {
             for letter in line.all_letters() {
                 self.unsay(page, letter);
             }
+        }
+        if to.says_other {
             // Those that nobody sees were a part of what the line said.
             left.extend(&line.unseen);
         }
@@ -218,19 +169,43 @@ impl Plan {
     }
 }
 
-/// Where the letters of a changed line go, each with the show whose operator can show it.
+/// Where the letters of a changed line go, and what writes them.
 struct Places {
-    shown: Vec<(u32, Added)>,
+    way: Way,
     /// Those that nobody sees go with the line too.
-    unseen: Vec<(u32, Added)>,
+    unseen: Vec<Written>,
     says_other: bool,
-    /// Where it goes something would hide it, now or later.
-    is_hidden: bool,
-    /// It is drawn over the rest of the page, where nothing hides it.
-    is_lifted: bool,
+    /// Something on the page hides a part of it where it goes.
+    is_cut: bool,
 }
 
 impl Places {
+    /// How it must come out.
+    fn asked<'a>(&self, index: usize, line: &'a Line) -> Asked<'a> {
+        let is_in_order = match &self.way {
+            Way::OnTop(_) => true,
+            Way::InOperators(letters) => letters.is_sorted_by_key(|one| (one.host, one.before)),
+        };
+        let was_in_order = line.letters.iter().is_sorted_by_key(|one| one.letter);
+        let is_on_top = matches!(self.way, Way::OnTop(_));
+        let unseen = self.unseen.iter().filter(|_| !is_on_top);
+        Asked {
+            index,
+            line,
+            letters: self.letters().into_iter().cloned().collect(),
+            unseen: unseen.map(|one| one.letter.clone()).collect(),
+            is_in_order: self.says_other && (is_in_order || was_in_order),
+            is_cut: self.is_cut,
+        }
+    }
+
+    fn letters(&self) -> Vec<&Added> {
+        match &self.way {
+            Way::InOperators(letters) => letters.iter().map(|one| &one.letter).collect(),
+            Way::OnTop(letters) => letters.iter().collect(),
+        }
+    }
+
     /// `index` is that of the change in its list.
     fn of(
         page: &PageContent,
@@ -245,74 +220,77 @@ impl Places {
             Glyph::Own(letter) if shadows.contains(letter) => None,
             _ => change.color,
         };
-        let is_still = change.moved == Point::default() && change.scale == 1.0;
-        let mut places = Places {
-            shown: Vec::new(),
-            unseen: Vec::new(),
-            says_other: change.text.as_ref().is_some_and(|text| *text != line.text),
-            is_hidden: false,
-            is_lifted: false,
-        };
         let own = |letter: u32, at: Point| {
             let glyph = Glyph::Own(letter);
-            let color = color(&glyph);
-            let scale = change.scale;
             let looks = page.letters[letter as usize].show;
-            let new = Added {
+            Added {
+                color: color(&glyph),
                 glyph,
                 at,
-                scale,
-                color,
+                scale: change.scale,
                 looks,
-            };
-            (looks, new)
+                stands: looks,
+            }
         };
+        let judge = Judge::new(page, line, fonts, covers);
+        let is_still = change.moved == Point::default() && change.scale == 1.0;
         if is_still && change.text.is_none() {
             let letters = line.letters.iter().map(|one| one.letter);
             let still = letters.map(|letter| own(letter, page.letters[letter as usize].start));
-            places.shown = still.collect();
-            return Ok(places);
+            return Ok(Places {
+                way: Way::InOperators(judge.in_own(&still.collect::<Vec<_>>())),
+                unseen: Vec::new(),
+                says_other: false,
+                is_cut: false,
+            });
         }
         let to_line = letters::to_line(page, line);
         let from_line = place::reverse(to_line);
         let moved = in_line(page, to_line, change.moved);
         let letters = letters::of(page, line, false)?;
-        // A new letter is shown by the operator of the last one with its looks.
+        let mut shown = Vec::new();
+        // The last show of each look.
         let mut hosts: HashMap<u32, u32> = HashMap::new();
         for new in new_letters(&letters, change, index, fonts)? {
             let at = from_line.apply(new.at * change.scale + moved);
             let first = letters.styles[new.style as usize].show;
-            let host = *hosts.get(&new.style).unwrap_or(&first);
-            let shown = match new.glyph {
+            let known = *hosts.get(&new.style).unwrap_or(&first);
+            let (stands, style) = letters.among(page, new.among).unwrap_or((known, new.style));
+            let letter = match new.glyph {
                 Glyph::Own(letter) => own(letter, at),
-                glyph => {
-                    let color = color(&glyph);
-                    let scale = change.scale;
-                    (
-                        host,
-                        Added {
-                            glyph,
-                            at,
-                            scale,
-                            color,
-                            looks: host,
-                        },
-                    )
-                }
+                glyph => Added {
+                    color: color(&glyph),
+                    glyph,
+                    at,
+                    scale: change.scale,
+                    looks: if style == new.style { stands } else { known },
+                    stands,
+                },
             };
-            hosts.insert(new.style, shown.0);
-            places.shown.push(shown);
+            hosts.insert(new.style, letter.looks);
+            shown.push(letter);
         }
+        let says_other = change.text.as_ref().is_some_and(|text| *text != line.text);
+        let mut unseen = Vec::new();
         if change.text.is_none() {
-            let unseen = line.unseen.iter().map(|&letter| {
+            let all = line.unseen.iter().map(|&letter| {
                 let at = to_line.apply(page.letters[letter as usize].start);
                 own(letter, from_line.apply(at * change.scale + moved))
             });
-            places.unseen = unseen.collect();
+            unseen = judge.in_own(&all.collect::<Vec<_>>());
         }
-        places.is_hidden = is_hidden(page, line, &places.shown, fonts, covers);
-        places.is_lifted = places.is_hidden && can_lift(page, &places.shown);
-        Ok(places)
+        let way = judge.find(&shown, says_other);
+        let is_cut = way.is_none();
+        if is_cut && change.text.is_some() {
+            // A person sees where they move a line. Of a new letter nobody would know.
+            return Err(not_possible(index, "something would hide a letter"));
+        }
+        Ok(Places {
+            way: way.unwrap_or_else(|| Way::InOperators(judge.in_own(&shown))),
+            unseen,
+            says_other,
+            is_cut,
+        })
     }
 }
 
@@ -333,7 +311,7 @@ pub fn foresee(
         };
         let after = places
             .as_ref()
-            .map(|places| new_ink(page, &places.shown, fonts));
+            .map(|places| new_ink(page, &places.letters(), fonts));
         all.push(Inked {
             places,
             before: own_ink(page, line, fonts),
@@ -361,10 +339,10 @@ pub fn foresee(
             is_seen_through || state.is_blended || state.is_masked
         });
         let found = [
-            (places.is_hidden && !places.is_lifted, Surprise::Cut),
+            (places.is_cut, Surprise::Cut),
             (off(&one.after) > off(&one.before) + ROOM, Surprise::OffPage),
             (neighbors.are_touched_by(at), Surprise::OverNeighbor),
-            (places.is_lifted, Surprise::OnTop),
+            (matches!(places.way, Way::OnTop(_)), Surprise::OnTop),
             (change.color.is_some() && is_mixed, Surprise::OtherColor),
         ];
         let found = found.into_iter().filter(|(is, _)| *is);
@@ -471,31 +449,9 @@ fn covers(page: &PageContent) -> Near<u32> {
     page.covers().into_iter().collect()
 }
 
-/// Less than this is not seen, in points.
-const ROOM: f64 = 0.5;
-
-fn own_ink<'a>(page: &'a PageContent, line: &Line, fonts: &Fonts) -> Vec<(&'a Show, Rect)> {
-    let ink = |letter: u32| {
-        let (letter, glyph) = (&page.letters[letter as usize], Glyph::Own(letter));
-        let show = page.show(letter);
-        Some((
-            show,
-            ink::around(page, show, &glyph, (letter.start, 1.0), fonts)?,
-        ))
-    };
-    line.letters
-        .iter()
-        .filter_map(|one| ink(one.letter))
-        .collect()
-}
-
-fn new_ink<'a>(
-    page: &'a PageContent,
-    letters: &[(u32, Added)],
-    fonts: &Fonts,
-) -> Vec<(&'a Show, Rect)> {
-    let ink = |(show, new): &(u32, Added)| {
-        let show = &page.shows[*show as usize];
+fn new_ink<'a>(page: &'a PageContent, letters: &[&Added], fonts: &Fonts) -> Vec<(&'a Show, Rect)> {
+    let ink = |new: &&Added| {
+        let show = &page.shows[new.looks as usize];
         Some((
             show,
             ink::around(page, show, &new.glyph, (new.at, new.scale), fonts)?,
@@ -509,75 +465,6 @@ fn in_line(page: &PageContent, to_line: Matrix, by: Point) -> Point {
     let from_view = place::reverse(page.to_view);
     let to_line = |point: Point| to_line.apply(from_view.apply(point));
     to_line(by) - to_line(Point::default())
-}
-
-/// Whether a crop, the box of a form, or something painted later hides more of a line than it did.
-fn is_hidden(
-    page: &PageContent,
-    line: &Line,
-    letters: &[(u32, Added)],
-    fonts: &Fonts,
-    covers: &Near<u32>,
-) -> bool {
-    let before = own_ink(page, line, fonts);
-    let after = new_ink(page, letters, fonts);
-    let beyond = |(show, ink): &(&Show, Rect)| Some(ink::beyond(*ink, show.state.clip?));
-    let known = before.iter().filter_map(beyond).fold(0.0, f64::max);
-    if after
-        .iter()
-        .filter_map(beyond)
-        .any(|now| now > known + ROOM)
-    {
-        return true;
-    }
-    let first = letters
-        .iter()
-        .map(|(show, _)| page.shows[*show as usize].painted)
-        .min();
-    let Some(first) = first else { return false };
-    let touches = |cover: Rect, inks: &[(&Show, Rect)]| {
-        inks.iter()
-            .any(|(_, ink)| ink::meet(cover.grown(-ROOM), *ink))
-    };
-    after.iter().any(|(_, ink)| {
-        let mut near = covers.to(*ink).filter(|(_, over)| *over > first);
-        near.any(|(cover, _)| ink::meet(cover.grown(-ROOM), *ink) && !touches(*cover, &before))
-    })
-}
-
-/// Whether a line looks the same over all the rest of the page. What is seen through something, or
-/// mixes with what is under it, does not.
-fn can_lift(page: &PageContent, letters: &[(u32, Added)]) -> bool {
-    letters.iter().all(|(show, _)| {
-        let show = &page.shows[*show as usize];
-        let state = &show.state;
-        let is_opaque = state.fill_alpha == 1.0 && state.stroke_alpha == 1.0;
-        let is_even = state.fill_alpha == state.stroke_alpha || !state.fills() || !state.strokes();
-        // In a form a transparency can be that of all the form.
-        let is_seen_through = is_even && show.at.run == 0;
-        !state.is_masked && !state.is_blended && (is_opaque || is_seen_through)
-    })
-}
-
-/// Whether the letters of a line can be shown by the operators of each other: not when some mix with what
-/// is under them in a way that has no name of ours.
-fn can_mix(page: &PageContent, line: &Line) -> bool {
-    let shows = line
-        .letters
-        .iter()
-        .map(|one| page.show(&page.letters[one.letter as usize]));
-    let states: Vec<_> = shows.map(|show| &show.state).collect();
-    let alpha = |state: &State| (state.fill_alpha, state.stroke_alpha);
-    let is_plain = states
-        .iter()
-        .all(|state| !state.is_blended && !state.is_masked);
-    let is_even = |state: &State| state.fill_alpha == state.stroke_alpha;
-    is_plain && states.iter().all(|state| is_even(state))
-        || states.iter().all(|state| {
-            let first = states[0];
-            alpha(state) == alpha(first)
-                && (state.is_blended, state.is_masked) == (first.is_blended, first.is_masked)
-        })
 }
 
 /// The copies under the letters of a line that have another color: they keep it, or they would vanish
@@ -599,6 +486,8 @@ struct Placed {
     /// In [`pdfapp_page::Letters::styles`].
     style: u32,
     at: Point,
+    /// The letter of the line, in [`LineLetters::line`], in whose place it is, or the one before it.
+    among: u32,
 }
 
 fn new_letters(
@@ -608,12 +497,13 @@ fn new_letters(
     fonts: &Fonts,
 ) -> Result<Vec<Placed>, PdfError> {
     let Some(text) = &change.text else {
-        let written = letters.letters.line().iter().zip(&letters.line);
-        let own = written.filter_map(|(written, letter)| {
+        let written = (0..).zip(letters.letters.line().iter().zip(&letters.line));
+        let own = written.filter_map(|(among, (written, letter))| {
             Some(Placed {
                 glyph: Glyph::Own((*letter)?),
                 style: written.style,
                 at: written.at,
+                among,
             })
         });
         return Ok(own.collect());
@@ -622,13 +512,14 @@ fn new_letters(
     let mut turned: Vec<char> = text.chars().filter(|&c| is_right_to_left(c)).collect();
     turned.dedup();
     if !turned.is_empty() {
-        return Err(missing_characters(&turned, index + 1));
+        return Err(wrong_way(&turned, index + 1));
     }
     let new = letters.letters.rewrite(text, fonts);
     if !new.missing.is_empty() {
         return Err(missing_characters(&new.missing, index + 1));
     }
-    let glyphs = new.letters.iter().filter_map(|one| {
+    let among = among(&new, text, letters.line.len());
+    let glyphs = new.letters.iter().zip(among).filter_map(|(one, among)| {
         let style = one.style as usize;
         // White without a letter needs nothing: the next letter is where it must be.
         let glyph = match one.source {
@@ -643,7 +534,42 @@ fn new_letters(
             glyph,
             style: one.style,
             at: one.at,
+            among,
         })
     });
     Ok(glyphs.collect())
+}
+
+/// For each letter of a new text, the one of the line in whose place it is: letters between two that stay
+/// take the places of those that were between them, one by one. The others go with the word that they are
+/// in.
+fn among(new: &Rewritten, text: &str, count: usize) -> Vec<u32> {
+    let kept = |one: &PlacedLetter| match one.source {
+        Source::Kept(kept) => Some(kept),
+        _ => None,
+    };
+    let last = (count as u32).saturating_sub(1);
+    // From each letter on, the first that stays.
+    let mut next = vec![last + 1; new.letters.len()];
+    let mut coming = last + 1;
+    for (index, one) in new.letters.iter().enumerate().rev() {
+        coming = kept(one).unwrap_or(coming);
+        next[index] = coming;
+    }
+    let mut free = 0;
+    let places = new.letters.iter().zip(next).map(|(one, next)| {
+        if let Some(kept) = kept(one) {
+            free = kept + 1;
+            return kept;
+        }
+        let starts_a_word = !text[..one.text.start].ends_with(|c: char| !c.is_whitespace());
+        let place = if free < next || starts_a_word {
+            free
+        } else {
+            free.saturating_sub(1)
+        };
+        free = (free + 1).min(next);
+        place.min(last)
+    });
+    places.collect()
 }
