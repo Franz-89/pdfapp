@@ -147,26 +147,29 @@ fn answer(
 ) -> Result<(Response, Vec<u8>), PdfError> {
     let mut dropped = || dropped.load(Ordering::Relaxed);
     let cancelled = (Response::Cancelled, Vec::new());
+    // Its file, and for what a person changes also the page, which is taken out of it.
     let of_a_page = match request {
-        Request::RenderArea { input, changes, .. } => Some((input, !changes.list.is_empty())),
-        Request::PageLayers { input, .. } | Request::TextLines { input, .. } => {
-            Some((input, false))
+        Request::RenderArea {
+            input,
+            area,
+            changes,
+        } => Some((input, (!changes.list.is_empty()).then_some(area.page))),
+        Request::PageLayers { input, .. } | Request::TextLines { input, .. } => Some((input, None)),
+        Request::Letters { input, piece } | Request::PictureOf { input, piece, .. } => {
+            Some((input, Some(piece.page.0)))
         }
-        Request::Letters { input, .. }
-        | Request::PictureOf { input, .. }
-        | Request::Foresee { input, .. } => Some((input, true)),
-        // An image has none, and is not opened for them.
-        Request::Pieces { input, .. } => Some((input, true)),
+        Request::Foresee { input, page, .. } | Request::Pieces { input, page } => {
+            Some((input, Some(*page)))
+        }
         _ => None,
     };
-    if let Some((input, is_original)) = of_a_page {
+    if let Some((input, original)) = of_a_page {
         if dropped() {
             return Ok(cancelled);
         }
-        if is_original {
-            renderer.open_original(input)?;
-        } else {
-            renderer.open_for_areas(input)?;
+        match original {
+            Some(page) => renderer.open_original(input, page)?,
+            None => renderer.open_for_areas(input)?,
         }
         let _ = send(&Response::Opened, &[]);
         if dropped() {

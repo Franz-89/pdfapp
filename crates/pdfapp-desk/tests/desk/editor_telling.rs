@@ -193,6 +193,28 @@ fn what_is_foreseen_is_told_once_and_stays_beside_the_piece() {
 }
 
 #[test]
+fn every_surprise_has_its_words() {
+    for (what, key) in [
+        (Surprise::Cut, "cut"),
+        (Surprise::OverNeighbor, "over-neighbor"),
+        (Surprise::OffPage, "off-page"),
+        (Surprise::OnTop, "on-top"),
+        (Surprise::OtherColor, "other-color"),
+        (Surprise::NoteStays, "note-stays"),
+        (Surprise::StaysElsewhere, "stays-elsewhere"),
+    ] {
+        let mut bench = open_on(pieces());
+        let piece = pieces()[1].id;
+        bench.service.says().warnings = vec![Warning { piece, what }];
+        bench.said();
+        bench.drag(IMAGE, (350.0, 330.0));
+        bench.rest();
+        let words = text(&format!("app.editor.foreseen.{key}"), &[]);
+        assert_eq!(told(&bench.said()), [&words[..]]);
+    }
+}
+
+#[test]
 fn nothing_is_foreseen_while_the_hand_moves() {
     let mut bench = open_on(pieces());
     let start = bench.pointer(IMAGE.0, IMAGE.1, crate::editor::NONE, 1);
@@ -212,7 +234,14 @@ fn nothing_is_foreseen_while_the_hand_moves() {
 #[test]
 fn a_step_that_the_engine_refuses_is_undone() {
     let there = color_of(&pieces()[1]);
-    for code in [ErrorCode::InvalidOption, ErrorCode::PageNotEditable] {
+    for code in [
+        ErrorCode::InvalidOption,
+        ErrorCode::PageNotEditable,
+        ErrorCode::MissingCharacters,
+        ErrorCode::ObjectPageOutOfRange,
+        ErrorCode::CannotWriteInLine,
+        ErrorCode::ChangeNotPossible,
+    ] {
         let mut bench = open_on(pieces());
         // It can still be drawn without the piece.
         bench.click(IMAGE.0, IMAGE.1);
