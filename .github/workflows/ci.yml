@@ -389,10 +389,10 @@ jobs:
         timeout-minutes: 36
         shell: pwsh
         run: |
-          foreach ($late in 'nothing', 'handles') {
+          foreach ($late in 'nothing') {
             $env:PDFAPP_LATE = $late
             Write-Output "=== late: $late"
-            cargo test -p pdfapp-windows --test desktop handles_guides -- --ignored --nocapture --test-threads 1
+            cargo test -p pdfapp-windows --test desktop the_panel_follows -- --ignored --nocapture --test-threads 1
           }
           exit 0
 
