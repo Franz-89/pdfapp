@@ -8,8 +8,11 @@ use super::blocks::Blocks;
 use crate::assemble::object::Id;
 use crate::edits::ending::{Reader, is_delimiter, is_space};
 
+/// The densest maps have less than one million.
+const MOST_OPERATIONS: usize = 8 << 20;
+
 /// The content of a page or of a form.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Stream {
     /// The object of a form. `None` for the page, whose content can be in many.
     pub object: Option<Id>,
@@ -18,6 +21,8 @@ pub struct Stream {
     pub parts: Vec<Part>,
     /// In order, without anything in common.
     pub operations: Vec<Operation>,
+    /// When not, it has more operations than are read.
+    pub is_whole: bool,
     blocks: OnceCell<Blocks>,
 }
 
@@ -57,12 +62,13 @@ impl Stream {
             let range = start..bytes.len();
             parts.push(Part { object, range });
         }
-        let operations = split(&bytes);
+        let (operations, is_whole) = split(&bytes);
         Stream {
             object,
             bytes,
             parts,
             operations,
+            is_whole,
             blocks: OnceCell::new(),
         }
     }
@@ -155,14 +161,18 @@ fn word_length(word: &[u8]) -> usize {
         .unwrap_or(word.len())
 }
 
-fn split(bytes: &[u8]) -> Vec<Operation> {
+/// The operations, and whether they are all.
+fn split(bytes: &[u8]) -> (Vec<Operation>, bool) {
     let mut reader = Reader::new(bytes);
     let mut operations = Vec::new();
     loop {
         let start = reader.at();
         let Some((operator, word)) = reader.operator() else {
-            return operations;
+            return (operations, true);
         };
+        if operations.len() == MOST_OPERATIONS {
+            return (operations, false);
+        }
         if word == b"BI" && reader.inline_image().is_none() {
             // It has fewer bytes than it says. PDFium goes on after the next `EI`.
             while reader.operator().is_some_and(|(_, word)| word != b"EI") {}
@@ -264,6 +274,10 @@ mod tests {
         // What was between two words.
         assert_eq!(put(3, b""), "BT /F1 9 Tf (a)Tj 5 w[]0 d ET");
         assert_eq!(put(5, b"q"), "BT /F1 9 Tf (a)Tj(b)Tj 5 w q ET");
+        assert_eq!(
+            put(2, b"BI ID x EI"),
+            "BT /F1 9 Tf BI ID x EI (b)Tj 5 w[]0 d ET"
+        );
         assert_eq!(put(2, b"q % why"), "BT /F1 9 Tf q % why\n(b)Tj 5 w[]0 d ET");
         let end = stream.bytes.len();
         let after = stream.spliced(20..end, [(end..end, b"q".as_slice()), (end..end, b"Q")]);

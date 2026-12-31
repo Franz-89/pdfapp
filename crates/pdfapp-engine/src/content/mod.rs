@@ -27,6 +27,7 @@ use pdfapp_page::{Matrix, Point, Quad, Rect};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
 pub use self::blocks::Blocks;
+use self::bytes::Budget;
 use self::font::{Code, Font};
 use self::layers::Layers;
 pub use self::operands::{Operand, Operands};
@@ -42,6 +43,8 @@ pub struct ContentReader {
     pages: Vec<QPdfDictionary>,
     layers: Layers,
     fonts: HashMap<Id, Rc<Font>>,
+    /// For the page that is being read.
+    budget: Budget,
 }
 
 /// What is painted on a page. The numbers in it are indexes in its lists, and are the same each
@@ -92,6 +95,8 @@ pub struct Mark {
     pub parent: Option<u32>,
     /// What its letters say to who copies them or listens to them.
     pub actual_text: Option<Rc<str>>,
+    /// The nearest mark that says it, this one or one around it.
+    pub said_by: Option<u32>,
     /// On a layer that is not shown, or inside such a mark.
     pub is_hidden: bool,
 }
@@ -100,8 +105,12 @@ pub struct Mark {
 #[derive(Clone, Debug)]
 pub struct Show {
     pub at: At,
-    /// Before the operator.
+    /// With what the operator itself does before showing: `'` and `"` go to the next line, and `"` sets
+    /// the spaces.
     pub state: State,
+    /// How tall the letters of the font are where the size is 1. It is 1 but for some fonts drawn by
+    /// contents, which are made of any units.
+    pub em: f64,
     /// In [`PageContent::letters`].
     pub letters: std::ops::Range<u32>,
     /// How much it moves the place of the text, in the units of the text.
@@ -160,6 +169,7 @@ impl ContentReader {
             pages: document::pages(pdf)?,
             layers: Layers::of(pdf),
             fonts: HashMap::new(),
+            budget: Budget::default(),
         })
     }
 
@@ -167,7 +177,8 @@ impl ContentReader {
     pub fn page(&mut self, index: u32) -> Result<PageContent, PdfError> {
         let page = self.pages.get(index as usize);
         let page = page.ok_or_else(|| not_editable(index, "there is no such page"))?;
-        let content = content_of(page).map_err(|why| not_editable(index, why))?;
+        self.budget = Budget::default();
+        let content = content_of(page, &self.budget).map_err(|why| not_editable(index, why))?;
         let resources = document::inherited(page, "/Resources").and_then(dict);
         let to_view = place::reverse(place::to_page(page));
         let [left, bottom, right, top] = document::visible_box(page);
@@ -178,16 +189,19 @@ impl ContentReader {
     /// The font, read once when others can refer to it.
     fn font(&mut self, font: &QPdfDictionary) -> Rc<Font> {
         let Some(id) = id(font) else {
-            return Rc::new(Font::read(font));
+            return Rc::new(Font::read(font, &self.budget));
         };
+        let budget = &self.budget;
         let known = self.fonts.entry(id);
-        known.or_insert_with(|| Rc::new(Font::read(font))).clone()
+        known
+            .or_insert_with(|| Rc::new(Font::read(font, budget)))
+            .clone()
     }
 }
 
-fn content_of(page: &QPdfDictionary) -> Result<Stream, &'static str> {
+fn content_of(page: &QPdfDictionary, budget: &Budget) -> Result<Stream, &'static str> {
     let Some(content) = page.get("/Contents") else {
-        return Ok(Stream::default());
+        return Ok(Stream::new(None, Vec::new()));
     };
     let objects: Vec<QPdfObject> = match array(content.clone()) {
         Some(all) => all.iter().collect(),
@@ -200,7 +214,8 @@ fn content_of(page: &QPdfDictionary) -> Result<Stream, &'static str> {
             continue;
         }
         let id = id(&object);
-        let piece = bytes::decoded(object).ok_or("it is broken, or too long")?;
+        let piece = bytes::decoded(object, bytes::MOST, budget);
+        let piece = piece.ok_or("it is broken, or too long")?;
         length += piece.len();
         if length > walk::MOST_BYTES {
             return Err("it is too long");
@@ -247,7 +262,7 @@ impl Show {
     /// How tall the letters are on the page as it is written.
     pub fn size(&self) -> f64 {
         let to_page = self.to_page();
-        self.state.size.abs() * to_page.c.hypot(to_page.d)
+        self.state.size.abs() * self.em * to_page.c.hypot(to_page.d)
     }
 }
 

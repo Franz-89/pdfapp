@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn the_outermost_block_of_each_thing_is_found() {
         let content =
-            b"Q q 5 w q /A gs q 0 0 9 9 re W n /I Do Q Q Q q /I Do 0 0 1 1 re f Q /I Do q /I Do";
+            b"Q q 5 w q /A gs q 0 0 9 9 re W n /I Do Q Q Q q /I Do 0 0 1 1 re f Q q /I Do /S sh Q /I Do q /I Do";
         let stream = Stream::new(None, vec![(None, content.to_vec())]);
         let blocks = Blocks::of(&stream);
         assert_eq!(blocks.unmatched(), [0]);
@@ -97,7 +97,7 @@ mod tests {
             .filter(|(_, one)| stream.operator(**one) == b"Do")
             .map(|(index, _)| blocks.around(index))
             .collect();
-        // Alone in three blocks, with a shape, in no block, in one that does not end.
-        assert_eq!(images, [Some(1..=12), None, None, None]);
+        // Alone in three blocks, with a shape, with a shading, in no block, in one that does not end.
+        assert_eq!(images, [Some(1..=12), None, None, None, None]);
     }
 }

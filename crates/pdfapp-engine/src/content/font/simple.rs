@@ -9,6 +9,7 @@ use super::program::{Program, Widths};
 use super::standard::{Sign, Standard, encoding};
 use super::{Glyph, Kind, characters_map, mapped, readable};
 use crate::assemble::object::name;
+use crate::content::bytes::Budget;
 use crate::content::resources::numbers;
 use crate::document::{array, dict, number};
 
@@ -17,12 +18,13 @@ const SYMBOLIC: i64 = 1 << 2;
 /// The program inside the font, read only when the dictionary does not say enough: that is slow.
 struct Lazy<'a> {
     descriptor: Option<&'a QPdfDictionary>,
+    budget: &'a Budget,
     program: Option<Option<Program>>,
 }
 
 impl Lazy<'_> {
     fn get(&mut self) -> Option<&Program> {
-        let read = || self.descriptor.and_then(Program::of);
+        let read = || Program::of(self.descriptor?, self.budget);
         self.program.get_or_insert_with(read).as_ref()
     }
 }
@@ -33,9 +35,11 @@ pub fn glyphs(
     font_name: &str,
     kind: Kind,
     descriptor: Option<&QPdfDictionary>,
+    budget: &Budget,
 ) -> Vec<Glyph> {
     let mut program = Lazy {
         descriptor,
+        budget,
         program: None,
     };
     let flags = descriptor.and_then(|one| one.get("/Flags"));
@@ -45,7 +49,7 @@ pub fn glyphs(
         _ => Standard::named(font_name),
     };
     let signs = signs(font, kind, standard, flags, &mut program);
-    let map = characters_map(font);
+    let map = characters_map(font, budget);
     let characters: Vec<Option<Rc<str>>> = (0..256)
         .map(|code| {
             let said = map.as_ref().and_then(|map| mapped(map, code as u32));
@@ -59,7 +63,8 @@ pub fn glyphs(
     let characters = with_program(characters, &signs, &mut program);
 
     let widths = widths(font, kind, descriptor);
-    let by_program = widths.is_none() && standard.is_none() && kind != Kind::Drawn;
+    // A font of the file can have the name of a standard one, and other letters.
+    let by_program = widths.is_none() && kind != Kind::Drawn;
     let by_program = by_program
         .then(|| program.get().map(Program::widths))
         .flatten();
@@ -161,7 +166,7 @@ fn signs(
                 if let Some(sign) = signs.get_mut(code) {
                     *sign = (glyph != ".notdef").then_some(Sign::Name(glyph));
                 }
-                code += 1;
+                code = code.saturating_add(1);
             } else {
                 code = number(change).unwrap_or(0.0) as usize;
             }
@@ -217,7 +222,7 @@ fn widths(
     let missing = descriptor.and_then(|one| one.get("/MissingWidth"));
     let missing = missing.and_then(number).unwrap_or(0.0);
     let width = |code: i64| {
-        let index = usize::try_from(code - first).ok()?;
+        let index = usize::try_from(code.saturating_sub(first)).ok()?;
         said.get(index).and_then(number)
     };
     Some(

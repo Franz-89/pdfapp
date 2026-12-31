@@ -7,6 +7,9 @@ use qpdf::{QPdf, QPdfDictionary, QPdfObject};
 use crate::assemble::object::{Id, id, is_name, name};
 use crate::document::{array, dict};
 
+/// Of a group. Each mark can have a group, and each group the same long list.
+const MOST_LAYERS: usize = 1000;
+
 /// How the layers are when the document opens.
 #[derive(Debug, Default)]
 pub struct Layers {
@@ -65,7 +68,10 @@ impl Layers {
             return false;
         }
         let hidden: Vec<bool> = match array(layers.clone()) {
-            Some(all) => all.iter().map(|layer| self.hide_one(&layer)).collect(),
+            Some(all) => {
+                let all = all.iter().take(MOST_LAYERS);
+                all.map(|layer| self.hide_one(&layer)).collect()
+            }
             None => vec![self.hide_one(&layers)],
         };
         if hidden.is_empty() {
