@@ -20,6 +20,8 @@ final class Painter {
     #endif
 
     private let canvas: Canvas
+    /// Behind the letters selected.
+    var selectedText = CGColor(srgbRed: 0.7, green: 0.84, blue: 1, alpha: 1)
     private var pictures: [UInt64: Kept<PaintedPicture>] = [:]
     private var looks: [UInt64: Kept<PaintedLook>] = [:]
     private var images: [UInt32: CGImage] = [:]
@@ -49,6 +51,9 @@ final class Painter {
             images = [:]
         }
     }
+
+    /// Of the text being written.
+    var writtenColor: CGColor { canvas.typing()?.color.cgColor ?? .black }
 
     /// How many pictures and shapes are kept.
     var kept: Int { pictures.count + looks.count + images.count }
@@ -198,16 +203,36 @@ final class PaintedLook {
 
     let draws: [Draw]
     let bounds: CGRect
+    /// Making a photo smaller well takes time.
+    let hasImage: Bool
 
     init(draws: [Draw], bounds: CGRect) {
         self.draws = draws
         self.bounds = bounds
+        hasImage = draws.contains { draw in
+            if case .image = draw { true } else { false }
+        }
     }
 
-    /// In a context where a unit is a point of the page and y goes down.
-    func paint(in context: CGContext) { Self.paint(draws, in: context) }
+    /// In a context where a unit is a point of the page and y goes down. `isQuick` is for something in the hand, which is
+    /// painted again when it is let go.
+    func paint(in context: CGContext, isQuick: Bool = false) { Self.paint(draws, in: context, isQuick: isQuick) }
 
-    private static func paint(_ draws: [Draw], in context: CGContext) {
+    /// The programs that show a PDF paint every pixel that an upright picture touches, and do not soften its sides.
+    private static func coverWholePixels(_ context: CGContext) {
+        let now = context.ctm
+        let isUpright = (abs(now.b) < 1e-6 && abs(now.c) < 1e-6) || (abs(now.a) < 1e-6 && abs(now.d) < 1e-6)
+        let place = CGRect(x: 0, y: 0, width: 1, height: 1).applying(now)
+        // A side that is on a pixel but for the rounding does not take the next.
+        let whole = place.insetBy(dx: min(1e-3, place.width / 4), dy: min(1e-3, place.height / 4)).integral
+        guard isUpright, place.width > 0, place.height > 0 else { return }
+        let grown = CGAffineTransform(translationX: -place.minX, y: -place.minY)
+            .concatenating(CGAffineTransform(scaleX: whole.width / place.width, y: whole.height / place.height))
+            .concatenating(CGAffineTransform(translationX: whole.minX, y: whole.minY))
+        context.concatenate(now.concatenating(grown).concatenating(now.inverted()))
+    }
+
+    private static func paint(_ draws: [Draw], in context: CGContext, isQuick: Bool) {
         for draw in draws {
             context.saveGState()
             switch draw {
@@ -227,8 +252,9 @@ final class PaintedLook {
                 context.strokePath()
             case .image(let image, let toPage, let opacity):
                 context.setAlpha(opacity)
-                context.interpolationQuality = .high
+                context.interpolationQuality = isQuick ? .low : .high
                 context.concatenate(toPage)
+                coverWholePixels(context)
                 context.translateBy(x: 0, y: 1)
                 context.scaleBy(x: 1, y: -1)
                 context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -236,7 +262,7 @@ final class PaintedLook {
                 context.setAlpha(opacity)
                 context.beginTransparencyLayer(auxiliaryInfo: nil)
                 context.setAlpha(1)
-                paint(draws, in: context)
+                paint(draws, in: context, isQuick: isQuick)
                 context.endTransparencyLayer()
             }
             context.restoreGState()

@@ -9,7 +9,7 @@
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
     /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `open=path` (as from Finder),
     /// `use=rectangle` (a tool of the editor), `drag=1:100,100-300,200` and `click=1:100,100` (page, points of it),
-    /// `command=duplicate`, `panel` (shows or hides it), `tell=key` (a passing message), `windows` (prints them), `cli=folder` (the
+    /// `command=duplicate`, `write=text` (`|` is a new line) and `compose=text` in the text being written, `panel` (shows or hides it), `tell=key` (a passing message), `windows` (prints them), `cli=folder` (the
     /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
     enum Rehearsal {
@@ -82,6 +82,14 @@
             case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
             case "use": use(value, in: controller)
             case "drag", "click": drag(value, isClick: parts[0] == "click", in: controller.editor.canvas)
+            case "write":
+                controller.editor.canvas.insertText(
+                    value.replacingOccurrences(of: "|", with: "\n"), replacementRange: NSRange(location: NSNotFound, length: 0))
+            case "compose":
+                let length = (value as NSString).length
+                controller.editor.canvas.setMarkedText(
+                    value, selectedRange: NSRange(location: length, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: 0))
             case "command": command(value, in: controller.editor.canvas)
             case "tell": controller.editor.tell(text(value))
             case "panel": (controller.window?.contentViewController as? NSSplitViewController)?.toggleInspector(nil)

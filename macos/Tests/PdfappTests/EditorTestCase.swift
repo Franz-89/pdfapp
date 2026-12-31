@@ -275,6 +275,32 @@ class EditorTestCase: DeskTestCase {
         return made
     }
 
+    /// A page of a file as macOS draws it, without its annotations: another program that reads what was saved.
+    func drawnByTheSystem(_ file: URL, page: UInt32, dpi: Int) throws -> Painted {
+        let page = try XCTUnwrap(CGPDFDocument(file as CFURL)?.page(at: Int(page) + 1))
+        let box = page.getBoxRect(.cropBox)
+        let isTurned = page.rotationAngle % 180 != 0
+        let points = isTurned ? CGSize(width: box.height, height: box.width) : box.size
+        let scale = CGFloat(dpi) / 72
+        let (width, height) = ((points.width * scale).rounded(), (points.height * scale).rounded())
+        let made = Painted(width: Int(width), height: Int(height))
+        let context = made.context
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: width / points.width, y: height / points.height)
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: points), rotate: 0, preserveAspectRatio: true))
+        context.interpolationQuality = .high
+        // Each letter exactly where the file says, and as thick as it is.
+        context.setAllowsFontSmoothing(false)
+        context.setAllowsFontSubpixelPositioning(true)
+        context.setShouldSubpixelPositionFonts(true)
+        context.setAllowsFontSubpixelQuantization(false)
+        context.setShouldSubpixelQuantizeFonts(false)
+        context.drawPDFPage(page)
+        context.flush()
+        return made
+    }
+
     /// The pages of a file as the engine draws them whole, with the tool that makes images of them. Nothing of the
     /// editor is in it.
     func drawnByTheEngine(_ file: URL, dpi: Int) throws -> [Painted] {

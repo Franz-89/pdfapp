@@ -173,7 +173,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard area.isEditing else { return }
         editor.canvas.giveUp()
         workspace.confirmTyped()
+        editor.canvas.confirmText()
+        editor.canvas.wakeCaret()
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { if area.isEditing { editor.canvas.wakeCaret() } }
 
     private var sideFollowing: NSKeyValueObservation?
 
@@ -199,7 +203,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         switch event {
         case .say(let words): announce(words)
         case .tell(let words): editor.tell(words)
-        case .chooseImages, .makeSignature: break
+        case .chooseImages: editor.canvas.chooseImages()
+        case .makeSignature: break
         }
     }
 

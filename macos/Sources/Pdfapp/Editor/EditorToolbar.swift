@@ -14,14 +14,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSToolbarItemValidation 
     var onDone: (() -> Void)?
 
     /// What this app can already make.
-    static let ready: Set<EditorTool> = [.select, .rectangle, .ellipse, .line, .arrow]
-
-    /// Without the commands of a text, as long as there is no tool to write one.
-    static func usable(_ entries: [EditorItem?]) -> [EditorItem?] {
-        guard !ready.contains(.text) else { return entries }
-        let left = entries.filter { ![.editText, .bold, .italic].contains($0?.command) }
-        return left.last == .some(nil) ? left.dropLast() : left
-    }
+    static let ready: Set<EditorTool> = [.select, .text, .image, .rectangle, .ellipse, .line, .arrow]
 
     static let symbols: [EditorTool: String] = [
         .select: "cursorarrow", .text: "character.textbox", .image: "photo", .highlight: "highlighter",
