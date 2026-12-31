@@ -50,6 +50,27 @@ impl Desk {
         self.folder.path().join(name)
     }
 
+    /// The pages, or other work, of `held.pdf` that a worker has begun.
+    fn begun(&self) -> BTreeSet<String> {
+        let names = self.names().into_iter();
+        names
+            .filter_map(|name| Some(name.strip_prefix("begun-")?.to_owned()))
+            .collect()
+    }
+
+    /// Waits until a worker has begun so many of them.
+    fn wait_for_begun(&self, count: usize) -> BTreeSet<String> {
+        wait_until("a worker begins", || self.begun().len() >= count);
+        self.begun()
+    }
+
+    /// Lets the workers finish these pages.
+    fn go_on(&self, pages: std::ops::Range<u32>) {
+        for page in pages {
+            fs::write(self.at(&format!("go-on-{page}")), "").unwrap();
+        }
+    }
+
     fn job(&self, tool: ToolId, files: &[&str]) -> JobSpec {
         JobSpec {
             tool,
@@ -64,6 +85,15 @@ impl Desk {
 
     fn names(&self) -> BTreeSet<String> {
         names(self.folder.path())
+    }
+}
+
+/// Waits for a state, not for a time: how long it takes says nothing, on a busy computer.
+fn wait_until(what: &str, is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -460,7 +490,7 @@ fn questions_about_a_document() {
     let desk = Desk::new(&["a.pdf", "crash.pdf", "hang.pdf", "short.pdf"]);
     let engine = Engine::new(EngineConfig {
         max_workers: Some(1),
-        query_timeout: Duration::from_millis(1500),
+        query_timeout: Duration::from_secs(4),
         ..EngineConfig::new(fake_worker())
     })
     .unwrap();
@@ -605,7 +635,7 @@ fn a_missing_worker_is_reported_at_once() {
 
 #[test]
 fn a_released_file_is_closed() {
-    let desk = Desk::new(&["who.pdf", "slow.pdf"]);
+    let desk = Desk::new(&["who.pdf", "a.pdf", "held.pdf"]);
     let engine = engine(1);
     let worker = |name: &str| {
         let file = InputFile::new(desk.at(name));
@@ -616,9 +646,7 @@ fn a_released_file_is_closed() {
     assert_eq!(worker("who.pdf"), first);
 
     // Looking at another file does not close this one.
-    engine
-        .inspect(&InputFile::new(desk.at("slow.pdf")))
-        .unwrap();
+    engine.inspect(&InputFile::new(desk.at("a.pdf"))).unwrap();
     engine.release(&desk.at("who.pdf"));
     let second = worker("who.pdf");
     assert_ne!(second, first, "the process that had the file is gone");
@@ -630,27 +658,28 @@ fn a_released_file_is_closed() {
 
     // While it is being drawn.
     let busy = std::thread::scope(|scope| {
-        let busy = scope.spawn(|| worker("slow.pdf"));
-        std::thread::sleep(Duration::from_millis(200));
-        engine.release(&desk.at("slow.pdf"));
+        let busy = scope.spawn(|| worker("held.pdf"));
+        desk.wait_for_begun(1);
+        engine.release(&desk.at("held.pdf"));
+        desk.go_on(0..1);
         busy.join().unwrap()
     });
-    assert_ne!(worker("slow.pdf"), busy);
+    assert_ne!(worker("held.pdf"), busy);
 }
 
 /// Counting the pages can take long, and until a worker has been told about the temporary
 /// folder nobody would remove it if the app were killed.
 #[test]
 fn there_is_no_temporary_folder_while_counting_the_pages() {
-    let desk = Desk::new(&["hang.pdf"]);
+    let desk = Desk::new(&["held.pdf"]);
     let handle = engine(4)
-        .submit(desk.job(ToolId::PdfToImages, &["hang.pdf"]), |_| {})
+        .submit(desk.job(ToolId::PdfToImages, &["held.pdf"]), |_| {})
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(desk.names(), set(&["hang.pdf"]));
+    desk.wait_for_begun(1);
+    assert_eq!(desk.names(), set(&["held.pdf", "begun-info"]));
     handle.cancel();
     handle.wait();
-    assert_eq!(desk.names(), set(&["hang.pdf"]));
+    assert_eq!(desk.names(), set(&["held.pdf", "begun-info"]));
 }
 
 #[cfg(unix)]
@@ -804,25 +833,26 @@ fn a_request_that_is_dropped_before_its_turn_is_never_sent() {
 
 #[test]
 fn a_waiting_request_is_dropped_without_waiting_longer() {
-    let desk = Desk::new(&["slow.pdf"]);
+    let desk = Desk::new(&["held.pdf"]);
     let engine = engine(1);
-    let file = InputFile::new(desk.at("slow.pdf"));
+    let file = InputFile::new(desk.at("held.pdf"));
     let query = Query::new();
     std::thread::scope(|scope| {
-        scope.spawn(|| engine.render_area(&file, dot(0)).unwrap());
-        std::thread::sleep(Duration::from_millis(100));
+        let first = scope.spawn(|| engine.render_area(&file, dot(0)).unwrap());
+        desk.wait_for_begun(1);
         let waiting = scope.spawn(|| engine.render_area_for(&file, dot(1), &query));
-        std::thread::sleep(Duration::from_millis(50));
-        let dropped = Instant::now();
+        wait_until("it waits", || engine.waiting() == 1);
         query.cancel();
         assert_eq!(waiting.join().unwrap(), Ok(None));
-        assert!(dropped.elapsed() < Duration::from_millis(250));
+        assert!(!first.is_finished(), "the worker is still busy");
+        desk.go_on(0..1);
     });
+    assert_eq!(desk.begun(), set(&["0"]));
 }
 
 #[test]
 fn a_file_that_is_not_as_expected_is_told() {
-    let desk = Desk::new(&["a.pdf", "slow.pdf"]);
+    let desk = Desk::new(&["a.pdf", "held.pdf"]);
     let engine = engine(1);
     let file = InputFile::new(desk.at("a.pdf"));
     let query = Query::new().expecting(Stamp::of(&file.path).unwrap());
@@ -837,12 +867,13 @@ fn a_file_that_is_not_as_expected_is_told() {
     assert_eq!(error.code, ErrorCode::FileChanged);
 
     // Changed while the worker was drawing it.
-    let file = InputFile::new(desk.at("slow.pdf"));
+    let file = InputFile::new(desk.at("held.pdf"));
     let query = Query::new().expecting(Stamp::of(&file.path).unwrap());
     std::thread::scope(|scope| {
         let drawing = scope.spawn(|| engine.render_area_for(&file, dot(0), &query));
-        std::thread::sleep(Duration::from_millis(100));
+        desk.wait_for_begun(1);
         fs::write(&file.path, b"another version").unwrap();
+        desk.go_on(0..1);
         let error = drawing.join().unwrap().unwrap_err();
         assert_eq!(error.code, ErrorCode::FileChanged);
     });
@@ -850,47 +881,56 @@ fn a_file_that_is_not_as_expected_is_told() {
 
 #[test]
 fn one_page_has_one_worker_and_each_page_returns_to_its_own() {
-    let desk = Desk::new(&["slow.pdf"]);
+    let desk = Desk::new(&["held.pdf"]);
     let engine = engine(4);
-    let file = InputFile::new(desk.at("slow.pdf"));
-    // The fake worker answers with its process number.
-    let who = |page| engine.render_area(&file, dot(page)).unwrap().rgba;
-    let together = |first: u32, second: u32| {
-        std::thread::scope(|scope| {
-            let a = scope.spawn(|| who(first));
-            std::thread::sleep(Duration::from_millis(50));
-            let b = scope.spawn(|| who(second));
-            (a.join().unwrap(), b.join().unwrap())
-        })
-    };
-    let (a, b) = together(0, 0);
+    let file = InputFile::new(desk.at("held.pdf"));
+    let who = |page| drawer(&engine, &file, page);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| who(9));
+        desk.wait_for_begun(1);
+        let b = scope.spawn(|| who(9));
+        wait_until("the second waits", || engine.waiting() == 1);
+        desk.go_on(9..10);
+        (a.join().unwrap(), b.join().unwrap())
+    });
     assert_eq!(a, b, "a second worker would draw the same page again");
-    let (first, second) = together(0, 1);
-    assert_ne!(first, second, "another page does not wait");
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| who(0));
+        let second = scope.spawn(|| who(1));
+        // Another page does not wait.
+        desk.wait_for_begun(3);
+        desk.go_on(0..2);
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_ne!(first, second);
     assert_eq!(who(0), first);
     assert_eq!(who(1), second);
     assert_eq!(who(0), first);
 }
 
-/// Which process of the fake worker drew a page of a slow file.
+/// Which process of the fake worker drew a page of `who.pdf` or `held.pdf`.
 fn drawer(engine: &Engine, file: &InputFile, page: u32) -> Vec<u8> {
     engine.render_area(file, dot(page)).unwrap().rgba
 }
 
 #[test]
 fn looking_at_pages_takes_two_workers_however_many_ask() {
-    let desk = Desk::new(&["slow.pdf"]);
+    let desk = Desk::new(&["held.pdf"]);
     let engine = engine(8);
-    let file = InputFile::new(desk.at("slow.pdf"));
+    let file = InputFile::new(desk.at("held.pdf"));
     let mut drawers = HashSet::new();
-    for _ in 0..2 {
+    for pages in [0..5, 5..10] {
         std::thread::scope(|scope| {
-            let asked: Vec<_> = (0..5)
+            let asked: Vec<_> = pages
+                .clone()
                 .map(|page| {
                     let (engine, file) = (&engine, &file);
                     scope.spawn(move || drawer(engine, file, page))
                 })
                 .collect();
+            desk.wait_for_begun(pages.start as usize + 2);
+            wait_until("the others wait", || engine.waiting() == 3);
+            desk.go_on(pages);
             drawers.extend(asked.into_iter().map(|thread| thread.join().unwrap()));
         });
     }
@@ -927,59 +967,68 @@ fn there_are_never_three_that_look_at_pages() {
 
 #[test]
 fn what_was_asked_last_is_drawn_first() {
-    let desk = Desk::new(&["slow.pdf"]);
+    let desk = Desk::new(&["held.pdf"]);
     let engine = engine(8);
-    let file = InputFile::new(desk.at("slow.pdf"));
-    let answered = Mutex::new(Vec::new());
+    let file = InputFile::new(desk.at("held.pdf"));
     std::thread::scope(|scope| {
-        for page in 0..5 {
-            let (engine, file, answered) = (&engine, &file, &answered);
-            scope.spawn(move || {
-                drawer(engine, file, page);
-                answered.lock().unwrap().push(page);
-            });
-            std::thread::sleep(Duration::from_millis(60));
+        let ask = |page| {
+            let (engine, file) = (&engine, &file);
+            scope.spawn(move || drawer(engine, file, page));
+        };
+        // The first two go straight to a worker, and the others wait, one behind the other.
+        ask(0);
+        ask(1);
+        desk.wait_for_begun(2);
+        for (count, page) in (1..).zip(2..5) {
+            ask(page);
+            wait_until("it waits", || engine.waiting() == count);
         }
+        // One place at a time, so that only one can take it.
+        let mut expected = set(&["0", "1"]);
+        for (free, next) in [(0, 4), (4, 3), (3, 2)] {
+            desk.go_on(free..free + 1);
+            expected.insert(next.to_string());
+            assert_eq!(desk.wait_for_begun(expected.len()), expected);
+        }
+        desk.go_on(1..3);
     });
-    let answered = answered.into_inner().unwrap();
-    // The first two went straight to a worker; of the others, the newest went first.
-    assert_eq!(answered[4], 2, "{answered:?}");
 }
 
 #[test]
 fn a_dropped_request_is_answered_at_once() {
-    let desk = Desk::new(&["slow.pdf", "hang.pdf", "a.pdf"]);
+    let desk = Desk::new(&["held.pdf", "a.pdf"]);
     let engine = engine(1);
-    let ask_and_drop = |name: &str| {
-        let file = InputFile::new(desk.at(name));
+    let ask_and_drop = |page: u32| {
+        let file = InputFile::new(desk.at("held.pdf"));
         let query = Query::new();
         std::thread::scope(|scope| {
-            let asked = scope.spawn(|| engine.render_area_for(&file, dot(0), &query));
-            std::thread::sleep(Duration::from_millis(150));
-            let dropped = Instant::now();
+            let asked = scope.spawn(|| engine.render_area_for(&file, dot(page), &query));
+            desk.wait_for_begun(page as usize + 1);
             query.cancel();
+            // The worker is still drawing: only the test can let it go on.
             assert_eq!(asked.join().unwrap(), Ok(None));
-            let waited = dropped.elapsed();
-            assert!(waited < Duration::from_millis(100), "{name}: {waited:?}");
         });
     };
-    ask_and_drop("slow.pdf");
-    // A drawing that does not end: its worker is ended, and the next page is served.
-    ask_and_drop("hang.pdf");
     let start = Instant::now();
+    ask_and_drop(0);
+    desk.go_on(0..1);
     let file = InputFile::new(desk.at("a.pdf"));
     engine.render_area(&file, dot(0)).unwrap();
-    assert!(start.elapsed() < Duration::from_secs(5));
+    // A drawing that does not end: its worker is ended, and the next page is served.
+    ask_and_drop(1);
+    engine.render_area(&file, dot(0)).unwrap();
+    // The fake worker goes on by itself after a minute.
+    assert!(start.elapsed() < Duration::from_secs(50));
 }
 
 /// The time of a page is counted from when its document is open, and opening it has a limit of its
-/// own: here each takes a second, and the limit is a second and a half.
+/// own: here each takes two seconds and a half, and the limit is four.
 #[test]
 fn a_request_knows_when_its_document_is_open() {
     let desk = Desk::new(&["opens.pdf"]);
     let engine = Engine::new(EngineConfig {
         max_workers: Some(1),
-        query_timeout: Duration::from_millis(1500),
+        query_timeout: Duration::from_secs(4),
         ..EngineConfig::new(fake_worker())
     })
     .unwrap();
@@ -992,32 +1041,42 @@ fn a_request_knows_when_its_document_is_open() {
             assert!(!asked.is_finished(), "it has not been told");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(start.elapsed() >= Duration::from_millis(1000));
         assert!(asked.join().unwrap().unwrap().is_some());
     });
     let working = query.working_for().unwrap();
-    assert!(working >= Duration::from_millis(900) && working < start.elapsed());
+    let before = start.elapsed() - working;
+    assert!(before >= Duration::from_millis(2500), "{before:?}");
 }
 
 #[test]
 fn a_worker_that_is_not_looking_any_more_ends() {
-    let desk = Desk::new(&["slow.pdf"]);
-    let engine = Engine::new(EngineConfig {
-        max_workers: Some(2),
-        view_idle: Duration::from_millis(300),
-        ..EngineConfig::new(fake_worker())
-    })
-    .unwrap();
-    let file = InputFile::new(desk.at("slow.pdf"));
+    let desk = Desk::new(&["who.pdf"]);
+    let engine = |view_idle| {
+        Engine::new(EngineConfig {
+            max_workers: Some(2),
+            view_idle,
+            ..EngineConfig::new(fake_worker())
+        })
+        .unwrap()
+    };
+    let file = InputFile::new(desk.at("who.pdf"));
+    let patient = engine(Duration::from_secs(600));
+    assert_eq!(drawer(&patient, &file, 0), drawer(&patient, &file, 0));
+
+    let engine = engine(Duration::from_millis(100));
     let first = drawer(&engine, &file, 0);
-    assert_eq!(drawer(&engine, &file, 0), first);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_ne!(drawer(&engine, &file, 0), first);
+    // Asking starts its time again, so each pause is longer than the one before.
+    let mut pauses = (0..8).map(|n| Duration::from_millis(200 << n));
+    let has_ended = pauses.any(|pause| {
+        std::thread::sleep(pause);
+        drawer(&engine, &file, 0) != first
+    });
+    assert!(has_ended);
 }
 
 #[test]
 fn a_worker_that_grew_too_large_is_replaced() {
-    let desk = Desk::new(&["slow.pdf"]);
+    let desk = Desk::new(&["who.pdf"]);
     let engine = |view_memory| {
         Engine::new(EngineConfig {
             max_workers: Some(1),
@@ -1026,7 +1085,7 @@ fn a_worker_that_grew_too_large_is_replaced() {
         })
         .unwrap()
     };
-    let file = InputFile::new(desk.at("slow.pdf"));
+    let file = InputFile::new(desk.at("who.pdf"));
     // Any process takes more than a byte.
     let small = engine(1);
     assert_ne!(drawer(&small, &file, 0), drawer(&small, &file, 0));

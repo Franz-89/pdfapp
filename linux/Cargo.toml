@@ -21,6 +21,8 @@ path = "src/main.rs"
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_8"] }
 # Only for the signal that ends the app: see `listen_to_the_system` in `src/window.rs`.
 glib-unix = "0.22"
+# Only to give room to the handler of that signal: see `src/signals.rs`.
+libc = "0.2"
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_22"] }
 pdfapp-core = { path = "../crates/pdfapp-core" }
 pdfapp-desk = { path = "../crates/pdfapp-desk" }

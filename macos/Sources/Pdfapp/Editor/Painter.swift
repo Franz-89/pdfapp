@@ -45,6 +45,7 @@ final class Painter {
         let limit = ProcessInfo.processInfo.systemUptime - 2
         pictures = pictures.filter { $0.value.isUsed > limit }
         looks = looks.filter { $0.value.isUsed > limit }
+        last = last.filter { looks[$0.value] != nil }
         // The numbers of the images are those of one document.
         if canvas.file() != file {
             file = canvas.file()
@@ -53,7 +54,7 @@ final class Painter {
     }
 
     /// Of the text being written.
-    var writtenColor: CGColor { canvas.typing()?.color.cgColor ?? .black }
+    var writtenColor: CGColor { canvas.writtenColor()?.cgColor ?? .black }
 
     /// How many pictures and shapes are kept.
     var kept: Int { pictures.count + looks.count + images.count }
@@ -61,6 +62,7 @@ final class Painter {
     func clear() {
         pictures = [:]
         looks = [:]
+        last = [:]
         images = [:]
     }
 
@@ -77,11 +79,26 @@ final class Painter {
         return made
     }
 
-    func look(_ id: UInt64) -> PaintedLook? {
+    /// The last look of each object on the pages.
+    private var last: [UInt64: UInt64] = [:]
+
+    /// `object` is the one it is of, on the pages.
+    func look(_ id: UInt64, of object: UInt64? = nil) -> PaintedLook? {
+        defer { if let object { last[object] = id } }
         let now = ProcessInfo.processInfo.systemUptime
         if looks[id] != nil {
             looks[id]!.isUsed = now
             return looks[id]!.thing
+        }
+        // A transparent line that is being drawn: its paths are thousands of points, and only the last ones are new.
+        if let object, let before = last[object], case .group(let kept, _)? = looks[before]?.thing.draws.first?.what,
+            let longer = canvas.longerLook(id: id, before: before), longer.kept <= kept.count
+        {
+            let draws = kept.prefix(Int(longer.kept)) + longer.draws.compactMap(prepare)
+            let whole = PaintedLook.Draw(.group(Array(draws), opacity: CGFloat(longer.opacity)))
+            let made = PaintedLook(draws: [whole], bounds: longer.bounds?.cgRect ?? .null)
+            looks[id] = Kept(thing: made, isUsed: now)
+            return made
         }
         guard let look = canvas.look(id: id) else { return nil }
         return keep(look, as: id, now)
@@ -105,11 +122,12 @@ final class Painter {
     private func prepare(_ draw: EditorDraw) -> PaintedLook.Draw? {
         switch draw {
         case .fill(let path, let paint):
-            return .fill(path.cgPath, PaintedLook.Paint(paint))
+            return .init(.fill(path.cgPath, PaintedLook.Paint(paint)))
         case .stroke(let path, let paint, let width, let hasRoundEnds, let hasRoundCorners):
-            return .stroke(
-                path.cgPath, PaintedLook.Paint(paint), width: width, cap: hasRoundEnds ? .round : .butt,
-                join: hasRoundCorners ? .round : .miter)
+            return .init(
+                .stroke(
+                    path.cgPath, PaintedLook.Paint(paint), width: width, cap: hasRoundEnds ? .round : .butt,
+                    join: hasRoundCorners ? .round : .miter))
         case .glyphs(let font, let size, let glyphs, let toPage, let paint):
             // One shape for the whole line: where letters meet, a transparent colour is not darker.
             let line = CGMutablePath()
@@ -117,12 +135,12 @@ final class Painter {
                 let place = CGAffineTransform(translationX: glyph.at.x, y: glyph.at.y).scaledBy(x: size, y: size)
                 line.addPath(outline(Glyph(font: font, glyph: glyph.glyph)), transform: place.concatenating(toPage.cgAffine))
             }
-            return .fill(line, PaintedLook.Paint(paint))
+            return .init(.fill(line, PaintedLook.Paint(paint)))
         case .image(let number, let toPage, let opacity):
             guard let image = substitute ?? image(number) else { return nil }
-            return .image(image, toPage.cgAffine, opacity: CGFloat(opacity))
+            return .init(.image(image, toPage.cgAffine, opacity: CGFloat(opacity)))
         case .group(let draws, let opacity):
-            return .group(draws.compactMap(prepare), opacity: CGFloat(opacity))
+            return .init(.group(draws.compactMap(prepare), opacity: CGFloat(opacity)))
         }
     }
 
@@ -199,11 +217,30 @@ final class PaintedLook {
         }
     }
 
-    enum Draw {
+    enum What {
         case fill(CGPath, Paint)
         case stroke(CGPath, Paint, width: CGFloat, cap: CGLineCap, join: CGLineJoin)
         case image(CGImage, CGAffineTransform, opacity: CGFloat)
         case group([Draw], opacity: CGFloat)
+    }
+
+    struct Draw {
+        let what: What
+        /// All that it paints is inside.
+        let bounds: CGRect
+
+        init(_ what: What) {
+            self.what = what
+            switch what {
+            case .fill(let path, _): bounds = path.boundingBoxOfPath
+            case .stroke(let path, _, let width, _, let join):
+                // A sharp corner goes out by up to ten times half the width.
+                let reach = join == .round ? width : width * 6
+                bounds = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
+            case .image(_, let toPage, _): bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(toPage)
+            case .group(let draws, _): bounds = draws.reduce(.null) { $0.union($1.bounds) }
+            }
+        }
     }
 
     let draws: [Draw]
@@ -215,13 +252,16 @@ final class PaintedLook {
         self.draws = draws
         self.bounds = bounds
         hasImage = draws.contains { draw in
-            if case .image = draw { true } else { false }
+            if case .image = draw.what { true } else { false }
         }
     }
 
     /// In a context where a unit is a point of the page and y goes down. `isQuick` is for something in the hand, which is
-    /// painted again when it is let go.
-    func paint(in context: CGContext, isQuick: Bool = false) { Self.paint(draws, in: context, isQuick: isQuick) }
+    /// painted again when it is let go. A draw that is out of all the places `only` is left out, because a long line is many of
+    /// them: the context is to be cut by those places.
+    func paint(in context: CGContext, isQuick: Bool = false, only: [CGRect]? = nil) {
+        Self.paint(draws, in: context, isQuick: isQuick, only: only)
+    }
 
     /// The programs that show a PDF paint every pixel that an upright picture touches, and do not soften its sides.
     private static func coverWholePixels(_ context: CGContext) {
@@ -237,10 +277,11 @@ final class PaintedLook {
         context.concatenate(now.concatenating(grown).concatenating(now.inverted()))
     }
 
-    private static func paint(_ draws: [Draw], in context: CGContext, isQuick: Bool) {
+    private static func paint(_ draws: [Draw], in context: CGContext, isQuick: Bool, only: [CGRect]?) {
         for draw in draws {
+            if let only, !only.contains(where: draw.bounds.intersects) { continue }
             context.saveGState()
-            switch draw {
+            switch draw.what {
             case .fill(let path, let paint):
                 context.setBlendMode(paint.multiplies && !Painter.isFaulty ? .multiply : .normal)
                 context.setFillColor(paint.color)
@@ -267,7 +308,7 @@ final class PaintedLook {
                 context.setAlpha(opacity)
                 context.beginTransparencyLayer(auxiliaryInfo: nil)
                 context.setAlpha(1)
-                paint(draws, in: context, isQuick: isQuick)
+                paint(draws, in: context, isQuick: isQuick, only: only)
                 context.endTransparencyLayer()
             }
             context.restoreGState()

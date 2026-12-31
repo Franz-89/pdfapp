@@ -30,6 +30,17 @@ final class Painted {
         return (0..<3).map { Int(bytes[first + $0]) }
     }
 
+    /// The largest difference of a colour in the same pixel, and how many are different at all.
+    func apart(from other: Painted) -> (most: Int, count: Int) {
+        guard width == other.width, height == other.height else { return (255, width * height) }
+        var (most, count) = (0, 0)
+        for index in 0..<width * height * 4 where bytes[index] != other.bytes[index] {
+            most = max(most, abs(Int(bytes[index]) - Int(other.bytes[index])))
+            count += 1
+        }
+        return (most, count)
+    }
+
     /// What is different from the other picture, in two ways, because no single one sees everything.
     struct Difference: CustomStringConvertible {
         /// Pixels with a colour that the other does not have there nor just beside: something is out of place, is
@@ -237,7 +248,7 @@ final class EditorPixelTests: EditorTestCase {
     private func sidesOfHighlights(_ page: UInt32, dpi: Int) -> CGPath? {
         let all = CGMutablePath()
         for case .object(_, let id, let by) in canvas.frameShown?.pages.first(where: { $0.page == page })?.marks ?? [] {
-            for case .fill(let path, let paint) in canvas.painter.look(id)?.draws ?? [] where paint.multiplies {
+            for case .fill(let path, let paint) in (canvas.painter.look(id)?.draws ?? []).map(\.what) where paint.multiplies {
                 all.addPath(
                     path,
                     transform: CGAffineTransform(translationX: by.x, y: by.y)
@@ -479,6 +490,84 @@ final class EditorPixelTests: EditorTestCase {
     }
 
     /// Over the words, which stay black; over the blue box, where the colours are multiplied; and one over the other.
+    /// What has been painted a part at a time, beside the same frame painted all at once. Core Graphics makes the soft edge
+    /// of a straight line up to 15 levels lighter or darker when the line is cut, also out of this app.
+    private func isAsWhole(_ step: String, softness: Int = 16, line: UInt = #line) throws {
+        let whole = PageLayers(canvas.painter)
+        let frame = try XCTUnwrap(canvas.frameShown)
+        whole.show(frame, screen: canvas.bounds.size, pixels: canvas.pixels, isStretching: false)
+        for page in frame.pages {
+            let apart = try painted(page.page).apart(from: try painted(page.page, in: whole))
+            XCTAssertLessThanOrEqual(apart.most, softness, "\(step), page \(page.page + 1): \(apart)", line: line)
+        }
+    }
+
+    /// Over the words, the boxes and itself, over and over.
+    private static func scribble(_ step: Int) -> CGPoint {
+        let turn = Double(step) * 0.02
+        return CGPoint(x: 200 + 130 * sin(turn), y: 200 + 140 * sin(turn * 1.37))
+    }
+
+    /// The small parts of a line become a large one now and then, which is not a change to paint: until the pen goes up
+    /// the soft edge can be there twice where two of them met. What is missing, or is left from before, is over a hundred.
+    private static let whileDrawing = 64
+
+    func testALineIsPaintedOnlyWhereItGrows() throws {
+        try open(try contract(), size: NSSize(width: 1100, height: 900))
+        try shapes(0)
+        settleSharp()
+        choose(.ink)
+        for opacity in [Float(1), 0.5] {
+            change(.width(points: 6), .opacity(part: opacity))
+            try send(try mouse(.leftMouseDown, try place(0, Self.scribble(0).x, Self.scribble(0).y)))
+            var pixels = 0
+            for step in 1...900 {
+                try send(try mouse(.leftMouseDragged, try place(0, Self.scribble(step).x, Self.scribble(step).y)))
+                pixels += canvas.pages.paintedPixels
+                if step % 90 == 0 { try isAsWhole("\(opacity), \(step) points", softness: Self.whileDrawing) }
+            }
+            XCTAssertLessThan(pixels / 900, PageLayers.side * PageLayers.side / 4, "a movement paints little, and not whole squares")
+            try send(try mouse(.leftMouseUp, try place(0, Self.scribble(900).x, Self.scribble(900).y)))
+            try isAsWhole("\(opacity), let go")
+        }
+        controller.window?.undoManager?.undo()
+        try isAsWhole("undone")
+    }
+
+    /// All the changes are painted in part, and not only the lines.
+    func testWhatChangesIsPaintedAsAWhole() throws {
+        try open(try contract(), size: NSSize(width: 1100, height: 900))
+        settleSharp()
+        try drop(try picture(), page: 0, at: CGPoint(x: 220, y: 300))
+        try isAsWhole("a picture")
+        try send(try mouse(.leftMouseDown, try place(0, 220, 300)))
+        for step in 1...6 {
+            try send(try mouse(.leftMouseDragged, try place(0, 220 + CGFloat(step) * 7.3, 300 - CGFloat(step) * 11.1)))
+            try isAsWhole("dragged \(step)")
+        }
+        try send(try mouse(.leftMouseUp, try place(0, 264, 233)))
+        try isAsWhole("let go, and painted well")
+        change(.opacity(part: 0.4))
+        try isAsWhole("lighter")
+        canvas.run(.turn(degrees: 15))
+        try isAsWhole("turned")
+        try write("Però, €", page: 0, at: CGPoint(x: 90, y: 120), width: 200)
+        workspace.edit { $0.focus(id: $0.objects().last!.id) }
+        try press(.carriageReturn)
+        XCTAssertTrue(editor.isWriting())
+        for letter in "abc" { try press(String(letter)); try isAsWhole("writing \(letter)") }
+        canvas.selectAll(nil)
+        try isAsWhole("selected")
+        canvas.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        try isAsWhole("composing")
+        canvas.run(.escape)
+        try isAsWhole("written")
+        workspace.edit { $0.scrollBy(x: 0, y: 37) }
+        try isAsWhole("scrolled")
+        controller.window?.undoManager?.undo()
+        try isAsWhole("undone")
+    }
+
     private func highlights(_ page: Int) throws {
         choose(.highlight)
         // Where the words are is asked now.

@@ -40,6 +40,7 @@ mod progress;
 mod results;
 mod session;
 mod sheet;
+mod signals;
 mod tools;
 mod window;
 

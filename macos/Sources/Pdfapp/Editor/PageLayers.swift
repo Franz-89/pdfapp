@@ -2,7 +2,7 @@ import AppKit
 import PdfappCore
 
 /// The sheets on screen. Each is a grid of squares, painted once and then moved by the graphics card: scrolling
-/// paints only the squares that come in sight, and a change only those where something is different.
+/// paints only the squares that come in sight, and a change only the part of them where something is different.
 @MainActor
 final class PageLayers {
     /// As large as the pieces that the engine draws, on the same grid.
@@ -14,6 +14,18 @@ final class PageLayers {
     private let surfaces = Surface.Pool()
     /// How many squares were painted by the last `show`.
     private(set) var painted = 0
+    /// How many pixels, in all of them.
+    private(set) var paintedPixels = 0
+    /// The number of the last frame shown.
+    private var last: UInt64?
+    private var lastHand: Hand?
+
+    /// What the app paints in its own way, and the editor does not count among the changes.
+    private struct Hand: Equatable {
+        let objects: [UInt64]
+        let selected: CGColor
+        let written: CGColor?
+    }
 
     init(_ painter: Painter) {
         self.painter = painter
@@ -27,6 +39,11 @@ final class PageLayers {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        let hand = Hand(
+            objects: frame.inHand, selected: painter.selectedText, written: frame.isWriting ? painter.writtenColor : nil)
+        // The changes are from the frame asked for before: that has to be the one that is shown.
+        let changes = last.map { $0 + 1 } == frame.number && hand == lastHand ? frame.changes?.map(\.cgRect) : nil
+        (last, lastHand) = (frame.number, hand)
         let there = Set(frame.pages.map(\.page))
         for (page, sheet) in sheets where !there.contains(page) {
             sheet.leave(surfaces)
@@ -38,9 +55,10 @@ final class PageLayers {
             sheets[page.page] = sheet
             work += sheet.show(
                 page, screen: CGRect(origin: .zero, size: screen), pixels: pixels, painter: painter, surfaces: surfaces,
-                isStretching: isStretching && !frame.isDragging, inHand: frame.inHand)
+                isStretching: isStretching && !frame.isDragging, inHand: frame.inHand, number: frame.number, changes: changes)
         }
         painted = work.count
+        paintedPixels = work.reduce(0) { $0 + $1.pixels }
         for one in work where !one.isPlain { one.surface = surfaces.take(width: Int(one.place.width), height: Int(one.place.height)) }
         // The squares do not depend on each other.
         if work.count > 1 {
@@ -54,6 +72,7 @@ final class PageLayers {
     func clear() {
         sheets.values.forEach { $0.leave(surfaces) }
         sheets = [:]
+        last = nil
         surfaces.clear()
     }
 
@@ -97,14 +116,17 @@ private struct Stroke {
         return color
     }
 
-    func paint(in context: CGContext) {
+    /// Only what is in some places, by which the context is cut.
+    func paint(in context: CGContext, only: [CGRect]) {
         switch what {
         case .piece(let picture, let from, let to, let multiplies):
             picture.paint(from: from, to: to, multiplies: multiplies, in: context)
         case .object(let look, let place, let isQuick):
             context.saveGState()
             context.concatenate(place)
-            look.paint(in: context, isQuick: isQuick)
+            // With the soft pixels at the edges.
+            let toPage = place.inverted()
+            look.paint(in: context, isQuick: isQuick, only: only.map { $0.insetBy(dx: -1, dy: -1).applying(toPage) })
             context.restoreGState()
         case .shape(let path, let color):
             context.setFillColor(color)
@@ -126,27 +148,35 @@ private final class Work: @unchecked Sendable {
     let square: Square
     let place: CGRect
     let strokes: [Stroke]
+    /// Where, on whole pixels, when the rest of the square is as it was.
+    let parts: [CGRect]?
+    private let before: Surface?
     /// What it is painted on, when it is not all of one colour.
     var surface: Surface?
     let color: CGColor?
     var isPlain: Bool { color != nil }
+    var pixels: Int { isPlain ? 0 : (parts ?? [place]).reduce(0) { $0 + Int($1.width * $1.height) } }
 
-    init(_ square: Square, place: CGRect, strokes: [Stroke]) {
+    init(_ square: Square, place: CGRect, strokes: [Stroke], parts: [CGRect]?) {
         self.square = square
         self.place = place
+        self.parts = parts
+        before = parts == nil ? nil : square.surface
         self.strokes = strokes
         color = strokes.isEmpty ? .white : strokes.count == 1 ? strokes[0].plain(over: place) : nil
     }
 
     func paint() {
-        surface?.paint { context in
-            context.setFillColor(.white)
-            context.fill(CGRect(origin: .zero, size: place.size))
+        surface?.paint(over: before) { context in
             // From here a unit is a pixel of the page and y goes down.
             context.translateBy(x: 0, y: place.height)
             context.scaleBy(x: 1, y: -1)
             context.translateBy(x: -place.minX, y: -place.minY)
-            strokes.forEach { $0.paint(in: context) }
+            let places = parts ?? [place]
+            if parts != nil { context.clip(to: places) }
+            context.setFillColor(.white)
+            context.fill(places)
+            for stroke in strokes where places.contains(where: stroke.bounds.intersects) { stroke.paint(in: context, only: places) }
         }
     }
 }
@@ -154,6 +184,8 @@ private final class Work: @unchecked Sendable {
 private final class Square {
     let layer = CALayer()
     var numbers: [Stroke.Number]?
+    /// The last frame in which it was as it had to be.
+    var frame: UInt64 = 0
     private(set) var surface: Surface?
     private(set) var color = CGColor.white
 
@@ -210,7 +242,8 @@ private final class Sheet {
     }
 
     func show(
-        _ page: EditorPage, screen: CGRect, pixels: CGFloat, painter: Painter, surfaces: Surface.Pool, isStretching: Bool, inHand: [UInt64]
+        _ page: EditorPage, screen: CGRect, pixels: CGFloat, painter: Painter, surfaces: Surface.Pool, isStretching: Bool, inHand: [UInt64],
+        number: UInt64, changes: [CGRect]?
     ) -> [Work] {
         let place = page.place.cgRect
         let exact = CGSize(width: (place.width * pixels).rounded(), height: (place.height * pixels).rounded())
@@ -254,6 +287,11 @@ private final class Sheet {
         }
 
         let strokes = strokes(of: page, scale: scale, pixels: pixels, painter: painter, inHand: inHand)
+        // On whole pixels of the page, and a little larger for the soft edges.
+        let changes = changes?.map { change in
+            let onPage = change.offsetBy(dx: -place.minX, dy: -place.minY)
+            return onPage.applying(CGAffineTransform(scaleX: scale.x, y: scale.y)).insetBy(dx: -2, dy: -2).integral
+        }
         var work: [Work] = []
         for row in rows {
             for column in columns {
@@ -263,15 +301,29 @@ private final class Sheet {
                 let here = strokes.filter { $0.bounds.intersects(place) }
                 let square = squares[key] ?? Square()
                 let numbers = here.map(\.number)
+                let wasRight = square.frame + 1 == number
+                square.frame = number
                 guard square.numbers != numbers else { continue }
                 square.numbers = numbers
+                var parts: [CGRect]?
+                if wasRight, square.surface != nil, let changes {
+                    var there: [CGRect] = []
+                    // Where the end of a line was is mostly where it is now.
+                    for part in changes.map({ $0.intersection(place) }) where !part.isEmpty && !there.contains(where: { $0.contains(part) }) {
+                        there.removeAll { part.contains($0) }
+                        there.append(part)
+                    }
+                    // A long line is one thing in all the squares that it goes through, and changes only in the last.
+                    if there.isEmpty { continue }
+                    parts = there
+                }
                 if squares[key] == nil {
                     squares[key] = square
                     grid.addSublayer(square.layer)
                     square.layer.position = CGPoint(x: place.minX / pixels, y: place.minY / pixels)
                     square.layer.bounds = CGRect(x: 0, y: 0, width: place.width / pixels, height: place.height / pixels)
                 }
-                work.append(Work(square, place: place, strokes: here))
+                work.append(Work(square, place: place, strokes: here, parts: parts))
             }
         }
         return work
@@ -317,7 +369,7 @@ private final class Sheet {
                     number: .piece(id, from: from.cgRect, to: sides, multiplies: multiplies),
                     what: .piece(picture, from: from.cgRect, to: to, multiplies: multiplies), bounds: to)
             case .object(let object, let id, let by):
-                guard let look = painter.look(id), !look.bounds.isNull else { return nil }
+                guard let look = painter.look(id, of: object), !look.bounds.isNull else { return nil }
                 let place = CGAffineTransform(translationX: by.x, y: by.y).concatenating(toPixels)
                 let isQuick = look.hasImage && inHand.contains(object)
                 return Stroke(

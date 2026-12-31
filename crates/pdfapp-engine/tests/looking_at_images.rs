@@ -109,3 +109,152 @@ fn a_picture_by_itself_is_upright_transparent_and_not_larger_than_it_is() {
     assert_eq!((picture.width, picture.height), (20, 30));
     assert!(renderer.picture(&bench.file("a.png", "no"), 30).is_err());
 }
+
+/// The same pixels as each kind of PNG writes them, in stripes 100 pixels wide.
+#[test]
+fn a_large_png_of_any_kind_becomes_a_small_picture() {
+    let bench = Bench::new();
+    let mut renderer = Renderer::new();
+    let (width, height) = (600, 400);
+    let png = |color, depth, pixel: &dyn Fn(u32) -> Vec<u16>| {
+        Png::new(width, height, color, depth).pixels(|x, _| pixel(x / 100))
+    };
+    let mut palette = png(png::ColorType::Indexed, 2, &|stripe| {
+        vec![stripe as u16 % 3]
+    });
+    palette.palette = Some([RED, GREEN, BLUE].concat());
+    palette.transparency = Some(vec![255, 0]);
+    let color = |stripe: u32| [RED, GREEN, BLUE][stripe as usize % 3].map(u16::from);
+    let mut key = png(png::ColorType::Rgb, 8, &|stripe| color(stripe).to_vec());
+    key.transparency = Some(GREEN.iter().flat_map(|&v| [0, v]).collect());
+    let mut wide = png(png::ColorType::Rgb, 16, &|stripe| {
+        color(stripe).map(|v| v * 257).to_vec()
+    });
+    wide.transparency = Some(GREEN.iter().flat_map(|&v| [v, v]).collect());
+    let rgba = png(png::ColorType::Rgba, 8, &|stripe| {
+        let clear = if stripe % 3 == 1 { 0 } else { 255 };
+        [color(stripe).as_slice(), &[clear]].concat()
+    });
+    for (name, png) in [
+        ("palette", palette),
+        ("key", key),
+        ("wide", wide),
+        ("rgba", rgba),
+    ] {
+        let file = bench.file(&format!("{name}.png"), png.build());
+        for longest in [6, 60, 150, 599, 5000] {
+            let picture = renderer.picture(&file, longest).unwrap();
+            let side = longest.min(width);
+            assert_eq!(picture.width, side, "{name}");
+            assert_eq!(picture.height, (f64::from(side) / 1.5).round() as u32);
+            for stripe in 0..6 {
+                let x = (side * (2 * stripe + 1) / 12) as usize;
+                let at = (picture.height as usize / 2 * side as usize + x) * 4;
+                let seen = &picture.rgba[at..at + 4];
+                let is_clear = stripe % 3 == 1;
+                assert_eq!(seen[3] == 0, is_clear, "{name} {longest} {stripe} {seen:?}");
+                if !is_clear {
+                    let wanted = color(stripe).map(|v| v as u8);
+                    assert_close(&seen[..3], wanted);
+                    assert_eq!(seen[3], 255, "{name} {longest} {stripe}");
+                }
+            }
+        }
+    }
+
+    let gray = png(png::ColorType::Grayscale, 1, &|stripe| {
+        vec![stripe as u16 % 2]
+    });
+    let picture = renderer
+        .picture(&bench.file("gray.png", gray.build()), 60)
+        .unwrap();
+    assert_eq!(picture.rgba[5 * 4..5 * 4 + 4], [0, 0, 0, 255]);
+    assert_eq!(picture.rgba[15 * 4..15 * 4 + 4], [255; 4]);
+    let file = bench.file("interlaced.png", interlaced(width, height));
+    let picture = renderer.picture(&file, 60).unwrap();
+    for (place, expected) in QUARTERS.iter().enumerate() {
+        let (x, y) = (15 + 30 * (place % 2), 10 + 20 * (place / 2));
+        assert_close(&picture.rgba[(y * 60 + x) * 4..][..3], *expected);
+    }
+}
+
+/// Each pixel counts the same, and nothing moves: a thin line in the middle stays in the middle.
+#[test]
+fn a_smaller_picture_is_the_average_of_its_pixels() {
+    let bench = Bench::new();
+    let checks = Png::new(1001, 701, png::ColorType::Rgba, 8)
+        .pixels(|x, y| {
+            let level = (x + y) as u16 % 2 * 200;
+            vec![level, level, level, 255 - level]
+        })
+        .build();
+    let picture = Renderer::new()
+        .picture(&bench.file("checks.png", checks), 50)
+        .unwrap();
+    for pixel in picture.rgba.as_chunks::<4>().0 {
+        for (seen, wanted) in pixel.iter().zip([100, 100, 100, 155_u8]) {
+            assert!(seen.abs_diff(wanted) <= 4, "{pixel:?}");
+        }
+    }
+    let line = Png::new(1001, 11, png::ColorType::Grayscale, 8)
+        .pixels(|x, _| vec![if x.abs_diff(500) < 10 { 0 } else { 255 }])
+        .build();
+    let picture = Renderer::new()
+        .picture(&bench.file("line.png", line), 101)
+        .unwrap();
+    let row = picture.rgba.as_chunks::<4>().0.iter().take(101);
+    let dark: Vec<usize> = row
+        .enumerate()
+        .filter(|(_, pixel)| pixel[0] < 128)
+        .map(|(x, _)| x)
+        .collect();
+    assert!(dark.contains(&50) && dark.len() <= 3, "{dark:?}");
+    assert!(dark.iter().all(|x| x.abs_diff(50) <= 1), "{dark:?}");
+}
+
+#[test]
+fn a_png_cut_short_makes_no_picture() {
+    let bench = Bench::new();
+    for color in [png::ColorType::Rgb, png::ColorType::Rgba] {
+        let whole = Png::new(300, 300, color, 8)
+            .pixels(|x, y| vec![(x * y % 251) as u16; color.samples()])
+            .build();
+        let cut = bench.file("cut.png", &whole[..whole.len() / 2]);
+        let error = Renderer::new().picture(&cut, 40).unwrap_err();
+        assert_eq!(error.code, ErrorCode::DamagedImage);
+    }
+}
+
+/// A color that stands for "nothing" is not a color of the picture: mixed with those beside it, it
+/// would be a fringe that the saved document does not have.
+#[test]
+fn a_transparent_color_leaves_no_fringe() {
+    let bench = Bench::new();
+    let (width, height) = (1300, 950);
+    let is_shape = |x: u32, y: u32| ((x + y / 3) / 40).is_multiple_of(2);
+    let mut color = Png::new(width, height, png::ColorType::Rgb, 8).pixels(|x, y| {
+        if is_shape(x, y) {
+            vec![0, 160, 0]
+        } else {
+            vec![255, 0, 255]
+        }
+    });
+    color.transparency = Some(vec![0, 255, 0, 0, 0, 255]);
+    let mut gray = Png::new(width, height, png::ColorType::Grayscale, 8)
+        .pixels(|x, y| vec![if is_shape(x, y) { 0 } else { 255 }]);
+    gray.transparency = Some(vec![0, 255]);
+    for (name, png) in [("color.png", color), ("gray.png", gray)] {
+        let file = bench.file(name, png.build());
+        for longest in [64, 256, 512, 1300] {
+            let picture = Renderer::new().picture(&file, longest).unwrap();
+            let pixels = picture.rgba.as_chunks::<4>().0;
+            let seen = pixels.iter().filter(|pixel| pixel[3] > 0);
+            let worst = seen.map(|pixel| pixel[0].max(pixel[2])).max();
+            assert!(worst.unwrap() <= 2, "{name} {longest}: {worst:?}");
+            // Half of it is there.
+            let there: f64 = pixels.iter().map(|pixel| f64::from(pixel[3]) / 255.0).sum();
+            let part = there / pixels.len() as f64;
+            assert!((0.45..0.55).contains(&part), "{name} {longest}: {part}");
+        }
+    }
+}

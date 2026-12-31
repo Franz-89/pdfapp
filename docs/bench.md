@@ -134,6 +134,25 @@ over the target in every kind of movement: up to 103 ms at 1,200 × 800 and 368 
 from the disk) or had given the processor to others hundreds of times. In one frame of the series above the same happened:
 43 ms while scrolling.
 
+**Long lines, long texts, and the paper of the signature.** 2026-12-31, the same Mac, 1,200 × 800, out of sight, with
+`PDFAPP_MEASURE_LINES=1`: one movement or one letter more, up to the painted window, middle and 99% of 120. The line goes
+over the same part of the page again and again. One run before and one after, not in turn. For the letters
+and the paper the run after was in a slower moment, see below.
+
+| | Before | After |
+|---|---|---|
+| A solid line of 100, 6,000, 20,000 points | 0.6, 4.0, 36.3 ms (99%: 2.1, 6.4, 39.0) | 0.5, 1.1, 1.6 ms (0.6, 2.0, 3.1) |
+| A half transparent one | 1.4, 8.5, 44.7 ms (1.6, 10.2, 47.8) | 0.6, 1.4, 1.8 ms (0.9, 2.5, 3.9) |
+| A letter in the middle of a text of 100, 10,000, 99,000 | 2.8, 15.4, 37.2 ms (5.0, 25.8, 143.1) | 3.5, 3.0, 5.9 ms (8.3, 4.4, 10.4) |
+| On the paper of the signature, 100, 6,000, 15,000 points | 0.5, 13.4, 89.1 ms (1.1, 15.5, 93.6) | 1.1, 2.7, 4.1 ms (3.9, 7.2, 9.9) |
+
+Later in the same night the computer was two to three times slower, with less load: the build that had given 1.6 ms for
+the line of 20,000 points gave 5.1, and the final one, right after it, 5.1 too. The figures of the last two rows, after,
+are of that moment, and so the small sizes look slower than before.
+
+In the tests: 3,000 files are read, worked on and shown in 1.1 s, and the longest turn of the main thread is 64 ms of work;
+a step of the scroll of 5,000 pages is 2.1 ms, and moving two of them 18 ms.
+
 The start of the app is the same: 175 ms with the editor and 173 ms without, 25 launches of each in turn, out of sight.
 
 The engine was not measured on Windows, Linux or an Intel Mac, nor with the documents on a cold
@@ -384,6 +403,38 @@ them when the editor opens for the first time, in 6 ms; the worker only those it
 Windows compresses the same bytes once, so there it would gain nothing, and the Flatpak 1.5 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without
 (median of 300, on the Mac; not measured on Windows and Linux).
+
+### Images shown and saved
+
+`cargo run --release -p pdfapp-engine --example picture_speed <images>` measures them: an image of 6000 x 5000 pixels,
+a photo or pages of text, on a Mac with 14 processors. "Hurried" is a PNG as an app writes it while a person waits
+(the fastest level). Before, transparency was compressed only to be unpacked at once.
+
+| PNG | MB | Shown, 1024 pixels | before | In a document | before | MB there | before |
+|---|---|---|---|---|---|---|---|
+| photo, hurried | 34.0 | 168 ms | 347 ms | 469 ms | 428 ms | 30.7 | 34.0 |
+| photo, well compressed | 29.1 | 176 ms | 280 ms | 145 ms | 411 ms | 29.1 | 29.1 |
+| photo with transparency, hurried | 41.5 | 222 ms | 5,969 ms | 497 ms | 6,179 ms | 31.0 | 31.9 |
+| photo with transparency, not compressed | 120.0 | 110 ms | 5,770 ms | 389 ms | 6,016 ms | 31.0 | 31.9 |
+| text, hurried | 8.6 | 94 ms | 95 ms | 77 ms | 152 ms | 1.8 | 8.6 |
+
+With 4 threads the photos take 0.8 s to go in a document. "Before", the time in a document also had the writing of
+it without compression, and the sizes are of the table below, or of the file.
+
+The levels of zlib and the filters, on the photo with transparency (120 MB unpacked), in blocks of 1 MB on all the
+processors:
+
+| Level | "Up" only | The best of five for each row |
+|---|---|---|
+| 1 | 38.8 MB, 0.06 s | 37.2 MB, 0.06 s |
+| 2 | 35.0 MB, 0.07 s | 33.0 MB, 0.07 s |
+| 3 | 33.3 MB, 0.15 s | 31.3 MB, 0.14 s |
+| 5 | 32.9 MB, 0.24 s | **31.0 MB, 0.24 s** |
+| 6 | 31.9 MB, 0.68 s | 30.0 MB, 0.68 s |
+| 8 | 31.2 MB, 1.54 s | 29.2 MB, 1.74 s |
+
+What is saved has level 5 with the best filter: level 6 takes almost three times as long for 3%. What is only looked
+at has level 2.
 
 ### Compression levels
 
