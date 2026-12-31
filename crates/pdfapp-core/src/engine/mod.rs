@@ -67,7 +67,7 @@ impl EngineConfig {
             worker: worker.into(),
             max_workers: None,
             lang: Lang::system(),
-            query_timeout: Duration::from_secs(60),
+            query_timeout: longest_page(),
             page_timeout: longest_page(),
             view_idle: Duration::from_secs(12),
             view_memory: 256 << 20,
