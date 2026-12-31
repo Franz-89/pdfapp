@@ -235,7 +235,10 @@ class Lines(Pieces):
         extra = {"PDFAPP_WORKER": str(HERE / "slow_worker.py"), "REAL_WORKER": str(real)}
         app = self.edit(extra={**extra, "WORKER_DELAY": "0.4"})
         app.click_at(*PARTIES[0])
-        app.key("End", "d", "ctrl+s")
+        app.key("End", "d")
+        # As a hand does. In the same moment the letter would not be known to the button yet.
+        time.sleep(0.1)
+        app.key("ctrl+s")
         new = self.folder / "a-edited.pdf"
         wait("the new file", new.exists, 40)
         app.find("button", app.text("app.action.continue"))
