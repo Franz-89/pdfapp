@@ -89,11 +89,33 @@ impl Editor {
     /// The same in the place of a part of the text, in bytes, when the system says which. An empty
     /// text deletes it.
     pub fn replace_text(&mut self, new: &str, range: Option<Range<usize>>) {
+        if new.is_empty() && range.is_none() && !self.is_composing() {
+            return;
+        }
         self.touched();
         if self.writing.is_none() || self.must_finish_input_method() {
             return;
         }
-        self.warning = None;
+        self.changes_text(|editor| editor.put_text(new, range));
+    }
+
+    /// The person does something to the text. A warning is about the last change, so it goes with the next
+    /// one, and only then: a system also sends what changes nothing, such as an empty composition after
+    /// the letters that it has just confirmed.
+    pub(super) fn changes_text<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> T {
+        let text = |editor: &Editor| {
+            let writing = editor.writing.as_ref();
+            writing.map(|writing| writing.typing.text().to_owned())
+        };
+        let (before, warning) = (text(self), self.warning.take());
+        let answer = work(self);
+        if self.warning.is_none() && text(self) == before {
+            self.warning = warning;
+        }
+        answer
+    }
+
+    fn put_text(&mut self, new: &str, range: Option<Range<usize>>) {
         let clean = self.without_missing(new);
         if clean.is_empty() && !new.is_empty() && range.is_none() {
             // Nothing of it can be written, but a composition is over.
@@ -117,13 +139,18 @@ impl Editor {
     /// The composition of an input method changed: see [`Typing::compose`]. What the fonts do not
     /// have is seen, as [`Mark::Letters`](super::Mark::Letters), until it is confirmed.
     pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
+        if new.is_empty() && !self.is_composing() {
+            // Some systems say so after every word.
+            return;
+        }
         self.touched();
         if self.must_finish_input_method() {
             return;
         }
-        self.warning = None;
-        let left_out = self.with_typing(|typing| typing.compose(new, selected, range));
-        self.tell_left_out(left_out.unwrap_or_default());
+        self.changes_text(|editor| {
+            let left_out = editor.with_typing(|typing| typing.compose(new, selected, range));
+            editor.tell_left_out(left_out.unwrap_or_default());
+        });
     }
 
     /// The composition stays as it is: before pasting, before a command of a menu, when the focus is
@@ -169,8 +196,9 @@ impl Editor {
     /// Deletes what is selected, or up to where the motion would bring the caret.
     pub fn delete_to(&mut self, motion: Motion) {
         self.confirm();
-        self.warning = None;
-        self.with_typing(|typing| typing.delete(motion, fonts()));
+        self.changes_text(|editor| {
+            editor.with_typing(|typing| typing.delete(motion, fonts()));
+        });
     }
 
     /// Selects a part of the text, in bytes, with the caret at `head`.

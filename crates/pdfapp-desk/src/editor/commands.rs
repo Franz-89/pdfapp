@@ -277,7 +277,8 @@ impl Editor {
     }
 
     fn undo(&mut self) -> bool {
-        if let Some(is_done) = self.with_typing(|typing| typing.undo()) {
+        let done = self.changes_text(|editor| editor.with_typing(|typing| typing.undo()));
+        if let Some(is_done) = done {
             // Inside the text first. After its first word, what was done before it.
             if is_done {
                 return true;
@@ -299,7 +300,8 @@ impl Editor {
     }
 
     fn redo(&mut self) -> bool {
-        if let Some(is_done) = self.with_typing(|typing| typing.redo()) {
+        let done = self.changes_text(|editor| editor.with_typing(|typing| typing.redo()));
+        if let Some(is_done) = done {
             return is_done;
         }
         let undone = self.history.undone();
