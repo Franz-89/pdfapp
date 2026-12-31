@@ -509,12 +509,13 @@ impl Editor {
             let part = self.part_in_sight(PageKey(page), 0.0);
             let alike = self.sets.alike(page, wished);
             let layers: Vec<Layer> = self.layers(page).filter(|layer| changes(*layer)).collect();
-            let has_come = !is_seen
-                || !self.tiles.has_some(page)
-                || layers.iter().all(|&layer| {
-                    let tiles = &self.tiles;
-                    tiles.can_show((sheet, layer, wished), &alike, part, shown)
-                });
+            // One out of sight waits too: who comes back to it finds it as it was, and not with a part that is
+            // not there.
+            let is_there = |&layer: &Layer| {
+                let tiles = &self.tiles;
+                tiles.can_show((sheet, layer, wished), &alike, part, shown)
+            };
+            let has_come = !self.tiles.has_some(page) || is_seen && layers.iter().all(is_there);
             if has_come {
                 if is_seen {
                     for layer in layers {
