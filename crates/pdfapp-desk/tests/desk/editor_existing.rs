@@ -561,6 +561,25 @@ fn a_page_is_always_all_there_however_many_changes() {
     }
 }
 
+#[test]
+fn a_page_changed_out_of_sight_is_all_there_when_the_person_comes_back() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    bench.run(Command::Delete);
+    bench.edit(|editor| editor.go_to(PageKey(2)));
+    // As a command that acts there without going there.
+    bench.desk.edit(|editor| editor.run(Command::Undo));
+    bench.desk.edit(|editor| editor.go_to(PageKey(2)));
+    bench.desk.edit(|editor| editor.go_to(PageKey(0)));
+    loop {
+        bench.check_painted();
+        if !bench.step() {
+            break;
+        }
+    }
+    assert_eq!(bench.seen(350.0, 230.0), color_of(&pieces()[1]));
+}
+
 /// The tail of a letter goes out of its box: near enough to a tile, it is drawn again too.
 #[test]
 fn what_is_beside_a_piece_is_drawn_again_with_it() {
