@@ -351,6 +351,30 @@ fn what_is_in_the_document_is_copied_and_cut() {
     assert_eq!(window.objects().len(), 3);
 }
 
+/// The pixels of an image come later than the key. What is copied meanwhile is newer, and the image stays.
+#[test]
+fn an_image_that_comes_late_does_not_take_the_place_of_what_is_newer() {
+    for key in ['c', 'x'] {
+        let mut window = some();
+        window.click_page_at(350.0, 230.0);
+        assert!(window.home.board_key(editor::Key::Character(key), CTRL));
+        window.perform();
+        assert!(window.copied.is_none(), "it is on its way");
+        window.copy_elsewhere("newer");
+        window.settle();
+        assert_eq!(window.copied.as_ref().unwrap().text, "newer", "{key}");
+        assert_eq!(
+            window.name("desk.toast"),
+            text("app.editor.image-not-copied")
+        );
+        assert_eq!(window.objects().len(), 3, "nothing is taken away");
+        // Nobody else copies: it is there, and what was cut is gone.
+        window.on_board(editor::Key::Character(key), CTRL);
+        assert!(window.copied.as_ref().unwrap().picture.is_some());
+        assert_eq!(window.objects().len(), if key == 'x' { 2 } else { 3 });
+    }
+}
+
 /// The page of a scan is an image as large as it: what was added over it is found first, as it is seen first.
 #[test]
 fn what_was_added_is_found_over_a_scan() {

@@ -209,6 +209,8 @@ pub struct Shell {
     mouse_at: Cell<POINT>,
     /// What was copied from here, for as long as it is in the clipboard.
     copied: RefCell<Option<Copied>>,
+    /// The number that the clipboard had when something was asked for that comes later.
+    copies_since: Cell<Option<u32>>,
     /// What is known outside of the text being written.
     told_text: RefCell<writing::Told>,
     is_caret_seen: Cell<bool>,
@@ -305,6 +307,7 @@ impl Shell {
             looks_without: Cell::default(),
             mouse_at: Cell::default(),
             copied: RefCell::default(),
+            copies_since: Cell::default(),
             told_text: RefCell::default(),
             is_caret_seen: Cell::new(true),
             #[cfg(debug_assertions)]

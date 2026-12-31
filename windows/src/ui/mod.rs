@@ -20,7 +20,7 @@ pub mod tip;
 pub mod view;
 
 pub use app::{
-    App, Copied, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, News, Pasted, Pen,
+    App, Copied, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, News, Pasted, Pen, Put,
     Room, Shortcut, ShortcutKey, Sight, Sweep, Task, Typed,
 };
 pub use board::{Board, Hand, Seen};

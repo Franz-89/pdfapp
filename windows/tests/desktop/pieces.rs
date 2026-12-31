@@ -503,6 +503,39 @@ impl Drop for Asleep {
     }
 }
 
+/// What another program copies while the pixels of an image are on their way is newer: it stays in the clipboard,
+/// and an image that was to be cut stays in the document.
+#[test]
+#[ignore = "needs a desktop"]
+fn an_image_that_comes_late_leaves_the_clipboard_to_what_is_newer() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("pieces.pdf", &with_pieces(0));
+    let app = editing(&desktop, &file);
+    let count = pieces(&app).len();
+    click_at(&app, center(piece(&app, "document 1,").place()));
+    let words: Vec<u8> = "newer\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let unicode = CF_UNICODETEXT.0 as u32;
+    for key in [VK_C, VK_X] {
+        let asleep = Asleep::engine_of(&app);
+        app.press_with(&CTRL, key);
+        assert!(app.answers());
+        Clipboard::open().put(unicode, &words);
+        drop(asleep);
+        app.wait_name(
+            "desk.toast",
+            texts::get(Lang::En, "app.editor.image-not-copied"),
+        );
+        assert_eq!(Clipboard::open().text(), "newer");
+        assert_eq!(pieces(&app).len(), count);
+        app.wait_gone("desk.toast");
+    }
+    app.close();
+}
+
 /// The letters of the line and the page without it come late. Nothing that is typed is lost, and the window
 /// answers all the time.
 #[test]

@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -27,7 +28,7 @@ use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Error, HSTRING, Result, w};
 
 use super::Shell;
-use crate::ui::{Copied, Event, Pasted};
+use crate::ui::{Copied, Event, Pasted, Put};
 
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
 const IMAGE: u32 = CF_DIB.0 as u32;
@@ -133,11 +134,31 @@ fn text_of(bytes: &[u8]) -> String {
 }
 
 impl Shell {
-    /// Returns whether all of it is there now: what is cut may be removed only then.
-    pub(super) fn copy(&self, copied: Copied) -> bool {
+    /// In the same moment as the key: what comes in the clipboard from here on is newer than what was asked for.
+    pub(super) fn will_copy(&self) {
+        // SAFETY: only reads.
+        self.copies_since
+            .set(Some(unsafe { GetClipboardSequenceNumber() }));
+    }
+
+    /// Whether somebody has copied something since then. When what is there is ours the number is another one also
+    /// because a form of it was asked for, and made only then.
+    fn is_overtaken(&self) -> bool {
+        // SAFETY: only reads.
+        let (now, owner) = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };
+        let is_ours = owner.is_ok_and(|owner| owner == self.window());
+        self.copies_since.get() != Some(now) && !is_ours
+    }
+
+    /// What is cut may be removed only when all of it is there.
+    pub(super) fn copy(&self, copied: Copied, is_late: bool) -> Put {
         let Some(_open) = Open::of(self) else {
-            return false;
+            return Put::Busy;
         };
+        // Now that nobody else can put anything there.
+        if is_late && self.is_overtaken() {
+            return Put::Overtaken;
+        }
         let text: Vec<u8> = copied
             .text
             .replace('\n', "\r\n")
@@ -151,7 +172,7 @@ impl Shell {
         // empty now.
         unsafe {
             if EmptyClipboard().is_err() {
-                return false;
+                return Put::Busy;
             }
             // Without the data: they are asked for later.
             if has_objects {
@@ -164,7 +185,7 @@ impl Shell {
         }
         let is_there = !has_text || put(TEXT, &text).is_ok();
         self.copied.replace(Some(copied));
-        is_there
+        if is_there { Put::Done } else { Put::Busy }
     }
 
     /// Somebody wants what was copied, in a format in which it is not there yet. The clipboard is open.

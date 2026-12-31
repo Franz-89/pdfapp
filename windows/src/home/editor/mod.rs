@@ -35,8 +35,8 @@ use super::menus::MenuAction;
 use crate::ui::board::{Images, on_board, screen};
 use crate::ui::view::modifiers;
 use crate::ui::{
-    Color, Copied, Hand, Held, Id, Keys, MenuItem, MenuPlace, Pasted, Point, Rect, Seen, Shortcut,
-    ShortcutKey, Task, Typed, point,
+    Color, Copied, Hand, Held, Id, Keys, MenuItem, MenuPlace, Pasted, Point, Put, Rect, Seen,
+    Shortcut, ShortcutKey, Task, Typed, point,
 };
 
 pub use panel::property_of;
@@ -257,7 +257,7 @@ impl Home {
                     self.editing.asks_to_sign = false;
                     self.dialog = Some(Dialog::Sign(Signing::default(), false));
                 }
-                Told::Answer(answer) => self.answer(answer),
+                Told::Answer(answer) => self.answer(answer, true),
             }
         }
         if !changes.contains(Changes::EDITOR) {
@@ -351,23 +351,22 @@ impl Home {
 
     fn has_answered(&mut self, answer: Option<Answer>) -> bool {
         let answer = answer.unwrap_or(Answer::Ignored);
-        self.answer(answer);
+        self.answer(answer, false);
         answer.is_for_us()
     }
 
     pub(super) fn command_on_board(&mut self, command: Command) {
         let answer = self.edit(|editor| editor.run(command));
-        self.answer(answer.unwrap_or(Answer::Ignored));
+        self.answer(answer.unwrap_or(Answer::Ignored), false);
     }
 
-    fn answer(&mut self, answer: Answer) {
+    /// `is_late` when what was asked for has been on its way until now.
+    fn answer(&mut self, answer: Answer, is_late: bool) {
         match answer {
             Answer::Ignored | Answer::Done => {}
             Answer::Copy => {
-                if let Some(copied) = self.edit(copied).flatten() {
-                    let cuts = false;
-                    self.tasks.push(Task::Copy { copied, cuts });
-                }
+                let copied = self.edit(copied).flatten();
+                self.copy(copied, false, is_late);
             }
             Answer::Cut => {
                 self.editing.cut = self.edit(Editor::begin_cut).flatten();
@@ -379,10 +378,7 @@ impl Home {
                     clip: cut.clip().cloned(),
                     picture: cut.clip().and_then(Clip::picture).cloned(),
                 });
-                if let Some(copied) = copied {
-                    let cuts = true;
-                    self.tasks.push(Task::Copy { copied, cuts });
-                }
+                self.copy(copied, true, is_late);
             }
             Answer::Paste => {
                 let only_text = self.desk.editor().is_some_and(Editor::is_writing);
@@ -391,14 +387,32 @@ impl Home {
         }
     }
 
+    /// The pixels of an image of the document come a moment after the key: until then there is nothing.
+    fn copy(&mut self, copied: Option<Copied>, cuts: bool, is_late: bool) {
+        self.tasks.push(match copied {
+            Some(copied) => Task::Copy {
+                copied,
+                cuts,
+                is_late,
+            },
+            None => Task::WillCopy,
+        });
+    }
+
     /// What was to be cut is removed only when it is in the clipboard, which another program may hold.
-    pub(super) fn copied(&mut self, cuts: bool, is_done: bool) {
+    pub(super) fn copied(&mut self, cuts: bool, how: Put) {
         let cut = self.editing.cut.take().filter(|_| cuts);
-        if !is_done {
-            self.say(self.text("app.editor.cannot-copy").to_owned());
-        } else if let Some(cut) = cut {
-            self.edit(|editor| editor.finish_cut(&cut));
-        }
+        let why = match how {
+            Put::Done => {
+                if let Some(cut) = cut {
+                    self.edit(|editor| editor.finish_cut(&cut));
+                }
+                return;
+            }
+            Put::Busy => "app.editor.cannot-copy",
+            Put::Overtaken => "app.editor.image-not-copied",
+        };
+        self.say(self.text(why).to_owned());
     }
 
     pub(super) fn pasted(&mut self, pasted: Pasted) {

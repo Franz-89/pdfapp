@@ -17,7 +17,7 @@ use pdfapp_page::{
 
 use super::super::*;
 use crate::ui::layout::tests::Typewriter;
-use crate::ui::{Copied, Element, Held, Key, MenuItem, Pasted, Point, View};
+use crate::ui::{Copied, Element, Held, Key, MenuItem, Pasted, Point, Put, View};
 
 pub type OnEvent = Box<dyn Fn(JobEvent) + Send + Sync>;
 
@@ -285,6 +285,9 @@ pub struct Window {
     pub copied: Option<Copied>,
     /// Another program has the clipboard.
     pub is_clipboard_held: bool,
+    /// Another one each time that something is copied.
+    clipboard_number: u32,
+    copies_since: u32,
     pub folder: tempfile::TempDir,
     /// Of the screen.
     pub scale: f32,
@@ -327,6 +330,8 @@ impl Window {
             tasks: Vec::new(),
             copied: None,
             is_clipboard_held: false,
+            clipboard_number: 0,
+            copies_since: 0,
             folder,
             scale: 1.0,
         };
@@ -348,6 +353,22 @@ impl Window {
             for (grid, sight) in self.view.in_sight(1.0) {
                 self.home.in_sight(&grid, &sight);
             }
+            self.perform();
+        }
+    }
+
+    /// Something else is copied, in any program.
+    pub fn copy_elsewhere(&mut self, text: &str) {
+        self.clipboard_number += 1;
+        self.copied = Some(Copied {
+            text: text.to_owned(),
+            ..Copied::default()
+        });
+    }
+
+    /// What the app has asked of the window.
+    pub fn perform(&mut self) {
+        {
             let tasks = self.home.take_tasks();
             for task in &tasks {
                 match task {
@@ -357,13 +378,24 @@ impl Window {
                     Task::Show(id) => self.view.show_cell(id),
                     Task::Enter => self.view.enter(),
                     Task::StartAgain(grid) => self.view.start_again(grid),
-                    Task::Copy { copied, cuts } => {
-                        let is_done = !self.is_clipboard_held;
-                        if is_done {
+                    Task::WillCopy => self.copies_since = self.clipboard_number,
+                    Task::Copy {
+                        copied,
+                        cuts,
+                        is_late,
+                    } => {
+                        let is_overtaken = *is_late && self.copies_since != self.clipboard_number;
+                        let how = if self.is_clipboard_held {
+                            Put::Busy
+                        } else if is_overtaken {
+                            Put::Overtaken
+                        } else {
+                            self.clipboard_number += 1;
                             self.copied = Some(copied.clone());
-                        }
+                            Put::Done
+                        };
                         let cuts = *cuts;
-                        self.home.handle(Event::Copied { cuts, is_done });
+                        self.home.handle(Event::Copied { cuts, how });
                     }
                     Task::Paste { only_text } => {
                         let Some(copied) = &self.copied else { continue };

@@ -737,7 +737,7 @@ impl App for Home {
                 let words = words.unwrap_or_else(|| self.text("app.editor.loading").to_owned());
                 self.tasks.push(Task::Say(words));
             }
-            Event::Copied { cuts, is_done } => self.copied(cuts, is_done),
+            Event::Copied { cuts, how } => self.copied(cuts, how),
             Event::Pasted(pasted) => self.pasted(pasted),
             Event::FilesChosen(paths) if self.is_editing() => self.images_chosen(paths),
             Event::FilesChosen(paths) => {
