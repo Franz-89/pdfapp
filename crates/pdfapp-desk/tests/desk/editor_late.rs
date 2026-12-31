@@ -1025,6 +1025,60 @@ fn no_way_lets_in_letters_that_cannot_be_saved() {
     }
 }
 
+/// The zoom of the keys and of the menu is about what is being written, and that of the wheel and of the
+/// fingers about the pointer.
+#[test]
+fn zooming_while_writing_keeps_the_caret_in_sight() {
+    let commands = [
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::Zoom(8.0),
+        Command::Zoom(0.25),
+        Command::ActualSize,
+        Command::Zoom(6.0),
+        Command::FitPage,
+        Command::FitWidth,
+        Command::Zoom(3.0),
+        Command::ZoomIn,
+    ];
+    // At the corners of the page, and with the text scrolled away before.
+    for (x, y) in [(20.0, 20.0), (500.0, 60.0), (30.0, 780.0), (480.0, 800.0)] {
+        for is_away in [false, true] {
+            let mut bench = open(3);
+            bench.write(x, y, "ciao");
+            for command in commands {
+                if is_away {
+                    bench.edit(|editor| editor.scroll_by(0.0, 3000.0));
+                }
+                assert!(bench.run(command), "{command:?}");
+                let editor = bench.editor();
+                assert!(editor.is_writing());
+                let head = editor.typing().unwrap().head().index;
+                let caret = Rect::around(editor.text_quads(head..head)[0].0).unwrap();
+                let screen = editor.view().screen();
+                assert!(
+                    caret.left >= -1.0
+                        && caret.right <= screen.width + 1.0
+                        && caret.top >= -1.0
+                        && caret.bottom <= screen.height + 1.0,
+                    "{x}, {y}, {command:?}: {caret:?}"
+                );
+            }
+        }
+    }
+    // Around the pointer, whatever is being written.
+    let mut bench = open(3);
+    bench.write(100.0, 100.0, "ciao");
+    let at = Point::new(700.0, 500.0);
+    let there = |bench: &Bench| bench.editor().view().to_page(PageKey(0), at);
+    // Large enough for the edges of the pages not to matter.
+    bench.edit(|editor| editor.zoom_by(3.0, at));
+    let before = there(&bench);
+    bench.edit(|editor| editor.zoom_by(1.5, at));
+    let after = there(&bench);
+    assert!((after - before).length() < 1.0, "{before:?}, {after:?}");
+}
+
 /// Why letters are not there is said until the person changes the text, whatever the system sends.
 #[test]
 fn the_reason_stays_until_the_text_changes() {
