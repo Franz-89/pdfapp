@@ -439,7 +439,8 @@ Of changing what is already on a page:
 
 - **Line by line:** text does not flow from one line to the next, and a paragraph is not rearranged.
 - **Arabic, Hebrew, Chinese, Japanese, Korean and vertical text cannot be rewritten.** Such a line can
-  still be moved, resized, colored and deleted.
+  mostly still be moved, resized, colored and deleted. With some Chinese, Japanese and Korean fonts nothing can
+  be done with it, and the app says so.
 - **The text of a scan** is part of the picture and cannot be changed, also when you can select or
   search it in other programs.
 - **No bold or italic** for a line that is already there.
