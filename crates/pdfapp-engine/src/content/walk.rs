@@ -4,16 +4,17 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pdfapp_page::{Matrix, Point};
+use pdfapp_page::{Matrix, Point, Rect};
 use qpdf::QPdfDictionary;
 
 use super::operands::{Operand, Operands};
 use super::operations::Stream;
-use super::resources::{Drawing, Form, Resources, Space, matrix};
+use super::resources::{Drawing, Form, Picture, Resources, Space, matrix};
 use super::state::{Color, Paint, State};
 use super::{At, ContentReader, Font, Image, Letter, Mark, PageContent, Painted, Run, Show, bytes};
 use crate::assemble::object::{Id, id};
 use crate::document::dict;
+use crate::edits::ending::is_space;
 use crate::edits::place;
 
 /// Of a page and of the forms it draws, decoded.
@@ -68,6 +69,7 @@ pub fn page(
     content: Stream,
     resources: Option<QPdfDictionary>,
     to_view: Matrix,
+    sides: Rect,
 ) -> PageContent {
     let mut walk = Walk {
         reader,
@@ -85,6 +87,7 @@ pub fn page(
             images: Vec::new(),
             painted: Vec::new(),
             to_view,
+            sides,
             is_complete: true,
         },
         resources: vec![Resources::new(resources)],
@@ -144,7 +147,10 @@ impl Walk<'_> {
                 b"Q" => state = saved.pop().unwrap_or(state),
                 b"cm" => state.transform(matrix_of(&operands())),
                 b"Do" => self.draw(at, &operands(), &state, &place)?,
-                b"BI" => self.image(at, None, &state, &place, false)?,
+                b"BI" => {
+                    let picture = written_picture(&stream.bytes[operation.range()]);
+                    self.image(at, &picture, &state, &place)?;
+                }
                 b"BMC" | b"BDC" => self.open_mark(at, &operands(), &mut place)?,
                 b"EMC" => {
                     // A form does not close what is open where it is drawn.
@@ -240,6 +246,8 @@ impl Walk<'_> {
         }
         state.fill_alpha = look.fill_alpha.unwrap_or(state.fill_alpha);
         state.stroke_alpha = look.stroke_alpha.unwrap_or(state.stroke_alpha);
+        state.is_blended = look.is_blended.unwrap_or(state.is_blended);
+        state.is_masked = look.is_masked.unwrap_or(state.is_masked);
     }
 
     fn set_color<'a>(
@@ -327,9 +335,7 @@ impl Walk<'_> {
             walk.resources[list].drawing(name, &walk.reader.layers)
         });
         match drawing.as_deref() {
-            Some(Drawing::Image { object, is_hidden }) => {
-                self.image(at, *object, state, place, *is_hidden)
-            }
+            Some(Drawing::Image(picture)) => self.image(at, picture, state, place),
             Some(Drawing::Form(form)) => self.draw_form(at, form, *state, place),
             None => Ok(()),
         }
@@ -405,10 +411,9 @@ impl Walk<'_> {
     fn image(
         &mut self,
         at: At,
-        object: Option<Id>,
+        picture: &Picture,
         state: &State,
         place: &Place,
-        is_hidden: bool,
     ) -> Result<(), TooMuch> {
         if self.page.images.len() == MOST_IMAGES {
             return Err(TooMuch);
@@ -420,11 +425,13 @@ impl Walk<'_> {
             self.page.painted.push(Painted::Image(index));
             self.page.images.push(Image {
                 at,
-                object,
+                object: picture.object,
+                pixels: picture.pixels,
+                is_stencil: picture.is_stencil,
                 to_page,
                 state: *state,
                 mark: place.mark,
-                is_hidden: place.is_hidden || is_hidden,
+                is_hidden: place.is_hidden || picture.is_hidden,
             });
         }
         Ok(())
@@ -565,6 +572,31 @@ fn corners(left: f64, bottom: f64, right: f64, top: f64) -> [Point; 4] {
     [(left, bottom), (right, bottom), (right, top), (left, top)].map(|(x, y)| Point::new(x, y))
 }
 
+/// An image written in the content, from `BI` to `EI`.
+fn written_picture(content: &[u8]) -> Picture {
+    // Its entries end where its bytes start, which can look like anything.
+    let is_start = |three: &[u8]| is_space(three[0]) && three[1..] == *b"ID";
+    let end = content.windows(3).position(is_start);
+    let entries = Operands::read_all(&content[2..end.unwrap_or(content.len()).max(2)]);
+    let value = |short: &[u8], long: &[u8]| {
+        let mut pairs = entries.all().chunks(2);
+        pairs.find_map(|pair| match pair {
+            [Operand::Name(key), value] if **key == *short || **key == *long => Some(value),
+            _ => None,
+        })
+    };
+    let side = |short, long| match value(short, long) {
+        Some(Operand::Number(side)) => *side as u32,
+        _ => 0,
+    };
+    Picture {
+        object: None,
+        pixels: (side(b"W", b"Width"), side(b"H", b"Height")),
+        is_stencil: value(b"IM", b"ImageMask") == Some(&Operand::Other(b"true")),
+        is_hidden: false,
+    }
+}
+
 /// The points that a path goes through, or is pulled by.
 fn points(stream: &Stream, operations: std::ops::Range<usize>) -> Vec<Point> {
     let mut points = Vec::new();
@@ -601,7 +633,7 @@ fn color(space: Space, operands: &Operands) -> Option<Color> {
         Space::Gray => Some(Color::Gray(number(0))),
         Space::Rgb => Some(Color::Rgb([number(2), number(1), number(0)])),
         Space::Cmyk => Some(Color::Cmyk([number(3), number(2), number(1), number(0)])),
-        Space::Other => None,
+        Space::Nothing | Space::Other => None,
     }
 }
 
@@ -611,7 +643,7 @@ fn black(space: Space) -> Option<Color> {
         Space::Gray => Some(Color::Gray(0.0)),
         Space::Rgb => Some(Color::Rgb([0.0; 3])),
         Space::Cmyk => Some(Color::Cmyk([0.0, 0.0, 0.0, 1.0])),
-        Space::Other => None,
+        Space::Nothing | Space::Other => None,
     }
 }
 

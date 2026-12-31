@@ -67,6 +67,10 @@ pub struct State {
     pub stroke: Paint,
     pub fill_alpha: f64,
     pub stroke_alpha: f64,
+    /// Mixes its color with what is below in a way of its own, such as multiplying them.
+    pub is_blended: bool,
+    /// A drawing says how much each point is seen.
+    pub is_masked: bool,
     /// Nothing outside this box is seen, on the page as it is written. What clips can be smaller.
     pub clip: Option<Rect>,
 }
@@ -90,6 +94,8 @@ impl Default for State {
             stroke: Paint::default(),
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
+            is_blended: false,
+            is_masked: false,
             clip: None,
         }
     }

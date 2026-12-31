@@ -7,6 +7,7 @@
 //! Nothing here fails for what a content says: what cannot be understood is left out, and what is
 //! too much ends the reading, which [`PageContent::is_complete`] tells.
 
+mod blocks;
 pub mod bytes;
 pub mod font;
 mod layers;
@@ -22,9 +23,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pdfapp_core::PdfError;
-use pdfapp_page::{Matrix, Point, Quad};
+use pdfapp_page::{Matrix, Point, Quad, Rect};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
+pub use self::blocks::Blocks;
 use self::font::{Code, Font};
 use self::layers::Layers;
 pub use self::operands::{Operand, Operands};
@@ -59,6 +61,8 @@ pub struct PageContent {
     pub painted: Vec<Painted>,
     /// From the page as it is written to the page as it is seen, in points.
     pub to_view: Matrix,
+    /// What is shown of the page as it is written.
+    pub sides: Rect,
     /// When not, there is more on the page than what is read.
     pub is_complete: bool,
 }
@@ -133,6 +137,10 @@ pub struct Image {
     pub at: At,
     /// `None` when it is written in the content, or in its resources.
     pub object: Option<Id>,
+    /// Columns and rows, as the image says.
+    pub pixels: (u32, u32),
+    /// It has no colors: it is filled with that of the state.
+    pub is_stencil: bool,
     /// Takes the square from 0 to 1, where every image is, to the page as it is written.
     pub to_page: Matrix,
     pub state: State,
@@ -162,7 +170,9 @@ impl ContentReader {
         let content = content_of(page).map_err(|why| not_editable(index, why))?;
         let resources = document::inherited(page, "/Resources").and_then(dict);
         let to_view = place::reverse(place::to_page(page));
-        Ok(walk::page(self, content, resources, to_view))
+        let [left, bottom, right, top] = document::visible_box(page);
+        let sides = Rect::new(left, bottom, right, top);
+        Ok(walk::page(self, content, resources, to_view, sides))
     }
 
     /// The font, read once when others can refer to it.
@@ -218,6 +228,11 @@ impl PageContent {
         &self.fonts[show.state.font.unwrap_or(0) as usize]
     }
 
+    /// How many times a content is drawn on this page. Other pages can draw it too.
+    pub fn times_drawn(&self, stream: u32) -> usize {
+        self.runs.iter().filter(|run| run.stream == stream).count()
+    }
+
     pub fn letters(&self, show: &Show) -> &[Letter] {
         &self.letters[show.letters.start as usize..show.letters.end as usize]
     }
@@ -237,9 +252,34 @@ impl Show {
 }
 
 impl Image {
+    /// The box of what is seen of it, on the page as it is seen. `None` when it is all cut.
+    ///
+    /// When it is slanted, or its crop is not a box, less than this can be seen.
+    pub fn seen(&self, page: &PageContent) -> Option<Rect> {
+        let whole = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
+        let whole = Rect::around(whole.map(|corner| self.to_page.apply(corner)))?;
+        let clip = self.state.clip.unwrap_or(whole);
+        let seen = shared(shared(whole, clip)?, page.sides)?;
+        place::around(page.to_view, seen)
+    }
+
+    /// The part of the page that it covers, from 0 to 1. A scan covers almost all of it.
+    pub fn share_of_page(&self, page: &PageContent) -> f64 {
+        let area = |rect: Rect| (rect.right - rect.left) * (rect.bottom - rect.top);
+        let all = place::around(page.to_view, page.sides).map_or(0.0, area);
+        self.seen(page).map_or(0.0, |seen| area(seen) / all)
+    }
+
     /// Its corners on the page as it is seen, from the top left one of the image.
     pub fn quad(&self, to_view: Matrix) -> Quad {
         let corners = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
         Quad(corners.map(|(x, y)| to_view.apply(self.to_page.apply(Point::new(x, y)))))
     }
+}
+
+/// What is in both, if anything.
+fn shared(a: Rect, b: Rect) -> Option<Rect> {
+    let (left, top) = (a.left.max(b.left), a.top.max(b.top));
+    let (right, bottom) = (a.right.min(b.right), a.bottom.min(b.bottom));
+    (left < right && top < bottom).then(|| Rect::new(left, top, right, bottom))
 }

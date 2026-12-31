@@ -1,7 +1,7 @@
 //! Fonts whose codes are longer than a byte, for writings with thousands of letters.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use hayro_cmap::{CMap, WritingMode};
 use qpdf::{QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream};
@@ -35,7 +35,7 @@ pub struct Composite {
     /// The glyph of each letter, two bytes each. `None` when they have the same numbers.
     glyph_map: Option<Vec<u8>>,
     /// The characters of the glyphs, from the program. Read only for a letter without them.
-    of_glyphs: OnceCell<HashMap<u32, char>>,
+    of_glyphs: OnceCell<BTreeMap<u32, char>>,
     known: RefCell<HashMap<Code, Glyph>>,
 }
 
@@ -169,7 +169,7 @@ impl Composite {
         };
         let of_glyphs = self.of_glyphs.get_or_init(|| {
             let program = self.descriptor.as_ref().and_then(Program::of);
-            program.map_or(HashMap::new(), |program| program.characters())
+            program.map_or(BTreeMap::new(), |program| program.characters())
         });
         (glyph != 0).then(|| of_glyphs.get(&glyph).copied())?
     }

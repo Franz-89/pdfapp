@@ -21,7 +21,7 @@ pub enum Operand<'a> {
     /// Keys and values, one after the other.
     Dictionary(Vec<Operand<'a>>),
     /// `true`, `null` and what is not a value.
-    Other,
+    Other(&'a [u8]),
 }
 
 /// The operands of one operator. They are asked for from the last, as PDFium does: what is too
@@ -31,10 +31,15 @@ pub struct Operands<'a>(Vec<Operand<'a>>);
 
 impl<'a> Operands<'a> {
     pub fn read(bytes: &'a [u8]) -> Operands<'a> {
-        let mut values = Values { bytes, at: 0 }.all();
-        let extra = values.len().saturating_sub(MOST);
-        values.drain(..extra);
-        Operands(values)
+        let mut all = Operands::read_all(bytes);
+        let extra = all.0.len().saturating_sub(MOST);
+        all.0.drain(..extra);
+        all
+    }
+
+    /// However many they are: the entries of an image are not operands of one operator.
+    pub fn read_all(bytes: &'a [u8]) -> Operands<'a> {
+        Operands(Values { bytes, at: 0 }.all())
     }
 
     pub fn all(&self) -> &[Operand<'a>] {
@@ -258,10 +263,10 @@ fn unescaped(name: &[u8]) -> Cow<'_, [u8]> {
 }
 
 /// As PDFium reads it: what follows the first number in the word is not looked at.
-fn number(word: &[u8]) -> Operand<'static> {
+fn number(word: &[u8]) -> Operand<'_> {
     let is_number = |byte: &u8| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.');
     if !word.iter().all(is_number) {
-        return Operand::Other;
+        return Operand::Other(word);
     }
     let signs = word.iter().take_while(|b| matches!(b, b'+' | b'-')).count();
     let (mut value, mut part, mut in_fraction) = (0.0, 1.0, false);
@@ -301,7 +306,7 @@ mod tests {
                 Operand::Name(Cow::Borrowed(b"K")),
                 Operand::Number(3.0),
             ]),
-            Operand::Other,
+            Operand::Other(b"true"),
             Operand::Number(0.5),
             Operand::Number(-7.0),
             Operand::Number(-3.0),

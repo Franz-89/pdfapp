@@ -1,6 +1,6 @@
 //! What the font inside a document says, for the fonts whose dictionary does not say it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use qpdf::QPdfDictionary;
 use read_fonts::ps::agl;
@@ -65,8 +65,10 @@ impl Program {
     }
 
     /// The characters of the glyphs of a TrueType font.
-    pub fn characters(&self) -> HashMap<u32, char> {
-        let mut characters = HashMap::new();
+    ///
+    /// In order: two glyphs can have the same character, and a page is always read in one way.
+    pub fn characters(&self) -> BTreeMap<u32, char> {
+        let mut characters = BTreeMap::new();
         let Program::TrueType(data) = self else {
             return characters;
         };

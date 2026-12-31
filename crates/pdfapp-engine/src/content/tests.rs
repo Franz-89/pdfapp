@@ -162,7 +162,7 @@ fn colors_are_as_they_are_written() {
     let profile = raw.add_stream("/N 3", b"");
     let others = format!(
         "/ColorSpace << /P [/ICCBased {profile} 0 R] /S [/Separation /X /DeviceCMYK 9 0 R] >> \
-         /ExtGState << /A << /ca .5 /Font [<< /Type /Font /Subtype /Type1 /BaseFont /Courier >> 7] \
+         /ExtGState << /A << /ca .5 /BM [/Multiply] /SMask << /S /Alpha >> /Font [<< /Type /Font /Subtype /Type1 /BaseFont /Courier >> 7] \
          >> >>"
     );
     let content =
@@ -183,6 +183,8 @@ fn colors_are_as_they_are_written() {
     assert_eq!(space, Space::Rgb);
     let last = &page.shows[4];
     assert_eq!((last.state.fill_alpha, last.state.size), (0.5, 7.0));
+    assert!(last.state.is_blended && last.state.is_masked);
+    assert!(!page.shows[3].state.is_blended && !page.shows[3].state.is_masked);
     assert_eq!(page.letters[4].width, 0.6);
 }
 
@@ -210,6 +212,7 @@ fn forms_are_read_each_time_they_are_drawn() {
     assert_eq!((place[0], place[2]), ((30.0, 10.0), (10.0, 10.0)));
     assert_eq!(place[4], (30.0, 310.0));
     assert_eq!((page.streams.len(), page.runs.len()), (3, 7));
+    assert_eq!((page.times_drawn(1), page.times_drawn(2)), (2, 4));
     assert_eq!(page.streams[2].object, Some((inner as u32, 0)));
     let run = |show: usize| page.runs[page.shows[show].at.run as usize];
     assert_eq!(run(0).stream, run(3).stream);
@@ -249,7 +252,7 @@ fn images_and_texts_are_in_the_order_of_painting() {
     );
     let others = format!("/XObject << /I {image} 0 R >>");
     let content = b"BT /F1 8 Tf (a) Tj ET q 100 0 0 50 20 30 cm /I Do Q /No Do \
-                    q 0 10 -10 0 50 50 cm BI /W 1 /H 1 /BPC 8 /CS /G ID ( EI Q BT (b) Tj ET";
+                    q 0 10 -10 0 50 50 cm BI /Width 2 /H 1 /IM true ID ( EI Q BT (b) Tj ET";
     let page = read(&document(raw, HELVETICA, &others, content));
     let expected = [
         Painted::Show(0),
@@ -270,8 +273,85 @@ fn images_and_texts_are_in_the_order_of_painting() {
     let expected = [(20.0, 520.0), (120.0, 520.0), (120.0, 570.0), (20.0, 570.0)];
     assert_eq!(corners(first), expected);
     assert_eq!(corners(second)[0], (40.0, 550.0));
+    assert_eq!((first.pixels, second.pixels), ((1, 1), (2, 1)));
+    assert_eq!((first.is_stencil, second.is_stencil), (false, true));
     let inline = &page.streams[0].bytes[page.operation(second.at).range()];
     assert!(inline.starts_with(b"BI /W") && inline.ends_with(b"( EI"));
+}
+
+#[test]
+fn blending_and_masks_can_end() {
+    let others = "/ExtGState << /A << /BM /Darken /SMask << /S /Alpha >> >> \
+                  /B << /BM /Normal /SMask /None >> >>";
+    let content = b"BT /F1 9 Tf /A gs (a) Tj /B gs (b) Tj ET";
+    let page = read(&document(RawPdf::new(), HELVETICA, others, content));
+    let states = page.shows.iter().map(|show| &show.state);
+    let mixed: Vec<_> = states.map(|one| (one.is_blended, one.is_masked)).collect();
+    assert_eq!(mixed, [(true, true), (false, false)]);
+}
+
+#[test]
+fn an_image_can_be_partly_seen() {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let image = raw.add_stream("/Subtype /Image /Width 9 /Height 9", b"x");
+    let others = format!("/XObject << /I {image} 0 R >>");
+    let content =
+        b"q 100 0 0 100 -50 0 cm /I Do Q q 0 0 30 40 re W n 0 100 -100 0 100 0 cm /I Do Q \
+                    q 99 0 0 99 900 0 cm /I Do Q 400 0 0 600 0 0 cm /I Do";
+    let page = read(&document(raw, HELVETICA, &others, content));
+    let seen = |index: usize| {
+        let seen = page.images[index].seen(&page)?;
+        Some([seen.left, seen.top, seen.right, seen.bottom])
+    };
+    assert_eq!(seen(0), Some([0.0, 500.0, 50.0, 600.0]));
+    assert_eq!(seen(1), Some([0.0, 560.0, 30.0, 600.0]));
+    assert_eq!(seen(2), None);
+    assert_eq!(page.images[3].share_of_page(&page), 1.0);
+    assert_eq!(page.images[1].share_of_page(&page), 0.005);
+    let block = |index: usize| {
+        let at = page.images[index].at;
+        page.stream(at).blocks().around(at.operation)
+    };
+    assert_eq!(
+        (block(0), block(1), block(3)),
+        (Some(0..=3), Some(4..=10), None)
+    );
+}
+
+/// Its length is computed, or the page would go on inside its bytes.
+#[test]
+fn the_bytes_of_an_image_can_look_like_its_end() {
+    let content = "q BI /W 9 /H 1 /BPC 8 /CS /G ID a EI Q q EI Q BT /F1 9 Tf (a) Tj ET";
+    let page = plain(content);
+    let operators: Vec<&[u8]> = page.streams[0]
+        .operations
+        .iter()
+        .map(|&one| page.streams[0].operator(one))
+        .collect();
+    assert_eq!(
+        operators,
+        [b"q".as_slice(), b"BI", b"Q", b"BT", b"Tf", b"Tj", b"ET"]
+    );
+}
+
+#[test]
+fn letters_with_their_own_colors_are_told() {
+    let has = |drawing: &[u8]| {
+        let mut raw = RawPdf::new();
+        raw.add("null");
+        let drawing = raw.add_stream("", drawing);
+        let fonts = format!(
+            "/F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /FirstChar 97 /LastChar 97 /Widths [1] /CharProcs << /a {drawing} 0 R >> \
+             /Encoding << /Differences [97 /a] >> >>"
+        );
+        let page = read(&document(raw, &fonts, "", b"BT /F3 9 Tf (a) Tj ET"));
+        page.fonts[0].has_own_colors
+    };
+    assert!(has(b"1 0 d0 1 0 0 rg 0 0 1 1 re f"));
+    assert!(!has(b"1 0 d0 0 0 1 1 re f"));
+    assert!(!has(b"1 0 0 0 1 1 d1 1 0 0 rg 0 0 1 1 re f"));
 }
 
 #[test]

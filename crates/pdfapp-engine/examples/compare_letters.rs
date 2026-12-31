@@ -17,7 +17,10 @@ use pdfapp_core::{InputFile, Secret};
 use pdfapp_engine::content::font::Kind;
 use pdfapp_engine::content::{ContentReader, PageContent};
 use pdfapp_engine::open;
-use pdfium_render::prelude::{PdfDocument, Pdfium};
+use pdfapp_page::{Quad, Rect};
+use pdfium_render::prelude::{
+    PdfDocument, PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon, Pdfium,
+};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -175,11 +178,48 @@ fn compare(file: &Path) -> Result<(), String> {
         });
         println!("contents changed\t{}", changed.count());
         println!("images\t{}", page.images.len());
+        let alone = page.images.iter().filter(|image| {
+            let blocks = page.stream(image.at).blocks();
+            blocks.around(image.at.operation).is_some()
+        });
+        println!("images alone in a block\t{}", alone.count());
         if let Some(document) = &document {
+            compare_images(&page, document, index);
             compare_page(&page, document, index);
         }
     }
     Ok(())
+}
+
+/// The images that the page draws itself: those of forms are inside other objects for PDFium.
+fn compare_images(page: &PageContent, document: &PdfDocument, index: usize) -> Option<()> {
+    let of_page = page.images.iter().filter(|image| image.at.run == 0);
+    let ours: Vec<Rect> = of_page
+        .filter_map(|image| {
+            let corners = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
+            Rect::around(corners.map(|corner| image.to_page.apply(corner)))
+        })
+        .collect();
+    let their_page = document.pages().get(index as _).ok()?;
+    let objects = their_page.objects().iter();
+    let theirs = objects.filter(|one| one.object_type() == PdfPageObjectType::Image);
+    let theirs: Vec<_> = theirs.filter_map(|one| one.bounds().ok()).collect();
+    if ours.len() != theirs.len() {
+        println!("pages with another number of images\t1");
+        return None;
+    }
+    let same = ours.iter().zip(&theirs).filter(|(ours, theirs)| {
+        let theirs = [theirs.left(), theirs.bottom(), theirs.right(), theirs.top()];
+        let ours = [ours.left, ours.top, ours.right, ours.bottom];
+        let mut sides = ours.iter().zip(theirs);
+        sides.all(|(a, b)| (a - f64::from(b.value)).abs() < 0.1)
+    });
+    println!("images of the page itself\t{}", ours.len());
+    println!(
+        "  of them, where PDFium has them, in the same order\t{}",
+        same.count()
+    );
+    Some(())
 }
 
 fn compare_page(page: &PageContent, document: &PdfDocument, index: usize) {

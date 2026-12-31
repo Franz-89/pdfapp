@@ -1,8 +1,10 @@
 //! A content cut into its operations, each with the place of its bytes: a change replaces the bytes
 //! of some of them, and every other byte stays.
 
+use std::cell::OnceCell;
 use std::ops::Range;
 
+use super::blocks::Blocks;
 use crate::assemble::object::Id;
 use crate::edits::ending::{Reader, is_delimiter, is_space};
 
@@ -16,6 +18,7 @@ pub struct Stream {
     pub parts: Vec<Part>,
     /// In order, without anything in common.
     pub operations: Vec<Operation>,
+    blocks: OnceCell<Blocks>,
 }
 
 /// One of the objects that a content is written in.
@@ -60,7 +63,13 @@ impl Stream {
             bytes,
             parts,
             operations,
+            blocks: OnceCell::new(),
         }
+    }
+
+    /// What is saved and restored around each thing that is painted.
+    pub fn blocks(&self) -> &Blocks {
+        self.blocks.get_or_init(|| Blocks::of(self))
     }
 
     /// The operator, such as `Tj`. For an image written in the content, `BI`.

@@ -13,6 +13,7 @@ use qpdf::QPdfDictionary;
 use unicode_normalization::UnicodeNormalization;
 
 use self::composite::Composite;
+use super::operations::Stream;
 use crate::assemble::object::{Id, id, name};
 use crate::document::{array, dict};
 
@@ -39,6 +40,8 @@ pub struct Font {
     /// When not, the font is missing, or its codes are in a way that is not read here: how many
     /// letters there are, and where, is only a guess.
     pub is_known: bool,
+    /// Some of its letters are drawn with colors that the text does not choose.
+    pub has_own_colors: bool,
     glyphs: Glyphs,
 }
 
@@ -105,6 +108,7 @@ impl Font {
                 Some(composite) => composite.is_known,
                 None => kind != Kind::Composite,
             },
+            has_own_colors: kind == Kind::Drawn && has_own_colors(font),
             glyphs: match composite {
                 Some(composite) => Glyphs::Composite(Box::new(composite)),
                 None => Glyphs::Simple(simple::glyphs(font, &name, kind, descriptor)),
@@ -123,6 +127,7 @@ impl Font {
             is_vertical: false,
             is_embedded: false,
             is_known: false,
+            has_own_colors: false,
             glyphs: Glyphs::Simple(simple::helvetica()),
         }
     }
@@ -141,6 +146,31 @@ impl Font {
             Glyphs::Composite(font) => font.glyph(code),
         }
     }
+}
+
+/// Whether a letter drawn by a content says that it has colors, and sets some.
+fn has_own_colors(font: &QPdfDictionary) -> bool {
+    /// As many as the codes.
+    const MOST: usize = 256;
+    let Some(drawings) = font.get("/CharProcs").and_then(dict) else {
+        return false;
+    };
+    drawings.keys().iter().take(MOST).any(|name| {
+        let content = drawings.get(name).and_then(super::bytes::decoded);
+        let drawing = Stream::new(
+            None,
+            content.map(|bytes| (None, bytes)).into_iter().collect(),
+        );
+        let mut operators = drawing.operations.iter().map(|&one| drawing.operator(one));
+        operators.next() == Some(b"d0")
+            && operators.any(|one| {
+                let colors: [&[u8]; 15] = [
+                    b"g", b"G", b"rg", b"RG", b"k", b"K", b"cs", b"CS", b"sc", b"SC", b"scn",
+                    b"SCN", b"sh", b"Do", b"BI",
+                ];
+                colors.contains(&one)
+            })
+    })
 }
 
 fn first_code(text: &[u8], length: usize) -> Code {

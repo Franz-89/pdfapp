@@ -24,8 +24,16 @@ pub struct Resources {
 
 /// What `Do` paints.
 pub enum Drawing {
-    Image { object: Option<Id>, is_hidden: bool },
+    Image(Picture),
     Form(Box<Form>),
+}
+
+pub struct Picture {
+    pub object: Option<Id>,
+    /// Columns and rows.
+    pub pixels: (u32, u32),
+    pub is_stencil: bool,
+    pub is_hidden: bool,
 }
 
 pub struct Form {
@@ -44,6 +52,10 @@ pub struct Look {
     pub font: Option<(QPdfDictionary, f64)>,
     pub fill_alpha: Option<f64>,
     pub stroke_alpha: Option<f64>,
+    /// Mixes its color with what is below in a way of its own.
+    pub is_blended: Option<bool>,
+    /// A drawing says how much each point is seen.
+    pub is_masked: Option<bool>,
 }
 
 /// An entry of `/Properties`, for marked content.
@@ -59,6 +71,8 @@ pub enum Space {
     Gray,
     Rgb,
     Cmyk,
+    /// The ink called `None`: nothing is seen of what it paints.
+    Nothing,
     Other,
 }
 
@@ -136,7 +150,7 @@ impl Resources {
 
 /// The device spaces, and those that a profile describes with as many numbers.
 fn space_of(object: QPdfObject) -> Space {
-    let (kind, profile) = match array(object.clone()) {
+    let (kind, second) = match array(object.clone()) {
         Some(parts) => (parts.get(0), parts.get(1)),
         None => (Some(object), None),
     };
@@ -144,8 +158,11 @@ fn space_of(object: QPdfObject) -> Space {
         Some("/DeviceGray") => Space::Gray,
         Some("/DeviceRGB") => Space::Rgb,
         Some("/DeviceCMYK") => Space::Cmyk,
+        Some("/Separation") if second.as_ref().and_then(name).as_deref() == Some("/None") => {
+            Space::Nothing
+        }
         Some("/ICCBased") => {
-            let profile = profile.filter(|one| one.get_type() == QPdfObjectType::Stream);
+            let profile = second.filter(|one| one.get_type() == QPdfObjectType::Stream);
             let entries = profile.map(|one| QPdfStream::from(one).get_dictionary());
             match entries
                 .and_then(|entries| entries.get("/N"))
@@ -170,10 +187,15 @@ impl Drawing {
         let entries = QPdfStream::from(object.clone()).get_dictionary();
         let is_hidden = entries.get("/OC").is_some_and(|layer| layers.hide(&layer));
         if is_name(&entries, "/Subtype", "/Image") {
-            return Some(Drawing::Image {
+            let side = |key| entries.get(key).and_then(number).unwrap_or(0.0) as u32;
+            let is_true =
+                |value: QPdfObject| value.get_type() == QPdfObjectType::Boolean && value.as_bool();
+            return Some(Drawing::Image(Picture {
                 object: object_id,
+                pixels: (side("/Width"), side("/Height")),
+                is_stencil: entries.get("/ImageMask").is_some_and(is_true),
                 is_hidden,
-            });
+            }));
         }
         if !is_name(&entries, "/Subtype", "/Form") {
             return None;
@@ -201,6 +223,12 @@ impl Look {
             font: font(),
             fill_alpha: alpha("/ca"),
             stroke_alpha: alpha("/CA"),
+            is_blended: state.get("/BM").map(|mode| {
+                let first = array(mode.clone()).and_then(|modes| modes.get(0));
+                let mode = name(&first.unwrap_or(mode));
+                !matches!(mode.as_deref(), Some("/Normal" | "/Compatible"))
+            }),
+            is_masked: state.get("/SMask").map(|mask| name(&mask).is_none()),
         }
     }
 }

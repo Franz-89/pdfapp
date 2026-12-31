@@ -152,7 +152,7 @@ file. The tool is in `catalog::all_tools` but not in `catalog::tools`: an app sh
 seen, and the bytes that draw it. It changes nothing, and no app uses it yet. Its guide is
 `cargo doc -p pdfapp-engine --open`.
 
-After a change to it, compare it with PDFium on the public PDFs. It also says how long a page takes:
+After a change to it, compare its letters and images with those of PDFium on the public PDFs. It also says how long a page takes:
 
 ```sh
 PDFAPP_PDFIUM_DIR=vendor/pdfium cargo run --release -p pdfapp-engine --example compare_letters -- corpus/*.pdf
