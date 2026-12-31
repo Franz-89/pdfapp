@@ -100,6 +100,10 @@ pub struct DocInfo {
     pub pdfa: bool,
     /// Has accessibility tags.
     pub tagged: bool,
+    /// A form whose pages only Adobe Acrobat makes: what is in the file is a sheet that says so. The tools
+    /// that take its pages refuse it with [`ErrorCode::UnsupportedForm`](crate::ErrorCode::UnsupportedForm).
+    #[serde(default)]
+    pub needs_adobe: bool,
 }
 
 impl DocInfo {

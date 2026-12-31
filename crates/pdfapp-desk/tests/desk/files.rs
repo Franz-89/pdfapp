@@ -376,6 +376,55 @@ fn what_is_useless_is_told_before_starting() {
     assert_eq!(missing(ToolId::Unlock, &["plain.pdf", "secret.pdf"]), None);
 }
 
+/// The sheet that says to open the file with Adobe Acrobat is not worth any work.
+#[test]
+fn a_form_that_only_adobe_shows_is_told_before_starting() {
+    let only_adobe = error(ErrorCode::UnsupportedForm);
+    let on = |tool, names: &[&str]| {
+        let service = FakeService::with(&[("form.pdf", only_for_adobe())]);
+        Bench::on(service, tool, names)
+    };
+    let all = pdfapp_core::all_tools();
+    for spec in all.filter(|spec| spec.min_files < 2 && spec.accepts.pdf) {
+        let tool = spec.id;
+        let bench = on(tool, &["form.pdf"]);
+        let is_refused = matches!(
+            tool,
+            ToolId::Edit | ToolId::Organize | ToolId::Split | ToolId::Extract
+        );
+        let is_told = bench.desk.what_is_missing().as_ref() == Some(&only_adobe);
+        assert_eq!(is_told, is_refused, "{tool}");
+        if is_refused {
+            // In a note, for all to see, and only there.
+            let notes = bench.desk.notes();
+            assert_eq!(notes[0].message, only_adobe, "{tool}");
+            assert_eq!((notes.len(), bench.desk.needs()), (1, None), "{tool}");
+            assert!(!bench.desk.can_run());
+        }
+    }
+    // In one document with others it is enough to stop the job.
+    let bench = on(ToolId::Merge, &["a.pdf", "form.pdf"]);
+    let named = format!("form.pdf: {only_adobe}");
+    assert_eq!(bench.desk.what_is_missing(), Some(named));
+    assert!(!bench.desk.can_run());
+    // One by one the others can be done.
+    let mut bench = on(ToolId::Extract, &["a.pdf", "form.pdf"]);
+    bench.desk.type_option("pages", "1");
+    assert_eq!(bench.desk.what_is_missing(), None);
+}
+
+#[test]
+fn a_form_that_only_adobe_shows_is_not_opened_in_the_editor() {
+    let service = FakeService::with(&[("form.pdf", only_for_adobe())]);
+    let mut bench = Bench::on(service, ToolId::Edit, &["form.pdf"]);
+    assert!(bench.desk.editor().is_none());
+    // Another one in its place is.
+    bench.desk.remove(&[bench.id("form.pdf")].into());
+    bench.settle();
+    bench.add(&["a.pdf"]);
+    assert!(bench.desk.editor().is_some() && bench.desk.notes().is_empty());
+}
+
 #[test]
 fn a_signed_file_is_told_before_touching_it() {
     let service = FakeService::with(&[("a.pdf", signed())]);
