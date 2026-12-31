@@ -76,7 +76,6 @@ pub(crate) fn alone() -> MutexGuard<'static, ()> {
 /// would not read large images.
 struct Limits {
     before: [(qpdf_param_e, u32); 4],
-    /// Two threads would take the limits of each other for those of before.
     _alone: MutexGuard<'static, ()>,
 }
 

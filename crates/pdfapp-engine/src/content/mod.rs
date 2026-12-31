@@ -10,6 +10,7 @@
 mod blocks;
 pub mod budget;
 pub mod bytes;
+pub mod crops;
 pub mod font;
 mod layers;
 #[cfg(test)]
@@ -18,9 +19,13 @@ pub mod lines;
 pub mod obstacles;
 mod operands;
 mod operations;
+#[cfg(test)]
+mod picture_tests;
+pub mod pictures;
 pub mod pieces;
 mod reading;
 pub(crate) mod resources;
+pub mod shape;
 mod state;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -88,6 +93,7 @@ pub struct PageContent {
     /// Those of a show are one after the other.
     pub letters: Vec<Letter>,
     pub images: Vec<Image>,
+    pub crops: Vec<crops::Crop>,
     /// From the bottom to the top.
     pub painted: Vec<Painted>,
     /// The plain shapes that hide what is under them, in the order in which they are painted.
@@ -119,6 +125,8 @@ pub struct Run {
     pub resources: u32,
     /// From the units of the content to the page as it is written.
     pub to_page: Matrix,
+    /// Of a form, in its units: nothing of it is seen outside.
+    pub sides: Option<Rect>,
 }
 
 /// A piece of the content with a name or a meaning, from `BDC` to `EMC`.
@@ -186,6 +194,10 @@ pub struct Image {
     pub pixels: (u32, u32),
     /// It has no colors: it is filled with that of the state.
     pub is_stencil: bool,
+    /// Parts of it are not seen, as the image says.
+    pub has_mask: bool,
+    /// The same for images whose colors are written in the same way.
+    pub colors: u64,
     /// Takes the square from 0 to 1, where every image is, to the page as it is written.
     pub to_page: Matrix,
     pub state: State,
@@ -241,6 +253,7 @@ impl ContentReader {
                 drawn_by: None,
                 resources: 0,
                 to_page: Matrix::IDENTITY,
+                sides: None,
             }],
             resources: vec![resources],
             inherits_resources,
@@ -249,6 +262,7 @@ impl ContentReader {
             shows: Vec::new(),
             letters: Vec::new(),
             images: Vec::new(),
+            crops: Vec::new(),
             painted: Vec::new(),
             fills: Vec::new(),
             to_view,

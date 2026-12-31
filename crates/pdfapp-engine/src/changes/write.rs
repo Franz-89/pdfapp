@@ -9,8 +9,9 @@ use qpdf::{QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStre
 
 use super::out::{Out, RunOut};
 use super::uses::Uses;
+use crate::assemble::object::Id;
 use crate::assemble::resources::add_names;
-use crate::content::{PageContent, Stream};
+use crate::content::{Operands, PageContent, Stream};
 use crate::document::dict;
 use crate::edits::{Resources, add_content, ending, not_editable, own};
 
@@ -22,14 +23,22 @@ struct Writer<'a> {
     uses: &'a mut Uses,
 }
 
+/// The forms that something else uses too, and so were not changed where they are.
+#[derive(Default)]
+pub struct Copied {
+    pub runs: HashSet<u32>,
+    pub originals: Vec<Id>,
+}
+
 pub fn page(
     pdf: &QPdf,
     page: &QPdfDictionary,
     content: &PageContent,
     mut out: Out,
     uses: &mut Uses,
-) -> Result<(), PdfError> {
+) -> Result<Copied, PdfError> {
     let mut writer = Writer { pdf, content, uses };
+    let mut copied = Copied::default();
     // The inner ones first, which always have the higher numbers: a copy has a name of its own in
     // what draws it, which changes too.
     while let Some(run) = out.runs.last_key_value().map(|(run, _)| *run)
@@ -39,6 +48,8 @@ pub fn page(
         let Some(copy) = writer.form(run, asked)? else {
             continue;
         };
+        copied.runs.insert(run);
+        copied.originals.extend(content.stream_of(run).object);
         if let Some(at) = content.runs[run as usize].drawn_by {
             let name = out.add(at.run, "/XObject", &copy);
             let place = content.operation(at).range();
@@ -52,16 +63,21 @@ pub fn page(
             page.set("/Contents", writer.contents(stream, &splices));
         }
         let bytes = with(stream, 0..stream.bytes.len(), &splices);
-        if let Some(resources) = writer.resources(0, &asked, &bytes) {
+        if let Some(resources) = writer.resources(0, &asked, &bytes)? {
             page.set("/Resources", resources);
         }
     }
+    // They show the page as it was: a small picture of it, and what the program that drew it kept.
+    page.remove("/Thumb");
+    page.remove("/PieceInfo");
+    // It can have such a picture too.
+    page.remove("/Metadata");
     if !out.after.is_empty() {
         let before = pdf.new_stream(b"q\n");
         add_content(pdf, page, &before, Matrix::IDENTITY, &out.after)
             .map_err(|why| not_editable(content.index, &why))?;
     }
-    Ok(())
+    Ok(copied)
 }
 
 impl Writer<'_> {
@@ -72,9 +88,9 @@ impl Writer<'_> {
         let original = original.ok_or_else(|| PdfError::internal("a form that is no object"))?;
         let splices = self.in_order(stream, &asked)?;
         let bytes = with(stream, 0..stream.bytes.len(), &splices);
-        let resources = self.resources(run, &asked, &bytes);
+        let resources = self.resources(run, &asked, &bytes)?;
         let entries = QPdfStream::from(original.clone()).get_dictionary();
-        let is_only = self.is_only_use(run);
+        let is_only = self.is_only_use(run)?;
         let (form, written) = if is_only {
             let null = self.pdf.new_null();
             QPdfStream::from(original.clone()).replace_data(bytes, &null, &null);
@@ -90,6 +106,7 @@ impl Writer<'_> {
                     "/DecodeParms",
                     "/StructParent",
                     "/StructParents",
+                    "/PieceInfo",
                 ];
                 own.contains(&key)
             };
@@ -100,6 +117,7 @@ impl Writer<'_> {
             }
             (copy.as_object().clone(), written)
         };
+        written.remove("/PieceInfo");
         if let Some(resources) = resources {
             written.set("/Resources", resources);
         }
@@ -120,16 +138,27 @@ impl Writer<'_> {
 
     /// Whether changing a form where it is changes only this drawing of it: everything on the way
     /// from the page to it must be used once.
-    fn is_only_use(&mut self, mut run: u32) -> bool {
-        // Other pages can inherit the same ones.
-        if self.content.inherits_resources {
-            return false;
+    fn is_only_use(&mut self, mut run: u32) -> Result<bool, PdfError> {
+        // Other pages can inherit the same ones, and what was not read can draw it again.
+        if self.content.inherits_resources || !self.content.is_complete {
+            return Ok(false);
         }
         while let Some(at) = self.content.runs[run as usize].drawn_by {
             let stream = self.content.runs[run as usize].stream;
             let Some(form) = self.object_of(run) else {
-                return false;
+                return Ok(false);
             };
+            let operation = self.content.operation(at);
+            let operands = Operands::read(self.content.stream(at).operands(operation));
+            let name = operands
+                .name(0)
+                .and_then(|name| std::str::from_utf8(name).ok());
+            let Some(name) = name.map(|name| format!("/{name}")) else {
+                return Ok(false);
+            };
+            if self.uses.may_borrow(self.pdf, "/XObject", &name)? {
+                return Ok(false);
+            }
             let mut on_the_way = vec![form];
             for around in [at.run, 0] {
                 let Some(resources) = self.content.resources_of(around) else {
@@ -141,18 +170,24 @@ impl Writer<'_> {
             }
             let is_only = |object: &QPdfObject| self.uses.is_only(self.pdf, object);
             if self.content.times_drawn(stream) != 1 || !on_the_way.iter().all(is_only) {
-                return false;
+                return Ok(false);
             }
             run = at.run;
         }
-        true
+        Ok(true)
     }
 
     /// Those of a run, when they are not as they were. `bytes` is its new content.
-    fn resources(&self, run: u32, asked: &RunOut, bytes: &[u8]) -> Option<QPdfObject> {
+    fn resources(
+        &mut self,
+        run: u32,
+        asked: &RunOut,
+        bytes: &[u8],
+    ) -> Result<Option<QPdfObject>, PdfError> {
         if asked.resources.is_none() && asked.dropped.is_empty() {
-            return None;
+            return Ok(None);
         }
+        // They are a copy, for this content alone and for what looks in it for what it lacks.
         let copy;
         let resources = match &asked.resources {
             Some(resources) => resources.dictionary(),
@@ -162,26 +197,22 @@ impl Writer<'_> {
                 copy.dictionary()
             }
         };
+        let mut names = HashSet::new();
         if !asked.dropped.is_empty() {
-            let mut names = HashSet::new();
             add_names(bytes, &mut names);
-            // Forms without their own use those around them.
-            let own_stream = self.content.runs[run as usize].stream;
-            for (index, stream) in (0..).zip(&self.content.streams) {
-                if index != own_stream {
-                    add_names(&stream.bytes, &mut names);
-                }
-            }
-            for (part, name) in &asked.dropped {
-                let known = resources.get(part).and_then(dict);
-                if let Some(known) = known.filter(|_| !names.contains(name)) {
-                    let copy = own(&known);
-                    copy.remove(name);
-                    resources.set(part, copy);
-                }
+        }
+        for (part, name) in &asked.dropped {
+            let is_used = !self.content.is_complete
+                || names.contains(name)
+                || self.uses.may_borrow(self.pdf, part, name)?;
+            let known = resources.get(part).and_then(dict);
+            if let Some(known) = known.filter(|_| !is_used) {
+                let copy = own(&known);
+                copy.remove(name);
+                resources.set(part, copy);
             }
         }
-        Some(resources.as_object().clone())
+        Ok(Some(resources.as_object().clone()))
     }
 
     /// What is asked for a content, from its start, with what closing it needs.

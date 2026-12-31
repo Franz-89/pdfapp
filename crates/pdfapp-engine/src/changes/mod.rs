@@ -13,13 +13,14 @@ mod line_tests;
 mod marks;
 mod out;
 mod picture;
+mod reach;
 mod show;
 #[cfg(test)]
 mod tests;
 mod uses;
 mod write;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use pdfapp_core::{ErrorCode, PdfError};
 use pdfapp_page::{Change, Fonts, PageKey, Piece, Warning};
@@ -28,31 +29,43 @@ use qpdf::QPdf;
 pub use self::alone::alone;
 pub use self::out::Out;
 use self::uses::Uses;
+use crate::assemble::object::Id;
 use crate::content::ContentReader;
 use crate::content::pieces::{Original, Pieces};
 use crate::document;
 use crate::edits::Shared;
 
-/// Makes the changes, and gives the pages that have them, from 0. What is added to the same pages
-/// is written after, and so is seen over them.
+/// What came of the changes.
+#[derive(Default)]
+pub struct Applied {
+    /// The pages that have them, from 0.
+    pub pages: Vec<u32>,
+    /// How many images that were deleted or replaced are still in the file.
+    pub staying: u32,
+}
+
+/// Makes the changes. What is added to the same pages is written after, and so is seen over them.
 pub fn apply(
     shared: &mut Shared,
     changes: &[Change],
     progress: &mut dyn FnMut(u32),
-) -> Result<Vec<u32>, PdfError> {
+) -> Result<Applied, PdfError> {
     let mut by_page: BTreeMap<PageKey, Vec<(usize, &Change)>> = BTreeMap::new();
     for (index, change) in changes.iter().enumerate() {
         let of_page = by_page.entry(change.piece.page).or_default();
         of_page.push((index, change));
     }
     if by_page.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Applied::default());
     }
     let pdf = shared.pdf;
     let pages = document::pages(pdf)?;
     let mut reader = ContentReader::new(pdf)?;
     let mut uses = Uses::default();
-    let mut removed = Vec::new();
+    // The images that were taken away, those of them that must stay, and the forms that have a copy.
+    let mut removed: HashSet<Id> = HashSet::new();
+    let mut kept: HashSet<Id> = HashSet::new();
+    let mut originals: HashSet<Id> = HashSet::new();
     let mut done = Vec::with_capacity(by_page.len());
     for (key, changes) in by_page {
         let Some(page) = pages.get(key.0 as usize) else {
@@ -76,31 +89,69 @@ pub fn apply(
         }
         line::change(&content, &lines, &mut out)?;
         picture::change(&content, &pictures, &mut out)?;
-        removed.append(&mut out.removed_images);
-        write::page(pdf, page, &content, out, &mut uses)?;
+        let images = std::mem::take(&mut out.removed_images);
+        let untold = std::mem::take(&mut out.untold);
+        let copied = write::page(pdf, page, &content, out, &mut uses)?;
+        picture::forget_tags(pdf, &content, &untold, &copied.runs);
+        if content.is_complete {
+            originals.extend(copied.originals);
+        } else {
+            // What was not read can need them.
+            kept.extend(&images);
+        }
+        removed.extend(images);
         done.push(key.0);
         progress(done.len() as u32);
     }
-    picture::after_all(pdf, &removed)?;
-    Ok(done)
+    if let Some(root) = pdf.get_root() {
+        // As for a page: what programs keep of the document as it was.
+        root.remove("/PieceInfo");
+    }
+    // The same picture can be in the file twice, and only one was drawn there.
+    let copies = reach::copies(pdf, &removed);
+    let can_go = |object: &Id| !kept.contains(copies.get(object).unwrap_or(object));
+    let objects = removed.iter().chain(&originals).chain(copies.keys());
+    let objects = objects.copied().filter(can_go).collect();
+    let needed = reach::let_go(pdf, &objects)?;
+    let of_copies = needed.iter().filter_map(|object| copies.get(object));
+    let stays: HashSet<&Id> = kept.iter().chain(&needed).chain(of_copies).collect();
+    Ok(Applied {
+        pages: done,
+        staying: removed.iter().filter(|image| stays.contains(image)).count() as u32,
+    })
 }
 
-/// What will not come out as a person expects, in the changes of a page.
+/// What will not come out as a person expects of the changes of a page, from 0. Nothing is written.
 pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>, PdfError> {
     let content = ContentReader::new(pdf)?.page(page)?;
     let pieces = Pieces::of(&content);
     let fonts = Fonts::new();
-    let mut warnings = Vec::new();
+    let mut foreseen = Vec::with_capacity(changes.len());
+    // They are looked at together, with their places among the changes.
+    let mut pictures = Vec::new();
     for (index, change) in changes.iter().enumerate() {
         let (piece, original) = found(&pieces, index, change)?;
-        let surprises = match original {
+        foreseen.push(match original {
             Original::Line(line) => line::foresee(&content, line, &change.to, index, &fonts)?,
-            Original::Images(_) => Vec::new(),
-        };
-        let piece = piece.id;
-        warnings.extend(surprises.into_iter().map(|what| Warning { piece, what }));
+            Original::Images(images) => {
+                pictures.push((index, (&images[..], piece, &change.to)));
+                Vec::new()
+            }
+        });
     }
-    Ok(warnings)
+    let (places, pictures): (Vec<usize>, Vec<picture::Changed>) = pictures.into_iter().unzip();
+    let of_pictures = picture::foresee(pdf, &content, &pictures)?;
+    for (index, surprises) in places.into_iter().zip(of_pictures) {
+        foreseen[index] = surprises;
+    }
+    let of_each = changes.iter().zip(foreseen);
+    let warnings = of_each.flat_map(|(change, surprises)| {
+        let piece = change.piece;
+        surprises
+            .into_iter()
+            .map(move |what| Warning { piece, what })
+    });
+    Ok(warnings.collect())
 }
 
 /// The piece that a change is about, if it is still the one that was changed.

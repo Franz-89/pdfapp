@@ -69,7 +69,7 @@ impl<'a> Shared<'a> {
             .or_insert_with(|| UsedFont::new(pdf, id))
     }
 
-    fn image(&mut self, image: ImageRef) -> Result<Embedded, PdfError> {
+    pub(crate) fn image(&mut self, image: ImageRef) -> Result<Embedded, PdfError> {
         if let Some(known) = self.images.get(&image) {
             return Ok(known.clone());
         }

@@ -167,6 +167,11 @@ say its character, and cuts widths to thousandths: those differences are expecte
 How letters are joined into lines is a choice, not something that a PDF says. To look at it, a JSON object for
 each line of a page: `cargo run --release -p pdfapp-engine --example page_lines -- <file> <page>`.
 
+Which images are pictures is a choice too: a PDF uses them also for lines, shadows and shades. The rules are in
+`content/pictures.rs`, and how a picture is changed in `changes/picture.rs`. To look at both on a real file,
+`cargo run --release -p pdfapp-engine --example change_picture -- <file> <page>` lists the pictures of a page,
+and with a change writes a copy of the document.
+
 ### Comparing what is seen with what is saved
 
 Each app has a test that takes the pixels of its window and compares them with the saved file, drawn by the

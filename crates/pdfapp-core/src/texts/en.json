@@ -147,6 +147,7 @@
   "notice.objects-off-page": "Objects that cannot be seen, because they are out of the page: {0}.",
   "notice.added-uncertain": "Look at the new file: what you added may not be exactly in its place. Pages to look at: {0}.",
   "notice.texts-cut": "Texts that go out of the page, so a part of them cannot be seen: {0}.",
+  "notice.pictures-stay": "Pictures deleted or replaced that are still inside the file, because something else in it uses them or could use them: {0}.",
   "notice.tags-lost": "The accessibility tags were lost.",
   "notice.xfa-removed": "The version of the form made for Adobe Acrobat (XFA) is not in the new file. The normal fields are.",
   "notice.password-removed": "The new file has no password.",

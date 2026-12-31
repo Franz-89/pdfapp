@@ -40,7 +40,11 @@ pub fn forget_text(page: &PageContent, mark: u32, out: &mut Out) {
             for text in TEXTS {
                 copy.remove(text);
             }
-            out.add(at.run, "/Properties", &copy.into()).into_bytes()
+            let new = out.add(at.run, "/Properties", &copy.into());
+            if let Ok(old) = std::str::from_utf8(name) {
+                out.drop_name(at.run, "/Properties", format!("/{old}"));
+            }
+            new.into_bytes()
         }
         _ => return,
     };
