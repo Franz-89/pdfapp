@@ -19,9 +19,19 @@ const MOST_VALUES: usize = 200_000;
 pub struct Uses {
     counts: Option<Option<HashMap<Id, u32>>>,
     contents: Option<Contents>,
+    is_everywhere: bool,
 }
 
 impl Uses {
+    /// As if everything were used elsewhere too, so that only copies change.
+    pub fn everywhere() -> Uses {
+        Uses {
+            counts: Some(None),
+            contents: None,
+            is_everywhere: true,
+        }
+    }
+
     /// Whether nothing else in the document refers to an object. One that is written where it is
     /// used has no number, and is used once.
     pub fn is_only(&mut self, pdf: &QPdf, object: &QPdfObject) -> bool {
@@ -33,6 +43,9 @@ impl Uses {
     /// Whether something could look for a name in a list of resources that is not its own. Changing
     /// a document only takes such names away: it stays true for as long as it was.
     pub fn may_borrow(&mut self, pdf: &QPdf, part: &str, name: &str) -> Result<bool, PdfError> {
+        if self.is_everywhere {
+            return Ok(true);
+        }
         let contents = match &mut self.contents {
             Some(known) => known,
             none => none.insert(Contents::of(pdf)?),

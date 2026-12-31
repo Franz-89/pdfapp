@@ -471,8 +471,9 @@ pub(crate) fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
     writer.write_to_memory()
 }
 
-/// The library, loaded the first time it is needed: most tools do without it.
-pub(crate) fn library() -> Result<&'static Pdfium, PdfError> {
+/// The library, loaded the first time it is needed: most tools do without it. A process can load it only
+/// once, so who draws beside the engine takes it from here.
+pub fn library() -> Result<&'static Pdfium, PdfError> {
     static LIBRARY: OnceLock<Pdfium> = OnceLock::new();
     // The library can be bound only once, and the tests draw from several threads.
     static BINDING: Mutex<()> = Mutex::new(());

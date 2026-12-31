@@ -4,19 +4,19 @@
 //! words it follows those that stay. One over more lines stays where it is, without the part that was
 //! over a line that is gone. What a person wrote in a note is never thrown away.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pdfapp_page::{Point, Rect};
-use qpdf::{QPdf, QPdfDictionary, QPdfObject};
+use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike};
 
 use crate::assemble::object::{Id, id, name, text};
 use crate::content::PageContent;
 use crate::content::lines::Line;
-use crate::document::{array, dict, number};
-use crate::edits::place;
+use crate::document::{self, array, dict, number};
+use crate::edits::{self, place};
 
-/// Annotations looked at on a page.
-const MOST: usize = 5000;
+/// Annotations looked at on a page. With more nothing follows, and it is told.
+const MOST: usize = 200_000;
 
 /// A line with where its letters are after its change, by their number in [`PageContent::letters`].
 pub struct Moved<'a> {
@@ -59,10 +59,16 @@ pub fn follow(
     lines: &[&Line],
     moved: &[Moved],
 ) -> HashSet<Id> {
-    let all = annotations(page);
+    let mut all = annotations(page);
     let mut gone = HashSet::new();
     let mut left_out = HashSet::new();
-    for step in plan(&all, content, lines, moved) {
+    let steps = plan(&all, content, lines, moved);
+    let is_still = |step: &Step| matches!(step.what, What::Stays(_));
+    if steps.iter().all(is_still) {
+        return gone;
+    }
+    let is_copied = copy_shared(pdf, page, &mut all, &steps);
+    for step in steps {
         let Some(annotation) = dict(all[step.index].clone()) else {
             continue;
         };
@@ -100,7 +106,7 @@ pub fn follow(
             }
         }
     }
-    if !left_out.is_empty() {
+    if !left_out.is_empty() || is_copied {
         // Another page can have the same list.
         let kept = pdf.new_array();
         let all = (0..)
@@ -112,6 +118,74 @@ pub fn follow(
     gone
 }
 
+/// Puts copies in the place of the annotations that move and another page has too, with those that are
+/// about them. The other page keeps its own.
+fn copy_shared(pdf: &QPdf, page: &QPdfDictionary, all: &mut [QPdfObject], steps: &[Step]) -> bool {
+    let list = page.get("/Annots").as_ref().and_then(id);
+    let mut elsewhere = HashSet::new();
+    let mut is_list_shared = false;
+    let own = id(page);
+    let pages = document::pages(pdf).unwrap_or_default();
+    for other in pages.iter().filter(|other| id(*other) != own) {
+        let of_other = other.get("/Annots");
+        is_list_shared |= list.is_some() && of_other.as_ref().and_then(id) == list;
+        elsewhere.extend(annotations(other).iter().filter_map(id));
+    }
+    let is_shared = |one: &QPdfObject| match id(one) {
+        Some(id) => elsewhere.contains(&id),
+        None => is_list_shared,
+    };
+    let moves = steps
+        .iter()
+        .filter(|step| matches!(step.what, What::Moves { .. }));
+    let mut copies: HashMap<usize, QPdfObject> = HashMap::new();
+    let mut new: HashMap<Id, QPdfObject> = HashMap::new();
+    let mut left: Vec<usize> = moves.map(|step| step.index).collect();
+    let partners = ["/Popup", "/Parent", "/IRT"];
+    while let Some(index) = left.pop() {
+        let Some(entries) = dict(all[index].clone()).filter(|_| is_shared(&all[index])) else {
+            continue;
+        };
+        if copies.contains_key(&index) {
+            continue;
+        }
+        let copy = edits::own(&entries);
+        copy.set("/P", page);
+        // The tags speak of the one that stays.
+        copy.remove("/StructParent");
+        let copy = copy.into_indirect();
+        let old = id(&all[index]);
+        if let Some(old) = old {
+            new.insert(old, copy.clone());
+        }
+        copies.insert(index, copy);
+        let speaks_of_it = |one: &QPdfObject| {
+            let entries = dict(one.clone());
+            let of = |key: &&str| entries.as_ref()?.get(key).as_ref().and_then(id);
+            old.is_some() && partners.iter().any(|key| of(key) == old)
+        };
+        let others = all.iter().enumerate();
+        left.extend(
+            others
+                .filter(|(_, one)| speaks_of_it(one))
+                .map(|(at, _)| at),
+        );
+    }
+    for copy in copies.values().cloned().filter_map(dict) {
+        for key in partners {
+            let known = copy.get(key).as_ref().and_then(id);
+            if let Some(new) = known.and_then(|known| new.get(&known)) {
+                copy.set(key, new);
+            }
+        }
+    }
+    let is_any = !copies.is_empty();
+    for (index, copy) in copies {
+        all[index] = copy;
+    }
+    is_any
+}
+
 /// The lines, by their place among those moved, that leave behind a note with words of its own.
 pub fn left_behind(
     page: &QPdfDictionary,
@@ -119,7 +193,11 @@ pub fn left_behind(
     lines: &[&Line],
     moved: &[Moved],
 ) -> HashSet<usize> {
-    let steps = plan(&annotations(page), content, lines, moved);
+    let all = annotations(page);
+    if all.len() > MOST {
+        return (0..moved.len()).collect();
+    }
+    let steps = plan(&all, content, lines, moved);
     let stay = steps.into_iter().filter_map(|step| match step.what {
         What::Stays(line) => Some(line),
         _ => None,
@@ -149,7 +227,7 @@ fn plan(all: &[QPdfObject], content: &PageContent, lines: &[&Line], moved: &[Mov
         let Some(annotation) = dict(one.clone()) else {
             continue;
         };
-        if let Some(what) = step(&annotation, &rows, moved, &answered) {
+        if let Some(what) = step(content, &annotation, &rows, moved, &answered) {
             steps.push(Step { index, what });
         }
     }
@@ -227,6 +305,7 @@ impl<'a> Row<'a> {
 }
 
 fn step(
+    content: &PageContent,
     annotation: &QPdfDictionary,
     rows: &[Row],
     moved: &[Moved],
@@ -272,9 +351,12 @@ fn step(
         let mut all = moved.iter();
         all.position(|one| std::ptr::eq(one.line, rows[row].line))
     };
-    let lines: HashSet<usize> = over.iter().flatten().copied().collect();
+    let lines: BTreeSet<usize> = over.iter().flatten().copied().collect();
     let first = *lines.iter().next()?;
-    let has_words = || is_mark && has_own_words(annotation, rows[first].line, answered);
+    let has_words = || {
+        let under = words_under(content, rows, &parts);
+        is_mark && has_own_words(annotation, &under, answered)
+    };
     if lines.len() > 1 {
         let is_gone = |rows: &Vec<usize>| {
             let mut all = rows.iter();
@@ -282,16 +364,20 @@ fn step(
         };
         let kept = parts.iter().zip(&over).filter(|(_, rows)| !is_gone(rows));
         let kept: Vec<[Point; 4]> = kept.map(|(part, _)| *part).collect();
+        if let Some(by) = moved_together(content, rows, &lines, |row| Some(&moved[of_row(row)?])) {
+            let quads = parts.iter().map(|part| part.map(|corner| corner + by));
+            return Some(What::Moves {
+                rect: rect.moved(by),
+                quads: has_quads.then(|| quads.collect()),
+                loses_look: false,
+            });
+        }
         if kept.len() == parts.len() {
             return None;
         }
         if kept.is_empty() {
             let line = lines.iter().find_map(|&row| of_row(row))?;
-            let has_words = is_mark
-                && lines
-                    .iter()
-                    .all(|&row| has_own_words(annotation, rows[row].line, answered));
-            return Some(if has_words {
+            return Some(if has_words() {
                 What::Stays(line)
             } else {
                 What::Goes
@@ -393,16 +479,87 @@ fn with_margins(rect: Rect, old: Rect, new: Rect, scale: f64) -> Rect {
     )
 }
 
+/// How far some lines go, when it is the same for all and nothing else changes in them.
+fn moved_together<'a>(
+    content: &PageContent,
+    rows: &[Row],
+    lines: &BTreeSet<usize>,
+    moved: impl Fn(usize) -> Option<&'a Moved<'a>>,
+) -> Option<Point> {
+    let mut all = None;
+    for &row in lines {
+        let to = moved(row)?.to.as_ref()?;
+        let line = &rows[row];
+        let by = to.start - line.line.start;
+        let is_same = |other: Point| (other - by).length() < 1e-3;
+        let mut letters = line.letters.iter();
+        let is_whole = letters.all(|(letter, ..)| {
+            let was = content.letters[*letter as usize].start;
+            to.letters
+                .get(letter)
+                .is_some_and(|&now| (now - was - by).length() < 1e-3)
+        });
+        if to.scale != 1.0 || !is_whole || !all.is_none_or(is_same) {
+            return None;
+        }
+        all = Some(by);
+    }
+    all.filter(|by| by.length() > 1e-3)
+}
+
+/// What a person reads under the parts of a mark, without spaces.
+fn words_under(content: &PageContent, rows: &[Row], parts: &[[Point; 4]]) -> String {
+    let mut words = String::new();
+    for part in parts {
+        for row in rows {
+            for (letter, ..) in row.under(part) {
+                let says = content.letters[letter as usize].characters.as_deref();
+                // What has no name is no word that a program could have copied.
+                words.push_str(says.unwrap_or("\u{fffd}"));
+            }
+        }
+    }
+    plain(&words)
+}
+
+fn plain(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
 /// Whether a person wrote something in a mark, or answered it. Some programs put there the words that
-/// are under it.
-fn has_own_words(annotation: &QPdfDictionary, line: &Line, answered: &HashSet<Id>) -> bool {
-    let plain = |text: &str| text.split_whitespace().collect::<String>();
+/// are under it: only when it says those, all of them and nothing else, nobody wrote it.
+fn has_own_words(annotation: &QPdfDictionary, under: &str, answered: &HashSet<Id>) -> bool {
+    let is_own = |says: Option<String>| says.is_some_and(|says| !says.is_empty() && says != under);
     let says = annotation.get("/Contents").as_ref().and_then(text);
-    let says = says.map(|text| plain(&text)).unwrap_or_default();
-    let is_of_line = plain(&line.text).contains(&says);
-    let has_more = says.is_empty() && annotation.has("/RC");
+    // It is written as a page of the web, in a string or in a stream.
+    let rich = annotation.get("/RC").map(|rich| match text(&rich) {
+        Some(rich) => without_tags(&rich),
+        None => "?".to_owned(),
+    });
     let is_answered = id(annotation).is_some_and(|id| answered.contains(&id));
-    is_answered || has_more || (!says.is_empty() && !is_of_line)
+    is_answered || is_own(says.map(|says| plain(&says))) || is_own(rich)
+}
+
+/// The text of a rich one, without spaces. What is not understood stays in it.
+fn without_tags(rich: &str) -> String {
+    let mut left = rich;
+    let mut words = String::new();
+    while let Some((before, rest)) = left.split_once('<') {
+        words.push_str(before);
+        left = rest.split_once('>').map_or("", |(_, after)| after);
+    }
+    words.push_str(left);
+    for (name, character) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&#13;", ""),
+        ("&amp;", "&"),
+    ] {
+        words = words.replace(name, character);
+    }
+    plain(&words)
 }
 
 fn numbers(list: QPdfObject) -> Vec<f64> {

@@ -23,9 +23,8 @@ use std::{env, fs, io, thread};
 use pdfapp_core::{InputFile, Secret};
 use pdfapp_engine::content::ContentReader;
 use pdfapp_engine::content::pieces::{Original, Pieces};
-use pdfapp_engine::{edits, open, save};
+use pdfapp_engine::{edits, open, render, save};
 use pdfapp_page::{Change, Color, EditList, Fonts, LineChange, Piece, Point, To};
-use pdfium_render::prelude::Pdfium;
 
 use self::judge::{Shown, Trial, Wrong, shown};
 
@@ -200,11 +199,9 @@ fn one(file: &Path) -> Result<(), String> {
         password: password(file),
         ..InputFile::new(file)
     };
-    let folder = env::var("PDFAPP_PDFIUM_DIR").unwrap_or_else(|_| "vendor/pdfium".into());
-    let library = Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&folder));
-    let library = Pdfium::new(library.map_err(|error| error.to_string())?);
     let refused =
         |error: pdfapp_core::PdfError| format!("{} {}", error.code.as_str(), error.detail);
+    let library = render::library().map_err(refused)?;
     let pdf = open::pdf(&input).map_err(refused)?;
     let count = pdf.get_num_pages().unwrap_or(0);
     let mut reader = ContentReader::new(&pdf).map_err(refused)?;
@@ -221,7 +218,7 @@ fn one(file: &Path) -> Result<(), String> {
             .iter()
             .filter(|piece| piece.line().is_some())
             .collect();
-        let Some(before) = shown(&library, &input, index, content.to_view) else {
+        let Some(before) = shown(library, &input, index, content.to_view) else {
             continue;
         };
         // Spread over the page, and always the same.
@@ -237,7 +234,7 @@ fn one(file: &Path) -> Result<(), String> {
                 .map(|one| &content.letters[one.letter as usize]);
             let starts = letters.map(|one| content.to_view.apply(one.start));
             let trial = Trial {
-                library: &library,
+                library,
                 input: &input,
                 piece,
                 content: &content,

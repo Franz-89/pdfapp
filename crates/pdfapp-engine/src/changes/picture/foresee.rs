@@ -11,7 +11,7 @@ use super::{Changed, planned};
 use crate::assemble::object::{Id, id};
 use crate::assemble::resources::add_names;
 use crate::changes::reach::{Contents, Plan, copies};
-use crate::content::PageContent;
+use crate::content::{At, PageContent};
 use crate::document::dict;
 
 /// How far out of its page something can be without a word, in points.
@@ -24,7 +24,7 @@ pub fn foresee(
     changes: &[Changed],
 ) -> Result<Vec<Vec<Surprise>>, PdfError> {
     let mut found = Vec::with_capacity(changes.len());
-    let staying = staying(pdf, page, changes)?;
+    let staying = images_staying(pdf, page, changes)?;
     for change in changes {
         let &(images, piece, to) = change;
         let mut surprises = Vec::new();
@@ -73,24 +73,40 @@ fn is_off(page: &PageContent, quad: &Quad) -> bool {
 }
 
 /// The images that would stay in the file after these changes.
-fn staying(pdf: &QPdf, page: &PageContent, changes: &[Changed]) -> Result<HashSet<Id>, PdfError> {
+fn images_staying(
+    pdf: &QPdf,
+    page: &PageContent,
+    changes: &[Changed],
+) -> Result<HashSet<Id>, PdfError> {
     let changes = changes.iter().filter(|(_, _, to)| goes_away(to));
-    let images: Vec<u32> = changes
-        .flat_map(|(images, ..)| images.iter().copied())
-        .collect();
-    let objects = images
-        .iter()
-        .filter_map(|&index| page.images[index as usize].object);
-    let mut objects: HashSet<Id> = objects.collect();
+    let images = changes.flat_map(|(images, ..)| images.iter());
+    let images: Vec<_> = images.map(|&index| &page.images[index as usize]).collect();
+    let mut objects: HashSet<Id> = images.iter().filter_map(|image| image.object).collect();
     if objects.is_empty() || !page.is_complete {
         return Ok(objects);
     }
     let copies = copies(pdf, &objects);
     objects.extend(copies.keys());
-    // What will not be drawn: the images, and the forms around them, which change or are copied.
+    let places: Vec<At> = images.iter().map(|image| image.at).collect();
+    let mut needed = staying(pdf, page, &places, objects)?;
+    let of_copies = copies.iter().filter(|(copy, _)| needed.contains(copy));
+    let of_copies: Vec<Id> = of_copies.map(|(_, image)| *image).collect();
+    needed.extend(of_copies);
+    Ok(needed)
+}
+
+/// Which of some objects would stay in the file, or of the forms around these places, when what is drawn
+/// there is not drawn any more, or is a copy.
+pub fn staying(
+    pdf: &QPdf,
+    page: &PageContent,
+    places: &[At],
+    mut objects: HashSet<Id>,
+) -> Result<HashSet<Id>, PdfError> {
+    // What will not be drawn: these, and the forms around them, which change or are copied.
     let mut gone: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-    for &index in &images {
-        let mut next = Some(page.images[index as usize].at);
+    for &place in places {
+        let mut next = Some(place);
         while let Some(at) = next {
             if !gone.entry(at.run).or_default().insert(at.operation) {
                 break;
@@ -117,11 +133,7 @@ fn staying(pdf: &QPdf, page: &PageContent, changes: &[Changed]) -> Result<HashSe
             plan.drawn.extend(drawn(page, run, &names));
         }
     }
-    let mut needed = Contents::of(pdf)?.needed(pdf, &objects, &plan);
-    let of_copies = copies.iter().filter(|(copy, _)| needed.contains(copy));
-    let of_copies: Vec<Id> = of_copies.map(|(_, image)| *image).collect();
-    needed.extend(of_copies);
-    Ok(needed)
+    Ok(Contents::of(pdf)?.needed(pdf, &objects, &plan))
 }
 
 /// What some names stand for in the content of a run.
