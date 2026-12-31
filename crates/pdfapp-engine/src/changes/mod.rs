@@ -32,8 +32,9 @@ pub use self::alone::alone;
 pub use self::out::Out;
 use self::uses::Uses;
 use crate::assemble::object::Id;
-use crate::content::ContentReader;
+use crate::content::lines::Line;
 use crate::content::pieces::{Original, Pieces};
+use crate::content::{ContentReader, PageContent};
 use crate::document;
 use crate::edits::Shared;
 
@@ -105,14 +106,21 @@ pub fn apply(
         done.push(key.0);
         progress(done.len() as u32);
     }
-    let objects = removed.union(&originals).copied();
-    let objects = objects.filter(|object| !kept.contains(object)).collect();
+    if let Some(root) = pdf.get_root() {
+        // As for a page: what programs keep of the document as it was.
+        root.remove("/PieceInfo");
+    }
+    // The same picture can be in the file twice, and only one was drawn there.
+    let copies = reach::copies(pdf, &removed);
+    let can_go = |object: &Id| !kept.contains(copies.get(object).unwrap_or(object));
+    let objects = removed.iter().chain(&originals).chain(copies.keys());
+    let objects = objects.copied().filter(can_go).collect();
     let needed = reach::let_go(pdf, &objects)?;
-    let staying = removed.iter();
-    let staying = staying.filter(|image| kept.contains(image) || needed.contains(image));
+    let of_copies = needed.iter().filter_map(|object| copies.get(object));
+    let stays: HashSet<&Id> = kept.iter().chain(&needed).chain(of_copies).collect();
     Ok(Applied {
         pages: done,
-        staying: staying.count() as u32,
+        staying: removed.iter().filter(|image| stays.contains(image)).count() as u32,
     })
 }
 
@@ -121,39 +129,65 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
     let content = ContentReader::new(pdf)?.page(page)?;
     let pieces = Pieces::of(&content);
     let fonts = Fonts::new();
-    let mut warnings = Vec::new();
     let mut uses = Uses::default();
+    let mut foreseen = Vec::with_capacity(changes.len());
+    // They are looked at together, with their places among the changes.
     let mut pictures = Vec::new();
     for (index, change) in changes.iter().enumerate() {
         let (piece, original) = found(&pieces, index, change)?;
-        match original {
+        foreseen.push(match original {
             Original::Line(line) => {
-                let mut foreseen = line::foresee(&content, line, &change.to, index, &fonts)?;
-                let is_other = match &change.to {
-                    To::Line(change) => change.text.is_some(),
-                    _ => true,
-                };
-                let letters = line.all_letters().map(|one| &content.letters[one as usize]);
-                // A line is seldom in more than one.
-                let runs: BTreeSet<u32> = letters.map(|one| content.show(one).at.run).collect();
-                for run in runs.into_iter().filter(|_| is_other) {
-                    if write::is_shared(pdf, &content, run, &mut uses)? {
-                        foreseen.push(Surprise::StaysElsewhere);
-                        break;
-                    }
+                let mut all = line::foresee(&content, line, &change.to, index, &fonts)?;
+                if says_less(&change.to) && is_elsewhere(pdf, &content, line, &mut uses)? {
+                    all.push(Surprise::StaysElsewhere);
                 }
-                let piece = piece.id;
-                warnings.extend(foreseen.into_iter().map(|what| Warning { piece, what }));
+                all
             }
-            Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
+            Original::Images(images) => {
+                pictures.push((index, (&images[..], piece, &change.to)));
+                Vec::new()
+            }
+        });
+    }
+    let (places, pictures): (Vec<usize>, Vec<picture::Changed>) = pictures.into_iter().unzip();
+    let of_pictures = picture::foresee(pdf, &content, &pictures)?;
+    for (index, surprises) in places.into_iter().zip(of_pictures) {
+        foreseen[index] = surprises;
+    }
+    let of_each = changes.iter().zip(foreseen);
+    let warnings = of_each.flat_map(|(change, surprises)| {
+        let piece = change.piece;
+        surprises
+            .into_iter()
+            .map(move |what| Warning { piece, what })
+    });
+    Ok(warnings.collect())
+}
+
+/// Whether what a line said is not wanted any more.
+fn says_less(to: &To) -> bool {
+    match to {
+        To::Gone => true,
+        To::Line(change) => change.text.is_some(),
+        To::Picture(_) => false,
+    }
+}
+
+/// Whether a form with a line can be drawn somewhere else too.
+fn is_elsewhere(
+    pdf: &QPdf,
+    page: &PageContent,
+    line: &Line,
+    uses: &mut Uses,
+) -> Result<bool, PdfError> {
+    let letters = line.all_letters().map(|one| &page.letters[one as usize]);
+    let runs: BTreeSet<u32> = letters.map(|one| page.show(one).at.run).collect();
+    for run in runs {
+        if write::is_shared(pdf, page, run, uses)? {
+            return Ok(true);
         }
     }
-    let foreseen = picture::foresee(pdf, &content, &pictures)?;
-    for ((_, piece, _), surprises) in pictures.iter().zip(foreseen) {
-        let piece = piece.id;
-        warnings.extend(surprises.into_iter().map(|what| Warning { piece, what }));
-    }
-    Ok(warnings)
+    Ok(false)
 }
 
 /// The piece that a change is about, if it is still the one that was changed.

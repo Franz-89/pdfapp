@@ -123,11 +123,57 @@ impl Place {
 pub fn of(page: &PageContent) -> Vec<Found> {
     let drawings = drawings(page);
     let all = strips(page).into_iter();
-    all.map(|images| Found {
-        seen: seen(page, &images, &drawings),
-        images,
-    })
-    .collect()
+    let mut found: Vec<Found> = all
+        .map(|images| Found {
+            seen: seen(page, &images, &drawings),
+            images,
+        })
+        .collect();
+    take_as_the_page(page, &mut found);
+    found
+}
+
+/// A scan can be cut in tiles, which are not joined: it could be a sheet of photographs. Together
+/// they cover the page, and each is taken only on purpose, or one click would break the scan.
+fn take_as_the_page(page: &PageContent, found: &mut [Found]) {
+    /// Squares on each side of the page: enough to know how much is covered.
+    const SQUARES: usize = 40;
+    let tiles = found.iter_mut().filter_map(|one| one.seen.as_mut());
+    let mut tiles: Vec<&mut Seen> = tiles.filter(|seen| !seen.picture.is_page).collect();
+    let corners = Quad::from(page.sides).0.map(|one| page.to_view.apply(one));
+    let Some(sides) = Rect::around(corners) else {
+        return;
+    };
+    let (size, squares) = (sides.size(), SQUARES as f64);
+    let mut is_covered = [[false; SQUARES]; SQUARES];
+    for tile in &tiles {
+        let quad = tile.quad.0;
+        let Some(around) = Rect::around(quad) else {
+            continue;
+        };
+        let squares_in = |low: f64, high: f64, start: f64, length: f64| {
+            let square = |at: f64| ((at - start) / length * squares).clamp(0.0, squares) as usize;
+            square(low)..(square(high) + 1).min(SQUARES)
+        };
+        let rows = squares_in(around.top, around.bottom, sides.top, size.height);
+        for row in rows {
+            let columns = squares_in(around.left, around.right, sides.left, size.width);
+            for column in columns {
+                let middle = |index: usize| (index as f64 + 0.5) / squares;
+                let middle = Point::new(
+                    sides.left + middle(column) * size.width,
+                    sides.top + middle(row) * size.height,
+                );
+                is_covered[row][column] |= shape::holds(&quad, &[middle], 0.0);
+            }
+        }
+    }
+    let covered = is_covered.iter().flatten().filter(|one| **one).count() as f64;
+    if covered >= WHOLE_PAGE * squares * squares {
+        for tile in &mut tiles {
+            tile.picture.is_page = true;
+        }
+    }
 }
 
 fn seen(page: &PageContent, strips: &[u32], drawings: &[Option<f64>]) -> Option<Seen> {

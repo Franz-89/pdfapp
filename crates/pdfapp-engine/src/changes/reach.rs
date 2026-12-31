@@ -12,13 +12,14 @@ use std::collections::{HashMap, HashSet};
 use pdfapp_core::PdfError;
 use qpdf::{
     QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream,
+    StreamDecodeLevel,
 };
 
 use crate::assemble::object::{Id, id, is_exact, is_name};
 use crate::assemble::resources::add_names;
 use crate::content::budget::Budget;
 use crate::content::bytes::{MOST, decoded};
-use crate::document::{self, array, dict};
+use crate::document::{self, array, dict, number};
 
 /// Values looked at in a document. In a larger one nothing is proved.
 const MOST_VALUES: usize = 2_000_000;
@@ -123,6 +124,13 @@ fn drawings(resources: &QPdfObject, holder: Option<Id>) -> Option<(QPdfDictionar
     Some((dict(list)?, known_by))
 }
 
+/// The streams of a page.
+fn contents_of(page: &QPdfDictionary) -> Vec<QPdfObject> {
+    page.get("/Contents").map_or_else(Vec::new, |all| {
+        array(all.clone()).map_or_else(|| vec![all], |parts| parts.iter().collect())
+    })
+}
+
 /// The resources of a page, and what has them: the page, or one of the nodes over it.
 fn resources_of(page: &QPdfDictionary) -> Option<Held> {
     let mut node = Some(page.as_object().clone());
@@ -146,14 +154,11 @@ impl Contents {
             users: HashMap::new(),
             is_whole: true,
         };
+        let mut pages = HashSet::new();
         for page in document::pages(pdf)? {
+            pages.extend(id(&page));
             let own = resources_of(&page);
-            let content = match page.get("/Contents") {
-                Some(all) => {
-                    array(all.clone()).map_or_else(|| vec![all], |parts| parts.iter().collect())
-                }
-                None => Vec::new(),
-            };
+            let content = contents_of(&page);
             let user = User::Page(contents.pages.len());
             contents.use_list(own.as_ref(), user);
             contents.pages.push(Content {
@@ -174,6 +179,13 @@ impl Contents {
                     others.push((vec![object.clone()], own));
                 }
                 return;
+            }
+            // Forms can keep hidden pages, from which others are made. In an annotation it is a text.
+            let is_page = id(object).is_some_and(|id| pages.contains(&id));
+            let content = contents_of(entries);
+            let is_stream = |one: &QPdfObject| one.get_type() == QPdfObjectType::Stream;
+            if !is_page && content.iter().any(is_stream) {
+                others.push((content, resources_of(entries)));
             }
             if let Some(letters) = entries.get("/CharProcs").and_then(dict) {
                 let all = letters.keys();
@@ -331,6 +343,52 @@ fn others_than_drawings(resources: &QPdfDictionary) -> Vec<QPdfObject> {
     let parts = resources.keys();
     let parts = parts.iter().filter(|part| *part != "/XObject");
     parts.filter_map(|part| resources.get(part)).collect()
+}
+
+/// The images with the same bytes as some others, which are the same picture to who looks at them, each
+/// with the one that it is like.
+pub fn copies(pdf: &QPdf, images: &HashSet<Id>) -> HashMap<Id, Id> {
+    let shape = |entries: &QPdfDictionary| {
+        let numbers = ["/Width", "/Height", "/Length"].map(|key| entries.get(key).and_then(number));
+        numbers.map(|number| number.map(f64::to_bits))
+    };
+    let bytes = |stream: &QPdfObject| {
+        let stream = QPdfStream::from(stream.clone());
+        stream.get_data(StreamDecodeLevel::None).ok()
+    };
+    let mut known: HashMap<_, Vec<(Id, QPdfObject)>> = HashMap::new();
+    for &image in images {
+        let object = pdf.get_object_by_id(image.0, image.1);
+        if let Some(object) = object.filter(|one| one.get_type() == QPdfObjectType::Stream) {
+            let entries = QPdfStream::from(object.clone()).get_dictionary();
+            known
+                .entry(shape(&entries))
+                .or_default()
+                .push((image, object));
+        }
+    }
+    let mut copies = HashMap::new();
+    if known.is_empty() {
+        return copies;
+    }
+    walk(pdf, |object, entries| {
+        let Some(id) = id(object).filter(|id| !images.contains(id)) else {
+            return;
+        };
+        if !is_name(entries, "/Subtype", "/Image") {
+            return;
+        }
+        let Some(like) = known.get(&shape(entries)) else {
+            return;
+        };
+        if let Some(own) = bytes(object) {
+            let is_same = |(_, other): &&(Id, QPdfObject)| {
+                bytes(other).is_some_and(|other| other.as_ref() == own.as_ref())
+            };
+            copies.extend(like.iter().find(is_same).map(|(image, _)| (id, *image)));
+        }
+    });
+    copies
 }
 
 /// Lets the document do without some objects, where nothing needs them, and gives those that stay.
