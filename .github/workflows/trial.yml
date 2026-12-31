@@ -24,16 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - case: before-66
-            app: fc243a5c7f9eb2e083608be49d689aeea1e4b9e1
-          - case: with-66
-            app: d6434ebb658502e935a9a888ef6b18e0b609b087
-          - case: with-66-worker-of-before
-            app: d6434ebb658502e935a9a888ef6b18e0b609b087
-            worker: fc243a5c7f9eb2e083608be49d689aeea1e4b9e1
-          - case: sharp-pages
-            app: 52b80542e73aa81bfea9610f4cea889217326d15
+        case: [one, two, three, four, five, six]
     defaults:
       run:
         shell: bash
@@ -41,15 +32,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: trial-branch
+      # The one corrected, and the one from which it starts.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.app }}
+          ref: ec9398fea520db72248ee50e037da17017c5f733
           path: code
       - uses: actions/checkout@v7
-        if: ${{ matrix.worker }}
         with:
-          ref: ${{ matrix.worker }}
-          path: other
+          ref: 51a45a3c1e48d8ecfcc3dbd958fe748171ef9356
+          path: before
+
+      - name: The processor
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 flags /proc/cpuinfo | tr ' ' '\n' | grep -E '^(avx512f|amx_tile|avx2|pku)$' | tr '\n' ' '; echo
+          LD_SHOW_AUXV=1 /bin/true | grep -E 'MINSIGSTKSZ'
+          grep -c processor /proc/cpuinfo
 
       - name: System packages
         run: |
@@ -63,53 +61,45 @@ jobs:
           cache: false
 
       - name: Build
-        run: code/linux/tools/check.sh build
-
-      - name: The worker of before
-        if: ${{ matrix.worker }}
         run: |
-          cd other
-          cargo xtask fetch-pdfium
-          cargo build --locked -p pdfapp-worker
-          install -m 755 target/debug/pdfapp-worker ../code/linux/target/debug/pdfapp-worker
+          code/linux/tools/check.sh build
+          before/linux/tools/check.sh build
 
-      - name: The case alone
+      - name: Both, on this machine
         run: |
           echo core > /proc/sys/kernel/core_pattern
           ulimit -c unlimited
-          cp trial-branch/trial/fall.py code/linux/tools/fall.py
-          sed -i 's/ | editor)$/ | editor | fall)/' code/linux/tools/ui.sh
-          export PDFAPP_ROOT=$PWD/code MOST_FALLS=6
           mkdir -p falls
-          code/linux/tools/ui.sh fall "$PWD/falls/four" 60 TERM,TERM,HUP,INT > falls/told-all.txt 2>&1 || true
-          grep -E '^(FALL|FIRST|DONE)|Error' falls/told-all.txt || tail -30 falls/told-all.txt
-
-      - name: The whole file of tests, as in CI
-        run: |
-          ulimit -c unlimited
-          mkdir -p falls/file && cd falls/file
-          for n in 1 2 3; do
-            ../../code/linux/tools/ui.sh test_desktop.py > log-$n.txt 2>&1 || true
-            grep -E '^(FAIL|ERROR|AssertionError|Ran|OK|FAILED)' log-$n.txt || true
-            for core in $(ls | grep '^core' | grep -v try); do mv "$core" "$core-try$n"; done
+          for what in before code; do
+            cp trial-branch/trial/fall.py $what/linux/tools/fall.py
+            sed -i 's/ | editor)$/ | editor | fall)/' $what/linux/tools/ui.sh
+          done
+          for told in TERM,HUP TERM,TERM,HUP,INT; do
+            for what in before code; do
+              export PDFAPP_ROOT=$PWD/$what MOST_FALLS=60
+              name=$what-$(tr , - <<<"$told")
+              $what/linux/tools/ui.sh fall "$PWD/falls/$name" 40 $told > falls/$name.txt 2>&1 || true
+              grep -E '^DONE|Error' falls/$name.txt || tail -30 falls/$name.txt
+              grep -E '^FALL' falls/$name.txt | head -2 | cut -c1-200 || true
+            done
           done
 
       - name: Where it fell
         env:
           DEBUGINFOD_URLS: https://debuginfod.fedoraproject.org/
         run: |
-          app=code/linux/target/debug/pdfapp
-          for core in $(find falls -name 'core*' | sort | head -4); do
+          app=before/linux/target/debug/pdfapp
+          for core in $(find falls -name 'core*' | sort | head -2); do
             echo "=================== $core"
-            timeout 900 gdb -q -batch -ex 'set debuginfod enabled on' -ex 'set print frame-arguments scalars' \
-              -ex 'info threads' -ex 'bt 60' -ex 'thread apply all bt 30' "$app" "$core" > "$core.txt" 2>&1 || true
+            timeout 300 gdb -q -batch -ex 'p $_siginfo.si_code' -ex 'info registers rsp' -ex 'bt 6' \
+              -ex 'frame 2' -ex 'info registers rsp' "$app" "$core" > "$core.txt" 2>&1 || true
             grep -v -E '^(Downloading|\[New|warning: (Can|could))' "$core.txt" | cut -c1-260 | head -260
           done
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: falls-${{ matrix.case }}
+          name: again-${{ matrix.case }}
           path: |
             falls/**/*.txt
           if-no-files-found: ignore
