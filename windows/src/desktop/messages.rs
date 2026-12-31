@@ -457,6 +457,9 @@ impl Shell {
             #[cfg(debug_assertions)]
             WM_LEAVE_THE_REST => {
                 self.leaves_the_rest.set(wparam.0 != 0);
+                if wparam.0 == 0 {
+                    self.rebuild();
+                }
                 DONE
             }
             #[cfg(debug_assertions)]
@@ -513,6 +516,11 @@ impl Shell {
         if has_events {
             self.rebuild();
         } else if has_news {
+            #[cfg(debug_assertions)]
+            if self.leaves_the_rest.get() {
+                self.follow_only_on_the_pages();
+                return;
+            }
             self.follow();
         }
     }

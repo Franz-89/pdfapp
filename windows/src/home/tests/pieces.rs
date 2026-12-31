@@ -1,7 +1,7 @@
 //! The lines and the images that were already in the document, in the window.
 
 use pdfapp_desk::editor::{self, Command as Edit, Cursor, Over};
-use pdfapp_page::{Piece, Rect as Place};
+use pdfapp_page::{Change as Edited, Piece, Rect as Place, To};
 
 use super::bench::{CTRL, Engine, NONE, Window, fixed_line, image, line, place};
 use super::pages::text;
@@ -343,6 +343,19 @@ fn a_line_half_written_is_something_to_save() {
     assert!(!App::close(&mut window.home));
     window.settle();
     assert!(window.has("dialog"), "it asks");
+    window.press("dialog.save");
+    let (job, _) = window.engine.job.lock().unwrap().take().expect("a job");
+    let changes = &job.options.edits("edits").changes;
+    let [
+        Edited {
+            to: To::Line(line), ..
+        },
+    ] = &changes[..]
+    else {
+        panic!("{changes:?}");
+    };
+    // The click was ten points from the start, and a letter is six wide.
+    assert_eq!(line.text.as_deref(), Some("toabctal 100"));
 }
 
 #[test]

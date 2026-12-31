@@ -156,9 +156,12 @@ fn change_all(app: &App, folder: &Folder, rotation: i32) -> Vec<(&'static str, R
     app.press_with(&[VK_MENU, VK_SHIFT], VK_RIGHT);
     app.press_with(&[VK_MENU, VK_SHIFT], VK_RIGHT);
     click_at(app, center(replaced));
+    // The line that is gone is no longer before it.
+    let image = pieces(app)[8].id();
+    app.wait_for_focus(&image);
     app.use_it("property.do.ReplaceImage");
     app.answer_dialog(&folder.add("new.png", &photo(90, 60)));
-    app.wait_for_focus(&pieces(app)[7].id());
+    app.wait_for_focus(&image);
     click_at(app, center(gone));
     app.press(VK_DELETE);
     wait("the image gone", || (pieces(app).len() == 9).then_some(()));
@@ -275,8 +278,9 @@ fn who_listens_finds_the_lines_and_the_images_and_reads_in_them() {
     is_there("the line in its place");
     app.press_with(&CTRL, VK_0);
     is_there("the line in its place on a page of another size");
-    // Lower than the page, which scrolls then: a line and an image go together.
-    app.resize(1180, 600);
+    // Larger than the window, so that it scrolls: a line and an image go together.
+    app.press_with(&CTRL, VK_ADD);
+    still(&app);
     let (last, image) = (piece(&app, LINES[5]), &images[9]);
     let before = image.place();
     app.wheel(&app.by_id(BOARD), -1);
@@ -285,10 +289,9 @@ fn who_listens_finds_the_lines_and_the_images_and_reads_in_them() {
     });
     wait("the line in its place after a scroll", || {
         let apart = last.place().top - image.place().top;
-        // Two pixels in a point, at this scale.
-        ((apart - 148).abs() <= 4).then_some(())
+        // 74 points, at 125% on a screen at 150%.
+        ((apart - 185).abs() <= 4).then_some(())
     });
-    app.resize(1180, 860);
     app.press_with(&CTRL, VK_0);
     still(&app);
 
@@ -509,9 +512,11 @@ fn an_engine_that_is_slow_loses_nothing() {
 
     // Half written, and the window is closed: it is asked, and saved with the rest.
     click_at(&app, center(piece(&app, LINES[1]).place()));
-    field(&app);
+    let line = field(&app);
     app.press(VK_HOME);
     app.write("Not ");
+    // Windows gives the message that closes before the keys that wait.
+    wait_written(&line, &format!("Not {}", LINES[1]));
     app.ask_to_close();
     app.wait_for_focus("dialog.save");
     let before = folder.names();
@@ -566,6 +571,6 @@ fn a_scan_is_not_in_the_way() {
     assert_eq!(app.by_id("property.note.0").name(), toast.name());
     app.shot("pieces-refused");
     let focused = app.focused().map(|on| on.is_selected());
-    assert_eq!(focused, Some(true), "it can be moved or deleted");
+    assert_eq!(focused, Some(true), "the reason is about what is selected");
     app.close();
 }

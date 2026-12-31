@@ -184,7 +184,22 @@ impl Home {
                 Over::Outline(Quad(corners)) => Around::around(*corners),
                 _ => None,
             });
+            // A tint alone is hard to see over a photo.
+            let line = |far: f64| {
+                around.map(|place| {
+                    let (left, top) = (place.left - far, place.top - far);
+                    Over::Around(Around::new(
+                        left,
+                        top,
+                        place.right + far,
+                        place.bottom + far,
+                    ))
+                })
+            };
             frame.over.extend(around.map(Over::Sweep));
+            frame
+                .over
+                .extend([line(1.0), line(2.0)].into_iter().flatten());
         }
         let mut pages = frame.pages.iter();
         let has_failed = pages.any(|page| page.sheet == SheetState::Failed);

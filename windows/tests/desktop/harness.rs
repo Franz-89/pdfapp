@@ -463,7 +463,13 @@ impl App<'_> {
             return (bottom - 6..bottom + 8).any(|y| is(middle, y, LIGHT.link));
         }
         let middle = (top + bottom) / 2;
-        (left - 8..left + 10).any(|x| is(x, middle, LIGHT.focus))
+        // What is on a page has the line around it that says that it is selected.
+        let sign = if on.id().starts_with("editor.object.") {
+            LIGHT.accent.normal
+        } else {
+            LIGHT.focus
+        };
+        (left - 8..left + 10).any(|x| is(x, middle, sign))
     }
 
     /// Starts the program again, as when a file is opened from its folder. It must end by

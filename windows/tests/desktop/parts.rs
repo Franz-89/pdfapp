@@ -362,7 +362,7 @@ fn random_session(desktop: &Desktop, file: &PathBuf, (scale, seed): (u32, u64), 
                     click_at(&app, from);
                     pause(100);
                     // The font of these documents does not have the last one: it is lent, with dots under it.
-                    for letters in ["one two", "W", "i", "ł"] {
+                    for letters in ["one two", "W", "i", "ę"] {
                         app.write(letters);
                         pause(60);
                         watch.look("letters in a line of the document");
@@ -672,7 +672,7 @@ fn lines_and_images_of_the_document_leave_nothing_behind() {
         click_at(&app, center(piece(&app, LINES[0]).place()));
         field(&app);
         app.press(VK_END);
-        for letters in ["0", "W", "ł", " euro"] {
+        for letters in ["0", "W", "ę", " euro"] {
             app.write(letters);
             pause(100);
             watch.look("letters in a line");

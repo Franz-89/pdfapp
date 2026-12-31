@@ -87,7 +87,7 @@ pub fn walk_editor<'a>(
     field(&app);
     app.press(VK_END);
     // The document does not have the last letter: a similar font lends it.
-    app.write("0 ł");
+    app.write("0 è");
     if app.look("panel").is_none() {
         app.use_it("editor.show-panel");
         app.by_id("panel");
