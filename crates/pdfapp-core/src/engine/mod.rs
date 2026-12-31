@@ -289,6 +289,13 @@ impl Engine {
         }
     }
 
+    /// How many requests about a page wait for a worker. For the tests, which cannot know it otherwise
+    /// than by letting some time pass.
+    #[doc(hidden)]
+    pub fn waiting(&self) -> usize {
+        self.pool.waiting()
+    }
+
     /// Closes a file that was drawn, or every file in a folder. The path must be written like
     /// the one given to [`Engine::render`].
     ///

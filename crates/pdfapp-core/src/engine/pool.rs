@@ -282,6 +282,11 @@ impl Pool {
         drop(released);
     }
 
+    /// How many requests about a page wait for their turn.
+    pub fn waiting(&self) -> usize {
+        lock(&self.state).waiting.len()
+    }
+
     /// Makes whoever waits for a worker look at its cancel token again.
     fn wake(&self) {
         // Taking the lock closes the gap between checking the token and starting to wait.
