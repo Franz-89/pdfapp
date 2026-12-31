@@ -162,6 +162,8 @@ struct Ready {
     /// Taken from another set of changes, where it is the same, or from another size. It is seen until its
     /// own comes, whatever happens meanwhile to those it was taken from.
     is_lent: bool,
+    /// Not out of another size.
+    is_sharp: bool,
     used: Cell<u64>,
 }
 
@@ -508,6 +510,7 @@ impl Tiles {
         let ready = Ready {
             parts: part.into_iter().collect(),
             is_lent: false,
+            is_sharp: true,
             used: Cell::new(self.tick()),
         };
         self.bytes += ready.cost();
@@ -664,18 +667,27 @@ impl Tiles {
         before: SetId,
     ) -> bool {
         sheet.cells(part).all(|cell| {
-            let is_there = |set| {
-                let key = Key {
-                    sheet,
-                    layer,
-                    set,
-                    cell,
-                };
-                self.find(&key).is_some()
+            self.has_sharp((sheet, layer, set), alike, cell)
+                || (!self.has_sharp((sheet, layer, before), &[], cell)
+                    && self.parts((sheet, layer, set), alike, cell).is_some())
+        })
+    }
+
+    /// Whether a square is there in this size, its own or that of another set where they are the same.
+    pub fn has_sharp(
+        &self,
+        (sheet, layer, set): (Sheet, Layer, SetId),
+        alike: &[Alike],
+        cell: (u32, u32),
+    ) -> bool {
+        sets_for(sheet, set, alike, cell).any(|set| {
+            let key = Key {
+                sheet,
+                layer,
+                set,
+                cell,
             };
-            let is_sharp = sets_for(sheet, set, alike, cell).any(is_there);
-            is_sharp
-                || (!is_there(before) && self.parts((sheet, layer, set), alike, cell).is_some())
+            self.find(&key).is_some_and(|ready| ready.is_sharp)
         })
     }
 
@@ -707,7 +719,9 @@ impl Tiles {
                 set,
                 cell,
             };
-            if self.find(&key).is_some() {
+            let is_sharp = self.has_sharp((sheet, layer, set), alike, cell);
+            let there = self.find(&key);
+            if there.is_some_and(|ready| ready.is_sharp || !is_sharp) {
                 continue;
             }
             let Some(parts) = self.parts((sheet, layer, set), alike, cell) else {
@@ -716,11 +730,13 @@ impl Tiles {
             let ready = Ready {
                 parts,
                 is_lent: true,
+                is_sharp,
                 used: Cell::new(self.tick()),
             };
             self.bytes += ready.cost();
             let sheets = self.ready.entry((sheet.page, layer, set)).or_default();
-            sheets.entry(sheet).or_default().insert(cell, ready);
+            let old = sheets.entry(sheet).or_default().insert(cell, ready);
+            self.bytes -= old.map_or(0, |old| old.cost());
         }
     }
 
@@ -735,7 +751,9 @@ impl Tiles {
         let used = self.tick();
         let of_set = |set| self.ready.get(&(sheet.page, layer, set));
         let sets = || sets_for(sheet, set, alike, cell);
-        let exact = sets().find_map(|set| of_set(set)?.get(&sheet)?.get(&cell));
+        let there = || sets().filter_map(|set| of_set(set)?.get(&sheet)?.get(&cell));
+        let sharp = there().find(|ready| ready.is_sharp);
+        let exact = sharp.or_else(|| there().next());
         if let Some(ready) = exact {
             ready.used.set(used);
             return Some(ready.parts.clone());
@@ -1056,6 +1074,13 @@ mod tests {
         let shown = tiles.show(of(now), &[], whole, PLACE);
         assert_eq!(shown.len(), 3);
         assert!(shown.iter().all(|tile| tile.from.size().width == 256.0));
+        // They do not count as if they were sharp.
+        let cells = [(0, 0), (1, 1)];
+        assert!(
+            cells
+                .iter()
+                .all(|cell| !tiles.has_sharp(of(now), &[], *cell))
+        );
         let larger = Sheet::new(0, (2048, 2048), 20.48);
         let corner = Rect::new(1536.0, 1536.0, 2048.0, 2048.0);
         let shown = tiles.show((larger, Layer::Page, now), &[], corner, PLACE);
