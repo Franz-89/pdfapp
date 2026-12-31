@@ -8,15 +8,16 @@ use pdfapp_testkit::RawPdf;
 use pdfium_render::prelude::PdfDocument;
 use qpdf::QPdf;
 
+use super::way::layers_of;
 use crate::content::pieces::Pieces;
 use crate::content::tests::{HELVETICA, composite, document, plain};
-use crate::content::{self, ContentReader, PageContent};
+use crate::content::{self, ContentReader, Letter, PageContent};
 use crate::edits::Shared;
 use crate::{open, render, save};
 
 /// A letter that PDFium finds: what it is, where it starts, how large and of which color.
 #[derive(Clone, Debug, PartialEq)]
-struct Seen {
+pub struct Seen {
     c: char,
     x: f64,
     y: f64,
@@ -51,15 +52,15 @@ fn seen(path: &std::path::Path) -> Vec<Seen> {
 }
 
 /// A document before and after some changes, each found by the text of its line.
-struct Changed {
+pub struct Changed {
     before: Vec<Seen>,
     after: Vec<Seen>,
-    page: PageContent,
+    pub page: PageContent,
 }
 
 impl Changed {
     /// What PDFium reads, in the order of the content.
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         self.after.iter().map(|one| one.c).collect()
     }
 
@@ -79,7 +80,7 @@ impl Changed {
     }
 }
 
-fn try_change(pdf: &[u8], changes: &[(&str, To)]) -> Result<Changed, PdfError> {
+pub fn try_change(pdf: &[u8], changes: &[(&str, To)]) -> Result<Changed, PdfError> {
     let folder = tempfile::tempdir().unwrap();
     let (first, second) = (folder.path().join("a.pdf"), folder.path().join("b.pdf"));
     std::fs::write(&first, pdf).unwrap();
@@ -91,7 +92,11 @@ fn try_change(pdf: &[u8], changes: &[(&str, To)]) -> Result<Changed, PdfError> {
         let found = all.find(|piece| piece.line().is_some_and(|line| line.text == text));
         found.unwrap_or_else(|| {
             panic!(
-                "no line says {text}: {:?}",
+                "no line says {text}: {:?} {:?}",
+                pieces
+                    .iter()
+                    .filter_map(|one| Some(&one.line()?.text))
+                    .collect::<Vec<_>>(),
                 content.streams[0].bytes.escape_ascii().to_string()
             )
         })
@@ -115,26 +120,26 @@ fn try_change(pdf: &[u8], changes: &[(&str, To)]) -> Result<Changed, PdfError> {
 }
 
 /// Helvetica only, or with other fonts and resources.
-fn change(content: &str, changes: &[(&str, To)]) -> Changed {
+pub fn change(content: &str, changes: &[(&str, To)]) -> Changed {
     let pdf = document(RawPdf::new(), HELVETICA, "", content.as_bytes());
     try_change(&pdf, changes).unwrap()
 }
 
-fn retyped(text: &str) -> To {
+pub fn retyped(text: &str) -> To {
     To::Line(LineChange {
         text: Some(text.into()),
         ..LineChange::default()
     })
 }
 
-fn moved(x: f64, y: f64) -> To {
+pub fn moved(x: f64, y: f64) -> To {
     To::Line(LineChange {
         moved: Point::new(x, y),
         ..LineChange::default()
     })
 }
 
-fn scaled(scale: f64) -> To {
+pub fn scaled(scale: f64) -> To {
     To::Line(LineChange {
         scale,
         ..LineChange::default()
@@ -1125,4 +1130,106 @@ fn a_part_that_is_blended_is_not_written_by_the_others() {
             .into_iter()
             .all(|(is_digit, is_blended)| is_digit == is_blended)
     );
+}
+
+/// A content can have units so small that their matrix needs many decimals. With still smaller ones what is
+/// written is not where it must be: only the last look at the page knows it.
+#[test]
+fn a_line_in_very_small_units_is_changed_or_refused() {
+    let moved = |scale: &str| {
+        let one = 1.0 / scale.parse::<f64>().unwrap();
+        let content = format!(
+            "q {scale} 0 0 {scale} 0 0 cm {} {} {} {} re W n BT /F1 {} Tf {} {} Td (First) Tj ET Q",
+            40.0 * one,
+            190.0 * one,
+            60.0 * one,
+            30.0 * one,
+            12.0 * one,
+            50.0 * one,
+            200.0 * one
+        );
+        let pdf = document(RawPdf::new(), HELVETICA, "", content.as_bytes());
+        try_change(&pdf, &[("First", moved(0.0, 60.0))])
+    };
+    for scale in ["0.00123456", "0.0000437"] {
+        let after = moved(scale).unwrap();
+        assert_eq!(after.page.shows.last().unwrap().at.run, 0);
+        let start = after.page.letters[0].start;
+        assert!(
+            (start - Point::new(50.0, 140.0)).length() < 0.02,
+            "{scale}: {start:?}"
+        );
+    }
+    let error = moved("0.0000000000437").err().unwrap();
+    assert_eq!(error.code, ErrorCode::ChangeNotPossible);
+}
+
+#[test]
+fn a_ligature_can_be_written_and_is_read_as_letters() {
+    let content = "BT /F1 12 Tf 50 200 Td (One) Tj ET";
+    let after = change(content, &[("One", retyped("One \u{fb01}ne"))]);
+    let text: String = after.lines().concat();
+    assert!(text == "One fine" || text == "One \u{fb01}ne", "{text}");
+}
+
+/// A layer can be that of the form around the letters, and not of the letters.
+#[test]
+fn a_line_drawn_over_the_rest_keeps_the_layer_of_its_form() {
+    let mut raw = RawPdf::new();
+    // The first object is a layer that is not shown.
+    raw.add("<< /Type /OCG /Name (Hidden) >>");
+    let layer = raw.add("<< /Type /OCG /Name (Shown) >>");
+    let form = raw.add_stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [40 190 100 220] /OC {layer} 0 R /Resources << /Font << {HELVETICA} >> >>"
+        ),
+        b"BT /F1 12 Tf 50 200 Td (First) Tj ET",
+    );
+    let others = format!("/XObject << /X {form} 0 R >>");
+    let pdf = document(
+        raw,
+        HELVETICA,
+        &others,
+        b"/X Do BT /F1 12 Tf 50 60 Td (Next) Tj ET",
+    );
+    let page = try_change(&pdf, &[("First", moved(0.0, 60.0))])
+        .unwrap()
+        .page;
+    let last = page.shows.len() as u32 - 1;
+    assert_eq!(
+        page.letters(&page.shows[last as usize])[0]
+            .characters
+            .as_deref(),
+        Some("F")
+    );
+    assert_eq!(layers_of(&page, last).unwrap().len(), 1);
+}
+
+/// Wherever the letters are written, each shadow is painted before its letter, and nothing is over them.
+#[test]
+fn a_line_with_a_shadow_keeps_it_under_its_letters() {
+    let content = "BT /F1 12 Tf .6 g 51 199 Td (One) Tj 0 g -1 1 Td (One ) Tj ET 1 g 40 130 60 30 re f \
+                   BT /F1 12 Tf .6 g 77 199 Td (two) Tj 0 g -1 1 Td (two) Tj ET";
+    let after = change(content, &[("One two", moved(0.0, 60.0))]);
+    let panel = after.page.fills[0].over;
+    assert!(after.page.shows.iter().all(|show| show.painted >= panel));
+    let page = &after.page;
+    let is_gray = |one: &Letter| page.show(one).state.fill.color == Some(content::Color::Gray(0.6));
+    let mut pairs = 0;
+    for (index, letter) in page
+        .letters
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| !is_gray(one))
+    {
+        let is_shadow = |one: &Letter| {
+            let away = one.start - letter.start - Point::new(1.0, -1.0);
+            is_gray(one) && one.characters == letter.characters && away.length() < 0.1
+        };
+        if let Some(shadow) = page.letters.iter().position(is_shadow) {
+            assert!(shadow < index, "{:?}", letter.characters);
+            pairs += 1;
+        }
+    }
+    assert_eq!(pairs, 6);
 }
