@@ -52,7 +52,8 @@ fn a_new_picture_is_whole_and_upright() {
     let after = "q 60 0 0 30 40 55 cm /New Do Q";
     for old in ["60 0 0 60 40 40", "0 60 -60 0 100 40", "-60 0 0 60 100 40"] {
         let before = format!("q {old} cm /I Do Q");
-        check(before, &[(0, Do::Replace)], after);
+        check(&before, &[(0, Do::Replace)], after);
+        check(&before, &[(0, Do::ReplaceTurned)], after);
     }
     // What hides a part of it is as large as the new one.
     let before = "q /Light gs 60 0 0 60 40 40 cm /I Do Q";

@@ -7,8 +7,6 @@ mod leaving_the_file;
 mod places;
 mod words;
 
-use std::collections::BTreeMap;
-
 use pdfapp_core::{InputFile, PdfError};
 use pdfapp_page::{
     Change, EditList, Fonts, ImageRef, PictureChange, Piece, Placement, Point, Size, To,
@@ -150,6 +148,8 @@ enum Do {
     Turn(f64),
     /// With the new image.
     Replace,
+    /// With the same one, kept on its side by its file, as a phone does.
+    ReplaceTurned,
 }
 
 fn change(piece: &Piece, what: Do) -> Change {
@@ -162,8 +162,9 @@ fn change(piece: &Piece, what: Do) -> Change {
         }
         Do::Turn(by) => placement.angle = (placement.angle + by).rem_euclid(360.0),
         Do::Delete => return Change::new(piece, To::Gone),
-        Do::Replace => {
-            let new = piece.new_picture(None, ImageRef(0), (2, 1)).unwrap();
+        Do::Replace | Do::ReplaceTurned => {
+            let image = ImageRef(u32::from(matches!(what, Do::ReplaceTurned)));
+            let new = piece.new_picture(None, image, (2, 1)).unwrap();
             return Change::new(piece, To::Picture(new));
         }
     }
@@ -181,9 +182,27 @@ fn new_image() -> Vec<u8> {
     file
 }
 
+/// One column, the left one of the new image at the bottom, to be seen after a turn to the right.
+fn turned_image() -> Vec<u8> {
+    const TO_THE_RIGHT: &[u8] = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    let mut info = png::Info::with_size(1, 2);
+    info.color_type = png::ColorType::Rgb;
+    info.exif_metadata = Some(TO_THE_RIGHT.into());
+    let mut file = Vec::new();
+    let encoder = png::Encoder::with_info(&mut file, info).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    let [red, blue] = NEW_COLORS.as_chunks::<3>().0 else {
+        unreachable!("it has two pixels")
+    };
+    writer.write_image_data(&[*blue, *red].concat()).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
 fn write(pdf: &QPdf, changes: Vec<Change>) -> Result<(), PdfError> {
     let list = EditList::default().with_changes(changes);
-    let files = BTreeMap::from([(ImageRef(0), new_image())]);
+    let files = [new_image(), turned_image()];
+    let files = (0..).map(ImageRef).zip(files).collect();
     edits::write(pdf, &list, &Fonts::new(), &files, &mut |_, _| {}).map(drop)
 }
 

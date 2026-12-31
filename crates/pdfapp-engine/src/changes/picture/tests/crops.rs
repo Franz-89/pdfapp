@@ -22,7 +22,8 @@ fn a_new_picture_fills_a_shape() {
         |by: &str| format!("q 1 0 0 1 {by} cm {shape} q 60 0 0 60 30 30 cm /I Do Q Q 0 0 5 5 re f");
     // As high as the shape, and twice as wide.
     let new = format!("q {shape} 120 0 0 60 0 30 cm /New Do Q 0 0 5 5 re f");
-    check(page("0 0"), &[(0, Do::Replace)], new);
+    check(page("0 0"), &[(0, Do::Replace)], &new);
+    check(page("0 0"), &[(0, Do::ReplaceTurned)], &new);
     check(page("0 0"), &[(0, Do::Move(80.0, -70.0))], page("80 70"));
     // Shared with something else.
     let line = "0 0 1 rg 0 55 99 5 re f";
