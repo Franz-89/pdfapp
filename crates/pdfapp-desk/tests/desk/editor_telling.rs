@@ -362,6 +362,45 @@ fn the_good_changes_of_a_page_stay_when_one_is_refused() {
     }
 }
 
+/// Two are refused together, and while the first is tried the other goes to another place that is refused: it
+/// goes back to a place that is in doubt.
+#[test]
+fn a_change_in_doubt_is_tried_when_the_page_goes_back_to_it() {
+    let mut bench = open_on(row());
+    let low = |change: &pdfapp_page::Change| match &change.to {
+        To::Picture(to) => to.placement.center.y > 400.0,
+        _ => false,
+    };
+    bench.service.says().refuses = Some(low);
+    bench.drag_at_once(center(1), below(center(1), 500.0));
+    bench.drag_at_once(center(2), below(center(2), 500.0));
+    let is_low = |bench: &Bench, index: u32| {
+        let at = bench.at(center(index).0, 500.0);
+        bench.editor().cursor(at) != Cursor::Arrow
+    };
+    // Until the first of them is put back.
+    while is_low(&bench, 1) {
+        assert!(bench.step());
+    }
+    assert!(is_low(&bench, 2));
+    bench.drag_at_once(below(center(2), 500.0), below(center(2), 460.0));
+    bench.settle();
+    bench.rest();
+    assert!(bench.editor().is_empty() && !bench.editor().is_unsaved());
+    for index in [1, 2] {
+        assert_eq!(
+            bench.seen(center(index).0, 120.0),
+            color_of(&row()[index as usize])
+        );
+    }
+    let frame = bench.editor().frame();
+    let mut marks = frame.pages.iter().flat_map(|page| &page.marks);
+    assert!(
+        !marks.any(|mark| matches!(mark, Mark::Object { .. })),
+        "nothing is in hand"
+    );
+}
+
 /// Undo and redo go over the step that makes no difference, and nothing is asked or told again.
 #[test]
 fn a_refused_step_is_passed_over() {

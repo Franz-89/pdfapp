@@ -326,10 +326,11 @@ impl Editor {
 
     pub(super) fn good_edit(&self, piece: PieceId) -> Option<Arc<Edited>> {
         let now = self.state.edits_on(piece.page).get(&piece).cloned()?;
-        if !self.is_known_refused(piece, &now.change.to) {
+        let is_out = |edited: &Edited| self.is_known_refused(piece, &edited.change.to);
+        if !is_out(&now) {
             return Some(now);
         }
-        self.good_edits(piece.page).get(&piece).cloned()
+        last_good(self.history.before(), piece, is_out)
     }
 
     /// Whether a page with these changes can be asked for with one more: not with one that is refused, and not
@@ -352,10 +353,11 @@ impl Editor {
             return self.good_edits(page);
         }
         let mut has_one = false;
-        let is_out = |edited: &Edited, is_last: bool| {
+        let is_out = |edited: &Edited| {
             let verdict = self.judged.verdict(edited.change.piece, &edited.change.to);
-            let is_second = verdict == Some(Verdict::Doubt) && (!is_last || has_one);
-            has_one |= verdict == Some(Verdict::Doubt) && is_last;
+            let is_in_doubt = verdict == Some(Verdict::Doubt);
+            let is_second = is_in_doubt && has_one;
+            has_one |= is_in_doubt;
             verdict == Some(Verdict::Refused) || is_second
         };
         without(&self.moments(), self.history.done(), page, is_out)
@@ -367,7 +369,7 @@ impl Editor {
     }
 
     fn good_edits_at(&self, moments: &[&State], at: usize, page: PageKey) -> Edits {
-        let is_out = |edited: &Edited, _| {
+        let is_out = |edited: &Edited| {
             let change = &edited.change;
             self.is_known_refused(change.piece, &change.to)
         };
@@ -413,17 +415,17 @@ impl Editor {
 }
 
 /// The changes of a page at a moment, where those left out are as at the last moment before it at which they
-/// were not. `is_out` is also told whether it is about that moment, and not one before.
+/// were not.
 fn without(
     moments: &[&State],
     at: usize,
     page: PageKey,
-    mut is_out: impl FnMut(&Edited, bool) -> bool,
+    mut is_out: impl FnMut(&Edited) -> bool,
 ) -> Edits {
     let now = moments[at].edits_on(page);
     let out: Vec<PieceId> = now
         .iter()
-        .filter(|(_, edited)| is_out(edited, true))
+        .filter(|(_, edited)| is_out(edited))
         .map(|(piece, _)| *piece)
         .collect();
     if out.is_empty() {
@@ -433,18 +435,23 @@ fn without(
     let edits = Arc::make_mut(&mut good);
     for piece in out {
         edits.remove(&piece);
-        for before in moments[..at].iter().rev() {
-            match before.edits_on(page).get(&piece) {
-                Some(edited) if is_out(edited, false) => {}
-                Some(edited) => {
-                    edits.insert(piece, edited.clone());
-                    break;
-                }
-                None => break,
-            }
+        let before = moments[..at].iter().rev().copied();
+        if let Some(edited) = last_good(before, piece, &mut is_out) {
+            edits.insert(piece, edited);
         }
     }
     good
+}
+
+/// How a piece was the last time that it was not left out. `None` when that is as in the document.
+fn last_good<'a>(
+    before: impl Iterator<Item = &'a State>,
+    piece: PieceId,
+    mut is_out: impl FnMut(&Edited) -> bool,
+) -> Option<Arc<Edited>> {
+    let edits = before.map(|state| state.edits_on(piece.page).get(&piece).cloned());
+    let mut good = edits.skip_while(|edited| edited.as_ref().is_some_and(|edited| is_out(edited)));
+    good.next().flatten()
 }
 
 /// What the engine makes of a change. It does not depend on the others of the page.

@@ -398,6 +398,7 @@
   "app.editor.foreseen.other-color": "Its color will look different, because it is transparent or mixed with what is under it.",
   "app.editor.foreseen.stays-elsewhere": "What was here is taken away from this page, but stays inside the file.",
   "app.editor.change-refused": "This change cannot be made in this document, and has been taken back.",
+  "app.editor.typed-too-early": "What you typed was not added: the line was not ready yet.",
   "app.editor.cannot-paste": "What was copied cannot be used here.",
   "app.editor.cannot-copy": "It could not be copied: another program is using the clipboard. Try again.",
   "app.editor.failed-page": "This page cannot be shown. You can add to it all the same.",
