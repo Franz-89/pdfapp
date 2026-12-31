@@ -2008,3 +2008,72 @@ fn without_a_board_all_is_shown() {
         assert!(!App::has_only_board_news(&mut window.home));
     }
 }
+
+// How much of the window is to be shown again. Each of these has one reason only to be more than the pages: a
+// task that is left would be a second one, so what the first event leaves is taken away.
+
+/// Gives an event to the app, and takes away what it asks of the window.
+fn after(window: &mut Window, event: Event) {
+    window.home.handle(event);
+    window.home.take_tasks();
+}
+
+#[test]
+fn a_button_is_still_owed_after_a_moment_without_news() {
+    let mut window = editing(1000.0);
+    after(&mut window, Event::Pressed("editor.tool.ink".into()));
+    window.home.handle(Event::Board(Hand::Wait));
+    assert!(!App::has_only_board_news(&mut window.home));
+}
+
+/// It can select something, and the panel is about that then. Here it is on nothing: a thing that is selected
+/// is also told.
+#[test]
+fn a_press_on_the_pages_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    let place = window.home.on_page(450.0, 600.0);
+    window.view.pointer_down(place, NONE);
+    let events = window.view.take_events();
+    assert!(matches!(events[..], [Event::Board(Hand::Press(_))]));
+    for event in events {
+        after(&mut window, event);
+    }
+    assert!(!App::has_only_board_news(&mut window.home));
+}
+
+#[test]
+fn something_to_say_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.click_page_at(300.0, 60.0);
+    let letter = || Event::Typed(Typed::Letters("😀".into()));
+    window.does(letter());
+    // The same words are under the text already: only that they are said again is new.
+    window.home.handle(letter());
+    assert!(!App::has_only_board_news(&mut window.home));
+}
+
+#[test]
+fn news_beside_that_of_the_pages_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.click_page_at(300.0, 60.0);
+    let letter = || Event::Typed(Typed::Letters("a".into()));
+    window.does(letter());
+    window.home.handle(letter());
+    assert!(App::has_only_board_news(&mut window.home), "a letter alone");
+    // Where it will be saved, in the same moment.
+    let folder = window.folder.path().to_owned();
+    window.home.desk.set_destination(Some(folder));
+    after(&mut window, letter());
+    assert!(!App::has_only_board_news(&mut window.home));
+}
+
+#[test]
+fn news_that_is_not_of_the_pages_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    let folder = window.folder.path().to_owned();
+    window.home.desk.set_destination(Some(folder));
+    after(&mut window, Event::Board(Hand::Wait));
+    assert!(!App::has_only_board_news(&mut window.home));
+}

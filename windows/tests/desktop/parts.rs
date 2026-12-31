@@ -14,7 +14,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCaretBlinkTime, SWP_NOZORDER, SendMessageW, SetCaretBlinkTime, SetWindowPos, WM_APP,
 };
 
-use crate::editing::{BOARD, choose_shape, click_at, editing, marked, still, wait_objects};
+use crate::editing::{
+    BOARD, choose_shape, click_at, drag, editing, marked, sheet, still, wait_objects,
+};
 use crate::harness::{App, Desktop, errors, wait};
 use crate::image::{Image, Limits};
 use crate::input::{HeldButton, move_to};
@@ -31,6 +33,8 @@ const EDGES: Limits = Limits {
     edge: 40,
     around: 48,
 };
+/// Of what is drawn over the pages, in the light theme.
+const GREEN: [u8; 3] = [0x1F, 0x6F, 0x5C];
 /// By their numbers in the app.
 const RIGHT: usize = 0;
 /// The parts are drawn twelve units too narrow on each side.
@@ -136,8 +140,14 @@ impl<'a> Watch<'a> {
         None
     }
 
+    /// How many times the app was asked for all of the window, and not only for the pages.
+    fn times_laid_out(&self) -> usize {
+        errors().matches("all is asked for again").count()
+    }
+
     fn look(&mut self, what: &str) {
         let parts = self.still();
+        let laid_out = self.times_laid_out();
         // All of it, without the mistake.
         self.tell(7, RIGHT);
         self.draw_now();
@@ -145,6 +155,8 @@ impl<'a> Watch<'a> {
         // Still the same a little later, or something else has happened meanwhile.
         pause(100);
         let is_still = all.count_unlike(&self.app.on_screen()) == 0;
+        // As when a message ends by itself between the two pictures: then both are right, and different.
+        let is_still = is_still && self.times_laid_out() == laid_out;
         self.tell(7, self.fault);
         self.draw_now();
         let Some(parts) = parts.filter(|_| is_still) else {
@@ -177,7 +189,10 @@ impl<'a> Watch<'a> {
                 let (parts, all) = (parts.part(place), all.part(place));
                 match parts.different_from(&all, EDGES).len() {
                     // A few of all the edges in the window.
-                    1..=6 => 0,
+                    count @ 1..=6 => {
+                        println!("{}, after {what}: {count} pixels of soft edges", self.name);
+                        0
+                    }
                     count => count,
                 }
             });
@@ -190,7 +205,7 @@ impl<'a> Watch<'a> {
                     parts.place_unlike(&all)
                 );
                 if self.different <= 3 {
-                    let name = format!("old-{}-{}", self.name, self.different);
+                    let name = format!("old-{}-{}", self.name.replace(' ', "-"), self.different);
                     parts.save(&format!("{name}-parts"));
                     all.save(&format!("{name}-all"));
                 }
@@ -238,12 +253,15 @@ fn close(app: App) {
 }
 
 /// Draws, writes, drags, takes away and scrolls, and looks after each, also with the button down.
-fn random_session(desktop: &Desktop, file: &PathBuf, seed: u64, steps: usize, fault: usize) {
+fn random_session(desktop: &Desktop, file: &PathBuf, (scale, seed): (u32, u64), fault: usize) {
+    let name = format!("session {scale}-{seed}");
+    // Seen when anything fails in it.
+    println!("{name} begins; to do only this one: PDFAPP_SESSION={scale}-{seed}");
     let mut chance = Chance::new(seed);
     let app = editing(desktop, file);
     unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
-    let mut watch = Watch::new(&app, format!("session-{seed}"), fault);
-    for step in 0..steps {
+    let mut watch = Watch::new(&app, name, fault);
+    for step in 0..STEPS {
         let board = app.by_id(BOARD).place();
         // Not where the pages scroll by themselves while something is dragged.
         const EDGE: i32 = 70;
@@ -361,24 +379,40 @@ fn in_random_sessions_nothing_stays_old() {
     let new = round
         .and_then(|number| number.parse::<u64>().ok())
         .unwrap_or(5);
-    for (scale, seed) in [(100, 1), (150, 2), (100, 1_000 + new)] {
+    let asked = std::env::var("PDFAPP_SESSION").ok();
+    let asked = asked.map(|asked| {
+        let (scale, seed) = asked.split_once('-').expect("such as 100-1589");
+        vec![(scale.parse().unwrap(), seed.parse().unwrap())]
+    });
+    for (scale, seed) in asked.unwrap_or(vec![(100, 1), (150, 2), (100, 1_000 + new)]) {
         screen.set_scale(scale);
-        random_session(&desktop, &files[seed as usize % 2], seed, STEPS, RIGHT);
+        random_session(&desktop, &files[seed as usize % 2], (scale, seed), RIGHT);
     }
     screen.set_scale(100);
+}
+
+/// Right, and with the mistake. On GitHub the x64 machines are the slowest, and there it is not made: what it
+/// proves is about the tests, and not about the machine.
+fn right_and_narrow() -> &'static [usize] {
+    let is_slow = cfg!(target_arch = "x86_64") && std::env::var_os("GITHUB_ACTIONS").is_some();
+    if is_slow { &[RIGHT] } else { &[RIGHT, NARROW] }
 }
 
 /// The same with parts that are too narrow: if this were not noticed, the sessions would prove nothing.
 #[test]
 #[ignore = "needs a desktop"]
 fn in_random_sessions_a_mistake_is_noticed() {
+    if !right_and_narrow().contains(&NARROW) {
+        println!("not tried: the machine is slow, and another one does it");
+        return;
+    }
     let desktop = Desktop::take();
     let _theme = Theme::light();
     let _caret = StillCaret::new();
     let _screen = Screen::large();
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(4));
-    random_session(&desktop, &file, 1, STEPS, NARROW);
+    random_session(&desktop, &file, (100, 1), NARROW);
 }
 
 #[test]
@@ -390,7 +424,7 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
     let _screen = Screen::large();
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(2));
-    for fault in [RIGHT, NARROW] {
+    for &fault in right_and_narrow() {
         let app = editing(&desktop, &file);
         unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
         let mut watch = Watch::new(&app, "long".into(), fault);
@@ -451,6 +485,103 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
             app.write(["a", "W", " ", "i"][step % 4]);
             pause(200);
             watch.look("a letter in a long text");
+        }
+        watch.ends();
+        close(app);
+    }
+}
+
+/// What is drawn over the pages and moves: the handles of a thing that is made larger, the lines that say that
+/// two things are aligned, and the caret alone.
+#[test]
+#[ignore = "needs a desktop"]
+fn handles_guides_and_a_caret_leave_nothing_behind() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    for &fault in right_and_narrow() {
+        let app = editing(&desktop, &file);
+        unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
+        still(&app);
+        let on = sheet(&app, 612.0);
+        // The second one is lower, to the right and of another size.
+        for (from, to) in [
+            ((90.0, 110.0), (190.0, 170.0)),
+            ((300.0, 300.0), (430.0, 380.0)),
+        ] {
+            choose_shape(&app, Lang::En, "rectangle");
+            pause(400);
+            drag(&app, on.at(from.0, from.1), on.at(to.0, to.1));
+        }
+        let place = |which: usize| wait_objects(&app, 2).remove(which).place();
+        let mut watch = Watch::new(&app, "over the pages".into(), fault);
+
+        // The last one is selected: a corner of it, a little and then more, and back.
+        let corner = (place(1).right, place(1).bottom);
+        app.come_to_front();
+        move_to(corner.0, corner.1);
+        {
+            let _held = HeldButton::press();
+            for (x, y) in [(7, 5), (60, 40), (20, 12)] {
+                move_to(corner.0 + x, corner.1 + y);
+                pause(60);
+                watch.look("a handle that is dragged");
+            }
+        }
+        wait("a larger thing", || {
+            (place(1).right > corner.0 + 10).then_some(())
+        });
+
+        // By its border, but not where a handle is, until it is under the first one, and beyond.
+        let (above, below) = (place(0), place(1));
+        let from = (below.left + (below.right - below.left) / 4, below.top);
+        let aligned = above.left + 2 - below.left;
+        let guide = |app: &App| {
+            let (image, corner) = (app.on_screen(), app.corner());
+            let rows = above.bottom + 12..below.top - 12;
+            let has_line = |y: &i32| {
+                (above.left - 5..above.left + 6).any(|x| {
+                    let color = image.at(x - corner.0, y - corner.1);
+                    [color.red, color.green, color.blue] == GREEN
+                })
+            };
+            rows.clone().filter(has_line).count() * 2 > rows.count()
+        };
+        app.come_to_front();
+        move_to(from.0, from.1);
+        {
+            let _held = HeldButton::press();
+            for part in 1..=6 {
+                move_to(from.0 + aligned * part / 6, from.1);
+                pause(15);
+            }
+            pause(60);
+            // Or there would be nothing to look at.
+            assert!(guide(&app), "no line says that they are aligned");
+            watch.look("two things that are aligned");
+            move_to(from.0 + aligned + 45, from.1);
+            pause(60);
+            watch.look("no longer aligned");
+            assert!(fault == NARROW || !guide(&app), "the line is still there");
+        }
+
+        app.use_it("editor.tool.text");
+        click_at(&app, on.at(100.0, 480.0));
+        app.write("Mario Rossi");
+        pause(100);
+        for (key, what) in [
+            (VK_LEFT, "the caret one letter back"),
+            (VK_LEFT, "and one more"),
+            (VK_HOME, "the caret at the start"),
+            (VK_RIGHT, "the caret one letter on"),
+            (VK_END, "the caret at the end"),
+        ] {
+            app.press(key);
+            pause(80);
+            watch.look(what);
         }
         watch.ends();
         close(app);
