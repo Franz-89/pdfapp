@@ -64,6 +64,8 @@ pub struct Says {
     pub new_images: std::collections::BTreeSet<String>,
     /// Pieces drawn alone, and how sharp.
     pub alone: Vec<(PieceId, f64)>,
+    /// The same to copy them.
+    pub copied: Vec<(PieceId, f64)>,
     pub letters_asked: Vec<PieceId>,
     /// The same with those that were given up or lost.
     pub letters_begun: usize,
@@ -435,6 +437,30 @@ impl Service for FakeService {
             width,
             height,
             rgba: color_of(found).repeat((width * height) as usize),
+        }))
+    }
+
+    /// So large a picture is not made here: only its first pixels.
+    fn copy_of(
+        &self,
+        _: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.may_lose()?;
+        let mut says = self.says();
+        says.copied.push((piece, scale));
+        if says.loses_alone {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
+        Ok(Some(Bitmap {
+            width: 2,
+            height: 1,
+            rgba: vec![9; 8],
         }))
     }
 

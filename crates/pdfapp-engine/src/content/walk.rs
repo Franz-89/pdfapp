@@ -10,6 +10,7 @@ use qpdf::QPdfDictionary;
 
 use super::budget::Budget;
 use super::crops::{Crop, Cropper, Outline, corners};
+use super::font::on_one_line;
 use super::operands::{Operand, Operands};
 use super::operations::Stream;
 use super::resources::{Drawing, Form, Picture, Resources, Space, matrix};
@@ -158,6 +159,7 @@ impl Walk<'_> {
                     }
                 }
                 b"w" => state.line_width = operands().number(0),
+                b"sh" => self.shade(&state, &place)?,
                 b"gs" => self.set_look(at, &operands(), &mut state, place.resources),
                 b"ET" if std::mem::take(&mut has_cropping_letters) => {
                     // Their shapes are not worked out.
@@ -216,6 +218,19 @@ impl Walk<'_> {
         }
         let points = Outline::read(stream, path).points.into_iter();
         let around = Rect::around(points.map(|point| state.to_page.apply(point)));
+        self.cover(around, state)
+    }
+
+    /// Takes note of a shade, which fills all that it can. It can end before.
+    fn shade(&mut self, state: &State, place: &Place) -> Result<(), TooMuch> {
+        let is_opaque = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+        if place.is_hidden || !is_opaque {
+            return Ok(());
+        }
+        self.cover(Some(self.page.sides), state)
+    }
+
+    fn cover(&mut self, around: Option<Rect>, state: &State) -> Result<(), TooMuch> {
         let around = around.and_then(|around| match state.clip {
             Some(clip) => shared(around, clip),
             None => Some(around),
@@ -301,9 +316,9 @@ impl Walk<'_> {
         };
         let color = |space| color(space, &operands());
         match operator {
-            b"g" | b"G" => *paint = Paint::device(at, color(Space::Gray)),
-            b"rg" | b"RG" => *paint = Paint::device(at, color(Space::Rgb)),
-            b"k" | b"K" => *paint = Paint::device(at, color(Space::Cmyk)),
+            b"g" | b"G" => *paint = Paint::device(at, Space::Gray, color(Space::Gray)),
+            b"rg" | b"RG" => *paint = Paint::device(at, Space::Rgb, color(Space::Rgb)),
+            b"k" | b"K" => *paint = Paint::device(at, Space::Cmyk, color(Space::Cmyk)),
             b"cs" | b"CS" => {
                 let operands = operands();
                 let name = operands.name(0).unwrap_or_default();
@@ -331,7 +346,7 @@ impl Walk<'_> {
                 let is_text = |entry: &&[Operand]| matches!(&entry[0], Operand::Name(name) if **name == *b"ActualText");
                 if let Some([_, Operand::Text(said)]) = entries.chunks(2).find(is_text) {
                     enough(self.budget.keep(said.len()))?;
-                    text = Some(text_string(said).into());
+                    text = Some(on_one_line(&text_string(said)).into());
                 }
             }
             Some(Operand::Name(name)) if operands.all().len() > 1 => {

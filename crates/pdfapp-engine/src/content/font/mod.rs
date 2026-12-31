@@ -7,6 +7,7 @@ mod shapes;
 mod simple;
 mod standard;
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -309,7 +310,13 @@ impl Font {
                 }),
             }
         };
-        codes.into_iter().filter(can_draw).collect()
+        let mut codes: Vec<Code> = codes.into_iter().filter(can_draw).collect();
+        // A tab says a space too: it is not the one to type.
+        codes.sort_by_key(|code| {
+            let says = self.glyph(*code).characters;
+            says.as_deref() == Some(" ") && !code.is_space()
+        });
+        codes
     }
 
     fn shapes(&self) -> Option<&Shapes> {
@@ -383,9 +390,20 @@ fn mapped(map: &CMap, code: u32) -> Option<Rc<str>> {
     (is_short && !text.contains(says_nothing)).then(|| readable(&text))?
 }
 
+/// A space for each tab and for what ends a line: a line has none, and nobody could write in it.
+pub fn on_one_line(text: &str) -> Cow<'_, str> {
+    let is_break = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if text.contains(is_break) {
+        text.replace(is_break, " ").into()
+    } else {
+        text.into()
+    }
+}
+
 /// As a person would type them: the signs for joined letters, and for the shapes that an Arabic
 /// letter takes in a word, become the letters. `None` for no character.
 fn readable(text: &str) -> Option<Rc<str>> {
+    let text = &*on_one_line(text);
     let is_shape = |c: char| matches!(c, '\u{fb00}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}');
     if text.is_empty() || !text.contains(is_shape) {
         return (!text.is_empty()).then(|| text.into());

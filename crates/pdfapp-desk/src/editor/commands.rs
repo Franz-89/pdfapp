@@ -119,7 +119,7 @@ impl Editor {
             }
             Command::Turn(_) if selects_piece => self.may(Action::Turn),
             Command::ReplaceImage => selects_piece && self.may(Action::Replace),
-            Command::Cut if selects_piece => self.may(Action::Delete),
+            Command::Cut if selects_piece => self.may_cut_piece(),
             Command::Copy if selects_piece => true,
             Command::Cut | Command::Copy | Command::Delete => match &self.writing {
                 Some(writing) => !writing.typing.selection().is_empty(),

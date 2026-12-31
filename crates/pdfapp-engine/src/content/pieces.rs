@@ -24,6 +24,15 @@ pub enum Original {
 }
 
 impl Pieces {
+    /// The lines, changed or not.
+    pub fn lines(&self) -> Vec<&Line> {
+        let lines = self.originals.iter().filter_map(|original| match original {
+            Original::Line(line) => Some(&**line),
+            Original::Images(_) => None,
+        });
+        lines.collect()
+    }
+
     pub fn of(page: &PageContent) -> Pieces {
         let lines = page.lines().into_iter();
         let mut all: Vec<(u32, Original, Option<Seen>)> = lines

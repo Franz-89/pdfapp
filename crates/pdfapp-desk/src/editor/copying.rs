@@ -1,19 +1,22 @@
 //! Copying what was already on the pages. A line is copied as a text. An image is copied as a picture, which the
 //! engine has to draw.
 
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
 use std::sync::Arc;
 
-use pdfapp_core::{Bitmap, Query};
+use pdfapp_core::{Bitmap, MOST_COPIED, PdfError, Query};
 use pdfapp_page::{
     Action, Color, Content, Matrix, Object, PageKey, Piece, PieceId, PieceKind, Placement, Point,
     Rect, Size, TextBox, To, Typing,
 };
 
 use super::acting::UNBORN;
-use super::images::{Clip, Image, NotLoaded, Source, load, size_to_show};
+use super::images::{Clip, Image, size_to_show};
 use super::work::{Lost, Work};
 use super::{Answer, Editor, Event, Merge, fonts};
-use crate::service::Service;
+use crate::private::PrivateFolder;
 
 /// An image of the document on its way to the clipboard. Only the last one asked for matters.
 pub(super) struct Copying {
@@ -32,34 +35,69 @@ pub(super) struct CopiedPiece {
 enum Step {
     /// The engine is drawing it.
     Asked(Query),
-    /// It can be taken.
+    /// It is there, and the app was told to take it.
     Ready(Clip),
-    /// And the app knows.
-    Told(Clip),
 }
 
 /// The width of a text box is measured without the last hundredths, and its text must not wrap.
 const ROOM: f64 = 1.0;
 
-/// A picture in a file of its own, as one that a person adds. Blocks.
-pub(crate) fn as_image(
-    service: &dyn Service,
-    bitmap: &Bitmap,
-    taken: usize,
-) -> Result<Arc<Image>, NotLoaded> {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, bitmap.width, bitmap.height);
+/// A picture in a file of its own, as one that a person adds. Blocks. It is not read again to show it: with all its
+/// pixels that would take a gigabyte in the worker.
+pub(crate) fn as_image(bitmap: &Bitmap, taken: usize) -> Result<Arc<Image>, PdfError> {
+    let writing = |error: std::io::Error| PdfError::writing(&error);
+    let folder = PrivateFolder::new().map_err(writing)?;
+    let path = folder.path().join("image.png");
+    write_png(bitmap, &path).map_err(|error| writing(error.into()))?;
+    // On paper as any image without a resolution of its own.
+    let side = |pixels: u32| f64::from(pixels) * 72.0 / 96.0;
+    let size = Size::new(side(bitmap.width), side(bitmap.height));
+    let shown = smaller(bitmap, size_to_show(taken));
+    Ok(Arc::new(Image::made(path, folder, size, shown)))
+}
+
+fn write_png(bitmap: &Bitmap, path: &Path) -> Result<(), png::EncodingError> {
+    let file = BufWriter::new(File::create(path)?);
+    let mut encoder = png::Encoder::new(file, bitmap.width, bitmap.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_compression(png::Compression::Fast);
-    let written = encoder.write_header().and_then(|mut writer| {
-        writer.write_image_data(&bitmap.rgba)?;
-        writer.finish()
-    });
-    // What is not a picture is refused with its first bytes.
-    if written.is_err() {
-        bytes.clear();
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&bitmap.rgba)?;
+    writer.finish()
+}
+
+/// With at most so many pixels a side: each is the mean of a square of the others.
+fn smaller(bitmap: &Bitmap, longest: u32) -> Bitmap {
+    let by = bitmap.width.max(bitmap.height).div_ceil(longest).max(1);
+    let (width, height) = (bitmap.width.div_ceil(by), bitmap.height.div_ceil(by));
+    let pixels = bitmap.rgba.as_chunks::<4>().0;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in (0..bitmap.height).step_by(by as usize) {
+        for x in (0..bitmap.width).step_by(by as usize) {
+            let (mut sums, mut count) = ([0_u64; 4], 0);
+            for row in y..(y + by).min(bitmap.height) {
+                let start = row as usize * bitmap.width as usize;
+                let part = x as usize..(x + by).min(bitmap.width) as usize;
+                for [red, green, blue, alpha] in &pixels[start..][part] {
+                    // What is not there has no part in the color.
+                    let there = u64::from(*alpha);
+                    sums[0] += u64::from(*red) * there;
+                    sums[1] += u64::from(*green) * there;
+                    sums[2] += u64::from(*blue) * there;
+                    sums[3] += there;
+                    count += 1;
+                }
+            }
+            let color = |sum: u64| ((sum + sums[3] / 2) / sums[3].max(1)) as u8;
+            let alpha = ((sums[3] + count / 2) / count) as u8;
+            rgba.extend([color(sums[0]), color(sums[1]), color(sums[2]), alpha]);
+        }
     }
-    load(service, Source::Bytes(bytes), size_to_show(taken))
+    Bitmap {
+        width,
+        height,
+        rgba,
+    }
 }
 
 impl Editor {
@@ -129,8 +167,11 @@ impl Editor {
         self.orders.push_back(Work::Copy(id, scale, taken, query));
     }
 
-    /// Another copy, or another document, takes the place of the one on its way.
+    /// Another copy, or another document, takes the place of the one on its way. An app that has not looked yet
+    /// must not be told of it, or it would copy or cut what is selected now.
     pub(super) fn forget_copy(&mut self) {
+        self.events
+            .withdraw(|event| matches!(event, Event::Answer(_)));
         if let Some(Copying {
             step: Step::Asked(query),
             ..
@@ -148,49 +189,45 @@ impl Editor {
         let Some(copying) = self.copying.take_if(is_it) else {
             return;
         };
+        let not_copied = self.text("app.editor.image-not-copied", &[]);
         let image = match answer {
+            // While a text is written the clipboard is for that, and later it would be a surprise.
+            Some(Ok(_)) if self.is_writing() => return self.tell(not_copied),
             Some(Ok(image)) => image,
             // The file is another one, or is away: that is told.
             None => return,
-            Some(Err(_)) => return self.tell(self.text("app.editor.cannot-copy", &[])),
+            Some(Err(_)) => return self.tell(not_copied),
         };
-        let piece = self.piece(id);
-        let placement = piece.and_then(|piece| place_of_picture(piece, &copying.copied.to));
-        let Some(placement) = placement else { return };
+        let Some(piece) = self.piece(id) else { return };
+        let is_smaller = is_too_large(piece);
+        let Some(placement) = place_of_picture(piece, &copying.copied.to) else {
+            return;
+        };
         let object = alone(id.page, placement, Content::Image(pdfapp_page::ImageRef(0)));
-        let clip = Clip::new(vec![object], |_| Some(image.clone()));
+        let clip = Clip::copied(object, image);
+        let answer = if copying.cuts {
+            Answer::Cut
+        } else {
+            Answer::Copy
+        };
         self.copying = Some(Copying {
             step: Step::Ready(clip),
             ..copying
         });
-    }
-
-    /// The app is told when it can take the picture: not while a text is written, or it would take that.
-    pub(super) fn tell_what_is_copied(&mut self) {
-        if self.is_writing() {
-            return;
+        self.events.add(Event::Answer(answer));
+        if is_smaller {
+            self.tell(self.text("app.editor.copy-is-smaller", &[]));
         }
-        if let Some(copying) = &mut self.copying
-            && let Step::Ready(clip) = &copying.step
-        {
-            copying.step = Step::Told(clip.clone());
-            let answer = if copying.cuts {
-                Answer::Cut
-            } else {
-                Answer::Copy
-            };
-            self.events.add(Event::Answer(answer));
-            self.changed();
-        }
+        self.changed();
     }
 
     /// What the app was told that it can take, once.
     pub(super) fn take_copied(&mut self, cuts: bool) -> Option<(Clip, CopiedPiece)> {
-        let is_it = |one: &mut Copying| one.cuts == cuts && matches!(one.step, Step::Told(_));
+        let is_it = |one: &mut Copying| one.cuts == cuts && matches!(one.step, Step::Ready(_));
         let copying = self.copying.take_if(is_it)?;
         match copying.step {
-            Step::Told(clip) => Some((clip, copying.copied)),
-            Step::Asked(_) | Step::Ready(_) => None,
+            Step::Ready(clip) => Some((clip, copying.copied)),
+            Step::Asked(_) => None,
         }
     }
 
@@ -213,8 +250,16 @@ impl Editor {
         self.change_piece(id, "app.editor.did.cut", Merge::Never, To::Gone)
     }
 
+    /// Not an image that would lose pixels: what is cut is no longer in the document.
     pub(super) fn may_cut_piece(&self) -> bool {
-        self.may(Action::Delete)
+        let piece = self.state.piece().and_then(|piece| self.piece(piece));
+        let is_whole = piece.is_some_and(|piece| self.is_new_image(piece) || !is_too_large(piece));
+        self.may(Action::Delete) && is_whole
+    }
+
+    /// It was put in the place of the one of the document, and its file is here.
+    fn is_new_image(&self, piece: &Piece) -> bool {
+        matches!(self.to_now(piece), Some(To::Picture(change)) if change.image.is_some())
     }
 }
 
@@ -239,6 +284,16 @@ fn own_scale(piece: &Piece) -> Option<f64> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
+/// Its copy has fewer pixels than what is seen of it.
+fn is_too_large(piece: &Piece) -> bool {
+    let size = piece.drawn_place().map(Rect::size);
+    let pixels = size.zip(own_scale(piece)).map(|(size, scale)| {
+        let side = |points: f64| (points * scale).round();
+        side(size.width) * side(size.height)
+    });
+    pixels.is_some_and(|pixels| pixels > f64::from(MOST_COPIED))
+}
+
 /// Where the picture goes that the engine has drawn of a piece, as it is now. That is upright on the page as it
 /// was, with all that is around the piece.
 fn place_of_picture(piece: &Piece, to: &To) -> Option<Placement> {
@@ -253,4 +308,47 @@ fn place_of_picture(piece: &Piece, to: &To) -> Option<Placement> {
         size: Size::new((side - start).length(), (below - start).length()),
         angle: (now.placement.angle - was.angle).rem_euclid(360.0) % 360.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_to_show_is_the_mean_of_the_whole_one() {
+        let (red, blue, nothing) = ([200, 0, 0, 255], [0, 0, 100, 255], [0; 4]);
+        let rows = [
+            [red, red, blue, nothing, red],
+            [red, red, nothing, nothing, red],
+            [blue, blue, blue, blue, blue],
+        ];
+        let whole = Bitmap {
+            width: 5,
+            height: 3,
+            rgba: rows.concat().concat(),
+        };
+        let small = smaller(&whole, 3);
+        assert_eq!((small.width, small.height), (3, 2));
+        let pixels = small.rgba.as_chunks::<4>().0;
+        // Only a quarter of the second is there, and it is all blue.
+        assert_eq!(pixels, [red, [0, 0, 100, 64], red, blue, blue, blue]);
+        assert_eq!(smaller(&whole, 5).rgba, whole.rgba);
+    }
+
+    #[test]
+    fn a_copied_picture_has_a_file_with_the_same_pixels() {
+        let bitmap = Bitmap {
+            width: 2,
+            height: 1,
+            rgba: vec![10, 20, 30, 255, 0, 0, 0, 0],
+        };
+        let image = as_image(&bitmap, 0).unwrap();
+        let file = std::io::BufReader::new(File::open(&image.path).unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels, bitmap.rgba);
+        assert_eq!((image.size.width, image.size.height), (1.5, 0.75));
+        assert_eq!(image.shown.bitmap, bitmap);
+    }
 }

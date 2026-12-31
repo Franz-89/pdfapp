@@ -95,6 +95,17 @@ pub trait Service: Send + Sync + 'static {
         Err(no_editor())
     }
 
+    /// The same to keep it, as when it is copied: with up to [`pdfapp_core::MOST_COPIED`] pixels.
+    fn copy_of(
+        &self,
+        _file: &InputFile,
+        _piece: PieceId,
+        _scale: f64,
+        _query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        Err(no_editor())
+    }
+
     /// Like [`render`](Self::render), with some of the pieces of the page changed: for the small pictures
     /// beside the editor.
     fn render_with(
@@ -360,6 +371,16 @@ impl Service for EngineService {
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
         self.engine()?.picture_of(file, piece, scale, query)
+    }
+
+    fn copy_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.engine()?.copy_of(file, piece, scale, query)
     }
 
     fn render_with(
