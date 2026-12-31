@@ -175,6 +175,11 @@ impl Home {
         pdfapp_desk::remove_temporary_files();
     }
 
+    #[cfg(test)]
+    pub fn owes(&self) -> bool {
+        self.owes_all
+    }
+
     fn text(&self, key: &str) -> &'static str {
         texts::get(self.lang, key)
     }

@@ -177,7 +177,17 @@ impl<'a> Watch<'a> {
                 let (parts, all) = (parts.part(place), all.part(place));
                 match parts.different_from(&all, EDGES).len() {
                     // A few of all the edges in the window.
-                    1..=6 => 0,
+                    few @ 1..=6 => {
+                        println!(
+                            "  {}, after {what}: {few} pixels are let go, in {:?}",
+                            self.name,
+                            [left, top, right, bottom]
+                        );
+                        let name = format!("let-go-{}-{}", self.name, self.compared);
+                        parts.save(&format!("{name}-parts"));
+                        all.save(&format!("{name}-all"));
+                        0
+                    }
                     count => count,
                 }
             });
@@ -532,4 +542,370 @@ fn on_the_sheet_to_sign_nothing_stays_old() {
     app.use_it("dialog.cancel");
     app.wait_gone("dialog");
     app.close();
+}
+
+// Tries of a reviewer, never to be merged. They print.
+
+/// Still for so long, on the screen.
+fn quiet(app: &App, ms: u64) -> Image {
+    let start = Instant::now();
+    let mut last = app.on_screen();
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(ms) && start.elapsed() < Duration::from_secs(6) {
+        pause(30);
+        let now = app.on_screen();
+        if now.count_unlike(&last) > 0 {
+            last = now;
+            since = Instant::now();
+        }
+    }
+    last
+}
+
+/// The window is laid out again, and all of it is drawn.
+fn made_again(app: &App) -> Image {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::Graphics::Gdi::RDW_INVALIDATE;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, WM_SIZE};
+    let mut place = RECT::default();
+    unsafe {
+        GetClientRect(app.window, &mut place).unwrap();
+        let size = ((place.bottom as isize) << 16) | place.right as isize;
+        SendMessageW(app.window, WM_SIZE, Some(WPARAM(0)), Some(LPARAM(size)));
+        let _ = RedrawWindow(Some(app.window), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    quiet(app, 200)
+}
+
+struct Rest {
+    name: String,
+    compared: usize,
+    behind: usize,
+}
+
+impl Rest {
+    fn new(name: &str) -> Rest {
+        Rest {
+            name: name.to_owned(),
+            compared: 0,
+            behind: 0,
+        }
+    }
+
+    fn look(&mut self, app: &App, what: &str, ms: u64) {
+        let now = quiet(app, ms);
+        let all = made_again(app);
+        self.compared += 1;
+        if now.count_unlike(&all) > 0 {
+            self.behind += 1;
+            println!(
+                "  {} LEFT BEHIND {} {what}: {} pixels in {:?}",
+                self.name,
+                self.behind,
+                now.count_unlike(&all),
+                now.place_unlike(&all)
+            );
+            if self.behind <= 4 {
+                now.save(&format!("left-{}-{}-before", self.name, self.behind));
+                all.save(&format!("left-{}-{}-after", self.name, self.behind));
+            }
+        }
+    }
+
+    fn ends(&self) {
+        println!(
+            "{}: {} compared, {} left behind",
+            self.name, self.compared, self.behind
+        );
+    }
+}
+
+/// The marks of one kind do not say where they were and are.
+#[test]
+#[ignore = "needs a desktop"]
+fn r1_thin_things_that_stay_old() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(4));
+    for kind in ["none", "outline", "handle", "caret", "sweep", "guide"] {
+        unsafe { std::env::set_var("PDFAPP_R69B", kind) };
+        println!("== {kind}");
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            random_session(&desktop, &file, 1, STEPS, RIGHT);
+        }));
+        println!(
+            "== {kind}: {}",
+            if ended.is_ok() {
+                "NOT NOTICED"
+            } else {
+                "noticed"
+            }
+        );
+    }
+    unsafe { std::env::remove_var("PDFAPP_R69B") };
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn r2_more_sessions() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let mut screen = Screen::large();
+    let folder = Folder::new();
+    let files = [
+        folder.add("marked.pdf", &marked(0)),
+        folder.add("Lease agreement.pdf", &lease(4)),
+    ];
+    for (scale, seed) in [
+        (100, 21),
+        (125, 22),
+        (175, 23),
+        (100, 24),
+        (150, 25),
+        (125, 27),
+    ] {
+        screen.set_scale(scale);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            random_session(&desktop, &files[seed as usize % 2], seed, 24, RIGHT);
+        }));
+        println!(
+            "r2 {scale}% {seed}: {}",
+            if ended.is_ok() {
+                "nothing old"
+            } else {
+                "SOMETHING OLD"
+            }
+        );
+    }
+    screen.set_scale(100);
+}
+
+/// What the app shows a while after each thing is what it shows when it is laid out again.
+#[test]
+#[ignore = "needs a desktop"]
+fn r3_nothing_is_owed_after_a_while() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let mut screen = Screen::large();
+    let folder = Folder::new();
+    let files = [
+        folder.add("marked.pdf", &marked(0)),
+        folder.add("Lease agreement.pdf", &lease(4)),
+    ];
+    for (scale, seed) in [(100, 31_u64), (150, 32), (100, 33), (125, 34)] {
+        screen.set_scale(scale);
+        let mut chance = Chance::new(seed);
+        let app = editing(&desktop, &files[seed as usize % 2]);
+        unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
+        let mut rest = Rest::new(&format!("rest-{seed}"));
+        for step in 0..26 {
+            let board = app.by_id(BOARD).place();
+            let mut spot = || {
+                (
+                    chance.between(board.left + 20, board.right - 20),
+                    chance.between(board.top + 20, board.bottom - 20),
+                )
+            };
+            let (from, to) = (spot(), spot());
+            let what = match chance.below(10) {
+                0 | 1 => {
+                    choose_shape(&app, Lang::En, "arrow");
+                    pause(400);
+                    "a shape"
+                }
+                2 => {
+                    app.use_it("editor.tool.ink");
+                    "a line"
+                }
+                3 | 4 => {
+                    app.use_it("editor.tool.text");
+                    click_at(&app, from);
+                    app.write("Mario 😀 Rossi");
+                    rest.look(&app, &format!("{step} a text with a warning"), 700);
+                    app.wheel(&app.by_id(BOARD), chance.one_of(&[-1, 1]));
+                    rest.look(&app, &format!("{step} the wheel under a warning"), 700);
+                    app.press(VK_ESCAPE);
+                    rest.look(&app, &format!("{step} the end of a text"), 700);
+                    continue;
+                }
+                5 => {
+                    match chance.below(4) {
+                        0 => app.press_with(&CTRL, VK_Z),
+                        1 => app.press_with(&CTRL, VK_A),
+                        2 => app.press_with(&CTRL, VK_ADD),
+                        _ => app.wheel(&app.by_id(BOARD), chance.one_of(&[-3, 3])),
+                    }
+                    rest.look(&app, &format!("{step} a key or the wheel"), 700);
+                    continue;
+                }
+                _ => {
+                    app.press(VK_ESCAPE);
+                    "a drag"
+                }
+            };
+            app.come_to_front();
+            move_to(from.0, from.1);
+            {
+                let _held = HeldButton::press();
+                for part in 1..=10 {
+                    move_to(
+                        from.0 + (to.0 - from.0) * part / 10,
+                        from.1 + (to.1 - from.1) * part / 10,
+                    );
+                    pause(8);
+                }
+                match chance.below(5) {
+                    // Out of the window, and let go there.
+                    0 => {
+                        move_to(board.right + 900, board.bottom + 200);
+                        pause(300);
+                    }
+                    // Somebody takes the pointer.
+                    1 => {
+                        app.press(VK_ESCAPE);
+                        pause(50);
+                    }
+                    2 => {
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            SW_MINIMIZE, SW_RESTORE, ShowWindow,
+                        };
+                        let _ = unsafe { ShowWindow(app.window, SW_MINIMIZE) };
+                        pause(300);
+                        let _ = unsafe { ShowWindow(app.window, SW_RESTORE) };
+                        pause(300);
+                    }
+                    _ => {}
+                }
+            }
+            app.come_to_front();
+            rest.look(&app, &format!("{step} {what}"), 700);
+        }
+        rest.ends();
+        close(app);
+    }
+    screen.set_scale(100);
+}
+
+/// What changes around the pages while the button is held.
+#[test]
+#[ignore = "needs a desktop"]
+fn r4_things_that_happen_in_a_drag() {
+    let desktop = Desktop::take();
+    let light = Theme::light();
+    let _caret = StillCaret::new();
+    let mut screen = Screen::large();
+    let folder = Folder::new();
+    for what in [
+        "nothing",
+        "a message ends",
+        "the theme",
+        "the file is another one",
+        "the scale",
+        "smallest and back",
+        "a window above",
+    ] {
+        let file = folder.add("Lease agreement.pdf", &lease(4));
+        let app = editing(&desktop, &file);
+        unsafe { SetWindowPos(app.window, None, 0, 0, 1300, 900, SWP_NOZORDER) }.unwrap();
+        let board = app.by_id(BOARD).place();
+        let from = (board.left + 200, board.top + 200);
+        if what == "a message ends" {
+            app.use_it("editor.tool.text");
+            click_at(&app, (from.0, from.1 + 200));
+            app.write("Mario 😀 Rossi");
+            app.press(VK_ESCAPE);
+            pause(100);
+            println!(
+                "r4 the message is there: {}",
+                app.look("desk.toast").is_some()
+            );
+        }
+        app.use_it("editor.tool.ink");
+        app.come_to_front();
+        move_to(from.0, from.1);
+        let mut rest = Rest::new(&format!("drag-{}", what.replace(' ', "-")));
+        let mut dark = None;
+        {
+            let _held = HeldButton::press();
+            for step in 1..=10 {
+                move_to(from.0 + step * 12, from.1 + step * 9);
+                pause(10);
+            }
+            let before = quiet(&app, 300);
+            match what {
+                "a message ends" => pause(9_000),
+                "the theme" => dark = Some(Theme::dark()),
+                "the file is another one" => {
+                    println!("r4 written: {:?}", std::fs::write(&file, lease(2)));
+                    pause(2_500);
+                }
+                "the scale" => screen.set_scale(125),
+                "smallest and back" => {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        SW_MINIMIZE, SW_RESTORE, ShowWindow,
+                    };
+                    let _ = unsafe { ShowWindow(app.window, SW_MINIMIZE) };
+                    pause(400);
+                    let _ = unsafe { ShowWindow(app.window, SW_RESTORE) };
+                }
+                "a window above" => {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
+                        WS_VISIBLE,
+                    };
+                    let above = unsafe {
+                        CreateWindowExW(
+                            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                            windows::core::w!("STATIC"),
+                            windows::core::w!("above"),
+                            WS_POPUP | WS_VISIBLE,
+                            300,
+                            250,
+                            500,
+                            400,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    }
+                    .unwrap();
+                    pause(300);
+                    move_to(from.0 + 150, from.1 + 120);
+                    pause(200);
+                    unsafe { DestroyWindow(above) }.unwrap();
+                }
+                _ => {}
+            }
+            pause(600);
+            let now = quiet(&app, 300);
+            if (now.width, now.height) == (before.width, before.height) {
+                println!(
+                    "r4 {what}, held: {} pixels are different, in {:?}; the message is there: {}",
+                    now.count_unlike(&before),
+                    now.place_unlike(&before),
+                    app.look("desk.toast").is_some()
+                );
+            }
+            rest.look(&app, "still held", 500);
+            move_to(from.0 + 160, from.1 + 40);
+            pause(100);
+        }
+        app.come_to_front();
+        rest.look(&app, "let go", 900);
+        println!(
+            "r4 {what}: a strip about the file: {}",
+            app.look("editor.outdated").is_some()
+        );
+        rest.ends();
+        drop(dark);
+        screen.set_scale(100);
+        close(app);
+    }
+    drop(light);
 }

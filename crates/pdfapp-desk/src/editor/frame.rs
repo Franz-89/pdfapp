@@ -242,6 +242,14 @@ fn around(corners: impl IntoIterator<Item = Point>) -> Option<Rect> {
     Rect::around(corners).map(|place| place.grown(EDGE))
 }
 
+/// Of a reviewer, never to be merged: the marks of this kind do not say where they are.
+fn is_untold(kind: &str) -> bool {
+    static KIND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    KIND.get_or_init(|| std::env::var("PDFAPP_R69B").ok())
+        .as_deref()
+        == Some(kind)
+}
+
 impl Mark {
     fn bounds(&self, to_window: Matrix) -> Option<Rect> {
         match self {
@@ -261,6 +269,7 @@ impl Mark {
                 around(corners.map(|corner| letters.to_window.apply(corner)))
             }
             Mark::Underline(lines) => around(lines.iter().flat_map(|&(from, to)| [from, to])),
+            Mark::Caret { .. } if is_untold("caret") => None,
             Mark::Caret { from, to } => around([*from, *to]),
         }
     }
@@ -269,6 +278,10 @@ impl Mark {
 impl Over {
     fn bounds(&self) -> Rect {
         let place = match self {
+            Over::Outline(_) | Over::Around(_) if is_untold("outline") => None,
+            Over::Handle { .. } if is_untold("handle") => None,
+            Over::Sweep(_) if is_untold("sweep") => None,
+            Over::Guide { .. } if is_untold("guide") => None,
             Over::Outline(quad) => around(quad.0),
             Over::Around(place) | Over::Sweep(place) => Some(place.grown(EDGE)),
             Over::Handle { at, .. } => {

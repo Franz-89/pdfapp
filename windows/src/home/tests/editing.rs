@@ -2008,3 +2008,239 @@ fn without_a_board_all_is_shown() {
         assert!(!App::has_only_board_news(&mut window.home));
     }
 }
+
+// Tries of a reviewer, never to be merged.
+
+/// What is outside the pages in the window as it is laid out now.
+fn outside(window: &Window) -> std::collections::BTreeMap<String, String> {
+    let mut all = std::collections::BTreeMap::new();
+    let items = window.view.items();
+    for (index, item) in items.iter().enumerate() {
+        let mut up = Some(index);
+        let mut on = String::new();
+        let mut is_inside = false;
+        while let Some(at) = up {
+            if let Some(element) = items[at].element() {
+                let id = element.id().as_str().to_owned();
+                let is_leaf = id.starts_with("editor.object.")
+                    || (id.starts_with("editor.page.") && id.matches('.').count() == 2);
+                is_inside |= is_leaf && on.is_empty();
+                if on.is_empty() {
+                    on = id;
+                }
+            }
+            up = items[at].parent;
+        }
+        if !is_inside && on != BOARD {
+            if on.starts_with("editor.page.") || on.contains("warning") {
+                let on = format!("on the page: {on}");
+                all.entry(on)
+                    .or_insert_with(String::new)
+                    .push_str(&format!("{:?}", item.rect));
+                continue;
+            }
+            let said = format!("{:?} {:?} {:?}", item.drawn, item.rect, item.is_covered);
+            all.entry(on).or_insert_with(String::new).push_str(&said);
+        }
+    }
+    all
+}
+
+struct Shown {
+    little: usize,
+    all: usize,
+    waits: std::collections::BTreeMap<(String, String), usize>,
+}
+
+impl Window {
+    /// As `Shell::follow`, but what is left for later is looked at.
+    fn follows(&mut self, what: &str, shown: &mut Shown) {
+        let is_little = App::has_only_board_news(&mut self.home);
+        if !is_little || self.view.is_stale() {
+            shown.all += 1;
+            self.show();
+            let tasks = self.home.take_tasks();
+            for task in tasks {
+                match task {
+                    Task::Focus(id) => {
+                        self.view.set_focus(&id);
+                    }
+                    Task::Show(id) => self.view.show_cell(&id),
+                    _ => {}
+                }
+            }
+            if self.view.is_stale() {
+                self.show();
+            }
+            return;
+        }
+        shown.little += 1;
+
+        let before = outside(self);
+        self.view.see(self.home.board());
+        // What would be there if all were asked for: it is what waits.
+        self.view.show(
+            &self.home,
+            self.home.room.size,
+            &mut crate::ui::layout::tests::Typewriter,
+        );
+        let now = outside(self);
+        let is_held = if self.view.is_on_board() {
+            "held"
+        } else {
+            "free"
+        };
+        for (id, look) in &now {
+            if before.get(id) != Some(look) {
+                *shown
+                    .waits
+                    .entry((format!("{is_held} {what}"), id.clone()))
+                    .or_default() += 1;
+            }
+        }
+        for id in before.keys().filter(|id| !now.contains_key(*id)) {
+            *shown
+                .waits
+                .entry((format!("{is_held} {what}"), format!("gone {id}")))
+                .or_default() += 1;
+        }
+    }
+
+    fn settles(&mut self, what: &str, shown: &mut Shown) {
+        let events = self.view.take_events();
+        if events.is_empty() && !self.view.is_stale() {
+            return;
+        }
+        for event in events {
+            self.home.keyboard_on(self.view.focus().cloned());
+            self.home.handle(event);
+        }
+        self.follows(what, shown);
+    }
+
+    fn wakes(&mut self, what: &str, shown: &mut Shown) {
+        self.background.run_all();
+        if self.home.pump() {
+            self.follows(what, shown);
+        } else if self.home.owes() {
+            println!("OWED AND NOT ASKED FOR after {what}");
+        }
+    }
+}
+
+#[test]
+fn z1_what_waits_outside_the_pages() {
+    let mut shown = Shown {
+        little: 0,
+        all: 0,
+        waits: Default::default(),
+    };
+    for seed in 1..40_u64 {
+        let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut below = |most: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % most
+        };
+        let mut window = editing([1000.0, 1400.0, 1200.0][below(3) as usize]);
+        for _ in 0..40 {
+            match below(10) {
+                0 => window.choose_shape(["Rectangle", "Ellipse", "Arrow"][below(3) as usize]),
+                1 => window.press("editor.tool.ink"),
+                2 => window.press("editor.tool.highlight"),
+                3 => {
+                    window.press("editor.tool.text");
+                    window.click_page_at(60.0 + below(300) as f64, 60.0 + below(300) as f64);
+                    for letters in [
+                        "Mario",
+                        " ",
+                        "\u{1F600}",
+                        "a",
+                        "b",
+                        "\u{1F600}",
+                        "one two three four five six seven eight nine ten eleven twelve",
+                    ] {
+                        window
+                            .home
+                            .handle(Event::Typed(Typed::Letters(letters.to_owned())));
+                        window.follows("typed", &mut shown);
+                        if below(3) == 0 {
+                            window.home.handle(Event::Board(Hand::Wheel {
+                                x: 0.0,
+                                y: -40.0,
+                                at: pdfapp_page::Point::new(200.0, 200.0),
+                                held: NONE,
+                            }));
+                            window.follows("wheel while writing", &mut shown);
+                        }
+                    }
+                }
+                4 => {
+                    let y = [-60.0, 60.0, -500.0, 500.0][below(4) as usize];
+                    window.home.handle(Event::Board(Hand::Wheel {
+                        x: 0.0,
+                        y,
+                        at: pdfapp_page::Point::new(200.0, 200.0),
+                        held: NONE,
+                    }));
+                    window.follows("wheel", &mut shown);
+                    window.wakes("news after the wheel", &mut shown);
+                }
+                5 => {
+                    window.home.handle(Event::Board(Hand::Pinch {
+                        factor: 1.1,
+                        at: pdfapp_page::Point::new(200.0, 200.0),
+                        x: 0.0,
+                        y: 0.0,
+                    }));
+                    window.follows("pinch", &mut shown);
+                    window.wakes("news after the pinch", &mut shown);
+                }
+                6 => {
+                    let mut cannot = window.engine.cannot_draw.lock().unwrap();
+                    if below(2) == 0 {
+                        cannot.extend([0, 1, 2])
+                    } else {
+                        cannot.clear()
+                    }
+                }
+                _ => {
+                    window.view.set_focus(&BOARD.into());
+                    let at = |window: &Window, by: f64| window.home.on_page(80.0 + by, 90.0 + by);
+                    let place = at(&window, below(200) as f64);
+                    window.view.pointer_down(place, NONE);
+                    window.settles("down", &mut shown);
+                    let long = below(2) == 0;
+                    for step in 1..12 {
+                        let place = point(
+                            place.x + step as f32 * 9.0,
+                            place.y + step as f32 * if long { 60.0 } else { 7.0 },
+                        );
+                        window.view.pointer_moved(place, NONE);
+                        window.settles("moved", &mut shown);
+                        window.wakes("news in a drag", &mut shown);
+                        window.home.handle(Event::Board(Hand::Wait));
+                        window.follows("wait", &mut shown);
+                        if step == 6 && below(6) == 0 {
+                            window.home.handle(Event::TimeIsUp);
+                            window.show();
+                        }
+                    }
+                    if below(4) == 0 {
+                        window.view.pointer_cancelled();
+                        window.settles("given up", &mut shown);
+                    } else {
+                        window.view.pointer_up(place, NONE);
+                        window.settles("up", &mut shown);
+                    }
+                    window.wakes("news after a drag", &mut shown);
+                }
+            }
+        }
+    }
+    println!("{} little, {} all", shown.little, shown.all);
+    for ((what, id), count) in &shown.waits {
+        println!("{count:6} {what}: {id}");
+    }
+}
