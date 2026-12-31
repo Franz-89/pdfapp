@@ -243,3 +243,29 @@ fn a_text_in_a_form_that_pages_inherit_leaves_the_file() {
     let all = after(&pdf, vec![change_of(&pdf, 0, "Secret", To::Gone)]);
     assert!(!all.contains("Secret") && all.contains("Public"), "{all}");
 }
+
+/// In so large a document nobody counts who uses a form, and all are copied.
+#[test]
+fn a_deleted_text_leaves_a_large_document_too() {
+    let mut raw = RawPdf::new();
+    let form = raw.add_stream(
+        "/Subtype /Form /BBox [0 0 99 99]",
+        b"BT /F1 9 Tf 5 5 Td (Secret) Tj ET",
+    );
+    let many = raw.add(format!("[{}]", "7 ".repeat(250_000)));
+    let content = "/X Do BT /F1 9 Tf 9 200 Td (Public) Tj ET".to_owned();
+    let tagged = Tagged {
+        raw,
+        pages: vec![(content, format!("/Many {many} 0 R"))],
+        others: format!("/XObject << /X {form} 0 R >>"),
+        tags: Vec::new(),
+        parents: Vec::new(),
+    };
+    let pdf = tagged.finish();
+    let change = change_of(&pdf, 0, "Secret", To::Gone);
+    // It is told to be somewhere else, which is too much.
+    let told = super::foresee(&pdf, 0, std::slice::from_ref(&change)).unwrap();
+    assert_eq!(told[0].what, Surprise::StaysElsewhere);
+    let all = after(&pdf, vec![change]);
+    assert!(!all.contains("Secret") && all.contains("Public"));
+}
