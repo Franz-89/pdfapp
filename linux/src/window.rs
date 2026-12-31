@@ -486,6 +486,7 @@ impl Window {
         if self.is_ending.replace(true) {
             return;
         }
+        self.desk.editor.finish_signing();
         self.desk.editor.finish_what_is_begun();
         // A question that is open may be about something else, and its answer would do that.
         self.session
@@ -524,6 +525,11 @@ impl Window {
 
     /// It really closes when the job has cleaned up after itself.
     fn close(self: &Rc<Self>) -> glib::Propagation {
+        // What is drawn on the sheet to sign on is nowhere else: it is to be used or sent away first.
+        if self.desk.editor.is_signing() {
+            self.root.error_bell();
+            return glib::Propagation::Stop;
+        }
         self.desk.editor.confirm_typed();
         if !self.session.read(|desk| desk.must_ask_to_close()) {
             self.session.run(Desk::close);

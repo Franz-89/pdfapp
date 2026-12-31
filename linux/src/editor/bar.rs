@@ -10,7 +10,7 @@ use gtk::glib;
 use pdfapp_desk::editor::{Tool, ToolGroup, ToolItem};
 use pdfapp_linux::icons;
 
-use super::{EditorView, OFFERED};
+use super::EditorView;
 use crate::session::Session;
 
 /// Most documents are saved before anyone could read how far it is.
@@ -108,18 +108,10 @@ impl Bar {
             return;
         }
         for group in groups.unwrap_or_default() {
-            let offered = |item: &ToolItem| OFFERED.contains(&item.tool);
-            let tools: Vec<ToolItem> = group
-                .tools
-                .iter()
-                .filter(|item| offered(item))
-                .cloned()
-                .collect();
             match &group.label {
-                _ if tools.is_empty() => {}
-                Some(label) => self.add_group(view, label, &tools),
+                Some(label) => self.add_group(view, label, &group.tools),
                 None => {
-                    for item in &tools {
+                    for item in &group.tools {
                         let button = self.tool_button(view, item, false);
                         self.tools.append(&button);
                     }

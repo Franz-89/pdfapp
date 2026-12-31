@@ -89,8 +89,19 @@ pub struct Painter {
     looks: RefCell<HashMap<Drawn, Kept<Rc<[Part]>>>>,
     /// The pages as they were painted last: the same page is the same node.
     pages: RefCell<HashMap<PageKey, (PageFrame, gsk::RenderNode)>>,
+    /// The last look that is painted all together, such as a transparent line that is being drawn.
+    together: RefCell<Option<Together>>,
     /// GTK paints without a graphics card.
     is_cairo: Cell<bool>,
+}
+
+/// A line that grows is another look at each movement, and nearly all its pieces are those of before: with the
+/// same nodes GTK paints only the others.
+struct Together {
+    look: Arc<Look>,
+    to: Matrix,
+    /// One for each piece of the only thing in the look. Some have nothing to show.
+    nodes: Vec<Option<gsk::RenderNode>>,
 }
 
 fn kept<K: Eq + Hash, T: Clone>(
@@ -157,6 +168,23 @@ impl Painter {
         snapshot.append_node(pile.into_node());
     }
 
+    /// The same for what is on no page, such as a signature.
+    pub fn paint_looks(
+        &self,
+        snapshot: &gtk::Snapshot,
+        below: &gsk::RenderNode,
+        looks: &[Arc<Look>],
+        to_window: Matrix,
+        with: With<'_>,
+    ) {
+        let mut pile = Pile::default();
+        pile.put(below.clone());
+        for look in looks {
+            self.put_look(&mut pile, look, Point::default(), to_window, with);
+        }
+        snapshot.append_node(pile.into_node());
+    }
+
     /// How GTK paints the window of the pages.
     pub fn paint_for(&self, renderer: Option<&gsk::Renderer>) {
         let is_cairo = renderer.is_some_and(|renderer| renderer.is::<gsk::CairoRenderer>());
@@ -170,6 +198,7 @@ impl Painter {
         self.textures.take();
         self.looks.take();
         self.pages.take();
+        self.together.take();
     }
 
     fn forget_old(&self) {
@@ -213,10 +242,34 @@ impl Painter {
         gsk::ClipNode::new(pile.into_node(), &place).upcast()
     }
 
-    fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
+    fn put_look(
+        &self,
+        pile: &mut Pile,
+        look: &Arc<Look>,
+        by: Point,
+        to_window: Matrix,
+        with: With<'_>,
+    ) {
         let With {
             pixels, pictures, ..
         } = with;
+        let (drawn, whole, on_pixels) = drawn(look, by, to_window, pixels);
+        let parts = kept(&self.looks, drawn, || self.parts(look, on_pixels, pictures));
+        let from_pixels = (1.0 / pixels) as f32;
+        let to_window = gsk::Transform::new()
+            .scale(from_pixels, from_pixels)
+            .translate(&point(whole));
+        for part in parts.iter() {
+            let node = gsk::TransformNode::new(&part.node, Some(&to_window)).upcast();
+            match part.is_multiplied {
+                true => pile.multiply(node),
+                false => pile.put(node),
+            }
+        }
+    }
+
+    fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
+        let pixels = with.pixels;
         match mark {
             Mark::Piece(piece) => {
                 if let Some(node) = self.piece(piece, pixels) {
@@ -228,21 +281,7 @@ impl Painter {
                     pile.multiply(node);
                 }
             }
-            Mark::Object { look, by, .. } => {
-                let (drawn, whole, on_pixels) = drawn(look, *by, to_window, pixels);
-                let parts = kept(&self.looks, drawn, || self.parts(look, on_pixels, pictures));
-                let from_pixels = (1.0 / pixels) as f32;
-                let to_window = gsk::Transform::new()
-                    .scale(from_pixels, from_pixels)
-                    .translate(&point(whole));
-                for part in parts.iter() {
-                    let node = gsk::TransformNode::new(&part.node, Some(&to_window)).upcast();
-                    match part.is_multiplied {
-                        true => pile.multiply(node),
-                        false => pile.put(node),
-                    }
-                }
-            }
+            Mark::Object { look, by, .. } => self.put_look(pile, look, *by, to_window, with),
             Mark::SelectedText(quads) => {
                 let mut behind = with.accent;
                 behind.set_alpha(0.3);
@@ -322,7 +361,15 @@ impl Painter {
 
     // ------------------------------------------------------------------------------ the objects
 
-    fn parts(&self, look: &Look, to: Matrix, pictures: Pictures<'_>) -> Rc<[Part]> {
+    fn parts(&self, look: &Arc<Look>, to: Matrix, pictures: Pictures<'_>) -> Rc<[Part]> {
+        if let [Draw::Group { draws, opacity }] = &*look.draws {
+            let node = self.together(look, draws, *opacity, to, pictures);
+            let part = |node| Part {
+                node,
+                is_multiplied: false,
+            };
+            return node.into_iter().map(part).collect();
+        }
         let mut parts: Vec<Part> = Vec::new();
         let mut together: Vec<gsk::RenderNode> = Vec::new();
         let mut was_multiplied = false;
@@ -349,6 +396,37 @@ impl Painter {
         }
         close(&mut together, was_multiplied);
         parts.into()
+    }
+
+    fn together(
+        &self,
+        look: &Arc<Look>,
+        draws: &[Draw],
+        opacity: f32,
+        to: Matrix,
+        pictures: Pictures<'_>,
+    ) -> Option<gsk::RenderNode> {
+        let before = self.together.take().filter(|before| before.to == to);
+        let (old, nodes) = before.map_or((None, Vec::new()), |before| {
+            (Some(before.look), before.nodes)
+        });
+        let old = match old.as_ref().map(|look| &*look.draws) {
+            Some([Draw::Group { draws, .. }]) => &**draws,
+            _ => &[],
+        };
+        let mut of_before = old.iter().zip(nodes);
+        let node = |draw: &Draw| match of_before.next() {
+            Some((old, node)) if old == draw => node,
+            _ => self.draw(draw, to, pictures),
+        };
+        let nodes: Vec<Option<gsk::RenderNode>> = draws.iter().map(node).collect();
+        let all: Vec<gsk::RenderNode> = nodes.iter().flatten().cloned().collect();
+        self.together.replace(Some(Together {
+            look: look.clone(),
+            to,
+            nodes,
+        }));
+        (!all.is_empty()).then(|| gsk::OpacityNode::new(container(all), opacity).upcast())
     }
 
     fn draw(&self, draw: &Draw, to: Matrix, pictures: Pictures<'_>) -> Option<gsk::RenderNode> {

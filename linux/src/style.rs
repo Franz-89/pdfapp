@@ -94,6 +94,7 @@ canvas {{ background: var(--sidebar-bg-color); }}
 .desk.open .drop-frame {{ background: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
   box-shadow: inset 0 0 0 2px var(--accent-color); }}
 /* Beside the longest names of the panel, such as Dimensione. */
+button.pill.narrow {{ padding-left: 12px; padding-right: 12px; }}
 spinbutton.narrow > button {{ min-width: 26px; padding-left: 0; padding-right: 0; }}
 .editor-bar {{ padding: 6px 12px; border-bottom: 1px solid var(--border-color); }}
 .editor-bar menubutton.chosen > button {{ background: color-mix(in srgb, currentColor 10%, transparent); }}

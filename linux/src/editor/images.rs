@@ -21,17 +21,7 @@ pub fn is_image(path: &std::path::Path) -> bool {
 impl EditorView {
     /// Asks for some images, and puts them in the middle of what is in sight.
     pub(super) fn choose_images(self: &Rc<Self>) {
-        let kinds = gtk::FileFilter::new();
-        let name = self.session.text("app.editor.tool.image");
-        kinds.set_name(Some(name));
-        for ending in ["jpg", "jpeg", "png"] {
-            kinds.add_suffix(ending);
-        }
-        let dialog = gtk::FileDialog::builder()
-            .title(name)
-            .modal(true)
-            .default_filter(&kinds)
-            .build();
+        let dialog = self.image_dialog();
         let this = Rc::downgrade(self);
         let window = self.session_window();
         glib::spawn_future_local(async move {
@@ -45,6 +35,21 @@ impl EditorView {
             }
             view.take_the_keyboard();
         });
+    }
+
+    /// For the images that the engine reads.
+    pub(super) fn image_dialog(&self) -> gtk::FileDialog {
+        let kinds = gtk::FileFilter::new();
+        let name = self.session.text("app.editor.tool.image");
+        kinds.set_name(Some(name));
+        for ending in ["jpg", "jpeg", "png"] {
+            kinds.add_suffix(ending);
+        }
+        gtk::FileDialog::builder()
+            .title(name)
+            .modal(true)
+            .default_filter(&kinds)
+            .build()
     }
 
     /// Images dropped on the pages go where they are let go. Everything else is for the desk, which says

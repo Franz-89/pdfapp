@@ -10,7 +10,9 @@ import time
 import unittest
 from pathlib import Path
 
-from uitest import BINARY, PAPERS, Case, pointer, read, wait
+import pyatspi
+
+from uitest import BINARY, PAPERS, Case, drag, has_state, picture, pointer, read, wait
 
 HERE = Path(__file__).parent
 
@@ -169,6 +171,42 @@ class Desktop(Case):
         self.assertEqual(len(self.calls("ChooseFolder")), 1)
         self.assertEqual([path.name for path in chosen.iterdir()], ["b-edited.pdf"])
         self.assertEqual(self.files().count("b-edited.pdf"), 1)
+
+    def test_an_image_as_signature(self):
+        """One that is none, or that is cut short, leaves the sheet as it is, with what was drawn."""
+        false = self.folder / "false.png"
+        false.write_bytes(b"this is no image")
+        whole = picture(self.folder / "true.png", 300, 120)
+        cut = self.folder / "cut.png"
+        cut.write_bytes(whole.read_bytes()[: whole.stat().st_size // 2])
+        self.answer(files=[false])
+        app = self.open_with_portals(self.make("lease", "a.pdf", 2))
+        app.settle()
+        app.resize(1200, 800)
+        app.edit()
+        app.tool_now("signature")
+        paper = app.find("image", app.text("app.editor.signature.draw"))
+        left, top, _, _ = app.bounds(paper)
+        app.wait_until_still(left, top, 480, 180)
+        drag((left + 60, top + 60), (left + 200, top + 120))
+        pointer("mouseup", 1)
+        sign = app.find("button", app.text("app.editor.signature.use"))
+        wait("a line", lambda: has_state(sign, pyatspi.STATE_SENSITIVE))
+        app.click("app.editor.signature.image")
+        wait("the question", lambda: len(self.calls("ChooseFiles")) == 1)
+        wait("the message", lambda: any("false.png" in n.name for n in app.all("label")))
+        app.screenshot("signature-no-image", is_still=False)
+        self.assertTrue(has_state(sign, pyatspi.STATE_SENSITIVE))
+        self.answer(files=[cut])
+        app.click("app.editor.signature.image")
+        wait("the message", lambda: any("cut.png" in n.name for n in app.all("label")))
+        self.assertTrue(has_state(sign, pyatspi.STATE_SENSITIVE))
+        self.assertEqual(app.added(), [])
+        self.answer(files=[whole])
+        app.click("app.editor.signature.image")
+        wait("the signature", lambda: len(app.added()) == 1)
+        self.assertFalse(app.is_shown("image", app.text("app.editor.signature.draw")))
+        self.assertQuiet(app)
 
     def test_no_folder_no_closing(self):
         """Who sends the question about the folder away has not said to lose anything."""

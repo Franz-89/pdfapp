@@ -176,9 +176,13 @@ fn follow_the_press(view: &Rc<EditorView>) {
         if let Some((x, y)) = drag.start_point() {
             let at = (x + across, y + down);
             view.hand.at.set(at);
-            let moved = pointer(&view, at.0, at.1, drag.current_event_state());
-            let mut all = places_before(&view, drag, moved);
-            all.push(moved);
+            let held = drag.current_event_state();
+            let mut all = places_before(&view.canvas, drag);
+            all.push(at);
+            let all: Vec<Pointer> = all
+                .into_iter()
+                .map(|(x, y)| pointer(&view, x, y, held))
+                .collect();
             view.edit(|editor| editor.moved_through(&all));
         }
     });
@@ -196,11 +200,15 @@ fn follow_the_press(view: &Rc<EditorView>) {
         }
     });
     let this = Rc::downgrade(view);
-    // Somebody else has it now, such as the compositor.
-    drag.connect_cancel(move |_, _| {
-        if let Some(view) = this.upgrade() {
-            give_up(&view);
+    drag.connect_cancel(move |drag, _| {
+        let Some(view) = this.upgrade() else { return };
+        // With another button pressed the hand is still there: what it was doing ends where it is.
+        let event = drag.current_event();
+        if event.is_some_and(|event| event.event_type() == gdk::EventType::ButtonPress) {
+            return let_go(&view);
         }
+        // Somebody else has it now, such as the compositor.
+        give_up(&view);
     });
     view.canvas.add_controller(click.clone());
     view.canvas.add_controller(drag.clone());
@@ -208,30 +216,23 @@ fn follow_the_press(view: &Rc<EditorView>) {
 }
 
 /// GTK gives one movement for each frame. Where the pointer was between that and the one before is in its history,
-/// in the places of the surface of the window: a line drawn quickly by hand needs them all.
-fn places_before(
-    view: &EditorView,
+/// in the places of the surface of the window: a line drawn quickly by hand needs them all. In the places of
+/// the widget.
+pub fn places_before(
+    widget: &impl IsA<gtk::Widget>,
     gesture: &impl IsA<gtk::EventController>,
-    now: Pointer,
-) -> Vec<Pointer> {
+) -> Vec<(f64, f64)> {
     let event = gesture.current_event();
-    let Some(event) = event.filter(|event| event.event_type() == gdk::EventType::MotionNotify)
-    else {
-        return Vec::new();
-    };
-    let Some(native) = view.canvas.native() else {
+    let event = event.filter(|event| event.event_type() == gdk::EventType::MotionNotify);
+    let (Some(event), Some(native)) = (event, widget.native()) else {
         return Vec::new();
     };
     let (left, top) = native.surface_transform();
     let place = |moment: gdk::TimeCoord| {
         let axes = moment.axes();
         let at = graphene::Point::new((axes[1] - left) as f32, (axes[2] - top) as f32);
-        let at = native.compute_point(&view.canvas, &at)?;
-        let at = view.canvas.to_editor(f64::from(at.x()), f64::from(at.y()));
-        Some(Pointer {
-            held: now.held,
-            ..Pointer::new(at.x, at.y)
-        })
+        let at = native.compute_point(widget, &at)?;
+        Some((f64::from(at.x()), f64::from(at.y())))
     };
     event.history().into_iter().filter_map(place).collect()
 }
@@ -328,6 +329,8 @@ fn open_the_menu(view: &Rc<EditorView>) {
     let this = Rc::downgrade(view);
     click.connect_pressed(move |click, _, x, y| {
         if let Some(view) = this.upgrade() {
+            // What the other button was doing ends where it is, before the menu takes the pointer.
+            let_go(&view);
             click.set_state(gtk::EventSequenceState::Claimed);
             view.confirm_typed();
             view.take_the_keyboard();
