@@ -330,6 +330,23 @@ fn deleting_by_words_and_lines() {
     assert_eq!(after("uno\ndue", 3, Motion::LineEnd), "unodue");
     assert_eq!(after("uno", 0, Motion::LineStart), "uno");
     assert_eq!(after("uno", 0, Motion::Left), "uno");
+
+    // A paragraph can have many lines. At its end only what divides it from the next one goes.
+    let two = "uno due tre quattro cinque sei sette otto nove dieci\ndue";
+    assert_eq!(after(two, 4, Motion::ParagraphEnd), "uno \ndue");
+    assert_eq!(
+        after("uno\ndue\ntre", 3, Motion::ParagraphEnd),
+        "unodue\ntre"
+    );
+    assert_eq!(after("uno\n\ntre", 4, Motion::ParagraphEnd), "uno\ntre");
+    assert_eq!(after("uno", 3, Motion::ParagraphEnd), "uno");
+    assert_eq!(after("uno\ndue", 6, Motion::ParagraphStart), "uno\ne");
+    assert_eq!(
+        after("uno\ndue\ntre", 8, Motion::ParagraphStart),
+        "uno\nduetre"
+    );
+    assert_eq!(after("uno\n\ntre", 4, Motion::ParagraphStart), "uno\ntre");
+    assert_eq!(after("uno", 0, Motion::ParagraphStart), "uno");
 }
 
 #[test]
