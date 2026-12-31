@@ -275,10 +275,7 @@ impl Shell {
             }
             return;
         };
-        if !had_caret {
-            // The person can have changed it while this window did not hear of it.
-            self.caret_width.set(system::caret_width());
-        }
+        self.read_caret_width();
         if before != Some(caret) {
             // One that the person has made wide goes beyond what has changed in the text.
             for caret in before.into_iter().chain([caret]) {
@@ -346,7 +343,19 @@ impl Shell {
         (self.caret_width.get() as f32 / self.scale()).max(1.0)
     }
 
+    /// The person can change it while a text is being written, and Windows does not always tell it.
+    pub(super) fn read_caret_width(&self) {
+        let width = system::caret_width();
+        if self.caret_width.replace(width) != width {
+            #[cfg(debug_assertions)]
+            super::trace::note(&format!("the caret is {width} wide"));
+            // Once: the one of before may have been wider than this.
+            self.redraw();
+        }
+    }
+
     pub(super) fn blink(&self) {
+        self.read_caret_width();
         self.is_caret_seen.set(!self.is_caret_seen.get());
         let place = {
             let view = self.view.borrow();
