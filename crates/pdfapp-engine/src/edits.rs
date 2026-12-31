@@ -36,6 +36,8 @@ pub struct Written {
     pub changed: Vec<u32>,
     /// How many images that were deleted or replaced are still in the file.
     pub staying: u32,
+    /// How long the contents that changed are, unpacked.
+    pub read: usize,
     /// Those to which something was added, from 0, and what a reader must find at their end: for [`check`].
     pub pages: Vec<(u32, Vec<Shown>)>,
     /// How many objects are under a form field or an annotation.
@@ -140,6 +142,7 @@ pub fn write(
     let mut written = Written {
         changed: applied.pages,
         staying: applied.staying,
+        read: applied.read,
         pages: Vec::new(),
         covered: 0,
         off_page: 0,

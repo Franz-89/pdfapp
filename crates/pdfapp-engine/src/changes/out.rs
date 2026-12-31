@@ -28,10 +28,13 @@ pub struct Out<'a, 'b> {
     content: &'a PageContent,
 }
 
-/// Something that was marked in the content of a run, by its `/MCID`.
+/// Something that was marked in the content of a run.
 pub struct Untold {
     pub run: u32,
-    pub mark: f64,
+    /// In [`PageContent::marks`].
+    pub at: u32,
+    /// Its `/MCID`, by which the accessibility tags know it.
+    pub mark: Option<f64>,
     /// Nothing else is in the mark, so what describes it goes too.
     pub is_all: bool,
     /// It was a text, which a tag around it can say together with others.

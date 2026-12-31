@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
+use crate::assemble::object::text;
 use crate::changes::out::{Out, Untold};
 use crate::changes::{marks, reach};
 use crate::content::{At, Blocks, PageContent};
@@ -44,12 +45,13 @@ pub fn forget(page: &PageContent, images: &[u32], out: &mut Out) {
         }
         marks::forget_text(page, index, true, out);
         let number = marks::number_of(page, index);
-        out.untold.extend(number.map(|mark| Untold {
+        out.untold.push(Untold {
             run: at.run,
-            mark,
+            at: index,
+            mark: number,
             is_all: true,
             is_text: false,
-        }));
+        });
         mark = around.parent;
     }
 }
@@ -90,53 +92,106 @@ pub fn forget_tags(pdf: &QPdf, page: &PageContent, untold: &[Untold], copied: &H
     }
 }
 
-/// The tag that a number in a content stands for, and those around it that are about nothing else.
+/// What is not true any more in the tag that a number in a content stands for, and in those around it.
 fn forget_tag(pdf: &QPdf, page: &PageContent, untold: &Untold) {
-    let tag = || {
-        let form = page.stream_of(untold.run).object;
-        let pages = pages(pdf).ok()?;
-        let key = match form {
-            Some((number, generation)) => {
-                let form = pdf.get_object_by_id(number, generation)?;
-                QPdfStream::from(form)
-                    .get_dictionary()
-                    .get("/StructParents")
-            }
-            None => pages.get(page.index as usize)?.get("/StructParents"),
-        };
-        let key = key.and_then(number)?;
-        // Two pages with one number share their tags.
-        let is_other = |index: usize| form.is_some() || index != page.index as usize;
-        let mut others = pages
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| is_other(*index));
-        let has_it =
-            |page: &QPdfDictionary| page.get("/StructParents").and_then(number) == Some(key);
-        if others.any(|(_, page)| has_it(page)) {
-            return None;
-        }
-        let root = pdf.get_root()?.get("/StructTreeRoot").and_then(dict)?;
-        let all = in_tree(root.get("/ParentTree")?, key, &mut 1000)?;
-        array(all)?.get(untold.mark as usize).and_then(dict)
+    let Some((tag, false)) = tag_of(pdf, page, untold) else {
+        return;
     };
+    each_tag(tag, untold, |tag, goes| {
+        goes.iter().for_each(|words| tag.remove(words));
+        !goes.is_empty()
+    });
+}
+
+/// What is left of what was said of some marks, in their contents and in the accessibility tags.
+pub fn still_said(pdf: &QPdf, page: &PageContent, untold: &[Untold]) -> Vec<String> {
+    let mut said = Vec::new();
+    for one in untold {
+        if !one.is_all {
+            said.extend(marks::descriptions(pdf, page, one.at));
+        }
+        let Some((tag, is_of_others)) = tag_of(pdf, page, one) else {
+            continue;
+        };
+        each_tag(tag, one, |tag, goes| {
+            let stays = |words: &&&'static str| is_of_others || !goes.contains(*words);
+            let stay = reach::WORDS.iter().filter(stays);
+            said.extend(stay.filter_map(|words| text(&tag.get(words)?)));
+            true
+        });
+    }
+    said
+}
+
+/// The tag of a mark, and whether it is that of another page too: two with one number share their tags.
+fn tag_of(pdf: &QPdf, page: &PageContent, untold: &Untold) -> Option<(QPdfDictionary, bool)> {
+    let form = page.stream_of(untold.run).object;
+    let pages = pages(pdf).ok()?;
+    let key = match form {
+        Some((number, generation)) => {
+            let form = pdf.get_object_by_id(number, generation)?;
+            QPdfStream::from(form)
+                .get_dictionary()
+                .get("/StructParents")
+        }
+        None => pages.get(page.index as usize)?.get("/StructParents"),
+    };
+    let key = key.and_then(number)?;
+    let is_other = |index: usize| form.is_some() || index != page.index as usize;
+    let mut others = pages
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| is_other(*index));
+    let has_it = |page: &QPdfDictionary| page.get("/StructParents").and_then(number) == Some(key);
+    let is_of_others = others.any(|(_, page)| has_it(page));
+    let root = pdf.get_root()?.get("/StructTreeRoot").and_then(dict)?;
+    let all = in_tree(root.get("/ParentTree")?, key, &mut 1000)?;
+    let tag = array(all)?.get(untold.mark? as usize).and_then(dict)?;
+    Some((tag, is_of_others))
+}
+
+/// Looks at a tag and at those around it, each with the words that go from it, as long as `at` says so.
+fn each_tag(
+    tag: QPdfDictionary,
+    untold: &Untold,
+    mut at: impl FnMut(&QPdfDictionary, &[&str]) -> bool,
+) {
     let mut left = MOST_TAGS;
     let mut is_all = untold.is_all;
-    let mut next = tag();
+    let mut next = Some(tag);
     // Not for ever, when the tags go around in a circle.
     for _ in 0..DEEPEST {
         let Some(tag) = next else { return };
         is_all = is_all && is_about_one(&tag, &mut left);
-        if is_all {
-            reach::WORDS.iter().for_each(|words| tag.remove(words));
+        let goes: &[&str] = if is_all {
+            &reach::WORDS
         } else if untold.is_text {
             // It has the words of the others too, which say themselves.
-            tag.remove("/ActualText");
+            &["/ActualText"]
         } else {
+            &[]
+        };
+        if !at(&tag, goes) {
             return;
         }
         next = tag.get("/P").and_then(dict).filter(|up| up.has("/S"));
     }
+}
+
+/// Whether a text has the words of another one, or is a part of them.
+pub fn shares_words(one: &str, other: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        let is_between = |c: char| !c.is_alphanumeric();
+        let words = text.split(is_between).filter(|word| !word.is_empty());
+        words.map(str::to_lowercase).collect()
+    };
+    let (one, other) = (words(one), words(other));
+    let (short, long) = if one.len() < other.len() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    !short.is_empty() && long.windows(short.len()).any(|some| *some == short)
 }
 
 /// Whether there is no more than one thing of the page in a tag.

@@ -66,8 +66,12 @@ pub fn obstacles(
         if says.is_none_or(|characters| characters.contains(is_private)) {
             found.insert(Obstacle::UnknownCharacters);
         }
+        let show = page.show(letter);
+        // It goes with the letter that is seen.
+        if one.is_copy && show.is_invisible() {
+            continue;
+        }
         if last.replace(letter.show) != Some(letter.show) {
-            let show = page.show(letter);
             found.extend(of_show(show, page.font(show)));
         }
     }

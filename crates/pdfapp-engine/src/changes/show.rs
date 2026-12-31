@@ -213,7 +213,10 @@ impl<'a> Pen<'a> {
     fn write_text_state(&mut self, out: &mut Out) {
         let state = &self.show.state;
         let name = self.font_name(out);
-        self.set(&[], &format!("{name} {} Tf", decimal(state.size, 6)));
+        self.set(
+            &[],
+            &format!("{name} {} Tf", decimal(state.size, digits(&[state.size]))),
+        );
         self.set(&[state.letter_space], "Tc");
         self.set(&[state.word_space], "Tw");
         self.set(&[state.stretch * 100.0], "Tz");
@@ -224,8 +227,9 @@ impl<'a> Pen<'a> {
     /// Writes an operator, after the letters that are waiting.
     fn set(&mut self, numbers: &[f64], operator: &str) {
         self.show_waiting();
+        let digits = digits(numbers);
         for number in numbers {
-            self.text.push_str(&decimal(*number, 6));
+            self.text.push_str(&decimal(*number, digits));
             self.text.push(' ');
         }
         self.text.push_str(operator);
@@ -434,7 +438,8 @@ impl<'a> Pen<'a> {
         let is_scaled = scale != self.scale;
         (self.scale, self.similar) = (scale, similar);
         let name = self.font_name(out);
-        let size = decimal(self.font_size(), 6);
+        let size = self.font_size();
+        let size = decimal(size, digits(&[size]));
         self.set(&[], &format!("{name} {size} Tf"));
         if is_scaled {
             for (space, operator) in [(state.letter_space, "Tc"), (state.word_space, "Tw")] {
@@ -549,8 +554,26 @@ impl<'a> Pen<'a> {
         self.set(&[], &format!("[{empty}{}] TJ", decimal(goes * -1000.0, 3)));
         (self.show, self.font) = (show, font);
         let name = self.font_name(out);
-        self.set(&[], &format!("{name} {} Tf", decimal(show.state.size, 6)));
+        self.set(
+            &[],
+            &format!(
+                "{name} {} Tf",
+                decimal(show.state.size, digits(&[show.state.size]))
+            ),
+        );
     }
+}
+
+/// How many decimals say some numbers that go together, such as those of a matrix: a content can have units
+/// of a millionth of a point.
+fn digits(numbers: &[f64]) -> usize {
+    // The last two of a matrix say where it goes.
+    let sizes = numbers.iter().take(4).map(|number| number.abs());
+    let largest = sizes.fold(0.0, f64::max);
+    if largest == 0.0 {
+        return 6;
+    }
+    (6.0 - largest.log10().floor()).clamp(6.0, 12.0) as usize
 }
 
 /// The operators that set a color, as the content wrote them.
