@@ -79,6 +79,58 @@ fn a_letter_is_hidden_by_nothing_whatever_its_shape() {
     );
 }
 
+/// Under what is almost opaque a trace is left, that nobody reads.
+#[test]
+fn a_trace_is_no_letter() {
+    for (opacity, is_told) in [
+        (".5", false),
+        (".7", false),
+        (".8", true),
+        (".95", true),
+        (".99", true),
+    ] {
+        let others = format!("/ExtGState << /Cover << /ca {opacity} >> >>");
+        let content = "BT /F1 12 Tf 50 300 Td (First) Tj ET /Cover gs 1 g 40 180 300 40 re f";
+        let (told, _) = outcome(&others, content, "First", moved(10.0, 105.0));
+        let expected = if is_told {
+            vec![Surprise::OnTop]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(told, expected, "{opacity}");
+    }
+}
+
+/// One letter was already under the panel. It does not take the new ones with it.
+#[test]
+fn a_new_letter_is_not_hidden_because_another_one_was() {
+    let content = "BT /F1 12 Tf 50 200 Td (Total 25) Tj ET 1 1 0 rg 86.5 190 60 30 re f";
+    let pdf = document(RawPdf::new(), HELVETICA, "", content.as_bytes());
+    let after = try_change(&pdf, &[("Total 25", retyped("Total 2589"))]).unwrap();
+    let (page, panel) = (&after.page, after.page.fills[0].over);
+    let far = page.letters.iter().filter(|one| one.start.x > 92.0);
+    assert_eq!(
+        far.map(|one| page.show(one).painted >= panel)
+            .collect::<Vec<_>>(),
+        [true; 2]
+    );
+}
+
+/// What a mask makes faint is so for what is new too.
+#[test]
+fn a_new_letter_is_as_faint_as_its_line() {
+    let mut raw = RawPdf::new();
+    let group = "/Group << /S /Transparency /CS /DeviceGray >>";
+    let entries = format!("/Subtype /Form /BBox [0 0 400 600] {group}");
+    let mask = raw.add_stream(&entries, b".15 g 0 0 400 600 re f");
+    let mask = format!("/SMask << /Type /Mask /S /Luminosity /G {mask} 0 R >>");
+    let others = format!("/ExtGState << /Faint << {mask} >> >>");
+    let content = b"/Faint gs BT /F1 12 Tf 50 200 Td (Total) Tj ET";
+    let pdf = document(raw, HELVETICA, &others, content);
+    let after = try_change(&pdf, &[("Total", retyped("Total 25"))]).unwrap();
+    assert_eq!(after.text(), "Total25");
+}
+
 /// Ink of another shade is there all the same, and so is what was hidden before and nobody asked about.
 #[test]
 fn what_is_seen_in_another_way_stays_where_it_is() {
