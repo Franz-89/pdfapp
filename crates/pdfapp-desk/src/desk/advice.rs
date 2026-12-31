@@ -4,7 +4,7 @@ use pdfapp_core::{ErrorCode, ToolId, ToolSpec, texts};
 
 use super::arranging::takes_pages;
 use super::{Desk, Stage};
-use crate::item::{Item, State};
+use crate::item::{FileId, Item, State};
 use crate::words::counted;
 
 /// Something to know before starting.
@@ -23,7 +23,7 @@ pub enum AdviceKind {
     Damaged,
     Signed,
     PasswordLost,
-    /// The job could not start, or some file has changed.
+    /// The job could not start, or cannot with these files, or some file has changed.
     NotStarted,
 }
 
@@ -52,6 +52,9 @@ impl Desk {
         if self.files.len() < tool.min_files {
             let min = tool.min_files.to_string();
             return Some(self.text("error.too-few-files", &[&min]));
+        }
+        if let Some(refused) = self.form_without_pages(tool) {
+            return Some(refused);
         }
         if let Some(editor) = self.page_editor() {
             if editor.pages().is_empty() {
@@ -82,6 +85,37 @@ impl Desk {
     fn refusal_of_only_file(&self, tool: &ToolSpec) -> Option<String> {
         match self.files.as_slice() {
             [file] => self.refusal(&self.items[file], tool),
+            _ => None,
+        }
+    }
+
+    /// The files that give pages to the result, or whose pages are changed.
+    fn used_files(&self) -> Vec<FileId> {
+        match self.page_editor() {
+            Some(editor) => editor.request().0,
+            None => self.files.clone(),
+        }
+    }
+
+    /// A form that only Adobe Acrobat shows has no pages of its own to take or to change. To say so only in the
+    /// end would cost the person all that they did in the meantime.
+    fn form_without_pages(&self, tool: &ToolSpec) -> Option<String> {
+        let takes_real_pages = matches!(
+            tool.id,
+            ToolId::Edit | ToolId::Merge | ToolId::Organize | ToolId::Split | ToolId::Extract
+        );
+        if !takes_real_pages {
+            return None;
+        }
+        let used = self.used_files();
+        let is_refused = |file: &Item| file.document().is_some_and(|one| one.needs_adobe);
+        let refused = self.those(&used).find(|(_, file)| is_refused(file));
+        let (_, refused) = refused?;
+        let words = self.text(&format!("error.{}", ErrorCode::UnsupportedForm), &[]);
+        match used.len() {
+            1 => Some(words),
+            // One of them is enough to stop a job with all of them. Otherwise the others have their results.
+            _ if self.is_ordered() => Some(format!("{}: {words}", refused.name())),
             _ => None,
         }
     }
@@ -145,10 +179,10 @@ impl Desk {
             let message = counted(self.lang, "app.advice.locked", locked);
             add(AdviceKind::Locked, message);
         }
-        let used = match self.page_editor() {
-            Some(editor) => editor.request().0,
-            None => self.files.clone(),
-        };
+        if let Some(message) = self.form_without_pages(tool) {
+            add(AdviceKind::NotStarted, message);
+        }
+        let used = self.used_files();
         let documents = || self.those(&used).filter_map(|(_, item)| item.document());
         let damaged = documents().filter(|document| document.damaged).count();
         if damaged > 0 && tool.id != ToolId::Repair {

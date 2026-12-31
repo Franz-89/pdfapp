@@ -5,7 +5,7 @@
 //! that leave become the distance that they took, and those in a new place are shown after, each
 //! reached from the one before. What follows on the page starts from where it did.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{
@@ -20,7 +20,7 @@ use super::near::Near;
 use super::out::Untold;
 use super::picture::is_only_about;
 use super::show::{self, ShowChange};
-use super::way::{Judge, ROOM, Way, Written, own_ink};
+use super::way::{Judge, ROOM, Way, Ways, Written, own_ink};
 use super::{Out, ink, marks, not_possible};
 use crate::content::font::Code;
 use crate::content::lines::Line;
@@ -55,39 +55,35 @@ pub struct Added {
     pub stands: u32,
 }
 
-/// Every line of a page that changes, with its place in the list of changes. Once for each page: two
-/// lines can share an operator.
-pub fn change<'a>(
+/// A line that changes, with the place of the change in its list.
+pub type LineTo<'a> = (usize, &'a Line, &'a To);
+
+/// Where the changes send the lines of a page. `None` for one that goes away.
+pub fn places(
     page: &PageContent,
-    changes: &[(usize, &'a Line, &To)],
+    changes: &[LineTo],
+    fonts: &Fonts,
+) -> Result<Vec<Option<Places>>, PdfError> {
+    let covers: Near<u32> = page.covers().into_iter().collect();
+    let of = |&(index, line, to): &LineTo| match to {
+        To::Gone => Ok(None),
+        To::Line(change) => Places::of(page, line, change, index, fonts, &covers).map(Some),
+        To::Picture(_) => Err(super::refused(index, "a line is not an image")),
+    };
+    changes.iter().map(of).collect()
+}
+
+/// Writes all the lines of a page that change. Once for each page: two lines can share an operator.
+pub fn write<'a>(
+    page: &PageContent,
+    changes: impl Iterator<Item = (&'a Line, Option<&'a Places>)>,
     out: &mut Out,
-) -> Result<(Vec<Asked<'a>>, Vec<Moved<'a>>), PdfError> {
-    let covers = covers(page);
+) -> Result<(), PdfError> {
     let mut plan = Plan::default();
-    let mut asked = Vec::with_capacity(changes.len());
-    let mut moved = Vec::with_capacity(changes.len());
-    for &(index, line, to) in changes {
-        match to {
-            To::Gone => {
-                plan.remove_line(page, line);
-                asked.push(Asked {
-                    index,
-                    line,
-                    letters: Vec::new(),
-                    unseen: Vec::new(),
-                    is_in_order: true,
-                    is_cut: false,
-                });
-                moved.push(Moved { line, to: None });
-            }
-            To::Line(change) => {
-                let places = Places::of(page, line, change, index, out.shared.fonts, &covers)?;
-                asked.push(places.asked(index, line));
-                let to = Some(places.new_place());
-                moved.push(Moved { line, to });
-                plan.change(page, line, places);
-            }
-            To::Picture(_) => return Err(super::refused(index, "a line is not an image")),
+    for (line, places) in changes {
+        match places {
+            None => plan.remove_line(page, line),
+            Some(places) => plan.change(page, line, places.clone()),
         }
     }
     plan.forget_words(page, out);
@@ -98,7 +94,39 @@ pub fn change<'a>(
         let line = show::lifted(page, line, out)?;
         out.draw_after(&line);
     }
-    Ok((asked, moved))
+    Ok(())
+}
+
+/// A person sees where they move a line. Of a new letter that is hidden nobody would know.
+pub fn hidden(index: usize) -> PdfError {
+    not_possible(index, "something would hide a letter")
+}
+
+/// How the lines must come out.
+pub fn asked<'a>(changes: &[LineTo<'a>], places: &[Option<Places>]) -> Vec<Asked<'a>> {
+    let all = changes.iter().zip(places);
+    let asked = all.map(|(&(index, line, _), places)| match places {
+        Some(places) => places.asked(index, line),
+        None => Asked {
+            index,
+            line,
+            letters: Vec::new(),
+            unseen: Vec::new(),
+            is_in_order: true,
+            is_clear: true,
+        },
+    });
+    asked.collect()
+}
+
+/// Where the lines go, for what is over them.
+pub fn moved<'a>(changes: &[LineTo<'a>], places: &[Option<Places>]) -> Vec<Moved<'a>> {
+    let all = changes.iter().zip(places);
+    let moved = all.map(|(&(_, line, _), places)| Moved {
+        line,
+        to: places.as_ref().map(Places::new_place),
+    });
+    moved.collect()
 }
 
 /// What happens to the shows of a page.
@@ -150,12 +178,13 @@ impl Plan {
             let is_all = page.is_complete && is_only_about(page, at, &places);
             marks::forget_text(page, mark, is_all, out);
             let number = marks::number_of(page, mark);
-            out.untold.extend(number.map(|mark| Untold {
+            out.untold.push(Untold {
                 run: at.run,
-                mark,
+                at: mark,
+                mark: number,
                 is_all,
                 is_text: true,
-            }));
+            });
         }
     }
 
@@ -207,13 +236,25 @@ impl Plan {
 }
 
 /// Where the letters of a changed line go, and what writes them.
-struct Places {
+#[derive(Clone)]
+pub struct Places {
     way: Way,
+    /// The ways to take when a drawing shows that something hides a letter, from the best.
+    others: VecDeque<Way>,
+    /// The one that was taken first, when it is not this one.
+    first: Option<Way>,
+    /// How many of the others, and whether the one taken, are out of all that is known to hide something.
+    clear: usize,
+    is_clear: bool,
     /// Those that nobody sees go with the line too.
     unseen: Vec<Written>,
     says_other: bool,
+    /// Each letter is where it was.
+    pub is_still: bool,
     /// Something on the page hides a part of it where it goes.
-    is_cut: bool,
+    pub is_cut: bool,
+    /// A part of it has there the color of what is under it.
+    pub is_lost: bool,
     /// The two ends of the line, and how many times larger it is.
     start: Point,
     end: Point,
@@ -221,6 +262,67 @@ struct Places {
 }
 
 impl Places {
+    /// The letters of a line where they are, over the rest of the page.
+    pub fn over_all(page: &PageContent, line: &Line) -> Places {
+        let letters = line.letters.iter().map(|one| {
+            let letter = &page.letters[one.letter as usize];
+            Added {
+                glyph: Glyph::Own(one.letter),
+                at: letter.start,
+                scale: 1.0,
+                color: None,
+                looks: letter.show,
+                stands: letter.show,
+            }
+        });
+        Places::only(Way::OnTop(letters.collect()))
+    }
+
+    /// The same letters, over the rest of the page.
+    pub fn lifted(&self) -> Places {
+        Places::only(Way::OnTop(self.letters().into_iter().cloned().collect()))
+    }
+
+    fn only(way: Way) -> Places {
+        Places {
+            way,
+            others: VecDeque::new(),
+            first: None,
+            clear: 0,
+            is_clear: true,
+            unseen: Vec::new(),
+            says_other: false,
+            is_still: false,
+            is_cut: false,
+            is_lost: false,
+            start: Point::default(),
+            end: Point::default(),
+            scale: 1.0,
+        }
+    }
+
+    /// Takes the next way to write the line. When there is none it stays as it is, and is cut.
+    pub fn take_next(&mut self) {
+        let first = self.first.take();
+        match self.others.pop_front() {
+            Some(way) => {
+                let last = std::mem::replace(&mut self.way, way);
+                self.first = first.or(Some(last));
+                self.is_clear = self.clear > 0;
+                self.clear = self.clear.saturating_sub(1);
+            }
+            None => {
+                self.way = first.unwrap_or_else(|| self.way.clone());
+                self.is_cut = true;
+            }
+        }
+    }
+
+    /// Whether the way taken is good only if a drawing shows it.
+    pub fn is_unsure(&self) -> bool {
+        !self.is_clear && !self.is_cut
+    }
+
     /// How it must come out.
     fn asked<'a>(&self, index: usize, line: &'a Line) -> Asked<'a> {
         let is_in_order = match &self.way {
@@ -236,11 +338,11 @@ impl Places {
             letters: self.letters().into_iter().cloned().collect(),
             unseen: unseen.map(|one| one.letter.clone()).collect(),
             is_in_order: self.says_other && (is_in_order || was_in_order),
-            is_cut: self.is_cut,
+            is_clear: self.is_clear && !self.is_cut,
         }
     }
 
-    fn letters(&self) -> Vec<&Added> {
+    pub fn letters(&self) -> Vec<&Added> {
         match &self.way {
             Way::InOperators(letters) => letters.iter().map(|one| &one.letter).collect(),
             Way::OnTop(letters) => letters.iter().collect(),
@@ -263,6 +365,7 @@ impl Places {
             scale: self.scale,
         }
     }
+
     /// `index` is that of the change in its list.
     fn of(
         page: &PageContent,
@@ -308,14 +411,13 @@ impl Places {
         if is_still && change.text.is_none() {
             let letters = line.letters.iter().map(|one| one.letter);
             let still = letters.map(|letter| own(letter, page.letters[letter as usize].start));
+            let own = judge.in_own(&still.collect::<Vec<_>>());
             return Ok(Places {
-                way: Way::InOperators(judge.in_own(&still.collect::<Vec<_>>())),
-                unseen: Vec::new(),
-                says_other: false,
-                is_cut: false,
+                is_still: true,
                 start: line.start,
                 end: line.start + line.direction * length,
                 scale: change.scale,
+                ..Places::only(Way::InOperators(own))
             });
         }
         let to_line = letters::to_line(page, line);
@@ -358,17 +460,20 @@ impl Places {
             });
             unseen = judge.in_own(&all.collect::<Vec<_>>());
         }
-        let way = judge.find(&shown, says_other);
-        let is_cut = way.is_none();
-        if is_cut && change.text.is_some() {
-            // A person sees where they move a line. Of a new letter nobody would know.
-            return Err(not_possible(index, "something would hide a letter"));
-        }
+        let Ways { all, clear } = judge.ways(&shown, says_other);
+        let mut others = VecDeque::from(all);
+        let way = others.pop_front().ok_or_else(|| hidden(index))?;
         Ok(Places {
-            way: way.unwrap_or_else(|| Way::InOperators(judge.in_own(&shown))),
+            way,
+            others,
+            first: None,
+            clear: clear.saturating_sub(1),
+            is_clear: clear > 0,
             unseen,
             says_other,
-            is_cut,
+            is_still: false,
+            is_cut: false,
+            is_lost: false,
             start,
             end,
             scale: change.scale,
@@ -378,25 +483,21 @@ impl Places {
 
 /// What will not come out as a person expects, for each of the changes of a page made together. `images`
 /// are those that change too, and `above` the boxes of the fields and notes over the page.
-pub fn foresee<'a>(
+pub fn foresee(
     page: &PageContent,
-    changes: &[(usize, &'a Line, &To)],
+    changes: &[LineTo],
+    places: &[Option<Places>],
     images: &HashSet<u32>,
     above: &[Rect],
     fonts: &Fonts,
-) -> Result<(Vec<Vec<Surprise>>, Vec<Moved<'a>>), PdfError> {
-    let covers = covers(page);
+) -> Vec<Vec<Surprise>> {
     let mut all = Vec::with_capacity(changes.len());
-    for &(index, line, to) in changes {
-        let places = match to {
-            To::Line(change) => Some(Places::of(page, line, change, index, fonts, &covers)?),
-            _ => None,
-        };
+    for ((_, line, _), places) in changes.iter().zip(places) {
         let after = places
             .as_ref()
             .map(|places| new_ink(page, &places.letters(), fonts));
         all.push(Inked {
-            places,
+            places: places.as_ref(),
             before: own_ink(page, line, fonts),
             after: after.unwrap_or_default(),
         });
@@ -409,7 +510,7 @@ pub fn foresee<'a>(
     neighbors.images.extend(above);
     let found = changes.iter().enumerate().map(|(at, (_, line, to))| {
         let one = &all[at];
-        let (To::Line(change), Some(places)) = (to, &one.places) else {
+        let (To::Line(change), Some(places)) = (to, one.places) else {
             return Vec::new();
         };
         let off = |inks: &[(&Show, Rect)]| {
@@ -423,7 +524,7 @@ pub fn foresee<'a>(
             is_seen_through || state.is_blended || state.is_masked
         });
         let found = [
-            (places.is_cut, Surprise::Cut),
+            (places.is_cut || places.is_lost, Surprise::Cut),
             (off(&one.after) > off(&one.before) + ROOM, Surprise::OffPage),
             (neighbors.are_touched_by(at), Surprise::OverNeighbor),
             (matches!(places.way, Way::OnTop(_)), Surprise::OnTop),
@@ -432,18 +533,13 @@ pub fn foresee<'a>(
         let found = found.into_iter().filter(|(is, _)| *is);
         found.map(|(_, what)| what).collect()
     });
-    let found = found.collect();
-    let moved = changes.iter().zip(&all).map(|((_, line, _), one)| Moved {
-        line,
-        to: one.places.as_ref().map(Places::new_place),
-    });
-    Ok((found, moved.collect()))
+    found.collect()
 }
 
 /// A changed line with the boxes of its letters before and after.
 struct Inked<'a> {
     /// `None` when it is gone.
-    places: Option<Places>,
+    places: Option<&'a Places>,
     before: Vec<(&'a Show, Rect)>,
     after: Vec<(&'a Show, Rect)>,
 }
@@ -531,11 +627,6 @@ impl<'a> Neighbors<'a> {
         let after = others(&line.after, &self.after);
         !after.is_empty() && !after.is_subset(&others(&line.before, &self.before))
     }
-}
-
-/// What is painted over something else, each with how many of [`PageContent::painted`] it can hide.
-fn covers(page: &PageContent) -> Near<u32> {
-    page.covers().into_iter().collect()
 }
 
 fn new_ink<'a>(page: &'a PageContent, letters: &[&Added], fonts: &Fonts) -> Vec<(&'a Show, Rect)> {

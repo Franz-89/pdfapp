@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
 use pdfapp_page::{
     Action, Color, Content, Object, ObjectId, Piece, PieceKind, Point, Rect, Refusal, To, WhyNot,
@@ -502,4 +503,49 @@ fn each_element_says_what_it_is() {
     let writing = bench.editor().objects().into_iter();
     let mut writing = writing.filter(|one| one.is_writing);
     assert_eq!(writing.next().map(|one| one.kind), Some(Line));
+}
+
+/// An app holds a paste for as long as it is so, and looks again only when it is told to.
+#[test]
+fn a_copy_on_its_way_is_known_and_so_is_its_end() {
+    let copy = |bench: &mut Bench| {
+        bench.click(IMAGE.0, IMAGE.1);
+        assert!(!bench.editor().is_copying());
+        bench.desk.edit(|editor| editor.run(Command::Copy));
+        assert!(bench.desk.edit(Editor::copy).flatten().is_none());
+        assert!(bench.editor().is_copying());
+        bench.desk.take_changes();
+    };
+    let ended = |bench: &mut Bench| {
+        !bench.editor().is_copying() && bench.desk.take_changes().contains(Changes::EDITOR)
+    };
+    let mut bench = open_on(pieces());
+    copy(&mut bench);
+    bench.settle();
+    assert!(bench.editor().is_copying(), "the app has not taken it");
+    bench.desk.take_changes();
+    assert!(bench.desk.edit(Editor::copy).flatten().is_some());
+    assert!(ended(&mut bench));
+
+    // The engine cannot draw it.
+    let mut bench = open_on(pieces());
+    bench.service.says().loses_alone = true;
+    copy(&mut bench);
+    bench.settle();
+    assert!(ended(&mut bench));
+
+    // A text is copied after it.
+    let mut bench = open_on(pieces());
+    copy(&mut bench);
+    bench.desk.edit(|editor| editor.focus(ObjectId(1 << 63)));
+    bench.desk.take_changes();
+    bench.desk.edit(|editor| editor.run(Command::Copy));
+    assert!(ended(&mut bench));
+
+    // The file is another one: there is no answer at all.
+    let mut bench = open_on(pieces());
+    copy(&mut bench);
+    bench.service.says().is_changed = true;
+    bench.settle();
+    assert!(ended(&mut bench));
 }

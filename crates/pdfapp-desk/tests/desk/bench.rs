@@ -126,6 +126,7 @@ pub fn document(pages: usize) -> DocInfo {
         signed: false,
         pdfa: false,
         tagged: false,
+        needs_adobe: false,
     }
 }
 
@@ -146,6 +147,14 @@ pub fn signed() -> DocInfo {
 pub fn damaged() -> DocInfo {
     DocInfo {
         damaged: true,
+        ..document(1)
+    }
+}
+
+/// Its pages are made only by Adobe Acrobat.
+pub fn only_for_adobe() -> DocInfo {
+    DocInfo {
+        needs_adobe: true,
         ..document(1)
     }
 }
@@ -453,6 +462,9 @@ impl Service for FakeService {
         }
         self.may_lose()?;
         let mut says = self.says();
+        if says.is_changed {
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
         says.copied.push((piece, scale));
         if says.loses_alone {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));

@@ -653,3 +653,29 @@ fn every_tool_keeps_the_unit_of_a_page() {
         }
     }
 }
+
+/// The same that the tools refuse in the end.
+#[test]
+fn a_form_that_only_adobe_shows_is_known_at_once() {
+    let bench = Bench::new();
+    let xfa = "/AcroForm << /Fields [] /XFA (x) >>";
+    let rendered = format!("{xfa} /NeedsRendering true");
+    for (entries, pages, only_adobe) in [
+        (&rendered[..], 1, true),
+        (&rendered, 2, true),
+        (xfa, 1, true),
+        // Real pages without fields.
+        (xfa, 2, false),
+        ("/AcroForm << /Fields [] >> /NeedsRendering true", 1, false),
+        ("/AcroForm 7", 1, false),
+        ("", 1, false),
+    ] {
+        let pdf = PdfBuilder::new().numbered(pages).catalog(entries).build();
+        let file = bench.file("a.pdf", pdf);
+        let info = inspect(&file).unwrap();
+        assert_eq!(info.needs_adobe, only_adobe, "{entries}, {pages} pages");
+        let edited = bench.run(ToolId::Merge, &[file.clone(), file], Options::new());
+        let is_refused = edited.is_err_and(|error| error.code == ErrorCode::UnsupportedForm);
+        assert_eq!(is_refused, only_adobe, "{entries}, {pages} pages");
+    }
+}

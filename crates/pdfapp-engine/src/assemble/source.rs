@@ -125,6 +125,15 @@ pub fn check_real_pages(pdf: &QPdf) -> Result<(), PdfError> {
     check_placeholder(&root, &pages, form.as_ref())
 }
 
+/// The same as a question, for who only looks at a document. Without an XFA part the form is not read.
+pub fn needs_adobe(pdf: &QPdf) -> bool {
+    let root = pdf.get_root();
+    let form = root.and_then(|root| root.get("/AcroForm"));
+    let form = form.filter(|form| form.get_type() == QPdfObjectType::Dictionary);
+    let has_xfa = form.is_some_and(|form| QPdfDictionary::from(form).has("/XFA"));
+    has_xfa && check_real_pages(pdf).is_err_and(|error| error.code == ErrorCode::UnsupportedForm)
+}
+
 fn check_placeholder(
     root: &QPdfDictionary,
     pages: &Pages,

@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use pdfapp_page::{Fonts, Rect};
 use qpdf::{QPdfObject, QPdfStream};
 
+use super::hid::Hid;
 use super::ink;
 use super::line::{Added, Glyph};
 use super::near::Near;
@@ -35,10 +36,19 @@ pub struct Written {
     pub letter: Added,
 }
 
+#[derive(Clone, Debug)]
 pub enum Way {
     InOperators(Vec<Written>),
     /// Over the rest of the page, where nothing hides it.
     OnTop(Vec<Added>),
+}
+
+/// The ways to write a line, from the best.
+pub struct Ways {
+    pub all: Vec<Way>,
+    /// In the first ones nothing that is known would hide a letter. The others are for when a drawing shows
+    /// that nothing does.
+    pub clear: usize,
 }
 
 /// What judges the ways of one line.
@@ -48,10 +58,8 @@ pub struct Judge<'a> {
     fonts: &'a Fonts,
     /// What is painted over something else, each with how many of [`PageContent::painted`] it can hide.
     covers: &'a Near<u32>,
-    /// Where each letter of the line was seen.
-    before: Vec<(&'a Show, Rect)>,
-    /// How far they went out of their crops.
-    cut: f64,
+    /// What hid it before.
+    hid: Hid,
 }
 
 impl<'a> Judge<'a> {
@@ -61,47 +69,60 @@ impl<'a> Judge<'a> {
         fonts: &'a Fonts,
         covers: &'a Near<u32>,
     ) -> Judge<'a> {
-        let before = own_ink(page, line, fonts);
-        let cut = before.iter().filter_map(|(show, ink)| out_of(show, *ink));
         Judge {
             page,
             line,
             fonts,
             covers,
-            cut: cut.fold(0.0, f64::max),
-            before,
+            hid: Hid::of(&own_ink(page, line, fonts), covers),
         }
     }
 
-    /// The way to write the letters of a line, given in the order in which they are read. `None` when something would hide one of them everywhere.
-    pub fn find(&self, letters: &[Added], is_new_text: bool) -> Option<Way> {
-        let own = || in_own(self.page, letters);
-        let in_order = || {
-            if is_new_text {
-                in_order(self.page, self.line, letters)
-            } else {
-                own()
-            }
+    /// The ways to write the letters of a line, given in the order in which they are read.
+    pub fn ways(&self, letters: &[Added], is_new_text: bool) -> Ways {
+        let own = in_own(self.page, letters);
+        let in_order = if is_new_text {
+            in_order(self.page, self.line, letters)
+        } else {
+            own.clone()
         };
-        if let Some(ways) = Some(in_order()).filter(|all| self.is_good(all)) {
-            return Some(Way::InOperators(ways));
+        let mut ways = Ways {
+            all: Vec::new(),
+            clear: 0,
+        };
+        let is_clear = self.is_clear(&in_order);
+        if is_clear && self.fits(&in_order) {
+            ways.all.push(Way::InOperators(in_order.clone()));
+        }
+        // A shadow is painted before its letters, though it is read with them.
+        let mut letters = letters.to_vec();
+        if self.line.letters.iter().any(|one| one.is_copy) {
+            letters.sort_by_key(|one| match one.glyph {
+                Glyph::Own(letter) => letter,
+                _ => u32::MAX,
+            });
         }
         // Where the last of the line is painted, over what lies between its parts.
-        let has_shadow = self.line.letters.iter().any(|one| one.is_copy);
-        let at_last = || at_last(self.page, self.line, letters);
-        if let Some(ways) = at_last().filter(|all| !has_shadow && self.is_good(all)) {
-            return Some(Way::InOperators(ways));
+        let at_last = at_last(self.page, self.line, &letters);
+        if let Some(at_last) = at_last.filter(|all| self.fits(all) && self.is_clear(all)) {
+            ways.all.push(Way::InOperators(at_last));
         }
-        if self.can_lift(letters) {
-            return Some(Way::OnTop(letters.to_vec()));
+        if self.can_lift(&letters) {
+            ways.all.push(Way::OnTop(letters));
         }
         // It was not in its order before either.
         let was_in_order = {
             let own = self.line.letters.iter().map(|one| one.letter);
             own.is_sorted()
         };
-        let as_it_was = Some(own()).filter(|all| !was_in_order && self.is_good(all));
-        as_it_was.map(Way::InOperators)
+        if is_new_text && !was_in_order && self.fits(&own) && self.is_clear(&own) {
+            ways.all.push(Way::InOperators(own));
+        }
+        ways.clear = ways.all.len();
+        if !is_clear && self.fits(&in_order) {
+            ways.all.push(Way::InOperators(in_order));
+        }
+        ways
     }
 
     /// Where each letter would be if nothing were hidden.
@@ -109,9 +130,8 @@ impl<'a> Judge<'a> {
         in_own(self.page, letters)
     }
 
-    /// Whether nothing hides or cuts a letter that did not hide or cut one of the line before, and all
-    /// are on their layers.
-    fn is_good(&self, letters: &[Written]) -> bool {
+    /// Whether each letter keeps its looks and its layer where it is written.
+    fn fits(&self, letters: &[Written]) -> bool {
         let is_mixed = letters.iter().any(|one| one.host != one.letter.looks);
         if is_mixed && !can_mix(self.page, self.line) {
             return false;
@@ -122,29 +142,20 @@ impl<'a> Judge<'a> {
             known.or_insert_with(|| layers_of(self.page, show)).clone()
         };
         letters.iter().filter(|one| !one.stays).all(|one| {
-            let host = &self.page.shows[one.host as usize];
-            let has_layer = one.host == one.letter.stands
-                || are_same(&layers_of(one.host), &layers_of(one.letter.stands));
-            has_layer
-                && self
-                    .ink(&one.letter)
-                    .is_none_or(|ink| self.is_seen(host, ink))
+            one.host == one.letter.stands
+                || are_same(&layers_of(one.host), &layers_of(one.letter.stands))
         })
     }
 
-    fn is_seen(&self, host: &Show, ink: Rect) -> bool {
-        let is_cut = out_of(host, ink).is_some_and(|out| out > self.cut + ROOM);
-        !is_cut && !self.is_covered(host.painted, ink)
-    }
-
-    /// Whether something painted after `painted` hides a box, that hid nothing of the line before.
-    fn is_covered(&self, painted: u32, ink: Rect) -> bool {
-        let hides = |cover: Rect, ink: Rect| ink::meet(cover.grown(-ROOM), ink);
-        let mut near = self.covers.to(ink).filter(|(_, over)| *over > painted);
-        near.any(|(cover, over)| {
-            let mut before = self.before.iter();
-            let did = before.any(|(show, ink)| *over > show.painted && hides(*cover, *ink));
-            hides(*cover, ink) && !did
+    /// Whether nothing that is known hides or cuts a letter more than it did with the line before.
+    fn is_clear(&self, letters: &[Written]) -> bool {
+        letters.iter().filter(|one| !one.stays).all(|one| {
+            let host = &self.page.shows[one.host as usize];
+            self.ink(&one.letter).is_none_or(|ink| {
+                let mut later = self.covers.to(ink).filter(|(_, over)| *over > host.painted);
+                !self.hid.is_cut(ink, host.state.clip, ROOM)
+                    && !later.any(|(cover, _)| self.hid.is_covered(ink, *cover))
+            })
         })
     }
 
@@ -187,11 +198,6 @@ pub fn own_ink<'a>(page: &'a PageContent, line: &Line, fonts: &Fonts) -> Vec<(&'
     };
     let letters = line.letters.iter();
     letters.filter_map(|one| ink(one.letter)).collect()
-}
-
-/// How far a box goes out of the crop of a show.
-fn out_of(show: &Show, ink: Rect) -> Option<f64> {
-    Some(ink::beyond(ink, show.state.clip?))
 }
 
 /// The layers that a show is on, from the inner one: it is not shown when one of them is not. `None` when

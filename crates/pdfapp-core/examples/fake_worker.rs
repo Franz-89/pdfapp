@@ -157,6 +157,7 @@ fn info(path: &Path) -> DocInfo {
         signed: false,
         pdfa: false,
         tagged: false,
+        needs_adobe: false,
     }
 }
 

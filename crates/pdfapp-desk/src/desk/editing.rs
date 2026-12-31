@@ -131,6 +131,19 @@ impl Desk {
             return;
         };
         let (version, stamp) = (item.version, item.stamp);
+        if document.needs_adobe {
+            // Nothing done on its pages could be saved: the notes say so.
+            let words = self.text(&format!("error.{}", ErrorCode::UnsupportedForm), &[]);
+            if let Some(editor) = self.editor.as_mut().filter(|one| one.version() != version) {
+                editor.outdate();
+                if std::mem::take(&mut self.accepts_new) {
+                    // The one before is still here.
+                    editor.tell_failure(words);
+                }
+                self.follow_editor();
+            }
+            return;
+        }
         if let Some(editor) = &mut self.editor {
             if editor.version() != version {
                 if self.accepts_new || editor.has_nothing() {

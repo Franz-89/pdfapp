@@ -32,6 +32,7 @@ impl Service for Blank {
             signed: false,
             pdfa: false,
             tagged: false,
+            needs_adobe: false,
         })
     }
 

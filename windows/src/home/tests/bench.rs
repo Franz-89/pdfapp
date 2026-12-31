@@ -66,6 +66,7 @@ impl Service for Engine {
             signed: name.starts_with("signed"),
             pdfa: false,
             tagged: false,
+            needs_adobe: false,
         })
     }
 
