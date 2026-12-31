@@ -217,11 +217,18 @@ mod imp {
                 // The filter for small pictures mixes in one of half the size, which blurs those
                 // that are only a little larger than the sheet.
                 let across = page.width() * self.obj().scale_factor() as f32;
-                let filter = match across * 2.0 >= picture.width() as f32 {
-                    true => gsk::ScalingFilter::Linear,
-                    false => gsk::ScalingFilter::Trilinear,
-                };
-                snapshot.append_scaled_texture(picture, filter, page);
+                let is_much_larger = picture.width() as f32 > across * 2.0;
+                // Without a graphics card GTK paints a picture with a filter at a pixel for each unit of the
+                // window, and then enlarges it: on a screen at 200% it would be blurred.
+                let renderer = self.obj().native().and_then(|native| native.renderer());
+                let is_cairo = renderer.is_some_and(|one| one.is::<gsk::CairoRenderer>());
+                match is_much_larger && !is_cairo {
+                    true => {
+                        let filter = gsk::ScalingFilter::Trilinear;
+                        snapshot.append_scaled_texture(picture, filter, page);
+                    }
+                    false => snapshot.append_texture(picture, page),
+                }
             }
         }
 
