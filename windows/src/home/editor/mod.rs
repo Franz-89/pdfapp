@@ -91,6 +91,8 @@ pub struct Editing {
     typed_page: Option<String>,
     /// The messages that are in the window now.
     said: Vec<String>,
+    /// What is said under the text that is being written.
+    warned: Option<String>,
     /// What is being cut, until it is in the clipboard.
     cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
@@ -248,6 +250,13 @@ impl Home {
         self.follow_the_page();
         // The words on a page that cannot be drawn go with it, and are not of the board.
         let is_only_board = changes == Changes::EDITOR && !self.editing.has_failed.get();
+        // It says why a letter has not appeared, and cannot wait for a pause.
+        let warning = self.desk.editor().and_then(Editor::warning);
+        let is_warned = self.editing.warned.as_deref() != warning;
+        if is_warned {
+            self.editing.warned = warning.map(str::to_owned);
+        }
+        let is_only_board = is_only_board && !is_warned;
         self.editing.has_only_board_news = is_passing && is_only_board && self.tasks.is_empty();
     }
 

@@ -1885,3 +1885,24 @@ fn a_movement_on_the_sheet_changes_only_the_end_of_the_line() {
     let new = after.iter().filter(|look| !before.contains(look)).count();
     assert!(before.len() > 3 && new <= 3, "{new} new of {}", after.len());
 }
+
+/// In a long text what is around the pages waits for a pause, but not why a letter has not appeared.
+#[test]
+fn a_letter_that_cannot_be_written_is_told_at_once() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.click_page_at(300.0, 60.0);
+    window.does(Event::Typed(Typed::Letters("Mario Rossi ".repeat(1_000))));
+    let mut waits = |letters: &str| {
+        window
+            .home
+            .handle(Event::Typed(Typed::Letters(letters.to_owned())));
+        let is_only_board = App::has_only_board_news(&mut window.home);
+        App::take_tasks(&mut window.home);
+        is_only_board
+    };
+    assert!(waits("a") && waits("b"));
+    assert!(!waits("😀"), "it is told");
+    assert!(!waits("a"), "and it goes away");
+    assert!(waits("b"));
+}
