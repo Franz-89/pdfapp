@@ -110,6 +110,9 @@ impl Editor {
             return false;
         };
         let is_gone = edited.now.is_none();
+        if !self.has_room_for_edit(&edited) {
+            return false;
+        }
         self.commit(name, merge, |state| {
             if is_as_it_was {
                 state.forget_edit(id);
@@ -199,12 +202,14 @@ impl Editor {
         let pixels = (side(image.size.width), side(image.size.height));
         let image = self.keep_image(image);
         let Some(piece) = self.piece(id) else { return };
-        let now = match self.to_now(piece) {
+        // Not as it is in the middle of a drag, which is not a change yet.
+        let now = match self.to_settled(piece) {
             Some(To::Picture(change)) => Some(change),
             _ => None,
         };
         let new = piece.new_picture(now.as_ref(), image, pixels);
         let name = self.name_of_piece(piece);
+        self.replace_in_hand(id, image, pixels);
         if let Some(new) = new
             && self.change_piece(id, "app.editor.did.replace", Merge::Never, To::Picture(new))
         {

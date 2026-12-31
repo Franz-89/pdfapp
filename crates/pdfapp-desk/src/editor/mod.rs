@@ -361,6 +361,7 @@ mod adding;
 mod commands;
 mod drawing;
 mod existing;
+mod figures;
 mod frame;
 mod hand;
 mod images;
@@ -386,13 +387,14 @@ use std::sync::Arc;
 
 use pdfapp_core::{Lang, PageLayers, PageSize, PageText, Stamp};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId, PageKey,
-    PictureChange, PieceId, Pieces, Placement, Point, Rect, Size, To,
+    Content, EditList, Fonts, ImageRef, MAX_CHANGES, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId,
+    PageKey, PictureChange, PieceId, Pieces, Placement, Point, Rect, Size, To,
 };
 
 pub use acting::{Cursor, Pointer};
 pub use adding::Cut;
 pub use commands::{Command, Order};
+pub(crate) use figures::Wish;
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
 pub(crate) use keys::key_groups;
@@ -420,7 +422,8 @@ use crate::FileId;
 use crate::history::History;
 use crate::words::text;
 use acting::{Action, Early, EarlyClick};
-use hand::{Figures, Hand};
+use figures::Figures;
+use hand::{Hand, LastLooks};
 use looks::Looks;
 use sets::Sets;
 use state::State;
@@ -578,6 +581,9 @@ pub struct Editor {
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
+    last_looks: LastLooks,
+    /// Counts the waits for another key: see [`hand::Phase::Restless`].
+    waits: u64,
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
@@ -669,6 +675,8 @@ impl Editor {
             writing: None,
             hands: Vec::new(),
             figures: Figures::default(),
+            last_looks: LastLooks::default(),
+            waits: 0,
             images: Vec::new(),
             loading: 0,
             asked: 0,
@@ -1230,13 +1238,38 @@ impl Editor {
     /// Whether these can be added without going over the limits of a list. If not, it says so.
     fn has_room_for(&mut self, new: &[Object]) -> bool {
         let count = self.state.all().count() + new.len();
-        let old = self.state.all().map(|object| object.content.amount());
-        let content: usize = old.chain(new.iter().map(|o| o.content.amount())).sum();
-        let has_room = count <= MAX_OBJECTS && content <= MAX_CONTENT;
+        let content: usize = new.iter().map(|object| object.content.amount()).sum();
+        let content = content + self.amount_without(None);
+        self.is_within_limits(count <= MAX_OBJECTS && content <= MAX_CONTENT)
+    }
+
+    /// The same for a change of what was already there, in the place of the one there may be.
+    fn has_room_for_edit(&mut self, new: &sets::Edited) -> bool {
+        let piece = new.change.piece;
+        let others = self
+            .state
+            .all_edits()
+            .filter(|edited| edited.change.piece != piece);
+        let count = others.count() + 1;
+        let content = new.change.amount() + self.amount_without(Some(piece));
+        self.is_within_limits(count <= MAX_CHANGES && content <= MAX_CONTENT)
+    }
+
+    fn is_within_limits(&mut self, has_room: bool) -> bool {
         if !has_room {
             self.tell(self.text("app.editor.full", &[]));
         }
         has_room
+    }
+
+    /// What all that is added and changed takes of [`MAX_CONTENT`], but for the change of this piece.
+    fn amount_without(&self, piece: Option<PieceId>) -> usize {
+        let objects = self.state.all().map(|object| object.content.amount());
+        let edits = self.state.all_edits();
+        let edits = edits.filter(|edited| Some(edited.change.piece) != piece);
+        objects
+            .chain(edits.map(|edited| edited.change.amount()))
+            .sum()
     }
 
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they

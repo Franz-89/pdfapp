@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_page::{
-    Content, Guide, Handle, Hit, Object, ObjectId, PageHit, PageKey, PieceId, Placement, Point,
-    Quad, Rect, Shape, ShapeKind, Size, Spot, To, Turning, align, bounds_of, hit, keep_on_page,
-    move_objects, piece_handles, resize, resize_objects, resize_picture, rotate, rotate_objects,
-    scale_line,
+    Content, Guide, Handle, Hit, ImageRef, Object, ObjectId, PageHit, PageKey, PieceId, Placement,
+    Point, Quad, Rect, Shape, ShapeKind, Size, Spot, To, Turning, align, bounds_of, hit,
+    keep_on_page, move_objects, piece_handles, resize, resize_objects, resize_picture, rotate,
+    rotate_objects, scale_line,
 };
 
 use super::drawing::Drawing;
@@ -836,6 +836,31 @@ impl Editor {
     }
 
     // ----------------------------------------------------------- what was already on the page
+
+    /// The image in hand is another one from now on, also when it is let go.
+    pub(super) fn replace_in_hand(&mut self, id: PieceId, image: ImageRef, pixels: (u32, u32)) {
+        let Some(piece) = self.piece(id).cloned() else {
+            return;
+        };
+        let new = |to: &mut To| {
+            if let To::Picture(change) = to
+                && let Some(new) = piece.new_picture(Some(change), image, pixels)
+            {
+                *change = new;
+            }
+        };
+        if let Some(to) = self.hand_mut(id).and_then(|hand| hand.to.as_mut()) {
+            new(to);
+        }
+        if let Action::Piece(held) = &mut self.action
+            && held.piece == id
+        {
+            new(&mut held.start);
+            if let Some(spot) = piece.spot(Some(&held.start), None) {
+                held.spot = spot;
+            }
+        }
+    }
 
     fn start_drag_of_piece(&mut self, id: PieceId, handle: Option<Handle>, from: Point) -> Action {
         // A piece that cannot be moved is only selected.

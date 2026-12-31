@@ -5,20 +5,22 @@
 //! the piece is asked for, and the piece follows the hand as a [`Look`] of its own. When the hand stops the
 //! page is asked for with the piece in its new place, and only when that has come the look goes away, in
 //! the same frame. At every moment the piece is seen once: in the page, or as a look. Only while the page
-//! without it has not come yet it is seen in its old place too.
+//! without it has not come yet it is seen in its old place too, and one that cannot be drawn alone is seen
+//! only there: the page is not shown without it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pdfapp_core::{Bitmap, Query};
+use pdfapp_core::Bitmap;
 use pdfapp_page::{
-    Action, Draw, ImageRef, Letters, LineChange, ObjectId, PageKey, PictureChange, Piece, PieceId,
-    PieceKind, Point, Rect, Spot, To,
+    Action, Draw, Letters, LineChange, ObjectId, PageKey, PictureChange, Piece, PieceId, PieceKind,
+    Point, Rect, Spot, To,
 };
 
 use super::acting::UNBORN;
+use super::figures::{Sharp, Wish};
 use super::frame::Mark;
 use super::looks::Look;
 use super::sets::{Edited, Edits};
@@ -54,35 +56,20 @@ impl Hand {
 /// How long after the last key the page is drawn.
 const RESTLESS: Duration = Duration::from_millis(150);
 
-/// What the engine gives to draw a piece alone.
-enum Figure {
-    Waiting(Query),
-    Letters(Arc<Letters>),
-    Picture {
-        number: ImageRef,
-        picture: Arc<Picture>,
-        /// The part of the original page that it shows.
-        place: Rect,
-        /// Pixels in a point.
-        scale: f64,
-    },
-    Lost,
+/// Something to draw a piece in hand with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawn {
+    Yes,
+    /// The engine has not said yet.
+    NotYet,
+    Never,
 }
 
-/// Those of the last pieces taken.
+/// The last look made of a piece: while it is only moved it is the same.
 #[derive(Default)]
-pub(super) struct Figures {
-    of: HashMap<PieceId, (u64, Figure)>,
-    used: u64,
-    numbers: u32,
-    /// Counts the waits of [`Phase::Restless`].
-    waits: u64,
-    /// The last look made: while a piece is only moved it is the same.
-    look: RefCell<Option<LastLook>>,
-}
+pub(super) struct LastLooks(RefCell<HashMap<PieceId, LastLook>>);
 
 struct LastLook {
-    piece: PieceId,
     /// Which figure it was made with.
     figure: u64,
     /// How the piece is, without where.
@@ -90,48 +77,10 @@ struct LastLook {
     look: Arc<Look>,
 }
 
-/// The images of a document are numbered from 0, and these from the last number down.
-const FIRST_NUMBER: u32 = u32::MAX / 2;
-const MOST_FIGURES: usize = 8;
 /// The longest side of the picture of a piece, in pixels.
 const LONGEST: f64 = 2048.0;
-
-impl Figures {
-    pub fn picture(&self, image: ImageRef) -> Option<&Arc<Picture>> {
-        self.of.values().find_map(|(_, figure)| match figure {
-            Figure::Picture {
-                number, picture, ..
-            } if *number == image => Some(picture),
-            _ => None,
-        })
-    }
-
-    pub fn clear(&mut self) {
-        for (_, figure) in self.of.values() {
-            if let Figure::Waiting(query) = figure {
-                query.cancel();
-            }
-        }
-        // The numbers go on: an app keeps what it made of a picture by its number.
-        *self = Figures {
-            used: self.used,
-            numbers: self.numbers,
-            waits: self.waits,
-            ..Figures::default()
-        };
-    }
-
-    fn put(&mut self, piece: PieceId, figure: Figure) {
-        self.used += 1;
-        self.of.insert(piece, (self.used, figure));
-        if self.of.len() > MOST_FIGURES {
-            let oldest = self.of.iter().min_by_key(|(_, (used, _))| *used);
-            if let Some((&oldest, _)) = oldest {
-                self.of.remove(&oldest);
-            }
-        }
-    }
-}
+/// When more than these are in hand at once, on a page that cannot be drawn, their pictures are smaller.
+const MANY: usize = 8;
 
 /// How a piece is when nothing is changed of it.
 pub(super) fn unchanged(piece: &Piece) -> Option<To> {
@@ -162,6 +111,11 @@ impl Editor {
         if let Some(to) = hand.and_then(|hand| hand.to.clone()) {
             return Some(to);
         }
+        self.to_settled(piece)
+    }
+
+    /// How the state says that it is.
+    pub(super) fn to_settled(&self, piece: &Piece) -> Option<To> {
         let edits = self.state.edits_on(piece.id.page);
         match edits.get(&piece.id) {
             Some(edited) => Some(edited.change.to.clone()),
@@ -189,7 +143,7 @@ impl Editor {
                 to: None,
             }),
         }
-        self.ask_figure(piece);
+        self.ask_figures();
         self.plan_again();
     }
 
@@ -208,8 +162,8 @@ impl Editor {
 
     /// It was changed with a key, and may be changed again at once.
     pub(super) fn is_restless(&mut self, piece: PieceId) {
-        self.figures.waits += 1;
-        let wait = self.figures.waits;
+        self.waits += 1;
+        let wait = self.waits;
         self.take_in_hand(piece, Phase::Restless(wait));
         self.orders.push_back(Work::Rested(wait, RESTLESS));
     }
@@ -230,6 +184,8 @@ impl Editor {
             let piece = self.piece(hand.piece);
             // One that cannot be deleted cannot be taken away either: it stays under its look.
             let piece = piece.filter(|piece| piece.may(Action::Delete));
+            // Nor is one that would not be seen anywhere else.
+            let piece = piece.filter(|_| self.is_drawn_alone(hand.piece) != Drawn::Never);
             let gone = piece.and_then(|piece| {
                 let change = pdfapp_page::Change::new(piece, To::Gone);
                 Edited::new(piece, change, None)
@@ -246,10 +202,26 @@ impl Editor {
         hands.any(|hand| hand.piece.page == page && hand.is_held())
     }
 
-    /// At the press nothing is seen to happen: the page stays as it is until the first movement.
+    /// At the press nothing is seen to happen: the page stays as it is until the first movement. And it
+    /// stays until there is something to draw with what it would be without.
     pub(super) fn must_stay_as_seen(&self, page: u32) -> bool {
-        let mut hands = self.hands.iter();
-        hands.any(|hand| hand.piece.page.0 == page && hand.phase == Phase::Pressed)
+        let mut hands = self.hands.iter().filter(|hand| hand.piece.page.0 == page);
+        hands.any(|hand| match hand.phase {
+            Phase::Pressed => true,
+            Phase::Settling => false,
+            Phase::Moving | Phase::Restless(_) => self.is_drawn_alone(hand.piece) == Drawn::NotYet,
+        })
+    }
+
+    fn is_drawn_alone(&self, piece: PieceId) -> Drawn {
+        let now = self.piece(piece).and_then(|piece| self.to_now(piece));
+        if now == Some(To::Gone) || self.look_in_hand(piece).is_some() {
+            Drawn::Yes
+        } else if self.figures.is_waiting(piece) {
+            Drawn::NotYet
+        } else {
+            Drawn::Never
+        }
     }
 
     /// Those that the page shows where they are need no look any more.
@@ -257,6 +229,7 @@ impl Editor {
         let mut hands = std::mem::take(&mut self.hands);
         hands.retain(|hand| hand.is_held() || !self.is_seen_in_page(hand.piece));
         self.hands = hands;
+        self.ask_figures();
     }
 
     /// Whether the page, as it is shown now, has the piece as it is now.
@@ -293,99 +266,88 @@ impl Editor {
     fn look_in_hand(&self, id: PieceId) -> Option<(Arc<Look>, Point)> {
         let piece = self.piece(id)?;
         let (to, by) = apart(&self.to_now(piece)?);
-        let (made, figure) = match self.figures.of.get(&id) {
-            Some((made, figure)) => (*made, Some(figure)),
-            None => (0, None),
-        };
-        let mut last = self.figures.look.borrow_mut();
-        if let Some(last) = &*last
-            && (last.piece, last.figure) == (id, made)
+        let made = self.figures.version(id);
+        let mut looks = self.last_looks.0.borrow_mut();
+        if let Some(last) = looks.get(&id)
+            && last.figure == made
             && last.to == to
         {
             return Some((last.look.clone(), by));
         }
-        let draws = match (&to, figure) {
-            (To::Picture(change), _) if change.image.is_some() => change.draw(),
-            (To::Line(change), Some(Figure::Letters(letters))) => {
-                letters.draw(piece, change, fonts())
-            }
-            (_, Some(Figure::Picture { number, place, .. })) => vec![Draw::Image {
-                image: *number,
-                to_page: piece.bitmap_to_page(&to, *place)?,
+        let (letters, alone) = (self.figures.letters(id), self.figures.alone(id));
+        let letters = letters.filter(|letters| letters.has_outlines());
+        let draws = match (&to, letters, alone) {
+            (To::Picture(change), ..) if change.image.is_some() => change.draw(),
+            (To::Line(change), Some(letters), _) => letters.draw(piece, change, fonts()),
+            (_, _, Some(alone)) => vec![Draw::Image {
+                image: alone.number,
+                to_page: piece.bitmap_to_page(&to, alone.place)?,
                 opacity: 1.0,
             }],
             _ => return None,
         };
         let look = Look::new(draws, fonts());
-        *last = Some(LastLook {
-            piece: id,
+        let last = LastLook {
             figure: made,
             to,
             look: look.clone(),
-        });
+        };
+        looks.insert(id, last);
         Some((look, by))
     }
 
     // ------------------------------------------------------------------------------- the figures
 
     /// How sharp the picture of a piece is to be at this zoom.
-    fn scale_for(&self, place: Rect) -> f64 {
+    fn sharp_for(&self, place: Rect) -> Sharp {
         let size = place.size();
         let sharp = self.view.scale() * self.view.screen().pixels;
-        sharp.min(LONGEST / size.width.max(size.height))
+        let share = MANY as f64 / self.hands.len().max(MANY) as f64;
+        Sharp::new(sharp.min(LONGEST * share.sqrt() / size.width.max(size.height)))
     }
 
-    fn ask_figure(&mut self, id: PieceId) {
-        let Some(piece) = self.piece(id) else { return };
-        let is_line = piece.line().is_some();
-        let Some(place) = piece.drawn_place() else {
-            return;
-        };
-        let scale = self.scale_for(place);
-        let is_there = match self.figures.of.get(&id) {
-            Some((_, Figure::Waiting(_) | Figure::Letters(_))) => true,
-            Some((_, Figure::Picture { scale: before, .. })) => *before >= scale * 0.99,
-            Some((_, Figure::Lost)) | None => false,
-        };
-        if is_there {
-            return;
-        }
-        // Of the others that are still on their way nothing is needed any more.
-        for (_, figure) in self.figures.of.values() {
-            if let Figure::Waiting(query) = figure {
-                query.cancel();
+    /// What is still to be known to draw a piece alone.
+    fn wish_for(&self, id: PieceId) -> Option<Wish> {
+        let piece = self.piece(id)?;
+        if piece.line().is_some() {
+            if !self.figures.has_answered(id, Wish::Letters) {
+                return Some(Wish::Letters);
+            }
+            let letters = self.figures.letters(id);
+            if letters.is_some_and(|letters| letters.has_outlines()) {
+                return None;
             }
         }
-        if is_line {
-            let query = Query::new();
-            self.figures.put(id, Figure::Waiting(query.clone()));
-            self.orders.push_back(Work::Letters(id, query));
-        } else {
-            self.ask_picture_of(id);
-        }
+        Some(Wish::Picture(self.sharp_for(piece.drawn_place()?)))
     }
 
-    fn ask_picture_of(&mut self, id: PieceId) {
-        let place = self.piece(id).and_then(Piece::drawn_place);
-        let Some(place) = place else { return };
-        let scale = self.scale_for(place);
-        let query = Query::new();
-        if !matches!(self.figures.of.get(&id), Some((_, Figure::Picture { .. }))) {
-            // Until a sharper one comes the one there is does.
-            self.figures.put(id, Figure::Waiting(query.clone()));
+    /// Asks for what is needed to draw what is in hand, and gives up what is not needed any more.
+    fn ask_figures(&mut self) {
+        let hands: Vec<PieceId> = self.hands.iter().map(|hand| hand.piece).collect();
+        self.figures.keep(|piece| hands.contains(&piece));
+        let mut looks = self.last_looks.0.borrow_mut();
+        looks.retain(|piece, _| hands.contains(piece));
+        drop(looks);
+        for id in hands {
+            let Some(wish) = self.wish_for(id) else {
+                continue;
+            };
+            if let Some(query) = self.figures.ask(id, wish) {
+                self.orders.push_back(Work::Figure(id, wish, query));
+            }
         }
-        self.orders.push_back(Work::PictureOf(id, scale, query));
     }
 
     pub(crate) fn letters_found(&mut self, id: PieceId, letters: Option<Result<Letters, Lost>>) {
-        match letters {
-            Some(Ok(letters)) if letters.has_outlines() && self.is_of(id, &letters) => {
-                self.figures.put(id, Figure::Letters(Arc::new(letters)));
-            }
-            Some(_) => self.ask_picture_of(id),
-            None => self.forget_waiting(id),
+        if self
+            .figures
+            .is_answered(id, Wish::Letters, letters.is_none())
+            && let Some(Ok(letters)) = letters
+            && self.is_of(id, &letters)
+        {
+            self.figures.put_letters(id, letters);
         }
-        self.changed();
+        self.figure_has_come();
     }
 
     fn is_of(&self, id: PieceId, letters: &Letters) -> bool {
@@ -396,46 +358,25 @@ impl Editor {
     pub(crate) fn picture_found(
         &mut self,
         id: PieceId,
-        scale: f64,
+        sharp: Sharp,
         picture: Option<Result<Bitmap, Lost>>,
     ) {
         let place = self.piece(id).and_then(Piece::drawn_place);
-        match (picture, place) {
-            (Some(Ok(bitmap)), Some(place)) => {
-                self.figures.numbers = (self.figures.numbers + 1) % FIRST_NUMBER;
-                let number = ImageRef(u32::MAX - self.figures.numbers);
-                let picture = Picture::new(bitmap);
-                let figure = Figure::Picture {
-                    number,
-                    picture,
-                    place,
-                    scale,
-                };
-                self.figures.put(id, figure);
-            }
-            (Some(_), _) => {
-                if matches!(self.figures.of.get(&id), Some((_, Figure::Waiting(_)))) {
-                    self.figures.put(id, Figure::Lost);
-                }
-            }
-            (None, _) => self.forget_waiting(id),
+        let wish = Wish::Picture(sharp);
+        if self.figures.is_answered(id, wish, picture.is_none())
+            && let (Some(Ok(bitmap)), Some(place)) = (picture, place)
+        {
+            let picture = Picture::new(bitmap);
+            self.figures.put_picture(id, picture, place, sharp);
         }
-        self.changed();
+        self.figure_has_come();
     }
 
-    /// It was given up: it is asked for again when it is needed.
-    fn forget_waiting(&mut self, id: PieceId) {
-        if matches!(self.figures.of.get(&id), Some((_, Figure::Waiting(_)))) {
-            self.figures.of.remove(&id);
-        }
-        // Another piece was taken meanwhile, and then this one again.
-        if self
-            .hands
-            .iter()
-            .any(|hand| hand.piece == id && hand.is_held())
-        {
-            self.ask_figure(id);
-        }
+    /// The page can be seen without the piece now, or never will be.
+    fn figure_has_come(&mut self) {
+        self.ask_figures();
+        self.plan_again();
+        self.changed();
     }
 
     /// Where the one selected is now.

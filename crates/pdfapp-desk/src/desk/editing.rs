@@ -9,7 +9,7 @@ use super::away::cannot_be_read;
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
-use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Work, key_groups};
+use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Wish, Work, key_groups};
 use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
@@ -356,15 +356,15 @@ impl Desk {
                 move |service, input, query| service.pieces_for(input, page, query),
                 move |editor, answer| editor.pieces_found(page, answer),
             ),
-            Work::Letters(piece, query) => self.ask_of_document(
+            Work::Figure(piece, Wish::Letters, query) => self.ask_of_document(
                 query,
                 move |service, input, query| service.letters(input, piece, query),
                 move |editor, answer| editor.letters_found(piece, answer),
             ),
-            Work::PictureOf(piece, scale, query) => self.ask_of_document(
+            Work::Figure(piece, Wish::Picture(sharp), query) => self.ask_of_document(
                 query,
-                move |service, input, query| service.picture_of(input, piece, scale, query),
-                move |editor, answer| editor.picture_found(piece, scale, answer),
+                move |service, input, query| service.picture_of(input, piece, sharp.scale(), query),
+                move |editor, answer| editor.picture_found(piece, sharp, answer),
             ),
             Work::Rested(key, time) => {
                 let rested = move |desk: &mut Desk| {

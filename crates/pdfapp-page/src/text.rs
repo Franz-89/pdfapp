@@ -218,6 +218,7 @@ impl Fonts {
 }
 
 /// One character by itself, where the size of the font is 1.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Alone {
     pub glyphs: Vec<(u16, Point)>,
     pub width: f64,

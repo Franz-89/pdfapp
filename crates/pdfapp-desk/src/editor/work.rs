@@ -8,6 +8,7 @@ use std::time::Duration;
 use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Query};
 use pdfapp_page::{Change, PageKey, PieceId, Pieces, Point, Rect};
 
+use super::figures::Wish;
 use super::images::{self, Clip, Image, NotLoaded, Source};
 use super::sets::SetId;
 use super::tiles::{Key, SMALL, Sheet, Tiles};
@@ -21,10 +22,8 @@ pub(crate) enum Work {
     Text(u32, Query),
     /// The lines of text and the images that are already on a page.
     Pieces(u32, Query),
-    /// How a line of the original page is written.
-    Letters(PieceId, Query),
-    /// A piece of the original page alone, with so many pixels in a point.
-    PictureOf(PieceId, f64, Query),
+    /// What draws a piece of the original page alone.
+    Figure(PieceId, Wish, Query),
     /// Wait so long for the next key. Then [`Editor::hand_rested`].
     Rested(u64, Duration),
     /// The fields and annotations of the whole document.
@@ -333,6 +332,15 @@ impl<T> Asked<T> {
     }
 }
 
+/// Whether a layer is another one when the content of the page is changed. A link that covers only one line
+/// goes with it, and it is drawn over the page.
+pub(super) fn changes(layer: Layer) -> bool {
+    match layer {
+        Layer::Page | Layer::Above => true,
+        Layer::Multiply => false,
+    }
+}
+
 /// What the pictures of the pages may take when the person has not moved for a while, in bytes. What
 /// is in the window and just out of it stays anyway.
 const AT_REST: usize = 100 << 20;
@@ -479,6 +487,12 @@ impl Editor {
             }
         }
         self.show_what_has_come();
+        let seen = self.view.visible().map(|page| {
+            let sheet = self.sheet(PageKey(page));
+            (sheet, self.sets.shown(page))
+        });
+        let seen = seen.collect();
+        self.tiles.are_seen(seen);
     }
 
     /// The pages of which all that is different in the window has been drawn are seen as they are now.
@@ -492,10 +506,19 @@ impl Editor {
             let sheet = self.sheet(PageKey(page));
             let part = self.part_in_sight(PageKey(page), 0.0);
             let alike = self.sets.alike(page, wished);
+            let layers: Vec<Layer> = self.layers(page).filter(|layer| changes(*layer)).collect();
             let has_come = !is_seen
                 || !self.tiles.has_some(page)
-                || self.tiles.can_show(sheet, wished, &alike, part, shown);
+                || layers.iter().all(|&layer| {
+                    let tiles = &self.tiles;
+                    tiles.can_show((sheet, layer, wished), &alike, part, shown)
+                });
             if has_come {
+                if is_seen {
+                    for layer in layers {
+                        self.tiles.lend((sheet, layer, wished), &alike, part);
+                    }
+                }
                 self.sets.show_wished(page);
                 self.told_undrawn.remove(&page);
                 self.changed();
@@ -564,9 +587,10 @@ impl Editor {
 
     /// The changes with which a layer of a page is to be drawn.
     fn set_of(&self, page: u32, layer: Layer) -> SetId {
-        match layer {
-            Layer::Page => self.sets.wished(page),
-            Layer::Multiply | Layer::Above => SetId::ORIGINAL,
+        if changes(layer) {
+            self.sets.wished(page)
+        } else {
+            SetId::ORIGINAL
         }
     }
 
@@ -612,17 +636,11 @@ impl Editor {
                 for cell in sheet.cells(part) {
                     // A page without what is in hand lasts for as long as the hand moves: only what is
                     // different is worth a drawing.
-                    let square = sheet.cell(cell);
-                    if is_held
-                        && layer == Layer::Page
-                        && !self.tiles.has(&sheet, wished, cell)
-                        && self
-                            .tiles
-                            .can_show(sheet, wished, &alike, inside(square), shown)
-                    {
+                    let drawn = (sheet, layer, wished);
+                    if is_held && changes(layer) && self.tiles.has_sharp(drawn, &alike, cell) {
                         continue;
                     }
-                    let is_other = layer == Layer::Page && sheet.touches(cell, &different);
+                    let is_other = changes(layer) && sheet.touches(cell, &different);
                     let rank = if is_other { 0 } else { rank };
                     let center = sheet.cell(cell).center() * (1.0 / screen.pixels);
                     let at = Point::new(place.left, place.top) + center;
@@ -667,6 +685,7 @@ impl Editor {
         self.known.texts.try_again();
         self.known.pieces.try_again();
         self.known.above.try_again();
+        self.figures.try_again();
         self.plan_again();
     }
 
@@ -792,9 +811,4 @@ impl Editor {
         let images = self.images.iter();
         self.tiles.bytes() + images.map(|one| one.shown.bitmap.rgba.len()).sum::<usize>()
     }
-}
-
-/// A little smaller, to touch only one tile.
-fn inside(square: Rect) -> Rect {
-    square.grown(-0.25)
 }
