@@ -11,7 +11,8 @@ use pdfium_render::prelude::{PdfDocument, Pdfium, PdfiumError, PdfiumInternalErr
 use qpdf::{QPdf, QPdfError, QPdfErrorCode};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::paths;
+use crate::damage::{Report, WRONG_COUNT};
+use crate::{document, page_tree, paths, rebuilt};
 
 /// Opens a file for reading, for what is not a PDF.
 pub fn file(input: &InputFile) -> Result<File, PdfError> {
@@ -44,29 +45,83 @@ pub fn file(input: &InputFile) -> Result<File, PdfError> {
 ///
 /// [`RunCx::open`]: crate::RunCx::open
 pub fn pdf(input: &InputFile) -> Result<QPdf, PdfError> {
-    pdf_and_bytes(input).map(|(pdf, _)| pdf)
+    whole(input).map(|opened| opened.pdf)
 }
 
-/// Like [`pdf`], with the bytes when they were read here because qpdf could not. Whoever has
-/// something else to look for in the file uses them: read again, it may not be the same.
-pub(crate) fn pdf_and_bytes(input: &InputFile) -> Result<(QPdf, Option<Vec<u8>>), PdfError> {
-    let (pdf, bytes) = read(input)?;
-    match pdf.get_num_pages() {
-        Ok(0) => Err(PdfError::new(ErrorCode::EmptyPdf, "no pages")),
-        Ok(_) => Ok((pdf, bytes)),
-        Err(error) => Err(qpdf_error(&error)),
+/// A PDF with all its pages, each a different object.
+pub(crate) struct Opened {
+    pub pdf: QPdf,
+    /// Something is, or may be, missing.
+    pub damaged: bool,
+    /// Other programs may count or number the pages of the file differently.
+    pub reordered: bool,
+}
+
+/// Like [`pdf`], with what was found on the way.
+pub(crate) fn whole(input: &InputFile) -> Result<Opened, PdfError> {
+    // The bytes are here only if qpdf could not read the file. They are also what to look at again:
+    // the file may change.
+    let (opened, bytes) = match read(input) {
+        Ok((pdf, bytes)) => (Ok(pdf), bytes),
+        Err(error) => (Err(error), None),
+    };
+    let mut report = is_suspect(&opened).then(|| Report::of(input, bytes.as_deref()));
+    let left_out = report.as_ref().and_then(|report| report.left_out);
+    let pdf = match left_out {
+        Some(place) => {
+            drop(opened);
+            match &bytes {
+                Some(bytes) => rebuilt::with_its_tree(input, bytes, place)?,
+                None => rebuilt::with_its_tree(input, &self::bytes(input)?, place)?,
+            }
+        }
+        None => opened?,
+    };
+    let tree = page_tree::settle(&pdf)?;
+    let pages = document::page_count(&pdf)?;
+    match tree.pages {
+        // Better no result than one without a page, which nobody would notice.
+        Some(listed) if listed != pages => {
+            let detail = format!("{listed} pages are listed and {pages} can be read");
+            return Err(PdfError::new(ErrorCode::DamagedPdf, detail));
+        }
+        _ if pages == 0 => return Err(PdfError::new(ErrorCode::EmptyPdf, "no pages")),
+        _ => {}
+    }
+    // Some problems are found only while reading the pages.
+    let mut is_serious = || {
+        let report = report.get_or_insert_with(|| Report::of(input, bytes.as_deref()));
+        report.is_serious()
+    };
+    Ok(Opened {
+        // What qpdf says stops at the first node that is listed twice.
+        damaged: tree.missing || (pdf.more_warnings() && is_serious()),
+        reordered: tree.missing || tree.changed,
+        pdf,
+    })
+}
+
+/// Whether qpdf may have read the pages while it opened the file, and left some out.
+fn is_suspect(opened: &Result<QPdf, PdfError>) -> bool {
+    match opened {
+        Ok(pdf) => pdf.more_warnings(),
+        Err(error) => error.code == ErrorCode::DamagedPdf,
     }
 }
 
-/// Like [`pdf`], but does not check that there are pages. For repairing.
-pub fn damaged_pdf(input: &InputFile) -> Result<QPdf, PdfError> {
-    read(input).map(|(pdf, _)| pdf)
+/// How many pages every program finds in a file, `None` when they may not agree, and whether it is
+/// protected.
+pub(crate) fn listed_pages(input: &InputFile) -> Result<(Option<u32>, bool), PdfError> {
+    let (pdf, _) = read(input)?;
+    let tree = page_tree::settle(&pdf)?;
+    let pages = tree.pages.filter(|_| !tree.changed && !tree.missing);
+    Ok((pages, pdf.is_encrypted()))
 }
 
 fn read(input: &InputFile) -> Result<(QPdf, Option<Vec<u8>>), PdfError> {
     let by_bytes = || {
         let bytes = bytes(input)?;
-        Ok((from_memory(input, &bytes)?, Some(bytes)))
+        Ok((parse(input, &bytes)?, Some(bytes)))
     };
     if !has_pdf_header(file(input)?)? {
         return Err(PdfError::new(ErrorCode::NotAPdf, "no %PDF- header"));
@@ -97,8 +152,23 @@ pub(crate) fn bytes(input: &InputFile) -> Result<Vec<u8>, PdfError> {
     std::fs::read(&input.path).map_err(|error| PdfError::reading(&error))
 }
 
-/// Like [`damaged_pdf`], for the bytes of the file, possibly changed to make it readable.
+/// Like [`pdf`], for the bytes of the file, possibly changed to make it readable. For repairing: it
+/// does not check that there are pages, and what cannot be read is left out.
 pub fn from_memory(input: &InputFile, bytes: &[u8]) -> Result<QPdf, PdfError> {
+    let opened = parse(input, bytes);
+    let left_out = is_suspect(&opened).then(|| Report::of(input, Some(bytes)).left_out);
+    if let Some(place) = left_out.flatten()
+        && let Ok(pdf) = rebuilt::with_its_tree(input, bytes, place)
+        && page_tree::settle(&pdf).is_ok()
+    {
+        return Ok(pdf);
+    }
+    let pdf = opened?;
+    page_tree::settle(&pdf)?;
+    Ok(pdf)
+}
+
+pub(crate) fn parse(input: &InputFile, bytes: &[u8]) -> Result<QPdf, PdfError> {
     with_password(input, wrong_for_qpdf, |password| match password {
         Some(password) => QPdf::read_from_memory_encrypted(bytes, password),
         None => QPdf::read_from_memory(bytes),
@@ -305,6 +375,9 @@ pub fn qpdf_error(error: &QPdfError) -> PdfError {
         // The reason is only in the text, which comes from the C library in English.
         QPdfErrorCode::SystemError if error.to_string().contains("Too many open files") => {
             ErrorCode::TooManyOpenFiles
+        }
+        QPdfErrorCode::SystemError if error.to_string().contains(WRONG_COUNT) => {
+            ErrorCode::DamagedPdf
         }
         QPdfErrorCode::SystemError => ErrorCode::FileNotReadable,
         _ => ErrorCode::Internal,

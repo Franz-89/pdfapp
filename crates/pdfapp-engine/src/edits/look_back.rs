@@ -89,7 +89,7 @@ pub fn check(
         password: original.password.clone(),
     };
     // What PDFium cannot open, it could not open before either.
-    let document = match render::load(&result) {
+    let document = match render::load(&result, None) {
         Err(error) if error.code != ErrorCode::RendererUnavailable => return Ok(0),
         document => document?,
     };

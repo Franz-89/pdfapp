@@ -88,6 +88,8 @@ them all, and so does a merge into the main branches.
      `.at_input(0)` to those you find later;
    - `cx.options().text("angle")` reads an option, already checked and with its default;
    - `save::save(&pdf, &cx.temp_out("pdf"))` writes a result and keeps its protection;
+   - `Produced::pages` says how many pages a result must have: they are counted in the file at the end,
+     and the tool fails if one is missing;
    - `cx.notice(...)` tells the person something, `cx.progress(done, total)` how far it is;
    - a tool that draws pages sets `draws_pages` in the catalogue and reports its progress before
      the first page and after each one: a page that never ends is then given up;

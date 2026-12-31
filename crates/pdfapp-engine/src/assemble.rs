@@ -276,6 +276,11 @@ pub fn assemble<'a>(
     if not_calculated > 0 {
         notices.push(Notice::CalculationsRemoved(not_calculated as u32));
     }
+    let written = document::page_count(&target)?;
+    if written as usize != pages.len() {
+        let detail = format!("{written} pages instead of {}", pages.len());
+        return Err(PdfError::new(ErrorCode::Internal, detail));
+    }
     Ok(Assembled {
         notices,
         lost_links: wirings.iter().map(|wiring| wiring.lost).sum(),

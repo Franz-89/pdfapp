@@ -23,6 +23,7 @@ impl Tool for Edit {
         edits::check_characters(list, &fonts)?;
 
         let pdf = cx.open(0)?;
+        let pages = document::page_count(&pdf)?;
         assemble::check_real_pages(&pdf)?;
         let traits = document::traits(&pdf);
         let mut files = BTreeMap::new();
@@ -72,6 +73,7 @@ impl Tool for Edit {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(pages),
         }])
     }
 }

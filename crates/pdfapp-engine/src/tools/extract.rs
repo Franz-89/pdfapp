@@ -61,6 +61,7 @@ pub(super) fn write_parts(
             temp,
             suffix,
             ext: "pdf",
+            pages: Some(pages.len() as u32),
         });
         cx.progress(done, total);
     }

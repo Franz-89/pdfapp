@@ -13,6 +13,11 @@ pub fn pages(pdf: &QPdf) -> Result<Vec<QPdfDictionary>, PdfError> {
     pdf.get_pages().map_err(|error| qpdf_error(&error))
 }
 
+/// How many pages there are.
+pub fn page_count(pdf: &QPdf) -> Result<u32, PdfError> {
+    pdf.get_num_pages().map_err(|error| qpdf_error(&error))
+}
+
 /// The value as a dictionary, or `None` when it is something else.
 pub fn dict(object: QPdfObject) -> Option<QPdfDictionary> {
     (object.get_type() == QPdfObjectType::Dictionary).then(|| object.into())

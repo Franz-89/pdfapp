@@ -3,7 +3,7 @@
 use pdfapp_core::{DocInfo, InputFile, PageBoxes, PdfError};
 
 use crate::document::{self, Traits};
-use crate::{damage, edits, images, open};
+use crate::{edits, images, open};
 
 /// An image, by its name, is a document with one page of its shape.
 pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
@@ -18,20 +18,21 @@ pub fn inspect(input: &InputFile) -> Result<DocInfo, PdfError> {
             tagged: false,
         });
     }
-    let (pdf, bytes) = open::pdf_and_bytes(input)?;
+    let opened = open::whole(input)?;
+    let pdf = &opened.pdf;
     let Traits {
         signed,
         pdfa,
         tagged,
-    } = document::traits(&pdf);
+    } = document::traits(pdf);
     Ok(DocInfo {
-        pages: document::pages(&pdf)?
+        pages: document::pages(pdf)?
             .iter()
             .map(document::displayed_size)
             .collect(),
         encrypted: pdf.is_encrypted(),
-        restricted: document::is_restricted(&pdf),
-        damaged: damage::is_damaged(input, bytes.as_deref(), &pdf),
+        restricted: document::is_restricted(pdf),
+        damaged: opened.damaged,
         signed,
         pdfa,
         tagged,

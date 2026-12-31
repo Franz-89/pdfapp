@@ -24,8 +24,8 @@ use pdfapp_core::{
 use pdfium_render::prelude::*;
 
 use crate::cells::{CELL, Cell, CellKey, Cells};
-use crate::render::{library, to_memory};
-use crate::{document, images, open, text};
+use crate::render::{Listed, library, to_memory};
+use crate::{images, open, text};
 
 // Values of PDFium's headers.
 const ANNOT: c_int = 0x01;
@@ -384,7 +384,8 @@ fn copy(cell: &Cell, key: CellKey, area: Area, end: (u32, u32), rgba: &mut [u8])
 impl Sheets {
     fn load(input: &InputFile, stamp: Option<Stamp>, serial: u64) -> Result<Self, PdfError> {
         let library = library()?;
-        let (document, source) = open_document(library, input)?;
+        let listed = Listed::read(input);
+        let (document, source) = open_document(library, input, listed.copy)?;
         // SAFETY: all fields are numbers, pointers and optional functions, for which zero is
         // "none". Nothing is interactive here.
         let mut form_info: Box<FPDF_FORMFILLINFO> = Box::new(unsafe { std::mem::zeroed() });
@@ -409,7 +410,7 @@ impl Sheets {
             form,
             loaded: Vec::new(),
             facts: HashMap::new(),
-            units: user_units(input),
+            units: listed.units,
             _form_info: form_info,
             _source: source,
         })
@@ -825,27 +826,16 @@ fn split(black: [u8; 4], white: [u8; 4]) -> ([u8; 4], [u8; 4]) {
     )
 }
 
-/// How many points one unit of each page is. Read with qpdf, once for each document. None when qpdf
-/// cannot read it: points then.
-pub(crate) fn user_units(input: &InputFile) -> Vec<f64> {
-    if images::is_image(input) {
-        return Vec::new();
-    }
-    open::pdf(input)
-        .and_then(|pdf| document::pages(&pdf))
-        .map(|pages| pages.iter().map(document::user_unit).collect())
-        .unwrap_or_default()
-}
-
 pub(crate) fn refused(detail: impl Into<String>) -> PdfError {
     PdfError::new(ErrorCode::RenderFailed, detail)
 }
 
-/// Opens a document as for whole pages: from the file, or, for an image and for protections that
-/// PDFium refuses, from a copy in memory.
+/// Opens a document as for whole pages: from the file, or from a copy in memory: the one of
+/// [`Listed`], and for an image and for protections that PDFium refuses.
 fn open_document(
     library: &'static Pdfium,
     input: &InputFile,
+    copy: Option<Vec<u8>>,
 ) -> Result<(FPDF_DOCUMENT, Source), PdfError> {
     // PDFium keeps the reason of a failure in a global variable.
     static LOADING: Mutex<()> = Mutex::new(());
@@ -857,6 +847,9 @@ fn open_document(
         let document = unsafe { bindings.FPDF_LoadMemDocument64(&bytes, password) };
         (!document.is_null()).then(|| (document, Box::new(bytes) as Source))
     };
+    if let Some(opened) = copy.and_then(|copy| from_memory(copy, None)) {
+        return Ok(opened);
+    }
     if images::is_image(input) {
         let bytes =
             to_memory(&images::as_document(input)?).map_err(|error| open::qpdf_error(&error))?;

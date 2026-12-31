@@ -6,11 +6,11 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use pdfapp_core::protocol::{ProducedFile, RunRequest};
-use pdfapp_core::{InputFile, Notice, Options, PdfError, Suffix};
+use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PdfError, Suffix};
 use qpdf::QPdf;
 
 use crate::document::{self, Traits};
-use crate::{damage, open, tools};
+use crate::{open, tools};
 
 /// One of the tools of the catalogue.
 pub trait Tool: Sync {
@@ -26,6 +26,8 @@ pub struct Produced {
     pub suffix: Suffix,
     /// Without the dot.
     pub ext: &'static str,
+    /// How many pages a PDF must have after what was asked: [`run`] counts them in the file.
+    pub pages: Option<u32>,
 }
 
 /// What a tool has to work with.
@@ -81,12 +83,11 @@ impl<'a> RunCx<'a> {
     /// An error says which input it is about.
     pub fn open(&self, index: usize) -> Result<QPdf, PdfError> {
         let input = &self.request.inputs[index];
-        let opened = open::pdf_and_bytes(input).map_err(|error| error.at_input(index));
-        let (pdf, bytes) = opened?;
-        if damage::is_damaged(input, bytes.as_deref(), &pdf) {
+        let opened = open::whole(input).map_err(|error| error.at_input(index))?;
+        if opened.damaged {
             self.notice(Notice::OriginalDamaged);
         }
-        Ok(pdf)
+        Ok(opened.pdf)
     }
 
     /// Opens an input that is not a PDF, for reading. For an error found later in its content,
@@ -155,16 +156,58 @@ pub fn run(
         outputs: 0,
     };
     let files = tools::get(request.tool).run(&mut cx)?;
+    let mut protected = 0;
+    for file in &files {
+        if protected < MOST_PROTECTED {
+            protected += u32::from(check_pages(request, file)?);
+        }
+    }
     Ok(Outcome {
         files,
         notices: cx.notices.into_inner(),
     })
 }
 
+/// Checking a password is slow on purpose: of a protected document divided in more parts than these,
+/// the others are not read back.
+const MOST_PROTECTED: u32 = 10;
+
+/// Fails for a result that has not the pages it should have: nobody would look for a missing one.
+/// Tells whether it is protected.
+fn check_pages(request: &RunRequest, file: &Produced) -> Result<bool, PdfError> {
+    let Some(expected) = file.pages else {
+        return Ok(false);
+    };
+    let result = InputFile::new(&file.temp);
+    // The new password, or the one of an original, which a result can keep.
+    let old = request.inputs.iter().map(|input| &input.password);
+    let mut passwords = request
+        .options
+        .password("new-password")
+        .into_iter()
+        .chain(old.flatten())
+        .map(|password| result.clone().with_password(password.reveal()));
+    let first = passwords.next().unwrap_or_else(|| result.clone());
+    let mut found = open::listed_pages(&first);
+    for other in passwords {
+        let is_wrong = |error: &PdfError| error.code == ErrorCode::WrongPassword;
+        if !found.as_ref().is_err_and(is_wrong) {
+            break;
+        }
+        found = open::listed_pages(&other);
+    }
+    let (found, protected) = found?;
+    if found == Some(expected) {
+        return Ok(protected);
+    }
+    let detail = format!("the result has {found:?} pages, not {expected}");
+    Err(PdfError::new(ErrorCode::Internal, detail))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfapp_core::{ErrorCode, ToolId};
+    use pdfapp_core::ToolId;
 
     #[test]
     fn an_error_says_which_input_it_is_about() {
@@ -201,5 +244,57 @@ mod tests {
             (ErrorCode::FileNotFound, Some(2))
         );
         assert_eq!(error.at_input(0).input, Some(2), "the first answer stays");
+    }
+
+    #[test]
+    fn a_result_without_one_of_its_pages_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let temp = folder.path().join("0.pdf");
+        let secret = pdfapp_testkit::encrypt(
+            &pdfapp_testkit::numbered(3),
+            "user",
+            "owner",
+            pdfapp_testkit::Permissions::All,
+        );
+        let request = |password: Option<&str>| {
+            let input = InputFile::new(folder.path().join("a.pdf"));
+            RunRequest {
+                tool: ToolId::Rotate,
+                inputs: vec![match password {
+                    Some(password) => input.with_password(password),
+                    None => input,
+                }],
+                options: Options::new(),
+                pages: None,
+                temp_dir: folder.path().to_owned(),
+                temp_prefix: String::new(),
+            }
+        };
+        let checked = |bytes: &[u8], pages, password| {
+            std::fs::write(&temp, bytes).unwrap();
+            let file = Produced {
+                temp: temp.clone(),
+                suffix: Suffix::Tool,
+                ext: "pdf",
+                pages,
+            };
+            check_pages(&request(password), &file).map_err(|error| error.code)
+        };
+        let three = pdfapp_testkit::numbered(3);
+        assert_eq!(checked(&three, Some(3), None), Ok(false));
+        assert_eq!(checked(&three, Some(4), None), Err(ErrorCode::Internal));
+        assert_eq!(checked(&three, Some(2), None), Err(ErrorCode::Internal));
+        assert_eq!(checked(b"a picture", None, None), Ok(false));
+        assert_eq!(checked(&secret, Some(3), Some("user")), Ok(true));
+        assert_eq!(
+            checked(&secret, Some(4), Some("user")),
+            Err(ErrorCode::Internal)
+        );
+        // Other programs would show two pages.
+        let text = String::from_utf8_lossy(&three).replace("/Count 3", "/Count 2");
+        assert_eq!(
+            checked(text.as_bytes(), Some(3), None),
+            Err(ErrorCode::Internal)
+        );
     }
 }

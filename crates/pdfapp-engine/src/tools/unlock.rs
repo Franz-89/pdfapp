@@ -11,6 +11,7 @@ impl Tool for Unlock {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
         // Only the password that was given is used: nothing tries to find one.
         let pdf = cx.open(0)?;
+        let pages = document::page_count(&pdf)?;
         if !pdf.is_encrypted() {
             return Err(PdfError::new(ErrorCode::NotProtected, "not encrypted"));
         }
@@ -31,6 +32,7 @@ impl Tool for Unlock {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(pages),
         }])
     }
 }

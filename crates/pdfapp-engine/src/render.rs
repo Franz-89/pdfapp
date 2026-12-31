@@ -1,6 +1,5 @@
 //! Drawing pages with PDFium.
 
-use std::cell::OnceCell;
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -13,9 +12,9 @@ use pdfium_render::prelude::{
 };
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
-use crate::images;
 use crate::open::{self, qpdf_error};
-use crate::sheet::{self, Views};
+use crate::sheet::Views;
+use crate::{document, images};
 
 /// Images larger than this are refused: 16384 x 16384 already takes 1 GB.
 pub(crate) const MAX_SIDE: u32 = pdfapp_core::area::MAX_AREA_SIDE;
@@ -36,8 +35,8 @@ struct OpenDocument {
     /// To notice that the file has changed.
     stamp: Option<Stamp>,
     document: PdfDocument<'static>,
-    /// How many points one unit of each page is, which PDFium does not tell. Read when needed.
-    units: OnceCell<Vec<f64>>,
+    /// How many points one unit of each page is, which PDFium does not tell.
+    units: Vec<f64>,
 }
 
 impl Renderer {
@@ -98,8 +97,7 @@ impl Renderer {
     fn unit(&mut self, input: &InputFile, page: u32) -> Result<f64, PdfError> {
         self.document(input)?;
         let open = self.open.as_ref().expect("just opened");
-        let units = open.units.get_or_init(|| sheet::user_units(input));
-        Ok(units.get(page as usize).copied().unwrap_or(1.0))
+        Ok(open.units.get(page as usize).copied().unwrap_or(1.0))
     }
 
     /// `scale` gives the pixels for each point from the size of the page, which has `unit` points for
@@ -244,11 +242,12 @@ impl Renderer {
         if !self.open.as_ref().is_some_and(same) {
             // Closed first, so that there are never two in memory.
             self.open = None;
+            let listed = Listed::read(input);
             self.open = Some(OpenDocument {
-                document: load(input)?,
+                document: load(input, listed.copy)?,
                 input: input.clone(),
                 stamp,
-                units: OnceCell::new(),
+                units: listed.units,
             });
         }
         Ok(&self.open.as_ref().expect("just opened").document)
@@ -277,12 +276,51 @@ fn in_memory(pdf: &QPdf) -> Result<PdfDocument<'static>, PdfError> {
         .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")))
 }
 
-/// Opens a document for drawing. PDFium refuses some protections that are valid, such as one
-/// that encrypts the pictures but not the texts, and says that the password is wrong, or
-/// needed. qpdf then decides: when it opens the document, PDFium gets it without protection,
-/// in memory.
-pub(crate) fn load(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
+/// What qpdf knows of the pages of a document that PDFium draws. Nothing for an image, or when qpdf
+/// cannot read it: PDFium does by itself then.
+#[derive(Default)]
+pub(crate) struct Listed {
+    /// How many points one unit of each page is.
+    pub units: Vec<f64>,
+    /// The document without protection and with its pages in order, for PDFium to read in place of
+    /// a file whose pages it would count or number differently: the page that a person sees must
+    /// be the one that a tool changes.
+    pub copy: Option<Vec<u8>>,
+}
+
+impl Listed {
+    pub fn read(input: &InputFile) -> Listed {
+        if images::is_image(input) {
+            return Listed::default();
+        }
+        let Ok(opened) = open::whole(input) else {
+            return Listed::default();
+        };
+        let Ok(pages) = document::pages(&opened.pdf) else {
+            return Listed::default();
+        };
+        Listed {
+            units: pages.iter().map(document::user_unit).collect(),
+            copy: opened
+                .reordered
+                .then(|| to_memory(&opened.pdf).ok())
+                .flatten(),
+        }
+    }
+}
+
+/// Opens a document for drawing, or its `copy`: see [`Listed`]. PDFium refuses some protections that
+/// are valid, such as one that encrypts the pictures but not the texts, and says that the password
+/// is wrong, or needed. qpdf then decides: when it opens the document, PDFium gets it without
+/// protection, in memory.
+pub(crate) fn load(
+    input: &InputFile,
+    copy: Option<Vec<u8>>,
+) -> Result<PdfDocument<'static>, PdfError> {
     let library = library()?;
+    if let Some(document) = copy.and_then(|copy| library.load_pdf_from_byte_vec(copy, None).ok()) {
+        return Ok(document);
+    }
     if images::is_image(input) {
         return load_image(input);
     }
