@@ -358,9 +358,15 @@ impl Shell {
         for (at, value) in known {
             bytes[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
         }
-        // Not all the same, or it would be read sooner than a photo.
-        for (index, byte) in bytes[40..].iter_mut().enumerate() {
-            *byte = ((index * 7) ^ (index >> 9)) as u8;
+        // As a photo: it changes slowly, and every point of it is a little different. A pattern would be
+        // read sooner.
+        let mut chance = 1_u32;
+        for (y, line) in bytes[40..].chunks_exact_mut(row).enumerate() {
+            for (x, pixel) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                chance = chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (chance >> 29) as u8;
+                *pixel = [x / 40, y / 30, (x + y) / 60].map(|slow| slow as u8 ^ noise);
+            }
         }
         let before = self.things();
         let start = Instant::now();
