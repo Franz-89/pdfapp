@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
+use std::iter::Peekable;
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{Blend, Color, FontId, Matrix, Point};
@@ -18,8 +19,9 @@ pub struct ShowChange {
     /// Not shown any more where they are.
     pub gone: BTreeSet<u32>,
     pub colors: HashMap<u32, Color>,
-    /// Shown after those that stay.
-    pub added: Vec<Added>,
+    /// Each shown before the letters of the show from this number on, which can be of another line: so
+    /// all of them are read in their order.
+    pub added: Vec<(u32, Added)>,
 }
 
 pub fn write(
@@ -38,11 +40,20 @@ pub fn write(
     if operator == b"\"" || operator == b"'" {
         pen.set(&[], "T*");
     }
-    pen.stay(&Operands::read(stream.operands(operation)), change, out);
-    for one in &change.added {
+    let mut added: Vec<&(u32, Added)> = change.added.iter().collect();
+    added.sort_by_key(|(before, _)| *before);
+    let mut added = added.into_iter().peekable();
+    pen.stay(
+        &Operands::read(stream.operands(operation)),
+        change,
+        &mut added,
+        out,
+    )?;
+    for (_, one) in added {
         pen.add(one, out)?;
     }
-    pen.go_back(out)?;
+    pen.go_back(show.advance, out)?;
+    pen.show_waiting();
     out.splice(show.at.run, operation.range(), pen.text);
     Ok(())
 }
@@ -281,12 +292,19 @@ impl<'a> Pen<'a> {
         }
     }
 
-    /// The letters that stay where they are, and the distances that the others took.
-    fn stay(&mut self, operands: &Operands, change: &ShowChange, out: &mut Out) {
+    /// The letters that stay where they are, and the distances that the others took, with those of
+    /// `added` that come before one of them.
+    fn stay<'b>(
+        &mut self,
+        operands: &Operands,
+        change: &ShowChange,
+        added: &mut Peekable<impl Iterator<Item = &'b (u32, Added)>>,
+        out: &mut Out,
+    ) -> Result<(), PdfError> {
         let elements = match operands.get(0) {
             Some(Operand::Array(elements)) => elements,
             Some(text) => std::slice::from_ref(text),
-            None => return,
+            None => return Ok(()),
         };
         let places: HashMap<(u32, u32), u32> = self
             .show
@@ -314,6 +332,20 @@ impl<'a> Pen<'a> {
                     let advance = self.page.letters[*gone as usize].advance;
                     self.back -= advance / self.one();
                 } else {
+                    if let Some(&letter) = letter {
+                        let along = self.page.letters[letter as usize].along;
+                        let mut is_away = false;
+                        while let Some((_, one)) = added.next_if(|(before, _)| *before <= letter) {
+                            if !is_away {
+                                self.along = along;
+                            }
+                            is_away = true;
+                            self.add(one, out)?;
+                        }
+                        if is_away {
+                            self.go_back(along, out)?;
+                        }
+                    }
                     let color = letter.and_then(|letter| change.colors.get(letter));
                     self.paint(color.copied(), out);
                     self.codes(&text[offset..offset + length]);
@@ -321,8 +353,9 @@ impl<'a> Pen<'a> {
                 offset += length;
             }
         }
-        self.show_waiting();
+        // What is added goes in the same operator if it can: programs read that as one text.
         self.along = self.show.advance;
+        Ok(())
     }
 
     /// Shows a letter in a new place, and leaves the state as that needs it.
@@ -450,8 +483,8 @@ impl<'a> Pen<'a> {
         }
     }
 
-    /// Leaves everything as the show left it.
-    fn go_back(&mut self, out: &mut Out) -> Result<(), PdfError> {
+    /// Leaves everything as the show had it at some distance from its start.
+    fn go_back(&mut self, along: f64, out: &mut Out) -> Result<(), PdfError> {
         self.wear(self.host, out)?;
         let state = &self.show.state;
         self.paint(None, out);
@@ -467,16 +500,16 @@ impl<'a> Pen<'a> {
             // the other way.
             let start = Point::new(state.text.e, state.text.f);
             let start = place::reverse(state.line).apply(start);
-            let (along, across) = if self.font.is_vertical {
+            let (start, across) = if self.font.is_vertical {
                 (-start.y, start.x)
             } else {
                 (start.x, start.y)
             };
             self.go_across(across, out);
-            self.along = -along;
+            self.along = -start;
+            self.is_placed = false;
         }
-        self.reach(self.show.advance);
-        self.show_waiting();
+        self.reach(along);
         Ok(())
     }
 

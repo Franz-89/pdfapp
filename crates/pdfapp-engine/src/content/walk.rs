@@ -8,6 +8,7 @@ use pdfapp_page::{Matrix, Point, Rect};
 use qpdf::QPdfDictionary;
 
 use super::budget::Budget;
+use super::font::on_one_line;
 use super::operands::{Operand, Operands};
 use super::operations::Stream;
 use super::resources::{Drawing, Form, Picture, Resources, Space, matrix};
@@ -329,7 +330,7 @@ impl Walk<'_> {
                 let is_text = |entry: &&[Operand]| matches!(&entry[0], Operand::Name(name) if **name == *b"ActualText");
                 if let Some([_, Operand::Text(said)]) = entries.chunks(2).find(is_text) {
                     enough(self.budget.keep(said.len()))?;
-                    text = Some(text_string(said).into());
+                    text = Some(on_one_line(&text_string(said)).into());
                 }
             }
             Some(Operand::Name(name)) if operands.all().len() > 1 => {
