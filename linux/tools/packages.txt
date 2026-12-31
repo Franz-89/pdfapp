@@ -27,6 +27,8 @@ mesa-dri-drivers
 xorg-x11-server-Xvfb
 xdotool
 ImageMagick
+# Another program that draws PDFs, to compare with.
+poppler-utils
 # An input method, for a language that is not written letter by letter.
 ibus
 ibus-anthy
