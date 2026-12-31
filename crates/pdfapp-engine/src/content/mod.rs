@@ -23,7 +23,7 @@ mod operations;
 mod picture_tests;
 pub mod pictures;
 pub mod pieces;
-mod reading;
+pub mod reading;
 pub(crate) mod resources;
 pub mod shape;
 mod state;
@@ -419,23 +419,22 @@ impl PageContent {
         &self.fonts[show.state.font.unwrap_or(0) as usize]
     }
 
-    /// The boxes of what is painted after one of [`PageContent::painted`] and hides what is under it:
-    /// shapes and images.
-    pub fn covers(&self, painted: u32) -> Vec<Rect> {
-        let fills = self.fills.iter().filter(|fill| fill.over > painted);
+    /// The boxes of what hides what is under it: shapes and images. Each with how many of
+    /// [`PageContent::painted`] are under it.
+    pub fn covers(&self) -> Vec<(Rect, u32)> {
+        let fills = self.fills.iter().map(|fill| (fill.around, fill.over));
         let images = self.images.iter().filter(|image| {
             let state = &image.state;
             let is_plain = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
-            image.painted > painted && is_plain && !image.is_hidden && !image.is_stencil
+            is_plain && !image.is_hidden && !image.is_stencil
         });
         let images = images.filter_map(|image| {
             let whole = image.around()?;
-            image
-                .state
-                .clip
-                .map_or(Some(whole), |clip| shared(whole, clip))
+            let clip = image.state.clip;
+            let seen = clip.map_or(Some(whole), |clip| shared(whole, clip))?;
+            Some((seen, image.painted))
         });
-        fills.map(|fill| fill.around).chain(images).collect()
+        fills.chain(images).collect()
     }
 
     /// How many times a content is drawn on this page. Other pages can draw it too.

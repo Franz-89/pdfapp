@@ -7,6 +7,7 @@ use pdfapp_core::Secret;
 use pdfapp_page::{Color, LineChange, To};
 
 use crate::judge::{Area, SCALE, Wrong};
+use crate::read::{self, Reading};
 
 /// A page as Poppler shows it.
 pub struct Page {
@@ -15,6 +16,8 @@ pub struct Page {
     pixels: Vec<u8>,
     /// How many times each letter is there.
     letters: Letters,
+    /// In the order of the content.
+    text: String,
 }
 
 type Letters = BTreeMap<char, i64>;
@@ -56,8 +59,10 @@ pub fn page(file: &Path, password: Option<&Secret>, page: u32) -> Option<Page> {
         height: numbers[2].parse().ok()?,
         pixels: picture[at..].to_vec(),
         letters: Letters::new(),
+        text: String::new(),
     };
     count(&text, 1, &mut page.letters);
+    page.text = text;
     (page.pixels.len() == page.width * page.height * 3).then_some(page)
 }
 
@@ -93,7 +98,13 @@ impl Page {
 
 /// What is wrong with a page after a change that can be seen only in some areas. The pages are the
 /// original, the one without the line, whose text is `text`, and the one to judge.
-pub fn wrong(to: &To, text: &str, pages: [&Page; 3], areas: &[Area]) -> Result<(), Wrong> {
+pub fn wrong(
+    to: &To,
+    text: &str,
+    pages: [&Page; 3],
+    areas: &[Area],
+    is_mixed: bool,
+) -> Result<(), Wrong> {
     let [before, without, after] = pages;
     if (before.width, before.height) != (after.width, after.height) {
         return Err(("Poppler: another size", String::new()));
@@ -145,6 +156,14 @@ pub fn wrong(to: &To, text: &str, pages: [&Page; 3], areas: &[Area]) -> Result<(
             "Poppler: another text"
         };
         return Err((what, format!("{found:?}, not {expected:?}")));
+    }
+    let part = || read::difference(&before.text, &after.text);
+    match read::compare(&before.text, &after.text, text, to) {
+        Reading::Right | Reading::Unknown => {}
+        // It takes letters over each other for one that is drawn twice.
+        Reading::Wrong if is_mixed => {}
+        Reading::OtherSpaces => return Err(("Poppler reads other spaces", part())),
+        Reading::Wrong => return Err(("Poppler reads another text", part())),
     }
     if *to == To::Gone {
         return Ok(());

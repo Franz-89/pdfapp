@@ -9,7 +9,7 @@ use pdfium_render::prelude::PdfDocument;
 use qpdf::QPdf;
 
 use crate::content::pieces::Pieces;
-use crate::content::tests::{HELVETICA, composite, document};
+use crate::content::tests::{HELVETICA, composite, document, plain};
 use crate::content::{self, ContentReader, PageContent};
 use crate::edits::Shared;
 use crate::{open, render, save};
@@ -89,7 +89,12 @@ fn try_change(pdf: &[u8], changes: &[(&str, To)]) -> Result<Changed, PdfError> {
     let find = |text: &str| {
         let mut all = pieces.iter();
         let found = all.find(|piece| piece.line().is_some_and(|line| line.text == text));
-        found.unwrap_or_else(|| panic!("no line says {text}"))
+        found.unwrap_or_else(|| {
+            panic!(
+                "no line says {text}: {:?}",
+                content.streams[0].bytes.escape_ascii().to_string()
+            )
+        })
     };
     let changes: Vec<Change> = changes
         .iter()
@@ -732,4 +737,351 @@ fn many_changes_on_many_pages_do_what_they_say_and_nothing_else() {
             assert!(found.is_some(), "{page} {one:?} {changes:?}\n{content}");
         }
     }
+}
+
+/// What is copied and searched is in the order of the content.
+#[test]
+fn a_corrected_text_is_read_in_its_order() {
+    let reads = |content: &str, line: &str, text: &str| {
+        let after = change(content, &[(line, retyped(text))]);
+        assert_eq!(after.text(), text.replace(' ', ""), "{content}");
+        let own = after
+            .page
+            .letters
+            .iter()
+            .map(|one| one.characters.as_deref());
+        let own: String = own.map(Option::unwrap_or_default).collect();
+        assert_eq!(own.replace(' ', ""), text.replace(' ', ""), "{content}");
+    };
+    // A digit as wide as the one before it.
+    reads("BT /F1 12 Tf 50 200 Td (250.00) Tj ET", "250.00", "258.00");
+    // In one operator: some readers put a space, or another line, between two.
+    let after = change(
+        "BT /F1 12 Tf 50 200 Td (250.00) Tj ET",
+        &[("250.00", retyped("258.00"))],
+    );
+    let page = after.page;
+    assert_eq!(
+        (page.shows.len(), page.letters(&page.shows[0]).len()),
+        (1, 6)
+    );
+    reads(
+        "BT /F1 12 Tf 50 200 Td (2) Tj (50.) Tj (00) Tj ET",
+        "250.00",
+        "158.07",
+    );
+    reads(
+        "BT /F1 12 Tf 50 200 Td (one more test) Tj ET",
+        "one more test",
+        "eno more test",
+    );
+    // A word like the first, after another size, and before what is there already.
+    let mixed = "BT /F1 12 Tf 50 200 Td (one ) Tj /F1 1 Tf 14 0 0 14 74 200 Tm (more ) Tj /F1 12 Tf 1 0 0 1 110 200 Tm \
+                 (test) Tj ET";
+    reads(mixed, "one more test", "one more old test");
+    reads(mixed, "one more test", "one or more test");
+    reads(mixed, "one more test", "ones mere tests");
+    reads(mixed, "one more test", "test more one");
+    // With another line in the same operator.
+    let contents = "BT /F1 12 Tf 50 200 Td [(1) -900 (Foo) -20000 (2)] TJ 0 -20 Td (Next) Tj ET";
+    let order = |text: &str| {
+        let after = change(contents, &[("1 Foo", retyped(text))]);
+        assert_eq!(after.lines(), [text, "2", "Next"]);
+        after.text()
+    };
+    assert_eq!(
+        (order("1 oof"), order("3 Bar"), order("1 Foo Foo")),
+        (
+            "1oof2Next".into(),
+            "3Bar2Next".into(),
+            "1FooFoo2Next".into()
+        )
+    );
+    let after = change(contents, &[("1 Foo", moved(3.0, -9.0))]);
+    assert_eq!(
+        (after.text(), after.same()),
+        ("1Foo2Next".into(), "2Next".into())
+    );
+    let after = change(
+        contents,
+        &[("2", retyped("37")), ("1 Foo", retyped("4 Fuu"))],
+    );
+    assert_eq!(after.text(), "4Fuu37Next");
+    // Written from the end.
+    let turned = "BT /F1 12 Tf 86 200 Td (words) Tj 1 0 0 rg -36 0 Td (Some) Tj ET";
+    reads(turned, "Some words", "Some new words");
+}
+
+/// The looks of a word that is written by the operator of another one, and of all that comes after.
+#[test]
+fn a_letter_in_its_order_keeps_its_looks() {
+    let content = "BT /F1 12 Tf 2 Tc 1 0 0 rg 80 200 Td (words) Tj 0 0 1 rg 90 Tz 0 Tc /F1 10 Tf 1 Ts -30 0 Td \
+                   (Some) Tj 0 Ts 0 -40 Td (Next) Tj ( one) Tj ET";
+    let after = change(content, &[("Some words", retyped("Some old words"))]);
+    assert_eq!(after.text(), "SomeoldwordsNextone");
+    let is_after = |one: &&Seen| one.y < 170.0;
+    let next: Vec<&Seen> = after.before.iter().filter(is_after).collect();
+    assert!(next.iter().all(|one| after.after.contains(one)));
+    for word in ["Some", "words"] {
+        for c in word.chars() {
+            let looks = |all: &[Seen]| {
+                let one = all.iter().find(|one| one.c == c && one.y > 190.0).unwrap();
+                (one.y, one.size, one.color)
+            };
+            assert_eq!(looks(&after.before), looks(&after.after), "{c}");
+        }
+    }
+}
+
+/// `sc` has only numbers: what they mean was said before.
+#[test]
+fn the_lines_after_a_new_color_keep_theirs() {
+    for content in [
+        "0.5 sc BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj ET",
+        "0 g 0.5 scn BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj ET",
+        "0 0 0 1 k 0 1 0 0 sc BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj ET",
+        "1 0 0 rg 0 .5 0 sc BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj ET",
+        "BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj .5 sc (Gamma) Tj ET",
+        "/DeviceCMYK cs 0 1 0 0 sc BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj ET",
+        "1 Tr 1 0 0 RG 0 .5 0 SC BT /F1 20 Tf 50 200 Td (Alpha) Tj 0 -40 Td (Beta) Tj ET",
+    ] {
+        let after = change(content, &[("Alpha", colored(0, 0, 255))]);
+        assert!(after.same().contains("Beta"), "{content}: {}", after.same());
+        let paints = after.page.shows.iter().map(|show| show.paint().color);
+        let paints: Vec<_> = paints.collect();
+        let before = plain(content)
+            .shows
+            .iter()
+            .map(|show| show.paint().color)
+            .nth(1);
+        assert_eq!(paints[1], before.unwrap(), "{content}");
+    }
+    let green = plain("1 0 0 rg 0 .5 0 sc BT /F1 9 Tf (a) Tj ET").shows[0]
+        .paint()
+        .color;
+    assert_eq!(green, Some(crate::content::Color::Rgb([0.0, 0.5, 0.0])));
+}
+
+/// Down after going right, and right after going down.
+#[test]
+fn what_follows_a_vertical_text_stays_where_it_was() {
+    let content = "BT /F1 12 Tf 90 Tz 50 200 Td (abc) Tj /F2 12 Tf <000100020003> Tj /F1 12 Tf (after) Tj \
+                   0 -90 Td (last) Tj ET";
+    let mut raw = RawPdf::new();
+    let two = "1 begincodespacerange <0000> <ffff> endcodespacerange \
+               1 beginbfrange <0001> <0009> <0041> endbfrange";
+    let fonts = format!(
+        "{HELVETICA} {}",
+        composite(&mut raw, "/Identity-V", "", two)
+    );
+    let pdf = document(raw, &fonts, "", content.as_bytes());
+    let page = ContentReader::new(&QPdf::read_from_memory(&pdf).unwrap())
+        .unwrap()
+        .page(0)
+        .unwrap();
+    let after = try_change(&pdf, &[("ABC", moved(40.0, 10.0))]).unwrap();
+    let start = |page: &PageContent, text: &str| {
+        let line = page
+            .lines()
+            .into_iter()
+            .find(|line| line.text == text)
+            .unwrap();
+        line.start
+    };
+    for text in ["abc", "after", "last"] {
+        let far = (start(&page, text) - start(&after.page, text)).length();
+        assert!(far < 0.01, "{text} is {far} away");
+    }
+    let far = (start(&page, "ABC") - start(&after.page, "ABC")).length();
+    assert!((far - 40.0_f64.hypot(10.0)).abs() < 0.01);
+}
+
+/// A line in words that have each looks of its own, written in any order.
+fn mixed_line(random: &mut impl FnMut(u32) -> u32, y: u32) -> String {
+    // Of Helvetica at ten points, with a space after each.
+    let mut words = vec![
+        ("One", 40.0),
+        ("word 25", 62.0),
+        ("and", 101.5),
+        ("more", 121.5),
+    ];
+    let mut content = String::from("100 Tz 0 Tw ");
+    let is_one = random(2) == 0;
+    if is_one {
+        content += "BT ";
+    }
+    while !words.is_empty() {
+        let next = if random(3) == 0 {
+            random(words.len() as u32)
+        } else {
+            0
+        };
+        let (word, x) = words.remove(next as usize);
+        let size = ["10", "9.5", "10"][random(3) as usize];
+        let color = ["0 g", "1 0 0 rg", "0 .5 0 sc"][random(3) as usize];
+        let state = ["0 Tc 0 Ts", ".2 Tc 0 Ts", "0 Tc .5 Ts"][random(3) as usize];
+        // Sometimes the operator goes on with another line, far away.
+        let far = if random(3) == 0 { "-22000 (Z)" } else { "0" };
+        let show = format!("{color} {state} /F1 {size} Tf 1 0 0 1 {x} {y} Tm [({word}) {far}] TJ");
+        content += &if is_one {
+            format!("{show} ")
+        } else {
+            format!("BT {show} ET ")
+        };
+    }
+    content + if is_one { "ET\n" } else { "\n" }
+}
+
+#[test]
+fn a_new_text_is_read_in_its_order_on_many_pages() {
+    let mut last = 7_u32;
+    let mut random = move |below: u32| {
+        last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (last >> 8) % below
+    };
+    for page in 0..150 {
+        let content = format!(
+            "{}{}{}",
+            some_line(&mut random, 0, 100),
+            mixed_line(&mut random, 200),
+            some_line(&mut random, 1, 300)
+        );
+        let mut letters: Vec<char> = "One word 25 and more".chars().collect();
+        for _ in 0..1 + random(3) {
+            let at = random(letters.len() as u32) as usize;
+            let new = ['e', '8', 'W', 'n', 'm'][random(5) as usize];
+            match random(3) {
+                0 if letters[at] != ' ' => letters[at] = new,
+                1 => letters.insert(at, new),
+                _ if letters[at] != ' ' => drop(letters.remove(at)),
+                _ => {}
+            }
+        }
+        let text: String = letters.into_iter().collect();
+        if text == "One word 25 and more" {
+            continue;
+        }
+        let after = change(&content, &[("One word 25 and more", retyped(&text))]);
+        // By their places, whatever the order.
+        assert!(
+            after.lines().contains(&text),
+            "{page}: {:?} {content}",
+            after.lines()
+        );
+        let is_near = |x: f64, y: f64| (y - 200.0).abs() < 2.0 && x < 230.0;
+        let seen = after.after.iter().filter(|one| is_near(one.x, one.y));
+        let seen: String = seen.map(|one| one.c).collect();
+        assert_eq!(seen, text.replace(' ', ""), "{page}: {text}\n{content}");
+        let own = after
+            .page
+            .letters
+            .iter()
+            .filter(|one| is_near(one.start.x, one.start.y));
+        let own: String = own.filter_map(|one| one.characters.as_deref()).collect();
+        assert_eq!(
+            own.replace(' ', ""),
+            text.replace(' ', ""),
+            "{page}\n{content}"
+        );
+        for one in after.before.iter().filter(|one| !is_near(one.x, one.y)) {
+            assert!(after.after.contains(one), "{page}: {one:?}\n{content}");
+        }
+    }
+}
+
+#[test]
+fn a_text_that_would_come_out_wrong_is_refused() {
+    let code = |fonts: &str, content: &str, text: &str| {
+        let pdf = document(RawPdf::new(), fonts, "", content.as_bytes());
+        try_change(&pdf, &[("One", retyped(text))])
+            .err()
+            .map(|error| error.code)
+    };
+    let content = "BT /F1 9 Tf 50 200 Td (One) Tj ET";
+    assert_eq!(
+        code(HELVETICA, content, "One\ttab"),
+        Some(ErrorCode::InvalidOption)
+    );
+    assert_eq!(
+        code(HELVETICA, content, "One\nmore"),
+        Some(ErrorCode::InvalidOption)
+    );
+    // From left to right it would be the wrong way, though its font has the letters.
+    let hebrew = "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences \
+                  [97 /afii57664 /afii57665 /afii57666] >> >>";
+    let content = "BT /F1 9 Tf 50 200 Td (One) Tj 0 -40 Td (abc) Tj ET";
+    assert_eq!(
+        code(hebrew, content, "One \u{5d0}\u{5d1}"),
+        Some(ErrorCode::MissingCharacters)
+    );
+    assert_eq!(code(hebrew, content, "One more"), None);
+}
+
+/// A shade fills its crop, or all the page.
+#[test]
+fn a_line_moved_under_a_shade_is_drawn_over_it() {
+    let others = "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 9 9] /Function \
+                  << /FunctionType 2 /Domain [0 1] /N 1 >> >> >>";
+    let content = b"BT /F1 9 Tf 50 200 Td (First) Tj ET q 40 90 200 30 re W n /S sh Q \
+                    BT /F1 9 Tf 300 200 Td (Last) Tj ET";
+    let pdf = document(RawPdf::new(), HELVETICA, others, content);
+    let text = |by: f64| {
+        let to = moved(10.0, by);
+        try_change(&pdf, &[("First", to)]).unwrap().text()
+    };
+    assert_eq!(
+        (text(100.0), text(50.0)),
+        ("LastFirst".into(), "FirstLast".into())
+    );
+}
+
+#[test]
+fn the_changes_of_a_page_are_foreseen_together() {
+    let content = "BT /F1 10 Tf 50 300 Td (First) Tj 0 -40 Td (Second) Tj 0 -40 Td (Third) Tj ET";
+    let pdf = document(RawPdf::new(), HELVETICA, "", content.as_bytes());
+    let pdf = QPdf::read_from_memory(&pdf).unwrap();
+    let page = ContentReader::new(&pdf).unwrap().page(0).unwrap();
+    let pieces = Pieces::of(&page).seen.pieces;
+    let told = |changes: [(usize, To); 2]| -> Vec<u32> {
+        let changes = changes.map(|(piece, to)| Change::new(&pieces[piece], to));
+        let all = super::foresee(&pdf, 0, &changes).unwrap();
+        assert!(all.iter().all(|one| one.what == Surprise::OverNeighbor));
+        all.into_iter().map(|one| one.piece.index).collect()
+    };
+    // Both to the same place, where nothing was.
+    assert_eq!(
+        told([(0, moved(100.0, 40.0)), (1, moved(100.0, 0.0))]),
+        [0, 1]
+    );
+    // To where another one was, which goes away, or is deleted.
+    assert_eq!(told([(0, moved(0.0, 40.0)), (1, moved(0.0, 40.0))]), [1]);
+    assert!(told([(0, moved(0.0, 40.0)), (1, To::Gone)]).is_empty());
+    assert_eq!(told([(0, moved(0.0, 40.0)), (2, To::Gone)]), [0]);
+}
+
+/// Some programs write a tab as a letter, and fonts say so.
+#[test]
+fn a_line_with_a_tab_can_be_written_again() {
+    let mut raw = RawPdf::new();
+    let map = "4 beginbfchar <20> <0020> <61> <0041> <62> <0009> <63> <0043> endbfchar";
+    let map = raw.add_stream("", map.as_bytes());
+    let fonts =
+        format!("/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {map} 0 R >>");
+    let content = b"BT /F1 12 Tf 50 200 Td (abc) Tj ET \
+                    /P << /ActualText (Two\\nlines) >> BDC BT /F1 12 Tf 50 100 Td (c) Tj ET EMC";
+    let pdf = document(raw, &fonts, "", content);
+    let after = try_change(&pdf, &[("A C", retyped("C A C"))]).unwrap();
+    assert_eq!(after.lines()[0], "C A C");
+    assert_eq!(
+        after.page.marks[0].actual_text.as_deref(),
+        Some("Two lines")
+    );
+    // The new space is the usual one, and the tab is still the tab.
+    let codes = after
+        .page
+        .letters
+        .iter()
+        .take(5)
+        .map(|one| one.code.value as u8);
+    assert_eq!(codes.collect::<Vec<u8>>(), b"c abc");
 }

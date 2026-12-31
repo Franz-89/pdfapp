@@ -21,17 +21,18 @@ pub struct Paint {
     pub color: Option<Color>,
     /// The last operation that set it. `None` for the color that its space starts with.
     pub set: Option<At>,
-    /// The operation that chose its color space, when it is not the same.
+    /// The operation that chose its color space, which can be the same. `None` for the gray that a page
+    /// starts with.
     pub space: Option<(At, Space)>,
 }
 
 impl Paint {
     /// Of an operation that chooses the space too.
-    pub fn device(at: At, color: Option<Color>) -> Paint {
+    pub fn device(at: At, space: Space, color: Option<Color>) -> Paint {
         Paint {
             color,
             set: Some(at),
-            space: None,
+            space: Some((at, space)),
         }
     }
 }

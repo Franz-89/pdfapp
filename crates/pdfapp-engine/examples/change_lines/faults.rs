@@ -90,6 +90,23 @@ pub fn of(trial: &Trial, to: &To, after: &Shown, areas: &[Area]) -> Vec<(&'stati
         page.letters[index].c = '\u{2603}';
         Some(())
     });
+    // Where the line is read, if it is.
+    let line = &trial.piece.line().expect("only lines are tried").text;
+    let read = crate::read::plain(change.text.as_ref().unwrap_or(line));
+    let is_known = crate::read::plain(&trial.before.text).contains(&crate::read::plain(line));
+    if is_known && !trial.is_mixed(after) && read.chars().count() > 2 {
+        with("a letter of the line is read after the others", &|page| {
+            let text = crate::read::plain(&page.text);
+            let first = read.chars().next()?;
+            let rest = &read[first.len_utf8()..];
+            page.text = text.replacen(&read, &format!("{rest} {first}"), 1);
+            (page.text != text).then_some(())
+        });
+        with("the line is read twice", &|page| {
+            page.text = format!("{} {read}", page.text);
+            Some(())
+        });
+    }
     if change.color.is_some() {
         with("a letter has a color a little off", &|page| {
             let index = new(page)?;
