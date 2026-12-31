@@ -107,12 +107,13 @@ impl Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::budget::Budget;
 
     #[test]
     fn the_outermost_block_of_each_thing_is_found() {
         let content =
             b"Q q 5 w q /A gs q 0 0 9 9 re W n /I Do Q Q Q q /I Do 0 0 1 1 re f Q q /I Do /S sh Q /I Do q /I Do";
-        let stream = Stream::new(None, vec![(None, content.to_vec())]);
+        let stream = Stream::new(None, vec![(None, content.to_vec())], &Budget::default());
         let blocks = Blocks::of(&stream);
         assert_eq!(blocks.unmatched(), [0]);
         assert_eq!((blocks.count(), blocks.is_alone(9)), (7, false));

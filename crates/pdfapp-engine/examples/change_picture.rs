@@ -7,8 +7,10 @@
 //!     <file> <page, from 1> <result> <new image, or -> <index>,<what>[,<number>...] ...
 //! ```
 //!
-//! What: `delete`, `move,<x>,<y>`, `scale,<times>`, `turn,<degrees>`, `replace,<width>,<height>`, the
+//! It says what is foreseen of the changes, too. What: `delete`, `move,<x>,<y>`, `scale,<times>`, `turn,<degrees>`, `replace,<width>,<height>`, the
 //! size being that of the new image as it is seen, in pixels.
+//!
+//! The password of a document is read from `PDF_PASSWORD`.
 //!
 //! It opens the file in this process: set a limit of time for a stranger's one.
 
@@ -17,7 +19,8 @@ use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
 
-use pdfapp_core::InputFile;
+use pdfapp_core::{InputFile, Secret};
+use pdfapp_engine::changes::foresee;
 use pdfapp_engine::content::ContentReader;
 use pdfapp_engine::content::pieces::Pieces;
 use pdfapp_engine::{edits, open, save};
@@ -31,7 +34,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Usage: change_picture <file> <page> [<result> <new image> <change>...]".into(),
         );
     };
-    let pdf = open::pdf(&InputFile::new(file)).map_err(|error| error.code.as_str())?;
+    let mut input = InputFile::new(file);
+    input.password = std::env::var("PDF_PASSWORD").ok().map(Secret::new);
+    let pdf = open::pdf(&input).map_err(|error| error.code.as_str())?;
     let page = page.parse::<u32>()?.saturating_sub(1);
     let start = Instant::now();
     let content = ContentReader::new(&pdf).and_then(|mut reader| reader.page(page));
@@ -63,11 +68,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         change(piece.ok_or("no such picture")?, what)
     });
     let changes: Vec<Change> = changes.collect::<Result<_, Box<dyn Error>>>()?;
+    let warnings = foresee(&pdf, page, &changes).map_err(|error| error.code.as_str())?;
+    if !warnings.is_empty() {
+        println!(
+            "foreseen: {:?}",
+            warnings.iter().map(|one| one.what).collect::<Vec<_>>()
+        );
+    }
     let list = EditList::default().with_changes(changes);
     let start = Instant::now();
-    edits::write(&pdf, &list, &Fonts::new(), &files, &mut |_, _| {})
+    let written = edits::write(&pdf, &list, &Fonts::new(), &files, &mut |_, _| {})
         .map_err(|error| format!("{}: {}", error.code.as_str(), error.detail))?;
     eprintln!("changed in {:?}", start.elapsed());
+    if written.staying > 0 {
+        println!("images still in the file: {}", written.staying);
+    }
     save::save(&pdf, Path::new(result)).map_err(|error| error.code.as_str())?;
     Ok(())
 }

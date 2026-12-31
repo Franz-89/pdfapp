@@ -10,7 +10,8 @@ use read_fonts::tables::cmap::{CmapIterLimits, CmapSubtable, PlatformId};
 use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 
-use crate::content::bytes::{Budget, MOST, decoded};
+use crate::content::budget::Budget;
+use crate::content::bytes::{MOST, decoded};
 
 /// Where a descriptor has the file of its font.
 pub const FILES: [&str; 3] = ["/FontFile2", "/FontFile", "/FontFile3"];

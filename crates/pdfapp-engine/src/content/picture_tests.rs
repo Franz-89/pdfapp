@@ -4,6 +4,7 @@ use pdfapp_page::{Action, Quad};
 use pdfapp_testkit::RawPdf;
 
 use super::pictures::{self, Found, Seen};
+use super::pieces::Pieces;
 use super::tests::{HELVETICA, document, read};
 
 /// The page is 400 by 600. `/I` has 9 by 9 pixels, `/T` as many and a mask, `/D` two by two. `form`
@@ -64,7 +65,6 @@ fn what_is_not_a_picture_is_not_offered() {
         "200 0 0 200 500 50 cm /I Do",
         "200 0 0 0 50 50 cm /I Do",
         "0 0 40 40 re W n 200 0 0 200 50 50 cm /I Do",
-        "W n 200 0 0 200 50 50 cm /I Do",
     ] {
         assert!(seen(content).is_empty(), "{content}");
         // It still has its number.
@@ -103,6 +103,23 @@ fn a_crop_in_a_shape_is_told() {
 }
 
 #[test]
+fn a_page_says_that_a_picture_is_too_deep() {
+    let pieces = |depth: usize| {
+        let crops = "0 0 300 300 re W n ".repeat(depth);
+        let mut raw = RawPdf::new();
+        raw.add("null");
+        let image = raw.add_stream("/Subtype /Image /Width 9 /Height 9", b"x");
+        let content = format!("{crops} 90 0 0 90 0 0 cm /I Do");
+        let others = format!("/XObject << /I {image} 0 R >>");
+        let page = read(&document(raw, HELVETICA, &others, content.as_bytes()));
+        let seen = Pieces::of(&page).seen;
+        (seen.pieces.len(), seen.is_complete)
+    };
+    assert_eq!(pieces(150), (1, true));
+    assert_eq!(pieces(400), (0, false));
+}
+
+#[test]
 fn the_shades_of_a_drawing_are_not_pictures() {
     // Its small images are under so many shapes.
     let bars = "0 0 9 9 re f ".repeat(25);
@@ -123,19 +140,81 @@ fn the_shades_of_a_drawing_are_not_pictures() {
     assert_eq!(count((small, few)), 1);
 }
 
+/// Images of 90 by 9 pixels, `/W`; `/G` is as large, and gray; `/H` has 5 rows.
+fn strips(content: &str) -> Vec<usize> {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let mut image = |entries: &str| {
+        let entries = format!("/Subtype /Image /Width 90 /BitsPerComponent 8 {entries}");
+        raw.add_stream(&entries, b"x")
+    };
+    let wide = image("/Height 9 /ColorSpace /DeviceRGB");
+    let gray = image("/Height 9 /ColorSpace /DeviceGray");
+    let short = image("/Height 5 /ColorSpace /DeviceRGB");
+    let photo = image("/Height 60 /ColorSpace /DeviceRGB");
+    let others =
+        format!("/XObject << /W {wide} 0 R /G {gray} 0 R /H {short} 0 R /P {photo} 0 R >>");
+    let page = document(raw, HELVETICA, &others, content.as_bytes());
+    let found = pictures::of(&read(&page));
+    found.iter().map(|one| one.images.len()).collect()
+}
+
 #[test]
-fn only_pieces_that_touch_are_one_picture() {
-    let at = |x: i32, y: i32| format!("q 90 0 0 20 {x} {y} cm /I Do Q ");
-    let count = |content: String| found(&content, ("", "")).len();
+fn strips_of_one_picture_are_joined() {
+    let at = |name: &str, tall: i32, y: i32| format!("q 90 0 0 {tall} 50 {y} cm /{name} Do Q ");
+    let wide = |y: i32| at("W", 9, y);
     assert_eq!(
-        count(at(50, 100) + &at(50, 80) + &at(140, 100) + &at(140, 80)),
-        1
+        strips(&(wide(100) + &wide(91) + &wide(82) + &at("H", 5, 77))),
+        [4]
     );
-    assert_eq!(count(at(50, 100) + &at(50, 74)), 2);
-    // A word between them, and another resolution.
-    let word = "BT /F1 9 Tf (a) Tj ET ";
-    assert_eq!(count(at(50, 100) + word + &at(50, 80)), 2);
-    assert_eq!(count(at(50, 100) + "90 0 0 60 50 40 cm /I Do"), 2);
+    // From the bottom, and turned.
+    assert_eq!(strips(&(wide(82) + &wide(91) + &wide(100))), [3]);
+    let turned = |x: i32| format!("q 0 90 -9 0 {x} 50 cm /W Do Q ");
+    assert_eq!(strips(&(turned(100) + &turned(109) + &turned(118))), [3]);
+}
+
+#[test]
+fn what_could_be_two_pictures_is_left_apart() {
+    let at = |name: &str, size: &str, place: &str| format!("q {size} {place} cm /{name} Do Q ");
+    let wide = |place: &str| at("W", "90 0 0 9", place);
+    let photo = |place: &str| at("P", "90 0 0 60", place);
+    for apart in [
+        // Two photographs, one beside the other and one over the other, and a sheet of them.
+        photo("50 100") + &photo("140 100"),
+        photo("50 100") + &photo("50 40"),
+        photo("50 220") + &photo("50 160") + &photo("50 100") + &photo("50 40"),
+        // Two banners.
+        wide("50 100") + &wide("50 91"),
+        // Beside each other, with a gap, moved, or as large as something else.
+        wide("50 100") + &wide("140 100") + &wide("230 100"),
+        wide("50 100") + &wide("50 88") + &wide("50 76"),
+        wide("50 100") + &wide("55 91") + &wide("60 82"),
+        wide("50 100") + &at("W", "80 0 0 9", "50 91") + &wide("50 82"),
+        // Other colors, and other heights.
+        wide("50 100") + &at("G", "90 0 0 9", "50 91") + &wide("50 82"),
+        wide("50 100") + &at("H", "90 0 0 5", "50 95") + &at("H", "90 0 0 5", "50 90"),
+        // A word between them.
+        wide("50 100") + "BT /F1 9 Tf (a) Tj ET " + &wide("50 91") + &wide("50 82"),
+    ] {
+        let found = strips(&apart);
+        assert!(found.iter().all(|images| *images == 1), "{apart} {found:?}");
+    }
+}
+
+#[test]
+fn thousands_of_strips_take_a_moment() {
+    let one = |index: usize| {
+        format!(
+            "q 90 0 0 .05 50 {} cm /W Do Q ",
+            550.0 - index as f64 * 0.05
+        )
+    };
+    let start = std::time::Instant::now();
+    let content: String = (0..10_000).map(one).collect();
+    assert_eq!(strips(&content), [10_000]);
+    let more: String = (0..10_001).map(one).collect();
+    assert_eq!(strips(&more).len(), 10_001);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
 
 #[test]

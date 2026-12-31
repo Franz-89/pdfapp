@@ -1,50 +1,25 @@
 //! The bytes of a stream, within a limit: a few kilobytes can be written so that they become many
 //! gigabytes.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 
 use qpdf::{QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel};
 use qpdf_sys::{qpdf_param_e, qpdf_result_e_qpdf_r_ok};
 
+use super::budget::Budget;
 use crate::assemble::object::name;
 use crate::document::array;
 
 /// No content, font or map that a person edits comes near.
 pub const MOST: usize = 64 << 20;
 
-/// All that is taken out of a file to read a page. The same few bytes can be referred to thousands of
-/// times: each time they are used counts.
-const MOST_FOR_PAGE: usize = 256 << 20;
-
 /// What taking a stream out costs at least, whatever comes out.
 const STREAM: usize = 4 << 10;
-
-/// How much can still be read of a page. All the clones are the same one.
-#[derive(Clone)]
-pub struct Budget(Rc<Cell<usize>>);
-
-impl Default for Budget {
-    fn default() -> Budget {
-        Budget(Rc::new(Cell::new(MOST_FOR_PAGE)))
-    }
-}
-
-impl Budget {
-    /// `false` when there is not so much left, now and from now on.
-    pub fn spend(&self, bytes: usize) -> bool {
-        let left = self.0.get().checked_sub(bytes);
-        self.0.set(left.unwrap_or(0));
-        left.is_some()
-    }
-}
 
 /// qpdf has no limit for LZW, where each byte can become some thousands.
 const MOST_LZW: i64 = 512 << 10;
 
-/// `None` for what is not a stream, is broken, is longer than `most`, or is more than what is left to
-/// spend.
+/// `None` for what is not a stream, is broken, is longer than `most`, or is more than what is left.
 pub fn decoded(object: QPdfObject, most: usize, budget: &Budget) -> Option<Vec<u8>> {
     if object.get_type() != QPdfObjectType::Stream {
         return None;
@@ -62,7 +37,7 @@ pub fn decoded(object: QPdfObject, most: usize, budget: &Budget) -> Option<Vec<u
         growing.contains(&filter.as_str()) || is_lzw(filter)
     };
     let hidden = filters.iter().rev().skip(1).filter(grows).count();
-    if !budget.spend(hidden.saturating_mul(MOST).saturating_add(STREAM)) {
+    if !budget.work(hidden.saturating_mul(MOST).saturating_add(STREAM)) {
         return None;
     }
     let most = most.min(MOST);
@@ -70,7 +45,8 @@ pub fn decoded(object: QPdfObject, most: usize, budget: &Budget) -> Option<Vec<u
     // Not the formats of images, which no content is written in.
     let data = stream.get_data(StreamDecodeLevel::Specialized).ok()?;
     let bytes: &[u8] = data.as_ref();
-    (bytes.len() <= most && budget.spend(bytes.len())).then(|| bytes.to_vec())
+    let fits = bytes.len() <= most && budget.work(bytes.len()) && budget.keep(bytes.len());
+    fits.then(|| bytes.to_vec())
 }
 
 fn raw_length(stream: &QPdfStream) -> i64 {

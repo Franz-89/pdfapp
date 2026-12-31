@@ -1,167 +1,133 @@
 //! What will not come out as a person expects, to be said before saving.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use pdfapp_page::{Piece, Point, Quad, Surprise, To};
-use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
+use pdfapp_core::PdfError;
+use pdfapp_page::{Point, Quad, Surprise, To};
+use qpdf::{QPdf, QPdfDictionary, QPdfObject};
 
-use super::Changing;
+use super::leave::{Asked, Leaving};
+use super::{Changed, planned};
 use crate::assemble::object::{Id, id};
 use crate::assemble::resources::add_names;
+use crate::changes::reach::{Contents, Plan};
 use crate::content::PageContent;
-use crate::content::bytes::{Budget, MOST, decoded};
-use crate::document::{self, array, dict};
+use crate::document::dict;
 
 /// How far out of its page something can be without a word, in points.
 const OUT: f64 = 1.0;
 
-/// Forms looked at to find an image in other pages. In a document with more, nothing is said.
-const MOST_FORMS: usize = 20_000;
-
-/// `images` are those of the piece, as for [`change`](super::change).
+/// For each of the changes of a page, made together.
 pub fn foresee(
     pdf: &QPdf,
     page: &PageContent,
-    images: &[u32],
-    piece: &Piece,
-    to: &To,
-) -> Vec<Surprise> {
-    let mut found = Vec::new();
-    let (goes_to, is_new) = match to {
-        To::Picture(change) => (
-            piece.spot(Some(to), None).map(|spot| spot.quad),
-            change.image.is_some(),
-        ),
-        _ => (None, true),
-    };
-    if let Some(quad) = goes_to {
-        if is_cut(page, images, piece, to, &quad) {
-            found.push(Surprise::Cut);
-        }
-        let sides = Quad::from(page.sides).0.map(|one| page.to_view.apply(one));
-        let is_in = |point: &Point| {
-            let within = |low: f64, at: f64, high: f64| (low - OUT..=high + OUT).contains(&at);
-            let least = |part: fn(&Point) -> f64| sides.iter().map(part).fold(f64::MAX, f64::min);
-            let most = |part: fn(&Point) -> f64| sides.iter().map(part).fold(f64::MIN, f64::max);
-            within(least(|one| one.x), point.x, most(|one| one.x))
-                && within(least(|one| one.y), point.y, most(|one| one.y))
+    changes: &[Changed],
+) -> Result<Vec<Vec<Surprise>>, PdfError> {
+    let mut found = Vec::with_capacity(changes.len());
+    let staying = staying(pdf, page, changes)?;
+    for change in changes {
+        let &(images, piece, to) = change;
+        let mut surprises = Vec::new();
+        let goes_to = match to {
+            To::Picture(_) => piece.spot(Some(to), None).map(|spot| spot.quad),
+            _ => None,
         };
-        if !quad.0.iter().all(is_in) {
-            found.push(Surprise::OffPage);
+        if goes_to.is_some_and(|quad| is_off(page, &quad)) {
+            surprises.push(Surprise::OffPage);
         }
+        let mut objects = images
+            .iter()
+            .filter_map(|&index| page.images[index as usize].object);
+        if goes_away(to) && objects.any(|object| staying.contains(&object)) {
+            surprises.push(Surprise::StaysElsewhere);
+        }
+        found.push(surprises);
     }
-    if is_new && stays_elsewhere(pdf, page, images) {
-        found.push(Surprise::StaysElsewhere);
+    let all = planned(page, changes)?;
+    let asked: Vec<&Asked> = all.iter().map(|one| &one.asked).collect();
+    let (_, are_free) = Leaving::new(page, &asked);
+    for (one, _) in all.iter().zip(are_free).filter(|(_, is_free)| !is_free) {
+        found[one.index].insert(0, Surprise::Cut);
     }
-    found
+    Ok(found)
 }
 
-/// Whether a crop will hide a part of it, because it cannot come out of it.
-fn is_cut(page: &PageContent, images: &[u32], piece: &Piece, to: &To, quad: &Quad) -> bool {
-    let Some(by) = piece.to_page(to) else {
-        return false;
+/// Whether the image that was there is not wanted any more.
+fn goes_away(to: &To) -> bool {
+    match to {
+        To::Gone => true,
+        To::Picture(change) => change.image.is_some(),
+        To::Line(_) => false,
+    }
+}
+
+fn is_off(page: &PageContent, quad: &Quad) -> bool {
+    let sides = Quad::from(page.sides).0.map(|one| page.to_view.apply(one));
+    let is_in = |at: f64, part: fn(&Point) -> f64| {
+        let low = sides.iter().map(part).fold(f64::MAX, f64::min);
+        let high = sides.iter().map(part).fold(f64::MIN, f64::max);
+        (low - OUT..=high + OUT).contains(&at)
     };
-    let mut trial = Changing::new(page);
-    images.iter().any(|&index| match to {
-        To::Picture(change) if change.image.is_some() => !trial.free(index, piece, &quad.0),
-        _ => !trial.move_by(index, piece, by),
-    })
+    let is_in = |point: &Point| is_in(point.x, |one| one.x) && is_in(point.y, |one| one.y);
+    !quad.0.iter().all(is_in)
 }
 
-/// Whether the same image is drawn somewhere else, in this page or in the others.
-fn stays_elsewhere(pdf: &QPdf, page: &PageContent, images: &[u32]) -> bool {
+/// The images that would stay in the file after these changes.
+fn staying(pdf: &QPdf, page: &PageContent, changes: &[Changed]) -> Result<HashSet<Id>, PdfError> {
+    let changes = changes.iter().filter(|(_, _, to)| goes_away(to));
+    let images: Vec<u32> = changes
+        .flat_map(|(images, ..)| images.iter().copied())
+        .collect();
     let objects = images
         .iter()
         .filter_map(|&index| page.images[index as usize].object);
-    let objects: HashSet<Id> = objects.collect();
-    if objects.is_empty() {
-        return false;
+    let mut objects: HashSet<Id> = objects.collect();
+    if objects.is_empty() || !page.is_complete {
+        return Ok(objects);
     }
-    let mut others = (0..)
-        .zip(&page.images)
-        .filter(|(index, _)| !images.contains(index));
-    if others.any(|(_, image)| image.object.is_some_and(|object| objects.contains(&object))) {
-        return true;
-    }
-    let mut look = Look {
-        objects,
-        forms: HashMap::new(),
-        budget: Budget::default(),
-    };
-    let pages = document::pages(pdf).unwrap_or_default();
-    let others = (0..).zip(pages).filter(|(index, _)| *index != page.index);
-    others.into_iter().any(|(_, page)| {
-        let resources = document::inherited(&page, "/Resources").and_then(dict);
-        let contents = page.get("/Contents").map_or_else(Vec::new, |contents| {
-            array(contents.clone()).map_or_else(|| vec![contents], |all| all.iter().collect())
-        });
-        resources.is_some_and(|resources| look.draws(&resources, &resources, &contents))
-    })
-}
-
-struct Look {
-    objects: HashSet<Id>,
-    /// Whether each form draws one of them. Not while it is being looked at.
-    forms: HashMap<Id, bool>,
-    budget: Budget,
-}
-
-impl Look {
-    fn draws(
-        &mut self,
-        resources: &QPdfDictionary,
-        of_page: &QPdfDictionary,
-        contents: &[QPdfObject],
-    ) -> bool {
-        let Some(list) = resources.get("/XObject").and_then(dict) else {
-            return false;
-        };
-        let known = list.keys().into_iter().filter_map(|name| {
-            let object = list.get(&name)?;
-            Some((name, id(&object)?, object))
-        });
-        // An image is an object like a form, but has nothing in it to look at.
-        let known: Vec<(String, Id, QPdfObject)> = known
-            .filter(|(_, id, object)| self.objects.contains(id) || is_form(object))
-            .collect();
-        if known.is_empty() {
-            return false;
-        }
-        let mut said = HashSet::new();
-        for content in contents {
-            if let Some(content) = decoded(content.clone(), MOST, &self.budget) {
-                add_names(&content, &mut said);
+    // What will not be drawn: the images, and the forms around them, which change or are copied.
+    let mut gone: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for &index in &images {
+        let mut next = Some(page.images[index as usize].at);
+        while let Some(at) = next {
+            if !gone.entry(at.run).or_default().insert(at.operation) {
+                break;
             }
+            let run = page.runs[at.run as usize];
+            objects.extend(page.stream_of(at.run).object);
+            next = run.drawn_by;
         }
-        known
-            .into_iter()
-            .filter(|(name, ..)| said.contains(name))
-            .any(|(_, id, object)| {
-                self.objects.contains(&id) || self.form_draws(id, object, of_page)
-            })
     }
-
-    fn form_draws(&mut self, id: Id, form: QPdfObject, of_page: &QPdfDictionary) -> bool {
-        if let Some(&known) = self.forms.get(&id) {
-            return known;
+    let mut plan = Plan::default();
+    for (run, operations) in gone {
+        let stream = page.stream_of(run);
+        let mut names = HashSet::new();
+        let mut start = 0;
+        for operation in operations {
+            let range = stream.operations[operation as usize].range();
+            add_names(&stream.bytes[start..range.start], &mut names);
+            start = range.end;
         }
-        if self.forms.len() == MOST_FORMS {
-            return false;
+        add_names(&stream.bytes[start..], &mut names);
+        if run == 0 {
+            plan.page = Some((page.index as usize, names));
+        } else {
+            plan.drawn.extend(drawn(page, run, &names));
         }
-        self.forms.insert(id, false);
-        let own = QPdfStream::from(form.clone())
-            .get_dictionary()
-            .get("/Resources");
-        let own = own.and_then(dict);
-        let draws = self.draws(own.as_ref().unwrap_or(of_page), of_page, &[form]);
-        self.forms.insert(id, draws);
-        draws
     }
+    let contents = Contents::of(pdf)?;
+    Ok(contents.needed(pdf, &objects, &plan))
 }
 
-fn is_form(object: &QPdfObject) -> bool {
-    object.get_type() == QPdfObjectType::Stream && {
-        let entries = QPdfStream::from(object.clone()).get_dictionary();
-        crate::assemble::object::is_name(&entries, "/Subtype", "/Form")
-    }
+/// What some names stand for in the content of a run.
+fn drawn(page: &PageContent, run: u32, names: &HashSet<String>) -> Vec<QPdfObject> {
+    let list = |run: u32| -> Option<QPdfDictionary> {
+        dict(page.resources_of(run)?.clone())?
+            .get("/XObject")
+            .and_then(dict)
+    };
+    let lists = [list(run), list(0)];
+    let find = |name: &String| lists.iter().flatten().find_map(|list| list.get(name));
+    let found = names.iter().filter_map(find);
+    found.filter(|object| id(object).is_some()).collect()
 }

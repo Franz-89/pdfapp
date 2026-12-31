@@ -18,7 +18,7 @@ pub struct Pieces {
 }
 
 pub enum Original {
-    Line(Line),
+    Line(Box<Line>),
     /// In [`PageContent::images`]. More than one for a picture that is cut in strips.
     Images(Vec<u32>),
 }
@@ -27,7 +27,7 @@ impl Pieces {
     pub fn of(page: &PageContent) -> Pieces {
         let lines = page.lines().into_iter();
         let mut all: Vec<(u32, Original, Option<Seen>)> = lines
-            .map(|line| (line.painted, Original::Line(line), None))
+            .map(|line| (line.painted, Original::Line(Box::new(line)), None))
             .collect();
         all.extend(pictures::of(page).into_iter().map(|found| {
             let painted = found
@@ -37,6 +37,8 @@ impl Pieces {
             let original = Original::Images(found.images);
             (painted.unwrap_or_default(), original, found.seen)
         }));
+        let mut images = page.images.iter();
+        let is_any_too_deep = images.any(|image| page.is_too_deep(image.state.crop));
         // Two lines can share an operator: they stay in the order in which they are read.
         all.sort_by_key(|(painted, ..)| *painted);
         let key = PageKey(page.index);
@@ -66,7 +68,7 @@ impl Pieces {
         Pieces {
             seen: pdfapp_page::Pieces {
                 pieces,
-                is_complete: page.is_complete,
+                is_complete: page.is_complete && !is_any_too_deep,
             },
             originals,
         }
@@ -83,6 +85,7 @@ fn seen_line(page: &PageContent, line: &Line) -> (Quad, PieceKind, Vec<Refusal>)
         is_one_size: line.is_one_size,
         color: line.color.map(seen_color),
         is_one_color: line.is_one_color,
+        is_cut: line.is_cut,
         start,
         angle: along.y.atan2(along.x).to_degrees().rem_euclid(360.0),
     };

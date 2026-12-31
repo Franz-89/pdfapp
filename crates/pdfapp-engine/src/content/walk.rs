@@ -2,38 +2,32 @@
 //! letters and of the images.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use pdfapp_page::{Matrix, Point, Rect};
 use qpdf::QPdfDictionary;
 
+use super::budget::Budget;
 use super::crops::{Crop, Cropper, Outline, corners};
 use super::operands::{Operand, Operands};
 use super::operations::Stream;
 use super::resources::{Drawing, Form, Picture, Resources, Space, matrix};
 use super::state::{Color, Paint, State};
 use super::{At, ContentReader, Font, Image, Letter, Mark, PageContent, Painted, Run, Show, bytes};
+use super::{Fill, shared};
 use crate::assemble::object::{Id, id};
 use crate::document::dict;
 use crate::edits::ending::is_space;
 use crate::edits::place;
 
-/// Of a page and of the forms it draws, decoded.
-pub const MOST_BYTES: usize = 64 << 20;
-
-/// Past these a page is not one that a person edits. As many as when the text is selected.
-const MOST_LETTERS: usize = 200_000;
-const MOST_IMAGES: usize = 50_000;
-const MOST_MARKS: usize = 200_000;
-const MOST_CROPS: usize = 200_000;
-const MOST_SAVED: usize = 1 << 16;
+/// The lines of a shape that is looked at. Larger ones are letters and drawings, which hide little.
+const PLAIN: usize = 10;
 
 /// Forms inside forms. Real pages have a few.
 const DEEPEST: usize = 24;
 
-/// The bytes read again for each time a form is drawn, with some more for each operation: a small
-/// file can draw a form in a form in a form, a thousand times each. About a second.
-const MOST_WORK: usize = 256 << 20;
+/// The steps that an operation takes at least, beside its bytes.
 const OPERATION: usize = 32;
 
 /// Farther than this is not on any page.
@@ -51,12 +45,17 @@ struct Walk<'r> {
     /// In [`PageContent::fonts`].
     fonts: HashMap<Id, u32>,
     missing_font: Option<u32>,
-    bytes: usize,
-    work: usize,
+    /// The most states saved at one time: their place is used again.
+    deepest: usize,
+    budget: Budget,
 }
 
-/// Reading stops here: there is too much.
+/// Reading stops here: the budget is spent.
 struct TooMuch;
+
+fn enough(is_enough: bool) -> Result<(), TooMuch> {
+    if is_enough { Ok(()) } else { Err(TooMuch) }
+}
 
 /// What a run needs to know of where it is.
 struct Place {
@@ -71,16 +70,17 @@ struct Place {
 /// `start` has only the content of the page, and nothing of what it paints.
 pub fn page(reader: &mut ContentReader, start: PageContent) -> PageContent {
     let resources = start.resources[0].clone().and_then(dict);
+    let budget = reader.budget.clone();
     let mut walk = Walk {
         reader,
-        bytes: start.streams[0].bytes.len(),
         page: start,
         resources: vec![Resources::new(resources)],
         forms: HashMap::new(),
         own_resources: HashMap::new(),
         fonts: HashMap::new(),
         missing_font: None,
-        work: 0,
+        deepest: 0,
+        budget,
     };
     let place = Place {
         run: 0,
@@ -89,7 +89,8 @@ pub fn page(reader: &mut ContentReader, start: PageContent) -> PageContent {
         mark: None,
         is_hidden: false,
     };
-    walk.page.is_complete = walk.run(place, State::default()).is_ok();
+    let is_done = walk.run(place, State::default()).is_ok();
+    walk.page.is_complete = is_done && !walk.budget.is_spent();
     walk.page
 }
 
@@ -103,10 +104,7 @@ impl Walk<'_> {
         let (mut path, mut clips) = (None, false);
         let mut has_cropping_letters = false;
         for (index, &operation) in stream.operations.iter().enumerate() {
-            self.work += operation.range().len() + OPERATION;
-            if self.work > MOST_WORK {
-                return Err(TooMuch);
-            }
+            enough(self.budget.work(operation.range().len() + OPERATION))?;
             let at = At {
                 run: place.run,
                 operation: index as u32,
@@ -120,17 +118,21 @@ impl Walk<'_> {
                 b"h" => {}
                 b"W" | b"W*" => clips = true,
                 b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                    let made = path.unwrap_or(index)..index;
+                    if !matches!(operator, b"n" | b"S" | b"s") && made.len() <= PLAIN {
+                        self.fill(&stream, made.clone(), &state, &place)?;
+                    }
                     if clips {
-                        let first = path.unwrap_or(index);
-                        let outline = Outline::read(&stream, first..index);
-                        let first = first as u32;
+                        let outline = Outline::read(&stream, made.clone());
+                        let first = made.start as u32;
                         self.crop(Cropper::Path { first, end: at }, &outline, &mut state)?;
                     }
                     (path, clips) = (None, false);
                 }
                 b"q" => {
-                    if saved.len() == MOST_SAVED {
-                        return Err(TooMuch);
+                    if saved.len() == self.deepest {
+                        enough(self.budget.keep_one::<State>())?;
+                        self.deepest += 1;
                     }
                     saved.push(state);
                 }
@@ -155,6 +157,7 @@ impl Walk<'_> {
                         };
                     }
                 }
+                b"w" => state.line_width = operands().number(0),
                 b"gs" => self.set_look(at, &operands(), &mut state, place.resources),
                 b"ET" if std::mem::take(&mut has_cropping_letters) => {
                     // Their shapes are not worked out.
@@ -195,11 +198,34 @@ impl Walk<'_> {
                 }
             }
         }
-        if stream.is_whole {
-            Ok(())
-        } else {
-            Err(TooMuch)
+        Ok(())
+    }
+
+    /// Takes note of a shape that hides what is under it.
+    fn fill(
+        &mut self,
+        stream: &Stream,
+        path: std::ops::Range<usize>,
+        state: &State,
+        place: &Place,
+    ) -> Result<(), TooMuch> {
+        let is_opaque = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+        let has_ink = !matches!(state.fill.space, Some((_, Space::Nothing)));
+        if place.is_hidden || !is_opaque || !has_ink {
+            return Ok(());
         }
+        let points = Outline::read(stream, path).points.into_iter();
+        let around = Rect::around(points.map(|point| state.to_page.apply(point)));
+        let around = around.and_then(|around| match state.clip {
+            Some(clip) => shared(around, clip),
+            None => Some(around),
+        });
+        if let Some(around) = around {
+            enough(self.budget.keep_one::<Fill>())?;
+            let over = self.page.painted.len() as u32;
+            self.page.fills.push(Fill { around, over });
+        }
+        Ok(())
     }
 
     /// Looks where a content does, then in the page, as PDFium.
@@ -251,6 +277,7 @@ impl Walk<'_> {
         }
         state.fill_alpha = look.fill_alpha.unwrap_or(state.fill_alpha);
         state.stroke_alpha = look.stroke_alpha.unwrap_or(state.stroke_alpha);
+        state.line_width = look.line_width.unwrap_or(state.line_width);
         state.is_blended = look.is_blended.unwrap_or(state.is_blended);
         if let Some(is_masked) = look.is_masked {
             state.is_masked = is_masked;
@@ -297,20 +324,19 @@ impl Walk<'_> {
     }
 
     fn open_mark(&mut self, at: At, operands: &Operands, place: &mut Place) -> Result<(), TooMuch> {
-        if self.page.marks.len() == MOST_MARKS {
-            return Err(TooMuch);
-        }
-        let (mut text, mut is_hidden) = (None, false);
+        enough(self.budget.keep_one::<Mark>())?;
+        let (mut text, mut is_hidden): (Option<Rc<str>>, bool) = (None, false);
         match operands.get(0) {
             Some(Operand::Dictionary(entries)) => {
                 let is_text = |entry: &&[Operand]| matches!(&entry[0], Operand::Name(name) if **name == *b"ActualText");
                 if let Some([_, Operand::Text(said)]) = entries.chunks(2).find(is_text) {
-                    text = Some(said.to_vec());
+                    enough(self.budget.keep(said.len()))?;
+                    text = Some(text_string(said).into());
                 }
             }
             Some(Operand::Name(name)) if operands.all().len() > 1 => {
                 let found = self.find(place.resources, |walk, list| {
-                    walk.resources[list].properties(name, &walk.reader.layers)
+                    walk.resources[list].properties(name, &walk.reader.layers, &walk.budget)
                 });
                 if let Some(found) = found {
                     text.clone_from(&found.actual_text);
@@ -328,7 +354,7 @@ impl Walk<'_> {
                 None => around.and_then(|mark| mark.said_by),
             },
             parent: place.mark,
-            actual_text: text.map(|text| text_string(&text).into()),
+            actual_text: text,
             is_hidden: place.is_hidden,
         };
         place.mark = Some(self.page.marks.len() as u32);
@@ -345,7 +371,7 @@ impl Walk<'_> {
     ) -> Result<(), TooMuch> {
         let name = operands.name(0).unwrap_or_default();
         let drawing = self.find(place.resources, |walk, list| {
-            walk.resources[list].drawing(name, &walk.reader.layers)
+            walk.resources[list].drawing(name, &walk.reader.layers, &walk.budget)
         });
         match drawing.as_deref() {
             Some(Drawing::Image(picture)) => self.image(at, picture, state, place),
@@ -355,15 +381,15 @@ impl Walk<'_> {
     }
 
     fn crop(&mut self, by: Cropper, outline: &Outline, state: &mut State) -> Result<(), TooMuch> {
-        if self.page.crops.len() == MOST_CROPS {
-            return Err(TooMuch);
-        }
         let to_page = |point: &Point| state.to_page.apply(*point);
+        // Without a path readers cut nothing.
+        let Some(around) = Rect::around(outline.points.iter().map(to_page)) else {
+            return Ok(());
+        };
+        enough(self.budget.keep_one::<Crop>())?;
         let corners = outline
             .corners()
             .map(|all| all.map(|point| to_page(&point)));
-        // Without a path everything is cut.
-        let around = Rect::around(outline.points.iter().map(to_page)).unwrap_or_default();
         let outer = state.crop.replace(self.page.crops.len() as u32);
         self.page.crops.push(Crop {
             by,
@@ -393,6 +419,7 @@ impl Walk<'_> {
         if place.inside.len() > DEEPEST {
             return Err(TooMuch);
         }
+        enough(self.budget.keep_one::<Run>())?;
         let run = self.page.runs.len() as u32;
         state.transform(form.matrix);
         self.page.runs.push(Run {
@@ -450,15 +477,12 @@ impl Walk<'_> {
     }
 
     fn form_stream(&mut self, id: Id, form: &Form) -> Result<Option<u32>, TooMuch> {
-        let budget = &self.reader.budget;
-        let Some(content) = bytes::decoded(form.content.clone(), bytes::MOST, budget) else {
+        let content = bytes::decoded(form.content.clone(), bytes::MOST, &self.budget);
+        enough(!self.budget.is_spent())?;
+        let Some(content) = content else {
             return Ok(None);
         };
-        self.bytes += content.len();
-        if self.bytes > MOST_BYTES {
-            return Err(TooMuch);
-        }
-        let stream = Stream::new(Some(id), vec![(Some(id), content)]);
+        let stream = Stream::new(Some(id), vec![(Some(id), content)], &self.budget);
         self.page.streams.push(Rc::new(stream));
         Ok(Some(self.page.streams.len() as u32 - 1))
     }
@@ -470,9 +494,7 @@ impl Walk<'_> {
         state: &State,
         place: &Place,
     ) -> Result<(), TooMuch> {
-        if self.page.images.len() == MOST_IMAGES {
-            return Err(TooMuch);
-        }
+        enough(self.budget.keep_one::<Image>())?;
         let to_page = state.to_page;
         let ends = [Point::new(0.0, 0.0), Point::new(1.0, 1.0)];
         if ends.iter().all(|&end| is_near(to_page.apply(end))) {
@@ -484,6 +506,7 @@ impl Walk<'_> {
                 pixels: picture.pixels,
                 is_stencil: picture.is_stencil,
                 has_mask: picture.has_mask,
+                colors: picture.colors,
                 to_page,
                 state: *state,
                 mark: place.mark,
@@ -523,7 +546,8 @@ impl Walk<'_> {
             };
             let mut offset = 0;
             while offset < text.len() {
-                if self.page.letters.len() == MOST_LETTERS {
+                if !self.budget.letter() {
+                    // A show is whole, or it is not there.
                     self.page.letters.truncate(first);
                     return Err(TooMuch);
                 }
@@ -564,6 +588,7 @@ impl Walk<'_> {
         }
         let last = self.page.letters.len();
         if last > first {
+            enough(self.budget.keep_one::<Show>())?;
             self.page.painted.push(Painted::Show(show));
             self.page.shows.push(Show {
                 at,
@@ -649,6 +674,18 @@ fn written_picture(content: &[u8]) -> Picture {
         pixels: (side(b"W", b"Width"), side(b"H", b"Height")),
         is_stencil: value(b"IM", b"ImageMask") == Some(&Operand::Other(b"true")),
         has_mask: false,
+        colors: {
+            let mut hasher = DefaultHasher::new();
+            for (short, long) in [
+                (b"CS".as_slice(), b"ColorSpace".as_slice()),
+                (b"BPC", b"BitsPerComponent"),
+                (b"F", b"Filter"),
+                (b"D", b"Decode"),
+            ] {
+                format!("{:?}", value(short, long)).hash(&mut hasher);
+            }
+            hasher.finish()
+        },
         is_hidden: false,
     }
 }
@@ -678,7 +715,7 @@ fn black(space: Space) -> Option<Color> {
 }
 
 /// A text of a dictionary, in one of the ways a PDF writes them.
-fn text_string(bytes: &[u8]) -> String {
+pub fn text_string(bytes: &[u8]) -> String {
     let units = |swap: bool, bytes: &[u8]| -> String {
         let pairs = bytes.as_chunks::<2>().0.iter();
         let units = pairs.map(|&pair| match swap {

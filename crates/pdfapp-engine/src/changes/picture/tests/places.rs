@@ -142,24 +142,6 @@ fn what_is_beside_a_picture_stays_apart() {
 }
 
 #[test]
-fn strips_are_one_picture() {
-    let strips = |x: i32, y: i32| -> String {
-        let one = |index: i32| format!("q 60 0 0 20 {x} {} cm /I Do Q ", y - index * 20);
-        (0..4).map(one).collect()
-    };
-    let other = "q 60 0 0 20 20 150 cm /I Do Q";
-    let before = strips(20, 90) + other;
-    let pieces = pictures(&open(&document(&[before.as_bytes()], "")), 0);
-    let pixels = pieces.iter().map(|one| one.picture().unwrap().pixels);
-    assert_eq!(pixels.collect::<Vec<_>>(), [(3, 12), (3, 3)]);
-    let moved = strips(100, 100) + other;
-    check(&before, &[(0, Do::Move(80.0, -10.0))], moved);
-    let new = format!("q 60 0 0 30 20 55 cm /New Do Q {other}");
-    check(&before, &[(0, Do::Replace)], new);
-    check(&before, &[(0, Do::Delete)], other);
-}
-
-#[test]
 fn a_picture_stays_on_its_layer() {
     for before in [
         "/OC /On BDC q 60 0 0 60 40 40 cm /I Do Q EMC",

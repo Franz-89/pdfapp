@@ -96,6 +96,37 @@ fn a_picture_in_a_form_changes_only_where_it_is_asked() {
     check(before, &both, after);
 }
 
+/// The box of the form becomes larger for the picture, and goes on cutting the rest.
+#[test]
+fn what_a_form_does_not_show_stays_hidden() {
+    let rest = |picture: &str| {
+        format!(
+            "q 1 0 0 1 60 60 cm q 0 0 60 60 re W n 0 0 1 rg -20 45 100 9 re f Q {picture} \
+             0 0 60 60 re W n 1 0 0 rg 20 -20 9 100 re f Q"
+        )
+    };
+    let after = rest("q 30 0 0 30 55 45 cm /I Do Q");
+    check(
+        "q 1 0 0 1 60 60 cm /C Do Q",
+        &[(0, Do::Move(40.0, -30.0))],
+        after,
+    );
+}
+
+/// What follows is written with the spaces and the width that were set before the picture.
+#[test]
+fn the_state_of_the_text_is_put_back() {
+    let start = "q 20 20 60 60 re W n 1 1 0 rg 0 0 200 200 re f 0 g \
+                 BT /T 9 Tf 60 Tz 1 0 0 1 22 82 Tm 0 -14 TD 9 3 (a b) \" ET";
+    let end = "BT 1 0 0 1 22 40 Tm (c d) Tj T* (g h) Tj ET Q";
+    let before = format!("{start} q 40 0 0 40 30 30 cm /I Do Q {end}");
+    let after = format!(
+        "{start} Q q 40 0 0 40 90 90 cm /I Do Q \
+         q 20 20 60 60 re W n BT /T 9 Tf 60 Tz 9 Tw 3 Tc 14 TL ET {end}"
+    );
+    check(before, &[(0, Do::Move(60.0, -60.0))], after);
+}
+
 #[test]
 fn a_form_with_only_a_picture_moves_whole() {
     let page = |at: &str| format!("0 1 1 rg 0 0 200 90 re f q /Half gs 1 0 0 1 {at} cm /A Do Q");

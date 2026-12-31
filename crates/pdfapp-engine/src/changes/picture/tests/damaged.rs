@@ -1,9 +1,7 @@
 use pdfapp_core::ErrorCode;
-use pdfapp_page::{PieceId, Surprise};
+use pdfapp_page::PieceId;
 
-use super::super::foresee;
 use super::*;
-use crate::content::pieces::Original;
 
 #[test]
 fn a_list_for_another_document_is_refused() {
@@ -19,48 +17,34 @@ fn a_list_for_another_document_is_refused() {
 
 #[test]
 fn what_will_not_come_out_is_foreseen() {
-    let foreseen = |pages: &[&[u8]], index: usize, what: Do| {
-        let pdf = open(&document(pages, ""));
-        let page = ContentReader::new(&pdf).unwrap().page(0).unwrap();
-        let pieces = Pieces::of(&page);
-        let mut all = pieces.seen.pieces.iter();
-        let piece = all.nth(index).unwrap();
-        let Original::Images(images) = &pieces.originals[piece.id.index as usize] else {
-            panic!("it is a line")
-        };
-        foresee(&pdf, &page, images, piece, &change(piece, what).to)
-    };
-    let picture = b"q 40 0 0 20 30 30 cm /I Do Q".as_slice();
-    assert!(foreseen(&[picture], 0, Do::Move(50.0, -50.0)).is_empty());
-    let off = foreseen(&[picture], 0, Do::Move(-50.0, 0.0));
+    let foreseen = |content: &[u8], what: Do| foreseen(&document(&[content], ""), 0, 0, what);
+    let picture = b"q 40 0 0 20 30 30 cm /I Do Q";
+    assert!(foreseen(picture, Do::Move(50.0, -50.0)).is_empty());
+    let off = foreseen(picture, Do::Move(-50.0, 0.0));
     assert_eq!(off, [Surprise::OffPage]);
     // It comes out of a crop, but not from the middle of a text.
     let crop = b"q 20 20 60 60 re W n 0 0 9 9 re f 40 0 0 20 30 30 cm /I Do Q";
-    assert!(foreseen(&[crop], 0, Do::Move(50.0, -50.0)).is_empty());
+    assert!(foreseen(crop, Do::Move(50.0, -50.0)).is_empty());
     let in_text = b"q 20 20 60 60 re W n 0 0 9 9 re f 40 0 0 20 30 30 cm BT /I Do ET Q";
-    let cut = foreseen(&[in_text], 0, Do::Move(50.0, -50.0));
-    assert_eq!(cut, [Surprise::Cut]);
+    assert_eq!(foreseen(in_text, Do::Move(50.0, -50.0)), [Surprise::Cut]);
+}
 
-    let twice = b"q 40 0 0 20 30 30 cm /I Do Q /M Do q 40 0 0 20 90 30 cm /I Do Q".as_slice();
-    let others: [(&[&[u8]], bool); 6] = [
-        (&[picture], false),
-        (&[picture, b"0 0 9 9 re f"], false),
-        (&[twice], true),
-        (&[picture, picture], true),
-        (&[picture, b"/N Do"], true),
-        (&[picture, b"/B Do"], true),
-    ];
-    for (pages, stays) in others {
-        for what in [Do::Delete, Do::Replace] {
-            let expected = if stays {
-                vec![Surprise::StaysElsewhere]
-            } else {
-                vec![]
-            };
-            assert_eq!(foreseen(pages, 0, what), expected, "{} pages", pages.len());
-        }
-        assert!(foreseen(pages, 0, Do::Move(9.0, 9.0)).is_empty());
-    }
+/// Letters that crop cannot be written again: what is seen through them stays so.
+#[test]
+fn a_new_picture_stays_behind_the_letters_that_crop() {
+    let page = |picture: &str| {
+        format!(
+            "q BT 7 Tr /T 90 Tf 30 70 Td (OO) Tj ET q {picture} Do Q 0 0 1 rg 0 0 200 90 re f Q"
+        )
+    };
+    let before = page("60 0 0 60 70 70 cm /I");
+    check(
+        &before,
+        &[(0, Do::Replace)],
+        page("60 0 0 30 70 85 cm /New"),
+    );
+    let pdf = document(&[before.as_bytes()], "");
+    assert_eq!(foreseen(&pdf, 0, 0, Do::Replace)[0], Surprise::Cut);
 }
 
 /// Contents damaged at random: a change is made or refused, and what it leaves can be read.

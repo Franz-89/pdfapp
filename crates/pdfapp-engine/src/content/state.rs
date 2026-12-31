@@ -65,6 +65,8 @@ pub struct State {
     pub mode: u8,
     pub fill: Paint,
     pub stroke: Paint,
+    /// In the units of the content.
+    pub line_width: f64,
     pub fill_alpha: f64,
     pub stroke_alpha: f64,
     /// Mixes its color with what is below in a way of its own, such as multiplying them.
@@ -96,6 +98,7 @@ impl Default for State {
             mode: 0,
             fill: Paint::default(),
             stroke: Paint::default(),
+            line_width: 1.0,
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
             is_blended: false,
@@ -108,6 +111,16 @@ impl Default for State {
 }
 
 impl State {
+    /// The letters are filled.
+    pub fn fills(&self) -> bool {
+        matches!(self.mode, 0 | 2 | 4 | 6)
+    }
+
+    /// The letters have an outline.
+    pub fn strokes(&self) -> bool {
+        matches!(self.mode, 1 | 2 | 5 | 6)
+    }
+
     pub fn transform(&mut self, by: Matrix) {
         self.to_page = place::compose(self.to_page, by);
     }

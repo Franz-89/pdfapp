@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 
+use pdfapp_core::PdfError;
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
+use super::reach::Contents;
 use crate::assemble::object::{Id, id};
 use crate::document::{array, dict};
 
@@ -12,17 +14,30 @@ use crate::document::{array, dict};
 /// used more than once: a copy too many is only some bytes.
 const MOST_VALUES: usize = 200_000;
 
-/// Counted the first time that it is asked, for the document as it is then.
+/// Found the first time that it is asked, for the document as it is then.
 #[derive(Default)]
-pub struct Uses(Option<Option<HashMap<Id, u32>>>);
+pub struct Uses {
+    counts: Option<Option<HashMap<Id, u32>>>,
+    contents: Option<Contents>,
+}
 
 impl Uses {
     /// Whether nothing else in the document refers to an object. One that is written where it is
     /// used has no number, and is used once.
     pub fn is_only(&mut self, pdf: &QPdf, object: &QPdfObject) -> bool {
         let Some(id) = id(object) else { return true };
-        let counts = self.0.get_or_insert_with(|| count(pdf)).as_ref();
+        let counts = self.counts.get_or_insert_with(|| count(pdf)).as_ref();
         counts.is_some_and(|counts| counts.get(&id) == Some(&1))
+    }
+
+    /// Whether something could look for a name in a list of resources that is not its own. Changing
+    /// a document only takes such names away: it stays true for as long as it was.
+    pub fn may_borrow(&mut self, pdf: &QPdf, part: &str, name: &str) -> Result<bool, PdfError> {
+        let contents = match &mut self.contents {
+            Some(known) => known,
+            none => none.insert(Contents::of(pdf)?),
+        };
+        Ok(contents.may_borrow(part, name))
     }
 }
 

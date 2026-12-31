@@ -5,11 +5,12 @@ mod crops;
 mod damaged;
 mod leaving_the_file;
 mod places;
+mod strips;
 mod words;
 
 use pdfapp_core::{InputFile, PdfError};
 use pdfapp_page::{
-    Change, EditList, Fonts, ImageRef, PictureChange, Piece, Placement, Point, Size, To,
+    Change, EditList, Fonts, ImageRef, PictureChange, Piece, Placement, Point, Size, Surprise, To,
 };
 use pdfapp_testkit::RawPdf;
 use qpdf::QPdf;
@@ -38,8 +39,9 @@ const COLORS: [[u8; 3]; 9] = [
 const NEW_COLORS: [u8; 6] = [255, 0, 0, 0, 0, 255];
 
 /// Pages of 200 by 200. They can draw `/I`, an image; `/M`, one with a mask; `/S`, a stencil; `/L`,
-/// one on a layer; `/New`, the new one; `/F`, a form with an image, a frame below it and a box over
-/// it; `/A`, a form with an image alone; `/B`, one that takes the image from the page; `/N`, one that
+/// one on a layer; `/R`, one three times wider than tall; `/New`, the new one; `/F`, a form with an
+/// image, a frame below it and a box over it; `/C`, one with an image and more than its box shows;
+/// `/A`, a form with an image alone; `/B`, one that takes the image from the page; `/N`, one that
 /// draws `/F` turned.
 fn document(pages: &[&[u8]], entries: &str) -> Vec<u8> {
     let mut raw = RawPdf::new();
@@ -56,6 +58,9 @@ fn document(pages: &[&[u8]], entries: &str) -> Vec<u8> {
     let new = "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
                /ColorSpace /DeviceRGB";
     let new = raw.add_stream(new, &NEW_COLORS);
+    let row = "/Type /XObject /Subtype /Image /Width 9 /Height 3 /BitsPerComponent 8 \
+               /ColorSpace /DeviceRGB";
+    let row = raw.add_stream(row, &[COLORS; 3].concat().concat());
     let mut form = |entries: String, content: &str| {
         let entries = format!("/Type /XObject /Subtype /Form {entries}");
         raw.add_stream(&entries, content.as_bytes())
@@ -64,6 +69,10 @@ fn document(pages: &[&[u8]], entries: &str) -> Vec<u8> {
     let framed = form(
         format!("/BBox [0 0 60 60] {own}"),
         "0 0 1 RG 5 5 50 50 re S q 30 0 0 30 15 15 cm /I Do Q 1 0 0 rg 15 15 6 6 re f",
+    );
+    let cut = form(
+        format!("/BBox [0 0 60 60] {own}"),
+        "0 0 1 rg -20 45 100 9 re f q 30 0 0 30 15 15 cm /I Do Q 1 0 0 rg 20 -20 9 100 re f",
     );
     let alone = form(
         format!("/BBox [0 0 20 60] {own} /Group << /S /Transparency >>"),
@@ -90,7 +99,7 @@ fn document(pages: &[&[u8]], entries: &str) -> Vec<u8> {
     let font = raw.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     let resources = raw.add(format!(
         "<< /XObject << /I {image} 0 R /M {masked} 0 R /S {stencil} 0 R /L {layered} 0 R \
-         /F {framed} 0 R /A {alone} 0 R /B {bare} 0 R /N {around} 0 R /New {new} 0 R >> \
+         /R {row} 0 R /F {framed} 0 R /C {cut} 0 R /A {alone} 0 R /B {bare} 0 R /N {around} 0 R /New {new} 0 R >> \
          /Pattern << /P {pattern} 0 R >> /Font << /T {font} 0 R >> \
          /Properties << /On {layer} 0 R /Off {hidden} 0 R >> \
          /ExtGState << /Half << /ca .5 >> /Mixed << /BM /Multiply >> \
@@ -199,27 +208,41 @@ fn turned_image() -> Vec<u8> {
     file
 }
 
-fn write(pdf: &QPdf, changes: Vec<Change>) -> Result<(), PdfError> {
+/// How many images that were taken away are said to be still in the file.
+fn write(pdf: &QPdf, changes: Vec<Change>) -> Result<u32, PdfError> {
     let list = EditList::default().with_changes(changes);
     let files = [new_image(), turned_image()];
     let files = (0..).map(ImageRef).zip(files).collect();
-    edits::write(pdf, &list, &Fonts::new(), &files, &mut |_, _| {}).map(drop)
+    edits::write(pdf, &list, &Fonts::new(), &files, &mut |_, _| {}).map(|written| written.staying)
 }
 
 /// The document with some changes, each to a page and to one of its pictures, saved and read again.
 fn changed(pdf: &[u8], changes: &[(u32, usize, Do)]) -> QPdf {
+    told(pdf, changes).0
+}
+
+/// The same, with how many images are said to be still in the file.
+fn told(pdf: &[u8], changes: &[(u32, usize, Do)]) -> (QPdf, u32) {
     let pdf = open(pdf);
     let changes = changes
         .iter()
         .map(|&(page, index, what)| change(&pictures(&pdf, page)[index], what));
-    write(&pdf, changes.collect()).unwrap();
+    let staying = write(&pdf, changes.collect()).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("a.pdf");
     let alone = bytes::alone();
     save::save(&pdf, &path).unwrap();
     pdfapp_testkit::check(&path, None);
     drop(alone);
-    open(&std::fs::read(&path).unwrap())
+    (open(&std::fs::read(&path).unwrap()), staying)
+}
+
+/// What is said before a change of one picture of a page.
+fn foreseen(pdf: &[u8], page: u32, index: usize, what: Do) -> Vec<Surprise> {
+    let pdf = open(pdf);
+    let change = change(&pictures(&pdf, page)[index], what);
+    let warnings = crate::changes::foresee(&pdf, page, &[change]).unwrap();
+    warnings.into_iter().map(|warning| warning.what).collect()
 }
 
 fn drawn(pdf: &[u8], page: u32) -> Vec<u8> {

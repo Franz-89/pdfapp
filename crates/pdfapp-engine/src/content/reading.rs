@@ -44,9 +44,19 @@ pub fn is_right_to_left(c: char) -> bool {
     )
 }
 
+/// How long the texts of the marks of a page can still be, in its lines: thousands of marks can have the
+/// same long one.
+pub struct Said(usize);
+
+impl Default for Said {
+    fn default() -> Said {
+        Said(4 << 20)
+    }
+}
+
 /// The text of a line, and which part of it is of each letter.
-pub fn text(page: &PageContent, seen: &[Seen]) -> (String, Vec<InLine>) {
-    let mut units = units(page, seen);
+pub fn text(page: &PageContent, seen: &[Seen], said: &mut Said) -> (String, Vec<InLine>) {
+    let mut units = units(page, seen, said);
     in_reading_order(&mut units);
     let mut text = String::new();
     let mut ranges = vec![0..0; seen.len()];
@@ -65,7 +75,7 @@ pub fn text(page: &PageContent, seen: &[Seen]) -> (String, Vec<InLine>) {
     (text, letters.collect())
 }
 
-fn units(page: &PageContent, seen: &[Seen]) -> Vec<Unit> {
+fn units(page: &PageContent, seen: &[Seen], left: &mut Said) -> Vec<Unit> {
     let characters = |one: &Seen| page.letters[one.letter as usize].characters.clone();
     // The mark that says what a letter means.
     let said_by = |one: &Seen| {
@@ -89,7 +99,12 @@ fn units(page: &PageContent, seen: &[Seen]) -> Vec<Unit> {
         if is_said_before {
             continue;
         }
-        let said = said.map(|(_, text)| text).or_else(|| characters(one));
+        let said = said.map(|(_, text)| text).filter(|text| {
+            let after = left.0.checked_sub(text.len());
+            left.0 = after.unwrap_or(left.0);
+            after.is_some()
+        });
+        let said = said.or_else(|| characters(one));
         let unit = Unit {
             characters: said.unwrap_or_else(|| "\u{fffd}".into()),
             letter: Some(index),

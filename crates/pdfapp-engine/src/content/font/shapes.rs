@@ -13,7 +13,7 @@ use read_fonts::types::GlyphId;
 
 use super::program::file;
 use super::standard::{Sign, encoding};
-use crate::content::bytes::Budget;
+use crate::content::budget::Budget;
 
 pub struct Shapes {
     font: Font,

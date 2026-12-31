@@ -28,6 +28,13 @@ const DRAWING_PART: f64 = 0.6;
 const DRAWING_SHAPES: u32 = 20;
 const SHADE_PART: f64 = 0.1;
 
+/// How many times wider than tall a strip is. A photograph is less.
+const THIN: f64 = 3.0;
+
+/// Two photographs can be as thin, and touch.
+const FEWEST_STRIPS: usize = 3;
+const MOST_STRIPS: usize = 10_000;
+
 /// How different the resolution of two strips of the same picture can be.
 const SAME_RESOLUTION: f64 = 0.12;
 
@@ -266,13 +273,14 @@ fn is_a_shade(page: &PageContent, image: &Image, drawings: &[Option<f64>]) -> bo
     false
 }
 
-/// All the images, in groups: those painted one after the other that touch along a whole side, with
-/// the same resolution, are one picture.
+/// All the images, in groups. A picture that was cut in strips is one group: they are painted one
+/// after the other, each under the one before or over it, and are written in the same way. Two
+/// photographs that touch must stay two, so whatever is not clear is left apart.
 fn strips(page: &PageContent) -> Vec<Vec<u32>> {
     /// Images in the same place, one over the other. Of more only the last ones are looked at.
-    const MOST_NEAR: usize = 64;
+    const MOST_NEAR: usize = 16;
     let mut groups: Vec<Vec<u32>> = Vec::new();
-    // Where the sides of the last ones are, to find who touches them, with their group.
+    // Where the last ones start and end, to find who touches them, with their group.
     let mut near: HashMap<(i64, i64), Vec<(u32, usize)>> = HashMap::new();
     let mut last_painted = None;
     for (index, image) in (0..).zip(&page.images) {
@@ -280,33 +288,43 @@ fn strips(page: &PageContent) -> Vec<Vec<u32>> {
         if before.is_none_or(|last| last + 1 != image.painted) {
             near.clear();
         }
-        let sides = middles(&image.quad(page.to_view));
-        let mut candidates = sides
-            .into_iter()
-            .flat_map(|middle| cells(middle, 1))
-            .filter_map(|cell| near.get(&cell))
-            .flat_map(|all| all.iter().rev().take(MOST_NEAR));
-        let touched = candidates
-            .find(|(other, _)| is_one_picture(page, &page.images[*other as usize], image));
-        let group = match touched {
-            Some(&(_, group)) => group,
-            None => {
-                groups.push(Vec::new());
-                groups.len() - 1
-            }
-        };
+        let ends = ends(&image.quad(page.to_view));
+        let mut touched = None;
+        if is_thin(image) {
+            let around = ends.iter().flat_map(|&end| cells(end, 1));
+            let touching = around.filter_map(|cell| near.get(&cell));
+            touched = touching
+                .flat_map(|all| all.iter().rev().take(MOST_NEAR))
+                .find(|(other, _)| are_strips(page, &page.images[*other as usize], image))
+                .map(|(_, group)| *group);
+        }
+        let group = touched.unwrap_or_else(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
         groups[group].push(index);
-        for middle in sides {
-            for cell in cells(middle, 0) {
+        for end in ends {
+            for cell in cells(end, 0) {
                 near.entry(cell).or_default().push((index, group));
             }
         }
     }
-    groups
+    let mut apart = Vec::with_capacity(groups.len());
+    for group in groups {
+        if group.len() == 1 || is_one_picture(page, &group) {
+            apart.push(group);
+        } else {
+            apart.extend(group.into_iter().map(|image| vec![image]));
+        }
+    }
+    apart.sort_by_key(|images| images.last().copied());
+    apart
 }
 
-fn middles(quad: &Quad) -> [Point; 4] {
-    [0, 1, 2, 3].map(|index| (quad.0[index] + quad.0[(index + 1) % 4]) * 0.5)
+/// The middles of the top and of the bottom of an image.
+fn ends(quad: &Quad) -> [Point; 2] {
+    let [a, b, c, d] = quad.0;
+    [(a + b) * 0.5, (c + d) * 0.5]
 }
 
 /// A square of some points around a place, and those near it.
@@ -316,27 +334,45 @@ fn cells(at: Point, near: i64) -> impl Iterator<Item = (i64, i64)> {
     (-near..=near).flat_map(move |i| (-near..=near).map(move |j| (x + i, y + j)))
 }
 
-fn is_one_picture(page: &PageContent, a: &Image, b: &Image) -> bool {
-    if a.at.run != b.at.run || a.is_stencil != b.is_stencil {
+fn is_thin(image: &Image) -> bool {
+    f64::from(image.pixels.0) >= THIN * f64::from(image.pixels.1)
+}
+
+/// Whether two images could have been one, of which one was the part under the other.
+fn are_strips(page: &PageContent, a: &Image, b: &Image) -> bool {
+    let is_same = a.at.run == b.at.run
+        && a.is_stencil == b.is_stencil
+        && a.has_mask == b.has_mask
+        && a.colors == b.colors
+        && a.pixels.0 == b.pixels.0;
+    if !is_same {
         return false;
     }
-    // Points for each pixel.
-    let resolution = |image: &Image| {
+    // Points for each pixel, down the image.
+    let tall = |image: &Image| {
         let m = compose(page.to_view, image.to_page);
-        let (width, height) = image.pixels;
-        let across = m.a.hypot(m.b) / f64::from(width.max(1));
-        [across, m.c.hypot(m.d) / f64::from(height.max(1))]
+        m.c.hypot(m.d) / f64::from(image.pixels.1.max(1))
     };
-    let (of_a, of_b) = (resolution(a), resolution(b));
-    let is_same = |(a, b): (&f64, &f64)| (a - b).abs() <= SAME_RESOLUTION * a.max(*b);
-    if !of_a.iter().zip(&of_b).all(is_same) {
+    let (of_a, of_b) = (tall(a), tall(b));
+    if (of_a - of_b).abs() > SAME_RESOLUTION * of_a.max(of_b) {
         return false;
     }
     // A pixel, or what is lost in writing the numbers.
-    let pixel = of_a.into_iter().chain(of_b).fold(0.0, f64::max) * 1.2;
-    shape::share_a_side(
-        &a.quad(page.to_view),
-        &b.quad(page.to_view),
-        pixel.clamp(0.35, 2.0),
-    )
+    let within = (of_a.max(of_b) * 1.2).clamp(0.35, 2.0);
+    let (a, b) = (a.quad(page.to_view).0, b.quad(page.to_view).0);
+    let is_near = |a: Point, b: Point| (a - b).length() <= within;
+    // Both corners: they are as wide, and turned as much.
+    let is_under = |over: &[Point; 4], under: &[Point; 4]| {
+        is_near(over[3], under[0]) && is_near(over[2], under[1])
+    };
+    is_under(&a, &b) || is_under(&b, &a)
+}
+
+/// Whether these strips are what a program makes of one picture: some, as tall as each other but for
+/// what was left at the end.
+fn is_one_picture(page: &PageContent, strips: &[u32]) -> bool {
+    let tall = |strip: &u32| page.images[*strip as usize].pixels.1;
+    let most = strips.iter().map(tall).max().unwrap_or(0);
+    let shorter = strips.iter().filter(|strip| tall(strip) < most).count();
+    (FEWEST_STRIPS..=MOST_STRIPS).contains(&strips.len()) && shorter <= 1
 }

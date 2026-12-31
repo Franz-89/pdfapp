@@ -20,9 +20,18 @@ pub struct Out<'a, 'b> {
     pub shared: &'a mut Shared<'b>,
     /// Images that the page does not draw any more, where a change took them away.
     pub removed_images: Vec<Id>,
+    /// The numbers that the accessibility tags know a content by, whose words were about what is not
+    /// there any more.
+    pub untold: Vec<Untold>,
     pub(super) runs: BTreeMap<u32, RunOut>,
     pub(super) after: String,
     content: &'a PageContent,
+}
+
+/// Something that was marked in the content of a run, by its `/MCID`.
+pub struct Untold {
+    pub run: u32,
+    pub mark: f64,
 }
 
 /// What a run asks for.
@@ -41,6 +50,7 @@ impl<'a, 'b> Out<'a, 'b> {
         Out {
             shared,
             removed_images: Vec::new(),
+            untold: Vec::new(),
             runs: BTreeMap::new(),
             after: String::new(),
             content,
@@ -69,8 +79,8 @@ impl<'a, 'b> Out<'a, 'b> {
         resources.name(part, object)
     }
 
-    /// A name, with its slash, that a change uses no more. It leaves the resources of the run, unless
-    /// something else in its content uses it.
+    /// A name, with its slash, that a change uses no more after adding another one in its place. It
+    /// leaves the resources of the run, unless something else could use it.
     pub fn drop_name(&mut self, run: u32, part: &'static str, name: impl Into<String>) {
         self.run(run).dropped.push((part, name.into()));
     }

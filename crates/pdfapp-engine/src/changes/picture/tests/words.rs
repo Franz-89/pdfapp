@@ -73,3 +73,35 @@ fn words_about_something_else_too_stay() {
     let result = changed(&pdf, &[(0, 0, Do::Delete)]);
     assert_eq!(said(&result).len(), 4);
 }
+
+/// A form that two pages draw is copied for the one that changes: the tags are about the other.
+#[test]
+fn the_words_about_a_shared_form_stay() {
+    let mut raw = RawPdf::new();
+    let entries = format!("{IMAGE} /ColorSpace /DeviceRGB");
+    let image = raw.add_stream(&entries, &COLORS.concat());
+    let list = format!("/Resources << /XObject << /I {image} 0 R >> >>");
+    let form = raw.add_stream(
+        &format!("/Subtype /Form /BBox [0 0 200 200] /StructParents 0 {list}"),
+        format!("/Figure << /MCID 0 /Alt (written) >> BDC {PICTURE} EMC").as_bytes(),
+    );
+    let tags = raw.reserve();
+    let mark = format!("<< /Type /MCR /Stm {form} 0 R /MCID 0 >>");
+    let figure = raw.add(format!(
+        "<< /S /Figure /P {tags} 0 R /Alt (tagged) /K {mark} >>"
+    ));
+    raw.set(
+        tags,
+        format!(
+            "<< /Type /StructTreeRoot /K {figure} 0 R /ParentTree << /Nums [0 [{figure} 0 R]] >> >>"
+        ),
+    );
+    let entries = format!("/Resources << /XObject << /F {form} 0 R >> >>");
+    let catalog = format!("/StructTreeRoot {tags} 0 R");
+    let pdf = |pages: &[&[u8]]| with_pages(raw.clone(), pages, &entries, ["", &catalog]);
+    let has_tag = |pdf: &QPdf| said(pdf).contains(&"(tagged)");
+    let twice = changed(&pdf(&[b"/F Do", b"/F Do"]), &[(0, 0, Do::Delete)]);
+    assert!(has_tag(&twice));
+    let once = changed(&pdf(&[b"/F Do", b"0 0 9 9 re f"]), &[(0, 0, Do::Delete)]);
+    assert!(!has_tag(&once));
+}

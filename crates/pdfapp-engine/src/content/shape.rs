@@ -1,6 +1,6 @@
 //! Shapes with straight sides.
 
-use pdfapp_page::{Point, Quad};
+use pdfapp_page::Point;
 
 /// Twice the area, with the sign of the direction in which the corners go.
 fn turn(shape: &[Point]) -> f64 {
@@ -71,17 +71,6 @@ pub fn corners(points: &[Point]) -> Option<[Point; 4]> {
     is_convex.then_some(corners)
 }
 
-/// Whether one side of a shape is where one of another is, as for the strips of one picture.
-pub fn share_a_side(a: &Quad, b: &Quad, within: f64) -> bool {
-    let is_near = |a: Point, b: Point| (a - b).length() <= within;
-    (0..4).any(|index| {
-        // Strips are placed in the same way: the bottom of one is the top of another.
-        let [a1, a2] = [a.0[index], a.0[(index + 1) % 4]];
-        let [b1, b2] = [b.0[(index + 3) % 4], b.0[(index + 2) % 4]];
-        is_near(a1, b1) && is_near(a2, b2)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,22 +128,5 @@ mod tests {
         assert_eq!(corners(&crossed), None);
         let hollow = shape([(0.0, 0.0), (9.0, 0.0), (2.0, 2.0), (0.0, 9.0)]);
         assert_eq!(corners(&hollow), None);
-    }
-
-    #[test]
-    fn strips_share_a_side() {
-        let at = |x: f64, y: f64| {
-            Quad(shape([
-                (x, y),
-                (x + 9.0, y),
-                (x + 9.0, y + 3.0),
-                (x, y + 3.0),
-            ]))
-        };
-        assert!(share_a_side(&at(0.0, 0.0), &at(0.0, 3.1), 0.2));
-        assert!(share_a_side(&at(0.0, 0.0), &at(9.0, 0.0), 0.2));
-        assert!(!share_a_side(&at(0.0, 0.0), &at(0.0, 4.0), 0.2));
-        assert!(!share_a_side(&at(0.0, 0.0), &at(2.0, 3.0), 0.2));
-        assert!(!share_a_side(&at(0.0, 0.0), &at(0.0, 0.0), 0.2));
     }
 }

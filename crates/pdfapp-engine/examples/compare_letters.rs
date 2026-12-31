@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
 
 use pdfapp_core::{InputFile, Secret};
+use pdfapp_engine::content::budget::Budget;
 use pdfapp_engine::content::font::Kind;
 use pdfapp_engine::content::{ContentReader, PageContent, Stream};
 use pdfapp_engine::open;
@@ -209,7 +210,11 @@ fn can_be_cut(stream: &Stream) -> bool {
         let range = operation.range();
         let (choice, new) = ((next >> 8) % 8, NEW[(next >> 16) % NEW.len()]);
         if choice < 2 {
-            expected.extend(operators(&Stream::new(None, vec![(None, new.to_vec())])));
+            expected.extend(operators(&Stream::new(
+                None,
+                vec![(None, new.to_vec())],
+                &Budget::default(),
+            )));
         }
         if choice != 1 {
             expected.push(stream.operator(operation).to_vec());
@@ -221,7 +226,7 @@ fn can_be_cut(stream: &Stream) -> bool {
         }
     }
     let after = stream.spliced(0..stream.bytes.len(), changes);
-    operators(&Stream::new(None, vec![(None, after)])) == expected
+    operators(&Stream::new(None, vec![(None, after)], &Budget::default())) == expected
 }
 
 /// The images that the page draws itself: those of forms are inside other objects for PDFium.
