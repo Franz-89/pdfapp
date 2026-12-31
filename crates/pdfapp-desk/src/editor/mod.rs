@@ -245,7 +245,7 @@
 //! - Copy: [`Editor::copy_text`] while writing, otherwise [`Editor::copy`]. Put [`Clip::to_bytes`] in the clipboard
 //!   with the type [`Clip::TYPE`], and [`Clip::text`] as text; with images it reads their files, so do it away
 //!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
-//!   [`Clip::picture`] is for a program that takes only a picture.
+//!   [`Clip::png`] and [`Clip::picture`] are for a program that takes only a picture.
 //! - An image of the document has to come from the engine, in some hundredths of a second. Then [`Editor::copy`]
 //!   and [`Editor::begin_cut`] give nothing, which is no fault, and [`Event::Answer`] says when to do the same
 //!   again.
