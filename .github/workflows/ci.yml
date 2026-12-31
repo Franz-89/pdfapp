@@ -173,8 +173,8 @@ jobs:
         working-directory: macos/ffi
         run: |
           for target in '' '--target aarch64-apple-darwin' '--target x86_64-apple-darwin'; do
-            cargo clean $target -p pdfapp-core -p pdfapp-desk
-            cargo clean $target --release -p pdfapp-core -p pdfapp-desk
+            cargo clean $target -p pdfapp-core -p pdfapp-page -p pdfapp-desk
+            cargo clean $target --release -p pdfapp-core -p pdfapp-page -p pdfapp-desk
           done
 
       - id: pdfium-cache
@@ -281,8 +281,8 @@ jobs:
       - name: Our crates are always built
         working-directory: linux
         run: |
-          cargo clean -p pdfapp-core -p pdfapp-desk -p pdfapp-testkit
-          cargo clean --release -p pdfapp-core -p pdfapp-desk -p pdfapp-testkit
+          cargo clean -p pdfapp-core -p pdfapp-page -p pdfapp-desk -p pdfapp-testkit
+          cargo clean --release -p pdfapp-core -p pdfapp-page -p pdfapp-desk -p pdfapp-testkit
 
       - id: pdfium-cache
         uses: actions/cache@v6
