@@ -181,7 +181,7 @@ run the one of every app you touched, and look at the pictures.
 | Where | How | Pictures |
 |---|---|---|
 | The shapes alone, without an app | `PDFAPP_PAGE_PICTURES=<folder> cargo test -p pdfapp-page` | in that folder |
-| Mac | `swift test --filter EditorPixelTests`, as [below](#the-mac-app) | with `PDFAPP_EDITOR_PICTURES=<folder>` |
+| Mac | `swift test --filter PixelTests`, as [below](#the-mac-app) | with `PDFAPP_EDITOR_PICTURES=<folder>` |
 | Linux | `linux/tools/container.sh ui.sh test_editor_pixels.py`; again with `PDFAPP_RENDERER=gl` before it, which is how a graphics card paints | `linux/shots` |
 | Windows | in CI, with the other tests of the desktop | the artifacts `windows-app-*` |
 
@@ -227,6 +227,10 @@ After a release build, which has the fonts in a folder, `swift test` also needs
   - A text can be very long: what is done after each letter does not ask for all of it, nor for all the objects.
   - `CanvasWriting.swift`: the input methods of the system give the letters; the text, its caret and its lines
     are of the editor.
+- What was already in a document is tried on small ones made by `DocumentCase`. For real ones, in the window:
+  `PDFAPP_CORPUS=<folder> swift test --filter RealDocumentTests`, with `PDFAPP_CORPUS_PART=2/10` for a part of them.
+- A page can have thousands of lines. `SpokenPages`, which tells them to screen readers, makes nothing until somebody
+  asks, and a movement of the pages does not make it again.
 - For a picture of a state without clicking, in a debug build (the steps are in `Rehearsal.swift`):
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate wait=1 picture=/tmp/a.png quit`
 

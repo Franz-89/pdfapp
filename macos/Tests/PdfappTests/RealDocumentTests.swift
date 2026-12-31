@@ -50,7 +50,9 @@ final class RealDocumentTests: DocumentCase {
         controller.window?.makeKeyAndOrderFront(nil)
         workspace.choose("edit")
         workspace.add([file])
-        guard waited(8, { self.canvas.frameShown?.pages.first?.sheet == .drawn }) else { return "cannot be opened or drawn" }
+        guard waited(8, { self.canvas.frameShown?.pages.first?.sheet == .drawn }) else { 
+            return "cannot be opened or drawn, \(workspace.files.first.map { "\($0.state)" } ?? "no file")"
+        }
         guard editor.pageCount() <= 12 else { return "too many pages to draw all" }
         guard let sheet = canvas.frameShown?.pages.first?.place.cgRect, max(sheet.width, sheet.height) > 0 else { return "no page" }
         workspace.edit { $0.goTo(page: 0) }
@@ -87,14 +89,36 @@ final class RealDocumentTests: DocumentCase {
         settleSharp()
         let layers = try painted(0)
         workspace.start()
-        guard waited(20, { self.workspace.stage == .results }), let made = workspace.desk.summary()?.created.first else { return "cannot be saved" }
+        guard waited(20, { self.workspace.stage == .results }), let summary = workspace.desk.summary() else { return "DIFFERENT: the save never ends" }
+        guard let made = summary.created.first else { return "cannot be saved, " + summary.problems.map(\.message).joined(separator: " ") }
         guard let real = try? drawnByTheEngine(URL(fileURLWithPath: made), dpi: 150).first else { return "the saved file cannot be drawn" }
         guard layers.width == real.width, layers.height == real.height else { return "another size: \(layers.width)x\(layers.height), \(real.width)x\(real.height)" }
         let found = layers.difference(from: real)
-        if !found.isNothing {
-            layers.write("real-\(file.lastPathComponent)-layers")
-            real.write("real-\(file.lastPathComponent)-engine")
+        guard !found.isNothing else { return nil }
+        // PDFium puts a slanted line, or an image a little turned, on other pixels when it draws a page in parts. So the
+        // saved file is also opened in the editor, which draws it in the same parts.
+        let there = try drawnInParts(URL(fileURLWithPath: made))
+        let apart = there.map(layers.apart(from:))
+        guard apart?.most != 0 else { return nil }
+        layers.write("real-\(file.lastPathComponent)-layers")
+        real.write("real-\(file.lastPathComponent)-engine")
+        there?.write("real-\(file.lastPathComponent)-parts")
+        return "DIFFERENT: \(found), in parts \(apart.map { "\($0)" } ?? "not drawn")"
+    }
+
+    private func drawnInParts(_ saved: URL) throws -> Painted? {
+        let before = controller
+        defer {
+            controller.window?.orderOut(nil)
+            controller = before
         }
-        return found.isNothing ? nil : "DIFFERENT: \(found)"
+        controller = makeWindow()
+        controller.window?.setContentSize(Self.large)
+        controller.window?.makeKeyAndOrderFront(nil)
+        workspace.choose("edit")
+        workspace.add([saved])
+        guard waited(8, { self.canvas.frameShown?.pages.first?.sheet == .drawn }) else { return nil }
+        show(0, dpi: 150)
+        return try painted(0)
     }
 }
