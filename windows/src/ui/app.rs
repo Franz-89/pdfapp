@@ -299,6 +299,18 @@ pub struct Room {
     pub text_scale: f32,
 }
 
+/// How much of the window has to be shown again, from the least to the most.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum News {
+    /// As when time passes under a hand that is still.
+    #[default]
+    None,
+    /// What is on the board. What is around it can be different too, and be shown a little later, when
+    /// nothing moves.
+    Board,
+    All,
+}
+
 /// Whether what is happening lets Windows close the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ending {
@@ -351,10 +363,9 @@ pub trait App {
         None
     }
 
-    /// Whether what has happened since the last time has only changed what is on the board. The
-    /// rest of the window can be asked for a little later, when nothing moves.
-    fn has_only_board_news(&mut self) -> bool {
-        false
+    /// How much of the window is different since the last time this was asked.
+    fn take_news(&mut self) -> News {
+        News::All
     }
 
     /// A key, while the board has the keyboard. Returns whether it did something.

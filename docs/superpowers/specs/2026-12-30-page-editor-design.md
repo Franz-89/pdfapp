@@ -178,6 +178,39 @@ Regole che vengono dalla prova:
 - Il testo eliminato sparisce dal contenuto della pagina, comprese le descrizioni nascoste che contiene. Può restare altrove (segnalibri, descrizioni della struttura, metadati): non è uno strumento di censura, che verrà a parte.
 - Dove riscrivere non si può, l'app lo dice al clic e offre di spostare o eliminare.
 
+### Seconda parte: come motore e app si parlano
+
+Due prove brevi hanno chiuso i dubbi rimasti ([immagini](../../image-rewriting-findings.md), [dimensione e colore](../../text-style-findings.md), in inglese). Sui PDF della raccolta le immagini riescono 75 volte su 75 in ogni operazione, il colore 364 su 368, la dimensione 367 su 368.
+
+**Pezzi.** Il motore legge la pagina originale una volta e ne dà i pezzi: righe di testo e immagini, dal fondo alla cima. Un pezzo ha un identificativo (pagina e posto nell'ordine di lettura), il contorno, che cosa se ne può fare e, se qualcosa non si può, il motivo. L'originale non cambia mentre si lavora, quindi i pezzi non si ricalcolano.
+
+**Una modifica per pezzo.** L'elenco delle modifiche tiene, accanto agli oggetti aggiunti, al massimo una voce per pezzo con il suo stato finale: eliminato, spostato, testo nuovo, dimensione, colore, immagine nuova. Si applica sempre all'originale. Nella prova l'ordine non contava, mentre salvare e rileggere a ogni passaggio perdeva la riga 47 volte su 441. La voce porta anche il testo o la misura che il pezzo aveva: se non corrispondono, il motore si ferma invece di toccare un'altra cosa.
+
+**Ciò che si vede è ciò che si salva, anche qui.**
+
+- **A riposo** la pagina è disegnata dal motore con le modifiche già applicate, dallo stesso codice che salva.
+- **Mentre si trascina o si scrive** l'app mostra la pagina senza il pezzo e, sopra, il pezzo disegnato da lei: per una riga i contorni delle lettere del font del PDF, che il motore dà al clic con le larghezze; per un'immagine o un font senza contorni, una figura trasparente.
+- Quando la mano si ferma, il disegno del motore prende il posto di quello provvisorio, come già succede per lo zoom.
+
+**Scelte sul testo [mie]**
+
+- Una riga che esce dalla pagina o copre la vicina si può fare: l'app avvisa. Bloccarla toglierebbe una libertà e gli avvisi sbagliano: con il testo al 125%, 26 falsi allarmi e 9 casi non visti su 368.
+- Una riga con più colori ne riceve uno solo, per intero. Lo stesso vale per la dimensione, che cambia in proporzione.
+- Il grassetto e il corsivo del testo già presente non si offrono: il file ha il font giusto solo per una riga su sette.
+- Il testo usato come ritaglio non si tocca: togliendolo si scoprirebbe ciò che ritagliava.
+- Il colore non si cambia al testo invisibile e alle lettere che hanno colori propri. Con trasparenze o fusioni l'app avvisa che verrà diverso.
+
+**Scelte sulle immagini [mie]**
+
+- L'immagine nuova si vede intera, nel posto della vecchia e con le sue proporzioni. Se la vecchia era ritagliata (per esempio in tondo), la nuova riempie il ritaglio e può perdere i bordi.
+- La nuova è sempre dritta: dalla vecchia non si riprende niente, tranne il livello a cui appartiene. In 12 casi su 75 riprendere anche il resto la capovolgeva.
+- La vecchia descrizione per i lettori di schermo si toglie quando l'immagine cambia: descriverebbe un'altra figura.
+- Scansioni e sfondi grandi come la pagina si prendono solo con un secondo gesto voluto.
+- I pezzetti di un disegno non si offrono uno per uno. Prenderli come un disegno solo è da provare.
+- L'ordine delle vie quando un ritaglio taglia l'immagine spostata: sul posto, fuori dal ritaglio, ritaglio allargato su una copia, e solo per ultimo in fondo alla pagina. Quest'ultima mai da un gruppo con trasparenza, fusione o maschera.
+- Un'immagine usata altrove cambia solo dove si è chiesto. Se non la usa più nessuno, esce dal file.
+- Un'ombra o una scritta disegnate a parte restano dove sono.
+
 ### Riga di comando
 
 `pdfapp edit documento.pdf --edits modifiche.json`: l'elenco delle modifiche in un file JSON documentato, con le immagini indicate per percorso. Serve agli script e alle prove automatiche. **[mia]** Il formato può cambiare finché non c'è una versione pubblica.

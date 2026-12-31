@@ -42,8 +42,10 @@ struct Walk<'r> {
     page: PageContent,
     /// Those of the page first, where PDFium looks for what a form does not have.
     resources: Vec<Resources>,
-    /// In [`PageContent::streams`], with their resources. `None` for a form that cannot be read.
-    forms: HashMap<Id, Option<(u32, usize)>>,
+    /// In [`PageContent::streams`]. `None` for a form that cannot be read.
+    forms: HashMap<Id, Option<u32>>,
+    /// Those of the forms that have some.
+    own_resources: HashMap<Id, usize>,
     /// In [`PageContent::fonts`].
     fonts: HashMap<Id, u32>,
     missing_font: Option<u32>,
@@ -92,6 +94,7 @@ pub fn page(
         },
         resources: vec![Resources::new(resources)],
         forms: HashMap::new(),
+        own_resources: HashMap::new(),
         fonts: HashMap::new(),
         missing_font: None,
         work: 0,
@@ -175,9 +178,12 @@ impl Walk<'_> {
                     if operator == b"'" || operator == b"\"" {
                         state.next_line(0.0, -state.leading);
                     }
+                    // The other way round, readers show nothing.
                     let elements = match operands.get(0) {
-                        Some(Operand::Array(elements)) => elements,
-                        Some(text @ Operand::Text(_)) => std::slice::from_ref(text),
+                        Some(Operand::Array(elements)) if operator == b"TJ" => elements,
+                        Some(text @ Operand::Text(_)) if operator != b"TJ" => {
+                            std::slice::from_ref(text)
+                        }
                         _ => continue,
                     };
                     self.show(at, elements, &mut state, &place)?;
@@ -194,7 +200,11 @@ impl Walk<'_> {
                 }
             }
         }
-        Ok(())
+        if stream.is_whole {
+            Ok(())
+        } else {
+            Err(TooMuch)
+        }
     }
 
     /// Looks where a content does, then in the page, as PDFium.
@@ -312,8 +322,13 @@ impl Walk<'_> {
             _ => {}
         }
         place.is_hidden |= is_hidden;
+        let around = place.mark.map(|mark| &self.page.marks[mark as usize]);
         let mark = Mark {
             at,
+            said_by: match text {
+                Some(_) => Some(self.page.marks.len() as u32),
+                None => around.and_then(|mark| mark.said_by),
+            },
             parent: place.mark,
             actual_text: text.map(|text| text_string(&text).into()),
             is_hidden: place.is_hidden,
@@ -384,28 +399,41 @@ impl Walk<'_> {
     fn form(&mut self, form: &Form, around: usize) -> Result<Option<(u32, usize)>, TooMuch> {
         // Streams are always objects of their own.
         let Some(id) = form.id else { return Ok(None) };
-        if let Some(known) = self.forms.get(&id) {
-            return Ok(*known);
-        }
-        let mut found = None;
-        if let Some(content) = bytes::decoded(form.content.clone()) {
-            self.bytes += content.len();
-            if self.bytes > MOST_BYTES {
-                return Err(TooMuch);
+        let stream = match self.forms.get(&id) {
+            Some(known) => *known,
+            None => {
+                let new = self.form_stream(id, form)?;
+                self.forms.insert(id, new);
+                new
             }
-            let resources = match form.resources.clone().and_then(dict) {
+        };
+        // A form without its own uses those of whoever draws it, each time.
+        let resources = match self.own_resources.get(&id) {
+            Some(known) => *known,
+            None => match form.resources.clone().and_then(dict) {
                 Some(own) => {
                     self.resources.push(Resources::new(Some(own)));
+                    self.own_resources.insert(id, self.resources.len() - 1);
                     self.resources.len() - 1
                 }
                 None => around,
-            };
-            let stream = Stream::new(Some(id), vec![(Some(id), content)]);
-            self.page.streams.push(Rc::new(stream));
-            found = Some((self.page.streams.len() as u32 - 1, resources));
+            },
+        };
+        Ok(stream.map(|stream| (stream, resources)))
+    }
+
+    fn form_stream(&mut self, id: Id, form: &Form) -> Result<Option<u32>, TooMuch> {
+        let budget = &self.reader.budget;
+        let Some(content) = bytes::decoded(form.content.clone(), bytes::MOST, budget) else {
+            return Ok(None);
+        };
+        self.bytes += content.len();
+        if self.bytes > MOST_BYTES {
+            return Err(TooMuch);
         }
-        self.forms.insert(id, found);
-        Ok(found)
+        let stream = Stream::new(Some(id), vec![(Some(id), content)]);
+        self.page.streams.push(Rc::new(stream));
+        Ok(Some(self.page.streams.len() as u32 - 1))
     }
 
     fn image(
@@ -511,6 +539,7 @@ impl Walk<'_> {
             self.page.painted.push(Painted::Show(show));
             self.page.shows.push(Show {
                 at,
+                em: font.em,
                 state: *state,
                 letters: first as u32..last as u32,
                 advance: along,
