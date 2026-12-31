@@ -70,14 +70,6 @@ impl State {
         Arc::make_mut(edits).insert(piece, Arc::new(edited));
     }
 
-    pub fn set_edits(&mut self, page: PageKey, edits: Edits) {
-        if edits.is_empty() {
-            self.edits.remove(&page);
-        } else {
-            self.edits.insert(page, edits);
-        }
-    }
-
     /// Leaves a piece as it was in the document.
     pub fn forget_edit(&mut self, piece: PieceId) {
         self.forget_edits(|edited| edited.change.piece == piece);
@@ -154,8 +146,12 @@ impl State {
 
     /// The same objects in the same places: only the selection can be different.
     pub fn has_same_objects(&self, other: &State) -> bool {
-        self.edits == other.edits
-            && self.pages.len() == other.pages.len()
+        self.edits == other.edits && self.has_same_added(other)
+    }
+
+    /// The same, whatever is changed of what was there already.
+    pub fn has_same_added(&self, other: &State) -> bool {
+        self.pages.len() == other.pages.len()
             && self
                 .pages
                 .iter()

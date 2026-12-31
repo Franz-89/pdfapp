@@ -195,6 +195,25 @@ impl Background {
         work.map(|work| work()).is_some()
     }
 
+    /// By hand: how many pieces of work wait, without those for the disk.
+    pub fn waiting(&self) -> usize {
+        let queue = self.0.0.lock();
+        queue.urgent.len() + queue.patient.len()
+    }
+
+    /// By hand: does one of those that wait, here, as when another thread is quicker. False when it is not
+    /// there.
+    pub fn run_at(&self, place: usize) -> bool {
+        assert!(self.0.0.by_hand, "the threads do the work");
+        let mut queue = self.0.0.lock();
+        let work = match place.checked_sub(queue.urgent.len()) {
+            None => queue.urgent.remove(place),
+            Some(place) => queue.patient.remove(place),
+        };
+        drop(queue);
+        work.map(|work| work()).is_some()
+    }
+
     /// By hand: does all the work, also what it asks for in turn.
     pub fn run_all(&self) {
         while self.run_next() {}

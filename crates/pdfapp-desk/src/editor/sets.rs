@@ -82,8 +82,6 @@ pub(crate) struct Sets {
 
 /// More than these of a page are forgotten, and drawn again if they come back.
 const MOST: usize = 24;
-/// In how many others to look for a part that is the same.
-const LOOKED_AT: usize = 6;
 
 impl Sets {
     /// The page must be seen with these changes. Tells whether it is another set than before.
@@ -165,6 +163,11 @@ impl Sets {
         self.find(piece.page.0, set)?.edits.get(&piece)
     }
 
+    pub fn edits(&self, page: u32, set: SetId) -> Edits {
+        let found = self.find(page, set);
+        found.map_or_else(Edits::default, |known| known.edits.clone())
+    }
+
     pub fn changes(&self, page: u32, set: SetId) -> Arc<Vec<Change>> {
         let found = self.find(page, set);
         found.map_or_else(Arc::default, |known| known.list.clone())
@@ -199,8 +202,8 @@ impl Sets {
         places.into_iter().map(grown).collect()
     }
 
-    /// The other sets that a part of the page can be taken from while its own is not there: the one it was
-    /// seen with, that of the document, and the last ones.
+    /// The other sets that a part of the page can be taken from while its own is not there: the one it is
+    /// seen with, that of the document, and the others from the last one.
     pub fn alike(&self, page: u32, set: SetId) -> Vec<Alike> {
         let known = self.known.get(&page).into_iter().flatten().rev();
         let mut others = vec![self.shown(page), SetId::ORIGINAL];
@@ -211,12 +214,11 @@ impl Sets {
             seen.push(*other);
             is_new
         });
-        let others = others.into_iter().take(LOOKED_AT);
         let alike = |other| Alike {
             set: other,
             different: self.different(page, set, other),
         };
-        others.map(alike).collect()
+        others.into_iter().map(alike).collect()
     }
 
     /// Another version of the document.
@@ -252,6 +254,7 @@ mod tests {
                 is_one_size: true,
                 color: Some(Color::BLACK),
                 is_one_color: true,
+                is_cut: false,
                 start: Point::new(10.0, top + 8.0),
                 angle: 0.0,
             }),

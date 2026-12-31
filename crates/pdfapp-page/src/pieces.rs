@@ -56,6 +56,10 @@ pub struct Line {
     /// cannot be said, such as a pattern.
     pub color: Option<Color>,
     pub is_one_color: bool,
+    /// A part of it is out of sight, because a crop hides it or it is off the page. It is not in the
+    /// text, and it goes with the line when that is moved, deleted or written again.
+    #[serde(default)]
+    pub is_cut: bool,
     /// Where it starts on its baseline: what stays still when its size changes.
     pub start: Point,
     /// The direction in which it is read, clockwise: 0 from left to right.
@@ -71,6 +75,7 @@ impl fmt::Debug for Line {
             .field("is_one_size", &self.is_one_size)
             .field("color", &self.color)
             .field("is_one_color", &self.is_one_color)
+            .field("is_cut", &self.is_cut)
             .field("start", &self.start)
             .field("angle", &self.angle)
             .finish()
@@ -93,7 +98,7 @@ pub struct Picture {
 /// Something that a person does with a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Action {
-    /// Writing in a line.
+    /// Writing in a line. Where [`Action::Delete`] is refused this is too: see [`Piece::why_not`].
     Retype,
     /// Changing the size of a line.
     Restyle,
@@ -264,9 +269,18 @@ impl Piece {
 
     /// Why something cannot be done, to be said to the person. `None` when it can, and for what is never
     /// done with this kind of piece.
+    ///
+    /// A line that cannot be deleted cannot be written in either: its letters would stay under the new
+    /// ones, and who takes them all away deletes it.
     pub fn why_not(&self, action: Action) -> Option<WhyNot> {
-        let mut refused = self.refused.iter();
-        let found = refused.find(|refusal| refusal.action == action);
+        let of = |action| {
+            let mut refused = self.refused.iter();
+            refused.find(|refusal| refusal.action == action)
+        };
+        let found = of(action).or_else(|| {
+            let is_retype = action == Action::Retype;
+            is_retype.then(|| of(Action::Delete)).flatten()
+        });
         found.map(|refusal| refusal.why)
     }
 

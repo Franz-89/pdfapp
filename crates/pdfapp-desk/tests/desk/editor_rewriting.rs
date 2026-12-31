@@ -129,7 +129,7 @@ fn until_the_page_without_the_line_comes_it_is_seen_as_it_was() {
     bench.desk.edit(|editor| editor.press(pointer));
     bench.desk.edit(|editor| editor.release(pointer));
     let there = color_of(&pieces()[0]);
-    while !bench.editor().is_writing() {
+    while bench.editor().typing().is_none() {
         assert!(bench.step());
     }
     bench.desk.edit(|editor| editor.type_text("a"));
@@ -301,25 +301,370 @@ fn a_line_whose_letters_cannot_be_known_is_not_written_in() {
     assert!(bench.editor().is_writing());
 }
 
+/// A click on a point of the first page, and nothing is waited for.
+fn click_early(bench: &mut Bench, (x, y): (f64, f64), clicks: u32) {
+    let pointer = bench.pointer(x, y, NONE, clicks);
+    bench.desk.edit(|editor| editor.press(pointer));
+    bench.desk.edit(|editor| editor.release(pointer));
+}
+
 #[test]
 fn letters_that_come_late_find_the_person_where_they_are() {
-    let press = |bench: &mut Bench| {
-        let pointer = bench.pointer(AFTER_TOTAL.0, AFTER_TOTAL.1, NONE, 1);
-        bench.desk.edit(|editor| editor.press(pointer));
-        bench.desk.edit(|editor| editor.release(pointer));
-        assert!(!bench.editor().is_writing());
-    };
     let mut bench = open_on(pieces());
-    press(&mut bench);
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    // An app gives it the letters from now on.
+    assert!(bench.editor().is_writing() && bench.editor().typing().is_none());
     bench.settle();
-    assert!(bench.editor().is_writing());
+    assert_eq!(bench.editor().typing().unwrap().head().index, 5);
 
+    // Another tool is chosen meanwhile.
     let mut bench = open_on(pieces());
-    press(&mut bench);
-    bench.desk.edit(|editor| editor.run(Command::Escape));
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.choose_tool(Tool::Ink));
+    bench.settle();
+    assert!(!bench.editor().is_writing());
+
+    // Something else is done meanwhile.
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    click_early(&mut bench, (500.0, 500.0), 1);
+    assert!(!bench.editor().is_writing());
     bench.settle();
     assert!(!bench.editor().is_writing());
     assert_eq!(bench.seen(102.0, 107.0), color_of(&pieces()[0]));
+}
+
+/// All the ways to write, before the letters of the line have come: it ends as if they had been there.
+#[test]
+fn what_is_done_before_the_letters_come_is_done_when_they_do() {
+    type Work = fn(&mut Editor);
+    let works: Vec<Vec<Work>> = vec![
+        vec![|e| e.type_text("a"), |e| e.type_text("b")],
+        vec![|e| {
+            e.key(Key::Backspace, NONE);
+        }],
+        vec![|e| {
+            e.key(Key::Delete, NONE);
+        }],
+        vec![|e| {
+            e.run(Command::Delete);
+        }],
+        vec![
+            |e| e.go(Motion::TextStart, false),
+            |e| e.type_text("c"),
+            |e| e.delete_to(Motion::WordRight),
+        ],
+        vec![|e| e.compose("ab", 2..2, None), Editor::confirm],
+        vec![|e| e.paste_text("1 2")],
+        vec![
+            |e| {
+                e.run(Command::SelectAll);
+            },
+            |e| e.type_text("9"),
+        ],
+        vec![
+            |e| e.type_text("a"),
+            |e| {
+                e.run(Command::Undo);
+            },
+            |e| e.type_text("d"),
+        ],
+        vec![|e| e.select_text(0, 5), |e| e.replace_text("e", Some(6..9))],
+    ];
+    for (number, works) in works.into_iter().enumerate() {
+        let after = [false, true].map(|is_early| {
+            let mut bench = open_on(pieces());
+            click_early(&mut bench, AFTER_TOTAL, 1);
+            if !is_early {
+                bench.settle();
+            }
+            for work in &works {
+                bench.desk.edit(work);
+                bench.desk.pump();
+            }
+            assert_eq!(bench.editor().typing().is_none(), is_early);
+            bench.settle();
+            let typing = bench.editor().typing().unwrap();
+            let after = (typing.text().to_owned(), typing.selection());
+            assert_eq!(bench.editor().undo_name().is_some(), after.0 != "Total 100");
+            after
+        });
+        assert_eq!(after[0], after[1], "{number}");
+    }
+}
+
+/// The page without a line is drawn from the click on, and what is over the page with it.
+#[test]
+fn all_that_changes_with_a_line_is_drawn_ahead() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().pieces.insert(0, pieces());
+    let layers = pdfapp_core::PageLayers {
+        multiply: true,
+        above: true,
+        exact: true,
+    };
+    service.says().layers.insert(0, layers);
+    let mut bench = crate::editor::open_with(service);
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    let says = bench.service.says();
+    let layers: std::collections::HashSet<_> = says
+        .changed_areas
+        .iter()
+        .map(|(area, _)| format!("{:?}", area.layer))
+        .collect();
+    assert_eq!(layers, ["Page", "Above"].map(str::to_owned).into());
+}
+
+#[test]
+fn enter_before_the_letters_come_ends_the_writing() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.edit(|editor| editor.key(Key::Enter, NONE));
+    // Not for the line as a whole, which is selected then.
+    bench.desk.edit(|editor| editor.key(Key::Backspace, NONE));
+    bench.desk.edit(|editor| editor.run(Command::Delete));
+    bench.settle();
+    assert!(!bench.editor().is_writing());
+    assert_eq!(bench.line_change().text.as_deref(), Some("Totala 100"));
+}
+
+#[test]
+fn a_second_click_before_the_letters_come_takes_the_word() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, (120.0, 107.0), 1);
+    click_early(&mut bench, (120.0, 107.0), 2);
+    bench.settle();
+    assert_eq!(bench.editor().typing().unwrap().selected_text(), "Total");
+}
+
+/// Two lines one after the other, faster than the engine: the last one is written in, and each is asked for
+/// once.
+#[test]
+fn the_last_of_the_lines_clicked_is_written_in() {
+    let all = || {
+        let lines = (0..3).map(|i| line(i, "Total 100", 100.0, 100.0 * f64::from(i + 1)));
+        lines.collect::<Vec<_>>()
+    };
+    for is_last_first in [false, true] {
+        let mut bench = open_on(all());
+        for i in 0..3 {
+            click_early(&mut bench, (141.0, 107.0 + 100.0 * f64::from(i)), 1);
+            bench.desk.pump();
+        }
+        let mut steps = 0;
+        loop {
+            let last = bench.background.waiting().saturating_sub(1);
+            if !bench.step_at(if is_last_first { last } else { 0 }) {
+                break;
+            }
+            steps += 1;
+            assert!(steps < 200, "it never ends");
+        }
+        bench.rest();
+        bench.types("a");
+        // Those that nobody needs any more are not even begun.
+        assert_eq!(bench.service.says().letters_asked.len(), 1);
+        bench.run(Command::Escape);
+        bench.save();
+        let [change] = &bench.saved().changes[..] else {
+            panic!()
+        };
+        assert_eq!(change.piece.index, 2);
+        bench.rest();
+        for i in 0..3 {
+            let y = 107.0 + 100.0 * f64::from(i);
+            assert_eq!(bench.seen(102.0, y), color_of(&all()[i as usize]));
+        }
+    }
+}
+
+#[test]
+fn what_was_typed_for_a_line_that_was_left_is_told() {
+    let told = Event::Tell(text("app.editor.cannot-write-here", &[]));
+    for (typed, is_told) in [("a", true), ("", false)] {
+        let mut bench = open_on(pieces());
+        click_early(&mut bench, AFTER_TOTAL, 1);
+        bench.desk.edit(|editor| editor.type_text(typed));
+        click_early(&mut bench, (500.0, 500.0), 1);
+        bench.settle();
+        assert_eq!(bench.said().contains(&told), is_told);
+        assert!(!bench.editor().is_unsaved());
+    }
+}
+
+#[test]
+fn a_refusal_of_the_engine_is_not_asked_again_and_a_lost_worker_is() {
+    for (is_refused, asked) in [(true, 1), (false, 3)] {
+        let mut bench = open_on(pieces());
+        bench.service.says().loses_alone = is_refused;
+        for i in 0..3 {
+            if !is_refused {
+                bench.service.says().loses = usize::MAX;
+            }
+            let before = bench.service.says().letters_begun;
+            bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+            bench.rest();
+            assert!(!bench.editor().is_writing());
+            assert!(bench.service.says().letters_begun <= before + 1, "{i}");
+        }
+        assert_eq!(bench.service.says().letters_begun, asked);
+    }
+}
+
+/// "abc" is in a font of the document that has no other letters, and only the last letter is of one that has
+/// this character, which the included fonts do not have.
+#[test]
+fn a_character_is_judged_where_it_is_typed() {
+    let mut bench = open_on(vec![line(0, "abc日", 100.0, 100.0)]);
+    bench.click(104.0, 107.0);
+    bench.edit(|editor| editor.go(Motion::TextStart, false));
+    bench.types("日");
+    let missing = bench.editor().typing().unwrap().missing(fonts()).to_vec();
+    assert_eq!((bench.text().as_str(), missing), ("日abc日", vec![]));
+    assert_eq!(bench.editor().warning(), None);
+    // One that nothing has is refused at once, wherever it is.
+    let told = text("app.editor.missing", &["本"]);
+    for motion in [Motion::TextStart, Motion::Right, Motion::TextEnd] {
+        bench.edit(|editor| editor.go(motion, false));
+        bench.types("本");
+        assert_eq!(bench.text(), "日abc日");
+        assert_eq!(bench.editor().warning(), Some(&told[..]));
+    }
+    // An accent that nothing can put on that letter is judged with it.
+    bench.edit(|editor| editor.type_text("\u{301}"));
+    assert!(bench.editor().typing().unwrap().missing(fonts()).is_empty());
+}
+
+#[test]
+fn the_color_that_a_line_has_is_no_change() {
+    let mut bench = open_on(pieces());
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    bench.edit(|editor| editor.change(Change::Color(Color::BLACK)));
+    bench.run(Command::Escape);
+    assert!(!bench.editor().can(Command::Undo) && !bench.editor().is_unsaved());
+    let red = Color(255, 0, 0);
+    for color in [red, Color::BLACK] {
+        bench.edit(|editor| editor.change(Change::Color(color)));
+        bench.rest();
+        assert_eq!(bench.editor().is_empty(), color == Color::BLACK);
+    }
+}
+
+/// The room that is left counts all the changes, not only what was added.
+#[test]
+fn a_line_has_no_more_room_than_the_list() {
+    let long = "a".repeat(9_000);
+    let place = |i: u32| {
+        (
+            f64::from(i % 10) * 50.0 + 40.0,
+            f64::from(i / 10) * 40.0 + 40.0,
+        )
+    };
+    let all = (0..112).map(|i| {
+        let (x, y) = place(i);
+        let mut one = line(i, "a", x, y);
+        if let pdfapp_page::PieceKind::Line(line) = &mut one.kind
+            && i < 111
+        {
+            line.text = long.clone();
+        }
+        one
+    });
+    let mut bench = open_on(all.collect());
+    let click = |bench: &mut Bench, i: u32| {
+        let (x, y) = place(i);
+        bench.click(x + 4.0, y + 7.0);
+        bench.run(Command::Escape);
+    };
+    for i in 0..110 {
+        click(&mut bench, i);
+        bench.run(Command::Delete);
+    }
+    let (x, y) = place(111);
+    bench.click(x + 4.0, y + 7.0);
+    bench.edit(|editor| editor.type_text(&"b".repeat(9_999)));
+    bench.run(Command::Escape);
+    bench.save();
+    // 110 times 9,000 are there already.
+    assert_eq!(bench.saved().validate(), Ok(()));
+    let texts = bench
+        .saved()
+        .changes
+        .iter()
+        .map(pdfapp_page::Change::amount)
+        .sum::<usize>();
+    assert!(texts > 999_900 && texts <= 1_000_000, "{texts}");
+}
+
+/// Lines are clicked, written in and left in every order, and the answers come in any order. The requests
+/// have a bound, nothing is out of sight, and what is not written in is not held.
+#[test]
+fn requests_end_whatever_is_clicked() {
+    let mut seed = 0xc11c_u64;
+    let mut below = move |most: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % most
+    };
+    let words = ["Total 100", "abc def", "12 34 56", "face"];
+    let all: Vec<_> = (0..4)
+        .map(|i| line(i, words[i as usize], 100.0, 100.0 * f64::from(i + 1)))
+        .collect();
+    for session in 0..150 {
+        let mut bench = open_on(all.clone());
+        for _ in 0..30 {
+            match below(8) {
+                0..=2 => {
+                    let y = 107.0 + 100.0 * below(4) as f64;
+                    click_early(&mut bench, (120.0, y), 1);
+                }
+                3 => click_early(&mut bench, (500.0, 600.0), 1),
+                4 | 5 => {
+                    bench.desk.edit(|editor| editor.type_text("a"));
+                }
+                6 => {
+                    let key = [Key::Backspace, Key::Enter, Key::Escape][below(3) as usize];
+                    bench.desk.edit(|editor| editor.key(key, NONE));
+                }
+                _ => {
+                    let command = [Command::Undo, Command::Redo][below(2) as usize];
+                    bench.desk.edit(|editor| editor.run(command));
+                }
+            }
+            for _ in 0..below(3) {
+                bench.step_at(below(8) as usize);
+                bench.check_painted();
+            }
+        }
+        bench.desk.edit(|editor| editor.run(Command::Escape));
+        bench.settle();
+        bench.rest();
+        let begun = bench.service.says().letters_begun;
+        assert!(begun <= 60, "{begun} in session {session}");
+        assert!(
+            bench.service.says().letters_asked.len() <= 4,
+            "once for each"
+        );
+        assert!(bench.letters().is_empty(), "nothing is in hand in the end");
+        bench.service.says().changed_areas.clear();
+        // Nothing is held, so a page is drawn only with what it has.
+        bench.edit(|editor| editor.zoom_to(1.5, Point::new(0.0, 0.0)));
+        bench.rest();
+        let saved = if bench.editor().is_empty() {
+            Vec::new()
+        } else {
+            bench.save();
+            bench.saved().changes
+        };
+        let says = bench.service.says();
+        assert!(
+            says.changed_areas
+                .iter()
+                .all(|(_, changes)| *changes == saved)
+        );
+    }
 }
 
 #[test]

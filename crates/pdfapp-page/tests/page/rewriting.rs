@@ -137,6 +137,41 @@ fn a_letter_that_the_font_lacks_comes_from_a_similar_one() {
     assert_eq!(kept(&japanese), "kkkkkkk");
 }
 
+/// "abc" in one font and "日" in another: it can be written anywhere in the line.
+#[test]
+fn a_letter_that_only_another_look_of_the_line_has_is_taken_from_there() {
+    let (first, second) = (style("abc", 10.0), style("日", 20.0));
+    let mut line = written(&first, "abc", 5.0);
+    line.push(Written {
+        style: 1,
+        letter: 0,
+        at: Point::new(15.0, 0.0),
+    });
+    let letters = Letters::new(vec![first, second], line).unwrap();
+    let fonts = Fonts::new();
+    for text in ["日abc日", "a日bc日", "abc日日", "日"] {
+        let rewritten = letters.rewrite(text, &fonts);
+        assert_eq!(rewritten.missing, [], "{text}");
+        assert_eq!(rewritten.letters.len(), text.chars().count());
+        let of_it = |letter: &&PlacedLetter| &text[letter.text.clone()] == "日";
+        let mut lent = rewritten.letters.iter().filter(of_it);
+        assert!(lent.all(|letter| letter.style == 1));
+    }
+    let rewritten = letters.rewrite("日abc日", &fonts);
+    assert_eq!(kept(&rewritten), "skkkk");
+    assert_eq!(
+        rewritten.letters[1].at.x, 10.0,
+        "as wide as in its own look"
+    );
+    // What the included fonts have looks like the letters beside it, as before.
+    let rewritten = letters.rewrite("abcx日", &fonts);
+    assert_eq!(
+        (kept(&rewritten).as_str(), rewritten.letters[3].style),
+        ("kkkok", 0)
+    );
+    assert_eq!(letters.rewrite("本abc日", &fonts).missing, ['本']);
+}
+
 #[test]
 fn an_accent_is_never_put_beside_its_letter() {
     let mut own = style("ae", 10.0);

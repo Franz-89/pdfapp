@@ -22,6 +22,7 @@ pub fn line(index: u32, start: Point, width: f64, angle: f64) -> Piece {
             is_one_size: true,
             color: Some(Color::BLACK),
             is_one_color: true,
+            is_cut: false,
             start,
             angle,
         }),
@@ -370,6 +371,13 @@ fn the_reason_depends_on_what_is_tried() {
     let may = |piece: &Piece| all.map(|action| piece.may(action));
     let expected = [false, true, false, true, false, false, false, true];
     assert_eq!(may(&words), expected);
+    // What cannot be taken away cannot be written again.
+    words.refused = vec![Refusal {
+        action: Action::Delete,
+        why: WhyNot::TextIsCrop,
+    }];
+    assert_eq!(words.why_not(Action::Retype), Some(WhyNot::TextIsCrop));
+    assert!(!words.may(Action::Retype) && words.may(Action::Move));
     let picture = picture(1, Rect::new(10.0, 10.0, 30.0, 20.0).into());
     let expected = [false, false, false, true, true, true, true, true];
     assert_eq!(may(&picture), expected);

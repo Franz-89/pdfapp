@@ -136,6 +136,32 @@ fn a_document_without_anything_added_is_reached_too() {
 }
 
 #[test]
+fn what_was_deleted_is_not_reached() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    bench.run(Command::Delete);
+    bench.run(Command::Escape);
+    assert!(bench.tab(NONE).is_for_us());
+    assert_eq!(bench.reached().as_deref(), Some(TOTAL));
+    assert!(!bench.tab(NONE).is_for_us(), "there is nothing after it");
+}
+
+/// Where the person was the last time is out of sight now: nothing scrolls away under them.
+#[test]
+fn the_other_kind_is_looked_for_where_the_person_is() {
+    let mut bench = open_on(pieces());
+    bench.tab(NONE);
+    assert_eq!(bench.reached().as_deref(), Some(TOTAL));
+    bench.edit(|editor| editor.go_to(pdfapp_page::PageKey(2)));
+    let at = bench.editor().view().scroll();
+    bench.edit(|editor| editor.choose_tool(Tool::Rectangle));
+    bench.edit(|editor| editor.run(Command::Insert));
+    // Nothing of the document is on the page in sight.
+    assert!(!bench.run(Command::OtherKind));
+    assert_eq!(bench.editor().view().scroll(), at);
+}
+
+#[test]
 fn a_key_goes_from_one_kind_to_the_other() {
     let mut bench = open_on(pieces());
     let item = |bench: &Bench| bench.editor().item(Command::OtherKind);
