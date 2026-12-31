@@ -2,21 +2,172 @@
 
 use crate::geometry::{Path, Point, Segment};
 
-/// Takes away the small steps that a mouse makes, and the points that say nothing. The curve
-/// through what is left passes within `tolerance` of every point drawn.
-pub(crate) fn tidy(points: &[Point], tolerance: f64) -> Vec<Point> {
-    let mut drawn = points.to_vec();
-    drawn.dedup();
-    if drawn.len() < 3 || !tolerance.is_finite() || tolerance <= 0.0 {
-        return drawn;
+/// A line drawn by hand, while it is drawn. It takes away the small steps that a mouse makes, and the
+/// points that say nothing. The curve through what is left passes within `tolerance` of every point
+/// drawn.
+///
+/// What a new point costs does not depend on how many there are: only the last ones are looked at
+/// again, and what is before them is settled. So the line is the same however its points come, one at
+/// a time or many together, and does not change when it ends.
+#[derive(Clone, Debug)]
+pub struct HandLine {
+    tolerance: f64,
+    /// What is left of the points looked at for the last time.
+    settled: Vec<Point>,
+    /// The points as they were drawn, from a few before the last one settled.
+    recent: Vec<Point>,
+    /// The place in `recent` of the last one settled.
+    open: usize,
+}
+
+impl HandLine {
+    /// In points of the page: about one pixel of the screen where it is drawn is right.
+    pub fn new(tolerance: f64) -> HandLine {
+        HandLine {
+            tolerance,
+            settled: Vec::new(),
+            recent: Vec::new(),
+            open: 0,
+        }
     }
-    let mut calm = drawn.clone();
+
+    pub fn push(&mut self, at: Point) {
+        if !at.is_finite() || self.recent.last() == Some(&at) {
+            return;
+        }
+        self.recent.push(at);
+        if self.settled.is_empty() {
+            // The line begins where the pen went down.
+            self.settled.push(at);
+        }
+        if self.is_smoothed() && self.recent.len() > self.open + SETTLED + CLOSEST + PASSES + 1 {
+            self.settle();
+        }
+    }
+
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.settled.is_empty()
+    }
+
+    fn is_smoothed(&self) -> bool {
+        self.tolerance.is_finite() && self.tolerance > 0.0
+    }
+
+    /// The points that the smooth line goes through.
+    pub fn points(&self) -> Vec<Point> {
+        let mut points = self.settled.clone();
+        points.extend(self.rest());
+        points
+    }
+
+    /// The first of [`HandLine::points`], which will not change any more.
+    pub fn settled(&self) -> &[Point] {
+        &self.settled
+    }
+
+    /// How many curves between the points are as they will always be. A curve depends on the point
+    /// after its end.
+    pub fn settled_curves(&self) -> usize {
+        self.settled.len().saturating_sub(2)
+    }
+
+    /// The point settled before the last one.
+    fn before(&self) -> Option<Point> {
+        self.settled.iter().nth_back(1).copied()
+    }
+
+    /// The points after those that are settled, as they are if the line ends here.
+    pub fn rest(&self) -> Vec<Point> {
+        let open = &self.recent[self.open.min(self.recent.len())..];
+        if !self.is_smoothed() || (self.settled.len() < 2 && open.len() < 3) {
+            return open.iter().skip(1).copied().collect();
+        }
+        if open.len() < 2 {
+            return Vec::new();
+        }
+        let calm = calmed(&self.recent, self.tolerance / 2.0);
+        let calm = &calm[self.open..];
+        let mut kept = thinned(calm, self.tolerance / 3.0, self.tolerance * LONGEST_GAP);
+        keep_near(open, calm, &mut kept, self.before(), None, self.tolerance);
+        left(calm, &kept).skip(1).collect()
+    }
+
+    /// Looks for the last time at the oldest of the recent points.
+    ///
+    /// The curve that ends at the last point settled still depends on the next one, which is not known.
+    /// So two are settled that are so near to each other that the curve between them cannot go
+    /// anywhere: there is nothing to look at again later.
+    fn settle(&mut self) {
+        let calm = calmed(&self.recent, self.tolerance / 2.0);
+        let open = self.open;
+        // Where the line goes straight on: the short way between the two says how the curves beside it
+        // bend, and one of the steps of a mouse would say it badly.
+        let turn = |at: usize| {
+            let (way, near) = (calm[at + 1] - calm[at], calm[at + 3] - calm[at - 2]);
+            way.cross(near).atan2(way.dot(near)).abs()
+        };
+        let places = open + SETTLED - CHOICE..=open + SETTLED;
+        let straight = places.min_by(|&one, &other| turn(one).total_cmp(&turn(other)));
+        let end = straight.unwrap_or(open + SETTLED);
+        let mut last = end + 1;
+        while last < end + CLOSEST && self.is_close(&calm, end, last + 1) {
+            last += 1;
+        }
+        let part = &calm[open..=end];
+        let mut kept = thinned(part, self.tolerance / 3.0, self.tolerance * LONGEST_GAP);
+        let drawn = &self.recent[open..=end];
+        let (before, after) = (self.before(), Some(calm[last]));
+        keep_near(drawn, part, &mut kept, before, after, self.tolerance);
+        self.settled.extend(left(part, &kept).skip(1));
+        self.settled.push(calm[last]);
+        let first = last - PASSES;
+        self.recent.drain(..first);
+        self.open = last - first;
+    }
+
+    /// Whether any curve between two points passes near enough to those drawn between them. The
+    /// handles of a curve are at most two thirds as long as the way from one end to the other, so it goes
+    /// aside by half of that way at most.
+    fn is_close(&self, calm: &[Point], from: usize, to: usize) -> bool {
+        let (a, b) = (calm[from], calm[to]);
+        let mut between = self.recent[from + 1..to].iter();
+        (b - a).length() <= self.tolerance * 0.8
+            && between.all(|p| p.distance_to(a, b) <= self.tolerance * 0.5)
+    }
+}
+
+/// How many points are settled at a time.
+const SETTLED: usize = 64;
+/// They end at the best of so many places.
+const CHOICE: usize = 24;
+/// Two points settled together are at most as many points apart.
+const CLOSEST: usize = 8;
+
+pub(crate) fn tidy(points: &[Point], tolerance: f64) -> Vec<Point> {
+    let mut line = HandLine::new(tolerance);
+    points.iter().for_each(|&point| line.push(point));
+    line.points()
+}
+
+fn left<'a>(points: &'a [Point], kept: &'a [bool]) -> impl Iterator<Item = Point> + 'a {
+    let all = points.iter().zip(kept);
+    all.filter(|(_, is_kept)| **is_kept)
+        .map(|(point, _)| *point)
+}
+
+/// Brings each point toward the ones beside it. A corner made on purpose moves by `most` only from
+/// where it was drawn.
+fn calmed(drawn: &[Point], most: f64) -> Vec<Point> {
+    let mut calm = drawn.to_vec();
     for _ in 0..PASSES {
         let before = calm.clone();
         for (i, three) in before.windows(3).enumerate() {
             let average = (three[0] + three[1] * 2.0 + three[2]) * 0.25;
-            // A corner made on purpose moves only this much from where it was drawn.
-            let (drawn, most) = (drawn[i + 1], tolerance / 2.0);
+            let drawn = drawn[i + 1];
             let change = average - drawn;
             let by = if change.length() > most {
                 most / change.length()
@@ -26,23 +177,30 @@ pub(crate) fn tidy(points: &[Point], tolerance: f64) -> Vec<Point> {
             calm[i + 1] = drawn + change * by;
         }
     }
-    let mut kept = thinned(&calm, tolerance / 3.0, tolerance * LONGEST_GAP);
-    keep_near(&drawn, &calm, &mut kept, tolerance);
-    let mut kept = kept.into_iter();
-    calm.retain(|_| kept.next() == Some(true));
     calm
 }
 
 /// Between the points kept, the curve can go its own way: keeps more of them where one that was
-/// drawn is left too far. It ends, because a point that is kept is near enough.
-fn keep_near(drawn: &[Point], calm: &[Point], kept: &mut [bool], tolerance: f64) {
+/// drawn is left too far. It ends, because a point that is kept is near enough. The points before and
+/// after the part, if there are, have their say in how it bends.
+fn keep_near(
+    drawn: &[Point],
+    calm: &[Point],
+    kept: &mut [bool],
+    before: Option<Point>,
+    after: Option<Point>,
+    tolerance: f64,
+) {
     // The rest is for the rounding of what is saved.
     let allowed = tolerance * 0.95;
     for round in 0.. {
         let places: Vec<usize> = (0..kept.len()).filter(|&i| kept[i]).collect();
-        let points: Vec<Point> = places.iter().map(|&i| calm[i]).collect();
+        let inside = places.iter().map(|&i| calm[i]);
+        let points: Vec<Point> = before.into_iter().chain(inside).chain(after).collect();
+        let first = usize::from(before.is_some());
         let mut is_near = true;
-        for ((pair, start), curve) in places.windows(2).zip(&points).zip(curves(&points)) {
+        let starts = points.iter().zip(curves(&points)).skip(first);
+        for (pair, (start, curve)) in places.windows(2).zip(starts) {
             if pair[1] == pair[0] + 1 {
                 continue;
             }
@@ -225,6 +383,46 @@ mod tests {
             let tolerance = [0.1, 0.75, 3.0][seed as usize % 3];
             let path = drawn(&tidy(&stroke, tolerance));
             let lines = path.flattened(tolerance / 200.0);
+            for &p in &stroke {
+                let pieces = lines[0].0.windows(2);
+                let distance = pieces
+                    .map(|piece| p.distance_to(piece[0], piece[1]))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(distance <= tolerance, "{seed}: {distance} of {tolerance}");
+            }
+        }
+    }
+
+    /// Long ones, which are settled little by little: the same however the points come, and what is
+    /// settled never changes.
+    #[test]
+    fn a_long_line_is_settled_little_by_little() {
+        for seed in 1..60 {
+            let tolerance = [0.1, 0.75, 3.0][seed as usize % 3];
+            let mut stroke = random_stroke(seed);
+            for more in 1..12 {
+                let next = random_stroke(seed * 1000 + more);
+                let by = *stroke.last().unwrap() - next[0];
+                stroke.extend(next.iter().map(|&p| p + by));
+            }
+            let mut line = HandLine::new(tolerance);
+            let mut settled: Vec<Point> = Vec::new();
+            for &p in &stroke {
+                line.push(p);
+                assert!(line.recent.len() < 100, "only the last ones are looked at");
+                if line.settled().len() != settled.len() {
+                    assert!(line.settled().starts_with(&settled), "{seed}");
+                    settled = line.settled().to_vec();
+                }
+            }
+            assert!(stroke.len() < 200 || settled.len() > 4, "{seed}");
+            let points = line.points();
+            assert_eq!(points, tidy(&stroke, tolerance));
+            assert_eq!(
+                (points.first(), points.last()),
+                (stroke.first(), stroke.last())
+            );
+            let lines = drawn(&points).flattened(tolerance / 50.0);
             for &p in &stroke {
                 let pieces = lines[0].0.windows(2);
                 let distance = pieces

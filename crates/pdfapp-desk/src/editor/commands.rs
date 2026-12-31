@@ -161,20 +161,26 @@ impl Editor {
                 // A hair more, for a zoom that is on a step but for the rounding.
                 let now = self.view.zoom() * 1.001;
                 let next = ZOOMS.into_iter().find(|&zoom| zoom > now);
-                self.zoom_to(next.unwrap_or(f64::MAX), self.middle());
+                self.zoom_here(next.unwrap_or(f64::MAX));
             }
             Command::ZoomOut => {
                 let now = self.view.zoom() / 1.001;
                 let next = ZOOMS.into_iter().rfind(|&zoom| zoom < now);
-                self.zoom_to(next.unwrap_or(0.0), self.middle());
+                self.zoom_here(next.unwrap_or(0.0));
             }
-            Command::Zoom(zoom) => self.zoom_to(zoom, self.middle()),
+            Command::Zoom(zoom) => self.zoom_here(zoom),
             Command::NewSignature => self.events.add(Event::MakeSignature),
             Command::ForgetSignature => self.forget_signature(),
             Command::BringBack => self.bring_back(),
-            Command::ActualSize => self.zoom_to(1.0, self.middle()),
-            Command::FitPage => self.fit(Fit::Page),
-            Command::FitWidth => self.fit(Fit::Width),
+            Command::ActualSize => self.zoom_here(1.0),
+            Command::FitPage => {
+                self.fit(Fit::Page);
+                self.reveal_caret();
+            }
+            Command::FitWidth => {
+                self.fit(Fit::Width);
+                self.reveal_caret();
+            }
             Command::Delete => self.delete(),
             Command::Duplicate => self.duplicate(),
             Command::Arrange(order) => self.arrange(order),
@@ -236,6 +242,23 @@ impl Editor {
         Answer::Done
     }
 
+    /// Around what the person is looking at: the caret while they write, or else the middle of the
+    /// window. The wheel and the fingers have a place of their own.
+    fn zoom_here(&mut self, zoom: f64) {
+        let screen = self.view.screen();
+        let caret = self.caret_in_window().map(|caret| caret.center());
+        let around = caret.map_or(self.middle(), |caret| {
+            // It may be out of sight, and is brought back.
+            let (x, y) = (
+                caret.x.clamp(0.0, screen.width),
+                caret.y.clamp(0.0, screen.height),
+            );
+            Point::new(x, y)
+        });
+        self.zoom_to(zoom, around);
+        self.reveal_caret();
+    }
+
     fn middle(&self) -> Point {
         let screen = self.view.screen();
         Point::new(screen.width / 2.0, screen.height / 2.0)
@@ -277,7 +300,8 @@ impl Editor {
     }
 
     fn undo(&mut self) -> bool {
-        if let Some(is_done) = self.with_typing(|typing| typing.undo()) {
+        let done = self.changes_text(|editor| editor.with_typing(|typing| typing.undo()));
+        if let Some(is_done) = done {
             // Inside the text first. After its first word, what was done before it.
             if is_done {
                 return true;
@@ -299,7 +323,8 @@ impl Editor {
     }
 
     fn redo(&mut self) -> bool {
-        if let Some(is_done) = self.with_typing(|typing| typing.redo()) {
+        let done = self.changes_text(|editor| editor.with_typing(|typing| typing.redo()));
+        if let Some(is_done) = done {
             return is_done;
         }
         let undone = self.history.undone();

@@ -304,6 +304,24 @@ Same day and computer, with other builds going on, 200 times each.
 
 After scrolling through the whole document the pictures kept take 255 MB, which is their limit.
 
+`cargo run --release -p pdfapp-desk --example stroke_speed`: a line drawn by hand, all over a page. The
+first time is of a movement of the pen (the event, the new frame, and what changed since the last), the
+median of the last 100. 2026-12-31, same computer. Before, all the line was made again at each movement.
+
+| Points in the line | 100 | 1,000 | 6,000 | 50,000 |
+|---|---|---|---|---|
+| A movement, before | 0.02 ms | 0.33 ms | 2.58 ms | not measured |
+| A movement, opaque line | 0.01 ms | 0.01 ms | 0.01 ms | 0.01 ms |
+| A movement, transparent line | 0.01 ms | 0.02 ms | 0.08 ms | 0.38 ms |
+| The pen goes up, before | 0.23 ms | 0.51 ms | 3.59 ms | not measured |
+| The pen goes up | 0.22 ms | 0.31 ms | 1.6 ms | 3.8 ms |
+| The pointer moves over the line, before | 0.00 ms | 0.28 ms | 2.16 ms | not measured |
+| The pointer moves over the line | 0.00 ms | 0.01 ms | 0.05 ms | 0.40 ms |
+
+What is to be painted again at a movement is at most 51,000 square units of the window, a tenth of the page; it
+was all that the line covers. With 50,000 points there are two objects: a line is divided when 20,000 points
+are left in it. A transparent line is painted as one, so its parts are put together at each movement.
+
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without

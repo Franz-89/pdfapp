@@ -1025,6 +1025,111 @@ fn no_way_lets_in_letters_that_cannot_be_saved() {
     }
 }
 
+/// The zoom of the keys and of the menu is about what is being written, and that of the wheel and of the
+/// fingers about the pointer.
+#[test]
+fn zooming_while_writing_keeps_the_caret_in_sight() {
+    let commands = [
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::Zoom(8.0),
+        Command::Zoom(0.25),
+        Command::ActualSize,
+        Command::Zoom(6.0),
+        Command::FitPage,
+        Command::FitWidth,
+        Command::Zoom(3.0),
+        Command::ZoomIn,
+    ];
+    // At the corners of the page, and with the text scrolled away before.
+    for (x, y) in [(20.0, 20.0), (500.0, 60.0), (30.0, 780.0), (480.0, 800.0)] {
+        for is_away in [false, true] {
+            let mut bench = open(3);
+            bench.write(x, y, "ciao");
+            for command in commands {
+                if is_away {
+                    bench.edit(|editor| editor.scroll_by(0.0, 3000.0));
+                }
+                assert!(bench.run(command), "{command:?}");
+                let editor = bench.editor();
+                assert!(editor.is_writing());
+                let head = editor.typing().unwrap().head().index;
+                let caret = Rect::around(editor.text_quads(head..head)[0].0).unwrap();
+                let screen = editor.view().screen();
+                assert!(
+                    caret.left >= -1.0
+                        && caret.right <= screen.width + 1.0
+                        && caret.top >= -1.0
+                        && caret.bottom <= screen.height + 1.0,
+                    "{x}, {y}, {command:?}: {caret:?}"
+                );
+            }
+        }
+    }
+    // Around the pointer, whatever is being written.
+    let mut bench = open(3);
+    bench.write(100.0, 100.0, "ciao");
+    let at = Point::new(700.0, 500.0);
+    let there = |bench: &Bench| bench.editor().view().to_page(PageKey(0), at);
+    // Large enough for the edges of the pages not to matter.
+    bench.edit(|editor| editor.zoom_by(3.0, at));
+    let before = there(&bench);
+    bench.edit(|editor| editor.zoom_by(1.5, at));
+    let after = there(&bench);
+    assert!((after - before).length() < 1.0, "{before:?}, {after:?}");
+}
+
+/// Why letters are not there is said until the person changes the text, whatever the system sends.
+#[test]
+fn the_reason_stays_until_the_text_changes() {
+    type Act = fn(&mut Editor);
+    let mut bench = open(1);
+    bench.write(100.0, 300.0, "a");
+    let told = |bench: &Bench| bench.editor().warning().map(str::to_owned);
+    // As an input method does: the letters composed, confirmed, and then an empty composition.
+    bench.edit(|editor| editor.compose("にほん", 9..9, None));
+    bench.edit(|editor| editor.compose("日本", 6..6, None));
+    assert_eq!(told(&bench), None);
+    bench.edit(|editor| editor.type_text("日本"));
+    let words = told(&bench).expect("the fonts do not have them");
+    assert!(words.contains('日'), "{words}");
+    let nothings: [(&str, Act); 7] = [
+        ("compose", |editor| editor.compose("", 0..0, None)),
+        ("type", |editor| editor.type_text("")),
+        ("delete", |editor| editor.delete_to(Motion::Right)),
+        ("caret", |editor| editor.go(Motion::Right, false)),
+        ("select", |editor| editor.select_text(0, 0)),
+        ("finished", |editor| editor.input_method_finished()),
+        ("confirm", |editor| editor.confirm()),
+    ];
+    for (name, nothing) in nothings {
+        bench.edit(nothing);
+        assert_eq!(told(&bench), Some(words.clone()), "{name}");
+        assert_eq!(bench.added(), ["Text: a, page 1"], "{name}");
+        bench.edit(|editor| editor.go(Motion::TextEnd, false));
+    }
+    // A change of the person is another matter, and other letters have their own words.
+    bench.edit(|editor| editor.type_text("語"));
+    assert!(told(&bench).is_some_and(|now| now.contains('語') && now != words));
+    let changes: [(&str, Act); 5] = [
+        ("type", |editor| editor.type_text("b")),
+        ("compose", |editor| editor.compose("n", 1..1, None)),
+        ("delete", |editor| editor.delete_to(Motion::Left)),
+        ("undo", |editor| {
+            assert!(editor.run(Command::Undo).is_for_us())
+        }),
+        ("range", |editor| editor.replace_text("c", Some(0..1))),
+    ];
+    for (name, change) in changes {
+        bench.edit(|editor| editor.type_text("日本"));
+        assert!(told(&bench).is_some(), "{name}");
+        bench.edit(change);
+        assert_eq!(told(&bench), None, "{name}");
+        bench.edit(|editor| editor.compose("", 0..0, None));
+        bench.edit(|editor| editor.type_text("d"));
+    }
+}
+
 #[test]
 fn a_font_that_has_none_of_the_letters_is_not_taken() {
     let mut bench = open(1);

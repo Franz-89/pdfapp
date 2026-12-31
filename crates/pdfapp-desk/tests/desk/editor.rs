@@ -1,6 +1,8 @@
 //! The editor of the pages, as an app uses it: through a desk, with a false engine.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_core::{
@@ -10,8 +12,8 @@ use pdfapp_core::{
 use pdfapp_desk::editor::*;
 use pdfapp_desk::{Changes, DeskEvent, LeaveAnswer, Stage};
 use pdfapp_page::{
-    Color, Content, EditList, Family, Handle, Motion, ObjectId, PageKey, Point, Quad, Rect,
-    Signature,
+    Color, Content, Draw, EditList, Family, Handle, Motion, ObjectId, PageKey, Point, Quad, Rect,
+    Segment, Signature,
 };
 
 use crate::bench::*;
@@ -854,6 +856,177 @@ fn lines_drawn_by_hand_are_one_step_each() {
     bench.desk.undo();
     assert_eq!(bench.added().len(), 1);
     assert_eq!(bench.editor().properties().width, Shared::Same(5.0));
+}
+
+/// A hand that scribbles, in points of the page.
+fn scribble(i: usize) -> (f64, f64) {
+    let t = i as f64 / 40.0;
+    let shake = |k: f64| (i as f64 * k).sin() * 0.4;
+    (
+        300.0 + 200.0 * (t * 0.37).sin() + 40.0 * (t * 2.1).cos() + shake(1.7),
+        400.0 + 300.0 * (t * 0.23).cos() + 40.0 * (t * 1.9).sin() + shake(2.3),
+    )
+}
+
+/// The curves that these draws make, one after the other.
+fn curves_of<'a>(draws: impl IntoIterator<Item = &'a Draw>) -> Vec<Segment> {
+    let mut curves = Vec::new();
+    for draw in draws {
+        match draw {
+            Draw::Stroke { path, .. } => {
+                let moves = |segment: &&Segment| !matches!(segment, Segment::Move(_));
+                curves.extend(path.segments.iter().filter(moves).copied());
+            }
+            Draw::Group { draws, .. } => curves.extend(curves_of(draws)),
+            _ => panic!("another kind of draw"),
+        }
+    }
+    curves
+}
+
+/// However long the line is, a movement makes and paints only its end, and what is on the page when the
+/// pen goes up is what was seen.
+#[test]
+fn a_long_line_is_drawn_little_by_little() {
+    for opacity in [1.0, 0.5] {
+        let mut bench = open(1);
+        bench.tool(Tool::Ink);
+        bench.edit(|editor| {
+            editor.change(Change::Width(0.5));
+            editor.change(Change::Opacity(opacity));
+        });
+        let pointer = |bench: &Bench, i: usize| {
+            // A spiral, where no turn is tight for the width: then the curves are there to be compared.
+            let turns = (i as f64 / 12.0).sqrt() * 2.0;
+            let (x, y) = (
+                300.0 + 8.0 * turns * turns.cos(),
+                420.0 + 8.0 * turns * turns.sin(),
+            );
+            bench.pointer(x, y, NONE, 1)
+        };
+        let start = pointer(&bench, 0);
+        bench.desk.edit(|editor| editor.press(start));
+        let mut before = bench.editor().frame();
+        let mut known: HashSet<u64> = HashSet::new();
+        let looks = |frame: &Frame| -> Vec<Arc<Look>> {
+            let marks = frame.pages[0].marks.iter();
+            let looks = marks.filter_map(|mark| match mark {
+                Mark::Object { look, .. } => Some(look.clone()),
+                _ => None,
+            });
+            looks.collect()
+        };
+        for i in 1..3000 {
+            let to = pointer(&bench, i);
+            bench.desk.edit(|editor| editor.moved(to));
+            let now = bench.editor().frame();
+            let Damage::Parts(parts) = now.changes_from(&before) else {
+                panic!("{i}")
+            };
+            // The last points only, and not the whole page.
+            let changed = parts.into_iter().reduce(Rect::and).unwrap().size();
+            assert!(
+                changed.width < 330.0 && changed.height < 330.0,
+                "{i}: {changed:?}"
+            );
+            let seen = looks(&now);
+            let new = seen.iter().filter(|look| known.insert(look.id)).count();
+            assert!(new <= 3, "{i}: {new}");
+            assert!(
+                seen.len() <= if opacity < 1.0 { 1 } else { 20 },
+                "{i}: {}",
+                seen.len()
+            );
+            before = now;
+        }
+        let seen = looks(&before);
+        let drawn = curves_of(seen.iter().flat_map(|look| &look.draws));
+        let end = pointer(&bench, 2999);
+        bench.edit(|editor| editor.release(end));
+        let after = looks(&bench.editor().frame());
+        assert_eq!(after.len(), 1);
+        let made = curves_of(&after[0].draws);
+        assert_eq!(made.len(), drawn.len());
+        for (one, other) in made.iter().zip(&drawn) {
+            let (Segment::Curve(a, b, c), Segment::Curve(d, e, f)) = (one, other) else {
+                panic!("{one:?}")
+            };
+            let far = [(a, d), (b, e), (c, f)].map(|(p, q)| (*p - *q).length());
+            assert!(far.iter().all(|far| *far < 1e-4), "{one:?}, {other:?}");
+        }
+        assert_eq!(bench.added(), ["Drawing, page 1"]);
+        bench.desk.undo();
+        assert!(bench.added().is_empty());
+    }
+}
+
+/// A system can give many movements at once.
+#[test]
+fn a_line_goes_through_all_the_points_that_come_together() {
+    let line = |together: usize| {
+        let mut bench = open(1);
+        bench.tool(Tool::Ink);
+        let pointers: Vec<Pointer> = (0..700)
+            .map(|i| {
+                let (x, y) = scribble(i);
+                bench.pointer(x, y, NONE, 1)
+            })
+            .collect();
+        bench.edit(|editor| {
+            editor.press(pointers[0]);
+            for some in pointers[1..].chunks(together) {
+                editor.moved_through(some);
+            }
+            editor.moved_through(&[]);
+            editor.release(pointers[699]);
+        });
+        let id = bench.editor().objects()[0].id;
+        bench.editor().object(id).unwrap().content.clone()
+    };
+    let one = line(1);
+    assert_eq!(line(7), one);
+    assert_eq!(line(1000), one);
+    // For anything else only the last one counts.
+    let mut bench = open(1);
+    bench.tool(Tool::Rectangle);
+    let at = |x, y| bench.pointer(x, y, PRIMARY, 1);
+    let (start, far, end) = (at(100.0, 100.0), at(400.0, 500.0), at(200.0, 150.0));
+    bench.edit(|editor| {
+        editor.press(start);
+        editor.moved_through(&[far, end]);
+        editor.release(end);
+    });
+    let id = bench.editor().selected()[0];
+    assert_eq!(bench.bounds(id), [100.0, 100.0, 200.0, 150.0]);
+}
+
+/// Who draws for many minutes has more than one object, and sees one line.
+#[test]
+fn a_line_that_never_ends_is_divided() {
+    let mut bench = open(1);
+    bench.tool(Tool::Ink);
+    // Every point is a corner, so all of them count.
+    let pointers: Vec<Pointer> = (0..21_000)
+        .map(|i| {
+            let (x, y) = (100 + i % 300, 100 + (i / 300) * 9 + (i % 2) * 7);
+            bench.pointer(x as f64, y as f64, NONE, 1)
+        })
+        .collect();
+    bench.edit(|editor| {
+        editor.press(pointers[0]);
+        editor.moved_through(&pointers[1..]);
+        editor.release(pointers[20_999]);
+    });
+    assert_eq!(bench.added().len(), 2);
+    let ends: Vec<Rect> = bench
+        .editor()
+        .objects()
+        .iter()
+        .map(|one| bench.editor().object(one.id).unwrap().bounds())
+        .collect();
+    // The second goes on from where the first has ended.
+    let (one, two) = (ends[0], ends[1]);
+    assert!(two.top <= one.bottom && two.left <= one.right && one.left <= two.right);
 }
 
 // ----------------------------------------------------------------------- images and signatures

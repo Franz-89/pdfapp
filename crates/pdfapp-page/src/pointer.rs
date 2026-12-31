@@ -6,11 +6,12 @@
 use std::borrow::Borrow;
 use std::collections::HashSet;
 
-use crate::draw::{Draw, arrow_half_width, marks};
+use crate::draw::{Draw, arrow_half_width, hand_strokes, marks};
 use crate::edits::{MAX_LENGTH, MIN_LENGTH};
 use crate::fonts::Fonts;
-use crate::geometry::{Matrix, Path, Point, Quad, Rect, Size};
-use crate::object::{Content, Object, ObjectId, PageKey, Placement, TextBox, on_the_plane};
+use crate::geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};
+use crate::ink;
+use crate::object::{Content, Ink, Object, ObjectId, PageKey, Placement, TextBox, on_the_plane};
 use crate::selection::{bounds_of, handles_around};
 
 /// The places to drag of a selected object.
@@ -224,12 +225,43 @@ fn distance(object: &Object, at: Point, reach: f64, fonts: &Fonts) -> Option<f64
     }
     let distance = match &object.content {
         Content::Image(_) | Content::Signature(_) => from_box,
+        Content::Ink(ink) => distance_from_ink(ink, placement, at, reach),
         _ => marks(object)
             .iter()
             .map(|draw| distance_from_mark(draw, at, reach))
             .fold(f64::INFINITY, f64::min),
     };
     (distance <= reach).then_some(distance)
+}
+
+/// The same as from what it paints, without making that: a pen paints all that is within half of its
+/// width. The pointer moves over lines of thousands of points, and most of their curves are far from it.
+fn distance_from_ink(ink: &Ink, placement: &Placement, at: Point, reach: f64) -> f64 {
+    let half = ink.width / 2.0;
+    let far = |place: Rect| place.distance(at) > half + reach;
+    let mut nearest = f64::INFINITY;
+    for points in hand_strokes(&ink.strokes, placement) {
+        if let [dot] = points[..] {
+            nearest = nearest.min((dot - at).length());
+        }
+        for (start, curve) in points.iter().zip(ink::curves(&points)) {
+            let Segment::Curve(one, other, end) = curve else {
+                continue;
+            };
+            // It is inside the box of its handles.
+            if Rect::around([*start, one, other, end]).is_none_or(far) {
+                continue;
+            }
+            let path = Path {
+                segments: vec![Segment::Move(*start), curve],
+            };
+            let lines = path.flattened((reach / 8.0).max(0.01));
+            let pieces = pieces(&lines, false);
+            let distances = pieces.map(|(from, to)| at.distance_to(from, to));
+            nearest = distances.fold(nearest, f64::min);
+        }
+    }
+    (nearest - half).max(0.0)
 }
 
 /// From the lines of a text that go out of its box.
@@ -671,4 +703,54 @@ fn crosses(from: Point, to: Point, place: Rect) -> bool {
         }
     }
     first <= last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::{Color, Stroke};
+
+    /// It is found without making what it paints, and is the same.
+    #[test]
+    fn a_line_drawn_by_hand_is_taken_where_it_is_painted() {
+        let hand = |i: i32| {
+            let t = f64::from(i) / 9.0;
+            Point::new(
+                100.0 + 60.0 * (t * 0.7).sin(),
+                100.0 + 50.0 * (t * 1.3).cos(),
+            )
+        };
+        let line: Vec<Point> = (0..300).map(hand).collect();
+        let corner = vec![
+            Point::new(20.0, 20.0),
+            Point::new(60.0, 22.0),
+            Point::new(20.0, 24.0),
+        ];
+        for (width, strokes) in [
+            (0.5, vec![line.clone()]),
+            (3.0, vec![line.clone(), corner.clone()]),
+            (20.0, vec![line, corner, vec![Point::new(200.0, 30.0)]]),
+        ] {
+            let stroke = Stroke {
+                color: Color::BLACK,
+                width,
+            };
+            let object = Object::ink(ObjectId(1), PageKey(0), &strokes, stroke, 0.5).unwrap();
+            for i in 0..1000 {
+                let at = Point::new(f64::from(i % 50) * 5.0, f64::from(i / 50) * 10.0);
+                let painted = marks(&object)
+                    .iter()
+                    .map(|draw| distance_from_mark(draw, at, 4.0))
+                    .fold(f64::INFINITY, f64::min);
+                let found = distance(&object, at, 4.0, &Fonts::default()).unwrap_or(f64::INFINITY);
+                // Both follow the curves within an eighth of the reach.
+                if painted <= 3.4 || found <= 3.4 {
+                    assert!(
+                        (painted - found).abs() < 0.55,
+                        "{width}, {at:?}: {painted}, {found}"
+                    );
+                }
+            }
+        }
+    }
 }

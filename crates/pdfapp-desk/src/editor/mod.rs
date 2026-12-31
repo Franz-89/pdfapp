@@ -69,7 +69,9 @@
 //!   it smoothly. The pixels are RGBA, not multiplied by their alpha.
 //! - [`Mark::Object`]: paint [`Look::draws`], which are in points of the page, moved by `by`, with
 //!   `to_window`. A look never changes either: keep its paths by [`Look::id`]. While something is dragged only
-//!   `by` is different, so a frame costs nothing but the painting. For the letters of
+//!   `by` is different, so a frame costs nothing but the painting. A line that is being drawn by hand is many of
+//!   them, and only the last ones are new at each movement. When it is transparent it is one, with a
+//!   [`Draw::Group`] of many draws: paint only those that touch what has changed. For the letters of
 //!   [`Draw::Glyphs`] see [`fonts`]; for the pixels of [`Draw::Image`], [`Editor::picture`].
 //! - [`Mark::Multiply`]: with the multiply blend mode, over what is already there.
 //! - A caret is one unit wide, in the colour of the text, and blinks as the system does.
@@ -113,6 +115,13 @@
 //! system takes the pointer away, or the window loses the focus: [`Editor::give_up`]. While it is
 //! pressed, at every frame, scroll by [`Editor::drag_scroll_in`] the time since the last one: it is zero when
 //! there is no need. (It is what [`Editor::drag_scroll`] gives for a screen of 60 frames in a second.)
+//!
+//! A system can put together many movements between two frames, and a line drawn quickly by hand would lose
+//! its shape. Ask it for all of them and pass them on with [`Editor::moved_through`], in order, the last one
+//! being where the pointer is. On the Mac `NSEvent.isMouseCoalescingEnabled = false` while a line is drawn gives
+//! them one by one; on Windows it is `GetPointerInfoHistory`, or `GetMouseMovePointsEx` for the mouse; in GTK
+//! `gtk_gesture_stylus_get_backlog` for a pen, and `gdk_event_get_history` for the rest. Several calls of [`Editor::moved`] before a
+//! frame are as good, only a little slower.
 //!
 //! The wheel and two fingers: [`Editor::scroll_by`]; with ⌘ or Ctrl, or a pinch, [`Editor::zoom_by`] around the
 //! pointer. For a wheel [`Editor::wheel`] does all of it. A double tap of two fingers on the trackpad of
@@ -160,7 +169,10 @@
 //!
 //! When the window loses the focus: [`Editor::confirm`], and the rule. The text goes on being written.
 //!
-//! [`Editor::warning`] is a line to show for as long as it is there, near the text: characters that the
+//! The zoom of the keys and of the menus is around the caret, which stays in sight. That of the wheel and of the
+//! fingers is around the pointer.
+//!
+//! [`Editor::warning`] is a line to show for as long as it is there, until the text changes, near it: characters that the
 //! fonts do not have and were left out, or a text that is full.
 //!
 //! # Around the pages
@@ -299,6 +311,7 @@
 //! [`PhotoConverter`]: crate::PhotoConverter
 //! [`ToolId::Edit`]: pdfapp_core::ToolId::Edit
 //! [`Draw::Glyphs`]: pdfapp_page::Draw::Glyphs
+//! [`Draw::Group`]: pdfapp_page::Draw::Group
 //! [`Draw::Image`]: pdfapp_page::Draw::Image
 //! [`Typing::to_utf16`]: pdfapp_page::Typing::to_utf16
 //! [`Typing::from_utf16`]: pdfapp_page::Typing::from_utf16
@@ -313,6 +326,7 @@
 mod acting;
 mod adding;
 mod commands;
+mod drawing;
 mod frame;
 mod images;
 mod keys;
