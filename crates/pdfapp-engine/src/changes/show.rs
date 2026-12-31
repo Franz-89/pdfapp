@@ -120,8 +120,13 @@ impl<'a> Pen<'a> {
         let state = &self.show.state;
         self.set(&[], "q");
         self.set(&<[f64; 6]>::from(state.to_page), "cm");
-        if state.fill_alpha != 1.0 {
-            let look = out.shared.look(state.fill_alpha as f32, Blend::Normal)?;
+        let alpha = if state.fills() {
+            state.fill_alpha
+        } else {
+            state.stroke_alpha
+        };
+        if alpha != 1.0 {
+            let look = out.shared.look(alpha as f32, Blend::Normal)?;
             let name = out.add(self.run, "/ExtGState", &look);
             self.set(&[], &format!("{name} gs"));
         }
