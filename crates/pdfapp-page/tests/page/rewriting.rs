@@ -172,6 +172,22 @@ fn a_letter_that_only_another_look_of_the_line_has_is_taken_from_there() {
     assert_eq!(letters.rewrite("本abc日", &fonts).missing, ['本']);
 }
 
+/// The document has a Hebrew letter in one of its fonts. In a line that goes from left to right it would be
+/// written the wrong way, wherever it is typed.
+#[test]
+fn what_goes_from_right_to_left_is_missing_also_when_the_line_has_it() {
+    let (first, second) = (style("abc", 10.0), style("א", 20.0));
+    let line = written(&first, "abc", 5.0);
+    let letters = Letters::new(vec![first, second], line).unwrap();
+    let fonts = Fonts::new();
+    for text in ["אabc", "aאbc", "abcא", "א"] {
+        let rewritten = letters.rewrite(text, &fonts);
+        assert_eq!(rewritten.missing, ['א'], "{text}");
+        assert_eq!(rewritten.letters.len(), text.chars().count() - 1, "{text}");
+    }
+    assert_eq!(letters.rewrite("abcשa", &fonts).missing, ['ש']);
+}
+
 #[test]
 fn an_accent_is_never_put_beside_its_letter() {
     let mut own = style("ae", 10.0);
@@ -546,6 +562,36 @@ fn a_line_of_several_colours_can_take_the_one_most_of_it_has() {
     assert!(t.restyle_line(|look| look.color = Some(Color::BLACK)));
     assert_eq!(changed(&t).color, Some(Color::BLACK));
     assert!(t.can_undo());
+}
+
+/// Whatever is pasted, typed or composed, the line stays one that can be saved.
+#[test]
+fn what_is_not_a_letter_never_stays_in_a_line() {
+    for (new, expected) in [
+        ("1\t2", "1 2"),
+        ("\t", " "),
+        ("1\r\n2\u{2028}3", "1 2 3"),
+        ("1\u{0}\u{7}2", "12"),
+        ("\u{feff}12\u{61c}", "12"),
+    ] {
+        let (_, mut pasted, _) = typing();
+        pasted.select_all();
+        let _ = pasted.insert(new, None);
+        assert_eq!(pasted.text(), expected, "{new:?} pasted");
+        let (_, mut composed, _) = typing();
+        composed.select_all();
+        let _ = composed.compose(new, 0..0, None);
+        composed.confirm();
+        assert_eq!(composed.text(), expected, "{new:?} composed");
+        for typing in [pasted, composed] {
+            let change = typing.line_change(Point::default()).unwrap();
+            assert!(
+                !matches!(&change, To::Line(line) if line.text.as_ref().is_some_and(
+                    |text| text.contains(|c: char| c.is_control())
+                ))
+            );
+        }
+    }
 }
 
 #[test]

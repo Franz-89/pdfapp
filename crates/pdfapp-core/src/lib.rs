@@ -32,7 +32,7 @@ pub use notice::Notice;
 pub use options::{OptionValue, Options};
 pub use pages::PageRef;
 pub use pdfapp_page::EditList;
-pub use protocol::PageChanges;
+pub use protocol::{MOST_COPIED, PageChanges};
 pub use query::Query;
 pub use sandbox::{OWN_PREFIX, Sandbox};
 pub use settings::Settings;

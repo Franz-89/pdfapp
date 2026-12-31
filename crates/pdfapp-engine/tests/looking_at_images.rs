@@ -85,7 +85,7 @@ fn a_picture_by_itself_is_upright_transparent_and_not_larger_than_it_is() {
     let mut renderer = Renderer::new();
     let png = Png::new(60, 40, png::ColorType::Rgba, 8)
         .pixels(|x, _| match x / 20 {
-            0 => vec![0, 0, 0, 0],
+            0 => vec![90, 80, 70, 0],
             1 => vec![200, 100, 50, 128],
             _ => vec![10, 20, 30, 255],
         })
@@ -97,7 +97,8 @@ fn a_picture_by_itself_is_upright_transparent_and_not_larger_than_it_is() {
         let start = ((20 * 60 + x) * 4) as usize;
         picture.rgba[start..start + 4].to_vec()
     };
-    assert_eq!(at(10)[3], 0);
+    // Not even the color of what is not seen: the picture can go to other programs.
+    assert_eq!(at(10), [0; 4]);
     for (seen, wanted) in at(30).iter().zip([200u8, 100, 50, 128]) {
         assert!(seen.abs_diff(wanted) <= 3, "{:?}", at(30));
     }

@@ -358,6 +358,8 @@ Of the tools:
 
 - **No Office files** (Word, Excel, PowerPoint), no OCR, and no editing of the text or images that
   are already on a page yet.
+- **Deleting a line is not a way to hide secrets:** its words can still be in the bookmarks, the title, the
+  notes and the attached files of the document.
 - **A few PDFs cannot be opened** although other readers manage: one in our test collection has a
   broken index that the underlying library cannot rebuild, and Repair cannot save it either.
 - **A page with a drawing instruction that lacks its values** is shown only up to there by Poppler, the

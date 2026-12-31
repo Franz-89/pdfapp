@@ -477,7 +477,9 @@ impl Typing {
             return clean;
         }
         let lines = clean.split('\n').filter(|line| !line.is_empty());
-        lines.collect::<Vec<_>>().join(" ").replace('\t', " ")
+        let line = lines.collect::<Vec<_>>().join(" ").replace('\t', " ");
+        // They are not seen, and are only for what goes from right to left, which a line does not take.
+        line.replace(['\u{61c}', '\u{feff}'], "")
     }
 
     fn change_text(&mut self, range: Range<usize>, with: &str) -> (Range<usize>, usize) {

@@ -20,7 +20,7 @@ use crate::fonts::{FontId, Fonts};
 use crate::geometry::{Matrix, Path, Point, Segment};
 use crate::object::Color;
 use crate::pieces::{LineBox, Piece};
-use crate::text::{Alone, LayoutLine, StandIn, TextLayout};
+use crate::text::{Alone, LayoutLine, StandIn, TextLayout, goes_left};
 
 /// What can be written in a line of the original page, and how it is written now.
 ///
@@ -214,7 +214,8 @@ impl Letters {
     /// The letters of the line with another text. Those of the words that stay are the ones that were
     /// there, at the distances they had; the others look like what they replace, or else like the letter
     /// before them. What that look does not have is taken from another look of the line, so whether a
-    /// character can be written does not depend on where it is. The same text always gives the same letters.
+    /// character can be written does not depend on where it is. New ones that go from right to left are always
+    /// missing. The same text always gives the same letters.
     pub fn rewrite(&self, text: &str, fonts: &Fonts) -> Rewritten {
         self.rewrite_composing(text, &(0..0), fonts)
     }
@@ -284,7 +285,12 @@ impl Letters {
                     // depend on where.
                     let others = (0..self.styles.len() as u32).filter(|other| *other != number);
                     let looks: Vec<u32> = std::iter::once(number).chain(others).collect();
+                    // The document can have these letters, but they would go the wrong way.
+                    let is_turned = character.contains(goes_left);
                     let mut own = |look: u32| {
+                        if is_turned {
+                            return None;
+                        }
                         let letters = known
                             .entry(look)
                             .or_insert_with(|| self.styles[look as usize].by_text());
