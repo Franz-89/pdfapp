@@ -1,10 +1,14 @@
 //! What is added to a page, in the shapes of Direct2D. They are in points of the page, do not
 //! depend on the graphics card, and are made once for each look.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pdfapp_desk::editor::{Look, fonts};
-use pdfapp_page::{Cap, Draw, ImageRef, Join, Matrix, Paint, Path, Rect, Segment, glyph_to_page};
+use pdfapp_page::{
+    Cap, Draw, ImageRef, Join, Matrix, Paint, Path, Rect, Segment, drawn_bounds, glyph_to_page,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END, D2D1_FIGURE_END_CLOSED,
     D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING, ID2D1SimplifiedGeometrySink,
@@ -36,7 +40,36 @@ pub enum Part {
         opacity: f32,
     },
     /// Drawn together, and then as one thing with this opacity.
-    Group { parts: Vec<Part>, opacity: f32 },
+    Group { parts: Vec<Later>, opacity: f32 },
+}
+
+/// A part of a group, whose shape is made when it is drawn. A line that is seen through is one group, and
+/// a new one at every movement: only its end is drawn then, and all the rest would be made for nothing.
+pub struct Later {
+    /// All that it paints is inside.
+    pub bounds: Rect,
+    look: Arc<Look>,
+    /// Where it is in the look: in which of its groups, and inside that.
+    at: Vec<usize>,
+    made: OnceCell<Part>,
+}
+
+impl Later {
+    pub fn part(&self, factory: &ID2D1Factory) -> Result<&Part> {
+        if self.made.get().is_none() {
+            let mut draws = &self.look.draws;
+            let (last, groups) = self.at.split_last().expect("it is somewhere");
+            for group in groups {
+                let Draw::Group { draws: inside, .. } = &draws[*group] else {
+                    unreachable!("only groups have something inside");
+                };
+                draws = inside;
+            }
+            let made = part(factory, &self.look, &draws[*last], &self.at)?;
+            let _ = self.made.set(made);
+        }
+        Ok(self.made.get().expect("it was just made"))
+    }
 }
 
 /// Those drawn lately, by the number of their look.
@@ -46,11 +79,13 @@ pub struct Drawings {
 }
 
 impl Drawings {
-    pub fn of(&mut self, factory: &ID2D1Factory, look: &Look) -> Result<Rc<Vec<Part>>> {
+    pub fn of(&mut self, factory: &ID2D1Factory, look: &Arc<Look>) -> Result<Rc<Vec<Part>>> {
         if let Some(parts) = self.made.get(&look.id) {
             return Ok(parts);
         }
-        let parts = Rc::new(parts(factory, &look.draws)?);
+        let draws = look.draws.iter().enumerate();
+        let parts = draws.map(|(index, draw)| part(factory, look, draw, &[index]));
+        let parts = Rc::new(parts.collect::<Result<Vec<Part>>>()?);
         self.made.put(look.id, parts.clone());
         Ok(parts)
     }
@@ -66,11 +101,8 @@ impl Drawings {
     }
 }
 
-fn parts(factory: &ID2D1Factory, draws: &[Draw]) -> Result<Vec<Part>> {
-    draws.iter().map(|draw| part(factory, draw)).collect()
-}
-
-fn part(factory: &ID2D1Factory, draw: &Draw) -> Result<Part> {
+/// What is at this place of the look.
+fn part(factory: &ID2D1Factory, look: &Arc<Look>, draw: &Draw, at: &[usize]) -> Result<Part> {
     Ok(match draw {
         Draw::Fill { path, paint } => Part::Fill {
             shape: shape(factory, [(path, Matrix::IDENTITY)])?,
@@ -119,7 +151,19 @@ fn part(factory: &ID2D1Factory, draw: &Draw) -> Result<Part> {
             opacity: *opacity,
         },
         Draw::Group { draws, opacity } => Part::Group {
-            parts: parts(factory, draws)?,
+            parts: draws
+                .iter()
+                .enumerate()
+                .filter_map(|(index, draw)| {
+                    Some(Later {
+                        // Without them nothing is painted.
+                        bounds: drawn_bounds(std::slice::from_ref(draw), fonts())?,
+                        look: look.clone(),
+                        at: at.iter().copied().chain([index]).collect(),
+                        made: OnceCell::new(),
+                    })
+                })
+                .collect(),
             opacity: *opacity,
         },
     })

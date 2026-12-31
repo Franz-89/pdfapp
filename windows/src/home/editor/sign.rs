@@ -2,6 +2,7 @@
 //! image.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pdfapp_desk::editor::{Editor, Look, Mark, SignatureSource, Signing, SigningWords};
 use pdfapp_page::{ObjectId, Point as At};
@@ -19,10 +20,11 @@ const SHEET: Size = size(480.0, 180.0);
 /// The signature that is in use, in the panel.
 const SMALL: Size = size(200.0, 64.0);
 
-fn marks(look: std::sync::Arc<Look>, by: At, images: Images, width: f32) -> Marks {
+fn marks(looks: Vec<Arc<Look>>, by: At, images: Images, width: f32) -> Marks {
     let id = ObjectId::default();
+    let looks = looks.into_iter();
     Marks {
-        marks: Rc::new(vec![Mark::Object { id, look, by }]),
+        marks: Rc::new(looks.map(|look| Mark::Object { id, look, by }).collect()),
         images,
         width,
     }
@@ -81,7 +83,7 @@ impl Home {
         let is_empty = signing.is_empty();
         let drawn = (!is_empty).then(|| {
             marks(
-                signing.look(),
+                signing.looks(),
                 At::default(),
                 Images::default(),
                 SHEET.width,
@@ -152,7 +154,7 @@ impl Home {
             (height - room.height) / 2.0 - bounds.top,
         );
         let images = Images::for_signature(&look, editor.signature_picture());
-        let marks = marks(look, by, images, width as f32);
+        let marks = marks(vec![look], by, images, width as f32);
         Some(Node::drawing(marks, SMALL))
     }
 

@@ -618,6 +618,14 @@ impl App for Home {
         is_used
     }
 
+    fn board_digit(&mut self, character: char, digit: u8, held: Held) -> bool {
+        self.awaits_pages = false;
+        self.calls_to = None;
+        let is_used = self.digit_on_board(character, digit, held);
+        self.look();
+        is_used
+    }
+
     fn editor(&self) -> Option<&Editor> {
         self.desk.editor()
     }
@@ -644,7 +652,7 @@ impl App for Home {
     fn handle(&mut self, event: Event) {
         let is_passing = match &event {
             Event::Board(hand) => hand.is_passing(),
-            Event::Typed(_) => true,
+            Event::Typed(_) | Event::Traced(_) => true,
             _ => false,
         };
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
@@ -669,6 +677,7 @@ impl App for Home {
             Event::Left(id) if id.as_str() == "editor.page-number" => self.use_typed_page(true),
             Event::Left(_) => self.use_typed_number(true),
             Event::Board(hand) => self.hand(hand),
+            Event::Traced(places) => self.traced(&places),
             Event::Reached(id) => self.reached(&id),
             Event::ColorChosen(color) => self.color_chosen(color),
             Event::Edited(id, text) => self.typed(id.as_str(), &text),

@@ -102,7 +102,6 @@ pub struct Seen {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hand {
     Press(Pointer),
-    Move(Pointer),
     Release(Pointer),
     /// What was going on is over, and leaves nothing.
     GiveUp,

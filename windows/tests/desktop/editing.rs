@@ -430,6 +430,30 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
             app.press(VK_ESCAPE);
         }
         same("given-up");
+        // A line that is seen through and goes over itself, while it is drawn: of what is there already
+        // only what the end touches is drawn again.
+        app.use_it("editor.tool.ink");
+        for (which, value) in [("property.opacity", "40"), ("property.width", "9")] {
+            app.by_id(which).set_value(value);
+            app.press_enter_in(which);
+        }
+        app.come_to_front();
+        let start = on.at(120.0, 300.0);
+        move_to(start.0, start.1);
+        {
+            let _held = HeldButton::press();
+            for step in 1..=60 {
+                let turn = f64::from(step) * 0.35;
+                let far = 30.0 + f64::from(step);
+                let to = on.at(220.0 + turn.cos() * far, 300.0 + turn.sin() * far);
+                move_to(to.0, to.1);
+                std::thread::sleep(std::time::Duration::from_millis(6));
+            }
+            same("being-drawn");
+        }
+        same("let-go");
+        app.press(VK_ESCAPE);
+        app.press_with(&CTRL, VK_Z);
         // What changes while it is out of the screen is there when it comes back.
         let put = |x: i32, y: i32| {
             unsafe { SetWindowPos(app.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER) }

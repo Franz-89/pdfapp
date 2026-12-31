@@ -3,8 +3,8 @@
 use pdfapp_desk::editor::{Cursor, Key};
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MAPVK_VK_TO_CHAR, MapVirtualKeyW, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    MAPVK_VK_TO_CHAR, MapVirtualKeyW, VIRTUAL_KEY, VK_0, VK_BACK, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
@@ -18,6 +18,10 @@ use crate::ui::{Event, Point};
 
 /// How long after the last movement what is around the pages is asked for again, in milliseconds.
 const STILL: u32 = 80;
+/// The same after a letter in a text that is longer than so many bytes: the small picture of its page takes
+/// its time, and who writes must not wait for it at every word.
+const LONG_STILL: u32 = 500;
+const LONG: usize = 5_000;
 
 impl Shell {
     /// Shows what has come of some events: only the pages when nothing else has changed, or not yet.
@@ -31,7 +35,13 @@ impl Shell {
         self.apply();
         // While something is dragged the rest waits until it is let go.
         let is_dragging = self.view.borrow().is_on_board();
-        self.set_timer(TIMER_FOLLOW, (!is_dragging).then_some(STILL));
+        let is_long = {
+            let app = self.app.borrow();
+            let typing = app.editor().and_then(|editor| editor.typing());
+            typing.is_some_and(|typing| typing.text().len() > LONG)
+        };
+        let pause = if is_long { LONG_STILL } else { STILL };
+        self.set_timer(TIMER_FOLLOW, (!is_dragging).then_some(pause));
     }
 
     /// Asks Windows to draw again what is different.
@@ -75,7 +85,15 @@ impl Shell {
         self.view.borrow_mut().uses_keys();
         let mut is_used = false;
         for _ in 0..times(how) {
-            is_used = self.app.borrow_mut().board_key(key, held());
+            let held = held();
+            // With Alt too it is a letter, such as the @ of a French keyboard.
+            let digit = digit_of(which).filter(|_| held.ctrl && !held.alt);
+            let mut app = self.app.borrow_mut();
+            is_used = match (key, digit) {
+                (Key::Character(character), Some(digit)) => app.board_digit(character, digit, held),
+                _ => app.board_key(key, held),
+            };
+            drop(app);
             if !is_used || key == Key::Escape {
                 break;
             }
@@ -113,6 +131,12 @@ impl Shell {
             },
         })
     }
+}
+
+/// The digit that is on this key of the main row, whatever it writes.
+fn digit_of(which: VIRTUAL_KEY) -> Option<u8> {
+    let digit = which.0.checked_sub(VK_0.0)?;
+    (digit < 10).then_some(digit as u8)
 }
 
 fn editor_key(which: VIRTUAL_KEY) -> Option<Key> {

@@ -448,7 +448,14 @@ impl Canvas<'_> {
                     };
                     // SAFETY: calls to Direct2D while drawing; the push has its pop.
                     unsafe { self.target.PushLayer(&layer, None) };
-                    let drawn = self.parts(parts, images, to_window);
+                    let drawn = parts.iter().try_for_each(|later| {
+                        let place = covered(later.bounds, to_window).inset(-2.0);
+                        if place.intersect(&self.part).is_empty() {
+                            return Ok(());
+                        }
+                        let part = later.part(&self.painter.factory)?;
+                        self.parts(std::slice::from_ref(part), images, to_window)
+                    });
                     // SAFETY: as above.
                     unsafe { self.target.PopLayer() };
                     drawn?;

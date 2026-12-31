@@ -344,9 +344,9 @@ CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_p
   and the memory with 0, 1 and 300 files, in `PDFAPP_MEASURE_FIRST_PAGE_FILE` or on the standard error.
   The test `a_thousand_pages_to_measure` leaves the folder in `target/tmp/measure`.
 - `PDFAPP_MEASURE_EDITOR=1` edits the document it is given: how long until its page is on the screen,
-  the frames while something is dragged and while it scrolls, how soon a larger page is sharp, and how
-  long two large pasted images take. It writes them in `PDFAPP_MEASURE_EDITOR_FILE` or to the standard
-  error.
+  the frames while something is dragged and while it scrolls, how soon a larger page is sharp, a movement
+  in lines of up to 20,000 points, a letter in a text of 99,000, and how long two large pasted images
+  take. It writes them in `PDFAPP_MEASURE_EDITOR_FILE` or to the standard error.
 - `PDFAPP_MEASURE_PAGES=1` puts together the document it is given, scrolls over a thousand pages, and writes
   how long the frames took, in `PDFAPP_MEASURE_PAGES_FILE` or to the standard error. CI does it after every
   release build, on a computer without a graphics card.

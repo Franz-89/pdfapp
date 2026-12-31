@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
-    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture,
+    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture, Pointer,
     SheetState, SignatureSource, Signing, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
@@ -285,7 +285,6 @@ impl Home {
         let passed = last.map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
         self.edit(|editor| match hand {
             Hand::Press(pointer) => editor.press(pointer),
-            Hand::Move(pointer) => editor.moved(pointer),
             Hand::Release(pointer) => editor.release(pointer),
             Hand::GiveUp => editor.give_up(),
             Hand::Wheel { x, y, at, held } => editor.wheel(x, y, at, modifiers(held)),
@@ -309,9 +308,24 @@ impl Home {
         });
     }
 
+    /// With the button down, through all these places.
+    pub(super) fn traced(&mut self, places: &[Pointer]) {
+        self.editing.scrolled = None;
+        self.edit(|editor| editor.moved_through(places));
+    }
+
     /// Returns whether the key did something.
     pub(super) fn key_on_board(&mut self, key: Key, held: Held) -> bool {
         let answer = self.edit(|editor| editor.key(key, modifiers(held)));
+        self.has_answered(answer)
+    }
+
+    pub(super) fn digit_on_board(&mut self, character: char, digit: u8, held: Held) -> bool {
+        let answer = self.edit(|editor| editor.key_at(character, digit, modifiers(held)));
+        self.has_answered(answer)
+    }
+
+    fn has_answered(&mut self, answer: Option<Answer>) -> bool {
         let answer = answer.unwrap_or(Answer::Ignored);
         self.answer(answer);
         answer.is_for_us()

@@ -923,6 +923,17 @@ fn no_accent_is_lost() {
 }
 
 /// The first text of an app that has just started, when Windows gets its input ready.
+///
+/// Seen once, on Windows Server 2025 for x64: "eñ" in the place of "éñ". The app had just started, its first
+/// text had begun, the keyboard had been changed for the first time, and the accent came 16 ms after the
+/// click; the second accent was right. It was not seen again, and why it was lost is not known.
+///
+/// What it was not, as far as reading and [`no_accent_is_lost`] say: the app does not ask Windows what a key
+/// would write in a way that takes the accent away (`ToUnicode`); it calls nothing about input methods at a
+/// key or when the caret blinks, but only when a text begins or ends, in the same message; and in an app that
+/// has already used the keyboard none was lost, neither at the start of a text nor across a blink. What is
+/// left is Windows itself, which gets the input methods ready or changes the keyboard a little after it was
+/// asked to: that is what is counted here.
 #[test]
 #[ignore = "needs a desktop"]
 fn no_accent_is_lost_in_the_first_text() {
