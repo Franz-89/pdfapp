@@ -45,18 +45,23 @@ fn is_lzw(stream: &QPdfStream) -> bool {
     is(&filter) || array(filter).is_some_and(|all| all.iter().any(|filter| is(&filter)))
 }
 
+/// Two threads would take the limits of each other for those of before. A worker has one; a test that
+/// reads a stream without [`decoded`] needs this, or it can fail when another one changes them.
+pub(crate) fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 /// Limits of qpdf, which has them for the whole process: they go back as they were, or the tools
 /// would not read large images.
 struct Limits {
     before: [(qpdf_param_e, u32); 4],
-    /// Two threads would take the limits of each other for those of before.
     _alone: MutexGuard<'static, ()>,
 }
 
 impl Limits {
     fn set() -> Limits {
-        static ALONE: Mutex<()> = Mutex::new(());
-        let alone = ALONE.lock().unwrap_or_else(|error| error.into_inner());
+        let alone = alone();
         let limits = [
             qpdf_sys::qpdf_param_e_qpdf_p_flate_max_memory,
             qpdf_sys::qpdf_param_e_qpdf_p_png_max_memory,

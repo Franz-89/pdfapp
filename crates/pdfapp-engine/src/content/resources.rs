@@ -33,6 +33,8 @@ pub struct Picture {
     /// Columns and rows.
     pub pixels: (u32, u32),
     pub is_stencil: bool,
+    /// Parts of it are not seen, as it says itself.
+    pub has_mask: bool,
     pub is_hidden: bool,
 }
 
@@ -194,6 +196,7 @@ impl Drawing {
                 object: object_id,
                 pixels: (side("/Width"), side("/Height")),
                 is_stencil: entries.get("/ImageMask").is_some_and(is_true),
+                has_mask: entries.has("/SMask") || entries.has("/Mask"),
                 is_hidden,
             }));
         }
