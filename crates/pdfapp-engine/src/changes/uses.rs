@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use pdfapp_core::PdfError;
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
-use super::reach::Contents;
+use super::reach::{Contents, values};
 use crate::assemble::object::{Id, id};
 use crate::document::{array, dict};
 
@@ -59,9 +59,9 @@ fn count(pdf: &QPdf) -> Option<HashMap<Id, u32>> {
             }
         }
         match object.get_type() {
-            QPdfObjectType::Dictionary => left.extend(dict(object).iter().flat_map(values)),
+            QPdfObjectType::Dictionary => left.extend(dict(object).iter().flat_map(drawn)),
             QPdfObjectType::Stream => {
-                left.extend(values(&QPdfStream::from(object).get_dictionary()));
+                left.extend(drawn(&QPdfStream::from(object).get_dictionary()));
             }
             QPdfObjectType::Array => left.extend(array(object).iter().flat_map(|all| all.iter())),
             _ => {}
@@ -71,9 +71,10 @@ fn count(pdf: &QPdf) -> Option<HashMap<Id, u32>> {
 }
 
 /// All but the form that an accessibility tag speaks of: that is not one more drawing of it.
-fn values(dictionary: &QPdfDictionary) -> Vec<QPdfObject> {
-    let is_of_tag = |key: &str| key == "/Stm" && dictionary.has("/MCID");
-    let keys = dictionary.keys();
-    let keys = keys.iter().filter(|key| !is_of_tag(key));
-    keys.filter_map(|key| dictionary.get(key)).collect()
+fn drawn(dictionary: &QPdfDictionary) -> Vec<QPdfObject> {
+    let form = dictionary.get("/Stm").filter(|_| dictionary.has("/MCID"));
+    let form = form.and_then(|form| id(&form));
+    let mut all = values(dictionary);
+    all.retain(|one| form.is_none() || id(one) != form);
+    all
 }

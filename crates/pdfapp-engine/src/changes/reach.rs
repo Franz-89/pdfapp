@@ -14,7 +14,7 @@ use qpdf::{
     QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream,
 };
 
-use crate::assemble::object::{Id, id, is_name};
+use crate::assemble::object::{Id, id, is_exact, is_name};
 use crate::assemble::resources::add_names;
 use crate::content::budget::Budget;
 use crate::content::bytes::{MOST, decoded};
@@ -69,6 +69,37 @@ pub struct Plan {
     pub page: Option<(usize, HashSet<String>)>,
     /// What will be drawn besides, such as by the copies of its forms.
     pub drawn: Vec<QPdfObject>,
+}
+
+/// The values in a dictionary. The `qpdf` crate takes names as text, and some programs write others:
+/// what is under them is found by its number, in the dictionary as it is written.
+pub fn values(entries: &QPdfDictionary) -> Vec<QPdfObject> {
+    let keys = entries.keys();
+    let mut values: Vec<QPdfObject> = keys.iter().filter_map(|key| entries.get(key)).collect();
+    values.extend(hidden(entries, &keys));
+    values
+}
+
+/// Every object that a dictionary refers to, if one of its names is not text. What looks like it in
+/// a string is among them too.
+fn hidden(entries: &QPdfDictionary, keys: &[String]) -> Vec<QPdfObject> {
+    if keys.iter().all(|key| is_exact(key)) {
+        return Vec::new();
+    }
+    let written = entries.as_object().to_binary();
+    let is_between = |c: char| c.is_ascii_whitespace() || "/[]<>()".contains(c);
+    let words: Vec<&str> = written
+        .split(is_between)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let pdf = entries.owner();
+    let referred = words.windows(3).filter_map(|words| {
+        let [number, generation, "R"] = words else {
+            return None;
+        };
+        pdf.get_object_by_id(number.parse().ok()?, generation.parse().ok()?)
+    });
+    referred.collect()
 }
 
 /// Whether a stream says of itself that it is a drawing.
@@ -249,7 +280,9 @@ impl Contents {
                 QPdfObjectType::Dictionary => object.into(),
                 _ => continue,
             };
-            for key in entries.keys() {
+            let keys = entries.keys();
+            left.extend(hidden(&entries, &keys));
+            for key in keys {
                 let Some(value) = entries.get(&key) else {
                     continue;
                 };
@@ -271,7 +304,9 @@ impl Contents {
                     continue;
                 }
                 left.extend(dict(value).iter().flat_map(others_than_drawings));
-                for name in list.keys() {
+                let names = list.keys();
+                left.extend(hidden(&list, &names));
+                for name in names {
                     let Some(drawing) = list.get(&name) else {
                         continue;
                     };
@@ -378,7 +413,7 @@ fn walk(pdf: &QPdf, mut at: impl FnMut(&QPdfObject, &QPdfDictionary)) -> bool {
             _ => continue,
         };
         at(&object, &entries);
-        left.extend(entries.keys().iter().filter_map(|key| entries.get(key)));
+        left.extend(values(&entries));
     }
     false
 }

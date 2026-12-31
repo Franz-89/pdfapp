@@ -281,6 +281,22 @@ fn an_image_that_a_stamp_has_stays() {
     check_gone(&with_pages(raw, &[PICTURE], &entries, ["", ""]), 0, false);
 }
 
+/// Some programs write names that are not text, such as those of Chinese fonts.
+#[test]
+fn an_image_under_a_name_that_is_not_text_stays() {
+    let mut raw = RawPdf::new();
+    let image = image(&mut raw);
+    // Two names for it. The other page says the second one, which is not UTF-8.
+    let entries = format!("/Resources << /XObject << /I {image} 0 R /#CB#CE {image} 0 R >> >>");
+    let other = b"q 60 0 0 60 100 100 cm /\xcb\xce Do Q";
+    let pdf = with_pages(raw, &[PICTURE, other], &entries, ["", ""]);
+    let (result, staying) = told(&pdf, &[(0, 0, Do::Delete)]);
+    assert_eq!((old_images(&result), staying), (1, 1));
+    let result = to_memory(&result).unwrap();
+    assert_eq!(drawn(&result, 1), drawn(&pdf, 1));
+    assert_eq!(foreseen(&pdf, 0, 0, Do::Delete), [Surprise::StaysElsewhere]);
+}
+
 /// Nobody can tell what a broken content draws: it could be the image.
 #[test]
 fn a_picture_stays_for_a_content_that_cannot_be_read() {
