@@ -618,10 +618,10 @@ fn numbers_out_of_every_page_do_no_harm() {
 }
 
 /// Numbers that look random and are always the same.
-struct Dice(u64);
+pub struct Dice(pub u64);
 
 impl Dice {
-    fn next(&mut self, sides: usize) -> usize {
+    pub fn next(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
