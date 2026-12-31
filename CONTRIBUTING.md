@@ -169,11 +169,13 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
   - The page, the objects, what the annotations tint and what is above them are painted together, by Core Graphics in
     sRGB, on squares of 512 pixels that the graphics card then moves. Not in layers of their own: Core Animation would
     mix a highlight with the page in the colours of the screen, which are not those of the file. A square is painted
-    again only when what is on it is different.
+    again only when what is on it is different, and only where the editor says that something changed: the rest is copied
+    from the square on the screen.
   - `EditorPixelTests` compares what the app paints with the saved file as the engine draws it. The tolerance is for
     the soft edges and is not to be made larger. `PDFAPP_EDITOR_PICTURES=<folder>` saves both pictures.
   - Writing is in `CanvasWriting.swift`: the input methods of the system give the letters, and the text, its caret and its
     lines are of the editor. After every command `Workspace.onTold` looks whether an input method is to be told to finish.
+    A text can be very long: what is done after each letter does not ask for all of it, nor for all the objects.
   - The paper is white in every theme: what is painted on it takes the colours of the light one.
   - The sheet where a person signs is `SigningSheet.swift`; what they draw on it is a `Signing` of the editor.
 - Nothing that waits runs on the main thread.
@@ -188,7 +190,10 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
   less: run them when nobody is using the computer.
 - `PDFAPP_MEASURE_LAUNCH=1` prints the milliseconds from the start to a window that answers.
   `PDFAPP_MEASURE_PAGES=file.pdf` prints how long its pages take to be drawn and to scroll, and
-  `PDFAPP_MEASURE_EDITOR=file.pdf` how long they take in the editor, with a large object dragged over them.
+  `PDFAPP_MEASURE_EDITOR=file.pdf` how long they take in the editor, with a large object dragged over them;
+  with `PDFAPP_MEASURE_LINES=1` too, only long lines by hand, long texts and the paper of the signature.
+- A test with a limit of time counts the work of the processor and compares it with `DeskTestCase.yardstick()`: the time on
+  the clock is also that of the other programs, and a busy computer would make the test fail.
 
 ## The Linux app
 
