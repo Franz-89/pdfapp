@@ -11,7 +11,6 @@ use pdfapp_page::{
 use super::acting::{Action, UNBORN};
 use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
 use super::looks::Placed;
-use super::sets::SetId;
 use super::tiles::Sheet;
 use super::writing::Writing;
 use super::{Editor, Tool, fonts};

@@ -13,9 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::{Area, Bitmap, InputFile, Lang, Layer, Query, ToolId};
-use pdfapp_desk::editor::{Command, Editor, Event, Mark, Pointer, Screen, SheetState, Tile};
+use pdfapp_desk::editor::{
+    Change, Command, Editor, Event, Mark, Pointer, Screen, SheetState, Tile,
+};
 use pdfapp_desk::{EngineService, Service, Stage};
-use pdfapp_page::{Action, ObjectId, PageKey, Piece, Point, Rect};
+use pdfapp_page::{Action, Color, ObjectId, PageKey, Piece, Point, Rect};
 
 #[allow(dead_code)]
 #[path = "editor.rs"]
@@ -184,8 +186,15 @@ impl Session {
     }
 
     fn is_selected(&self, piece: &Piece) -> bool {
-        let number = 1 << 63 | u64::from(piece.id.page.0) << 32 | u64::from(piece.id.index);
-        self.editor().selected() == [ObjectId(number)]
+        self.editor().selected() == [number(piece)]
+    }
+
+    fn wait_for_letters(&mut self) {
+        let start = Instant::now();
+        while self.editor().is_writing() && self.editor().typing().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no letters");
+            self.app.wait_a_moment();
+        }
     }
 
     fn write(&mut self, piece: &Piece) {
@@ -195,10 +204,7 @@ impl Session {
             self.app.edit(|editor| editor.run(Command::Escape));
             return self.done.push("a line under something else".to_owned());
         }
-        while self.editor().is_writing() && self.editor().typing().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(20), "no letters");
-            self.app.wait_a_moment();
-        }
+        self.wait_for_letters();
         if !self.editor().is_writing() {
             return self.settle("not written in");
         }
@@ -238,10 +244,86 @@ impl Session {
         self.settle(if is_it { what } else { "something else moved" });
     }
 
+    /// Whatever a person could do, one thing after the other. The same each time for a page.
+    fn anything(&mut self, pieces: &[Piece], times: usize) {
+        let mut seed = 0x9e37_79b9_u64 + u64::from(self.page.0) + pieces.len() as u64;
+        let mut below = |most: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % most as u64) as usize
+        };
+        for _ in 0..times {
+            let piece = &pieces[below(pieces.len())];
+            let id = number(piece);
+            let place = |one: &pdfapp_desk::editor::ObjectView| one.place.center();
+            let objects = self.editor().objects();
+            let Some(at) = objects.iter().find(|one| one.id == id).map(place) else {
+                continue;
+            };
+            let what = below(9);
+            if what < 2 {
+                self.run(
+                    [Command::Undo, Command::Redo][what],
+                    ["undone", "again"][what],
+                );
+                continue;
+            }
+            let is_line = piece.line().is_some();
+            let pointer = Pointer::new(at.x, at.y);
+            self.app.edit(|editor| editor.press(pointer));
+            if what == 2 {
+                let by = Point::new(below(80) as f64 - 40.0, below(80) as f64 - 40.0);
+                let end = Pointer::new(at.x + by.x, at.y + by.y);
+                self.app.edit(|editor| editor.moved(end));
+                self.app.edit(|editor| editor.release(end));
+                self.settle("dragged");
+                continue;
+            }
+            self.app.edit(|editor| editor.release(pointer));
+            self.wait_for_letters();
+            if self.editor().is_writing() {
+                let long = self
+                    .editor()
+                    .typing()
+                    .map_or(0, |typing| typing.text().len());
+                let (from, to) = (below(long + 1), below(long + 1));
+                let words = ["", "x", "one two", "éà", "€ 12,50", "日", "WWW", " "][below(8)];
+                self.app
+                    .edit(|editor| editor.select_text(from.min(to), from.max(to)));
+                if what < 6 {
+                    self.app.edit(|editor| editor.type_text(words));
+                }
+                if what == 5 {
+                    let red = Change::Color(Color(200, 30, 30));
+                    self.app.edit(|editor| editor.change(red));
+                }
+                self.app.edit(|editor| editor.run(Command::Escape));
+                self.settle("written");
+            }
+            match (what, is_line) {
+                (6, true) => {
+                    let green = Change::Color(Color(20, 140, 40));
+                    self.app.edit(|editor| editor.change(green));
+                    self.settle("colored");
+                }
+                (6, false) => self.run(Command::Turn(45.0), "turned"),
+                (7, _) => self.run(Command::Grow(12.0, 0.0), "larger"),
+                (8, _) => self.run(Command::Delete, "deleted"),
+                _ => {}
+            }
+        }
+    }
+
     fn run(&mut self, command: Command, what: &str) {
         let is_done = self.app.edit(|editor| editor.run(command)).is_for_us();
         self.settle(if is_done { what } else { "nothing" });
     }
+}
+
+/// The number of a line or an image of the document, for an app.
+fn number(piece: &Piece) -> ObjectId {
+    ObjectId(1 << 63 | u64::from(piece.id.page.0) << 32 | u64::from(piece.id.index))
 }
 
 fn center(piece: &Piece) -> Point {
@@ -280,7 +362,8 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Play
     app.wait_for_quiet();
 
     let input = InputFile::new(&copy);
-    let pieces = service.pieces(&input, page).expect("the pieces").pieces;
+    // A page that is broken has none.
+    let pieces = service.pieces(&input, page).ok()?.pieces;
     let may = |piece: &&Piece, action| piece.may(action);
     let lines: Vec<&Piece> = pieces.iter().filter(|one| one.line().is_some()).collect();
     let images: Vec<&Piece> = pieces.iter().filter(|one| one.line().is_none()).collect();
@@ -306,8 +389,13 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Play
     }
     if let Some(line) = can_go.first() {
         play.click(center(line));
-        play.app.edit(|editor| editor.run(Command::Escape));
-        play.run(Command::Delete, "deleted");
+        play.wait_for_letters();
+        if play.editor().is_writing() {
+            play.app.edit(|editor| editor.run(Command::Escape));
+        }
+        if play.is_selected(line) {
+            play.run(Command::Delete, "deleted");
+        }
     }
     if let Some(image) = images.iter().find(|one| may(one, Action::Move)) {
         play.drag(image, Point::new(16.0, -11.0), "image moved");
@@ -315,6 +403,7 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Play
         play.run(Command::Turn(90.0), "image turned");
     }
     if let Some(image) = images.last().filter(|one| may(one, Action::Replace)) {
+        let start = Instant::now();
         play.click(center(image));
         if play
             .app
@@ -326,10 +415,13 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Play
                 app.desk.editor().is_some_and(|editor| !editor.is_loading())
             });
             play.settle("image replaced");
+            let time = start.elapsed().as_secs_f64();
+            assert!(time < 20.0, "a new image takes too long");
         }
     }
     play.run(Command::Undo, "undone");
     play.run(Command::Redo, "done again");
+    play.anything(&pieces, 14);
     play.app.edit(|editor| editor.run(Command::Escape));
     play.app.wait_for_quiet();
     if !play.app.desk.can_run() {
@@ -350,6 +442,9 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path) -> Option<Play
     assert!(problems.is_empty(), "not saved: {problems:?}");
     let saved = InputFile::new(&summary.created()[0]);
     let difference = compare(&*service, &saved, &seen);
+    if compare(&*service, &input, &seen).is_none() {
+        play.done.push("NOTHING IS SEEN TO CHANGE".to_owned());
+    }
     if difference.is_some()
         && let Some(kept) = std::env::var_os("KEEP")
     {
@@ -405,7 +500,7 @@ fn compare(service: &dyn Service, saved: &InputFile, seen: &[(Area, Tile)]) -> O
     let (mut count, mut most, mut around) = (0, 0, None);
     for (area, tile) in seen {
         let drawn = service.render_area(saved, *area, &Query::new());
-        let drawn = drawn.expect("the saved page").expect("nobody gave it up");
+        let drawn = drawn.expect("the page").expect("nobody gave it up");
         for y in 0..area.height {
             for x in 0..area.width {
                 let (one, other) = (
