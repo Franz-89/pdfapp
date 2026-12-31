@@ -146,7 +146,9 @@ fn lines_are_where_they_are_seen() {
             .text_lines(&InputFile::new(path), 0)
             .unwrap();
         let lines = read(&pdf).lines();
-        assert_eq!(texts(&lines), ["level", "upwards"]);
+        // The level ones first, as the page is seen.
+        let first = if degrees == 90 { "upwards" } else { "level" };
+        assert_eq!(lines[0].text, first, "{degrees}");
         for line in &lines {
             let same = theirs.lines.iter().find(|one| one.text.trim() == line.text);
             let same = same.unwrap_or_else(|| panic!("{degrees} {}", line.text));
@@ -158,7 +160,8 @@ fn lines_are_where_they_are_seen() {
                 assert!(away < 0.2 * line.size, "{degrees} {} {away}", line.text);
             }
         }
-        assert_eq!((lines[0].size, lines[1].size), (96.0, 40.0));
+        let size = |text: &str| lines.iter().find(|line| line.text == text).unwrap().size;
+        assert_eq!((size("level"), size("upwards")), (96.0, 40.0));
     }
 }
 
@@ -293,6 +296,83 @@ fn what_is_not_shown_is_in_no_line() {
     assert_eq!(texts(&page.lines()), ["seen"]);
 }
 
+/// Two cells of a table, the first with more text than fits.
+#[test]
+fn what_is_cut_is_in_no_line_and_cells_stay_apart() {
+    let page = plain(
+        "q 72 500 30 20 re W n BT /F1 12 Tf 72 510 Td (A long text of a cell) Tj ET Q \
+         q 102 500 90 20 re W n BT /F1 12 Tf 104 510 Td (Next cell) Tj ET Q \
+         q 0 0 9 9 re W n BT /F1 12 Tf 99 99 Td (all cut) Tj ET Q \
+         BT /F1 12 Tf 390 50 Td (page) Tj 99 0 Td (off it) Tj ET",
+    );
+    assert_eq!(texts(&page.lines()), ["A lon", "Next cell", "p"]);
+}
+
+#[test]
+fn what_is_seen_and_what_is_not_are_two_lines() {
+    let others = "/ExtGState << /A << /ca 0 >> /B << /ca 1 >> >>";
+    let content = b"BT /F1 12 Tf 72 500 Td (Seen) Tj 3 Tr 33 0 Td (hidden) Tj 0 Tr \
+                    -33 -40 Td /A gs (clear) Tj /B gs 1 Tr (line) Tj ET";
+    let lines = read(&document(RawPdf::new(), HELVETICA, others, content)).lines();
+    let found: Vec<_> = lines
+        .iter()
+        .map(|line| (line.text.as_str(), !line.obstacles.is_empty()))
+        .collect();
+    let expected = [
+        ("Seen", false),
+        ("hidden", true),
+        ("clear", true),
+        ("line", false),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_text_that_cuts_is_told_in_all_its_ways() {
+    for mode in 4..=7 {
+        let page = plain(&format!(
+            "BT /F1 9 Tf 1 0 0 rg 0 1 0 RG {mode} Tr (a) Tj ET"
+        ));
+        let line = &page.lines()[0];
+        assert_eq!(line.obstacles, [Obstacle::Cuts], "{mode}");
+        let color = match mode {
+            5 => [0.0, 1.0, 0.0],
+            _ => [1.0, 0.0, 0.0],
+        };
+        assert_eq!(line.color, Some(Color::Rgb(color)), "{mode}");
+    }
+}
+
+/// White in the same place in one other row is a wide space, in two it is between columns.
+#[test]
+fn two_rows_do_not_make_columns() {
+    let row = |y: u32| format!("1 0 0 1 20 {y} Tm (HHH) Tj 1 0 0 1 53.66 {y} Tm (HHH) Tj ");
+    let two = plain(&format!("BT /F1 10 Tf {}{} ET", row(100), row(112)));
+    assert_eq!(texts(&two.lines()), ["HHH HHH"; 2]);
+}
+
+/// Marks inside marks, each asked for by each letter, and nothing that speaks for them.
+#[test]
+fn many_marks_and_many_letters_end() {
+    let mut raw = RawPdf::new();
+    let fonts = composite(&mut raw, "/Identity-H", "", "");
+    let content = [
+        b"/P BMC ".repeat(50_000),
+        b"BT /F2 12 Tf 9 99 Td <".to_vec(),
+        b"0041".repeat(50_000),
+        b"> Tj ET".to_vec(),
+    ];
+    let page = read(&document(raw, &fonts, "", &content.concat()));
+    let start = Instant::now();
+    assert_eq!(page.lines().len(), 1);
+    let limit = if cfg!(debug_assertions) { 10 } else { 1 };
+    assert!(
+        start.elapsed() < Duration::from_secs(limit),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn a_line_has_a_color_only_when_it_is_one() {
     let page = plain(
@@ -337,8 +417,8 @@ fn a_line_says_how_large_it_is_and_what_is_over_it() {
 #[test]
 fn a_page_full_of_pieces_ends() {
     // Everywhere, one over the other, and all on one row.
-    let scattered = |i: u64| (i * 7919 % 400_000, i * 104_729 % 600_000, 1 + i % 13);
-    let in_a_row = |i: u64| (i * 7919 % 400_000, 5, 1 + i % 3);
+    let scattered = |i: u64| (i * 7919 % 380_000, i * 104_729 % 590_000, 1 + i % 13);
+    let in_a_row = |i: u64| (i * 7919 % 380_000, 5, 1 + i % 3);
     let in_a_column = |i: u64| (5, i * 3, 1 + i % 3);
     for place in [
         scattered as fn(u64) -> (u64, u64, u64),

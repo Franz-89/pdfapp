@@ -37,8 +37,8 @@ use pdfapp_desk::{
 };
 
 use crate::ui::{
-    App, DropKind, Ending, Event, Held, Id, Keys, Length, MenuPlace, Node, Point, Rect, Room, Seen,
-    Shortcut, ShortcutKey, Sight, Size, Surface, Sweep, Task, size,
+    App, DropKind, Ending, Event, Held, Id, Keys, Length, MenuPlace, News, Node, Point, Rect, Room,
+    Seen, Shortcut, ShortcutKey, Sight, Size, Surface, Sweep, Task, size,
 };
 use commands::Command;
 use dialogs::Dialog;
@@ -79,8 +79,8 @@ pub struct Home {
     /// Where one was signing when a question came over it.
     under: Option<Dialog>,
     toast: Option<String>,
-    /// Something else than the pages has changed since the window last asked.
-    owes_all: bool,
+    /// What has changed since the window last asked, all together.
+    owes: News,
     /// Files that came during a job.
     waiting: Vec<PathBuf>,
     /// The password options that are shown as they are.
@@ -147,7 +147,7 @@ impl Home {
             dialog: None,
             under: None,
             toast: None,
-            owes_all: true,
+            owes: News::All,
             waiting: Vec::new(),
             in_clear: BTreeSet::new(),
             is_dragged_over: false,
@@ -224,13 +224,14 @@ impl Home {
         self.tell_failure();
         self.tell_adding();
         let is_only_board = self.take_editor(changes);
-        // Not only of this event: several can come before the window shows anything. When time passes with
-        // the button down there is often nothing new at all.
-        let is_little = is_passing
-            && self.is_editing()
-            && self.tasks.is_empty()
-            && (is_only_board || !has_news);
-        self.owes_all |= !is_little;
+        let is_little = is_passing && self.is_editing() && self.tasks.is_empty();
+        let news = match (is_little, has_news, is_only_board) {
+            (true, false, _) => News::None,
+            (true, true, true) => News::Board,
+            _ => News::All,
+        };
+        // Not only of this event: several can come before the window shows anything.
+        self.owes = self.owes.max(news);
         if self.dialog.is_none() && !self.is_leaving {
             // The question has its answer, and the person stays: what was drawn is still there.
             self.dialog = self.under.take();
@@ -616,9 +617,10 @@ impl App for Home {
         self.seen()
     }
 
-    fn has_only_board_news(&mut self) -> bool {
+    fn take_news(&mut self) -> News {
+        let news = std::mem::take(&mut self.owes);
         // Without a board there is nothing else to show than all of it.
-        !std::mem::take(&mut self.owes_all) && self.is_editing()
+        if self.is_editing() { news } else { News::All }
     }
 
     fn board_key(&mut self, key: Key, held: Held) -> bool {

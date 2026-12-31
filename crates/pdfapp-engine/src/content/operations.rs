@@ -8,8 +8,11 @@ use super::blocks::Blocks;
 use crate::assemble::object::Id;
 use crate::edits::ending::{Reader, is_delimiter, is_space};
 
+/// The densest maps have less than one million.
+const MOST_OPERATIONS: usize = 8 << 20;
+
 /// The content of a page or of a form.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Stream {
     /// The object of a form. `None` for the page, whose content can be in many.
     pub object: Option<Id>,
@@ -18,6 +21,8 @@ pub struct Stream {
     pub parts: Vec<Part>,
     /// In order, without anything in common.
     pub operations: Vec<Operation>,
+    /// When not, it has more operations than are read.
+    pub is_whole: bool,
     blocks: OnceCell<Blocks>,
 }
 
@@ -57,12 +62,13 @@ impl Stream {
             let range = start..bytes.len();
             parts.push(Part { object, range });
         }
-        let operations = split(&bytes);
+        let (operations, is_whole) = split(&bytes);
         Stream {
             object,
             bytes,
             parts,
             operations,
+            is_whole,
             blocks: OnceCell::new(),
         }
     }
@@ -88,16 +94,65 @@ impl Stream {
         &self,
         changes: impl IntoIterator<Item = (Operation, &'a [u8])>,
     ) -> Vec<u8> {
-        let mut result = Vec::with_capacity(self.bytes.len());
-        let mut kept = 0;
-        for (operation, bytes) in changes {
-            result.extend_from_slice(&self.bytes[kept..operation.start as usize]);
-            result.extend_from_slice(bytes);
-            kept = operation.end as usize;
+        let changes = changes.into_iter();
+        let changes = changes.map(|(operation, bytes)| (operation.range(), bytes));
+        self.spliced(0..self.bytes.len(), changes)
+    }
+
+    /// A part of the content with other bytes in place of some ranges, which are in it, in order and
+    /// apart. An empty range adds. What is put in is whole operations, and stays apart from what is
+    /// around it whatever it starts and ends with: whoever calls need not think of it.
+    pub fn spliced<'a>(
+        &self,
+        part: Range<usize>,
+        changes: impl IntoIterator<Item = (Range<usize>, &'a [u8])>,
+    ) -> Vec<u8> {
+        let mut result = Vec::with_capacity(part.len());
+        let mut kept = part.start;
+        for (range, bytes) in changes {
+            push_apart(&mut result, &self.bytes[kept..range.start]);
+            push_apart(&mut result, bytes);
+            if ends_in_comment(bytes) {
+                result.push(b'\n');
+            }
+            kept = range.end;
         }
-        result.extend_from_slice(&self.bytes[kept..]);
+        push_apart(&mut result, &self.bytes[kept..part.end]);
         result
     }
+}
+
+/// Adds bytes so that the last word there and the first one of them stay two.
+fn push_apart(result: &mut Vec<u8>, bytes: &[u8]) {
+    let is_in_word = |byte: &u8| !is_space(*byte) && !is_delimiter(*byte);
+    let are_words = result.last().is_some_and(is_in_word) && bytes.first().is_some_and(is_in_word);
+    // Readers look for a space after an image, which is where its bytes surely end.
+    let is_image = result.ends_with(b"EI") && bytes.first().is_some_and(|byte| !is_space(*byte));
+    if are_words || is_image {
+        result.push(b' ');
+    }
+    result.extend_from_slice(bytes);
+}
+
+/// Whether what follows would be a part of a comment.
+fn ends_in_comment(bytes: &[u8]) -> bool {
+    let mut reader = Reader::new(bytes);
+    let mut end = 0;
+    while let Some((_, word)) = reader.operator() {
+        if word == b"BI" {
+            reader.inline_image();
+        }
+        end = reader.at();
+    }
+    let mut rest = &bytes[end..];
+    while let Some(start) = rest.iter().position(|&byte| byte == b'%') {
+        let line = rest[start..].iter();
+        match line.clone().position(|byte| matches!(byte, b'\n' | b'\r')) {
+            Some(length) => rest = &rest[start + length..],
+            None => return true,
+        }
+    }
+    false
 }
 
 fn word_length(word: &[u8]) -> usize {
@@ -106,14 +161,18 @@ fn word_length(word: &[u8]) -> usize {
         .unwrap_or(word.len())
 }
 
-fn split(bytes: &[u8]) -> Vec<Operation> {
+/// The operations, and whether they are all.
+fn split(bytes: &[u8]) -> (Vec<Operation>, bool) {
     let mut reader = Reader::new(bytes);
     let mut operations = Vec::new();
     loop {
         let start = reader.at();
         let Some((operator, word)) = reader.operator() else {
-            return operations;
+            return (operations, true);
         };
+        if operations.len() == MOST_OPERATIONS {
+            return (operations, false);
+        }
         if word == b"BI" && reader.inline_image().is_none() {
             // It has fewer bytes than it says. PDFium goes on after the next `EI`.
             while reader.operator().is_some_and(|(_, word)| word != b"EI") {}
@@ -194,6 +253,100 @@ mod tests {
         assert_eq!(same, stream.bytes);
         let second = [(stream.operations[2], b"[-5]TJ".as_slice())];
         assert_eq!(stream.rewritten(second), b" q  (a) Tj %x\n[-5]TJ\nQ\n%end");
+    }
+
+    fn operators(stream: &Stream) -> Vec<Vec<u8>> {
+        let all = stream.operations.iter();
+        all.map(|&one| stream.operator(one).to_vec()).collect()
+    }
+
+    #[test]
+    fn what_is_put_in_never_joins_what_is_around_it() {
+        let stream = stream(b"BT /F1 9 Tf (a)Tj(b)Tj 5 w[]0 d ET");
+        let put = |index: usize, bytes: &'static [u8]| {
+            let after = stream.rewritten([(stream.operations[index], bytes)]);
+            String::from_utf8(after).unwrap()
+        };
+        assert_eq!(
+            put(3, b"2 Tc (c) Tj"),
+            "BT /F1 9 Tf (a)Tj 2 Tc (c) Tj 5 w[]0 d ET"
+        );
+        // What was between two words.
+        assert_eq!(put(3, b""), "BT /F1 9 Tf (a)Tj 5 w[]0 d ET");
+        assert_eq!(put(5, b"q"), "BT /F1 9 Tf (a)Tj(b)Tj 5 w q ET");
+        assert_eq!(
+            put(2, b"BI ID x EI"),
+            "BT /F1 9 Tf BI ID x EI (b)Tj 5 w[]0 d ET"
+        );
+        assert_eq!(put(2, b"q % why"), "BT /F1 9 Tf q % why\n(b)Tj 5 w[]0 d ET");
+        let end = stream.bytes.len();
+        let after = stream.spliced(20..end, [(end..end, b"q".as_slice()), (end..end, b"Q")]);
+        assert_eq!(after, b"Tj 5 w[]0 d ET q Q");
+    }
+
+    /// Contents written close together, cut at random and with anything put in: each operation that
+    /// stays and each one put in is there after, and no other.
+    #[test]
+    fn whatever_is_cut_and_put_in_is_read_back() {
+        const SOME: [&[u8]; 14] = [
+            b"q",
+            b"Q",
+            b"(a)Tj",
+            b"[(b)-3<41>]TJ",
+            b"/F1 9 Tf",
+            b"1 0 0 1 5 5 cm",
+            b"T*",
+            b"5 w",
+            b"/P<</A(%)>>BDC",
+            b"EMC",
+            b"(\\))'",
+            b"0 g % note",
+            b"BI /W 1/H 1/BPC 8/CS/G ID x EI",
+            b"-.5 0 Td",
+        ];
+        let mut dice = crate::content::tests::Dice(0xc0de);
+        for _ in 0..2000 {
+            let mut content = Vec::new();
+            for _ in 0..dice.next(12) {
+                let next = SOME[dice.next(SOME.len())];
+                // As close as they can be, or with something between.
+                let between: &[u8] = [b"".as_slice(), b" ", b"\n", b"%x\r"][dice.next(4)];
+                content.extend_from_slice(between);
+                push_apart(&mut content, next);
+                if next.contains(&b'%') {
+                    content.push(b'\n');
+                }
+            }
+            let stream = stream(&content);
+            let mut expected = Vec::new();
+            let mut changes = Vec::new();
+            for &operation in &stream.operations {
+                let range = operation.range();
+                let new = SOME[dice.next(SOME.len())];
+                let range = match dice.next(5) {
+                    0 => range.start..range.start,
+                    1 => range,
+                    2 => {
+                        changes.push((range, b"".as_slice()));
+                        continue;
+                    }
+                    _ => {
+                        expected.push(stream.operator(operation).to_vec());
+                        continue;
+                    }
+                };
+                let put = Stream::new(None, vec![(None, new.to_vec())]);
+                expected.extend(operators(&put));
+                if range.is_empty() {
+                    expected.push(stream.operator(operation).to_vec());
+                }
+                changes.push((range, new));
+            }
+            let after = stream.spliced(0..content.len(), changes);
+            let read = Stream::new(None, vec![(None, after.clone())]);
+            let (before, after) = (content.escape_ascii(), after.escape_ascii());
+            assert_eq!(operators(&read), expected, "{before} -> {after}");
+        }
     }
 
     #[test]

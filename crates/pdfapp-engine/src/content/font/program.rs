@@ -10,7 +10,7 @@ use read_fonts::tables::cmap::{CmapIterLimits, CmapSubtable, PlatformId};
 use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 
-use crate::content::bytes;
+use crate::content::bytes::{Budget, MOST, decoded};
 
 /// Where a descriptor has the file of its font.
 pub const FILES: [&str; 3] = ["/FontFile2", "/FontFile", "/FontFile3"];
@@ -23,21 +23,22 @@ pub enum Program {
 }
 
 /// The file of a font, whatever its format.
-pub fn file(descriptor: &QPdfDictionary) -> Option<Vec<u8>> {
+pub fn file(descriptor: &QPdfDictionary, budget: &Budget) -> Option<Vec<u8>> {
     let mut files = FILES.iter().filter_map(|key| descriptor.get(key));
-    bytes::decoded(files.next()?)
+    decoded(files.next()?, MOST, budget)
 }
 
 impl Program {
-    pub fn of(descriptor: &QPdfDictionary) -> Option<Program> {
+    pub fn of(descriptor: &QPdfDictionary, budget: &Budget) -> Option<Program> {
+        let decoded = |file| decoded(file, MOST, budget);
         if let Some(file) = descriptor.get("/FontFile2") {
-            return bytes::decoded(file).map(Program::TrueType);
+            return decoded(file).map(Program::TrueType);
         }
         if let Some(file) = descriptor.get("/FontFile") {
-            let font = Type1Font::new(&bytes::decoded(file)?).ok()?;
+            let font = Type1Font::new(&decoded(file)?).ok()?;
             return Some(Program::Type1(Box::new(font)));
         }
-        let data = bytes::decoded(descriptor.get("/FontFile3")?)?;
+        let data = decoded(descriptor.get("/FontFile3")?)?;
         let Ok(font) = FontRef::new(&data) else {
             return Some(Program::Cff(data));
         };

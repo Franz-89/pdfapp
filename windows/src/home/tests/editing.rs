@@ -7,7 +7,7 @@ use super::bench::{CTRL, NONE, SHIFT, Window, place};
 use super::pages::text;
 use super::*;
 use crate::home::editor::BOARD;
-use crate::ui::{Change, Hand, Pasted, Pen, Point, Typed};
+use crate::ui::{Change, Hand, News, Pasted, Pen, Point, Typed};
 
 /// The document "a.pdf" being edited, in a window this wide.
 fn editing(width: f32) -> Window {
@@ -181,7 +181,7 @@ fn while_something_is_dragged_only_the_pages_are_asked_for() {
     for event in events {
         window.home.handle(event);
     }
-    assert!(App::has_only_board_news(&mut window.home));
+    assert!(window.home.take_news() < News::All);
     window.view.take_damage();
     window.view.take_redraw();
     window.view.see(window.home.board());
@@ -1384,7 +1384,7 @@ fn the_words_on_a_page_that_cannot_be_drawn_scroll_with_it() {
     for event in window.view.take_events() {
         window.home.handle(event);
     }
-    assert!(!App::has_only_board_news(&mut window.home));
+    assert_eq!(window.home.take_news(), News::All);
     // Where all of them can be drawn, only the pages are different.
     let mut window = editing(1000.0);
     let at = window.view.board_place().unwrap().center();
@@ -1392,7 +1392,7 @@ fn the_words_on_a_page_that_cannot_be_drawn_scroll_with_it() {
     for event in window.view.take_events() {
         window.home.handle(event);
     }
-    assert!(App::has_only_board_news(&mut window.home));
+    assert!(window.home.take_news() < News::All);
 }
 
 #[test]
@@ -1921,7 +1921,7 @@ fn a_letter_that_cannot_be_written_is_told_at_once() {
         window
             .home
             .handle(Event::Typed(Typed::Letters(letters.to_owned())));
-        let is_only_board = App::has_only_board_news(&mut window.home);
+        let is_only_board = window.home.take_news() < News::All;
         App::take_tasks(&mut window.home);
         is_only_board
     };
@@ -1971,7 +1971,7 @@ fn a_hand_that_is_still_changes_nothing() {
         window.view.take_damage();
         for _ in 0..3 {
             window.home.handle(Event::Board(Hand::Wait));
-            assert!(App::has_only_board_news(&mut window.home), "{what}");
+            assert!(window.home.take_news() < News::All, "{what}");
             let seen = window.home.board();
             window.view.see(seen);
             assert!(!window.view.take_redraw(), "{what}");
@@ -1987,16 +1987,16 @@ fn what_is_to_be_shown_waits_for_the_window() {
     // Nothing at all, and then a button.
     window.home.pump();
     window.home.handle(Event::Pressed("editor.shapes".into()));
-    assert!(!App::has_only_board_news(&mut window.home));
+    assert_eq!(window.home.take_news(), News::All);
     // A button, and then nothing at all.
     window.home.handle(Event::Pressed("editor.tool.ink".into()));
     window.home.pump();
     window.home.handle(Event::Board(Hand::Wait));
-    assert!(!App::has_only_board_news(&mut window.home));
+    assert_eq!(window.home.take_news(), News::All);
     // It was shown.
     window.home.take_tasks();
     window.home.pump();
-    assert!(App::has_only_board_news(&mut window.home));
+    assert!(window.home.take_news() < News::All);
 }
 
 /// Without a document that is edited there is no board, and everything is to be shown always.
@@ -2005,6 +2005,101 @@ fn without_a_board_all_is_shown() {
     let mut window = Window::new(&["a.pdf"]);
     for _ in 0..3 {
         window.home.pump();
-        assert!(!App::has_only_board_news(&mut window.home));
+        assert_eq!(window.home.take_news(), News::All);
     }
+}
+
+// How much of the window is to be shown again. Each of these has one reason only to be more than the pages: a
+// task that is left would be a second one, so what the first event leaves is taken away.
+
+/// Gives an event to the app, and takes away what it asks of the window.
+fn after(window: &mut Window, event: Event) {
+    window.home.handle(event);
+    window.home.take_tasks();
+}
+
+#[test]
+fn a_button_is_still_owed_after_a_moment_without_news() {
+    let mut window = editing(1000.0);
+    after(&mut window, Event::Pressed("editor.tool.ink".into()));
+    window.home.handle(Event::Board(Hand::Wait));
+    assert_eq!(window.home.take_news(), News::All);
+}
+
+/// It can select something, and the panel is about that then. Here it is on nothing: a thing that is selected
+/// is also told.
+#[test]
+fn a_press_on_the_pages_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    let place = window.home.on_page(450.0, 600.0);
+    window.view.pointer_down(place, NONE);
+    let events = window.view.take_events();
+    assert!(matches!(events[..], [Event::Board(Hand::Press(_))]));
+    for event in events {
+        after(&mut window, event);
+    }
+    assert_eq!(window.home.take_news(), News::All);
+}
+
+#[test]
+fn something_to_say_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.click_page_at(300.0, 60.0);
+    let letter = || Event::Typed(Typed::Letters("😀".into()));
+    window.does(letter());
+    // The same words are under the text already: only that they are said again is new.
+    window.home.handle(letter());
+    assert_eq!(window.home.take_news(), News::All);
+}
+
+#[test]
+fn news_beside_that_of_the_pages_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.click_page_at(300.0, 60.0);
+    let letter = || Event::Typed(Typed::Letters("a".into()));
+    window.does(letter());
+    window.home.handle(letter());
+    assert!(window.home.take_news() < News::All, "a letter alone");
+    // Where it will be saved, in the same moment.
+    let folder = window.folder.path().to_owned();
+    window.home.desk.set_destination(Some(folder));
+    after(&mut window, letter());
+    assert_eq!(window.home.take_news(), News::All);
+}
+
+#[test]
+fn news_that_is_not_of_the_pages_is_more_than_the_pages() {
+    let mut window = editing(1000.0);
+    let folder = window.folder.path().to_owned();
+    window.home.desk.set_destination(Some(folder));
+    after(&mut window, Event::Board(Hand::Wait));
+    assert_eq!(window.home.take_news(), News::All);
+}
+
+/// In the window the rest is shown a moment after there was something new, and is put off by nothing else: so
+/// it comes under a hand that is still, with the button down.
+#[test]
+fn what_is_around_the_pages_is_owed_after_a_movement_and_not_put_off_by_a_still_hand() {
+    let mut window = editing(1000.0);
+    window.add_rectangle();
+    window.click_page_at(450.0, 600.0);
+    assert_eq!(window.name("property.title"), "Select");
+    let place = window.home.on_page(60.0, 60.0);
+    window.view.pointer_down(place, NONE);
+    window.settle();
+    let place = window.home.on_page(300.0, 300.0);
+    window.view.pointer_moved(place, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    assert_eq!(window.home.take_news(), News::Board, "the rest is due soon");
+    for _ in 0..10 {
+        window.home.handle(Event::Board(Hand::Wait));
+        assert_eq!(window.home.take_news(), News::None, "nothing puts it off");
+    }
+    // The button is still down.
+    window.show();
+    assert_eq!(window.name("property.title"), "Rectangle");
 }

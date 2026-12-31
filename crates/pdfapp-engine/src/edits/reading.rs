@@ -126,6 +126,7 @@ fn every_character_is_in_the_file() {
         let fonts: QPdfDictionary = fonts.get("/Font").unwrap().into();
         let font: QPdfDictionary = fonts.get(&fonts.keys()[0]).unwrap().into();
         let map = QPdfStream::from(font.get("/ToUnicode").unwrap());
+        let _alone = crate::content::bytes::alone();
         let map = map.get_data(StreamDecodeLevel::All).unwrap();
         let map = String::from_utf8(map.to_vec()).unwrap();
         let units = |hex: &str| -> Vec<u16> {

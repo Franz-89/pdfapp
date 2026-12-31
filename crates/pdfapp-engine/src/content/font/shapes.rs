@@ -13,6 +13,7 @@ use read_fonts::types::GlyphId;
 
 use super::program::file;
 use super::standard::{Sign, encoding};
+use crate::content::bytes::Budget;
 
 pub struct Shapes {
     font: Font,
@@ -23,7 +24,7 @@ pub struct Shapes {
 impl Shapes {
     pub fn of(descriptor: &QPdfDictionary) -> Option<Shapes> {
         Some(Shapes {
-            font: Font::new(file(descriptor)?, 0)?,
+            font: Font::new(file(descriptor, &Budget::default())?, 0)?,
             by_character: OnceCell::new(),
         })
     }

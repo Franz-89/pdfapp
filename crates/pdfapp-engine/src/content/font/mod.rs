@@ -20,9 +20,17 @@ use self::composite::Composite;
 use self::program::FILES;
 use self::shapes::Shapes;
 use self::standard::Sign;
-use super::operations::Stream;
+use super::bytes::{Budget, decoded};
+use super::resources::numbers;
 use crate::assemble::object::name;
 use crate::document::{array, dict, number};
+use crate::edits::ending::Reader;
+
+/// What a font takes at least, once read.
+const FONT: usize = 32 << 10;
+
+/// The longest map of the codes of a font. That of all the letters there are is some hundred kilobytes.
+const MOST_MAP: usize = 8 << 20;
 
 /// The width that a document says of a letter is that of its shape, but for some rounding. When it is
 /// not, the font was not made to show it.
@@ -55,6 +63,8 @@ pub struct Font {
     pub has_own_colors: bool,
     /// Those of its descriptor: serif, italic and so on.
     pub flags: i64,
+    /// See [`Show::em`](super::Show::em).
+    pub em: f64,
     glyphs: Glyphs,
     descriptor: Option<QPdfDictionary>,
     /// Read only for a line that is changed: it takes longer than all the rest.
@@ -99,7 +109,10 @@ pub struct Code {
 }
 
 impl Font {
-    pub fn read(font: &QPdfDictionary) -> Font {
+    pub fn read(font: &QPdfDictionary, budget: &Budget) -> Font {
+        if !budget.spend(FONT) {
+            return Font::missing();
+        }
         let kind = match font.get("/Subtype").and_then(|kind| name(&kind)).as_deref() {
             Some("/Type0") => Kind::Composite,
             Some("/Type3") => Kind::Drawn,
@@ -109,7 +122,9 @@ impl Font {
             let inside = font.get("/DescendantFonts").and_then(array);
             inside.and_then(|fonts| fonts.get(0)).and_then(dict)
         });
-        let composite = inner.flatten().map(|inner| Composite::read(font, &inner));
+        let composite = inner
+            .flatten()
+            .map(|inner| Composite::read(font, &inner, budget));
         let own = font.get("/FontDescriptor").and_then(dict);
         let descriptor = match &composite {
             Some(composite) => composite.descriptor.as_ref(),
@@ -127,7 +142,12 @@ impl Font {
                 Some(composite) => composite.is_known,
                 None => kind != Kind::Composite,
             },
-            has_own_colors: kind == Kind::Drawn && has_own_colors(font),
+            em: if kind == Kind::Drawn {
+                em_of(font)
+            } else {
+                1.0
+            },
+            has_own_colors: kind == Kind::Drawn && has_own_colors(font, budget),
             flags: flags.and_then(number).unwrap_or(0.0) as i64,
             // The same object, as a dictionary cannot be cloned.
             descriptor: descriptor.map(|one| one.as_object().clone().into()),
@@ -136,7 +156,7 @@ impl Font {
             glyphs: match composite {
                 Some(composite) => Glyphs::Composite(Box::new(composite)),
                 None => {
-                    let (glyphs, signs) = simple::glyphs(font, &name, kind, descriptor);
+                    let (glyphs, signs) = simple::glyphs(font, &name, kind, descriptor, budget);
                     Glyphs::Simple(glyphs, signs)
                 }
             },
@@ -154,6 +174,7 @@ impl Font {
             is_vertical: false,
             is_embedded: false,
             is_known: false,
+            em: 1.0,
             has_own_colors: false,
             flags: 0,
             descriptor: None,
@@ -179,20 +200,40 @@ impl Font {
     }
 }
 
+/// How tall the letters are, where the size is 1, in a font drawn by contents.
+fn em_of(font: &QPdfDictionary) -> f64 {
+    let up = numbers::<6>(font, "/FontMatrix").map_or(0.001, |matrix| matrix[3].abs());
+    // As in the fonts of files, nearly always.
+    if (0.0005..=0.002).contains(&up) {
+        return 1.0;
+    }
+    let sides = numbers::<4>(font, "/FontBBox").unwrap_or_default();
+    let tall = (sides[3] - sides[1]).abs() * up;
+    if tall > 0.0 {
+        return tall;
+    }
+    // Its box can be all zeros. Letters are about half as wide as they are tall.
+    let widths = font.get("/Widths").and_then(array);
+    let widths = widths.iter().flat_map(|all| all.iter()).filter_map(number);
+    let widest = widths.fold(0.0, |widest: f64, width| widest.max(width.abs()));
+    if widest > 0.0 { widest * up * 1.5 } else { 1.0 }
+}
+
 /// Whether a letter drawn by a content says that it has colors, and sets some.
-fn has_own_colors(font: &QPdfDictionary) -> bool {
+fn has_own_colors(font: &QPdfDictionary, budget: &Budget) -> bool {
     /// As many as the codes.
     const MOST: usize = 256;
+    /// A letter, not a picture.
+    const LONGEST: usize = 1 << 20;
     let Some(drawings) = font.get("/CharProcs").and_then(dict) else {
         return false;
     };
     drawings.keys().iter().take(MOST).any(|name| {
-        let content = drawings.get(name).and_then(super::bytes::decoded);
-        let drawing = Stream::new(
-            None,
-            content.map(|bytes| (None, bytes)).into_iter().collect(),
-        );
-        let mut operators = drawing.operations.iter().map(|&one| drawing.operator(one));
+        let drawing = drawings.get(name);
+        let drawing = drawing.and_then(|one| decoded(one, LONGEST, budget));
+        let drawing = drawing.unwrap_or_default();
+        let mut reader = Reader::new(&drawing);
+        let mut operators = std::iter::from_fn(|| Some(reader.operator()?.1));
         operators.next() == Some(b"d0")
             && operators.any(|one| {
                 let colors: [&[u8]; 15] = [
@@ -293,8 +334,10 @@ fn first_code(text: &[u8], length: usize) -> Code {
 }
 
 /// The map from the codes of a font to characters.
-fn characters_map(font: &QPdfDictionary) -> Option<CMap> {
-    CMap::parse(&super::bytes::decoded(font.get("/ToUnicode")?)?, known_map)
+fn characters_map(font: &QPdfDictionary, budget: &Budget) -> Option<CMap> {
+    let map = decoded(font.get("/ToUnicode")?, MOST_MAP, budget)?;
+    // A map that is not known has nothing to say: this one still does.
+    CMap::parse(&map, |name| known_map(name).or(Some(b"")))
 }
 
 /// The characters of a code in such a map, if they say something.

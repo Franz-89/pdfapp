@@ -15,7 +15,7 @@ use std::{env, fs, io, thread};
 
 use pdfapp_core::{InputFile, Secret};
 use pdfapp_engine::content::font::Kind;
-use pdfapp_engine::content::{ContentReader, PageContent};
+use pdfapp_engine::content::{ContentReader, PageContent, Stream};
 use pdfapp_engine::open;
 use pdfapp_page::{Quad, Rect};
 use pdfium_render::prelude::{
@@ -177,6 +177,8 @@ fn compare(file: &Path) -> Result<(), String> {
             stream.rewritten(same) != stream.bytes
         });
         println!("contents changed\t{}", changed.count());
+        let broken = page.streams.iter().filter(|stream| !can_be_cut(stream));
+        println!("contents broken by a change\t{}", broken.count());
         println!("images\t{}", page.images.len());
         let alone = page.images.iter().filter(|image| {
             let blocks = page.stream(image.at).blocks();
@@ -189,6 +191,37 @@ fn compare(file: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Takes some operations away and puts others in, here and there: all the others must stay.
+fn can_be_cut(stream: &Stream) -> bool {
+    const NEW: [&[u8]; 5] = [b"q", b"(a)Tj", b"5 w % why", b"/A gs", b""];
+    let operators = |stream: &Stream| -> Vec<Vec<u8>> {
+        let all = stream.operations.iter();
+        all.map(|&one| stream.operator(one).to_vec()).collect()
+    };
+    let mut expected = Vec::new();
+    let mut changes = Vec::new();
+    // Not random, but nothing on a page follows it.
+    let mut next = 7usize;
+    for &operation in &stream.operations {
+        next = next.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
+        let range = operation.range();
+        let (choice, new) = ((next >> 8) % 8, NEW[(next >> 16) % NEW.len()]);
+        if choice < 2 {
+            expected.extend(operators(&Stream::new(None, vec![(None, new.to_vec())])));
+        }
+        if choice != 1 {
+            expected.push(stream.operator(operation).to_vec());
+        }
+        match choice {
+            0 => changes.push((range.start..range.start, new)),
+            1 => changes.push((range, new)),
+            _ => {}
+        }
+    }
+    let after = stream.spliced(0..stream.bytes.len(), changes);
+    operators(&Stream::new(None, vec![(None, after)])) == expected
 }
 
 /// The images that the page draws itself: those of forms are inside other objects for PDFium.
