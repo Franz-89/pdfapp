@@ -517,6 +517,8 @@ impl Editor {
     fn keep_early(&mut self, new: Early) {
         if let Some(early) = &mut self.waiting_for_letters {
             early.kept.push(new);
+            // Nothing is seen of it yet, but there is something to save.
+            self.changed();
         }
     }
 
