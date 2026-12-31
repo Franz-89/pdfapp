@@ -1,15 +1,15 @@
 //! How quick the editor of the pages is. With `PDFAPP_MEASURE_EDITOR=1` in the environment the
 //! first document is edited by itself: how long until its page is seen, something is dragged over
-//! it for some seconds, it is made larger until it is sharp, it scrolls, and large images are pasted. What was measured is
-//! written in the file in `PDFAPP_MEASURE_EDITOR_FILE`, or on the standard error, and the program
-//! ends.
+//! it for some seconds, it is made larger until it is sharp, it scrolls, long lines are drawn and a letter
+//! is written in a long text, and large images are pasted. What was measured is written in the file in
+//! `PDFAPP_MEASURE_EDITOR_FILE`, or on the standard error, and the program ends.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use pdfapp_desk::editor::{Mark, SheetState};
+use pdfapp_desk::editor::{Key, Mark, SheetState};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -18,7 +18,7 @@ use super::measure::{milliseconds, told};
 use super::painter::Times;
 use super::{Shell, WM_NEXT_FRAME};
 use crate::ui::board::Hand;
-use crate::ui::{Event, Held, Point, Seen, point};
+use crate::ui::{Event, Held, Point, Seen, Typed, point};
 
 const DRAGGING: Duration = Duration::from_secs(5);
 const SCROLLING: Duration = Duration::from_secs(5);
@@ -27,8 +27,21 @@ const THINGS: usize = 20;
 const ZOOMS: usize = 6;
 /// The images that are pasted: of a good camera, and of a very large scan.
 const PASTED: [(u32, u32); 2] = [(6000, 5000), (12000, 9000)];
+/// The lines that are drawn: how strong, in hundredths, and how many points they have when they are measured.
+const LINES: [(u32, usize); 6] = [
+    (100, 100),
+    (100, 6_000),
+    (100, 20_000),
+    (40, 100),
+    (40, 6_000),
+    (40, 20_000),
+];
+/// How many letters the long text has.
+const LETTERS: usize = 99_000;
+/// How many movements, or letters, are measured.
+const TIMES: usize = 20;
 /// Whatever is wrong must not keep the computer busy for ever.
-const PATIENCE: Duration = Duration::from_secs(90);
+const PATIENCE: Duration = Duration::from_secs(150);
 const NONE: Held = Held {
     ctrl: false,
     shift: false,
@@ -65,6 +78,8 @@ enum Stage {
     /// Made larger, for the time with this number; whether it has been drawn larger already.
     Zooming(usize, Instant, bool),
     Scrolling(Instant),
+    /// The line with this number is next, and after them the long text.
+    Long(usize),
     /// An image is pasted, the one with this number, when there were so many things.
     Pasting(usize, Instant, usize),
     Done,
@@ -309,7 +324,16 @@ impl Shell {
             }
             Stage::Scrolling(_) => {
                 self.with_board(|measured| measured.end_of("scrolling"));
-                self.paste_large(0)
+                Stage::Long(0)
+            }
+            Stage::Long(number) => {
+                if let Some((strength, points)) = LINES.get(number) {
+                    self.draw_long_line(*strength, *points);
+                    Stage::Long(number + 1)
+                } else {
+                    self.write_long_text();
+                    self.paste_large(0)
+                }
             }
             Stage::Pasting(number, start, before) if self.things() > before => {
                 let time = milliseconds(start.elapsed());
@@ -342,6 +366,93 @@ impl Shell {
         // The first of those that do not wait for a drawing.
         self.ask_for_a_frame();
         true
+    }
+
+    /// So many times, from the start of it until the window has drawn it.
+    fn until_drawn(&self, mut how: impl FnMut(usize)) -> Vec<f64> {
+        let times = (0..TIMES).map(|number| {
+            let start = Instant::now();
+            how(number);
+            // SAFETY: a window of ours, of which nothing is borrowed now.
+            let _ = unsafe { UpdateWindow(self.window()) };
+            milliseconds(start.elapsed())
+        });
+        times.collect()
+    }
+
+    fn note_times(&self, what: &str, times: Vec<f64>) {
+        self.with_board(|measured| told(&mut measured.lines, what, times));
+    }
+
+    /// Without letting it go until it has so many points: then some more movements are measured.
+    fn draw_long_line(&self, strength: u32, points: usize) {
+        self.tell(Event::Pressed("editor.tool.ink".into()));
+        self.tell(Event::Edited(
+            "property.opacity".into(),
+            strength.to_string(),
+        ));
+        self.tell(Event::Submitted("property.opacity".into()));
+        let place = self.view().board_place();
+        let Some(middle) = place.map(|place| place.center()) else {
+            return;
+        };
+        // Round and round, a little larger and smaller, as who fills a place.
+        let at = |number: usize| {
+            let turn = number as f32 * 0.05;
+            let far = 90.0 + 60.0 * (turn * 0.13).sin();
+            point(middle.x + turn.cos() * far, middle.y + turn.sin() * far)
+        };
+        self.change(|view| view.pointer_down(at(0), NONE));
+        self.change(|view| {
+            for number in 1..points {
+                view.pointer_moved(at(number), NONE);
+            }
+        });
+        // SAFETY: a window of ours, of which nothing is borrowed now.
+        let _ = unsafe { UpdateWindow(self.window()) };
+        let times = self.until_drawn(|number| {
+            self.change(|view| view.pointer_moved(at(points + number), NONE));
+        });
+        let what = format!("a line of {points} points, {strength}% strong: a movement");
+        self.note_times(&what, times);
+        let start = Instant::now();
+        self.change(|view| view.pointer_up(at(points + TIMES), NONE));
+        // SAFETY: a window of ours, of which nothing is borrowed now.
+        let _ = unsafe { UpdateWindow(self.window()) };
+        self.note_times("  until it is let go", vec![milliseconds(start.elapsed())]);
+        // It must not be in the way of the next one.
+        self.key_on_page(Key::Escape, NONE);
+        self.key_on_page(Key::Character('z'), Held { ctrl: true, ..NONE });
+    }
+
+    fn key_on_page(&self, key: Key, held: Held) {
+        self.app.borrow_mut().board_key(key, held);
+        self.follow();
+    }
+
+    fn write_long_text(&self) {
+        self.tell(Event::Pressed("editor.tool.text".into()));
+        let place = self.view().board_place();
+        let Some(middle) = place.map(|place| place.center()) else {
+            return;
+        };
+        self.drag_on_board(middle, middle);
+        let words = "Mario Rossi, Dublin ".repeat(LETTERS / 20);
+        self.tell(Event::Typed(Typed::Letters(words)));
+        let ctrl = Held { ctrl: true, ..NONE };
+        for (key, wheres) in [(Key::End, "at the end"), (Key::Home, "at the start")] {
+            self.key_on_page(key, ctrl);
+            // SAFETY: a window of ours, of which nothing is borrowed now.
+            let _ = unsafe { UpdateWindow(self.window()) };
+            let times = self.until_drawn(|_| {
+                self.type_on_board(Typed::Letters("a".to_owned()));
+            });
+            self.note_times(&format!("a letter {wheres} of {LETTERS}"), times);
+            let times = self.until_drawn(|_| self.rebuild());
+            self.note_times("what is around the pages, after a pause", times);
+        }
+        self.key_on_page(Key::Escape, NONE);
+        self.key_on_page(Key::Delete, NONE);
     }
 
     fn things(&self) -> usize {

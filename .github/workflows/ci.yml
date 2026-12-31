@@ -408,7 +408,7 @@ jobs:
       - name: How quick the editor is
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 4
         env:
           PDFAPP_MEASURE_EDITOR: 1
           PDFAPP_MEASURE_EDITOR_FILE: editor.txt
