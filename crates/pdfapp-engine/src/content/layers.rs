@@ -4,11 +4,9 @@ use std::collections::HashSet;
 
 use qpdf::{QPdf, QPdfDictionary, QPdfObject};
 
+use super::budget::Budget;
 use crate::assemble::object::{Id, id, is_name, name};
 use crate::document::{array, dict};
-
-/// Of a group. Each mark can have a group, and each group the same long list.
-const MOST_LAYERS: usize = 1000;
 
 /// How the layers are when the document opens.
 #[derive(Debug, Default)]
@@ -44,12 +42,12 @@ impl Layers {
     }
 
     /// Whether something on this layer, or on this group of them, is not shown.
-    pub fn hide(&self, layer: &QPdfObject) -> bool {
+    pub fn hide(&self, layer: &QPdfObject, budget: &Budget) -> bool {
         let Some(dictionary) = dict(layer.clone()) else {
             return false;
         };
         if is_name(&dictionary, "/Type", "/OCMD") {
-            self.hide_group(&dictionary)
+            self.hide_group(&dictionary, budget)
         } else {
             self.hide_one(layer)
         }
@@ -60,7 +58,7 @@ impl Layers {
     }
 
     /// A formula of layers, in `/VE`, is not worked out: its content counts as shown.
-    fn hide_group(&self, group: &QPdfDictionary) -> bool {
+    fn hide_group(&self, group: &QPdfDictionary, budget: &Budget) -> bool {
         let Some(layers) = group.get("/OCGs") else {
             return false;
         };
@@ -69,8 +67,11 @@ impl Layers {
         }
         let hidden: Vec<bool> = match array(layers.clone()) {
             Some(all) => {
-                let all = all.iter().take(MOST_LAYERS);
-                all.map(|layer| self.hide_one(&layer)).collect()
+                // Many groups can have the same long list.
+                if !budget.objects(all.len()) {
+                    return false;
+                }
+                all.iter().map(|layer| self.hide_one(&layer)).collect()
             }
             None => vec![self.hide_one(&layers)],
         };

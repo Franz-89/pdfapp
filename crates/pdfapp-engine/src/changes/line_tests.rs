@@ -403,12 +403,23 @@ fn a_shadow_goes_with_its_line_and_keeps_its_color() {
     assert_eq!(read(To::Gone), []);
 }
 
+/// Written a word at a time, the last where nobody sees it.
 #[test]
 fn what_a_crop_hides_goes_with_the_line() {
-    let content = "q 72 500 30 20 re W n BT /F1 12 Tf 72 510 Td (A secret text) Tj ET Q";
-    assert!(change(content, &[("A sec", To::Gone)]).after.is_empty());
+    let content = "q 72 500 30 20 re W n BT /F1 12 Tf 72 510 Td (A secret) Tj ( text) Tj ET Q \
+                   BT /F1 9 Tf 9 9 Td (last) Tj ET";
+    assert_eq!(change(content, &[("A sec", To::Gone)]).text(), "last");
     let after = change(content, &[("A sec", retyped("A b"))]);
-    assert_eq!(after.text(), "Ab");
+    assert_eq!(after.text(), "Ablast");
+    // It goes along, still hidden.
+    let after = change(content, &[("A sec", moved(0.0, 3.0))]);
+    assert_eq!(
+        (after.text(), after.same()),
+        ("Asecrettextlast".into(), "last".into())
+    );
+    // Where nothing would hide it, it is not shown.
+    let after = change(content, &[("A sec", moved(100.0, 100.0))]);
+    assert_eq!(after.text(), "lastAsec");
 }
 
 /// Each paragraph in a box of its own, as LibreOffice writes them, and a form as large as its text.
@@ -417,10 +428,8 @@ fn a_line_that_a_crop_would_cut_is_drawn_whole_over_the_rest() {
     let mut raw = RawPdf::new();
     raw.add("null");
     let form = raw.add_stream(
-        &format!(
-            "/Subtype /Form /BBox [0 0 40 12] /Matrix [2 0 0 2 0 0] /Resources << /Font << \
-             /F9 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>"
-        ),
+        "/Subtype /Form /BBox [0 0 40 12] /Matrix [2 0 0 2 0 0] /Resources << /Font << \
+             /F9 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>",
         b"BT /F9 9 Tf 80 Tz 2 2 Td (form) Tj ET",
     );
     let others = format!("/XObject << /X {form} 0 R >>");
@@ -468,4 +477,23 @@ fn a_line_that_a_crop_would_cut_is_drawn_whole_over_the_rest() {
     let pdf = document(RawPdf::new(), HELVETICA, others, content);
     let after = try_change(&pdf, &[("Words", moved(100.0, 0.0))]).unwrap();
     assert_eq!(after.text(), "Wordslast");
+}
+
+/// Each paragraph on a ground of its own, painted before it and after the one above.
+#[test]
+fn a_line_that_a_later_shape_would_hide_is_drawn_over_the_rest() {
+    let content = "1 g 10 295 200 14 re f 0 g BT /F1 10 Tf 12 300 Td (First) Tj ET \
+                   1 g 10 281 200 14 re f 0 g BT /F1 10 Tf 12 286 Td (Second) Tj ET";
+    let text = |line: &str, to: To| change(content, &[(line, to)]).text();
+    assert_eq!(text("First", moved(3.0, 14.0)), "SecondFirst");
+    // Away from it, and on what is painted before, it stays in its place.
+    assert_eq!(text("First", moved(3.0, 60.0)), "FirstSecond");
+    assert_eq!(text("Second", moved(3.0, -14.0)), "FirstSecond");
+    // What only makes a shade hides nothing.
+    let others = "/ExtGState << /A << /ca .5 >> >>";
+    let content = b"BT /F1 10 Tf 12 300 Td (First) Tj ET /A gs 10 281 200 14 re f";
+    let pdf = document(RawPdf::new(), HELVETICA, others, content);
+    let after = try_change(&pdf, &[("First", moved(3.0, 14.0))]).unwrap();
+    let bytes = String::from_utf8_lossy(&after.page.streams[0].bytes);
+    assert!(bytes.rfind("TJ") < bytes.find("/A gs"), "{bytes}");
 }

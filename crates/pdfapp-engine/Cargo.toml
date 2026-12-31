@@ -45,5 +45,9 @@ qpdf = { workspace = true, features = ["legacy"] }
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# How much memory a process of the tests has taken.
+libc = "0.2"
+
 [lints]
 workspace = true

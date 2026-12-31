@@ -64,3 +64,8 @@ pub fn beyond(sides: Rect, of: Rect) -> f64 {
     ];
     out.into_iter().fold(f64::NEG_INFINITY, f64::max)
 }
+
+/// Whether two boxes have something in common.
+pub fn meet(a: Rect, b: Rect) -> bool {
+    a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
+}

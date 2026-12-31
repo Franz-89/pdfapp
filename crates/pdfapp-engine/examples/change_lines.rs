@@ -15,11 +15,12 @@ use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
 
 use pdfapp_core::{InputFile, Secret};
-use pdfapp_engine::content::ContentReader;
+use pdfapp_engine::changes::letters;
 use pdfapp_engine::content::lines::Line;
 use pdfapp_engine::content::pieces::{Original, Pieces};
+use pdfapp_engine::content::{ContentReader, PageContent};
 use pdfapp_engine::{edits, open, save};
-use pdfapp_page::{Change, Color, EditList, Fonts, LineChange, Piece, Point, To};
+use pdfapp_page::{Change, Color, EditList, Fonts, LineChange, Matrix, Piece, Point, To};
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
 
 const LIMIT: Duration = Duration::from_secs(400);
@@ -163,7 +164,10 @@ fn shown(
         let (x, y) = one.origin().ok()?;
         let color = one.fill_color().ok()?;
         Some(Letter {
-            c: one.unicode_char().unwrap_or('\u{fffd}'),
+            // PDFium's mark for a hyphen, when it takes it for the end of a line.
+            c: one
+                .unicode_char()
+                .map_or('\u{fffd}', |c| if c == '\u{2}' { '-' } else { c }),
             at: to_view.apply(Point::new(x.value.into(), y.value.into())),
             color: Color(color.red(), color.green(), color.blue()),
         })
@@ -289,6 +293,8 @@ fn one(file: &Path) -> Result<(), String> {
                 library: &library,
                 input: &input,
                 piece,
+                content: &content,
+                line,
                 before: &before,
                 starts: starts.collect(),
                 to_view: content.to_view,
@@ -303,6 +309,8 @@ struct Trial<'a> {
     library: &'a Pdfium,
     input: &'a InputFile,
     piece: &'a Piece,
+    content: &'a PageContent,
+    line: &'a Line,
     before: &'a Shown,
     /// Of the letters of the line, on the page as it is seen.
     starts: Vec<Point>,
@@ -391,6 +399,11 @@ impl Trial<'_> {
         }
     }
 
+    /// Letters that PDFium gives in another way.
+    fn is_ligature(&self, c: char) -> bool {
+        !self.before.letters.iter().any(|one| one.c == c) && !"Zürich€ñ".contains(c)
+    }
+
     fn name(&self) -> String {
         let file = self
             .input
@@ -453,12 +466,15 @@ impl Trial<'_> {
         };
         // The other letters are where they were, but for the widths that PDFium cuts.
         let others = self.before.letters.iter().filter(|one| !is_of_line(one));
-        let lost = others
+        // It leaves out a space, or a copy, that is under another letter.
+        let others = others.filter(|one| !one.c.is_whitespace());
+        let mut lost = others
             .clone()
-            .filter(|one| find(one.c, one.at, 0.5).is_none())
-            .count();
-        if lost > 0 {
-            return Some(("other letters are lost", format!("{lost}")));
+            .filter(|one| find(one.c, one.at, 0.5).is_none());
+        if let Some(first) = lost.next() {
+            let (more, at) = (lost.count(), first.at);
+            let what = format!("{:?} at {:.1} {:.1} and {more} more", first.c, at.x, at.y);
+            return Some(("other letters are lost", what));
         }
         let drifted = others
             .filter(|one| find(one.c, one.at, 0.06).is_none())
@@ -490,58 +506,63 @@ impl Trial<'_> {
             To::Picture(_) => return None,
         };
         let spot = self.piece.spot(Some(to), None)?;
-        let mut new = around(&spot.quad.0, 6.0 * change.scale);
+        let mut new = vec![around(&spot.quad.0, 6.0 * change.scale)];
+        // Its ink can go out of its box, there as here.
+        let at = |&pixel: &usize| {
+            let (x, y) = (pixel % self.before.width, pixel / self.before.width);
+            Point::new(x as f64 / SCALE, y as f64 / SCALE)
+        };
+        let to_page = self.piece.to_page(to)?;
+        let inked: Vec<Point> = ink.iter().map(at).map(|p| to_page.apply(p)).collect();
+        if !inked.is_empty() {
+            new.push(around(&inked, 4.0));
+        }
         if let Some(text) = &change.text {
-            // How long it is does not matter here, but to nothing else.
-            let words = |text: &str| -> String { text.split_whitespace().collect() };
-            let input = InputFile {
-                path: env::temp_dir().join(format!("change-lines-{}.pdf", std::process::id())),
-                password: self.input.password.clone(),
-            };
-            let pdf = open::pdf(&input).ok()?;
-            let page = ContentReader::new(&pdf)
-                .ok()?
-                .page(self.piece.id.page.0)
-                .ok()?;
-            let written = page.lines().into_iter().filter(|one| {
-                let start = page.to_view.apply(one.start);
-                far(start, line.start) < line.size
-            });
-            let written: Vec<_> = written.collect();
-            let Some(same) = written
-                .iter()
-                .find(|one| words(&one.text).contains(&words(text)))
-            else {
-                let is_part = |one: &&Line| {
-                    !one.text.is_empty() && words(text).starts_with(&words(&one.text))
-                };
-                if written.iter().any(|one| is_part(&one)) {
-                    println!("+ retyped, but its end is cut or off the page");
-                    return None;
+            let letters = letters::of(self.content, self.line, false).ok()?.letters;
+            let written = letters.rewrite(text, &Fonts::new());
+            let turn = Matrix::rotation(line.angle);
+            let placed = written.letters.iter().filter(|one| !one.text.is_empty());
+            let mut missing = Vec::new();
+            for one in placed.clone() {
+                let at = line.start + turn.apply(one.at);
+                let c = text[one.text.clone()].chars().next().unwrap_or(' ');
+                let is_there = c.is_whitespace() || find(c, at, 0.5).is_some();
+                if !is_there && !self.is_ligature(c) {
+                    missing.push(c);
                 }
-                let is_longer = page
-                    .lines()
-                    .iter()
-                    .any(|one| words(&one.text).contains(&words(text)));
-                let what = if is_longer {
-                    "joined to another line"
-                } else {
-                    "another text"
-                };
-                return Some((what, String::new()));
-            };
-            new = around(&same.quad.0, 6.0);
+            }
+            if !missing.is_empty() {
+                let count = placed.count();
+                let what = format!("{} of {count}, {:?}", missing.len(), missing[0]);
+                return Some(("letters are missing", what));
+            }
+            let end = line.start + turn.apply(Point::new(written.width, 0.0));
+            let across = turn.apply(Point::new(0.0, line.size));
+            let corners = [
+                line.start - across,
+                line.start + across,
+                end - across,
+                end + across,
+            ];
+            new = vec![around(&corners, 6.0)];
         } else {
-            let to_page = self.piece.to_page(to)?;
             let letters = self.before.letters.iter().filter(is_of_line);
             let letters = letters.filter(|one| !one.c.is_whitespace());
             let most = 0.5 * change.scale.max(1.0);
             let missing = letters
                 .clone()
                 .filter(|one| find(one.c, to_page.apply(one.at), most).is_none());
-            let (missing, all) = (missing.count(), letters.clone().count());
-            if missing > 0 {
-                return Some(("letters out of place", format!("{missing} of {all}")));
+            let missing: Vec<&Letter> = missing.collect();
+            let all = letters.clone().count();
+            if let Some(first) = missing.first() {
+                let at = to_page.apply(first.at);
+                let same = after.letters.iter().filter(|one| one.c == first.c);
+                let away = same
+                    .map(|one| far(one.at, at))
+                    .fold(f64::INFINITY, f64::min);
+                let count = missing.len();
+                let what = format!("{count} of {all}, {:?} is {away:.2} away", first.c);
+                return Some(("letters out of place", what));
             }
             if let Some(color) = change.color {
                 let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
@@ -557,7 +578,8 @@ impl Trial<'_> {
                 }
             }
         }
-        let stray = stray(&[old, new]);
+        new.push(old);
+        let stray = stray(&new);
         if stray > 0 {
             return Some((
                 "pixels change elsewhere",
@@ -574,7 +596,7 @@ impl Trial<'_> {
                 || area[3] > after.height as f64
         };
         if change.text.is_none() && inked < 0.85 * expected - 20.0 {
-            let what = if is_off(&new) {
+            let what = if new.iter().any(is_off) {
                 "less ink, near the edge"
             } else {
                 "less ink"

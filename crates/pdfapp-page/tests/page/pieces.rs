@@ -22,6 +22,7 @@ pub fn line(index: u32, start: Point, width: f64, angle: f64) -> Piece {
             is_one_size: true,
             color: Some(Color::BLACK),
             is_one_color: true,
+            is_cut: false,
             start,
             angle,
         }),

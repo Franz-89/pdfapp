@@ -70,6 +70,7 @@ fn seen_line(page: &PageContent, line: &Line) -> (Quad, PieceKind, Vec<Refusal>)
         is_one_size: line.is_one_size,
         color: line.color.map(seen_color),
         is_one_color: line.is_one_color,
+        is_cut: line.is_cut,
         start,
         angle: along.y.atan2(along.x).to_degrees().rem_euclid(360.0),
     };

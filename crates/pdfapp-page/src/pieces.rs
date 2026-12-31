@@ -56,6 +56,10 @@ pub struct Line {
     /// cannot be said, such as a pattern.
     pub color: Option<Color>,
     pub is_one_color: bool,
+    /// A part of it is out of sight, because a crop hides it or it is off the page. It is not in the
+    /// text, and it goes with the line when that is moved, deleted or written again.
+    #[serde(default)]
+    pub is_cut: bool,
     /// Where it starts on its baseline: what stays still when its size changes.
     pub start: Point,
     /// The direction in which it is read, clockwise: 0 from left to right.
@@ -71,6 +75,7 @@ impl fmt::Debug for Line {
             .field("is_one_size", &self.is_one_size)
             .field("color", &self.color)
             .field("is_one_color", &self.is_one_color)
+            .field("is_cut", &self.is_cut)
             .field("start", &self.start)
             .field("angle", &self.angle)
             .finish()

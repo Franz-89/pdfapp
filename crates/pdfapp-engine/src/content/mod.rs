@@ -8,6 +8,7 @@
 //! too much ends the reading, which [`PageContent::is_complete`] tells.
 
 mod blocks;
+pub mod budget;
 pub mod bytes;
 pub mod font;
 mod layers;
@@ -33,7 +34,7 @@ use pdfapp_page::{Matrix, Point, Quad, Rect};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
 pub use self::blocks::Blocks;
-use self::bytes::Budget;
+use self::budget::Budget;
 use self::font::{Code, Font};
 use self::layers::Layers;
 pub use self::operands::{Operand, Operands};
@@ -49,10 +50,24 @@ use crate::edits::{not_editable, place};
 pub struct ContentReader {
     pages: Vec<QPdfDictionary>,
     layers: Layers,
-    fonts: HashMap<Id, Rc<Font>>,
+    fonts: HashMap<Id, KnownFont>,
     /// For the page that is being read.
     budget: Budget,
+    /// How many were read, with it.
+    count: usize,
 }
+
+/// A font of the pages read, for the next ones.
+struct KnownFont {
+    font: Rc<Font>,
+    /// In bytes, about.
+    size: usize,
+    /// The last page that used it, counting those read.
+    used: usize,
+}
+
+/// The bytes of the fonts that are kept from one page to the next.
+const MOST_FONTS: usize = 64 << 20;
 
 /// What is painted on a page. The numbers in it are indexes in its lists, and are the same each
 /// time the same page is read.
@@ -75,6 +90,8 @@ pub struct PageContent {
     pub images: Vec<Image>,
     /// From the bottom to the top.
     pub painted: Vec<Painted>,
+    /// The plain shapes that hide what is under them, in the order in which they are painted.
+    pub fills: Vec<Fill>,
     /// From the page as it is written to the page as it is seen, in points.
     pub to_view: Matrix,
     /// What is shown of the page as it is written.
@@ -178,6 +195,15 @@ pub struct Image {
     pub painted: u32,
 }
 
+/// A shape of a few lines filled with a color, such as the ground of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fill {
+    /// The box around what is seen of it, on the page as it is written.
+    pub around: Rect,
+    /// How many of [`PageContent::painted`] are under it.
+    pub over: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Painted {
     Show(u32),
@@ -191,6 +217,7 @@ impl ContentReader {
             layers: Layers::of(pdf),
             fonts: HashMap::new(),
             budget: Budget::default(),
+            count: 0,
         })
     }
 
@@ -199,6 +226,7 @@ impl ContentReader {
         let page = self.pages.get(index as usize);
         let page = page.ok_or_else(|| not_editable(index, "there is no such page"))?;
         self.budget = Budget::default();
+        self.count += 1;
         let content = content_of(page, &self.budget).map_err(|why| not_editable(index, why))?;
         let resources = document::inherited(page, "/Resources");
         let inherits_resources = resources.is_some() && !page.has("/Resources");
@@ -222,11 +250,36 @@ impl ContentReader {
             letters: Vec::new(),
             images: Vec::new(),
             painted: Vec::new(),
+            fills: Vec::new(),
             to_view,
             sides,
             is_complete: true,
         };
-        Ok(walk::page(self, start))
+        let page = walk::page(self, start);
+        self.forget_fonts();
+        Ok(page)
+    }
+
+    /// Leaves the fonts that were used longest ago, when all are too much.
+    fn forget_fonts(&mut self) {
+        let mut size: usize = self.fonts.values().map(|known| known.size).sum();
+        if size <= MOST_FONTS {
+            return;
+        }
+        let mut known: Vec<_> = self.fonts.iter().collect();
+        // Those of a page in the same order each time.
+        known.sort_by_key(|(id, known)| (known.used, **id));
+        let mut old = Vec::new();
+        for (id, known) in known {
+            if size <= MOST_FONTS {
+                break;
+            }
+            size -= known.size;
+            old.push(*id);
+        }
+        for id in old {
+            self.fonts.remove(&id);
+        }
     }
 
     /// The font, read once when others can refer to it.
@@ -234,38 +287,54 @@ impl ContentReader {
         let Some(id) = id(font) else {
             return Rc::new(Font::read(font, &self.budget));
         };
-        let budget = &self.budget;
-        let known = self.fonts.entry(id);
-        known
-            .or_insert_with(|| Rc::new(Font::read(font, budget)))
-            .clone()
+        if let Some(known) = self.fonts.get_mut(&id) {
+            known.used = self.count;
+            return known.font.clone();
+        }
+        let before = self.budget.kept();
+        let font = Rc::new(Font::read(font, &self.budget));
+        // One that was given up is not for the next pages.
+        if !self.budget.is_spent() {
+            let known = KnownFont {
+                font: font.clone(),
+                size: self.budget.kept() - before,
+                used: self.count,
+            };
+            self.fonts.insert(id, known);
+        }
+        font
     }
 }
 
+const TOO_LONG: &str = "it is broken, or too long";
+
 fn content_of(page: &QPdfDictionary, budget: &Budget) -> Result<Stream, &'static str> {
     let Some(content) = page.get("/Contents") else {
-        return Ok(Stream::new(None, Vec::new()));
+        return Ok(Stream::new(None, Vec::new(), budget));
     };
-    let objects: Vec<QPdfObject> = match array(content.clone()) {
-        Some(all) => all.iter().collect(),
-        None => vec![content],
-    };
+    let all = array(content.clone());
+    let count = all.as_ref().map_or(1, |all| all.len());
     let mut pieces = Vec::new();
-    let mut length = 0;
-    for object in objects {
+    for index in 0..count {
+        if !budget.objects(1) {
+            return Err(TOO_LONG);
+        }
+        // One at a time: an array can have millions.
+        let object = match &all {
+            Some(all) => all.get(index),
+            None => Some(content.clone()),
+        };
+        let Some(object) = object else { continue };
         if object.get_type() != QPdfObjectType::Stream {
             continue;
         }
         let id = id(&object);
         let piece = bytes::decoded(object, bytes::MOST, budget);
-        let piece = piece.ok_or("it is broken, or too long")?;
-        length += piece.len();
-        if length > walk::MOST_BYTES {
-            return Err("it is too long");
-        }
+        let piece = piece.ok_or(TOO_LONG)?;
+
         pieces.push((id, piece));
     }
-    Ok(Stream::new(None, pieces))
+    Ok(Stream::new(None, pieces, budget))
 }
 
 impl PageContent {
@@ -336,6 +405,25 @@ impl PageContent {
         &self.fonts[show.state.font.unwrap_or(0) as usize]
     }
 
+    /// The boxes of what is painted after one of [`PageContent::painted`] and hides what is under it:
+    /// shapes and images.
+    pub fn covers(&self, painted: u32) -> Vec<Rect> {
+        let fills = self.fills.iter().filter(|fill| fill.over > painted);
+        let images = self.images.iter().filter(|image| {
+            let state = &image.state;
+            let is_plain = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+            image.painted > painted && is_plain && !image.is_hidden && !image.is_stencil
+        });
+        let images = images.filter_map(|image| {
+            let whole = image.box_on_page()?;
+            image
+                .state
+                .clip
+                .map_or(Some(whole), |clip| shared(whole, clip))
+        });
+        fills.map(|fill| fill.around).chain(images).collect()
+    }
+
     /// How many times a content is drawn on this page. Other pages can draw it too.
     pub fn times_drawn(&self, stream: u32) -> usize {
         self.runs.iter().filter(|run| run.stream == stream).count()
@@ -391,11 +479,16 @@ impl Image {
     ///
     /// When it is slanted, or its crop is not a box, less than this can be seen.
     pub fn seen(&self, page: &PageContent) -> Option<Rect> {
-        let whole = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
-        let whole = Rect::around(whole.map(|corner| self.to_page.apply(corner)))?;
+        let whole = self.box_on_page()?;
         let clip = self.state.clip.unwrap_or(whole);
         let seen = shared(shared(whole, clip)?, page.sides)?;
         place::around(page.to_view, seen)
+    }
+
+    /// Around all of it, on the page as it is written.
+    fn box_on_page(&self) -> Option<Rect> {
+        let corners = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
+        Rect::around(corners.map(|corner| self.to_page.apply(corner)))
     }
 
     /// The part of the page that it covers, from 0 to 1. A scan covers almost all of it.

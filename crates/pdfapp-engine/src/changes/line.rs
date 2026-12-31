@@ -8,14 +8,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfapp_core::PdfError;
-use pdfapp_page::{Color, FontId, LineChange, Matrix, Point, Source, To};
+use pdfapp_page::{Color, FontId, LineChange, Matrix, Point, Rect, Source, To};
 
 use super::letters::{self, LineLetters};
 use super::show::{self, ShowChange};
 use super::{Out, ink, marks};
-use crate::content::PageContent;
 use crate::content::font::Code;
 use crate::content::lines::Line;
+use crate::content::{PageContent, Show};
 use crate::edits::{missing_characters, place};
 
 /// A letter nearer than this to where it was has not moved, in points.
@@ -162,14 +162,31 @@ impl Plan {
             };
             placed_letters.push((host, added));
         }
-        if is_cut(page, line, &placed_letters, out) && can_lift(page, &placed_letters) {
+        // Those that nobody sees go with the line, but are not shown where nothing hides them.
+        let unseen = line
+            .unseen
+            .iter()
+            .filter(|_| change.text.is_none())
+            .map(|&letter| {
+                let original = &page.letters[letter as usize];
+                let at = to_line.apply(original.start) * change.scale + moved;
+                let added = Added {
+                    glyph: Glyph::Own(letter),
+                    at: from_line.apply(at),
+                    scale: change.scale,
+                    color: None,
+                };
+                (original.show, added)
+            });
+        if is_hidden(page, line, &placed_letters, out) && can_lift(page, &placed_letters) {
+            left.extend(&line.unseen);
             for letter in line.letters.iter().map(|one| one.letter) {
                 self.unsay(page, letter);
                 left.insert(letter);
             }
             self.lifted.push(placed_letters);
         } else {
-            for (host, new) in placed_letters {
+            for (host, new) in placed_letters.into_iter().chain(unseen) {
                 let host = self.shows.entry(host).or_default();
                 if let Glyph::Own(letter) = new.glyph {
                     let before = page.letters[letter as usize].start;
@@ -186,8 +203,8 @@ impl Plan {
             for letter in line.all_letters() {
                 self.unsay(page, letter);
             }
-            // Those that a crop hides were the end of what the line said.
-            left.extend(&line.cut);
+            // Those that nobody sees were a part of what the line said.
+            left.extend(&line.unseen);
         }
         for letter in left {
             self.show_of(page, letter).gone.insert(letter);
@@ -203,26 +220,46 @@ fn in_line(page: &PageContent, to_line: Matrix, by: Point) -> Point {
     to_line(by) - to_line(Point::default())
 }
 
-/// Whether a crop, or the box of a form, hides more of a line than it did.
-fn is_cut(page: &PageContent, line: &Line, letters: &[(u32, Added)], out: &Out) -> bool {
+/// Whether a crop, the box of a form, or something painted later hides more of a line than it did.
+fn is_hidden(page: &PageContent, line: &Line, letters: &[(u32, Added)], out: &Out) -> bool {
     // Less than this is not seen.
     const ROOM: f64 = 0.5;
-    let beyond = |show: u32, glyph: &Glyph, place: (Point, f64)| {
+    let inks = |show: u32, glyph: &Glyph, place: (Point, f64)| {
         let show = &page.shows[show as usize];
-        let clip = show.state.clip?;
-        Some(ink::beyond(
-            ink::around(page, show, glyph, place, out)?,
-            clip,
-        ))
+        Some((show, ink::around(page, show, glyph, place, out)?))
     };
-    let before = line.letters.iter().filter_map(|one| {
-        let letter = &page.letters[one.letter as usize];
-        beyond(letter.show, &Glyph::Own(one.letter), (letter.start, 1.0))
-    });
-    let before = before.fold(0.0, f64::max);
-    letters.iter().any(|(show, new)| {
-        beyond(*show, &new.glyph, (new.at, new.scale)).is_some_and(|now| now > before + ROOM)
-    })
+    let before: Vec<(&Show, Rect)> = line
+        .letters
+        .iter()
+        .filter_map(|one| {
+            let letter = &page.letters[one.letter as usize];
+            inks(letter.show, &Glyph::Own(one.letter), (letter.start, 1.0))
+        })
+        .collect();
+    let after: Vec<(&Show, Rect)> = letters
+        .iter()
+        .filter_map(|(show, new)| inks(*show, &new.glyph, (new.at, new.scale)))
+        .collect();
+    let beyond = |(show, ink): &(&Show, Rect)| Some(ink::beyond(*ink, show.state.clip?));
+    let known = before.iter().filter_map(beyond).fold(0.0, f64::max);
+    if after
+        .iter()
+        .filter_map(beyond)
+        .any(|now| now > known + ROOM)
+    {
+        return true;
+    }
+    let first = letters
+        .iter()
+        .map(|(show, _)| page.shows[*show as usize].painted)
+        .min();
+    let Some(first) = first else { return false };
+    let touches = |cover: Rect, inks: &[(&Show, Rect)]| {
+        inks.iter()
+            .any(|(_, ink)| ink::meet(cover.grown(-ROOM), *ink))
+    };
+    let mut covers = page.covers(first).into_iter();
+    covers.any(|cover| touches(cover, &after) && !touches(cover, &before))
 }
 
 /// Whether a line looks the same over all the rest of the page. What is seen through something, or
