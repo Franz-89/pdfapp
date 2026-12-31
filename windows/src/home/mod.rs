@@ -732,7 +732,9 @@ impl App for Home {
             Event::Typed(typed) => self.typed_on_board(typed),
             Event::TextSelected(part) => self.select_text(part),
             Event::StillReading => {
-                let words = self.text("app.editor.loading").to_owned();
+                let words = self.desk.editor().and_then(Editor::loading_text);
+                // An image can still be on its way to the editor.
+                let words = words.unwrap_or_else(|| self.text("app.editor.loading").to_owned());
                 self.tasks.push(Task::Say(words));
             }
             Event::Copied { cuts, is_done } => self.copied(cuts, is_done),

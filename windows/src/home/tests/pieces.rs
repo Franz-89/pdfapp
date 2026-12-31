@@ -171,6 +171,25 @@ fn until_its_letters_come_a_line_is_not_a_field() {
     assert!(window.written().contains('x'));
 }
 
+/// What takes long is not always an image.
+#[test]
+fn a_text_that_waits_for_its_line_is_told_as_a_text() {
+    let mut window = some();
+    let at = window.at(110.0, 107.0);
+    window.view.pointer_down(at, NONE);
+    window.view.pointer_up(at, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    window
+        .home
+        .handle(Event::Typed(Typed::Letters("x".to_owned())));
+    assert!(window.editor().is_loading());
+    window.home.handle(Event::StillReading);
+    let words = text("app.editor.adding-text").to_owned();
+    assert!(window.home.take_tasks().contains(&Task::Say(words)));
+}
+
 #[test]
 fn letters_in_a_line_and_a_drag_of_it_ask_only_for_the_pages() {
     let mut window = some();
