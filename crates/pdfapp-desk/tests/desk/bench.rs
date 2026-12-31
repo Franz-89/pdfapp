@@ -61,6 +61,8 @@ pub struct Says {
     pub is_changed: bool,
     /// The file cannot be read, for this reason, and how many times it was tried.
     pub away: Option<ErrorCode>,
+    /// Only this page of it, for the editor.
+    pub away_page: Option<u32>,
     pub tries: usize,
     /// What happens to the file while the next small picture is drawn.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
@@ -227,6 +229,10 @@ impl Service for FakeService {
         }
         self.may_be_away()?;
         let mut says = self.says();
+        if says.away_page == Some(area.page) {
+            says.tries += 1;
+            return Err(PdfError::new(ErrorCode::FileInUse, ""));
+        }
         if query.is_cancelled() {
             says.given_up += 1;
             return Ok(None);

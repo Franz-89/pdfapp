@@ -111,6 +111,11 @@ impl Item {
         }
     }
 
+    /// Another program had it when it was opened.
+    pub fn is_unread(&self) -> bool {
+        matches!(&self.state, State::Failed(error) if crate::desk::cannot_be_read(error))
+    }
+
     pub fn is_failed(&self) -> bool {
         matches!(self.state, State::Failed(_))
     }

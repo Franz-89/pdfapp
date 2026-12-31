@@ -15,6 +15,7 @@
 
 mod advice;
 mod arranging;
+mod away;
 mod cells;
 mod editing;
 mod files;
@@ -37,7 +38,7 @@ pub use cells::{Cut, Destination, FileView, PageTile, PageView};
 pub use leaving::{LeaveAnswer, LeaveQuestion};
 pub use stages::Stage;
 
-use editing::cannot_be_read;
+pub(crate) use away::cannot_be_read;
 
 use crate::background::{Background, Outbox, Urgency, Wake};
 use crate::catalogue::Kinds;
@@ -146,7 +147,7 @@ pub struct Desk {
     could_save: bool,
     /// The person goes on with the document as it is now on the disk.
     accepts_new: bool,
-    away: editing::Away,
+    away: away::Away,
     leaving: Option<leaving::Leaving>,
 }
 
@@ -236,7 +237,7 @@ impl Desk {
             saving: None,
             could_save: false,
             accepts_new: false,
-            away: editing::Away::default(),
+            away: away::Away::default(),
             leaving: None,
         };
         desk.look_at_destination();
@@ -574,8 +575,10 @@ impl Desk {
                     // A page that cannot be drawn says nothing about the file.
                     let is_read = is_edited && matches!(answer, Some(Ok(_)));
                     desk.previews.done(key, answer, is_current);
-                    if is_current && (is_read || is_other) {
-                        desk.file_answered(is_read);
+                    if is_current && is_read {
+                        desk.file_was_read();
+                    } else if is_current && is_other {
+                        desk.file_was_not_read();
                     }
                     if desk.previews.has_news() {
                         desk.changes |= Changes::PREVIEWS;

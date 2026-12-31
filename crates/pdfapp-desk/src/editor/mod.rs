@@ -843,14 +843,31 @@ impl Editor {
     pub(crate) fn outdate(&mut self) {
         if !self.is_outdated {
             self.is_outdated = true;
+            self.is_held = false;
             self.pieces.want(Vec::new());
             self.changed();
         }
     }
 
-    /// Its file cannot be read now: nothing is asked for until [`Editor::go_on`].
-    pub(crate) fn hold(&mut self) {
-        self.is_held = true;
+    /// Its file cannot be read now, and nothing is asked for. Tells whether it begins now: whoever makes it
+    /// hold sees to it that it ends.
+    pub(crate) fn hold(&mut self) -> bool {
+        !self.is_outdated && !std::mem::replace(&mut self.is_held, true)
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.is_held
+    }
+
+    /// Asks again, whatever comes of it.
+    pub(crate) fn end_hold(&mut self) {
+        self.is_held = false;
+        self.plan_again();
+    }
+
+    /// Whether it is about a document with these pages.
+    pub(crate) fn has_pages(&self, pages: &[PageSize]) -> bool {
+        self.view.has_pages(pages)
     }
 
     /// Its file is there, and is the one that was opened. What was lost in the meantime is asked for
