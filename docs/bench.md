@@ -329,6 +329,38 @@ compressed. A program that only reads and checks a list, without using the fonts
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without
 (median of 300, on the Mac; not measured on Windows and Linux).
 
+### Images shown and saved
+
+`cargo run --release -p pdfapp-engine --example picture_speed <images>` measures them: an image of 6000 x 5000 pixels,
+a photo or pages of text, on a Mac with 14 processors. "Hurried" is a PNG as an app writes it while a person waits
+(the fastest level). Before, transparency was compressed only to be unpacked at once.
+
+| PNG | MB | Shown, 1024 pixels | before | In a document | before | MB there | before |
+|---|---|---|---|---|---|---|---|
+| photo, hurried | 34.0 | 168 ms | 347 ms | 469 ms | 428 ms | 30.7 | 34.0 |
+| photo, well compressed | 29.1 | 176 ms | 280 ms | 145 ms | 411 ms | 29.1 | 29.1 |
+| photo with transparency, hurried | 41.5 | 222 ms | 5,969 ms | 497 ms | 6,179 ms | 31.0 | 31.9 |
+| photo with transparency, not compressed | 120.0 | 110 ms | 5,770 ms | 389 ms | 6,016 ms | 31.0 | 31.9 |
+| text, hurried | 8.6 | 94 ms | 95 ms | 77 ms | 152 ms | 1.8 | 8.6 |
+
+With 4 threads the photos take 0.8 s to go in a document. "Before", the time in a document also had the writing of
+it without compression, and the sizes are of the table below, or of the file.
+
+The levels of zlib and the filters, on the photo with transparency (120 MB unpacked), in blocks of 1 MB on all the
+processors:
+
+| Level | "Up" only | The best of five for each row |
+|---|---|---|
+| 1 | 38.8 MB, 0.06 s | 37.2 MB, 0.06 s |
+| 2 | 35.0 MB, 0.07 s | 33.0 MB, 0.07 s |
+| 3 | 33.3 MB, 0.15 s | 31.3 MB, 0.14 s |
+| 5 | 32.9 MB, 0.24 s | **31.0 MB, 0.24 s** |
+| 6 | 31.9 MB, 0.68 s | 30.0 MB, 0.68 s |
+| 8 | 31.2 MB, 1.54 s | 29.2 MB, 1.74 s |
+
+What is saved has level 5 with the best filter: level 6 takes almost three times as long for 3%. What is only looked
+at has level 2.
+
 ### Compression levels
 
 2026-12-28, same computer, with a load average of about 9 from other programs: `cargo xtask bench
