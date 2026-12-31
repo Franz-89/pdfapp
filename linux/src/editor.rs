@@ -30,6 +30,7 @@ mod keys;
 mod measure;
 mod menus;
 pub(crate) mod painting;
+mod pasting;
 mod pointer;
 pub mod properties;
 mod room;
@@ -112,6 +113,8 @@ pub struct EditorView {
     /// What to do again when something around the pages may be different.
     on_change: RefCell<Vec<Box<dyn Fn()>>>,
     on_leaving: RefCell<Vec<Box<dyn Fn()>>>,
+    on_drop: RefCell<Vec<Box<dyn Fn()>>>,
+    unanswered: pasting::Unanswered,
 }
 
 impl EditorView {
@@ -180,6 +183,8 @@ impl EditorView {
             looked_from: Cell::default(),
             on_change: RefCell::default(),
             on_leaving: RefCell::default(),
+            on_drop: RefCell::default(),
+            unanswered: pasting::Unanswered::default(),
         });
         stay_where_there_is_room(&view.split);
         view.follow_the_canvas();
@@ -355,6 +360,24 @@ impl EditorView {
     /// Does it when the person is done with the panel.
     pub fn when_the_panel_is_left(&self, run: impl Fn() + 'static) {
         self.on_leaving.borrow_mut().push(Box::new(run));
+    }
+
+    /// Does it when something was let go on the pages.
+    pub fn when_something_is_dropped(&self, run: impl Fn() + 'static) {
+        self.on_drop.borrow_mut().push(Box::new(run));
+    }
+
+    /// Ends what the hand and the keyboard are in the middle of, as they would: when nobody can any more.
+    pub fn finish_what_is_begun(self: &Rc<Self>) {
+        self.confirm_typed();
+        pointer::let_go(self);
+        self.edit(|editor| {
+            editor.confirm();
+            // It ends the text too, which goes away if nothing of it can be written.
+            if editor.is_writing() {
+                editor.choose_tool(Tool::Select);
+            }
+        });
     }
 
     /// While the pages have the keyboard, it is on the element of what is selected: a screen reader says it.

@@ -4,6 +4,7 @@
 //! the first was doing is given up. A touchpad scrolls on after the fingers have left it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -27,9 +28,7 @@ pub struct Hand {
     is_pressed: Cell<bool>,
     /// By a finger, and not by a pen or a mouse: what one began is not for the other.
     is_finger: Cell<bool>,
-    fingers: Cell<usize>,
-    /// There were two fingers, and some are still there: they no longer draw.
-    was_two: Cell<bool>,
+    fingers: RefCell<Fingers>,
     /// The frame clock is asked for while something is pressed or still scrolls.
     clock: RefCell<Option<gtk::TickCallbackId>>,
     /// Going on by itself, in units a second, and when it was looked at last.
@@ -107,25 +106,23 @@ fn count_the_fingers(view: &Rc<EditorView>) {
         let hand = &view.hand;
         match event.event_type() {
             gdk::EventType::TouchBegin => {
-                hand.fingers.set(hand.fingers.get() + 1);
-                if hand.fingers.get() == 2 {
-                    hand.was_two.set(true);
-                    // A hand leaning on the screen takes nothing from the pen that it holds.
-                    if hand.is_finger.get() {
-                        give_up(&view);
-                    }
+                let is_first = event
+                    .downcast_ref::<gdk::TouchEvent>()
+                    .is_some_and(gdk::TouchEvent::is_emulating_pointer);
+                let are_two = hand.fingers.borrow_mut().comes(finger_of(event), is_first);
+                // A hand leaning on the screen takes nothing from the pen that it holds.
+                if are_two && hand.is_finger.get() {
+                    give_up(&view);
                 }
             }
             gdk::EventType::TouchEnd | gdk::EventType::TouchCancel => {
-                hand.fingers.set(hand.fingers.get().saturating_sub(1));
-                if hand.fingers.get() == 0 {
+                let is_last = hand.fingers.borrow_mut().goes(finger_of(event));
+                if is_last {
                     // The gestures still have to hear that the last one has gone.
                     let this = Rc::downgrade(&view);
                     glib::idle_add_local_once(move || {
-                        if let Some(view) = this.upgrade()
-                            && view.hand.fingers.get() == 0
-                        {
-                            view.hand.was_two.set(false);
+                        if let Some(view) = this.upgrade() {
+                            view.hand.fingers.borrow_mut().rest();
                         }
                     });
                 }
@@ -148,7 +145,7 @@ fn follow_the_press(view: &Rc<EditorView>) {
     let this = Rc::downgrade(view);
     click.connect_pressed(move |click, clicks, x, y| {
         let is_finger = is_finger(click);
-        let is_free = |view: &Rc<EditorView>| !(is_finger && view.hand.was_two.get());
+        let is_free = |view: &Rc<EditorView>| !(is_finger && view.hand.fingers.borrow().were_two);
         let Some(view) = this.upgrade().filter(is_free) else {
             return;
         };
@@ -239,9 +236,56 @@ fn places_before(
     event.history().into_iter().filter_map(place).collect()
 }
 
+/// The fingers on the screen, by a number of each.
+#[derive(Default)]
+struct Fingers {
+    now: HashSet<usize>,
+    /// There were two, and some are still there: they no longer draw.
+    were_two: bool,
+}
+
+impl Fingers {
+    /// True when it is the second. A menu that opens under a finger hears that it has gone, and here nobody
+    /// does. GTK says which one comes when there is no other: whatever was lost, it starts from nothing.
+    fn comes(&mut self, finger: usize, is_first: bool) -> bool {
+        if is_first {
+            *self = Fingers::default();
+        }
+        self.now.insert(finger);
+        let are_two = self.now.len() == 2;
+        self.were_two |= are_two;
+        are_two
+    }
+
+    /// True when it was the last one.
+    fn goes(&mut self, finger: usize) -> bool {
+        self.now.remove(&finger);
+        self.now.is_empty()
+    }
+
+    /// Some time after the last one has gone.
+    fn rest(&mut self) {
+        self.were_two &= !self.now.is_empty();
+    }
+}
+
+/// GTK has the same address for all the events of a finger.
+fn finger_of(event: &gdk::Event) -> usize {
+    event.event_sequence().as_ptr() as usize
+}
+
 fn is_finger(gesture: &impl IsA<gtk::EventController>) -> bool {
     let device = gesture.current_event_device();
     device.is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+}
+
+/// The button goes up where the pointer is.
+pub fn let_go(view: &EditorView) {
+    if view.hand.is_pressed.replace(false) {
+        let (x, y) = view.hand.at.get();
+        let released = pointer(view, x, y, gdk::ModifierType::empty());
+        view.edit(|editor| editor.release(released));
+    }
 }
 
 /// What the pointer was doing goes back to where it was.
@@ -295,7 +339,10 @@ fn open_the_menu(view: &Rc<EditorView>) {
     let press = gtk::GestureLongPress::builder().touch_only(true).build();
     let this = Rc::downgrade(view);
     press.connect_pressed(move |_, x, y| {
-        if let Some(view) = this.upgrade().filter(|view| !view.hand.was_two.get()) {
+        if let Some(view) = this
+            .upgrade()
+            .filter(|view| !view.hand.fingers.borrow().were_two)
+        {
             give_up(&view);
             view.open_menu(Some((x, y)));
         }
@@ -428,4 +475,44 @@ fn follow_two_fingers(view: &Rc<EditorView>) {
         });
     });
     view.canvas.add_controller(pinch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fingers;
+
+    #[test]
+    fn a_finger_that_was_lost_is_not_counted() {
+        let mut fingers = Fingers::default();
+        assert!(!fingers.comes(1, true));
+        // A menu opens, and nobody hears that it goes. The next one is the only one.
+        assert!(!fingers.comes(2, true));
+        assert!(!fingers.were_two);
+        assert!(fingers.goes(2));
+        // The same with two of them, of which one is lost.
+        assert!(!fingers.comes(3, true));
+        assert!(fingers.comes(4, false));
+        assert!(!fingers.goes(3));
+        assert!(!fingers.comes(5, true));
+        assert!(!fingers.were_two);
+    }
+
+    #[test]
+    fn after_two_the_one_that_stays_does_not_draw() {
+        let mut fingers = Fingers::default();
+        fingers.comes(1, true);
+        assert!(fingers.comes(2, false));
+        assert!(!fingers.goes(1));
+        fingers.rest();
+        assert!(fingers.were_two);
+        // Another comes in the place of the first, and they are two again.
+        assert!(fingers.comes(3, false));
+        fingers.goes(2);
+        assert!(fingers.goes(3));
+        assert!(fingers.were_two);
+        fingers.rest();
+        assert!(!fingers.were_two);
+        // One that goes twice, or that never came.
+        assert!(fingers.goes(9));
+    }
 }

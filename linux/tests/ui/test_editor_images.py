@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -67,6 +68,11 @@ class Images(Case):
             pointer("mouseup", 1)
             image = self.image(app)
         wait("it is there", lambda: self.is_around(app, image, x, y))
+        # What said "drop it here" is gone: the paper is white again.
+        app.key("Escape")
+        left, top = app.on_screen(1, 20, 20)
+        command = ["import", "-window", "root", "-crop", f"1x1+{left}+{top}", "-depth", "8", "rgb:-"]
+        wait("white paper", lambda: subprocess.run(command, capture_output=True).stdout[:3] == b"\xff" * 3)
         self.assertQuiet(app)
 
     def test_a_document_dropped_is_not_taken(self):
@@ -98,6 +104,53 @@ class Images(Case):
                     keeper.give(form, path)
                     app.key("ctrl+v")
                     wait(f"{count} images", lambda: len(app.added()) == count)
+        self.assertQuiet(app)
+
+    def test_what_never_arrives_is_said(self):
+        """The pages can be used meanwhile, and what is pasted after it arrives."""
+        app = self.edit()
+        said = app.text("app.editor.cannot-paste")
+        for form in ("image/png", "image/bmp", "text/plain;charset=utf-8", "text/uri-list"):
+            with self.subTest(form), Keeper() as keeper:
+                keeper.promise(form)
+                app.key("ctrl+v")
+                app.draw("rectangle", (100, 120), (260, 200))
+                app.find("label", said, timeout=25)
+                self.assertEqual(len(app.added()), 1)
+                app.key("Delete")
+                wait("no message", lambda: not app.is_shown("label", said))
+        with Keeper() as keeper:
+            keeper.give("image/png", self.photo)
+            time.sleep(0.5)
+            app.key("ctrl+v")
+            self.image(app)
+        self.assertQuiet(app)
+
+    def test_late_it_goes_where_it_was_asked_for(self):
+        app = self.edit()
+        app.zoom_to(150)
+        with Keeper() as keeper:
+            keeper.give("image/png", self.photo)
+            time.sleep(1)
+            keeper.hang(2)
+            app.key("ctrl+v")
+            pointer("mousemove", *app.on_screen(1, 200, 300), "click", "--repeat", 5, 5)
+            image = self.image(app)
+        page = app.bounds(app.sheet(1))
+        left, top, width, height = app.bounds(image)
+        middle = (top + height / 2 - page[1]) * 842 / page[3]
+        self.assertTrue(100 < middle < 330, middle)
+        self.assertQuiet(app)
+
+    def test_a_picture_copied_with_its_address(self):
+        """As the programs for the web do."""
+        app = self.edit()
+        address = self.folder / "address"
+        address.write_bytes(b"https://example.org/picture.png\r\n")
+        with Keeper() as keeper:
+            keeper.give("text/uri-list", address, "image/png", self.photo)
+            app.key("ctrl+v")
+            self.image(app)
         self.assertQuiet(app)
 
     def test_cells_are_pasted_as_words(self):

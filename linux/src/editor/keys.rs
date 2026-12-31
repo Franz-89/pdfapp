@@ -30,6 +30,11 @@ pub fn follow(view: &Rc<EditorView>) {
             view.is_all_different.set(true);
         }
         let digit = digit_of(code);
+        let selection = || {
+            view.session
+                .read(|desk| Some(desk.editor()?.typing()?.selection()))
+        };
+        let before = selection();
         let answer = view.write(|editor| {
             Some(match (key, digit) {
                 (Key::Character(character), Some(digit)) => {
@@ -38,6 +43,9 @@ pub fn follow(view: &Rc<EditorView>) {
                 _ => editor.key(key, held(state)),
             })
         });
+        if selection() != before {
+            view.give_the_selection();
+        }
         match answer.is_some_and(|answer| view.answer(answer, None)) {
             true => glib::Propagation::Stop,
             false => glib::Propagation::Proceed,
