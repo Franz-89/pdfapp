@@ -99,6 +99,8 @@ pub enum Request {
         piece: PieceId,
         /// Pixels per point.
         scale: f64,
+        /// To keep, with up to [`MOST_COPIED`] pixels, and not only to show.
+        is_copy: bool,
     },
     /// What will not come out as expected of the changes of a page.
     Foresee {
@@ -109,6 +111,10 @@ pub enum Request {
         changes: Vec<Change>,
     },
 }
+
+/// The pixels of a picture that is copied out of a document: with more than these it is made smaller. It is 256
+/// megabytes in the worker, and as much in the app.
+pub const MOST_COPIED: u32 = 64_000_000;
 
 /// What a person changed of one page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

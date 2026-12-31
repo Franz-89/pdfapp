@@ -125,7 +125,9 @@ impl Doc {
         let pdf = open::pdf(&self.input).unwrap();
         let list = EditList::new(Vec::new()).with_changes(changes.list.clone());
         edits::write(&pdf, &list, &Fonts::new(), &BTreeMap::new(), &mut |_, _| {}).unwrap();
-        let path = self.folder.path().join("saved.pdf");
+        // Each in a file of its own: those that were drawn are still open.
+        let count = fs::read_dir(self.folder.path()).unwrap().count();
+        let path = self.folder.path().join(format!("saved-{count}.pdf"));
         save::save(&pdf, &path).unwrap();
         InputFile::new(path)
     }
@@ -308,6 +310,52 @@ fn a_piece_alone_has_its_own_ink_and_no_other() {
         .picture_of(&doc.input, title.id, 1000.0)
         .unwrap();
     assert_eq!(large.width.max(large.height), 2048);
+    // To keep it, it has all the pixels asked for.
+    let copy = doc.renderer.copy_of(&doc.input, title.id, 80.0).unwrap();
+    let wide = title.drawn_place().unwrap().size().width;
+    assert_eq!(f64::from(copy.width), (wide * 80.0).round());
+    assert!(copy.width > 2048);
+}
+
+/// Half of an image is hidden by its mask. In a picture that goes to other programs nothing of it is left.
+#[test]
+fn what_a_mask_hides_is_not_in_a_picture() {
+    let mut raw = RawPdf::new();
+    let mask = "/Type /XObject /Subtype /Image /Width 32 /Height 32 /BitsPerComponent 8 \
+                /ColorSpace /DeviceGray";
+    let half: Vec<u8> = (0..32 * 32)
+        .map(|at| if at % 32 < 16 { 255 } else { 0 })
+        .collect();
+    let mask = raw.add_stream(mask, &half);
+    let image = format!(
+        "/Type /XObject /Subtype /Image /Width 32 /Height 32 /BitsPerComponent 8 \
+         /ColorSpace /DeviceRGB /SMask {mask} 0 R"
+    );
+    let image = raw.add_stream(&image, &[200, 30, 30].repeat(32 * 32));
+    let content = raw.add_stream("", b"q 64 0 0 64 20 20 cm /I Do Q");
+    let tree = raw.reserve();
+    let page = raw.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 200 200] /Contents {content} 0 R \
+         /Resources << /XObject << /I {image} 0 R >> >> >>"
+    ));
+    raw.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+    );
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let mut doc = doc(raw.finish(root));
+    let piece = doc.renderer.pieces(&doc.input, 0).unwrap().pieces[0].id;
+    let pictures = [
+        doc.renderer.picture_of(&doc.input, piece, 2.0).unwrap(),
+        doc.renderer.copy_of(&doc.input, piece, 2.0).unwrap(),
+    ];
+    for picture in pictures {
+        let pixels = picture.rgba.as_chunks::<4>().0;
+        let hidden = pixels.iter().filter(|pixel| pixel[3] == 0);
+        assert!(hidden.clone().count() > 1000);
+        assert!({ hidden }.all(|pixel| *pixel == [0; 4]));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 255 && pixel[0] > 190));
+    }
 }
 
 #[test]
@@ -369,4 +417,55 @@ fn a_protected_document_is_changed_too() {
     assert!(doc.renderer.is_open());
     doc.renderer.close();
     assert!(!doc.renderer.is_open());
+}
+
+/// While a person has a line changed, another program can save the document, and the next answer says that it
+/// is another one. On Windows a file that is held open cannot be written, replaced or removed.
+#[test]
+fn a_document_can_be_replaced_while_its_changed_pages_are_kept() {
+    let mut doc = doc(document());
+    let title = doc.line(1, "Page 1");
+    let changes = of(vec![Change::new(&title, To::Gone)]);
+    let mut ask_all = || {
+        let (renderer, input) = (&mut doc.renderer, &doc.input);
+        renderer.letters(input, title.id).unwrap();
+        renderer.picture_of(input, title.id, 1.0).unwrap();
+        renderer.foresee(input, 1, &changes.list).unwrap();
+        renderer.render_with(input, 1, 100, &changes).unwrap();
+        let area = area(1, Layer::Page);
+        renderer
+            .render_changed(input, area, &changes, &mut || false)
+            .unwrap();
+    };
+    ask_all();
+    // Its page is there without the file, until the file is another one.
+    let away = doc.folder.path().join("away.pdf");
+    fs::rename(&doc.input.path, &away).unwrap();
+    fs::rename(&away, &doc.input.path).unwrap();
+    let written = fs::OpenOptions::new().write(true).open(&doc.input.path);
+    drop(written.unwrap());
+    fs::remove_file(&doc.input.path).unwrap();
+    let other = String::from_utf8_lossy(&document()).replace("(Page 1)", "(Other)");
+    fs::write(&away, other).unwrap();
+    fs::rename(&away, &doc.input.path).unwrap();
+
+    let error = |result: Result<(), pdfapp_core::PdfError>| result.unwrap_err().code;
+    let (renderer, input) = (&mut doc.renderer, &doc.input);
+    let drawn = renderer.render_changed(input, area(1, Layer::Page), &changes, &mut || false);
+    assert_eq!(error(drawn.map(drop)), ErrorCode::FileChanged);
+    let foreseen = renderer.foresee(input, 1, &changes.list);
+    assert_eq!(error(foreseen.map(drop)), ErrorCode::FileChanged);
+    assert_eq!(doc.line(1, "Other").id.page, PageKey(1));
+}
+
+/// Pages asked for one after the other, each with its own number.
+#[test]
+fn many_pages_are_taken_one_at_a_time() {
+    let mut doc = doc(pdfapp_testkit::numbered(40));
+    for page in (0..40).chain([3, 39, 0]) {
+        let piece = doc.line(page, &(page + 1).to_string());
+        assert_eq!(piece.id.page, PageKey(page));
+        let letters = doc.renderer.letters(&doc.input, piece.id).unwrap();
+        assert_eq!(letters.text(), (page + 1).to_string());
+    }
 }

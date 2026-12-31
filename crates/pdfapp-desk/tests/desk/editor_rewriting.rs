@@ -865,6 +865,24 @@ fn a_character_is_judged_where_it_is_typed() {
     assert!(bench.editor().typing().unwrap().missing(fonts()).is_empty());
 }
 
+/// A line that goes from left to right does not take letters that go the other way, also when its document has
+/// them; and a tab that is pasted becomes a space.
+#[test]
+fn a_line_does_not_take_what_the_engine_would_refuse() {
+    let own = "Total 100\u{5d0}";
+    let mut bench = open_on(vec![line(0, own, 100.0, 100.0)]);
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    bench.types("\u{5d0}");
+    assert_eq!(bench.text(), own);
+    let missing = text("app.editor.missing", &["\u{5d0}"]);
+    assert_eq!(bench.editor().warning(), Some(&missing[..]));
+    let mut bench = open_on(pieces());
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    bench.edit(|editor| editor.paste_text("1\t2"));
+    bench.run(Command::Escape);
+    assert_eq!(bench.line_change().text.as_deref(), Some("Total1 2 100"));
+}
+
 #[test]
 fn the_color_that_a_line_has_is_no_change() {
     let mut bench = open_on(pieces());

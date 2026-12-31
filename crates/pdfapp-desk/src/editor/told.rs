@@ -16,6 +16,11 @@ impl Events {
         self.has_new = true;
     }
 
+    /// One that is no longer so.
+    pub fn withdraw(&mut self, is_it: impl Fn(&Event) -> bool) {
+        self.waiting.retain(|event| !is_it(event));
+    }
+
     pub fn take(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.waiting)
     }

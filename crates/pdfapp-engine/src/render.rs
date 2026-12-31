@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use pdfapp_core::{
-    Area, Bitmap, ErrorCode, InputFile, PageChanges, PageLayers, PageText, PdfError, Stamp, pages,
+    Area, Bitmap, ErrorCode, InputFile, MOST_COPIED, PageChanges, PageLayers, PageText, PdfError,
+    Stamp, pages,
 };
 use pdfapp_page::{Change, Letters, PieceId, Pieces, Warning};
 use pdfium_render::prelude::{
@@ -211,8 +212,11 @@ impl Renderer {
     }
 
     /// Opens the document for what a person changes, as [`Renderer::open_for_areas`].
-    pub fn open_original(&mut self, input: &InputFile) -> Result<(), PdfError> {
-        self.originals.open(input).map(drop)
+    pub fn open_original(&mut self, input: &InputFile, page: u32) -> Result<(), PdfError> {
+        if images::is_image(input) {
+            return Ok(());
+        }
+        self.originals.open(input, page)
     }
 
     /// The lines of text and the images of a page, 0-based, that a person can change.
@@ -244,14 +248,38 @@ impl Renderer {
         scale: f64,
     ) -> Result<Bitmap, PdfError> {
         const LONGEST: f64 = 2048.0;
+        self.piece_alone(input, piece, |width, height| {
+            scale.min(LONGEST / width.max(height))
+        })
+    }
+
+    /// The same to keep it, with up to [`MOST_COPIED`] pixels.
+    pub fn copy_of(
+        &mut self,
+        input: &InputFile,
+        piece: PieceId,
+        scale: f64,
+    ) -> Result<Bitmap, PdfError> {
+        self.piece_alone(input, piece, |width, height| {
+            scale.min((f64::from(MOST_COPIED) / (width * height)).sqrt())
+        })
+    }
+
+    /// `scale` gives the pixels in a point for its size in points.
+    fn piece_alone(
+        &mut self,
+        input: &InputFile,
+        piece: PieceId,
+        scale: impl FnOnce(f64, f64) -> f64,
+    ) -> Result<Bitmap, PdfError> {
         let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
         let made = self.originals.alone(input, piece)?;
         let document = from_bytes(made.bytes)?;
         let page = document.pages().get(made.page as _).map_err(failed)?;
         let points = |units: f32| f64::from(units) * made.unit;
         let (width, height) = (points(page.width().value), points(page.height().value));
-        let scale = scale.min(LONGEST / width.max(height));
-        let side = |points: f64| (points * scale).round().clamp(1.0, LONGEST) as u32;
+        let scale = scale(width, height);
+        let side = |points: f64| (points * scale).round().max(1.0) as u32;
         draw_on_nothing(&page, side(width), side(height))
     }
 
@@ -358,7 +386,8 @@ fn draw_page(
     })
 }
 
-/// Draws a whole page, with straight alpha where nothing is.
+/// Draws a whole page, with straight alpha where nothing is. What is hidden there keeps no color: a picture
+/// can go to other programs, and a mask can hide something that nobody is to see.
 fn draw_on_nothing(page: &PdfPage, width: u32, height: u32) -> Result<Bitmap, PdfError> {
     let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
     let config = PdfRenderConfig::new()
@@ -367,10 +396,15 @@ fn draw_on_nothing(page: &PdfPage, width: u32, height: u32) -> Result<Bitmap, Pd
         .set_clear_color(PdfColor::new(0, 0, 0, 0));
     let bitmap = page.render_with_config(&config).map_err(failed)?;
     let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
-    let rgba = bitmap.as_rgba_bytes();
+    let mut rgba = bitmap.as_rgba_bytes();
     if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         let detail = "an unexpected pixel format";
         return Err(PdfError::new(ErrorCode::RenderFailed, detail));
+    }
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        if pixel[3] == 0 {
+            *pixel = [0; 4];
+        }
     }
     Ok(Bitmap {
         width,
