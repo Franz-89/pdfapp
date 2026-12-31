@@ -11,11 +11,11 @@ use qpdf::QPdf;
 use super::*;
 use crate::{open, render};
 
-const HELVETICA: &str = "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+pub const HELVETICA: &str = "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
 
 /// A page of 400 by 600 with this content. `fonts` are the entries of `/Font`, `others` those of
 /// the resources. More objects can be added to `raw` before.
-fn document(mut raw: RawPdf, fonts: &str, others: &str, content: &[u8]) -> Vec<u8> {
+pub fn document(mut raw: RawPdf, fonts: &str, others: &str, content: &[u8]) -> Vec<u8> {
     let content = raw.add_stream("", content);
     let tree = raw.reserve();
     let page = raw.add(format!(
@@ -31,13 +31,13 @@ fn document(mut raw: RawPdf, fonts: &str, others: &str, content: &[u8]) -> Vec<u
     raw.finish(root)
 }
 
-fn read(pdf: &[u8]) -> PageContent {
+pub fn read(pdf: &[u8]) -> PageContent {
     let pdf = QPdf::read_from_memory(pdf).unwrap();
     ContentReader::new(&pdf).unwrap().page(0).unwrap()
 }
 
 /// A page with only Helvetica.
-fn plain(content: &str) -> PageContent {
+pub fn plain(content: &str) -> PageContent {
     read(&document(RawPdf::new(), HELVETICA, "", content.as_bytes()))
 }
 
@@ -378,7 +378,7 @@ fn marks_say_what_is_hidden_and_what_letters_mean() {
 }
 
 /// The entries of a font with codes of two bytes.
-fn composite(raw: &mut RawPdf, encoding: &str, inner: &str, map: &str) -> String {
+pub fn composite(raw: &mut RawPdf, encoding: &str, inner: &str, map: &str) -> String {
     let map = raw.add_stream("", map.as_bytes());
     format!(
         "/F2 << /Type /Font /Subtype /Type0 /BaseFont /X /Encoding {encoding} /ToUnicode {map} 0 R \

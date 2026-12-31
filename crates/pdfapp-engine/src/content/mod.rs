@@ -11,8 +11,13 @@ mod blocks;
 pub mod bytes;
 pub mod font;
 mod layers;
+#[cfg(test)]
+mod line_tests;
+pub mod lines;
+pub mod obstacles;
 mod operands;
 mod operations;
+mod reading;
 mod resources;
 mod state;
 #[cfg(test)]
@@ -211,6 +216,11 @@ fn content_of(page: &QPdfDictionary) -> Result<Stream, &'static str> {
 }
 
 impl PageContent {
+    /// The letters joined into lines, as a person sees them.
+    pub fn lines(&self) -> Vec<lines::Line> {
+        lines::of(self)
+    }
+
     pub fn stream(&self, at: At) -> &Stream {
         &self.streams[self.runs[at.run as usize].stream as usize]
     }
@@ -239,6 +249,14 @@ impl PageContent {
 }
 
 impl Show {
+    /// What a person sees its letters in. `None` when it cannot be said.
+    pub fn color(&self) -> Option<Color> {
+        match self.state.mode {
+            1 | 5 => self.state.stroke.color,
+            _ => self.state.fill.color,
+        }
+    }
+
     /// From the units of the text to the page as it is written.
     pub fn to_page(&self) -> Matrix {
         place::compose(self.state.to_page, self.state.text)

@@ -1,0 +1,473 @@
+//! Joins the letters of a page into the lines that a person sees. A PDF has no lines: programs
+//! write whole ones, words, or a letter at a time, in any order.
+//!
+//! The distances are those of a trial on some hundred real pages, where about 96 lines in 100 were
+//! right. They are parts of the size of the letters.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
+
+use pdfapp_page::{Point, Quad};
+
+use super::obstacles::{Obstacle, obstacles};
+use super::reading::{self, Seen};
+use super::{Color, Letter, PageContent};
+
+/// Letters farther than this are in two lines, or in two columns.
+const GAP: f64 = 1.5;
+
+/// Pieces whose base lines are as near as this are on the same row.
+const SAME_ROW: f64 = 0.12;
+
+/// Words are not farther than this, unless the text is spread to fill its line.
+const WORD_GAP: f64 = 0.75;
+
+/// How far the letters go above and below their base line.
+const ABOVE: f64 = 1.0;
+const BELOW: f64 = 0.32;
+
+/// A page of strangers can have a hundred thousand pieces, each to compare with all the others.
+/// After as many comparisons they stay as they are: some hundredths of a second.
+const MOST_COMPARED: usize = 20_000_000;
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    /// Its place in the list. It is the same each time the page is read.
+    pub id: u32,
+    /// On the page as it is seen, in points: from the top left corner of its first letter as who
+    /// reads it holds the page, clockwise.
+    pub quad: Quad,
+    /// As it is read. Spaces are added where the letters are apart.
+    pub text: String,
+    /// In the order in which they are seen, from the start of the line.
+    pub letters: Vec<InLine>,
+    /// Of its largest letters on the page as it is seen, in points.
+    pub size: f64,
+    /// `None` when there are more, or when it is one that [`Color`] cannot say.
+    pub color: Option<Color>,
+    /// What does not let a person change it.
+    pub obstacles: Vec<Obstacle>,
+}
+
+/// A letter in a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InLine {
+    /// In [`PageContent::letters`].
+    pub letter: u32,
+    /// Its characters, as bytes of the text of the line. Empty for a copy of another letter, and
+    /// for those whose characters are given together with the ones before.
+    pub text: Range<u32>,
+    /// Drawn over the same letter, to make it bolder or to put a shadow under it.
+    pub is_copy: bool,
+}
+
+/// A letter on the axis of its line.
+#[derive(Clone, Copy)]
+struct Placed {
+    index: u32,
+    start: f64,
+    end: f64,
+}
+
+/// Letters one after the other. First some of one operator, then more and more.
+struct Piece {
+    /// Of the direction in which it is read, in whole degrees.
+    angle: i32,
+    direction: Point,
+    /// Where its base line is, across the direction. Larger is higher.
+    base: f64,
+    start: f64,
+    end: f64,
+    size: f64,
+    /// Made of more than one.
+    is_joined: bool,
+    letters: Vec<Placed>,
+}
+
+impl Piece {
+    fn join(&mut self, other: Piece) {
+        self.start = self.start.min(other.start);
+        self.end = self.end.max(other.end);
+        self.is_joined = true;
+        self.letters.extend(other.letters);
+    }
+}
+
+struct Row {
+    base: f64,
+    size: f64,
+    pieces: Vec<Piece>,
+    /// The white between them that is wider than between two words, from the start.
+    gaps: Vec<(f64, f64)>,
+}
+
+/// The lines of a page, in the order in which they are seen: from the top, level ones first.
+pub fn of(page: &PageContent) -> Vec<Line> {
+    let (mut ink, mut blank): (Vec<Piece>, Vec<Piece>) =
+        pieces(page).into_iter().partition(|piece| {
+            let mut letters = piece.letters.iter();
+            letters.any(|one| !is_blank(&page.letters[one.index as usize]))
+        });
+    let angles: BTreeSet<i32> = ink.iter().map(|piece| piece.angle).collect();
+    let mut left = MOST_COMPARED;
+    let mut lines = Vec::new();
+    for angle in angles {
+        let of_angle = |piece: &mut Piece| piece.angle == angle;
+        let mut chains = chains(rows(ink.extract_if(.., of_angle).collect()));
+        chains = with_small(chains, &mut left);
+        // Spaces never start a line.
+        for piece in blank.extract_if(.., of_angle) {
+            let near = |chain: &&mut Piece| {
+                (piece.base - chain.base).abs() < SAME_ROW * chain.size
+                    && piece.start < chain.end + GAP * chain.size
+                    && piece.end > chain.start - 0.5 * chain.size
+            };
+            left = left.saturating_sub(chains.len());
+            if left > 0
+                && let Some(chain) = chains.iter_mut().find(near)
+            {
+                chain.letters.extend(piece.letters);
+            }
+        }
+        lines.extend(close(chains, &mut left));
+    }
+    let height = |piece: &Piece| -piece.base.round();
+    lines.sort_by(|a, b| {
+        let by_height = height(a).total_cmp(&height(b));
+        let by_place = by_height.then(a.start.total_cmp(&b.start));
+        a.angle.cmp(&b.angle).then(by_place)
+    });
+    let shadows = shadows(page, &lines);
+    let lines = lines.into_iter().zip(0..).zip(shadows);
+    lines
+        .map(|((piece, id), has_shadow)| line(page, piece, id, has_shadow))
+        .collect()
+}
+
+fn is_blank(letter: &Letter) -> bool {
+    let characters = letter.characters.as_deref();
+    characters.is_some_and(|characters| characters.trim().is_empty())
+}
+
+/// The letters of each operator, cut where they are apart.
+fn pieces(page: &PageContent) -> Vec<Piece> {
+    let mut pieces: Vec<Piece> = Vec::new();
+    for show in &page.shows {
+        let (size, to_page) = (show.size(), show.to_page());
+        let is_seen = size > 0.0 && show.state.stretch != 0.0;
+        if show.is_hidden || !is_seen {
+            continue;
+        }
+        let along = if page.font(show).is_vertical {
+            Point::new(-to_page.c, -to_page.d) * show.state.size.signum()
+        } else {
+            let turned = (show.state.size * show.state.stretch).signum();
+            Point::new(to_page.a, to_page.b) * turned
+        };
+        if along.length() == 0.0 {
+            continue;
+        }
+        let direction = along * (1.0 / along.length());
+        let angle = direction.y.atan2(direction.x).to_degrees().round() as i32;
+        let angle = angle.rem_euclid(360);
+        let mut current: Option<Piece> = None;
+        for index in show.letters.clone() {
+            let letter = &page.letters[index as usize];
+            let placed = Placed {
+                index,
+                start: letter.start.dot(direction),
+                end: letter.end.dot(direction),
+            };
+            if let Some(piece) = &mut current {
+                let gap = (placed.start - piece.end) / size;
+                if -1.0 < gap && gap < GAP {
+                    piece.end = piece.end.max(placed.end);
+                    piece.letters.push(placed);
+                    continue;
+                }
+            }
+            let across = Point::new(-direction.y, direction.x);
+            pieces.extend(current.replace(Piece {
+                angle,
+                direction,
+                base: letter.start.dot(across),
+                start: placed.start,
+                end: placed.end,
+                size,
+                is_joined: false,
+                letters: vec![placed],
+            }));
+        }
+        pieces.extend(current);
+    }
+    pieces
+}
+
+/// From the top, each with its pieces from the start.
+fn rows(mut pieces: Vec<Piece>) -> Vec<Row> {
+    pieces.sort_by(|a, b| {
+        let by_height = b.base.total_cmp(&a.base);
+        by_height.then(a.start.total_cmp(&b.start))
+    });
+    let mut rows: Vec<Row> = Vec::new();
+    for piece in pieces {
+        // Not only the last: small letters are often a little higher than the large ones beside.
+        let mut last = rows.iter_mut().rev().take(6);
+        let row =
+            last.find(|row| (row.base - piece.base).abs() < SAME_ROW * row.size.min(piece.size));
+        match row {
+            Some(row) => row.pieces.push(piece),
+            None => rows.push(Row {
+                base: piece.base,
+                size: piece.size,
+                pieces: vec![piece],
+                gaps: Vec::new(),
+            }),
+        }
+    }
+    for row in &mut rows {
+        row.pieces.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut last_end: Option<f64> = None;
+        for piece in &row.pieces {
+            let end = last_end.unwrap_or(piece.start);
+            if piece.start - end > WORD_GAP * row.size.min(piece.size) {
+                row.gaps.push((end, piece.start));
+            }
+            last_end = Some(last_end.map_or(piece.end, |end| end.max(piece.end)));
+        }
+    }
+    rows
+}
+
+/// Joins the pieces of each row that are near, but not over the white between two columns.
+fn chains(rows: Vec<Row>) -> Vec<Piece> {
+    let shapes: Vec<(f64, Vec<(f64, f64)>)> = rows
+        .iter()
+        .map(|row| (row.base, row.gaps.clone()))
+        .collect();
+    let mut chains = Vec::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut current: Option<Piece> = None;
+        for piece in row.pieces {
+            if let Some(chain) = &mut current {
+                let gap = piece.start - chain.end;
+                let larger = piece.size.max(chain.size);
+                let smaller = piece.size.min(chain.size);
+                let is_near = gap < GAP * larger.min(1.6 * smaller);
+                let white = (chain.end, piece.start);
+                if is_near && !(gap > WORD_GAP * larger && is_gutter(&shapes, index, white, larger))
+                {
+                    chain.join(piece);
+                    chain.size = larger;
+                    continue;
+                }
+            }
+            let base = row.base;
+            chains.extend(current.replace(Piece { base, ..piece }));
+        }
+        chains.extend(current);
+    }
+    chains
+}
+
+/// Whether two other rows nearby are white in the same place: a word gap does not repeat.
+fn is_gutter(
+    rows: &[(f64, Vec<(f64, f64)>)],
+    index: usize,
+    (start, end): (f64, f64),
+    size: f64,
+) -> bool {
+    /// More rows than this are not so near.
+    const NEAR: usize = 40;
+    let base = rows[index].0;
+    let is_white = |(row, gaps): &&(f64, Vec<(f64, f64)>)| {
+        let after = gaps.partition_point(|gap| gap.1 <= start);
+        let mut gaps = gaps[after..].iter().take_while(|gap| gap.0 < end);
+        (row - base).abs() < 4.5 * size
+            && gaps.any(|gap| gap.1.min(end) - gap.0.max(start) > 0.5 * size)
+    };
+    let before = rows[..index].iter().rev().take(NEAR).filter(is_white);
+    let after = rows[index + 1..].iter().take(NEAR).filter(is_white);
+    before.chain(after).take(2).count() == 2
+}
+
+/// Puts what is raised or lowered in the line that it touches.
+fn with_small(mut chains: Vec<Piece>, left: &mut usize) -> Vec<Piece> {
+    chains.sort_by(|a, b| b.size.total_cmp(&a.size));
+    let mut lines: Vec<Piece> = Vec::new();
+    for chain in chains {
+        *left = left.saturating_sub(lines.len());
+        let touches = |line: &&mut Piece| {
+            let size = line.size;
+            let up = (chain.base - line.base) / size;
+            chain.size < 0.85 * size
+                && (-0.45..0.75).contains(&up)
+                && chain.start < line.end + 0.35 * size
+                && chain.end > line.start - 0.35 * size
+                && chain.end - chain.start < 6.0 * size
+        };
+        let line = (*left > 0)
+            .then(|| lines.iter_mut().find(touches))
+            .flatten();
+        match line {
+            Some(line) => line.join(chain),
+            None => lines.push(chain),
+        }
+    }
+    lines
+}
+
+/// Joins what was apart only because something raised is between.
+fn close(mut chains: Vec<Piece>, left: &mut usize) -> Vec<Piece> {
+    chains.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut index = 0;
+    while index < chains.len() {
+        *left = left.saturating_sub(chains.len() - index);
+        if *left == 0 {
+            break;
+        }
+        let line = &chains[index];
+        let follows = |next: &Piece| {
+            let gap = (next.start - line.end) / line.size.max(next.size);
+            (line.base - next.base).abs() < SAME_ROW * line.size.min(next.size)
+                && (-0.1..0.6).contains(&gap)
+        };
+        let next = chains[index + 1..].iter().position(follows);
+        match next.filter(|_| line.is_joined) {
+            Some(next) => {
+                let next = chains.remove(index + 1 + next);
+                chains[index].join(next);
+            }
+            None => index += 1,
+        }
+    }
+    chains
+}
+
+/// For each line, whether another says the same almost in the same place.
+fn shadows(page: &PageContent, lines: &[Piece]) -> Vec<bool> {
+    /// A shadow is one of the next lines.
+    const NEAR: usize = 8;
+    let says_the_same = |a: &Piece, b: &Piece| {
+        let characters = |piece: &Piece| {
+            let mut letters = piece.letters.clone();
+            letters.sort_by(|a, b| a.start.total_cmp(&b.start));
+            letters
+                .into_iter()
+                .map(|one| page.letters[one.index as usize].characters.clone())
+                .collect::<Vec<_>>()
+        };
+        a.letters.len() == b.letters.len() && characters(a) == characters(b)
+    };
+    let mut found = vec![false; lines.len()];
+    for (index, line) in lines.iter().enumerate() {
+        for (other, next) in lines.iter().enumerate().skip(index + 1).take(NEAR) {
+            let near = 0.35 * line.size;
+            if next.angle == line.angle
+                && (next.base - line.base).abs() < near
+                && (next.start - line.start).abs() < near
+                && says_the_same(line, next)
+            {
+                found[index] = true;
+                found[other] = true;
+            }
+        }
+    }
+    found
+}
+
+fn line(page: &PageContent, mut piece: Piece, id: u32, has_shadow: bool) -> Line {
+    piece.letters.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let (text, letters) = reading::text(page, &seen(page, &piece.letters));
+    let has_copies = has_shadow || letters.iter().any(|one| one.is_copy);
+    let first = &page.letters[piece.letters[0].index as usize];
+    let color = page.show(first).color();
+    let mut shows: Vec<u32> = piece
+        .letters
+        .iter()
+        .map(|one| page.letters[one.index as usize].show)
+        .collect();
+    shows.dedup();
+    let is_one = shows
+        .iter()
+        .all(|&show| page.shows[show as usize].color() == color);
+    let scale = page.to_view.a.hypot(page.to_view.b);
+    Line {
+        id,
+        quad: quad(page, &piece),
+        obstacles: obstacles(page, &text, &letters, has_copies),
+        text,
+        letters,
+        size: piece.size * scale,
+        color: color.filter(|_| is_one),
+    }
+}
+
+/// What the place of each letter says. They come from the start of the line.
+fn seen(page: &PageContent, letters: &[Placed]) -> Vec<Seen> {
+    /// As many as the times that a letter is drawn to make it bold.
+    const COPIES: usize = 4;
+    let mut last_end: Option<f64> = None;
+    let mut seen = Vec::with_capacity(letters.len());
+    for (index, one) in letters.iter().enumerate() {
+        let letter = &page.letters[one.index as usize];
+        let size = page.show(letter).size();
+        let is_same = |before: &Placed| {
+            let other = &page.letters[before.index as usize];
+            let near = (0.08 * size).max(0.5 * (one.end - one.start));
+            other.show != letter.show
+                && one.start - before.start < near
+                && other.characters == letter.characters
+                && (letter.characters.is_some() || other.code == letter.code)
+        };
+        let mut before = letters[..index].iter().rev().take(COPIES);
+        seen.push(Seen {
+            letter: one.index,
+            is_apart: last_end.is_some_and(|end| one.start - end > 0.17 * size),
+            is_copy: !is_blank(letter) && before.any(is_same),
+        });
+        last_end = Some(last_end.map_or(one.end, |end| end.max(one.end)));
+    }
+    // Two words that are partly in the same place can have a letter in common by chance.
+    let mut copied: HashMap<u32, (usize, usize)> = HashMap::new();
+    let show = |one: &Seen| page.letters[one.letter as usize].show;
+    for one in &seen {
+        if !is_blank(&page.letters[one.letter as usize]) {
+            let (copies, all) = copied.entry(show(one)).or_default();
+            *copies += usize::from(one.is_copy);
+            *all += 1;
+        }
+    }
+    for one in &mut seen {
+        one.is_copy &= copied
+            .get(&show(one))
+            .is_some_and(|(copies, all)| copies * 2 > *all);
+    }
+    seen
+}
+
+fn quad(page: &PageContent, piece: &Piece) -> Quad {
+    let direction = piece.direction;
+    let across = Point::new(-direction.y, direction.x);
+    let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
+    for one in &piece.letters {
+        let letter = &page.letters[one.index as usize];
+        let show = page.show(letter);
+        let (size, base) = (show.size(), letter.start.dot(across));
+        // A vertical letter has its line in the middle.
+        let (above, below) = if page.font(show).is_vertical {
+            (0.5, 0.5)
+        } else {
+            (ABOVE, BELOW)
+        };
+        top = top.max(base + above * size);
+        bottom = bottom.min(base - below * size);
+    }
+    let corner = |along: f64, up: f64| page.to_view.apply(direction * along + across * up);
+    Quad([
+        corner(piece.start, top),
+        corner(piece.end, top),
+        corner(piece.end, bottom),
+        corner(piece.start, bottom),
+    ])
+}

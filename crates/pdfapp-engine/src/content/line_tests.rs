@@ -1,0 +1,309 @@
+//! The lines that a person sees on small pages.
+
+use std::time::{Duration, Instant};
+
+use pdfapp_core::InputFile;
+use pdfapp_page::Point;
+use pdfapp_testkit::{Page, PdfBuilder, RawPdf};
+use qpdf::QPdf;
+
+use super::lines::Line;
+use super::obstacles::{Change, Obstacle};
+use super::tests::{HELVETICA, composite, document, plain, read};
+use super::{Color, ContentReader, PageContent};
+use crate::Renderer;
+
+fn texts(lines: &[Line]) -> Vec<&str> {
+    lines.iter().map(|line| line.text.as_str()).collect()
+}
+
+/// The text of each letter of a line, in the order in which they are seen.
+fn by_letter(line: &Line) -> Vec<&str> {
+    let letters = line.letters.iter().map(|one| one.text.clone());
+    letters
+        .map(|text| &line.text[text.start as usize..text.end as usize])
+        .collect()
+}
+
+#[test]
+fn letters_written_in_any_way_make_a_line() {
+    // A letter at a time and from the last, words, and one operator with a wide space.
+    let page = plain(
+        "BT /F1 10 Tf 1 0 0 1 65.6 100 Tm (d) Tj 1 0 0 1 60 100 Tm (n) Tj 1 0 0 1 54.4 100 Tm (e) Tj \
+         1 0 0 1 20 100 Tm (Words) Tj ( ) Tj 1 0 0 1 20 80 Tm [(two) -400 (words)] TJ \
+         1 0 0 1 20 300 Tm (top) Tj 1 0 0 1 200 300 Tm (far) Tj 1 0 0 1 9 9 Tm (  ) Tj ET",
+    );
+    let lines = page.lines();
+    assert_eq!(texts(&lines), ["top", "far", "Words end", "two words"]);
+    let ids: Vec<u32> = lines.iter().map(|line| line.id).collect();
+    assert_eq!(ids, [0, 1, 2, 3]);
+    let expected = ["W", "o", "r", "d", "s", " ", "e", "n", "d"];
+    assert_eq!(by_letter(&lines[2]), expected);
+    // The white between the words of the last is of no letter.
+    assert_eq!(by_letter(&lines[3]).concat(), "twowords");
+}
+
+#[test]
+fn a_page_read_again_has_the_same_lines() {
+    let pdf = document(
+        RawPdf::new(),
+        HELVETICA,
+        "",
+        b"BT /F1 10 Tf 9 99 Td (one) Tj 50 0 Td (two) Tj 0 -30 Td (three) Tj ET",
+    );
+    let pdf = QPdf::read_from_memory(pdf).unwrap();
+    let mut reader = ContentReader::new(&pdf).unwrap();
+    let mut said = || format!("{:?}", reader.page(0).unwrap().lines());
+    assert_eq!(said(), said());
+}
+
+#[test]
+fn columns_are_not_one_line_but_spread_words_are() {
+    // Twelve points of white, with letters of ten.
+    let row = |y: u32| format!("1 0 0 1 20 {y} Tm (HHH) Tj 1 0 0 1 53.66 {y} Tm (HHH) Tj ");
+    let one = plain(&format!("BT /F1 10 Tf {} ET", row(100)));
+    assert_eq!(texts(&one.lines()), ["HHH HHH"]);
+    let three = [row(100), row(112), row(124)].concat();
+    let three = plain(&format!("BT /F1 10 Tf {three} ET"));
+    assert_eq!(texts(&three.lines()), ["HHH"; 6]);
+}
+
+#[test]
+fn what_is_raised_is_in_its_line() {
+    let page = plain(
+        "BT /F1 10 Tf 20 100 Td (E = mc) Tj /F1 6 Tf 4 Ts (2) Tj /F1 10 Tf 0 Ts ( here) Tj \
+         1 0 0 1 20 50 Tm (x) Tj 1 0 0 1 25 47 Tm /F1 6 Tf (i) Tj 1 0 0 1 28 50 Tm /F1 10 Tf (y) Tj ET",
+    );
+    let lines = page.lines();
+    assert_eq!(texts(&lines), ["E = mc2 here", "xiy"]);
+    assert_eq!(lines[0].size, 10.0);
+}
+
+#[test]
+fn copies_of_a_letter_are_not_read_twice() {
+    let page = plain(
+        "BT /F1 10 Tf 20 100 Td (bold) Tj 1 0 0 1 21 100 Tm (bold) Tj \
+         1 0 0 1 20 50 Tm (shadow) Tj 1 0 0 1 21.5 48 Tm (shadow) Tj \
+         1 0 0 1 20 20 Tm (matrix) Tj 1 0 0 1 36 20 Tm (real) Tj \
+         1 0 0 1 20 10 Tm (l) Tj (l) Tj 1 0 0 1 20 0 Tm [(l) 200 (l) 200 (l)] TJ ET",
+    );
+    let lines = page.lines();
+    assert_eq!(texts(&lines)[..3], ["bold", "shadow", "shadow"]);
+    assert_eq!(lines[0].letters.len(), 8);
+    assert_eq!(lines[0].letters.iter().filter(|one| one.is_copy).count(), 4);
+    for line in &lines[..3] {
+        assert_eq!(line.obstacles, [Obstacle::DrawnAgain]);
+    }
+    // They only share a place and a letter.
+    assert_eq!(
+        (lines[3].text.len(), &lines[3].obstacles[..]),
+        (10, &[][..])
+    );
+    assert_eq!(texts(&lines)[4..], ["ll", "lll"]);
+}
+
+#[test]
+fn a_long_note_does_not_cut_its_line() {
+    let page = plain(
+        "BT /F1 10 Tf 20 100 Td (x) Tj 1 0 0 1 25 104 Tm /F1 6 Tf (see a note) Tj \
+         1 0 0 1 55 100 Tm /F1 10 Tf (= y) Tj ET",
+    );
+    assert_eq!(texts(&page.lines()), ["xsee a note = y"]);
+}
+
+/// As in a form of the American taxes: a title of two rows, with an arrow, beside a sentence.
+#[test]
+fn a_title_beside_a_sentence_is_not_a_part_of_it() {
+    let page = plain(
+        "BT /F1 7 Tf 1 0 0 1 300 116.5 Tm (You) Tj /F1 7.5 Tf 1 0 0 1 36 115.95 Tm (Campaign) Tj \
+         /F1 6 Tf 1 0 0 1 72 117.45 Tm (>) Tj /F1 8 Tf 1 0 0 1 80 115.29 Tm (Check here) Tj ET",
+    );
+    let mut lines = page.lines();
+    lines.sort_by(|a, b| a.text.cmp(&b.text));
+    assert_eq!(texts(&lines), ["Campaign >", "Check here", "You"]);
+}
+
+/// Two lines, one of which goes up, on a page that is cropped and turned.
+fn turned(degrees: i32) -> Vec<u8> {
+    let page = Page::new("level")
+        .size(400, 600)
+        .rotate(degrees)
+        .entry("/CropBox [30 20 350 500] /UserUnit 2")
+        .draw("BT /F1 20 Tf 0 1 -1 0 300 200 Tm (upwards) Tj ET");
+    PdfBuilder::new().page(page).build()
+}
+
+#[test]
+fn lines_are_where_they_are_seen() {
+    for degrees in [0, 90, 180, 270] {
+        let pdf = turned(degrees);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let theirs = Renderer::new()
+            .text_lines(&InputFile::new(path), 0)
+            .unwrap();
+        let lines = read(&pdf).lines();
+        assert_eq!(texts(&lines), ["level", "upwards"]);
+        for line in &lines {
+            let same = theirs.lines.iter().find(|one| one.text.trim() == line.text);
+            let same = same.unwrap_or_else(|| panic!("{degrees} {}", line.text));
+            // The start and the end are the same, the height is not measured in one way.
+            let middle = |a: Point, b: Point| (a + b) * 0.5;
+            let ends = |[a, b, c, d]: [Point; 4]| [middle(a, d), middle(b, c)];
+            for (mine, other) in ends(line.quad.0).into_iter().zip(ends(same.quad.0)) {
+                let away = (mine - other).length();
+                assert!(away < 0.2 * line.size, "{degrees} {} {away}", line.text);
+            }
+        }
+        assert_eq!((lines[0].size, lines[1].size), (96.0, 40.0));
+    }
+}
+
+const TWO: &str = "1 begincodespacerange <0000> <ffff> endcodespacerange";
+
+/// A page with a font of codes of two bytes, which mean what `map` says.
+fn mapped(map: &str, content: &str) -> PageContent {
+    let mut raw = RawPdf::new();
+    let map = format!("{TWO} {map}");
+    let fonts = composite(&mut raw, "/Identity-H", "/DW 500", &map);
+    let fonts = format!("{HELVETICA} {fonts}");
+    read(&document(raw, &fonts, "", content.as_bytes()))
+}
+
+#[test]
+fn right_to_left_words_are_read_from_the_right() {
+    // Seen from the left: two words of Hebrew, 42 and a word of Hebrew.
+    let page = mapped(
+        "1 beginbfrange <0001> <0009> <05d0> endbfrange",
+        "BT 20 100 Td /F2 10 Tf <0003> Tj <00020001> Tj /F1 10 Tf ( 42 ) Tj /F2 10 Tf <00050004> Tj \
+         1 0 0 1 20 50 Tm /F1 10 Tf (the word ) Tj /F2 10 Tf <00020001> Tj /F1 10 Tf ( is here) Tj ET",
+    );
+    let lines = page.lines();
+    let expected = [
+        "\u{5d3}\u{5d4} 42 \u{5d0}\u{5d1}\u{5d2}",
+        "the word \u{5d0}\u{5d1} is here",
+    ];
+    assert_eq!(texts(&lines), expected);
+    assert_eq!(by_letter(&lines[0])[..3], ["\u{5d2}", "\u{5d1}", "\u{5d0}"]);
+    for line in &lines {
+        assert_eq!(line.obstacles, [Obstacle::RightToLeft]);
+        assert_eq!(
+            line.obstacle_to(Change::Retype),
+            Some(Obstacle::RightToLeft)
+        );
+        assert_eq!(line.obstacle_to(Change::Move), None);
+        assert_eq!(line.obstacle_to(Change::Delete), None);
+    }
+}
+
+#[test]
+fn what_a_mark_says_is_read_where_letters_say_nothing() {
+    let page = mapped(
+        "1 beginbfchar <0001> <0041> endbfchar",
+        "BT /F2 10 Tf <0001> Tj /Span <</ActualText (fin)>> BDC <00010008> Tj <0009> Tj EMC \
+         <0001> Tj /Span <</ActualText (no)>> BDC <0001> Tj EMC <0007> Tj ET",
+    );
+    let lines = page.lines();
+    assert_eq!(texts(&lines), ["AfinAA\u{fffd}"]);
+    assert_eq!(
+        by_letter(&lines[0]),
+        ["A", "fin", "", "", "A", "A", "\u{fffd}"]
+    );
+    assert_eq!(lines[0].obstacles, [Obstacle::UnknownCharacters]);
+}
+
+#[test]
+fn each_obstacle_is_told() {
+    let alone = |page: PageContent| {
+        let lines = page.lines();
+        assert_eq!(lines.len(), 1, "{:?}", texts(&lines));
+        lines[0].obstacles.clone()
+    };
+    assert_eq!(alone(plain("BT /F1 9 Tf (a) Tj ET")), []);
+    let invisible = plain("BT /F1 9 Tf 3 Tr (a) Tj ET");
+    let line = &invisible.lines()[0];
+    for change in [Change::Retype, Change::Move, Change::Delete] {
+        assert_eq!(line.obstacle_to(change), Some(Obstacle::Invisible));
+    }
+    assert_eq!(alone(plain("BT /F1 9 Tf 7 Tr (a) Tj ET")), [Obstacle::Cuts]);
+    let no_font = alone(plain("BT /F7 9 Tf (a) Tj ET"));
+    assert_eq!(no_font, [Obstacle::UnknownFont]);
+    let han = "1 beginbfchar <0001> <4e00> endbfchar";
+    let han = alone(mapped(han, "BT /F2 9 Tf <0001> Tj ET"));
+    assert_eq!(han, [Obstacle::EastAsian]);
+    let private = "1 beginbfchar <0001> <e001> endbfchar";
+    let private = alone(mapped(private, "BT /F2 9 Tf <0001> Tj ET"));
+    assert_eq!(private, [Obstacle::UnknownCharacters]);
+
+    let mut raw = RawPdf::new();
+    let map = format!("{TWO} 1 beginbfrange <0001> <0009> <0041> endbfrange");
+    let fonts = composite(&mut raw, "/Identity-V", "", &map);
+    let content = b"BT /F2 10 Tf 50 500 Td <0001> Tj <00020003> Tj ET";
+    let page = read(&document(raw, &fonts, "", content));
+    let lines = page.lines();
+    assert_eq!(texts(&lines), ["ABC"]);
+    assert_eq!(lines[0].obstacles, [Obstacle::Vertical]);
+    // From the top to the bottom: the first corner is at the right.
+    let corners = lines[0].quad.0.map(|p| (p.x.round(), p.y.round()));
+    assert_eq!(
+        corners,
+        [(55.0, 100.0), (55.0, 130.0), (45.0, 130.0), (45.0, 100.0)]
+    );
+}
+
+#[test]
+fn what_is_not_shown_is_in_no_line() {
+    let mut raw = RawPdf::new();
+    let layer = raw.add("<< /Type /OCG /Name (Hidden) >>");
+    let others = format!("/Properties << /L {layer} 0 R >>");
+    let content =
+        b"BT /F1 9 Tf /OC /L BDC (hidden) Tj EMC 0 50 Td (seen) Tj /F1 0 Tf (small) Tj ET";
+    let page = read(&document(raw, HELVETICA, &others, content));
+    assert_eq!(texts(&page.lines()), ["seen"]);
+}
+
+#[test]
+fn a_line_has_a_color_only_when_it_is_one() {
+    let page = plain(
+        "BT /F1 9 Tf 1 0 0 rg (a) Tj (b) Tj 0 50 Td (c) Tj 0 g (d) Tj 0 50 Td 1 Tr 0 1 0 RG (e) Tj ET",
+    );
+    let lines = page.lines();
+    let colors: Vec<_> = lines.iter().map(|line| line.color).collect();
+    let (red, green) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    assert_eq!(
+        colors,
+        [Some(Color::Rgb(green)), None, Some(Color::Rgb(red))]
+    );
+}
+
+#[test]
+fn a_page_full_of_pieces_ends() {
+    // Everywhere, one over the other, and all on one row.
+    let scattered = |i: u64| (i * 7919 % 400_000, i * 104_729 % 600_000, 1 + i % 13);
+    let in_a_row = |i: u64| (i * 7919 % 400_000, 5, 1 + i % 3);
+    let in_a_column = |i: u64| (5, i * 3, 1 + i % 3);
+    for place in [
+        scattered as fn(u64) -> (u64, u64, u64),
+        in_a_row,
+        in_a_column,
+    ] {
+        let mut content = String::from("BT ");
+        for i in 0..60_000 {
+            let (x, y, size) = place(i);
+            let (x, y) = (x as f64 / 1000.0, y as f64 / 1000.0);
+            content += &format!("/F1 {size} Tf 1 0 0 1 {x} {y} Tm (a) Tj ");
+        }
+        let page = plain(&content);
+        let start = Instant::now();
+        let lines = page.lines();
+        let limit = if cfg!(debug_assertions) { 40 } else { 4 };
+        assert!(
+            start.elapsed() < Duration::from_secs(limit),
+            "{:?}",
+            start.elapsed()
+        );
+        let letters: usize = lines.iter().map(|line| line.letters.len()).sum();
+        assert_eq!(letters, 60_000);
+    }
+}
