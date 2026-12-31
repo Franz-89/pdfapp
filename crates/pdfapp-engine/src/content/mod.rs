@@ -12,8 +12,13 @@ pub mod budget;
 pub mod bytes;
 pub mod font;
 mod layers;
+#[cfg(test)]
+mod line_tests;
+pub mod lines;
+pub mod obstacles;
 mod operands;
 mod operations;
+mod reading;
 mod resources;
 mod state;
 #[cfg(test)]
@@ -119,6 +124,8 @@ pub struct Show {
     /// In [`PageContent::marks`].
     pub mark: Option<u32>,
     pub is_hidden: bool,
+    /// Its place in [`PageContent::painted`].
+    pub painted: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +163,8 @@ pub struct Image {
     pub state: State,
     pub mark: Option<u32>,
     pub is_hidden: bool,
+    /// Its place in [`PageContent::painted`].
+    pub painted: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,12 +245,34 @@ fn content_of(page: &QPdfDictionary, budget: &Budget) -> Result<Stream, &'static
 }
 
 impl PageContent {
+    /// The letters joined into lines, as a person sees them.
+    pub fn lines(&self) -> Vec<lines::Line> {
+        lines::of(self)
+    }
+
     pub fn stream(&self, at: At) -> &Stream {
         &self.streams[self.runs[at.run as usize].stream as usize]
     }
 
     pub fn operation(&self, at: At) -> Operation {
         self.stream(at).operations[at.operation as usize]
+    }
+
+    /// Whether two paints look the same. Those without a color that can be said are the same when
+    /// they are written in the same way.
+    pub fn is_same_paint(&self, a: &Paint, b: &Paint) -> bool {
+        let written = |at: Option<At>| {
+            let at = at?;
+            let bytes = &self.stream(at).bytes[self.operation(at).range()];
+            Some((self.runs[at.run as usize].stream, bytes))
+        };
+        let whole = |paint: &Paint| {
+            (
+                written(paint.space.map(|space| space.0)),
+                written(paint.set),
+            )
+        };
+        a.color == b.color && (a.color.is_some() || whole(a) == whole(b))
     }
 
     pub fn show(&self, letter: &Letter) -> &Show {
@@ -264,6 +295,33 @@ impl PageContent {
 }
 
 impl Show {
+    /// What a person sees its letters in.
+    pub fn paint(&self) -> &Paint {
+        match self.state.mode {
+            1 | 5 => &self.state.stroke,
+            _ => &self.state.fill,
+        }
+    }
+
+    /// Nothing is seen of its letters, whatever is behind them: they have no ink, or are wholly
+    /// transparent.
+    pub fn is_invisible(&self) -> bool {
+        let state = &self.state;
+        let is_nothing = |paint: &Paint, alpha: f64| {
+            alpha == 0.0 || matches!(paint.space, Some((_, Space::Nothing)))
+        };
+        let fill = is_nothing(&state.fill, state.fill_alpha);
+        let stroke = is_nothing(&state.stroke, state.stroke_alpha);
+        match state.mode {
+            0 | 4 => fill,
+            1 | 5 => stroke,
+            2 | 6 => fill && stroke,
+            3 => true,
+            // Only a clip, for what comes after.
+            _ => false,
+        }
+    }
+
     /// From the units of the text to the page as it is written.
     pub fn to_page(&self) -> Matrix {
         place::compose(self.state.to_page, self.state.text)

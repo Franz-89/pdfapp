@@ -447,6 +447,7 @@ impl Walk<'_> {
                 state: *state,
                 mark: place.mark,
                 is_hidden: place.is_hidden || picture.is_hidden,
+                painted: self.page.painted.len() as u32 - 1,
             });
         }
         Ok(())
@@ -533,6 +534,7 @@ impl Walk<'_> {
                 advance: along,
                 mark: place.mark,
                 is_hidden: place.is_hidden,
+                painted: self.page.painted.len() as u32 - 1,
             });
         }
         let by = if font.is_vertical {

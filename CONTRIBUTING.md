@@ -148,8 +148,8 @@ file. The tool is in `catalog::all_tools` but not in `catalog::tools`: an app sh
 
 ### What is already on a page
 
-`pdfapp-engine/src/content` reads the content of a page into operations, letters and images: where each is
-seen, and the bytes that draw it. It changes nothing, and no app uses it yet. Its guide is
+`pdfapp-engine/src/content` reads the content of a page into operations, letters, lines and images: where each
+is seen, the bytes that draw it, and what a person can do with a line. It changes nothing, and no app uses it yet. Its guide is
 `cargo doc -p pdfapp-engine --open`.
 
 After a change to it, compare its letters and images with those of PDFium on the public PDFs. It also says how long a page takes:
@@ -163,6 +163,9 @@ and `TL` that a form takes from what draws it. PDFium draws those rare letters s
 
 `SHOW_DIFFERENCES=1` lists them one by one. PDFium answers with the code of a letter where the file does not
 say its character, and cuts widths to thousandths: those differences are expected.
+
+How letters are joined into lines is a choice, not something that a PDF says. To look at it, a JSON object for
+each line of a page: `cargo run --release -p pdfapp-engine --example page_lines -- <file> <page>`.
 
 ### Comparing what is seen with what is saved
 
