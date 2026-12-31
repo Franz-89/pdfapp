@@ -22,7 +22,7 @@ pub fn to_page(page: &QPdfDictionary) -> Matrix {
 }
 
 /// The reverse of a matrix that does not flatten everything on a line.
-fn reverse(m: Matrix) -> Matrix {
+pub fn reverse(m: Matrix) -> Matrix {
     let size = m.a * m.d - m.b * m.c;
     Matrix {
         a: m.d / size,
