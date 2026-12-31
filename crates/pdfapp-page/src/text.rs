@@ -28,7 +28,7 @@ pub struct PlacedGlyph {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLayout {
     /// At least one, also without text: the caret needs a place.
-    pub lines: Vec<Line>,
+    pub lines: Vec<LayoutLine>,
     /// Of the widest line, without the spaces at its end.
     pub width: f64,
     pub height: f64,
@@ -38,7 +38,7 @@ pub struct TextLayout {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Line {
+pub struct LayoutLine {
     /// Its part of the text, with the spaces at its end and without the character that ends it.
     pub text: Range<usize>,
     pub top: f64,
@@ -49,6 +49,7 @@ pub struct Line {
     pub left: f64,
     /// Without the spaces at its end, which can go out of the box.
     pub width: f64,
+    /// Empty in a line of the original page: see [`crate::Rewritten`].
     pub glyphs: Vec<PlacedGlyph>,
     /// Where the letters of a composition that the font does not have go: see [`StandIn`]. Empty in
     /// every text that is not being composed.
@@ -213,6 +214,68 @@ impl Fonts {
             missing.add(shape_paragraph(face, text, paragraph, &mut buffer).missing);
         }
         missing.order
+    }
+}
+
+/// One character by itself, where the size of the font is 1.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Alone {
+    pub glyphs: Vec<(u16, Point)>,
+    pub width: f64,
+    pub missing: Vec<char>,
+    /// It has room and nothing to draw in it: see [`StandIn`].
+    pub is_stand_in: bool,
+}
+
+impl Fonts {
+    /// The glyphs of a character with its accents, or of a few of them. With `is_composed` there is
+    /// room for it also when the font does not have it.
+    pub(crate) fn alone(&self, font: FontId, text: &str, is_composed: bool) -> Alone {
+        let face = self.face(font);
+        let mut shaped = shape_paragraph(face, text, 0..text.len(), &mut Some(Buffer::new()));
+        if is_composed {
+            shaped.make_room(face, text, &(0..text.len()));
+        }
+        let scale = 1.0 / face.units_per_em;
+        let mut x = 0;
+        let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+        for cluster in &shaped.clusters {
+            glyphs.extend(shaped.glyphs[cluster.glyphs.clone()].iter().map(|glyph| {
+                let at = Point::new((x + glyph.x) as f64, -glyph.y as f64);
+                (glyph.glyph, at * scale)
+            }));
+            x += cluster.advance;
+        }
+        Alone {
+            glyphs,
+            width: x as f64 * scale,
+            missing: shaped.missing,
+            is_stand_in: shaped.clusters.iter().any(|cluster| cluster.is_stand_in),
+        }
+    }
+}
+
+impl LayoutLine {
+    /// A line of the original page, whose letters are not glyphs of the included fonts: only where the
+    /// caret goes and the room for a composition.
+    pub(crate) fn of_page(
+        text: Range<usize>,
+        (baseline, bottom): (f64, f64),
+        width: f64,
+        stand_ins: Vec<StandIn>,
+        stops: Vec<(usize, f64)>,
+    ) -> LayoutLine {
+        LayoutLine {
+            text,
+            top: 0.0,
+            baseline,
+            bottom,
+            left: 0.0,
+            width,
+            glyphs: Vec::new(),
+            stand_ins,
+            stops,
+        }
     }
 }
 
@@ -528,7 +591,7 @@ fn divide(
     shaped: &Shaped,
     limit: f64,
     scale: f64,
-    lines: &mut Vec<Line>,
+    lines: &mut Vec<LayoutLine>,
 ) {
     let clusters = &shaped.clusters;
     let advance = |cluster: &Cluster, x: i64| {
@@ -582,7 +645,7 @@ fn divide(
         let ends_with_letter = clusters[of].last().is_some_and(|last| !last.is_space);
         let end = if ends_with_letter { width } else { x };
         stops.push((place.end, end as f64 * scale));
-        lines.push(Line {
+        lines.push(LayoutLine {
             text: place,
             top: 0.0,
             baseline: 0.0,

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pdfapp_page::{Color, FontId, Line, Object, Point, Typing};
+use pdfapp_page::{Color, FontId, LayoutLine, Object, Point, Typing};
 
 use super::fonts;
 use super::looks::{Look, Placed};
@@ -27,7 +27,7 @@ struct Style {
 }
 
 struct Known {
-    line: Line,
+    line: LayoutLine,
     says: String,
     look: Arc<Look>,
     /// The start of its baseline on the page, when the look was made.
@@ -36,12 +36,12 @@ struct Known {
 
 impl Known {
     /// The same letters at the same distances: only the line can be elsewhere.
-    fn is(&self, line: &Line, says: &str) -> bool {
+    fn is(&self, line: &LayoutLine, says: &str) -> bool {
         let old = &self.line;
         self.says == says
             && old.glyphs.len() == line.glyphs.len()
             && old.glyphs.iter().zip(&line.glyphs).all(|(one, other)| {
-                let height = |y: f64, line: &Line| y - line.baseline;
+                let height = |y: f64, line: &LayoutLine| y - line.baseline;
                 one.glyph == other.glyph
                     && (one.at.x - other.at.x).abs() < 1e-6
                     && (height(one.at.y, old) - height(other.at.y, line)).abs() < 1e-6
@@ -65,12 +65,12 @@ impl Written {
         }
         let lines = &typing.layout(fonts()).lines;
         // With the character after it: at the end of a paragraph there is a space that nobody sees.
-        let says = |line: &Line| {
+        let says = |line: &LayoutLine| {
             let after = typing.text()[line.text.end..].chars().next();
             let end = line.text.end + after.map_or(0, char::len_utf8);
             &typing.text()[line.text.start..end]
         };
-        let is_same = |(old, line): &(&Known, &Line)| old.is(line, says(line));
+        let is_same = |(old, line): &(&Known, &LayoutLine)| old.is(line, says(line));
         let before = self.lines.iter().zip(lines).take_while(is_same).count();
         let rest = self.lines[before..].iter().rev();
         let after = rest.zip(lines[before..].iter().rev());

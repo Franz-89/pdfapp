@@ -3,14 +3,14 @@
 use std::ops::Range;
 
 use crate::fonts::{FontId, Fonts};
-use crate::geometry::{Matrix, Path, Point, Rect, Segment};
+use crate::geometry::{Matrix, Path, Point, Rect, Segment, Size};
 use crate::ink::{self, HandLine};
 use crate::object::{
     Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, Stroke,
     TextBox,
 };
 use crate::outline;
-use crate::text::{Line, PlacedGlyph, TextLayout, is_line_end};
+use crate::text::{LayoutLine, PlacedGlyph, TextLayout, is_line_end};
 
 /// One thing to draw. They are painted in order, each over the one before. Everything is on the
 /// page, in points, with y going down.
@@ -90,7 +90,7 @@ pub fn glyph_to_page(to_page: Matrix, size: f64, glyph: &PlacedGlyph) -> Matrix 
     to_page.after(size, size, glyph.at)
 }
 
-fn plain(color: Color) -> Paint {
+pub(crate) fn plain(color: Color) -> Paint {
     Paint {
         color,
         opacity: 1.0,
@@ -109,17 +109,21 @@ pub fn draw(object: &Object, fonts: &Fonts) -> Vec<Draw> {
             write(text, &layout, &object.placement, fonts)
         }
         Content::Image(image) | Content::Signature(Signature::Image(image)) => {
-            let size = object.placement.size;
-            let to_page = object.placement.to_page();
-            vec![Draw::Image {
-                image: *image,
-                to_page: to_page.after(size.width, size.height, Point::default()),
-                opacity: 1.0,
-            }]
+            vec![fill_with_image(&object.placement, *image)]
         }
         _ => marks(object),
     };
     make_transparent(draws, object.opacity)
+}
+
+/// An image as large as its box.
+pub(crate) fn fill_with_image(place: &Placement, image: ImageRef) -> Draw {
+    let Size { width, height } = place.size;
+    Draw::Image {
+        image,
+        to_page: place.to_page().after(width, height, Point::default()),
+        opacity: 1.0,
+    }
 }
 
 /// Like [`draw()`], for a text whose layout is already known: that of its content in the width of its
@@ -150,7 +154,7 @@ pub(crate) fn draw_text(
 /// One of its lines alone.
 pub(crate) fn draw_line(
     text: &TextBox,
-    line: &Line,
+    line: &LayoutLine,
     placement: &Placement,
     opacity: f32,
     fonts: &Fonts,
@@ -161,7 +165,7 @@ pub(crate) fn draw_line(
     make_transparent(vec![write_line(text, line, placement, fonts)], opacity)
 }
 
-fn make_transparent(mut draws: Vec<Draw>, object_opacity: f32) -> Vec<Draw> {
+pub(crate) fn make_transparent(mut draws: Vec<Draw>, object_opacity: f32) -> Vec<Draw> {
     if object_opacity < 1.0 {
         // The accents of a text can touch their letters.
         let overlaps = draws.len() > 1 || matches!(draws.first(), Some(Draw::Glyphs { .. }));
@@ -211,7 +215,7 @@ fn write(text: &TextBox, layout: &TextLayout, placement: &Placement, fonts: &Fon
         .collect()
 }
 
-fn write_line(text: &TextBox, line: &Line, placement: &Placement, fonts: &Fonts) -> Draw {
+fn write_line(text: &TextBox, line: &LayoutLine, placement: &Placement, fonts: &Fonts) -> Draw {
     let mut glyphs = line.glyphs.clone();
     let start = line.text.start;
     for glyph in &mut glyphs {

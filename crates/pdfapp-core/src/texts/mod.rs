@@ -209,8 +209,9 @@ pub fn edits(lang: Lang, error: &EditsError) -> String {
         EditsError::Version(found) => say("version", &[found, &EditList::VERSION]),
         EditsError::JsonTooLong { max } => say("json-too-long", &[max]),
         EditsError::TooManyObjects { max } => say("too-many-objects", &[max]),
+        EditsError::TooManyChanges { max } => say("too-many-changes", &[max]),
         EditsError::TooMuchContent { max } => say("too-much-content", &[max]),
-        EditsError::Object { index, invalid } => {
+        EditsError::Object { index, invalid } | EditsError::Change { index, invalid } => {
             let field = &invalid.field;
             let what = match &invalid.problem {
                 Problem::NotBetween { min, max } => say("between", &[field, min, max]),
@@ -219,8 +220,17 @@ pub fn edits(lang: Lang, error: &EditsError) -> String {
                 Problem::AlreadyUsed => say("already-used", &[field]),
                 Problem::NoSuchImage { given } => say("no-such-image", &[field, given]),
                 Problem::NoInside => say("no-inside", &[field]),
+                Problem::ChangedTwice => say("changed-twice", &[field]),
+                Problem::OtherKind => say("other-kind", &[field]),
+                // Of the pieces that the engine gives, not of what a person writes.
+                Problem::NotInOrder => say("value", &[]),
+                Problem::NotOneLine => say("one-line", &[field]),
             };
-            say("object", &[&(index + 1), &what])
+            let thing = match error {
+                EditsError::Change { .. } => "change",
+                _ => "object",
+            };
+            say(thing, &[&(index + 1), &what])
         }
     }
 }
@@ -391,12 +401,23 @@ mod tests {
             Problem::AlreadyUsed,
             Problem::NoSuchImage { given: 2 },
             Problem::NoInside,
+            Problem::ChangedTwice,
+            Problem::OtherKind,
+            Problem::NotOneLine,
         ];
         let mut errors = vec![
             EditsError::Version(2.into()),
             EditsError::JsonTooLong { max: 9 },
             EditsError::TooManyObjects { max: 9 },
+            EditsError::TooManyChanges { max: 9 },
             EditsError::TooMuchContent { max: 9 },
+            EditsError::Change {
+                index: 4,
+                invalid: Invalid {
+                    field: "f",
+                    problem: Problem::Empty,
+                },
+            },
         ];
         errors.extend(in_json.map(|problem| EditsError::Json {
             line: 12,
@@ -422,7 +443,9 @@ mod tests {
                     EditsError::Json { .. } => {
                         assert!(text.contains("12") && text.contains("34"), "{text}");
                     }
-                    EditsError::Object { .. } => assert!(text.contains('5'), "{text}"),
+                    EditsError::Object { .. } | EditsError::Change { .. } => {
+                        assert!(text.contains('5'), "{text}")
+                    }
                     _ => {}
                 }
             }

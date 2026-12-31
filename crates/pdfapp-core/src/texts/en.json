@@ -604,6 +604,11 @@
   "edits.already-used": "“{0}” is already used by another object",
   "edits.no-such-image": "“{0}” is not one of the images given, which are {1}",
   "edits.no-inside": "“{0}” is not possible for a line or an arrow",
+  "edits.too-many-changes": "the list has more than {0} changes",
+  "edits.change": "change {0}: {1}",
+  "edits.changed-twice": "“{0}” is already in another change of the list",
+  "edits.other-kind": "“{0}” is about another kind of thing than “was”",
+  "edits.one-line": "“{0}” must be one line, without tabs and control characters",
 
   "cli.about": "PDF tools that work on your computer, without sending your files anywhere.",
   "cli.usage": "Usage:",
