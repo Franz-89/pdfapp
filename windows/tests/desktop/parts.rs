@@ -33,6 +33,16 @@ const EDGES: Limits = Limits {
     edge: 40,
     around: 48,
 };
+/// A few of all the edges in the window.
+const SOFT: usize = 6;
+/// The same for a line of many pieces that goes over itself. While it is drawn the editor joins its small
+/// pieces into large ones, and says that nothing is different: the shape is the same. But where two stretches
+/// nearly touch, their soft edges are most likely not the same when they are drawn one after the other and
+/// when they are drawn as one. On the screen is what the small pieces gave, and the whole window is drawn with
+/// the large one. The small ones are no longer there to draw it with, and to draw it before the first picture
+/// would hide what is looked for. Up to 9 such pixels were seen, all at soft edges. Parts that are too narrow
+/// gave 113 in a line much shorter than this.
+const SOFT_OF_MANY_PIECES: usize = 30;
 /// Of what is drawn over the pages, in the light theme.
 const GREEN: [u8; 3] = [0x1F, 0x6F, 0x5C];
 /// By their numbers in the app.
@@ -125,14 +135,21 @@ impl<'a> Watch<'a> {
         let _ = unsafe { RedrawWindow(Some(self.app.window), None, None, RDW_UPDATENOW) };
     }
 
-    /// What is on the screen when it is still: menus go away slowly, and pictures of the pages arrive.
-    fn still(&self) -> Option<Image> {
+    /// What is on the screen when it is still: menus go away slowly, and pictures of the pages arrive. And how
+    /// many times all was laid out until then. That is asked before each picture, and has to be the same for the
+    /// two that are compared: what happens right after the last one counts as something new, and what was laid
+    /// out has had the time to be drawn.
+    fn still(&self) -> Option<(Image, usize)> {
         let start = Instant::now();
-        let mut last = self.app.on_screen();
+        let look = || {
+            let laid_out = self.times_laid_out();
+            (self.app.on_screen(), laid_out)
+        };
+        let mut last = look();
         while start.elapsed() < Duration::from_secs(3) {
             pause(100);
-            let now = self.app.on_screen();
-            if now.count_unlike(&last) == 0 {
+            let now = look();
+            if now.1 == last.1 && now.0.count_unlike(&last.0) == 0 {
                 return Some(now);
             }
             last = now;
@@ -146,8 +163,12 @@ impl<'a> Watch<'a> {
     }
 
     fn look(&mut self, what: &str) {
+        self.look_with(what, SOFT);
+    }
+
+    /// `soft` is how many pixels of soft edges can be further away than between two programs.
+    fn look_with(&mut self, what: &str, soft: usize) {
         let parts = self.still();
-        let laid_out = self.times_laid_out();
         // All of it, without the mistake.
         self.tell(7, RIGHT);
         self.draw_now();
@@ -156,10 +177,11 @@ impl<'a> Watch<'a> {
         pause(100);
         let is_still = all.count_unlike(&self.app.on_screen()) == 0;
         // As when a message ends by itself between the two pictures: then both are right, and different.
-        let is_still = is_still && self.times_laid_out() == laid_out;
+        let laid_out = self.times_laid_out();
+        let is_alone = |before: &(Image, usize)| is_still && before.1 == laid_out;
         self.tell(7, self.fault);
         self.draw_now();
-        let Some(parts) = parts.filter(|_| is_still) else {
+        let Some((parts, _)) = parts.filter(is_alone) else {
             self.disturbed += 1;
             if self.disturbed <= 2 {
                 let said = errors();
@@ -188,8 +210,7 @@ impl<'a> Watch<'a> {
                 };
                 let (parts, all) = (parts.part(place), all.part(place));
                 match parts.different_from(&all, EDGES).len() {
-                    // A few of all the edges in the window.
-                    count @ 1..=6 => {
+                    count if (1..=soft).contains(&count) => {
                         println!("{}, after {what}: {count} pixels of soft edges", self.name);
                         0
                     }
@@ -457,7 +478,7 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
                         pause(1);
                     }
                     if step % 250 == 0 {
-                        watch.look("a long line");
+                        watch.look_with("a long line", SOFT_OF_MANY_PIECES);
                     }
                 }
             }
@@ -589,6 +610,57 @@ fn handles_guides_and_a_caret_leave_nothing_behind() {
         watch.ends();
         close(app);
     }
+}
+
+/// While a rectangle selects, what is beside the pages is about what is in it: not at every movement, but as
+/// soon as the hand is still, with the button down.
+#[test]
+#[ignore = "needs a desktop"]
+fn the_panel_follows_a_hand_that_is_still() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    for (from, to) in [
+        ((100.0, 110.0), (180.0, 160.0)),
+        ((220.0, 200.0), (320.0, 260.0)),
+    ] {
+        choose_shape(&app, Lang::En, "rectangle");
+        pause(400);
+        drag(&app, on.at(from.0, from.1), on.at(to.0, to.1));
+    }
+    wait_objects(&app, 2);
+    // On nothing: neither of them is selected.
+    click_at(&app, on.at(450.0, 60.0));
+    let title = || app.by_id("property.title").name();
+    wait("nothing that is selected", || {
+        (title() == "Select").then_some(())
+    });
+    app.come_to_front();
+    let (from, to) = (on.at(60.0, 80.0), on.at(400.0, 290.0));
+    move_to(from.0, from.1);
+    {
+        let _held = HeldButton::press();
+        for part in 1..=6 {
+            move_to(
+                from.0 + (to.0 - from.0) * part / 6,
+                from.1 + (to.1 - from.1) * part / 6,
+            );
+            pause(12);
+        }
+        let start = Instant::now();
+        let mut said = title();
+        while said != "2 objects" && start.elapsed() < Duration::from_secs(1) {
+            pause(10);
+            said = title();
+        }
+        let time = start.elapsed();
+        println!("with the button down the panel says {said:?} after {time:?}");
+        assert_eq!(said, "2 objects", "the button is still down");
+    }
+    close(app);
 }
 
 /// With the button down and a hand that is still nothing is drawn, as with nobody there.
