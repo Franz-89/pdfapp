@@ -24,8 +24,7 @@ AREAS = 2.5
 # For letters and images. When it draws for a screen the engine puts each small upright letter on a whole pixel,
 # and does not soften the sides of an image that is turned: habits of its own, up to a pixel, that are not in
 # the file. Drawn this many times larger and averaged, they are as many times smaller.
-FINER = 4
-FINEST = 8
+FINER = 6
 
 
 def largest(command, to):
@@ -84,11 +83,6 @@ class Pixels(Case):
         self.assertQuiet(app)
         for zoom in zooms:
             picture, place = seen[zoom]
-            if finer > 1 and zoom < 100:
-                # The letters have few pixels, and an eighth of one still counts.
-                finer = FINEST // looks.get("scale", 1)
-            elif finer > 1:
-                finer = FINER
             name = f"{self.id().rsplit('.', 1)[-1]}-{zoom}"
             # Something was drawn, or all would be the same.
             before = self.drawn(file, place, SHOTS / f"{name}-before.png", finer)
