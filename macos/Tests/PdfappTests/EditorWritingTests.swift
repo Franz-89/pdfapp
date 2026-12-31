@@ -342,6 +342,31 @@ final class EditorWritingTests: EditorTestCase {
         XCTAssertEqual(objects.count, 2)
     }
 
+    /// After a letter only what is new is asked for: what is spoken, and the small picture, have to follow all the same.
+    func testWhatFollowsTheLettersIsNotLeftBehind() throws {
+        try open(try contract())
+        try startWriting()
+        try type("one")
+        let first = try XCTUnwrap(canvas.accessibilityFocusedUIElement as? SpokenText)
+        try type(" two")
+        XCTAssertTrue(canvas.accessibilityFocusedUIElement as? SpokenText === first, "who listens keeps their place")
+        XCTAssertEqual(first.accessibilityValue() as? String, "one two")
+        XCTAssertEqual(first.accessibilitySelectedTextRange(), NSRange(location: 7, length: 0))
+        let small = try XCTUnwrap(controller.editor.thumbnails.addedForTests(0))
+        settle { self.controller.editor.thumbnails.addedForTests(0) != small }
+
+        canvas.run(.escape)
+        try startWriting(at: CGPoint(x: 100, y: 400))
+        try type("three")
+        let second = try XCTUnwrap(canvas.accessibilityFocusedUIElement as? SpokenText)
+        XCTAssertFalse(second === first)
+        // From a text straight to the other.
+        try click(0, CGPoint(x: 104, y: 106), clicks: 2)
+        try type("x")
+        XCTAssertTrue(written?.contains("x") == true && written?.contains("three") == false, written ?? "nothing")
+        XCTAssertEqual((canvas.accessibilityFocusedUIElement as? SpokenText)?.accessibilityValue() as? String, written)
+    }
+
     /// ⌃T, ⌃K and ⌃Y.
     func testTheKeysOfTheOldTerminals() throws {
         try open(try contract())

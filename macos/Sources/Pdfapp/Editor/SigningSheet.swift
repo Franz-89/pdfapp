@@ -157,7 +157,8 @@ final class SigningPad: NSView {
     let signing = Signing()
     private let painter: Painter
     private let hint: Label
-    private var look: PaintedLook?
+    /// In order. A line is many of them, and at a movement only the last ones are new.
+    private var looks: [(id: UInt64, look: PaintedLook)] = []
     var onChange: (() -> Void)?
 
     init(hint words: String, painter: Painter) {
@@ -192,24 +193,35 @@ final class SigningPad: NSView {
         // Where to stand on.
         context.setFillColor(CGColor(gray: 0, alpha: 0.18))
         context.fill(CGRect(x: 32, y: bounds.height - 45, width: bounds.width - 64, height: 1))
-        look?.paint(in: context)
+        for one in looks where one.look.bounds.intersects(dirtyRect) { one.look.paint(in: context, only: [dirtyRect]) }
         context.setStrokeColor(CGColor(gray: 0, alpha: 0.25))
         context.addPath(CGPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 5.5, cornerHeight: 5.5, transform: nil))
         context.strokePath()
     }
 
     func changed() {
-        look = signing.isEmpty() ? nil : painter.painted(signing.look())
+        let before = looks
+        let known = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0.look) })
+        looks = signing.looks().compactMap { id in (known[id] ?? signing.look(id: id).map { painter.painted($0) }).map { (id, $0) } }
+        let now = Set(looks.map(\.id))
+        for one in before where !now.contains(one.id) { show(one.look) }
+        for one in looks where known[one.id] == nil { show(one.look) }
         hint.isHidden = !signing.isEmpty()
         setAccessibilityLabel(signing.isEmpty() ? hint.stringValue : text("app.editor.object.signature"))
-        needsDisplay = true
         onChange?()
+    }
+
+    /// With the soft pixels at its edges.
+    private func show(_ look: PaintedLook) {
+        if !look.bounds.isNull { setNeedsDisplay(look.bounds.insetBy(dx: -2, dy: -2)) }
     }
 
     private func place(_ event: NSEvent) -> EditorPoint { EditorPoint(convert(event.locationInWindow, from: nil)) }
 
     override func mouseDown(with event: NSEvent) {
         signing.press(at: place(event))
+        // As on the pages: a quick line goes through all the movements.
+        if !Unseen.isOn { NSEvent.isMouseCoalescingEnabled = false }
         changed()
     }
 
@@ -220,7 +232,13 @@ final class SigningPad: NSView {
 
     override func mouseUp(with event: NSEvent) {
         signing.release()
+        NSEvent.isMouseCoalescingEnabled = true
         changed()
+    }
+
+    override func viewWillMove(toWindow window: NSWindow?) {
+        super.viewWillMove(toWindow: window)
+        if window == nil { NSEvent.isMouseCoalescingEnabled = true }
     }
 
     func undoLine() {

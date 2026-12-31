@@ -54,7 +54,7 @@ final class Painter {
     }
 
     /// Of the text being written.
-    var writtenColor: CGColor { canvas.typing()?.color.cgColor ?? .black }
+    var writtenColor: CGColor { canvas.writtenColor()?.cgColor ?? .black }
 
     /// How many pictures and shapes are kept.
     var kept: Int { pictures.count + looks.count + images.count }

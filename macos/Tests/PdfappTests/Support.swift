@@ -72,6 +72,22 @@ class DeskTestCase: XCTestCase {
         return controller
     }
 
+    /// The seconds that the processor has worked for this thread. A computer that is busy with something else makes a test
+    /// late, and does not make this larger.
+    static func worked() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+
+    /// How long a piece of work that is always the same takes here and now, the best of some: the limits of time are so many
+    /// of these, because another computer can be some times slower.
+    static func yardstick() throws -> Double {
+        let numbers = (0..<40_000).map { ["number": $0, "half": Double($0) / 2] as [String: Any] }
+        return try (0..<5).map { _ in
+            let start = worked()
+            let data = try JSONSerialization.data(withJSONObject: numbers)
+            _ = try JSONSerialization.jsonObject(with: data)
+            return worked() - start
+        }.min()!
+    }
+
     /// Does all that waits in the background.
     func settle() {
         repeat { opened.forEach { $0.workspace?.takeIn() } } while app.work(milliseconds: 30)

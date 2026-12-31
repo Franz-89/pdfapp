@@ -5,7 +5,8 @@ import PdfappCore
 /// people do, waits for the first page, drags a large transparent rectangle over it for some seconds, scrolls, zooms,
 /// writes in a text, prints the times, and quits. With `PDFAPP_MEASURE_IMAGE=photo.jpg` it drags that too.
 /// `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window. With `PDFAPP_MEASURE_LINES=1` it only draws by hand: a
-/// movement at the end of lines of many points, solid and transparent, and on the paper of the signature.
+/// movement at the end of lines of many points, solid and transparent, and on the paper of the signature; and a letter in
+/// the middle of long texts.
 @MainActor
 final class EditorTime {
     static func reportIfAsked(_ controller: MainWindowController) {
@@ -156,7 +157,7 @@ final class EditorTime {
 
     /// The line is there already: what is measured is one more movement of the pen, painted.
     private func line(_ number: Int) {
-        guard number < Self.lines.count else { return paper() }
+        guard number < Self.lines.count else { return letters(0) }
         let (points, opacity) = Self.lines[number]
         let held = EditorHeld(shift: false, primary: false, alt: false)
         func place(_ step: Int) -> EditorPoint {
@@ -172,6 +173,29 @@ final class EditorTime {
             self.workspace.edit { $0.release(at: place(points + 121), held: held) }
             self.canvas.undoManager?.undo()
             self.line(number + 1)
+        }
+    }
+
+    /// A letter in the middle of a text that is there already, with what the system asks after each.
+    private func letters(_ number: Int) {
+        let sizes = [100, 10_000, 99_000]
+        guard number < sizes.count else { return paper() }
+        let held = EditorHeld(shift: false, primary: false, alt: false)
+        controller.editorBar.choose(.text)
+        controller.window?.makeFirstResponder(canvas)
+        workspace.edit { $0.press(at: point(100, 150), held: held, clicks: 1) }
+        workspace.edit { $0.release(at: point(100, 150), held: held) }
+        let words = String(repeating: "Lorem ipsum dolor sit amet, consectetur. ", count: sizes[number] / 41 + 1)
+        workspace.edit { $0.pasteText(text: String(words.prefix(sizes[number]))) }
+        let middle = UInt32(sizes[number] / 2)
+        workspace.edit { $0.selectText(span: EditorSpan(start: middle, end: middle)) }
+        frames("letter-\(sizes[number])", 120) { step in
+            self.canvas.insertText(step % 7 == 6 ? " " : "e", replacementRange: NSRange(location: NSNotFound, length: 0))
+            _ = (self.canvas.selectedRange(), self.canvas.markedRange(), self.canvas.hasMarkedText())
+        } then: {
+            self.canvas.run(.escape)
+            self.canvas.undoManager?.undo()
+            self.letters(number + 1)
         }
     }
 

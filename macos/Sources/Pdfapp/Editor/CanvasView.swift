@@ -123,8 +123,7 @@ final class CanvasView: NSView {
         // A window that nobody sees is never the one in front.
         let isAwake = window?.firstResponder === self && (window?.isKeyWindow == true || Unseen.isOn)
         let line = carets.first
-        let color = line == nil ? nil : canvas.typing()?.color.cgColor
-        caret.show(line, color: color ?? .black, isAwake: isAwake)
+        caret.show(line, color: line == nil ? .black : painter.writtenColor, isAwake: isAwake)
         if line != nil { inputContext?.invalidateCharacterCoordinates() }
     }
 
@@ -228,6 +227,8 @@ final class CanvasView: NSView {
 
     func place(_ event: NSEvent) -> EditorPoint { EditorPoint(convert(event.locationInWindow, from: nil)) }
 
+    /// What is being done to the text being written, until it has been shown.
+    var writtenNow: Written?
     private var dragging: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
     private var last: EditorPoint?
@@ -325,7 +326,12 @@ final class CanvasView: NSView {
         if !Unseen.isOn { NSCursor.setHiddenUntilMouseMoves(canvas.isWriting()) }
         if canvas.isWriting(), !event.modifierFlags.contains(.command) || hasMarkedText() || event.isArrow { return write(event) }
         guard let key = event.editorKey else { return super.keyDown(with: event) }
-        if pressed(key, event.held) { return }
+        // On some keyboards, such as the French one, the keys of the digits write them only with ⇧.
+        if case .character(let typed) = key, let digit = event.digitKey {
+            if answer(workspace.edit { $0.keyAt(typed: typed, digit: digit, held: event.held) }) { return }
+        } else if pressed(key, event.held) {
+            return
+        }
         // Out of the pages, forwards or backwards.
         if key == .tab {
             if event.modifierFlags.contains(.shift) {
@@ -425,6 +431,8 @@ final class CanvasView: NSView {
     /// What is selected has changed: who listens follows it.
     func sayFocus() {
         guard window?.firstResponder === self else { return }
+        // All the objects and all the text are not looked at again after each letter.
+        if let change = writtenNow, canvas.isWriting(), spoken.followLetters(change) { return }
         spoken.follow()
         if let typing = canvas.typing() { spoken.followText(typing) }
     }
@@ -529,6 +537,12 @@ extension NSEvent {
     var held: EditorHeld {
         let flags = modifierFlags
         return EditorHeld(shift: flags.contains(.shift), primary: flags.contains(.command), alt: flags.contains(.option))
+    }
+
+    /// The place of the key in the row above the letters, the same on every keyboard.
+    var digitKey: UInt8? {
+        let places: [UInt16] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25]
+        return places.firstIndex(of: keyCode).map(UInt8.init)
     }
 
     var editorKey: EditorKey? {

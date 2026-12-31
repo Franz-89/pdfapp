@@ -244,9 +244,10 @@ impl Canvas {
         picture.map(|picture| Arc::new(Picture::Piece(picture)))
     }
 
-    /// What was added to a page, to paint it over its small picture: in points of the page.
-    pub fn marks_on(&self, page: u32) -> Vec<EditorMark> {
-        let marks = self.read(|editor| editor.marks_on(PageKey(page)));
+    /// What was added to a page, to paint it over its small picture: in points of the page, each of which
+    /// is so many pixels there.
+    pub fn marks_on(&self, page: u32, pixels_in_a_point: f64) -> Vec<EditorMark> {
+        let marks = self.read(|editor| editor.marks_on_at(PageKey(page), pixels_in_a_point));
         let marks = marks.unwrap_or_default();
         let told = marks.iter().map(Into::into).collect();
         self.told.with(|before| {
@@ -390,6 +391,15 @@ impl Canvas {
         };
         let answer = self.edit(|editor| editor.key(key, held.into()));
         answer.unwrap_or(ed::Answer::Ignored).into()
+    }
+
+    /// The same for a key of the row of the digits, with the digit of its place.
+    pub fn key_at(&self, typed: String, digit: u8, held: EditorHeld) -> EditorAnswer {
+        let answer = typed
+            .chars()
+            .next()
+            .and_then(|character| self.edit(|editor| editor.key_at(character, digit, held.into())));
+        answer.map_or(EditorAnswer::Ignored, Into::into)
     }
 
     pub fn can(&self, command: EditorCommand) -> bool {

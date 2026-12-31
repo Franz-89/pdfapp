@@ -129,6 +129,53 @@ final class EditorInkTests: EditorTestCase {
         controller.signing?.close()
     }
 
+    /// The paper is painted where a line grows: beside the same one painted all at once.
+    func testThePaperIsPaintedInParts() throws {
+        try open(try contract())
+        choose(.signature)
+        let pad = try sheet().pad
+        // The words on the empty paper are a view of their own.
+        pad.subviews.forEach { $0.removeFromSuperview() }
+        func shown(_ paint: (CGContext) -> Void) -> Painted {
+            let picture = Painted(width: Int(pad.bounds.width) * 2, height: Int(pad.bounds.height) * 2)
+            picture.context.translateBy(x: 0, y: pad.bounds.height * 2)
+            picture.context.scaleBy(x: 2, y: -2)
+            paint(picture.context)
+            return picture
+        }
+        func compare(_ step: String) throws {
+            pad.displayIfNeeded()
+            let parts = shown { pad.layer!.render(in: $0) }
+            let whole = shown { context in
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+                pad.draw(pad.bounds)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let places = CGRect(x: 40, y: 20, width: 880, height: 300)
+            let (one, other) = (parts.ink(in: places), whole.ink(in: places))
+            for (one, other) in zip(one.amount, other.amount) { XCTAssertEqual(one, other, accuracy: max(1, other * 0.001), step) }
+            XCTAssertLessThan(hypot(one.middle.x - other.middle.x, one.middle.y - other.middle.y), 0.01, step)
+        }
+        let points = (0...700).map { step in
+            CGPoint(x: 240 + 170 * sin(Double(step) * 0.031), y: 90 + 55 * sin(Double(step) * 0.047))
+        }
+        pad.signing.press(at: EditorPoint(points[0]))
+        for (step, point) in points.enumerated().dropFirst() {
+            pad.signing.moved(at: EditorPoint(point))
+            pad.changed()
+            pad.displayIfNeeded()
+            if step % 140 == 0 { try compare("\(step) points") }
+        }
+        pad.signing.release()
+        pad.changed()
+        try compare("let go")
+        pad.undoLine()
+        XCTAssertTrue(pad.signing.isEmpty())
+        try compare("undone")
+        controller.signing?.close()
+    }
+
     func testEveryWordOfTheSheetCanBeRead() throws {
         for language in [Language.english, .italian] {
             let before = Texts.language
