@@ -588,3 +588,43 @@ fn a_truncated_png_with_transparency_is_refused() {
     let (_bench, ran) = convert(&[("a.png", png[..png.len() / 2].to_vec())], as_image());
     assert_eq!(ran.unwrap_err().code, ErrorCode::DamagedImage);
 }
+
+/// An app that writes a PNG while a person waits does not compress it, and the document would stay as
+/// large for ever.
+#[test]
+fn a_png_written_in_a_hurry_is_compressed_again_without_loss() {
+    // Of more than a dozen blocks of a megabyte, and of less than one.
+    for (width, height) in [(4000, 2500), (300, 200)] {
+        let mut png = Png::new(width, height, png::ColorType::Rgb, 8);
+        png.data = (0..width * height * 3)
+            .map(|i| (i / 3 % width / 9 + i / 3 / width / 7 + i % 7 % 5) as u8)
+            .collect();
+        let hurried = png.written(png::Compression::NoCompression);
+        let (_bench, ran) = one("a.png", hurried.clone());
+        check(ran.only(), None);
+        let pdf = open(ran.only(), None);
+        let stored = image(&pdf, 0);
+        assert!(raw(&stored).len() * 2 < hurried.len(), "{width}");
+        let samples = stored.get_data(StreamDecodeLevel::Specialized).unwrap();
+        assert!(samples.as_ref() == png.data, "{width}");
+    }
+}
+
+#[test]
+fn a_png_goes_in_as_it_is_when_it_cannot_be_smaller() {
+    let mut seed = 1_u32;
+    let mut png = Png::new(3000, 1700, png::ColorType::Rgb, 8);
+    png.data = (0..3000 * 1700 * 3)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 24) as u8
+        })
+        .collect();
+    let bytes = png.build();
+    let (_bench, ran) = one("a.png", bytes.clone());
+    let stored = raw(&image(&open(ran.only(), None), 0));
+    assert!(stored.len() < bytes.len());
+    // It is in the file, in one piece or more.
+    let start = &stored[..4000];
+    assert!(bytes.windows(start.len()).any(|part| part == start));
+}
