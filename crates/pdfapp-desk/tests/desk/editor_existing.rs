@@ -146,7 +146,11 @@ fn a_click_selects_what_was_already_there() {
     bench.said();
     bench.click(350.0, 230.0);
     assert_eq!(bench.outlines(), 1);
-    assert!(bench.editor().selected().is_empty(), "it is not an object");
+    let number = bench.editor().selected()[0];
+    assert!(
+        bench.editor().object(number).is_none(),
+        "it is not an object"
+    );
     let said = bench.said();
     let name = "Image of the document, page 1";
     assert_eq!(
@@ -174,7 +178,7 @@ fn an_object_goes_before_what_was_there() {
     bench.click(350.0, 230.0);
     assert_eq!(bench.editor().selected(), [object]);
     bench.click(120.0, 107.0);
-    assert!(bench.editor().selected().is_empty());
+    assert_ne!(bench.editor().selected(), [object]);
     assert_eq!(bench.outlines(), 1);
 }
 

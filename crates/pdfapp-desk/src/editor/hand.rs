@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use pdfapp_core::{Bitmap, Query};
 use pdfapp_page::{
-    Action, Draw, ImageRef, Letters, LineChange, ObjectId, PageKey, PictureChange, Piece, PieceId,
-    PieceKind, Point, Rect, Spot, To,
+    Action, Draw, ImageRef, Letters, LineChange, PageKey, PictureChange, Piece, PieceId, PieceKind,
+    Point, Rect, Spot, To,
 };
 
-use super::acting::UNBORN;
+use super::existing::number_of;
 use super::frame::Mark;
 use super::looks::Look;
 use super::sets::{Edited, Edits};
@@ -294,7 +294,7 @@ impl Editor {
     /// The pieces that the page does not show as they are now.
     pub(super) fn add_hands(&self, page: PageKey, marks: &mut Vec<Mark>) {
         let hands = self.hands.iter().filter(|hand| hand.piece.page == page);
-        for (number, hand) in (1..).zip(hands) {
+        for hand in hands {
             // What is being written is painted with its caret.
             if self.is_seen_in_page(hand.piece) || self.is_writing_in(hand.piece) {
                 continue;
@@ -303,7 +303,7 @@ impl Editor {
                 continue;
             };
             marks.push(Mark::Object {
-                id: ObjectId(UNBORN.0 - number),
+                id: number_of(hand.piece),
                 look,
                 by,
             });

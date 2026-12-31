@@ -268,7 +268,8 @@
 //!
 //! # Without seeing the screen, and without the pointer
 //!
-//! [`Editor::objects`] is the list of what was added, with a name, a place in the window and a state, in the
+//! [`Editor::objects`] is the list of what was added, and of the lines and images of the document in the pages in
+//! sight, with a name, a place in the window and a state, in the
 //! order in which it is read. Make of each an element of the accessibility of the system, inside that of its
 //! page, whose action to focus is [`Editor::focus`]. Tell each [`Event::Say`] as an announcement, and do not
 //! write it. The text being written is a text field: [`Editor::typing`] has its text, selection, lines and
@@ -278,7 +279,8 @@
 //! is in sight, Tab goes from an object to the next, the arrows move, with ⌘ or Ctrl they resize, with Alt
 //! they turn, Enter writes in a text.
 //!
-//! After the last object Tab is [`Answer::Ignored`], and so is Shift+Tab before the first: the focus goes on
+//! After what was added Tab goes to the lines and images of the document on the page in sight, and
+//! [`Command::OtherKind`] goes from one kind to the other. After the last one Tab is [`Answer::Ignored`], and so is Shift+Tab before the first: the focus goes on
 //! to the panel, or to what is before the canvas. The object stays selected, so the panel is about it and its
 //! colours and buttons can be reached. Coming back, from either side, is of the window: the key that brings
 //! the focus to the canvas is not given to the editor, and the app selects nothing by itself. So the focus is
@@ -621,6 +623,9 @@ pub struct Editor {
     pasting: Option<Moment>,
     /// The image of the document in the place of which goes the one that the app was asked for.
     replacing: Option<(PieceId, Moment)>,
+    /// The last selected of what was added, and of what is in the document.
+    last_object: Option<ObjectId>,
+    last_piece: Option<PieceId>,
     /// A cut of a part of the text that waits for the end of what is being composed.
     cutting: Option<Cut>,
     /// The highlights that will follow the words of their page when they come.
@@ -717,6 +722,8 @@ impl Editor {
             touches: 0,
             pasting: None,
             replacing: None,
+            last_object: None,
+            last_piece: None,
             cutting: None,
             waiting_for_words: Vec::new(),
             waiting_for_pieces: None,
@@ -999,6 +1006,7 @@ impl Editor {
         self.waiting_for_pieces = None;
         self.hands.clear();
         self.figures.clear();
+        self.last_piece = None;
         self.sound_edits.clear();
         self.foreseen = Foreseen::default();
         self.small.clear();
@@ -1174,9 +1182,10 @@ impl Editor {
 
     // ------------------------------------------------------------------------------ the objects
 
-    /// The numbers of the objects selected, all on one page.
+    /// The numbers of what is selected, all on one page, as in [`Editor::objects`]: some objects, or one
+    /// line or image of the document.
     pub fn selected(&self) -> &[ObjectId] {
-        &self.state.selected
+        self.state.selected_numbers()
     }
 
     /// The object as it is now, also in the middle of a drag.
@@ -1335,6 +1344,7 @@ impl Editor {
     fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {
         let is_other = (page, &ids) != (self.state.page, &self.state.selected);
         if is_other || self.state.piece().is_some() {
+            self.remember_selected();
             self.state.select(page, ids);
             self.let_go_of_touched();
             self.selections += 1;
@@ -1343,8 +1353,16 @@ impl Editor {
         }
     }
 
+    /// Before something else is: see [`Command::OtherKind`].
+    fn remember_selected(&mut self) {
+        let object = self.state.selected.first().copied();
+        self.last_object = object.or(self.last_object);
+        self.last_piece = self.state.piece().or(self.last_piece);
+    }
+
     fn select_piece(&mut self, piece: PieceId) {
         if self.state.piece() != Some(piece) {
+            self.remember_selected();
             self.state.select_piece(piece);
             self.let_go_of_touched();
             self.selections += 1;

@@ -8,6 +8,7 @@ use pdfapp_page::{
 };
 
 use super::acting::owned;
+use super::existing::{number_of, piece_with};
 use super::keys::{Answer, Focus, Key, Meaning, Modifiers, meaning};
 use super::{Editor, Event, Fit, Merge, Tool, fonts, is_text};
 use crate::history::History;
@@ -58,6 +59,8 @@ pub enum Command {
     /// Puts what is on pages that the document no longer has on its last page: see
     /// [`Editor::lost_text`].
     BringBack,
+    /// From what was added to the lines and images of the document, and back, for who uses the keyboard.
+    OtherKind,
     /// Asks the app for an image, with [`Event::ChooseImages`], to put it in the place of the image of
     /// the document that is selected.
     ReplaceImage,
@@ -124,7 +127,8 @@ impl Editor {
             Command::Duplicate | Command::Nudge(..) | Command::Grow(..) | Command::Turn(_) => {
                 selects
             }
-            Command::Next | Command::Previous => !self.is_empty(),
+            Command::Next | Command::Previous => !self.order_of_focus().is_empty(),
+            Command::OtherKind => self.writing.is_none() && self.has_other_kind(),
             Command::EditText if selects_piece => {
                 let piece = self.state.piece();
                 piece.is_some_and(|piece| self.can_write_in(piece))
@@ -217,6 +221,7 @@ impl Editor {
                 None => self.turn(degrees),
             },
             Command::ReplaceImage => self.ask_to_replace(),
+            Command::OtherKind => self.go_to_other_kind(),
             Command::EditText => {
                 if let Some(piece) = self.state.piece() {
                     self.write_in_line(piece, None);
@@ -462,6 +467,15 @@ impl Editor {
     /// Selects one object, as a screen reader does. Returns false when it is not there.
     pub fn focus(&mut self, id: ObjectId) -> bool {
         self.finish_writing();
+        if let Some(piece) = piece_with(id) {
+            if self.piece(piece).is_none() {
+                return false;
+            }
+            self.tool = Tool::Select;
+            self.select_piece(piece);
+            self.reveal_selected();
+            return true;
+        }
         let Some(object) = self.state.find(id) else {
             return false;
         };
@@ -472,13 +486,23 @@ impl Editor {
         true
     }
 
+    /// What was added, and then what is in the document on the page of what is selected, or in sight.
+    fn order_of_focus(&self) -> Vec<ObjectId> {
+        let selected = self.state.piece().map(|piece| piece.page);
+        let page = selected.unwrap_or_else(|| self.view.current_page());
+        let pieces = self.pieces_to_reach(page).into_iter();
+        let mut order = self.reading_order();
+        order.extend(pieces.map(|piece| number_of(piece.id)));
+        order
+    }
+
     /// Returns false after the last one: the focus goes on in the window. What is selected stays so,
     /// for the panel to be about it, and is still there when the focus comes back.
     fn focus_next(&mut self, by: isize) -> bool {
         self.finish_writing();
-        let order = self.reading_order();
+        let order = self.order_of_focus();
         let place = |id: &ObjectId| order.iter().position(|other| other == id);
-        let selected = &self.state.selected;
+        let selected = self.state.selected_numbers();
         let now = if by > 0 {
             selected.iter().filter_map(place).max()
         } else {
@@ -491,7 +515,8 @@ impl Editor {
                 let page = self.view.current_page();
                 let is_after = |id: &ObjectId| {
                     let object = self.state.find(*id);
-                    object.is_some_and(|object| object.page >= page)
+                    // Those of the document come after all that was added.
+                    object.is_none_or(|object| object.page >= page)
                 };
                 order.iter().position(is_after)
             }

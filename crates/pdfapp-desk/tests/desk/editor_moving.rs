@@ -430,7 +430,7 @@ fn an_image_is_replaced_by_one_the_person_chooses() {
     assert_eq!(bench.said(), [Event::ChooseImages]);
     let new = bench.real_image("new.png");
     bench.edit(|editor| editor.add_images(vec![new], None));
-    assert!(bench.added().is_empty(), "nothing is added");
+    assert_eq!(bench.added().len(), 2, "nothing is added");
     let name = "Image of the document, page 1";
     let said = Event::Say(text("app.editor.said.replaced", &[name]));
     assert!(bench.said().contains(&said));
@@ -464,12 +464,12 @@ fn an_image_dropped_or_chosen_later_does_not_replace() {
     bench.click(500.0, 500.0);
     bench.click(350.0, 230.0);
     bench.edit(|editor| editor.add_images(vec![new.clone()], None));
-    assert_eq!(bench.added().len(), 1);
+    assert_eq!(bench.added().len(), 3);
     bench.click(350.0, 230.0);
     bench.run(Command::ReplaceImage);
     let at = bench.at(100.0, 500.0);
     bench.edit(|editor| editor.add_images(vec![new], Some(at)));
-    assert_eq!(bench.added().len(), 2);
+    assert_eq!(bench.added().len(), 4);
 }
 
 #[test]

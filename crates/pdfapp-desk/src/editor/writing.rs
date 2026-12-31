@@ -12,7 +12,8 @@ use pdfapp_page::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::acting::{Pointer, UNBORN};
+use super::acting::Pointer;
+use super::existing::number_of;
 use super::hand::Phase;
 use super::looks::Placed;
 use super::state::State;
@@ -48,9 +49,6 @@ pub(super) struct EarlyWriting {
     /// Nothing comes of it if the person has done something else since.
     since: Moment,
 }
-
-/// The number of a line of the document that is being written in: it is no object.
-const LINE: ObjectId = ObjectId(UNBORN.0 - 1000);
 
 impl Writing {
     /// What is written, as it is now: a look for each line. Those that have not changed are the same.
@@ -448,7 +446,7 @@ impl Editor {
         let room = MAX_CONTENT.saturating_sub(taken + was).min(MAX_LINE_TEXT);
         self.writing = Some(Writing {
             object: Object {
-                id: LINE,
+                id: number_of(id),
                 page: id.page,
                 placement: Placement::new(Rect::default()),
                 opacity: 1.0,
