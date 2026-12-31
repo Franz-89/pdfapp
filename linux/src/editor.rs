@@ -114,6 +114,7 @@ pub struct EditorView {
     on_leaving: RefCell<Vec<Box<dyn Fn()>>>,
     on_drop: RefCell<Vec<Box<dyn Fn()>>>,
     unanswered: pasting::Unanswered,
+    late: clipboard::Late,
 }
 
 impl EditorView {
@@ -187,12 +188,14 @@ impl EditorView {
             on_leaving: RefCell::default(),
             on_drop: RefCell::default(),
             unanswered: pasting::Unanswered::default(),
+            late: clipboard::Late::default(),
         });
         stay_where_there_is_room(&view.split);
         view.follow_the_canvas();
         pointer::follow(&view);
         keys::follow(&view);
         view.take_drops();
+        view.watch_the_clipboard();
         view.bar.follow(&view);
         view.foot.follow(&view);
         view.thumbs.follow(&view);
@@ -299,6 +302,7 @@ impl EditorView {
     fn answer(self: &Rc<Self>, answer: Answer, at: Option<Point>) -> bool {
         match answer {
             Answer::Copy | Answer::Cut => self.copy(answer == Answer::Cut),
+            Answer::Paste if self.waits_for_the_copy(at) => {}
             Answer::Paste => self.paste(at),
             Answer::Ignored | Answer::Done => {}
         }
@@ -435,6 +439,11 @@ impl EditorView {
             self.show_the_frame();
             self.look_at_the_sheet();
             events.into_iter().for_each(|event| self.tell(event));
+            let is_outdated =
+                |desk: &pdfapp_desk::Desk| desk.editor().is_some_and(Editor::is_outdated);
+            if is_new || self.session.read(is_outdated) {
+                self.give_up_the_copy();
+            }
         }
         if changes.intersects(Changes::STAGE | Changes::OPTIONS) || is_new {
             self.strip.refresh(self);
@@ -477,12 +486,15 @@ impl EditorView {
             Event::Say(words) => self
                 .canvas
                 .announce(&words, gtk::AccessibleAnnouncementPriority::Medium),
-            Event::Tell(words) => self.show_message(&words),
+            Event::Tell(words) => {
+                if words == self.session.text("app.editor.image-not-copied") {
+                    self.give_up_the_copy();
+                }
+                self.show_message(&words);
+            }
             Event::ChooseImages => self.choose_images(),
             Event::MakeSignature => self.ask_to_sign(),
-            Event::Answer(answer) => {
-                self.answer(answer, None);
-            }
+            Event::Answer(answer) => self.copy_what_was_late(answer == Answer::Cut),
         }
     }
 

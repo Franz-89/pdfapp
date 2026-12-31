@@ -396,6 +396,52 @@ class Images(Pieces):
         self.save(app)
         self.assertQuiet(app)
 
+    def slow(self):
+        """An engine that gives the image some time after the key."""
+        real = Path(BINARY).with_name("pdfapp-worker")
+        return {"PDFAPP_WORKER": str(HERE / "slow_worker.py"), "REAL_WORKER": str(real), "WORKER_DELAY": "1"}
+
+    def test_what_is_copied_meanwhile_stays(self):
+        """An image that comes late does not take the place of something newer, and is not cut."""
+        app = self.edit(extra=self.slow())
+        some = self.folder / "some.txt"
+        some.write_text("newer")
+        said = app.text("app.editor.image-not-copied")
+        with Keeper() as keeper:
+            keeper.give("text/plain;charset=utf-8", some)
+            self.take(app)
+            for key in ("ctrl+c", "ctrl+x"):
+                with self.subTest(key):
+                    app.key(key)
+                    keeper.give("text/plain;charset=utf-8", some)
+                    app.find("label", said)
+                    self.assertEqual(keeper.text(), "newer")
+                    self.assertEqual(app.chosen(), [self.image(app).name])
+                    wait("the message gone", lambda: not app.is_shown("label", said))
+        self.assertQuiet(app)
+
+    def test_pasted_right_after_the_copy(self):
+        """It waits for the image, and does not paste what was there before."""
+        app = self.edit(extra=self.slow())
+        some = self.folder / "some.txt"
+        some.write_text("older")
+        with Keeper() as keeper:
+            keeper.give("text/plain;charset=utf-8", some)
+            self.take(app)
+            app.key("ctrl+c", "ctrl+v")
+            wait("the copy", lambda: len(app.added()) == 1)
+            name = app.text("app.editor.object.on-page", app.text("app.editor.object.image"), 1)
+            self.assertEqual(app.names(), [name])
+            app.give_keyboard()
+            app.key("ctrl+z")
+            wait("no copy", lambda: not app.added())
+            self.take(app)
+            app.key("ctrl+x", "ctrl+v")
+            wait("the copy", lambda: len(app.added()) == 1)
+        words = app.text("app.editor.piece.picture")
+        self.assertFalse(any(node.name.startswith(words) for node in app.pieces()))
+        self.assertQuiet(app)
+
     def test_copied_for_other_programs(self):
         app = self.edit()
         with Keeper() as keeper:
