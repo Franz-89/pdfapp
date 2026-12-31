@@ -480,6 +480,7 @@ fn what_is_in_a_document_is_changed_and_saved() {
         "written",
         "moved",
         "deleted",
+        "copied 12 x 8 ",
         "image turned",
         "image replaced",
     ] {

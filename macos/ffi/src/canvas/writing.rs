@@ -204,4 +204,20 @@ impl Canvas {
     pub fn add_image_bytes(&self, bytes: Vec<u8>, at: Option<EditorPoint>) {
         self.edit(|editor| editor.add_image_bytes(bytes, at.map(Into::into)));
     }
+
+    /// Let go there. A single one over `drop_target` takes its place.
+    pub fn drop_images(&self, paths: Vec<String>, at: EditorPoint) {
+        let paths = paths.into_iter().map(Into::into).collect();
+        self.edit(|editor| editor.drop_images(paths, at.into()));
+    }
+
+    pub fn drop_image_bytes(&self, bytes: Vec<u8>, at: EditorPoint) {
+        self.edit(|editor| editor.drop_image_bytes(bytes, at.into()));
+    }
+
+    /// The number of the image of the document that one let go there would replace.
+    pub fn drop_target(&self, at: EditorPoint) -> Option<u64> {
+        let target = self.read(|editor| editor.drop_target(at.into()));
+        target.flatten().map(|id| id.0)
+    }
 }

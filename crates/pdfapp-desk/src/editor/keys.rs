@@ -50,7 +50,8 @@ pub enum Answer {
     Ignored,
     Done,
     /// The app has the clipboard: now it does what the documentation of the [module](super) says
-    /// under "The clipboard". For a cut that is a copy and then [`Editor::cut`](super::Editor::cut).
+    /// under "The clipboard". When it finds nothing to copy the picture may be on its way: see
+    /// [`Event::Answer`](super::Event::Answer).
     Copy,
     Cut,
     Paste,

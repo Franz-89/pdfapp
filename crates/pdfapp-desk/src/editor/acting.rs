@@ -396,10 +396,12 @@ impl Editor {
         let caret = self.typing().map(|typing| typing.head().index);
         let near = match caret.and_then(|caret| self.text_quads(caret..caret).first().copied()) {
             Some(Quad([_, _, below, _])) => Some(below),
-            None => self.state.bounds_of_chosen().map(|bounds| {
+            None => {
+                let of_piece = || Rect::around(self.selected_spot()?.quad.0);
+                let bounds = self.state.bounds_of_chosen().or_else(of_piece);
                 let to_window = self.view.to_window(self.state.page);
-                to_window.apply(bounds.center())
-            }),
+                bounds.map(|bounds| to_window.apply(bounds.center()))
+            }
         };
         let screen = self.view.screen();
         let middle = Point::new(screen.width / 2.0, screen.height / 2.0);

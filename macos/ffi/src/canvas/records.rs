@@ -303,6 +303,13 @@ impl From<ed::Modifiers> for EditorHeld {
 
 same! { EditorAnswer = ed::Answer { Ignored, Done, Copy, Cut, Paste } }
 
+same! {
+    /// What an element of a page is. The last three are of the document itself.
+    EditorObjectKind = ed::ObjectKind {
+        Text, Image, Shape, Drawing, Highlight, Signature, Line, Picture, PagePicture,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Enum)]
 pub enum EditorCursor {
     Arrow,
@@ -342,6 +349,10 @@ pub enum EditorEvent {
     },
     ChooseImages,
     MakeSignature,
+    /// To a command that had to wait: `Copy` or `Cut`.
+    Answer {
+        answer: EditorAnswer,
+    },
 }
 
 impl From<ed::Event> for EditorEvent {
@@ -351,6 +362,9 @@ impl From<ed::Event> for EditorEvent {
             ed::Event::Tell(words) => EditorEvent::Tell { words },
             ed::Event::ChooseImages => EditorEvent::ChooseImages,
             ed::Event::MakeSignature => EditorEvent::MakeSignature,
+            ed::Event::Answer(answer) => EditorEvent::Answer {
+                answer: answer.into(),
+            },
         }
     }
 }

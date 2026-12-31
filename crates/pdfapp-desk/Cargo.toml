@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 pdfapp-core.workspace = true
 pdfapp-page.workspace = true
+# To copy an image of a document.
+png.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 # To search without caring about accents.
@@ -26,7 +28,6 @@ rustix.workspace = true
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
-png.workspace = true
 
 [lints]
 workspace = true

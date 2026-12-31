@@ -147,8 +147,9 @@
 //! - One finger that taps twice on a screen, on every system: when the second tap comes ask
 //!   [`Editor::double_tap`]. If it says true it has zoomed, and that tap is over: do not pass it on. If it says
 //!   false the tap means something else, and is an [`Editor::press`] with two clicks and its release.
-//! - Files dropped on the pages: images to [`Editor::add_images`] with the point; everything else to
-//!   [`Desk::add`], which says what it does not take.
+//! - Files dropped on the pages: images to [`Editor::drop_images`] with the point; everything else to
+//!   [`Desk::add`], which says what it does not take. While one image is held over the pages ask
+//!   [`Editor::drop_target`] at each movement: what it gives will be replaced by it, and is to be marked.
 //!
 //! # The keys and the text
 //!
@@ -238,12 +239,16 @@
 //! [`Editor::run`] and [`Editor::key`] answer [`Answer::Copy`], [`Answer::Cut`] or [`Answer::Paste`]: the
 //! clipboard is of the app, which then does what follows.
 //!
-//! - Images are given as files or as bytes, dropped, pasted or chosen: [`Editor::add_images`],
-//!   [`Editor::add_image_bytes`]. They are read in the background. [`Desk::add`] does the same with files dropped
+//! - Images are given as files or as bytes. Pasted or chosen: [`Editor::add_images`],
+//!   [`Editor::add_image_bytes`]. Dropped: [`Editor::drop_images`], [`Editor::drop_image_bytes`]. They are read in the background. [`Desk::add`] does the same with files dropped
 //!   anywhere on the window. The photos of an iPhone need a [`PhotoConverter`].
 //! - Copy: [`Editor::copy_text`] while writing, otherwise [`Editor::copy`]. Put [`Clip::to_bytes`] in the clipboard
 //!   with the type [`Clip::TYPE`], and [`Clip::text`] as text; with images it reads their files, so do it away
 //!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
+//!   [`Clip::picture`] is for a program that takes only a picture.
+//! - An image of the document has to come from the engine, in some hundredths of a second. Then [`Editor::copy`]
+//!   and [`Editor::begin_cut`] give nothing, which is no fault, and [`Event::Answer`] says when to do the same
+//!   again.
 //! - Cut, in two halves, because another program can keep the clipboard busy: [`Editor::begin_cut`] gives what
 //!   to copy, with [`Cut::clip`] or [`Cut::text`], and takes nothing away; when it is in the clipboard,
 //!   [`Editor::finish_cut`] takes it away, in one step of undo. While letters are being composed with an input
@@ -373,6 +378,7 @@
 mod acting;
 mod adding;
 mod commands;
+mod copying;
 mod drawing;
 mod existing;
 mod figures;
@@ -409,6 +415,7 @@ use pdfapp_page::{
 pub use acting::{Cursor, Pointer};
 pub use adding::Cut;
 pub use commands::{Command, Order};
+pub(crate) use copying::as_image;
 pub(crate) use figures::Wish;
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
@@ -423,7 +430,7 @@ pub use signature::{SignatureSource, Signing, SigningWords};
 pub use styles::{Change, Properties, Shared};
 pub use tiles::{Picture, Tile};
 pub use view::{Fit, Screen, View};
-pub use words::ObjectView;
+pub use words::{ObjectKind, ObjectView};
 
 pub(crate) use images::{Image, write_private};
 use images::{numbered, with_only_used};
@@ -437,6 +444,7 @@ use crate::FileId;
 use crate::history::History;
 use crate::words::text;
 use acting::{Action, Early, EarlyClick};
+use copying::Copying;
 use figures::Figures;
 use hand::{Hand, LastLooks};
 use looks::Looks;
@@ -520,6 +528,9 @@ pub enum Event {
     /// There is no signature yet: show where to make one, and give it to
     /// [`Editor::sign_with`].
     MakeSignature,
+    /// The answer to a command that had to wait: do with it what you do with that of [`Editor::run`]. It is
+    /// [`Answer::Copy`] or [`Answer::Cut`].
+    Answer(Answer),
 }
 
 /// Which changes go together in one step of undo, when nothing else is done between them.
@@ -632,6 +643,8 @@ pub struct Editor {
     pasting: Option<Moment>,
     /// The image of the document in the place of which goes the one that the app was asked for.
     replacing: Option<(PieceId, Moment)>,
+    /// An image of the document that is being copied.
+    copying: Option<Copying>,
     /// The last selected of what was added, and of what is in the document.
     last_object: Option<ObjectId>,
     last_piece: Option<PieceId>,
@@ -735,6 +748,7 @@ impl Editor {
             touches: 0,
             pasting: None,
             replacing: None,
+            copying: None,
             last_object: None,
             last_piece: None,
             cutting: None,
@@ -1011,6 +1025,7 @@ impl Editor {
         // On its page, before the page is another one or is no longer there.
         self.finish();
         self.give_up_what_was_left();
+        self.forget_copy();
         self.edition += 1;
         let (screen, zoom) = (self.view.screen(), self.view.zoom());
         let page = self.view.current_page();

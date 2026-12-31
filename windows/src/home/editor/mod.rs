@@ -241,6 +241,7 @@ impl Home {
                     self.editing.asks_to_sign = false;
                     self.dialog = Some(Dialog::Sign(Signing::default(), false));
                 }
+                Told::Answer(answer) => self.answer(answer),
             }
         }
         if !changes.contains(Changes::EDITOR) {
