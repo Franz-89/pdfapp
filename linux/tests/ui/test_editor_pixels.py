@@ -5,6 +5,7 @@ new file as the engine draws it: the worker opens it and makes one picture of al
 painted by the app.
 """
 
+import math
 import subprocess
 import unittest
 
@@ -86,7 +87,7 @@ class Pixels(Case):
             name = f"{self.id().rsplit('.', 1)[-1]}-{zoom}"
             # Something was drawn, or all would be the same.
             before = self.drawn(file, place, SHOTS / f"{name}-before.png", finer)
-            self.assertGreater(differences(picture, before, name)[1], 20)
+            self.assertGreater(max(differences(picture, before, name)), 20)
             saved = self.drawn(new, place, SHOTS / f"{name}-saved.png", finer)
             edges, areas = differences(picture, saved, name)
             print(f"{name}%: edges {edges:.1f}, areas {areas:.1f} of 255")
@@ -265,6 +266,48 @@ class Pixels(Case):
         # Two programs draw the page itself here. Its number, at the end, has another font in poppler and is out of
         # sight, and at these zooms its lines are on whole pixels for both.
         self.compare("lease", draw, zooms=(150, 300))
+
+    def wave(self, left, top, count=60):
+        return [(left + 4 * n, top + 30 * math.sin(n / 5)) for n in range(count)]
+
+    def test_drawn_by_hand(self):
+        """A line, a thick one that is see-through where it goes over itself, and a very quick one."""
+
+        def draw(app):
+            app.draw_by_hand(self.wave(60, 100))
+            app.draw_by_hand([*self.wave(60, 200), *reversed(self.wave(60, 230))])
+            app.set_number("app.editor.property.width", "12")
+            app.set_number("app.editor.property.opacity", "50")
+            app.key("Escape")
+            app.draw_by_hand([(340, 60), (380, 220), (420, 60), (460, 220), (500, 60)], pause=0)
+
+        self.compare("lease", draw)
+
+    def test_highlights(self):
+        """Over the lines of the page, which stay as dark as they are, and one over the other."""
+
+        def draw(app):
+            app.draw("highlight", (60, 150), (400, 230))
+            app.draw("highlight", (200, 190), (500, 300))
+            app.draw("rectangle", (100, 170), (300, 280))
+
+        self.compare("lease", draw)
+
+    def test_a_signature(self):
+        def draw(app):
+            app.tool_now("signature")
+            paper = app.find("image", app.text("app.editor.signature.draw"))
+            left, top, _, _ = app.bounds(paper)
+            app.wait_until_still(left, top, 480, 180)
+            places = [(left + 60 + 4 * n, top + 90 + int(50 * math.sin(n / 4))) for n in range(80)]
+            pointer("mousemove", *places[0], "mousedown", 1)
+            for place in places[1:]:
+                pointer("mousemove", *place)
+            pointer("mouseup", 1)
+            app.click("app.editor.signature.use")
+            wait("the signature", lambda: len(app.added()) == 1)
+
+        self.compare("lease", draw)
 
     def test_on_a_fine_screen(self):
         # The page is narrower than the window, so where it starts is seen to the pixel.

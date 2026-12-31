@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::glib;
 use pdfapp_core::ToolId;
-use pdfapp_desk::editor::{Command, Editor, Pointer, Tool};
+use pdfapp_desk::editor::{Change, Command, Editor, Pointer, Tool};
 use pdfapp_page::{Motion, PageKey, Point};
 
 use super::EditorView;
@@ -18,6 +18,8 @@ const VARIABLE: &str = "PDFAPP_MEASURE_EDITOR";
 /// How many frames something is dragged for, and scrolled for.
 const FRAMES: usize = 240;
 const LETTERS: usize = 60;
+/// How many frames a line is drawn by hand for.
+const STROKE: usize = 600;
 /// How many things are on the page while one of them is dragged.
 const THINGS: usize = 20;
 /// Longer than anything here takes.
@@ -113,6 +115,43 @@ async fn measure(view: &Rc<EditorView>) {
         next(&painted).await;
     }
     tell("scrolling", &painted);
+
+    view.edit(|editor| editor.go_to(PageKey(0)));
+    for opacity in [1.0, 0.5] {
+        glib::timeout_future(Duration::from_secs(1)).await;
+        view.edit(|editor| editor.choose_tool(Tool::Ink));
+        view.edit(|editor| editor.change(Change::Opacity(opacity)));
+        // As somebody who writes a page without lifting the pen, with what a pen says between two frames.
+        let place = |step: usize| {
+            let turn = step as f64 / 12.0;
+            let (line, along) = (step / 1_200, (step % 1_200) as f64 / 1_200.0);
+            at(
+                60.0 + along * 450.0 + turn.sin() * 8.0,
+                90.0 + line as f64 * 40.0 + turn.cos() * 12.0,
+            )
+        };
+        let from = pointer(place(0));
+        view.edit(|editor| editor.press(from));
+        painted.borrow_mut().clear();
+        let worked = work();
+        for frame in 0..STROKE {
+            let moved: Vec<Pointer> = (1..=8)
+                .map(|step| pointer(place(frame * 8 + step)))
+                .collect();
+            view.edit(|editor| editor.moved_through(&moved));
+            next(&painted).await;
+        }
+        let worked = (work() - worked) / STROKE as f64;
+        tell(
+            &format!(
+                "drawing by hand at {:.0}%, of work {worked:.1} ms",
+                opacity * 100.0
+            ),
+            &painted,
+        );
+        let to = pointer(place(STROKE * 8));
+        view.edit(|editor| editor.release(to));
+    }
 
     for letters in [1_000, 100_000] {
         view.edit(|editor| editor.zoom_to(1.0, Point::default()));

@@ -78,6 +78,17 @@ class Editing:
         for key in held:
             pointer("keyup", key)
 
+    def draw_by_hand(self, points, page=1, size=(595, 842), pause=0.004):
+        """A line through some points of a page. Without a pause it is quicker than the frames of the window."""
+        before = len(self.added())
+        self.tool("ink")
+        self.give_keyboard()
+        places = [self.on_screen(page, *point, size) for point in points]
+        moves = [["mousemove", str(x), str(y)] + (["sleep", str(pause)] if pause else []) for x, y in places]
+        command = [*moves[0], "mousedown", "1", *sum(moves[1:], []), "mouseup", "1"]
+        subprocess.run(["xdotool", *command], check=True)
+        wait("the line", lambda: len(self.added()) == before + 1)
+
     def click_at(self, x, y, page=1, size=(595, 842), button=1, times=1):
         self.give_keyboard()
         pointer("mousemove", *self.on_screen(page, x, y, size))
