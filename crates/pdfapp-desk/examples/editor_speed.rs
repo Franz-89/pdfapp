@@ -13,9 +13,9 @@ use pdfapp_core::{
     Area, Bitmap, DocInfo, InputFile, JobEvent, JobSpec, Lang, PageLayers, PageSize, PdfError,
     Query, ToolId,
 };
-use pdfapp_desk::editor::{Command, Frame, Pointer, Screen, Tool};
+use pdfapp_desk::editor::{Command, Frame, Mark, Pointer, Screen, Tool};
 use pdfapp_desk::{Background, Desk, Preferences, RunningJob, Service};
-use pdfapp_page::{PageKey, Point};
+use pdfapp_page::{Draw, PageKey, Point};
 
 /// Pages of noise, at once.
 struct Noise;
@@ -227,6 +227,39 @@ fn main() {
         desk.edit(|editor| editor.type_text("a"));
     });
     app.desk.edit(|editor| editor.run(Command::Escape));
+    // A text as long as a chapter: its lines, and how many letters the app has to make again.
+    let sentence = "A line of text that goes on to the next one by itself when it is too long. ";
+    let chapter = (sentence.repeat(5) + "\n").repeat(265);
+    app.desk.edit(|editor| editor.paste_text(&chapter));
+    app.desk.edit(|editor| editor.select_text(500, 500));
+    let mut known = std::collections::HashSet::new();
+    let (mut most, mut letters) = (0, 0);
+    app.measure("a letter in a text of 100,000", |desk, _| {
+        desk.edit(|editor| editor.type_text("a"));
+    });
+    for i in 0..RUNS {
+        app.desk.edit(|editor| editor.type_text("a"));
+        let frame = app.desk.editor().expect("a document in the editor").frame();
+        let mut new = 0;
+        for mark in frame.pages.iter().flat_map(|page| &page.marks) {
+            if let Mark::Object { look, .. } = mark
+                && known.insert(look.id)
+            {
+                let glyphs = look.draws.iter().map(|draw| match draw {
+                    Draw::Glyphs { glyphs, .. } => glyphs.len(),
+                    _ => 0,
+                });
+                new += glyphs.sum::<usize>();
+            }
+        }
+        letters = letters.max(new * usize::from(i > 0));
+        most = most.max(frame.pages.iter().map(|page| page.marks.len()).sum());
+    }
+    println!(
+        "  at each of them at most {letters} letters are to be made again, and {most} marks painted"
+    );
+    app.desk.edit(|editor| editor.run(Command::Escape));
+    app.desk.undo();
     app.measure("the list for a screen reader", |desk, _| {
         black_box(desk.editor().map(|editor| editor.objects()));
     });

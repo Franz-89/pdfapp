@@ -76,6 +76,11 @@
 //! - [`Mark::Multiply`]: with the multiply blend mode, over what is already there.
 //! - A caret is one unit wide, in the colour of the text, and blinks as the system does.
 //!
+//! No line that is a [`Draw::Stroke`] is thinner than a pixel of the screen, because programs paint it so in the
+//! saved file: the widths in the frame are already right for its zoom and for [`Screen::pixels`]. So the look
+//! of an object with a thin line has another [`Look::id`] at another zoom. An outline that is a [`Draw::Fill`]
+//! is paler when it is thin, here and in the saved file.
+//!
 //! What is over the pages is not in the saved file, and has the accent colour of the system:
 //!
 //! | | |
@@ -105,7 +110,7 @@
 //! [`Editor::is_dragging`] says so.
 //!
 //! For the small pictures of the pages beside the canvas there is [`Desk::want_previews`] with
-//! [`Editor::file`]; paint [`Editor::marks_on`] over them.
+//! [`Editor::file`]; paint [`Editor::marks_on_at`] over them, with how many pixels a point of the page is there.
 //!
 //! # The pointer
 //!
@@ -128,6 +133,10 @@
 //! a Mac is [`Editor::smart_zoom`]. A bar that scrolls has [`View::content`] and
 //! [`View::scroll`]. While [`View::fit`] is something the pages stay in the middle across: there is no bar below.
 //! Going clearly sideways on a page wider than the window ends the fit.
+//!
+//! What is dragged or made stays on the page where it began. When the pointer goes out of the page it is as if it
+//! were at the nearest point of its edge, and [`Editor::drag_scroll_in`] does not go beyond the page. A line drawn
+//! by hand can leave the page, which cuts it. An object that is moved keeps a part on its page.
 //!
 //! - The right button, or a long press of a finger, is [`Editor::open_menu`] with the point, and the key of the
 //!   menus the same without a point: show the entries it gives. [`Editor::press`] is not called.
@@ -171,6 +180,16 @@
 //!
 //! The zoom of the keys and of the menus is around the caret, which stays in sight. That of the wheel and of the
 //! fingers is around the pointer.
+//!
+//! A text can have a hundred thousand letters, and all of it must not be done again at each of them:
+//!
+//! - A text being written is a [`Mark::Object`] for each line in the window, and a letter changes one or two of
+//!   them: make their paths once, by [`Look::id`]. [`Frame::changes_from`] says where to paint.
+//! - Do not ask for [`Typing::text`], for the places in UTF-16 or for [`Editor::objects`] after every letter. The
+//!   selection and the composition are enough to know what to tell the system, and the text is for when the
+//!   system asks for it: keep it until the next change. Tell a screen reader that the value has changed, once,
+//!   and not what it is.
+//! - The small pictures beside the canvas can wait: once a letter has not come for half a second.
 //!
 //! [`Editor::warning`] is a line to show for as long as it is there, until the text changes, near it: characters that the
 //! fonts do not have and were left out, or a text that is full.
@@ -223,6 +242,7 @@
 //! # The signature
 //!
 //! [`Event::MakeSignature`]: show a sheet of 480 by 180 units where to sign, with [`Editor::signing_words`].
+//! Paint [`Signing::looks`], and keep their paths by [`Look::id`]: at a movement only the last ones are new.
 //! [`Signing`] has the lines; [`Editor::sign_with`] takes it, or an image, and puts it on the page. The button to
 //! sign is enabled when there is a line. From then on a click with the tool puts the same one; the panel has the
 //! buttons for another and to delete the one kept, [`Command::NewSignature`] and [`Command::ForgetSignature`].
@@ -251,7 +271,12 @@
 //! on the same object, if it is still there, and only the next Tab or Shift+Tab goes to the one after or
 //! before. Escape is what deselects.
 //!
-//! [`Desk::editor_shortcuts`] is the list of all the keys, for the window of the shortcuts of the app.
+//! [`Desk::editor_shortcuts`] is the list of all the keys, for the window of the shortcuts of the app, and
+//! [`Desk::editor_shortcuts_of`] for one that has only some of the tools yet.
+//!
+//! On some keyboards, such as the French one, the row of the digits writes them only with Shift. Ctrl or ⌘ with
+//! 0, 1 or 2 works with Shift too. Without it, when the character is not a digit, give the place of the key:
+//! [`Key::Digit`].
 //!
 //! With Alt, the left and right arrows turn what is selected, as in other programs that draw. On Windows and
 //! Linux the same keys go back, but never while the focus is on the pages: with nothing selected they do
@@ -289,6 +314,7 @@
 //!
 //! [`Desk::offer_editor`]: crate::Desk::offer_editor
 //! [`Desk::editor_shortcuts`]: crate::Desk::editor_shortcuts
+//! [`Desk::editor_shortcuts_of`]: crate::Desk::editor_shortcuts_of
 //! [`Desk::choose`]: crate::Desk::choose
 //! [`Desk::editor`]: crate::Desk::editor
 //! [`Desk::edit`]: crate::Desk::edit
@@ -311,9 +337,12 @@
 //! [`PhotoConverter`]: crate::PhotoConverter
 //! [`ToolId::Edit`]: pdfapp_core::ToolId::Edit
 //! [`Draw::Glyphs`]: pdfapp_page::Draw::Glyphs
+//! [`Draw::Stroke`]: pdfapp_page::Draw::Stroke
+//! [`Draw::Fill`]: pdfapp_page::Draw::Fill
 //! [`Draw::Group`]: pdfapp_page::Draw::Group
 //! [`Draw::Image`]: pdfapp_page::Draw::Image
 //! [`Typing::to_utf16`]: pdfapp_page::Typing::to_utf16
+//! [`Typing::text`]: pdfapp_page::Typing::text
 //! [`Typing::from_utf16`]: pdfapp_page::Typing::from_utf16
 //! [`Desk::leave_question`]: crate::Desk::leave_question
 //! [`Desk::answer_leaving`]: crate::Desk::answer_leaving
@@ -343,6 +372,7 @@ mod view;
 mod words;
 mod work;
 mod writing;
+mod written;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -1125,7 +1155,7 @@ impl Editor {
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they
     /// speak of are already here.
     fn put(&mut self, name: &'static str, page: PageKey, objects: Vec<Object>) -> bool {
-        self.put_as(name, page, objects, true)
+        self.put_as(name, page, objects, true, true)
     }
 
     /// Without selecting them, for what arrives while the person is doing something else.
@@ -1135,6 +1165,7 @@ impl Editor {
         page: PageKey,
         mut objects: Vec<Object>,
         selects: bool,
+        is_brought_in: bool,
     ) -> bool {
         if objects.is_empty() || !self.has_room_for(&objects) {
             return false;
@@ -1143,7 +1174,9 @@ impl Editor {
             object.page = page;
             object.id = self.new_id();
         }
-        let objects = self.kept_on_page(page, objects);
+        if is_brought_in {
+            objects = self.kept_on_page(page, objects);
+        }
         let ids: Vec<ObjectId> = objects.iter().map(|object| object.id).collect();
         self.commit(name, Merge::Never, |state| {
             for object in objects {
