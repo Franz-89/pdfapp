@@ -344,7 +344,6 @@ fn piece(chance: &mut Chance) -> Piece {
             pixels: (chance.below(3) as u32 * 100, 50),
             whole: chance.quad(),
             is_page: chance.below(2) == 0,
-            is_shared: false,
             is_shaped: chance.below(2) == 0,
         });
     }
@@ -389,7 +388,7 @@ fn strange_pieces_and_changes_do_nothing_or_something_that_can_be_done() {
         if let Some(spot) = &spot {
             sound += 1;
             assert_eq!(piece.validate(), Ok(()));
-            assert!(is_right || matches!(&piece.kind, PieceKind::Picture(p) if p.pixels.0 == 0));
+            assert!(is_right);
             let there = object(1, Rect::default(), Content::Image(ImageRef(0)));
             let there = Object {
                 placement: spot.placement,
@@ -401,7 +400,7 @@ fn strange_pieces_and_changes_do_nothing_or_something_that_can_be_done() {
         }
         let _ = piece.accepts(&to);
         let _ = piece.bitmap_to_page(&to, Rect::new(0.0, 0.0, chance.number(), 1.0));
-        if piece.validate().is_ok() && (is_right || spot.is_some()) {
+        if piece.validate().is_ok() && is_right {
             let moved = piece.moved(Some(&to), chance.point());
             assert_eq!(moved.is_none(), spot.is_none());
             if let Some(moved) = moved {

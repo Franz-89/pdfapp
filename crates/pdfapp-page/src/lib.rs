@@ -75,7 +75,7 @@
 //!
 //! # What is already on the page
 //!
-//! The engine reads the original page once and gives its [`Piece`]s: the lines of text and the images,
+//! The engine reads the original page once and gives its [`Pieces`]: the lines of text and the images,
 //! from the back to the front, each with what can be done with it. The original never changes, so they
 //! stay the same while a person works. What changes is the list: at most one [`Change`] for each piece,
 //! which says how it is in the end.
@@ -177,7 +177,7 @@
 //!
 //! | Field | Meaning |
 //! |---|---|
-//! | `piece` | its `page`, from 1, and its `index` among the pieces of the page, from 0 |
+//! | `piece` | its `page`, from 1, and its `index`, from 0, among its lines and images in the order in which they are painted |
 //! | `was` | what was there, `{"line": …}` with the text or `{"picture": [width, height]}` with the pixels: if something else is there, nothing is written |
 //! | `to` | `"gone"`, or how it is in the end: `{"line": …}` or `{"picture": …}` |
 //!
@@ -229,7 +229,9 @@ pub use object::{
     Align, Color, Content, DrawnSignature, Highlight, ImageRef, Ink, Object, ObjectId, PageKey,
     Placement, Replaced, Shape, ShapeKind, Signature, Stroke, TextBox,
 };
-pub use pieces::{Can, Line, Picture, Piece, PieceId, PieceKind, Spot, SpotKind, WhyNot};
+pub use pieces::{
+    Action, Line, Picture, Piece, PieceId, PieceKind, Pieces, Refusal, Spot, SpotKind, WhyNot,
+};
 pub use pointer::{
     Aligned, Guide, Handle, Hit, PageHit, Selected, Turning, align, handles, hit, hit_page,
     keep_on_page, keep_quad_on_page, piece_handles, resize, resize_picture, rotate, scale_line,

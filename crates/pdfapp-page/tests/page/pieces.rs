@@ -4,15 +4,9 @@ use pdfapp_page::*;
 
 use crate::object;
 
-pub fn everything_can() -> Can {
-    Can {
-        be_deleted: true,
-        be_moved: true,
-        be_scaled: true,
-        be_rewritten: true,
-        be_colored: true,
-        be_replaced: true,
-    }
+fn refuse(piece: &mut Piece, action: Action) {
+    let why = WhyNot::SharedMask;
+    piece.refused.push(Refusal { action, why });
 }
 
 /// Of letters 12 points tall, 9 over the baseline and 3 below.
@@ -25,16 +19,13 @@ pub fn line(index: u32, start: Point, width: f64, angle: f64) -> Piece {
         kind: PieceKind::Line(Line {
             text: "Total 100".into(),
             size: 12.0,
+            is_one_size: true,
             color: Some(Color::BLACK),
-            is_uniform: true,
+            is_one_color: true,
             start,
             angle,
         }),
-        can: Can {
-            be_replaced: false,
-            ..everything_can()
-        },
-        why_not: None,
+        refused: Vec::new(),
     }
 }
 
@@ -53,15 +44,9 @@ fn picture(index: u32, quad: Quad) -> Piece {
             pixels: (400, 200),
             whole: quad,
             is_page: false,
-            is_shared: false,
             is_shaped: false,
         }),
-        can: Can {
-            be_rewritten: false,
-            be_colored: false,
-            ..everything_can()
-        },
-        why_not: None,
+        refused: Vec::new(),
     }
 }
 
@@ -332,14 +317,14 @@ fn a_piece_accepts_only_what_can_be_done_with_it() {
     for to in [&text, &moved, &larger, &red, &To::Gone] {
         assert!(piece.accepts(to));
     }
-    piece.can.be_rewritten = false;
-    piece.can.be_scaled = false;
+    refuse(&mut piece, Action::Retype);
+    refuse(&mut piece, Action::Restyle);
     let accepted = [&text, &moved, &larger, &red, &To::Gone].map(|to| piece.accepts(to));
     assert_eq!(accepted, [false, true, false, true, true]);
     assert!(!piece.accepts(&to_picture(placed((9.0, 9.0), (9.0, 9.0), 0.0))));
 
     let mut picture = picture(1, Rect::new(10.0, 10.0, 30.0, 20.0).into());
-    picture.can.be_scaled = false;
+    refuse(&mut picture, Action::Turn);
     let there = picture.placement().unwrap();
     let elsewhere = Placement {
         center: Point::new(0.0, 0.0),
@@ -350,9 +335,80 @@ fn a_piece_accepts_only_what_can_be_done_with_it() {
         angle: 9.0,
         ..there
     })));
-    picture.can.be_moved = false;
+    let larger = to_picture(Placement {
+        size: Size::new(40.0, 20.0),
+        ..there
+    });
+    assert!(picture.accepts(&larger));
+    refuse(&mut picture, Action::Resize);
+    assert!(!picture.accepts(&larger));
+    // A new image has its own proportions.
+    let square = picture.new_picture(None, ImageRef(0), (9, 9)).unwrap();
+    assert!(picture.accepts(&To::Picture(square)));
+    refuse(&mut picture, Action::Move);
     assert!(picture.accepts(&to_picture(there)));
     assert!(!picture.accepts(&to_picture(elsewhere)));
+}
+
+#[test]
+fn the_reason_depends_on_what_is_tried() {
+    let mut words = line(0, Point::new(50.0, 50.0), 60.0, 0.0);
+    words.refused = [
+        (Action::Retype, WhyNot::RightToLeft),
+        (Action::Retype, WhyNot::UnknownLetters),
+        (Action::Recolor, WhyNot::ColoredLetters),
+    ]
+    .map(|(action, why)| Refusal { action, why })
+    .into();
+    assert_eq!(words.why_not(Action::Retype), Some(WhyNot::RightToLeft));
+    assert_eq!(words.why_not(Action::Recolor), Some(WhyNot::ColoredLetters));
+    assert_eq!(words.why_not(Action::Move), None);
+    use Action::*;
+    let all = [
+        Retype, Restyle, Recolor, Move, Resize, Turn, Replace, Delete,
+    ];
+    let may = |piece: &Piece| all.map(|action| piece.may(action));
+    let expected = [false, true, false, true, false, false, false, true];
+    assert_eq!(may(&words), expected);
+    let picture = picture(1, Rect::new(10.0, 10.0, 30.0, 20.0).into());
+    let expected = [false, false, false, true, true, true, true, true];
+    assert_eq!(may(&picture), expected);
+}
+
+#[test]
+fn the_pieces_of_a_page_are_checked_when_they_are_read() {
+    let words = |index| line(index, Point::new(50.0, 50.0), 60.0, 0.0);
+    let mut pieces = Pieces {
+        pieces: vec![scan(0), words(2), words(7)],
+        is_complete: false,
+    };
+    let read = |pieces: &Pieces| {
+        let json = serde_json::to_string(pieces).unwrap();
+        serde_json::from_str::<Pieces>(&json)
+    };
+    assert_eq!(read(&pieces).unwrap(), pieces);
+    assert_eq!(pieces.find(id(2)), Some(&words(2)));
+    assert_eq!(pieces.find(id(3)), None);
+    let changes: [fn(&mut Pieces); 6] = [
+        |all| all.pieces.swap(1, 2),
+        |all| all.pieces[2].id.index = 2,
+        |all| all.pieces[2].id.page = PageKey(1),
+        |all| all.pieces[1].quad.0[3].x = 1e300,
+        |all| all.pieces[1].quad.0[3].x = f64::NAN,
+        |all| {
+            let PieceKind::Picture(picture) = &mut all.pieces[0].kind else {
+                unreachable!()
+            };
+            picture.pixels.1 = 0;
+        },
+    ];
+    let right = pieces.clone();
+    for change in changes {
+        change(&mut pieces);
+        assert!(pieces.validate().is_err());
+        assert!(read(&pieces).is_err());
+        pieces = right.clone();
+    }
 }
 
 // --- Where a piece is ----------------------------------------------------------------------------
@@ -646,8 +702,16 @@ fn a_piece_that_cannot_change_has_no_handles() {
         line(0, Point::new(100.0, 100.0), 60.0, 0.0),
         picture(0, Rect::new(100.0, 100.0, 200.0, 180.0).into()),
     ] {
-        piece.can.be_scaled = false;
-        assert_eq!(piece_handles(&piece.spot(None, None).unwrap(), 3.0), []);
+        for action in [Action::Restyle, Action::Resize] {
+            refuse(&mut piece, action);
+        }
+        let handles = |piece: &Piece| piece_handles(&piece.spot(None, None).unwrap(), 3.0);
+        // An image can still be turned.
+        let left = handles(&piece);
+        assert!(left.iter().all(|(handle, _)| *handle == Handle::Rotate));
+        assert_eq!(left.len(), usize::from(piece.picture().is_some()));
+        refuse(&mut piece, Action::Turn);
+        assert_eq!(handles(&piece), []);
     }
 }
 

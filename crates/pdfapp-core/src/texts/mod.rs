@@ -222,6 +222,8 @@ pub fn edits(lang: Lang, error: &EditsError) -> String {
                 Problem::NoInside => say("no-inside", &[field]),
                 Problem::ChangedTwice => say("changed-twice", &[field]),
                 Problem::OtherKind => say("other-kind", &[field]),
+                // Of the pieces that the engine gives, not of what a person writes.
+                Problem::NotInOrder => say("value", &[]),
                 Problem::NotOneLine => say("one-line", &[field]),
             };
             let thing = match error {

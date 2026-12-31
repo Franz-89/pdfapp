@@ -532,7 +532,10 @@ fn only_a_line_that_can_be_rewritten_is_written_in() {
     let open = |piece: &Piece| Typing::in_line(piece, letters.clone(), None, WordStop::End);
     assert!(open(&piece).is_some());
     let mut cannot = piece.clone();
-    cannot.can.be_rewritten = false;
+    cannot.refused = vec![Refusal {
+        action: Action::Retype,
+        why: WhyNot::RightToLeft,
+    }];
     assert!(open(&cannot).is_none());
     // The letters are those of another line.
     let mut other = piece.clone();

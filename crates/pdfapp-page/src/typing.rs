@@ -19,7 +19,7 @@ use crate::fonts::Fonts;
 use crate::geometry::{Point, Rect};
 use crate::letters::{Letters, Rewritten};
 use crate::object::{Color, Placement, TextBox};
-use crate::pieces::{LineBox, Piece};
+use crate::pieces::{Action, LineBox, Piece};
 use crate::text::{Caret, LayoutLine, StandIn, TextLayout, TextPosition};
 
 mod undo;
@@ -122,10 +122,10 @@ struct InLine {
     letters: Arc<Letters>,
     look: LineLook,
     around: LineBox,
-    /// As it was. The color is that of its first letter when it has several.
+    /// As it was. The color is that of its first letter when it has several, or one that cannot be said.
     size: f64,
     color: Color,
-    has_one_color: bool,
+    has_known_color: bool,
 }
 
 /// The text as it is laid out, and for a line of the original page its letters.
@@ -281,7 +281,7 @@ impl Typing {
         change: Option<&LineChange>,
         word_stop: WordStop,
     ) -> Option<Typing> {
-        let line = piece.line().filter(|_| piece.is_writable())?;
+        let line = piece.line().filter(|_| piece.may(Action::Retype))?;
         let is_of_line = line.text == letters.text() && is_one_line(&line.text);
         if !is_of_line || piece.validate().is_err() {
             return None;
@@ -305,7 +305,7 @@ impl Typing {
             look: LineLook::default(),
             size: line.size,
             color,
-            has_one_color: line.color.is_some(),
+            has_known_color: line.color.is_some(),
         });
         typing.set_line_look(LineLook {
             scale: change.scale,
@@ -408,7 +408,7 @@ impl Typing {
         if text.trim().is_empty() {
             return Some(To::Gone);
         }
-        let is_as_it_was = |&color: &Color| line.has_one_color && color == line.color;
+        let is_as_it_was = |&color: &Color| line.has_known_color && color == line.color;
         Some(To::Line(LineChange {
             text: (text != line.letters.text()).then(|| text.to_owned()),
             moved,

@@ -131,6 +131,8 @@ pub enum Surprise {
     OnTop,
     /// A transparency or a blend makes its color another one.
     OtherColor,
+    /// The same image is used elsewhere too, and stays there.
+    StaysElsewhere,
 }
 
 impl Change {
