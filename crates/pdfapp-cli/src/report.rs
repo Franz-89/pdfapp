@@ -176,6 +176,7 @@ pub fn failure(lang: Lang, error: &PdfError) -> String {
         | ErrorCode::WorkerUnavailable
         | ErrorCode::WorkerCrashed
         | ErrorCode::RendererUnavailable
+        | ErrorCode::FontsUnavailable
         | ErrorCode::WriteFailed
         | ErrorCode::FileNotReadable => format!("{word}: {message} ({})", error.detail),
         _ => format!("{word}: {message}"),

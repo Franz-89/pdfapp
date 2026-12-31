@@ -6,6 +6,7 @@ use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use harfrust::{Direction, Font, GlyphId, Script, ShapePlan};
 use serde::{Deserialize, Serialize};
 
+use crate::font_files::{FILES, FontUnavailable};
 use crate::geometry::{Path, Point, Segment};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -26,31 +27,6 @@ pub struct FontId {
     pub bold: bool,
     pub italic: bool,
 }
-
-macro_rules! font {
-    ($name:literal) => {
-        (
-            $name,
-            include_bytes!(concat!("../fonts/", $name, ".ttf")).as_slice(),
-        )
-    };
-}
-
-/// The names inside the files, and the files. In the order of [`FontId::index`].
-static FILES: [(&str, &[u8]); 12] = [
-    font!("LiberationSans-Regular"),
-    font!("LiberationSans-Bold"),
-    font!("LiberationSans-Italic"),
-    font!("LiberationSans-BoldItalic"),
-    font!("LiberationSerif-Regular"),
-    font!("LiberationSerif-Bold"),
-    font!("LiberationSerif-Italic"),
-    font!("LiberationSerif-BoldItalic"),
-    font!("LiberationMono-Regular"),
-    font!("LiberationMono-Bold"),
-    font!("LiberationMono-Italic"),
-    font!("LiberationMono-BoldItalic"),
-];
 
 impl FontId {
     pub const ALL: [FontId; 12] = {
@@ -81,18 +57,29 @@ impl FontId {
 
     /// The name a PDF gives to the font, such as `LiberationSans-Bold`.
     pub fn postscript_name(self) -> &'static str {
-        FILES[self.index()].0
+        FILES[self.index()].name
+    }
+
+    /// Whether its file is there and is the right one, which is to be known before anything is written
+    /// with it: see [`FontId::file`]. In a package that has the fonts beside the programs this reads
+    /// it, the first time.
+    pub fn check(self) -> Result<(), FontUnavailable> {
+        FILES[self.index()].bytes().map(drop)
     }
 
     /// The TrueType file, to take from it the letters that go in a PDF.
+    ///
+    /// # Panics
+    ///
+    /// When [`FontId::check`] would fail: there is no other font to write with.
     pub fn file(self) -> &'static [u8] {
-        FILES[self.index()].1
+        let bytes = FILES[self.index()].bytes();
+        bytes.unwrap_or_else(|error| panic!("{error}"))
     }
 }
 
-/// The fonts, each read when it is first used. Making one costs nothing: the files are a part of
-/// the program that the system brings into memory only where it is read. One is enough for a
-/// program, and every thread can use it.
+/// The fonts, each read when it is first used. Making one costs nothing. One is enough for a program,
+/// and every thread can use it. Where the files are beside the program, [`FontId::check`] comes first.
 pub struct Fonts {
     faces: [OnceLock<Face>; 12],
 }

@@ -324,6 +324,10 @@ are left in it. A transparent line is painted as one, so its parts are put toget
 
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
+The packages for the Mac have the fonts in a folder instead, once for all the programs and both processors: the
+disk image went from 32.3 to 25.5 MB and the command line archive from 19.1 to 16.7 MB. The app reads and checks
+them when the editor opens for the first time, in 6 ms; the worker only those it writes with. The installer for
+Windows compresses the same bytes once, so there it would gain nothing, and the Flatpak 1.5 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without
 (median of 300, on the Mac; not measured on Windows and Linux).
 

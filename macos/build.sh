@@ -50,6 +50,10 @@ done
 CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${rust_flags[*]}")"
 export CARGO_ENCODED_RUSTFLAGS CC_SHELL_ESCAPED_FLAGS=1 CFLAGS="$c_flags" CXXFLAGS="$c_flags"
 
+# The app and the worker, each for two processors, would have the same fonts four times: what people download has them
+# once, in Resources. A debug build has them inside, so that its programs and the Swift tests need nothing else.
+if [ "$profile" = release ]; then export PDFAPP_FONTS_BESIDE=1; else unset PDFAPP_FONTS_BESIDE; fi
+
 # --- Rust
 workers=()
 clis=()
@@ -83,6 +87,12 @@ lipo -create "${workers[@]}" -output "$app/Contents/MacOS/pdfapp-worker"
 # The command line. Not in MacOS: its name and that of the app can differ only in the case, which Mac disks ignore.
 lipo -create "${clis[@]}" -output "$app/Contents/Helpers/$name"
 cp "$root/vendor/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/"
+if [ "$profile" = release ]; then
+  fonts="$root/crates/pdfapp-page/fonts"
+  mkdir "$app/Contents/Resources/Fonts"
+  cp "$fonts"/*.ttf "$app/Contents/Resources/Fonts/"
+  for text in LICENSE AUTHORS; do cp "$fonts/$text" "$app/Contents/Resources/Fonts/$text.txt"; done
+fi
 sed -e "s/@NAME@/$name/g" -e "s/@VERSION@/$version/g" Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 

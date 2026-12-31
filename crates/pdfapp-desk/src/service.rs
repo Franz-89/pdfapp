@@ -9,6 +9,8 @@ use pdfapp_core::{
     JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
+use pdfapp_page::FontId;
+
 use crate::photos::{PhotoConverter, readable};
 use crate::private::{PrivateFolder, remove_abandoned};
 
@@ -81,6 +83,14 @@ pub trait Service: Send + Sync + 'static {
     /// Draws an image file by itself, with what is transparent in it: see [`Engine::picture`].
     fn picture(&self, _file: &InputFile, _max_px: u32) -> Result<Bitmap, PdfError> {
         Err(no_editor())
+    }
+
+    /// Whether the app can write on pages: see [`FontId::check`].
+    fn check_fonts(&self) -> Result<(), PdfError> {
+        FontId::ALL
+            .iter()
+            .try_for_each(|font| font.check())
+            .map_err(PdfError::from)
     }
 
     /// Starts a job. The events arrive one at a time from any thread, and

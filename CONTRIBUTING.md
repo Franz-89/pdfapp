@@ -141,6 +141,8 @@ later and Xcode.
 ```sh
 macos/build.sh debug        # first: it builds the app and makes the Swift code of the bridge
 (cd macos && PDFAPP_WORKER="$PWD/build/pdfapp.app/Contents/MacOS/pdfapp-worker" swift test)
+# After a release build, which has the fonts in a folder, the tests need its place too:
+# PDFAPP_FONTS_DIR="$PWD/build/pdfapp.app/Contents/Resources/Fonts"
 (cd macos/ffi && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd macos/ffi && cargo deny check licenses)
 ```
