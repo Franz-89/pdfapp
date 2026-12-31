@@ -369,11 +369,13 @@ final class CanvasView: NSView {
         case .ignored: return false
         case .done: break
         case .copy:
+            whenAsked = ObjectClipboard.board.changeCount
             let isCopied = workspace.edit { canvas in
                 canvas.isWriting() ? ObjectClipboard.copy(canvas.copyText()) : ObjectClipboard.copy(canvas.copy())
             }
             if !isCopied { tellNotCopied() }
         case .cut:
+            whenAsked = ObjectClipboard.board.changeCount
             // Taken away only when it is in the clipboard.
             guard let cut = workspace.edit({ $0.beginCut() }) else { break }
             guard cut.clip() != nil ? ObjectClipboard.copy(cut.clip()) : ObjectClipboard.copy(cut.text()) else {
@@ -387,6 +389,22 @@ final class CanvasView: NSView {
             if !files.isEmpty { addImages(files, at: at) }
         }
         return true
+    }
+
+    /// How the clipboard was when a copy or a cut was asked for.
+    private var whenAsked: Int?
+
+    /// The pixels of an image of the document have come from the engine, some time after the keys. If something else has
+    /// been copied since, in any program, that stays: what came is dropped, and the page keeps its image.
+    func answerLate(_ answer: EditorAnswer) {
+        guard whenAsked != ObjectClipboard.board.changeCount else {
+            self.answer(answer)
+            return
+        }
+        workspace.edit { canvas in
+            if case .cut = answer { _ = canvas.beginCut() } else { _ = canvas.copy() }
+        }
+        workspace.onEditorEvent?(.tell(words: text("app.editor.image-not-copied-meanwhile")))
     }
 
     private func tellNotCopied() { workspace.onEditorEvent?(.tell(words: text("app.editor.cannot-copy"))) }
@@ -429,6 +447,7 @@ final class CanvasView: NSView {
     private(set) lazy var spoken = SpokenPages(self)
 
     override func accessibilityChildren() -> [Any]? { spoken.pages() }
+    override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] { spoken.rotors() }
     override var accessibilityFocusedUIElement: Any? { spoken.focused() ?? self }
     override func accessibilityHitTest(_ point: NSPoint) -> Any? { spoken.element(at: point) ?? self }
 
@@ -492,16 +511,24 @@ enum ObjectClipboard {
 
     static func copy(_ clip: Clip?) -> Bool {
         guard let clip else { return true }
-        board.declareTypes([type, .string], owner: nil)
-        guard board.setString(clip.text(), forType: .string) else { return false }
+        // A picture alone is for every program that takes pictures.
+        let picture = clip.picture()
+        board.declareTypes(picture == nil ? [type, .string] : [type, .png], owner: nil)
+        if picture == nil { guard board.setString(clip.text(), forType: .string) else { return false } }
         last = (board.changeCount, clip)
         // Its images are read from the disk.
         let change = board.changeCount
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let bytes = clip.toBytes() else { return }
+            // The file of one that was added can say more than what is seen, such as where a photo was taken.
+            let made = clip.png() ?? picture?.image(isOpaque: false).flatMap {
+                NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
+            }
+            let bytes = clip.toBytes()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if board.changeCount == change { board.setData(bytes, forType: type) }
+                    guard board.changeCount == change else { return }
+                    if let made { board.setData(made, forType: .png) }
+                    if let bytes { board.setData(bytes, forType: type) }
                 }
             }
         }

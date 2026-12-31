@@ -202,6 +202,29 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         "scrollToBeginningOfDocument:": .home, "scrollToEndOfDocument:": .end,
     ]
 
+    // MARK: Looking a word up
+
+    /// The word under the pointer, or what is selected when the pointer is on it, and where its letters stand.
+    func wordToLookUp(at place: EditorPoint) -> (words: NSAttributedString, baseline: NSPoint)? {
+        guard let typing = canvas.typing(), let index = canvas.textAt(at: place).map(Int.init), typing.text.utf16.count > 0 else { return nil }
+        let whole = NSAttributedString(string: typing.text, attributes: typing.attributes(zoom: scale))
+        let chosen = typing.selection.range
+        let isOnChosen = chosen.length > 0 && canvas.textQuads(span: typing.selection).contains { $0.bounds.contains(place.cgPoint) }
+        let range = isOnChosen ? chosen : whole.doubleClick(at: min(index, whole.length - 1))
+        guard let span = EditorSpan(range), let there = canvas.textQuads(span: span).first?.bounds, there.contains(place.cgPoint) else { return nil }
+        let words = whole.attributedSubstring(from: range)
+        guard !words.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let below = (words.attribute(.font, at: 0, effectiveRange: nil) as? NSFont).map { -$0.descender } ?? 0
+        return (words, NSPoint(x: there.minX, y: there.maxY - below))
+    }
+
+    /// A strong press, or a tap with three fingers.
+    override func quickLook(with event: NSEvent) {
+        guard let found = wordToLookUp(at: place(event)) else { return super.quickLook(with: event) }
+        // The definition is in a window of the system.
+        if !Unseen.isOn { showDefinition(for: found.words, at: found.baseline) }
+    }
+
     // MARK: Services
 
     override func validRequestor(

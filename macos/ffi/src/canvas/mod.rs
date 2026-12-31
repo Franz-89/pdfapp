@@ -469,6 +469,12 @@ impl Canvas {
         objects.collect()
     }
 
+    /// The numbers of what is selected. Much cheaper than all the objects, of which a page can have thousands.
+    pub fn selected(&self) -> Vec<u64> {
+        let numbers = self.read(|editor| editor.selected().iter().map(|id| id.0).collect());
+        numbers.unwrap_or_default()
+    }
+
     pub fn focus(&self, id: u64) -> bool {
         self.edit(|editor| editor.focus(ObjectId(id)))
             .unwrap_or(false)
@@ -484,6 +490,18 @@ impl Clip {
     /// For the other programs.
     pub fn text(&self) -> String {
         self.0.text()
+    }
+
+    /// The file of an image of the document, with all its pixels, for a program that takes only a picture. `None` for
+    /// one that was added, or when it cannot be read. Slow with a large one.
+    pub fn png(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.0.png()?).ok()
+    }
+
+    /// The same for any image. A large one has fewer pixels here.
+    pub fn picture(&self) -> Option<Arc<Picture>> {
+        let picture = self.0.picture()?.clone();
+        Some(Arc::new(Picture::Tile(picture)))
     }
 
     /// For another window, or another time. Slow with images, whose files it reads. `None` when they
