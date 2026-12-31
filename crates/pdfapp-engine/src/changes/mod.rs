@@ -11,6 +11,7 @@ mod line;
 #[cfg(test)]
 mod line_tests;
 mod marks;
+mod near;
 mod out;
 mod picture;
 mod reach;
@@ -19,13 +20,15 @@ mod show;
 mod tests;
 mod uses;
 #[cfg(test)]
+mod whole_tests;
+#[cfg(test)]
 mod word_tests;
 mod write;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use pdfapp_core::{ErrorCode, PdfError};
-use pdfapp_page::{Change, Fonts, PageKey, Piece, Surprise, To, Warning};
+use pdfapp_page::{Change, EditList, Fonts, PageKey, Piece, Surprise, To, Warning};
 use qpdf::QPdf;
 
 pub use self::alone::alone;
@@ -53,6 +56,7 @@ pub fn apply(
     changes: &[Change],
     progress: &mut dyn FnMut(u32),
 ) -> Result<Applied, PdfError> {
+    check(changes)?;
     let mut by_page: BTreeMap<PageKey, Vec<(usize, &Change)>> = BTreeMap::new();
     for (index, change) in changes.iter().enumerate() {
         let of_page = by_page.entry(change.piece.page).or_default();
@@ -124,34 +128,44 @@ pub fn apply(
     })
 }
 
+/// Refuses what means nothing, as a text on more lines. The tool that saves has done it already.
+fn check(changes: &[Change]) -> Result<(), PdfError> {
+    let list = EditList::new(Vec::new()).with_changes(changes.to_vec());
+    list.validate()
+        .map_err(|error| PdfError::new(ErrorCode::InvalidOption, error.to_string()).arg("edits"))
+}
+
 /// What will not come out as a person expects of the changes of a page, from 0. Nothing is written.
 pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>, PdfError> {
+    check(changes)?;
     let content = ContentReader::new(pdf)?.page(page)?;
     let pieces = Pieces::of(&content);
     let fonts = Fonts::new();
-    let mut uses = Uses::default();
-    let mut foreseen = Vec::with_capacity(changes.len());
-    // They are looked at together, with their places among the changes.
-    let mut pictures = Vec::new();
+    // Each kind is looked at together, with the places among the changes.
+    let (mut lines, mut pictures) = (Vec::new(), Vec::new());
+    let (mut of_pictures, mut touched) = (Vec::new(), HashSet::new());
     for (index, change) in changes.iter().enumerate() {
         let (piece, original) = found(&pieces, index, change)?;
-        foreseen.push(match original {
-            Original::Line(line) => {
-                let mut all = line::foresee(&content, line, &change.to, index, &fonts)?;
-                if says_less(&change.to) && is_elsewhere(pdf, &content, line, &mut uses)? {
-                    all.push(Surprise::StaysElsewhere);
-                }
-                all
-            }
+        match original {
+            Original::Line(line) => lines.push((index, &**line, &change.to)),
             Original::Images(images) => {
-                pictures.push((index, (&images[..], piece, &change.to)));
-                Vec::new()
+                touched.extend(images.iter().copied());
+                of_pictures.push(index);
+                pictures.push((&images[..], piece, &change.to));
             }
-        });
+        }
     }
-    let (places, pictures): (Vec<usize>, Vec<picture::Changed>) = pictures.into_iter().unzip();
-    let of_pictures = picture::foresee(pdf, &content, &pictures)?;
-    for (index, surprises) in places.into_iter().zip(of_pictures) {
+    let mut foreseen = vec![Vec::new(); changes.len()];
+    let of_lines = line::foresee(&content, &lines, &touched, &fonts)?;
+    let mut uses = Uses::default();
+    for ((index, line, to), mut surprises) in lines.iter().zip(of_lines) {
+        if says_less(to) && is_elsewhere(pdf, &content, line, &mut uses)? {
+            surprises.push(Surprise::StaysElsewhere);
+        }
+        foreseen[*index] = surprises;
+    }
+    let all = picture::foresee(pdf, &content, &pictures)?;
+    for (index, surprises) in of_pictures.into_iter().zip(all) {
         foreseen[index] = surprises;
     }
     let of_each = changes.iter().zip(foreseen);

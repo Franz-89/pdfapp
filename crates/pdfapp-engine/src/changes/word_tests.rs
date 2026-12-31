@@ -214,3 +214,32 @@ fn a_text_in_a_shared_form_is_told_and_leaves_with_the_last_one() {
     let all = after(&shared(), vec![first, second]);
     assert!(!all.contains("Secret") && all.contains("Public"), "{all}");
 }
+
+/// The page has its resources from the tree, as other pages could: its form is copied, and nothing draws
+/// the old one any more.
+#[test]
+fn a_text_in_a_form_that_pages_inherit_leaves_the_file() {
+    let mut raw = RawPdf::new();
+    let form = raw.add_stream(
+        "/Subtype /Form /BBox [0 0 99 99]",
+        b"BT /F1 9 Tf 5 5 Td (Secret) Tj ET",
+    );
+    let tree = raw.reserve();
+    let mut kids = String::new();
+    for content in ["/X Do", "BT /F1 9 Tf 9 200 Td (Public) Tj ET"] {
+        let content = raw.add_stream("", content.as_bytes());
+        let page = format!("<< /Type /Page /Parent {tree} 0 R /Contents {content} 0 R >>");
+        kids += &format!("{} 0 R ", raw.add(page));
+    }
+    raw.set(
+        tree,
+        format!(
+            "<< /Type /Pages /Count 2 /Kids [{kids}] /MediaBox [0 0 400 600] /Resources \
+             << /Font << {HELVETICA} >> /XObject << /X {form} 0 R >> >> >>"
+        ),
+    );
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let pdf = QPdf::read_from_memory(raw.finish(root)).unwrap();
+    let all = after(&pdf, vec![change_of(&pdf, 0, "Secret", To::Gone)]);
+    assert!(!all.contains("Secret") && all.contains("Public"), "{all}");
+}
