@@ -37,7 +37,8 @@ pub(super) struct Hand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// It may be only a click.
+    /// It may be only a click, or a line being written in where nothing is different yet: the page is seen
+    /// as it is, and is drawn without it meanwhile.
     Pressed,
     Moving,
     /// It is changed with the keys or with a control, and may be changed again at once: until this wait
@@ -48,8 +49,9 @@ pub(super) enum Phase {
 }
 
 impl Hand {
-    fn is_held(&self) -> bool {
-        self.phase != Phase::Settling
+    /// The page is to be seen without it.
+    fn is_out(&self) -> bool {
+        matches!(self.phase, Phase::Moving | Phase::Restless(_))
     }
 }
 
@@ -182,16 +184,33 @@ impl Editor {
         self.plan_again();
     }
 
-    /// The changes with which a page is to be drawn: without what is in hand.
-    pub(super) fn edits_to_draw(&self, page: PageKey) -> Edits {
+    /// The changes with which a page is to be seen: without what is in hand, if there is something to draw
+    /// that with.
+    pub(super) fn edits_to_see(&self, page: PageKey) -> Edits {
+        let is_drawn = |hand: &Hand| self.is_drawn_alone(hand.piece) == Drawn::Yes;
+        self.edits_without(page, |hand| hand.is_out() && is_drawn(hand))
+    }
+
+    /// Those with which it will be seen as soon as what is pressed moves, and what is not there yet has come.
+    pub(super) fn edits_ahead(&self, page: PageKey) -> Option<Edits> {
+        let drawn = |hand: &Hand| self.is_drawn_alone(hand.piece);
+        let is_soon = |hand: &Hand| match hand.phase {
+            Phase::Pressed => drawn(hand) != Drawn::Never,
+            _ => hand.is_out() && drawn(hand) == Drawn::NotYet,
+        };
+        let is_out = |hand: &Hand| hand.is_out() && drawn(hand) == Drawn::Yes;
+        let mut here = self.hands.iter().filter(|hand| hand.piece.page == page);
+        here.any(is_soon)
+            .then(|| self.edits_without(page, |hand| is_out(hand) || is_soon(hand)))
+    }
+
+    fn edits_without(&self, page: PageKey, is_out: impl Fn(&Hand) -> bool) -> Edits {
         let mut edits = self.state.edits_on(page);
-        let held = self.hands.iter().filter(|hand| hand.is_held());
-        for hand in held.filter(|hand| hand.piece.page == page) {
+        let out = self.hands.iter().filter(|hand| hand.piece.page == page);
+        for hand in out.filter(|hand| is_out(hand)) {
             let piece = self.piece(hand.piece);
             // One that cannot be deleted cannot be taken away either: it stays under its look.
             let piece = piece.filter(|piece| piece.may(Action::Delete));
-            // Nor is one that would not be seen anywhere else.
-            let piece = piece.filter(|_| self.is_drawn_alone(hand.piece) != Drawn::Never);
             let gone = piece.and_then(|piece| {
                 let change = pdfapp_page::Change::new(piece, To::Gone);
                 Edited::new(piece, change, None)
@@ -205,23 +224,14 @@ impl Editor {
 
     pub(super) fn is_holding_on(&self, page: PageKey) -> bool {
         let mut hands = self.hands.iter();
-        hands.any(|hand| hand.piece.page == page && hand.is_held())
-    }
-
-    /// At the press nothing is seen to happen: the page stays as it is until the first movement. And it
-    /// stays until there is something to draw with what it would be without.
-    pub(super) fn must_stay_as_seen(&self, page: u32) -> bool {
-        let mut hands = self.hands.iter().filter(|hand| hand.piece.page.0 == page);
-        hands.any(|hand| match hand.phase {
-            Phase::Pressed => true,
-            Phase::Settling => false,
-            Phase::Moving | Phase::Restless(_) => self.is_drawn_alone(hand.piece) == Drawn::NotYet,
-        })
+        hands.any(|hand| hand.piece.page == page && hand.is_out())
     }
 
     fn is_drawn_alone(&self, piece: PieceId) -> Drawn {
         let now = self.piece(piece).and_then(|piece| self.to_now(piece));
-        if now == Some(To::Gone) || self.look_in_hand(piece).is_some() {
+        // What is being written is painted with its caret.
+        let is_written = self.is_writing_in(piece) || now == Some(To::Gone);
+        if is_written || self.look_in_hand(piece).is_some() {
             Drawn::Yes
         } else if self.figures.is_waiting(piece) {
             Drawn::NotYet
@@ -233,13 +243,13 @@ impl Editor {
     /// Those that the page shows where they are need no look any more.
     pub(super) fn put_down_what_is_seen(&mut self) {
         let mut hands = std::mem::take(&mut self.hands);
-        hands.retain(|hand| hand.is_held() || !self.is_seen_in_page(hand.piece));
+        hands.retain(|hand| hand.phase != Phase::Settling || !self.is_seen_in_page(hand.piece));
         self.hands = hands;
         self.ask_figures();
     }
 
     /// Whether the page, as it is shown now, has the piece as it is now.
-    fn is_seen_in_page(&self, id: PieceId) -> bool {
+    pub(super) fn is_seen_in_page(&self, id: PieceId) -> bool {
         let Some(piece) = self.piece(id) else {
             return true;
         };
@@ -251,11 +261,19 @@ impl Editor {
         seen == self.to_now(piece)
     }
 
+    /// The page is shown without this piece, or never will be.
+    pub(super) fn is_out_of_page(&self, id: PieceId) -> bool {
+        let page = id.page.0;
+        let edited = self.sets.edit_of(self.sets.shown(page), id);
+        edited.is_some_and(|edited| edited.now.is_none()) || self.tiles.has_failed(page)
+    }
+
     /// The pieces that the page does not show as they are now.
     pub(super) fn add_hands(&self, page: PageKey, marks: &mut Vec<Mark>) {
         let hands = self.hands.iter().filter(|hand| hand.piece.page == page);
         for (number, hand) in (1..).zip(hands) {
-            if self.is_seen_in_page(hand.piece) {
+            // What is being written is painted with its caret.
+            if self.is_seen_in_page(hand.piece) || self.is_writing_in(hand.piece) {
                 continue;
             }
             let Some((look, by)) = self.look_in_hand(hand.piece) else {
@@ -281,10 +299,13 @@ impl Editor {
             return Some((last.look.clone(), by));
         }
         let (letters, alone) = (self.figures.letters(id), self.figures.alone(id));
-        let letters = letters.filter(|letters| letters.has_outlines());
+        let has_new_text = matches!(&to, To::Line(change) if change.text.is_some());
+        let letters = letters.filter(|letters| has_new_text || letters.has_outlines());
         let draws = match (&to, letters, alone) {
             (To::Picture(change), ..) if change.image.is_some() => change.draw(),
             (To::Line(change), Some(letters), _) => letters.draw(piece, change, fonts()),
+            // A picture shows the text that it had.
+            _ if has_new_text => return None,
             (_, _, Some(alone)) => vec![Draw::Image {
                 image: alone.number,
                 to_page: piece.bitmap_to_page(&to, alone.place)?,
@@ -353,6 +374,16 @@ impl Editor {
             self.figures.put_letters(id, letters);
         }
         self.figure_has_come();
+        self.write_if_waiting(id);
+    }
+
+    pub(super) fn letters(&self, id: PieceId) -> Option<&Arc<Letters>> {
+        self.figures.letters(id)
+    }
+
+    /// The engine cannot say how this line is written.
+    pub(super) fn has_no_letters(&self, id: PieceId) -> bool {
+        self.figures.has_answered(id, Wish::Letters) && self.letters(id).is_none()
     }
 
     fn is_of(&self, id: PieceId, letters: &Letters) -> bool {

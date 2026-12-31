@@ -221,6 +221,18 @@
 //! When the window is narrow the panel goes first, below 900 units, and then the small pictures, below 700; each
 //! with a button to show it over the pages.
 //!
+//! # What was already on the page
+//!
+//! The lines of text and the images of the document can be changed too, and an app has nothing to do for it:
+//! the same presses, keys, commands, controls of the panel and marks of a frame are for them. A click on a line
+//! writes in it, and [`Editor::is_writing`] is true as for a text that was added; its letters may have to come
+//! from the engine first, a tenth of a second at most. Enter ends the writing there. For
+//! [`Command::ReplaceImage`] there is [`Event::ChooseImages`], answered as always.
+//!
+//! What is being moved or written is a [`Mark::Object`] over the page, and goes back into the page when the
+//! engine has drawn it there. Its [`Look`] can have a [`Draw::Image`] whose number is not one of the images
+//! that were added: [`Editor::picture`] knows it too.
+//!
 //! # The clipboard
 //!
 //! [`Editor::run`] and [`Editor::key`] answer [`Answer::Copy`], [`Answer::Cut`] or [`Answer::Paste`]: the
@@ -429,7 +441,7 @@ use sets::Sets;
 use state::State;
 use tiles::Tiles;
 use told::Events;
-use writing::Writing;
+use writing::{EarlyWriting, Writing};
 
 /// The fonts of the texts, for the shapes of their letters: see [`Fonts::outline`].
 pub fn fonts() -> &'static Fonts {
@@ -578,6 +590,8 @@ pub struct Editor {
     /// Since it was pressed it has been away from the edges of the window.
     has_been_inside: bool,
     writing: Option<Writing>,
+    /// A line of the document to write in as soon as its letters are known.
+    waiting_for_letters: Option<EarlyWriting>,
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
@@ -673,6 +687,7 @@ impl Editor {
             pointer: None,
             has_been_inside: false,
             writing: None,
+            waiting_for_letters: None,
             hands: Vec::new(),
             figures: Figures::default(),
             last_looks: LastLooks::default(),
@@ -777,9 +792,10 @@ impl Editor {
         self.action.is_going_on()
     }
 
-    /// Images are being read, to be added.
+    /// Something is still to be added: images are being read, or a line is not ready yet for what was typed in
+    /// it. A save waits for it.
     pub fn is_loading(&self) -> bool {
-        self.loading > 0
+        self.loading > 0 || self.has_early_text()
     }
 
     /// The document has changed on the disk since it was opened. What was added is still here, and

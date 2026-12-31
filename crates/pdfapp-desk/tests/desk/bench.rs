@@ -63,6 +63,8 @@ pub struct Says {
     /// Pieces drawn alone, and how sharp.
     pub alone: Vec<(PieceId, f64)>,
     pub letters_asked: Vec<PieceId>,
+    /// The same with those that were given up or lost.
+    pub letters_begun: usize,
     /// The engine is wrong about the letters of a line: they are these.
     pub letters_say: Option<String>,
     /// Nothing can be drawn alone.
@@ -324,6 +326,7 @@ impl Service for FakeService {
         piece: PieceId,
         query: &Query,
     ) -> Result<Option<Letters>, PdfError> {
+        self.says().letters_begun += 1;
         if query.is_cancelled() {
             return Ok(None);
         }

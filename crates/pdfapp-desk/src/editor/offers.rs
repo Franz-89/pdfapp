@@ -648,11 +648,11 @@ impl Editor {
     }
 
     fn panel_title(&self) -> String {
-        if self.is_writing() {
-            return self.text(Tool::Text.name(), &[]);
-        }
         if self.state.piece().is_some() {
             return self.name_of_selected();
+        }
+        if self.is_writing() {
+            return self.text(Tool::Text.name(), &[]);
         }
         match self.state.only() {
             Some(only) => self.kind(only),
@@ -671,6 +671,9 @@ impl Editor {
         }
         if self.is_about_signature() {
             notes.push(self.text("app.editor.signature.note", &[]));
+        }
+        if self.has_similar_letters() {
+            notes.push(self.text("app.editor.similar-letters", &[]));
         }
         if !self.state.has_selection() && !self.is_writing() {
             notes.push(self.text(&format!("{}.hint", self.tool().name()), &[]));

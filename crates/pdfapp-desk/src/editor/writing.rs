@@ -7,16 +7,18 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, FontId, MAX_CONTENT, Motion, Object, ObjectId, PageKey, Placement, Point, Quad, Rect,
-    TextBox, Typing,
+    Action, Color, Content, FontId, Line, LineChange, MAX_CONTENT, MAX_LINE_TEXT, MAX_SCALE,
+    MIN_SCALE, Motion, Object, ObjectId, PageHit, PageKey, PieceId, Placement, Point, Quad, Rect,
+    TextBox, To, Typing,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::acting::Pointer;
+use super::acting::{Pointer, UNBORN};
+use super::hand::Phase;
 use super::looks::Placed;
 use super::state::State;
 use super::written::Written;
-use super::{Editor, Merge, Tool, fonts};
+use super::{Answer, Command, Editor, Merge, Tool, fonts};
 
 pub(super) struct Writing {
     pub typing: Typing,
@@ -27,7 +29,53 @@ pub(super) struct Writing {
     /// `None` after a change, until it is looked at.
     written: RefCell<Written>,
     is_seen: Cell<bool>,
+    line: Option<InLine>,
 }
+
+/// The line of the document that is being written in.
+struct InLine {
+    piece: PieceId,
+    /// How far it has been moved, and how it was when the writing began.
+    moved: Point,
+    start: To,
+}
+
+/// To write in a line of the document as soon as its letters are known.
+pub(super) struct EarlyWriting {
+    piece: PieceId,
+    /// See `Editor::selections`: nothing comes of it if something else is selected.
+    since: u64,
+    /// What has been done to it meanwhile, in order.
+    kept: Vec<Early>,
+}
+
+/// What a person does to a line that cannot be written in yet.
+pub(super) enum Early {
+    /// With its place on the page: the window may show another part of it when the letters come.
+    Press(Pointer, Point),
+    Text(String, Option<Range<usize>>),
+    /// It does not come from an input method.
+    Ours(String),
+    Compose(String, Range<usize>, Option<Range<usize>>),
+    Confirm,
+    Go(Motion, bool),
+    DeleteTo(Motion),
+    Select(usize, usize),
+    Command(Command),
+}
+
+impl EarlyWriting {
+    fn has_text(&self) -> bool {
+        let is_text = |early: &Early| match early {
+            Early::Text(text, _) | Early::Ours(text) | Early::Compose(text, ..) => !text.is_empty(),
+            _ => false,
+        };
+        self.kept.iter().any(is_text)
+    }
+}
+
+/// The number of a line of the document that is being written in: it is no object.
+const LINE: ObjectId = ObjectId(UNBORN.0 - 1000);
 
 impl Writing {
     /// What is written, as it is now: a look for each line. Those that have not changed are the same.
@@ -47,7 +95,20 @@ impl Writing {
         self.typing.text().trim().is_empty()
     }
 
+    /// The line of the document that is being written in.
+    pub fn line(&self) -> Option<PieceId> {
+        self.line.as_ref().map(|line| line.piece)
+    }
+
+    /// What became of it until now.
+    fn line_now(&self) -> Option<To> {
+        self.typing.line_change(self.line.as_ref()?.moved)
+    }
+
     fn is_different(&self) -> bool {
+        if let Some(line) = &self.line {
+            return self.line_now().as_ref() != Some(&line.start);
+        }
         let is_same = matches!(&self.object.content, Content::Text(before) if before == self.typing.text_box());
         !is_same || self.object.opacity != self.opacity_before
     }
@@ -61,8 +122,11 @@ const LEAST_WIDTH: f64 = 40.0;
 impl Editor {
     /// A text is being written: letters go to [`Editor::type_text`], and the app takes the input
     /// methods of the system.
+    ///
+    /// For a moment there may be no [`Editor::typing`] yet: it is a line of the document, and its letters are
+    /// on their way. What is typed meanwhile is not lost.
     pub fn is_writing(&self) -> bool {
-        self.writing.is_some()
+        self.writing.is_some() || self.awaits_letters()
     }
 
     /// The text being written, its caret and its selection: what a screen reader and an input
@@ -75,7 +139,13 @@ impl Editor {
         let writing = self.writing.as_ref();
         writing.is_some_and(|writing| {
             writing.is_different() && !(writing.is_new && writing.is_empty())
-        })
+        }) || self.has_early_text()
+    }
+
+    /// Something was typed in a line whose letters are still to come.
+    pub(super) fn has_early_text(&self) -> bool {
+        let early = self.waiting_for_letters.as_ref();
+        self.awaits_letters() && early.is_some_and(EarlyWriting::has_text)
     }
 
     // ------------------------------------------------------------------------------- the keys
@@ -89,11 +159,22 @@ impl Editor {
     /// The same in the place of a part of the text, in bytes, when the system says which. An empty
     /// text deletes it.
     pub fn replace_text(&mut self, new: &str, range: Option<Range<usize>>) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::Text(new.to_owned(), range));
+        }
         if new.is_empty() && range.is_none() && !self.is_composing() {
             return;
         }
         self.touched();
         if self.writing.is_none() || self.must_finish_input_method() {
+            return;
+        }
+        let is_in_line = self.writing.as_ref().is_some_and(|one| one.line.is_some());
+        if is_in_line && range.is_none() && matches!(new, "\n" | "\r" | "\r\n") {
+            // Enter cannot divide it: it says that it is done.
+            if !self.is_composing() {
+                self.finish_writing();
+            }
             return;
         }
         self.changes_text(|editor| editor.put_text(new, range));
@@ -116,7 +197,7 @@ impl Editor {
     }
 
     fn put_text(&mut self, new: &str, range: Option<Range<usize>>) {
-        let clean = self.without_missing(new);
+        let clean = self.without_missing(new, range.clone());
         if clean.is_empty() && !new.is_empty() && range.is_none() {
             // Nothing of it can be written, but a composition is over.
             self.with_typing(|typing| typing.compose("", 0..0, None));
@@ -129,6 +210,9 @@ impl Editor {
     /// Writes something that does not come from an input method, which is still to be told to finish
     /// if it was composing.
     pub(super) fn write_ours(&mut self, text: &str) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::Ours(text.to_owned()));
+        }
         self.confirm();
         let must_finish = self.has_unfinished_input;
         self.input_method_finished();
@@ -139,6 +223,9 @@ impl Editor {
     /// The composition of an input method changed: see [`Typing::compose`]. What the fonts do not
     /// have is seen, as [`Mark::Letters`](super::Mark::Letters), until it is confirmed.
     pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::Compose(new.to_owned(), selected, range));
+        }
         if new.is_empty() && !self.is_composing() {
             // Some systems say so after every word.
             return;
@@ -156,12 +243,15 @@ impl Editor {
     /// The composition stays as it is: before pasting, before a command of a menu, when the focus is
     /// lost, and when the system asks. All the commands do it by themselves.
     pub fn confirm(&mut self) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::Confirm);
+        }
         let Some(writing) = &self.writing else { return };
         let Some(marked) = writing.typing.marked() else {
             return;
         };
-        let composed = writing.typing.text()[marked].to_owned();
-        let clean = self.without_missing(&composed);
+        let composed = writing.typing.text()[marked.clone()].to_owned();
+        let clean = self.without_missing(&composed, Some(marked));
         self.with_typing(|typing| {
             if clean != composed {
                 let _ = typing.compose(&clean, clean.len()..clean.len(), None);
@@ -189,12 +279,18 @@ impl Editor {
 
     /// Moves the caret. With `extend`, as with Shift, the selection goes with it.
     pub fn go(&mut self, motion: Motion, extend: bool) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::Go(motion, extend));
+        }
         self.confirm();
         self.with_typing(|typing| typing.go(motion, extend, fonts()));
     }
 
     /// Deletes what is selected, or up to where the motion would bring the caret.
     pub fn delete_to(&mut self, motion: Motion) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::DeleteTo(motion));
+        }
         self.confirm();
         self.changes_text(|editor| {
             editor.with_typing(|typing| typing.delete(motion, fonts()));
@@ -203,6 +299,9 @@ impl Editor {
 
     /// Selects a part of the text, in bytes, with the caret at `head`.
     pub fn select_text(&mut self, anchor: usize, head: usize) {
+        if self.awaits_letters() {
+            return self.keep_early(Early::Select(anchor, head));
+        }
         self.confirm();
         self.with_typing(|typing| typing.select(anchor, head));
     }
@@ -255,6 +354,17 @@ impl Editor {
 
     /// Returns false when the press is not on the text being written.
     pub(super) fn press_in_text(&mut self, pointer: Pointer) -> bool {
+        if self.awaits_letters() {
+            let page = self.view.page_near(pointer.at);
+            let at = self.view.to_page(page, pointer.at);
+            let found = self.piece_at(page, at);
+            let line = self.waiting_for_letters.as_ref().map(|early| early.piece);
+            let is_on_it = matches!(found, Some(PageHit::Piece(piece)) if Some(piece) == line);
+            if is_on_it {
+                self.keep_early(Early::Press(pointer, at));
+            }
+            return is_on_it;
+        }
         if !self.is_in_text(pointer.at) {
             return false;
         }
@@ -340,20 +450,265 @@ impl Editor {
             is_new,
             written: RefCell::default(),
             is_seen: Cell::new(false),
+            line: None,
         });
         self.say(self.text("app.editor.said.writing", &[]));
         self.with_typing(|_| ());
     }
 
+    // ------------------------------------------------------------- in a line of the document
+
+    pub(super) fn can_write_in(&self, piece: PieceId) -> bool {
+        let piece = self.piece(piece);
+        piece.is_some_and(|piece| piece.may(Action::Retype))
+    }
+
+    pub(super) fn is_writing_in(&self, piece: PieceId) -> bool {
+        self.writing.as_ref().and_then(Writing::line) == Some(piece)
+    }
+
+    /// Writes in a line of the document, with the caret where the pointer is or at the end. Its letters may
+    /// have to come first.
+    pub(super) fn write_in_line(&mut self, id: PieceId, pointer: Option<Pointer>) {
+        self.finish_writing();
+        self.select_piece(id);
+        self.take_in_hand(id, Phase::Pressed);
+        let press = pointer.map(|pointer| {
+            let at = self.view.to_page(id.page, pointer.at);
+            Early::Press(pointer, at)
+        });
+        self.waiting_for_letters = Some(EarlyWriting {
+            piece: id,
+            since: self.selections,
+            kept: press.into_iter().collect(),
+        });
+        self.write_if_waiting(id);
+    }
+
+    /// A line is about to be written in, and its letters are not there yet.
+    pub(super) fn awaits_letters(&self) -> bool {
+        let early = self.waiting_for_letters.as_ref();
+        early.is_some_and(|early| early.since == self.selections)
+    }
+
+    /// What is done to a line that is not there yet is done to it when it is, and never to the line as a
+    /// whole.
+    fn keep_early(&mut self, new: Early) {
+        if let Some(early) = &mut self.waiting_for_letters {
+            early.kept.push(new);
+        }
+    }
+
+    /// The same for a command. `None` when it is not about what is being written.
+    pub(super) fn keep_command(&mut self, command: Command) -> Option<Answer> {
+        if !self.awaits_letters() {
+            return None;
+        }
+        match command {
+            Command::Paste
+            | Command::NewSignature
+            | Command::ForgetSignature
+            | Command::BringBack
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::Zoom(_)
+            | Command::ActualSize
+            | Command::FitPage
+            | Command::FitWidth => return None,
+            // Nothing is selected of it.
+            Command::Cut | Command::Copy => return Some(Answer::Ignored),
+            Command::EditText => {}
+            _ => self.keep_early(Early::Command(command)),
+        }
+        Some(Answer::Done)
+    }
+
+    /// The person has gone on with something else before the line could be written in.
+    pub(super) fn stop_waiting_for_letters(&mut self) {
+        if let Some(early) = self.waiting_for_letters.take() {
+            self.let_go_of_piece(early.piece);
+            if early.has_text() {
+                self.tell(self.text("app.editor.typed-too-early", &[]));
+            }
+        }
+    }
+
+    /// The letters of a line have come, or never will.
+    pub(super) fn write_if_waiting(&mut self, id: PieceId) {
+        if !self.awaits_letters() {
+            return self.stop_waiting_for_letters();
+        }
+        let letters = self.letters(id).cloned();
+        if letters.is_none() && !self.has_no_letters(id) {
+            return;
+        }
+        let Some(early) = self.waiting_for_letters.take_if(|early| early.piece == id) else {
+            return;
+        };
+        let found = self.piece(id).and_then(|piece| {
+            let start = self.to_now(piece)?;
+            let To::Line(change) = &start else {
+                return None;
+            };
+            let stop = self.system.word_stop();
+            let typing = Typing::in_line(piece, letters?, Some(change), stop)?;
+            Some((typing, change.moved, start))
+        });
+        let Some((typing, moved, start)) = found else {
+            self.let_go_of_piece(id);
+            // An input method goes on by itself with what it was composing.
+            let composes =
+                matches!(early.kept.last(), Some(Early::Compose(text, ..)) if !text.is_empty());
+            self.has_unfinished_input |= composes;
+            return self.tell(self.text("app.editor.cannot-write-here", &[]));
+        };
+        let was = typing.letters().map_or(0, |letters| letters.text().len());
+        let taken = self.amount_without(Some(id)) + was;
+        let room = MAX_CONTENT.saturating_sub(taken).min(MAX_LINE_TEXT);
+        self.take_in_hand(id, Phase::Pressed);
+        self.writing = Some(Writing {
+            object: Object {
+                id: LINE,
+                page: id.page,
+                placement: Placement::new(Rect::default()),
+                opacity: 1.0,
+                content: Content::Text(typing.text_box().clone()),
+            },
+            typing: typing.limited_to(room),
+            opacity_before: 1.0,
+            is_new: false,
+            written: RefCell::default(),
+            is_seen: Cell::new(false),
+            line: Some(InLine {
+                piece: id,
+                moved,
+                start,
+            }),
+        });
+        self.say(self.text("app.editor.said.writing", &[]));
+        // Its box is known only now.
+        self.typing_does(|_| ());
+        if !matches!(early.kept.first(), Some(Early::Press(..))) {
+            self.reveal_caret();
+        }
+        for kept in early.kept {
+            self.do_early(kept);
+            if !self.is_writing_in(id) {
+                // It ended the writing, and what follows was not for anything else.
+                break;
+            }
+        }
+    }
+
+    fn do_early(&mut self, early: Early) {
+        match early {
+            Early::Press(pointer, at) => {
+                let page = self.writing.as_ref().map(|writing| writing.object.page);
+                let at = page.map_or(pointer.at, |page| self.view.to_window(page).apply(at));
+                self.press_text(Pointer { at, ..pointer });
+                if !matches!(self.action, super::acting::Action::InText) {
+                    // The button has been released.
+                    self.typing_does(|typing| {
+                        let head = typing.head().index;
+                        typing.select(typing.selection().start, head);
+                    });
+                }
+            }
+            Early::Text(text, range) => self.replace_text(&text, range),
+            Early::Ours(text) => self.write_ours(&text),
+            Early::Compose(text, selected, range) => self.compose(&text, selected, range),
+            Early::Confirm => self.confirm(),
+            Early::Go(motion, extend) => self.go(motion, extend),
+            Early::DeleteTo(motion) => self.delete_to(motion),
+            Early::Select(anchor, head) => self.select_text(anchor, head),
+            Early::Command(command) => {
+                self.run(command);
+            }
+        }
+    }
+
+    /// Its box and what is seen in its place follow what is written.
+    fn follow_line(&mut self) {
+        let Some(writing) = &self.writing else { return };
+        let Some(line) = &writing.line else { return };
+        let (id, moved) = (line.piece, line.moved);
+        let there = LineChange {
+            moved,
+            scale: writing.typing.line_look().unwrap_or_default().scale,
+            ..LineChange::default()
+        };
+        let width = writing.typing.layout(fonts()).width;
+        let piece = self.piece(id);
+        let spot = piece.and_then(|piece| piece.spot(Some(&To::Line(there)), Some(width)));
+        let (now, is_different) = (writing.line_now(), writing.is_different());
+        if let (Some(writing), Some(spot)) = (&mut self.writing, spot) {
+            writing.object.placement = spot.placement;
+            writing.changed();
+        }
+        if let Some(hand) = self.hand_mut(id) {
+            let is_first = is_different && hand.phase == Phase::Pressed;
+            hand.to = now;
+            if is_first {
+                hand.phase = Phase::Moving;
+                self.plan_again();
+            }
+        }
+    }
+
+    /// The end of the writing in a line.
+    fn finish_line(&mut self, writing: &Writing, line: &InLine) {
+        self.let_go_of_piece(line.piece);
+        let Some(to) = writing.line_now().filter(|_| writing.is_different()) else {
+            return;
+        };
+        let is_other = matches!(&to, To::Line(change) if change.text.is_some());
+        let width = is_other.then(|| writing.typing.layout(fonts()).width);
+        let name = match &to {
+            To::Gone => "app.editor.did.delete",
+            _ => "app.editor.did.write",
+        };
+        self.change_piece_as_wide(line.piece, name, Merge::Never, to, width);
+    }
+
+    /// The size or the color of the line being written in.
+    pub(super) fn restyle_line(&mut self, id: PieceId, change: super::Change) {
+        self.confirm();
+        let Some(piece) = self.piece(id) else { return };
+        let size = piece.line().map_or(0.0, |line| line.size);
+        let (can_scale, can_color) = (piece.may(Action::Restyle), piece.may(Action::Recolor));
+        let line = piece.line().cloned();
+        let color_of = |color| other_color(line.as_ref(), color);
+        self.with_typing(|typing| {
+            typing.restyle_line(|look| match change {
+                super::Change::TextSize(to) if can_scale && size > 0.0 => {
+                    look.scale = (to / size).clamp(MIN_SCALE, MAX_SCALE);
+                }
+                super::Change::Color(color) if can_color => look.color = color_of(color),
+                _ => {}
+            })
+        });
+    }
+
+    /// Some of the letters of the line being written in are of another font than the line has.
+    pub(super) fn has_similar_letters(&self) -> bool {
+        let writing = self.writing.as_ref();
+        writing.is_some_and(|writing| !writing.typing.substituted(fonts()).is_empty())
+    }
+
     /// What was written becomes a part of the page. A text with nothing in it goes away. Returns
     /// whether something was being written.
     pub(super) fn finish_writing(&mut self) -> bool {
+        self.stop_waiting_for_letters();
         self.confirm();
         let Some(writing) = self.writing.take() else {
             return false;
         };
         self.warning = None;
         self.changed();
+        if let Some(line) = &writing.line {
+            self.finish_line(&writing, line);
+            return true;
+        }
         let (page, id) = (writing.object.page, writing.object.id);
         let is_different = writing.is_different();
         if writing.is_empty() {
@@ -395,6 +750,7 @@ impl Editor {
         writing.object.fit_height(height);
         writing.changed();
         self.has_unfinished_input |= writing.typing.must_finish_input_method();
+        self.follow_line();
         self.changed();
         Some(answer)
     }
@@ -423,13 +779,33 @@ impl Editor {
 
     // ------------------------------------------------------------------------------ what is lacking
 
-    /// The text without the characters that the font being written with does not have, which are said.
-    pub(super) fn without_missing(&mut self, new: &str) -> String {
+    /// The text without the characters that the font being written with does not have, which are said. It goes
+    /// where the caret is, or in the place of this part.
+    fn without_missing(&mut self, new: &str, range: Option<Range<usize>>) -> String {
         let Some(writing) = &self.writing else {
             return new.to_owned();
         };
-        let font = writing.typing.text_box().font_id();
-        let Some((clean, missing)) = clean(new, font) else {
+        // A line of the document has letters that the included fonts may not have, and which of them it lends
+        // is known only with the new ones in their place.
+        let typing = &writing.typing;
+        let found = match typing.letters() {
+            Some(letters) => {
+                let range = range.or_else(|| typing.marked());
+                let range = range.unwrap_or_else(|| typing.selection());
+                let text = typing.text();
+                let start = text.floor_char_boundary(range.start);
+                let end = text.floor_char_boundary(range.end).max(start);
+                let whole = [&text[..start], new, &text[end..]].concat();
+                let found = without(new, letters.rewrite(&whole, fonts()).missing);
+                found.map(|(clean, missing)| {
+                    // An accent may be lacking only on the letter before it.
+                    let is_all = clean == new;
+                    (if is_all { String::new() } else { clean }, missing)
+                })
+            }
+            None => clean(new, writing.typing.text_box().font_id()),
+        };
+        let Some((clean, missing)) = found else {
             return new.to_owned();
         };
         let words = self.missing_text(&missing);
@@ -539,10 +915,22 @@ impl Editor {
     }
 }
 
+/// A color given to a line. `None` when it is the one that all of it had.
+pub(super) fn other_color(line: Option<&Line>, color: Color) -> Option<Color> {
+    let had = line
+        .filter(|line| line.is_one_color)
+        .and_then(|line| line.color);
+    (had != Some(color)).then_some(color)
+}
+
 /// A text without the whole characters that a font lacks, and what it lacks. `None` when it lacks
 /// nothing.
 fn clean(text: &str, font: FontId) -> Option<(String, Vec<char>)> {
-    let mut missing = fonts().missing(font, text);
+    without(text, fonts().missing(font, text))
+}
+
+/// The same without some characters.
+fn without(text: &str, mut missing: Vec<char>) -> Option<(String, Vec<char>)> {
     missing.retain(|c| !c.is_control());
     if missing.is_empty() {
         return None;

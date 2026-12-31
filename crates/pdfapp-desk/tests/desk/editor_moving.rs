@@ -110,6 +110,7 @@ fn an_image_follows_the_hand_and_the_page_takes_it_when_it_stops() {
         "{place:?}"
     );
     // From here on it is only the look that moves.
+    bench.settle();
     let asked = bench.service.says().areas.len();
     for x in 0..50 {
         bench.move_to((360.0 + f64::from(x), 300.0));

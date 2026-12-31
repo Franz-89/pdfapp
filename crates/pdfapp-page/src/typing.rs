@@ -388,6 +388,11 @@ impl Typing {
         self.line.as_ref().map(|line| &line.letters)
     }
 
+    /// How large the line of the original page is, and its color if it was given one. `None` in a text box.
+    pub fn line_look(&self) -> Option<LineLook> {
+        self.line.as_ref().map(|line| line.look)
+    }
+
     /// Which letters the line of the original page has now. `None` in a text box.
     pub fn rewritten(&self, fonts: &Fonts) -> Option<&Rewritten> {
         self.laid(fonts).rewritten.as_ref()
