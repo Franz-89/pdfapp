@@ -332,6 +332,31 @@ fn the_zoom_stops_at_the_usual_ones() {
     }
 }
 
+/// The characters of the row of the digits without Shift: é is where 2 is on a French keyboard, and + is
+/// where 1 is on a Czech one.
+#[test]
+fn the_place_of_a_key_counts_only_when_its_character_says_nothing() {
+    let mut bench = open(2);
+    let zoom = |bench: &Bench| bench.editor().view().zoom();
+    let press = |bench: &mut Bench, character, digit| {
+        bench.edit(|editor| editor.key_at(character, digit, PRIMARY))
+    };
+    bench.edit(|editor| editor.zoom_to(1.0, Point::new(10.0, 10.0)));
+    assert_eq!(press(&mut bench, '-', 6), Answer::Done);
+    assert!(zoom(&bench) < 1.0);
+    assert_eq!(press(&mut bench, '\u{e0}', 0), Answer::Done);
+    assert_eq!(zoom(&bench), 1.0);
+    assert_eq!(press(&mut bench, '+', 1), Answer::Done);
+    let larger = zoom(&bench);
+    assert!(larger > 1.0);
+    // No larger than this: it is still not a 1, which would fit the page.
+    bench.edit(|editor| editor.zoom_to(8.0, Point::new(10.0, 10.0)));
+    let largest = zoom(&bench);
+    press(&mut bench, '+', 1);
+    assert_eq!(zoom(&bench), largest);
+    assert_eq!(press(&mut bench, '\u{e9}', 7), Answer::Ignored);
+}
+
 #[test]
 fn with_nothing_selected_the_keys_and_the_wheel_scroll() {
     let mut bench = open(5);

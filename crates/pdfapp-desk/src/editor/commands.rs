@@ -215,14 +215,7 @@ impl Editor {
             // Nothing else while something is dragged.
             return Answer::Done;
         }
-        let focus = if self.writing.is_some() {
-            Focus::Text
-        } else if self.state.selected.is_empty() {
-            Focus::Pages
-        } else {
-            Focus::Objects
-        };
-        match meaning(self.system, key, held, focus) {
+        match meaning(self.system, key, held, self.has_keys()) {
             Meaning::Command(command) => return self.run(command),
             Meaning::Go(motion, extend) => self.go(motion, extend),
             Meaning::DeleteTo(motion) => self.delete_to(motion),
@@ -240,6 +233,28 @@ impl Editor {
             Meaning::Nothing => return Answer::Ignored,
         }
         Answer::Done
+    }
+
+    /// [`Editor::key`] for a character of the row of the digits, with the digit of its place: on some
+    /// keyboards the row writes digits only with Shift. The place counts only when the character has no
+    /// meaning at all, also not one that cannot be done now: + is where 1 is on a Czech keyboard, and at the
+    /// largest zoom it must not become a 1.
+    pub fn key_at(&mut self, character: char, digit: u8, held: Modifiers) -> Answer {
+        let key = Key::Character(character);
+        if meaning(self.system, key, held, self.has_keys()) == Meaning::Nothing {
+            return self.key(Key::Digit(digit), held);
+        }
+        self.key(key, held)
+    }
+
+    fn has_keys(&self) -> Focus {
+        if self.writing.is_some() {
+            Focus::Text
+        } else if self.state.selected.is_empty() {
+            Focus::Pages
+        } else {
+            Focus::Objects
+        }
     }
 
     /// Around what the person is looking at: the caret while they write, or else the middle of the
