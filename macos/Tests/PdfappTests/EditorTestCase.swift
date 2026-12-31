@@ -87,6 +87,22 @@ class EditorTestCase: DeskTestCase {
         try send(try mouse(.leftMouseUp, end, held))
     }
 
+    /// A line by hand through these points.
+    func draw(_ page: Int, _ points: [CGPoint]) throws {
+        let places = try points.map { try place(page, $0.x, $0.y) }
+        try send(try mouse(.leftMouseDown, places[0]))
+        for place in places.dropFirst() { try send(try mouse(.leftMouseDragged, place)) }
+        try send(try mouse(.leftMouseUp, places[places.count - 1]))
+    }
+
+    /// A wave, as a hand makes it.
+    static func wave(from: CGPoint, width: CGFloat, height: CGFloat, times: CGFloat = 3) -> [CGPoint] {
+        (0...60).map { step in
+            let part = CGFloat(step) / 60
+            return CGPoint(x: from.x + width * part, y: from.y + height * sin(part * times * 2 * .pi) / 2)
+        }
+    }
+
     func click(_ page: Int, _ at: CGPoint, clicks: Int = 1, _ held: NSEvent.ModifierFlags = []) throws {
         let at = try place(page, at.x, at.y)
         try send(try mouse(.leftMouseDown, at, clicks: clicks, held))
@@ -272,6 +288,32 @@ class EditorTestCase: DeskTestCase {
         let made = Painted(width: sheet.width, height: sheet.height)
         made.screen = whole.colorSpace
         made.context.draw(sheet, in: CGRect(x: 0, y: 0, width: sheet.width, height: sheet.height))
+        return made
+    }
+
+    /// A page of a file as macOS draws it, without its annotations: another program that reads what was saved.
+    func drawnByTheSystem(_ file: URL, page: UInt32, dpi: Int) throws -> Painted {
+        let page = try XCTUnwrap(CGPDFDocument(file as CFURL)?.page(at: Int(page) + 1))
+        let box = page.getBoxRect(.cropBox)
+        let isTurned = page.rotationAngle % 180 != 0
+        let points = isTurned ? CGSize(width: box.height, height: box.width) : box.size
+        let scale = CGFloat(dpi) / 72
+        let (width, height) = ((points.width * scale).rounded(), (points.height * scale).rounded())
+        let made = Painted(width: Int(width), height: Int(height))
+        let context = made.context
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: width / points.width, y: height / points.height)
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: points), rotate: 0, preserveAspectRatio: true))
+        context.interpolationQuality = .high
+        // Each letter exactly where the file says, and as thick as it is.
+        context.setAllowsFontSmoothing(false)
+        context.setAllowsFontSubpixelPositioning(true)
+        context.setShouldSubpixelPositionFonts(true)
+        context.setAllowsFontSubpixelQuantization(false)
+        context.setShouldSubpixelQuantizeFonts(false)
+        context.drawPDFPage(page)
+        context.flush()
         return made
     }
 

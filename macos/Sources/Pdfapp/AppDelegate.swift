@@ -106,6 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CommandLineSheet.show(.bundled(name: appName()), over: window)
     }
 
+    private(set) var shortcuts: ShortcutsWindow?
+
+    @objc func showShortcuts(_ sender: Any?) {
+        let window = shortcuts ?? (windows.last ?? openWindow()).workspace.desk.map { ShortcutsWindow($0.editorShortcuts()) }
+        shortcuts = window
+        window?.window?.makeKeyAndOrderFront(nil)
+    }
+
     /// The licenses of what is inside the app.
     @objc func showLicenses(_ sender: Any?) {
         // The list is selected among the folders with the texts, because it says which is which.

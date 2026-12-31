@@ -387,7 +387,7 @@ fn run(window: &Rc<Window>, name: &str) {
                 desk.editor.take_the_keyboard();
             }
         }
-        "search" => window.panel.search(),
+        "search" => window.search(),
         "start" | "save" => window.panel.start(),
         "stop" => session.run(|desk| desk.stop()),
         "back" => session.run(|desk| desk.go_back()),

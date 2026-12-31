@@ -4,9 +4,10 @@ use std::ops::Range;
 
 use crate::fonts::{FontId, Fonts};
 use crate::geometry::{Matrix, Path, Point, Rect, Segment};
-use crate::ink;
+use crate::ink::{self, HandLine};
 use crate::object::{
-    Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, TextBox,
+    Color, Content, Highlight, ImageRef, Object, Placement, Shape, ShapeKind, Signature, Stroke,
+    TextBox,
 };
 use crate::outline;
 use crate::text::{PlacedGlyph, TextLayout, is_line_end};
@@ -332,29 +333,76 @@ fn arrow(length: f64, line: f64) -> [Point; 7] {
     ]
 }
 
-fn pen(strokes: &[Vec<Point>], color: Color, width: f64, placement: &Placement) -> Vec<Draw> {
-    let to_page = placement.to_page();
+impl HandLine {
+    /// Some of its curves that are settled, by their number, opaque and with round ends: parts that meet
+    /// leave no trace of where. They are painted as they will be in the whole line.
+    pub fn draw_settled(&self, curves: Range<usize>, stroke: Stroke) -> Vec<Draw> {
+        let end = curves.end.min(self.settled_curves());
+        let first = curves.start.saturating_sub(1).min(end);
+        let points = &self.settled()[first..(end + 2).min(self.settled().len())];
+        draw_part(points, curves.start - first..end - first, stroke)
+    }
+
+    /// All from this curve to the end of the line. A line of a single point is a dot.
+    pub fn draw_rest(&self, from: usize, stroke: Stroke) -> Vec<Draw> {
+        let first = from.saturating_sub(1);
+        let mut points = self.settled()[first..].to_vec();
+        points.extend(self.rest());
+        let last = points.len().saturating_sub(1);
+        draw_part(&points, from - first..last, stroke)
+    }
+}
+
+/// The curves with these numbers between some points: each depends also on the points beside it.
+fn draw_part(points: &[Point], curves: Range<usize>, stroke: Stroke) -> Vec<Draw> {
     let mut lines = Path::default();
     let mut dots = Path::default();
-    for stroke in strokes {
-        let mut points: Vec<Point> = stroke
-            .iter()
-            .map(|&p| to_page.apply(whole(placement, p)))
-            .collect();
+    if let [dot] = points {
+        dots = around_dot(*dot, stroke.width);
+    } else if curves.start < curves.end {
+        let these = ink::curves(points).skip(curves.start);
+        lines.segments.push(Segment::Move(points[curves.start]));
+        lines.segments.extend(these.take(curves.len()));
+    }
+    pen_marks(lines, dots, stroke.color, stroke.width)
+}
+
+/// Not every program paints a line without length.
+fn around_dot(dot: Point, width: f64) -> Path {
+    Path::ellipse(Rect::new(dot.x, dot.y, dot.x, dot.y).grown(width / 2.0))
+}
+
+/// The lines drawn by hand of an object, as paths of the page.
+pub(crate) fn hand_strokes<'a>(
+    strokes: &'a [Vec<Point>],
+    placement: &'a Placement,
+) -> impl Iterator<Item = Vec<Point>> + 'a {
+    let to_page = placement.to_page();
+    strokes.iter().map(move |stroke| {
+        let on_page = stroke.iter().map(|&p| to_page.apply(whole(placement, p)));
+        let mut points: Vec<Point> = on_page.collect();
         points.dedup();
+        points
+    })
+}
+
+fn pen(strokes: &[Vec<Point>], color: Color, width: f64, placement: &Placement) -> Vec<Draw> {
+    let mut lines = Path::default();
+    let mut dots = Path::default();
+    for points in hand_strokes(strokes, placement) {
         match points[..] {
             [] => {}
-            // Not every program paints a line without length.
-            [dot] => {
-                let around = Rect::new(dot.x, dot.y, dot.x, dot.y).grown(width / 2.0);
-                dots.segments.extend(Path::ellipse(around).segments);
-            }
+            [dot] => dots.segments.extend(around_dot(dot, width).segments),
             [first, ..] => {
                 lines.segments.push(Segment::Move(first));
                 lines.segments.extend(ink::curves(&points));
             }
         }
     }
+    pen_marks(lines, dots, color, width)
+}
+
+fn pen_marks(lines: Path, dots: Path, color: Color, width: f64) -> Vec<Draw> {
     if let Some(mut painted) = outline::pen(&lines, width) {
         painted.segments.extend(dots.segments);
         return vec![Draw::Fill {

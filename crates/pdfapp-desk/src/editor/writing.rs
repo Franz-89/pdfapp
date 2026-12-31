@@ -397,14 +397,25 @@ impl Editor {
         Some(answer)
     }
 
-    fn reveal_caret(&mut self) {
-        let Some(writing) = &self.writing else { return };
+    /// The page of the text being written, and where the caret is on it.
+    fn caret_on_page(&self) -> Option<(PageKey, Rect)> {
+        let writing = self.writing.as_ref()?;
         let caret = writing.typing.caret(fonts());
         let place = Rect::new(caret.x, caret.top, caret.x, caret.bottom);
         let to_page = writing.object.placement.to_page();
         let corners = Quad::from(place).0.map(|corner| to_page.apply(corner));
-        if let Some(on_page) = Rect::around(corners) {
-            self.reveal(writing.object.page, on_page);
+        Some((writing.object.page, Rect::around(corners)?))
+    }
+
+    pub(super) fn caret_in_window(&self) -> Option<Rect> {
+        let (page, place) = self.caret_on_page()?;
+        let to_window = self.view.to_window(page);
+        Rect::around(Quad::from(place).0.map(|corner| to_window.apply(corner)))
+    }
+
+    pub(super) fn reveal_caret(&mut self) {
+        if let Some((page, place)) = self.caret_on_page() {
+            self.reveal(page, place);
         }
     }
 

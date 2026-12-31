@@ -11,6 +11,7 @@
 #                            how long the frames take scrolling over the pages of a long document
 #   ui.sh editor [WIDTH HEIGHT SCALE]
 #                            how soon a page is seen in the editor, and how long its frames take
+# PDFAPP_SCREEN is how large that screen is, such as 3840x2160.
 # PDFAPP_RENDERER is how GTK paints: cairo, without a graphics card, or gl and vulkan.
 # The app is $PDFAPP_BIN, by default the debug build of check.sh. Pictures and logs: $PDFAPP_SHOTS.
 set -euo pipefail
@@ -35,7 +36,7 @@ trap cleanup EXIT
 # Larger than any window the tests open, also at twice the size. Xvfb writes the number of the
 # display it chose when it is ready. It keeps what is told to it when an app ends.
 mkfifo "$work/display"
-Xvfb -noreset -displayfd 3 -screen 0 2560x1800x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
+Xvfb -noreset -displayfd 3 -screen 0 ${PDFAPP_SCREEN:-2560x1800}x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
 xvfb=$!
 read -r -t 20 number <"$work/display" || {
     echo "ui.sh: Xvfb did not start" >&2

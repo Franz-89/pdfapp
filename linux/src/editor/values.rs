@@ -258,18 +258,24 @@ impl Typed {
             let change = view
                 .session
                 .read(|desk| desk.editor()?.typed_number(property, &written));
-            Some(change.and_then(value_of).ok_or(()))
+            // An error would be taken as zero, and become the least: what cannot be read changes nothing.
+            Some(Ok(change.and_then(value_of).unwrap_or(field.value())))
         });
         let this = Rc::downgrade(&typed);
         field.connect_output(move |field| {
-            let typed = this.upgrade();
-            // As the editor writes it, or as it was typed until the editor has it.
-            if let Some(typed) = typed
-                && let Some((value, words)) = &*typed.shown.borrow()
-                && value.is_none_or(|value| value == field.value())
-                && field.text() != *words
-            {
-                field.set_text(words);
+            let Some(typed) = this.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            // As the editor writes it. After a step the editor has not answered yet, and GTK reads the field again:
+            // with the words of before it would go back.
+            let words = match &*typed.shown.borrow() {
+                Some((value, words)) if value.is_none_or(|value| value == field.value()) => {
+                    words.clone()
+                }
+                _ => field.value().to_string(),
+            };
+            if field.text() != words {
+                field.set_text(&words);
             }
             glib::Propagation::Stop
         });

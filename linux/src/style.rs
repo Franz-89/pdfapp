@@ -89,6 +89,10 @@ paper > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
 canvas {{ background: var(--sidebar-bg-color); }}
 /* It would tint the first line of what is seen of a page. */
 .editor-pages undershoot {{ background: none; box-shadow: none; }}
+/* Behind the pages of the editor only its ends would be seen: there it is around the pages. */
+.desk.open.editing {{ background: none; box-shadow: none; }}
+.desk.open .drop-frame {{ background: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-color); }}
 .editor-bar {{ padding: 6px 12px; border-bottom: 1px solid var(--border-color); }}
 .editor-bar menubutton.chosen > button {{ background: color-mix(in srgb, currentColor 10%, transparent); }}
 .editor-foot {{ padding: 3px 6px; }}

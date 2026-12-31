@@ -2,15 +2,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::accessible::Property;
 use gtk::glib;
-use pdfapp_core::APP_NAME;
+use pdfapp_core::{APP_NAME, texts};
 use pdfapp_desk::{Changes, Desk, DeskEvent, LeaveAnswer, Stage};
 use pdfapp_linux::style;
 
 use crate::desk::DeskView;
+use crate::files::ask_folder;
 use crate::panel::Panel;
 use crate::password::PasswordDialog;
 use crate::session::{Session, Views};
@@ -25,8 +27,11 @@ const MINIMUM_SIZE: (i32, i32) = (640, 540);
 const PANEL_WIDTH: f64 = 300.0;
 const PANEL_SHARE: f64 = 0.45;
 /// Narrower than this the editor has no panel beside the pages, and then no small pictures.
-const PANEL_FROM: f64 = 899.0;
-const PICTURES_FROM: f64 = 699.0;
+const PANEL_FROM: f64 = 900.0;
+const PICTURES_FROM: f64 = 700.0;
+/// How long saving can take when the app has been told to end.
+const TIME_TO_SAVE: Duration = Duration::from_secs(5);
+const PICTURES_WIDTH: f64 = crate::editor::PICTURES_WIDTH;
 
 pub struct Window {
     this: Weak<Window>,
@@ -43,14 +48,14 @@ pub struct Window {
     split: adw::OverlaySplitView,
     /// Shows the panel over the pages, where there is no room for both.
     show_panel: gtk::ToggleButton,
-    is_narrow: Cell<bool>,
+    is_arranging: Cell<bool>,
     asking: RefCell<Option<Rc<PasswordDialog>>>,
     /// The question before leaving a job in the middle.
     stopping: RefCell<Option<adw::AlertDialog>>,
     /// The question before losing what was added to a document.
     leaving: RefCell<Option<adw::AlertDialog>>,
     /// What to give back for the session to be able to end again, during a job.
-    holding: Cell<Option<u32>>,
+    holding: RefCell<Option<(Option<u32>, String)>>,
 }
 
 impl Window {
@@ -90,6 +95,12 @@ impl Window {
                     button.set_menu_model(Some(&menu.model));
                 }
                 None => button.set_menu_model(Some(&menu::main(session_.lang))),
+            }
+        });
+        let editor = Rc::downgrade(&desk.editor);
+        menu_button.connect_active_notify(move |button| {
+            if let Some(view) = editor.upgrade().filter(|_| !button.is_active()) {
+                view.after_a_menu(button);
             }
         });
         let header = adw::HeaderBar::builder().title_widget(&title).build();
@@ -145,11 +156,11 @@ impl Window {
             back,
             split: split.clone(),
             show_panel,
-            is_narrow: Cell::default(),
+            is_arranging: Cell::default(),
             asking: RefCell::default(),
             stopping: RefCell::default(),
             leaving: RefCell::default(),
-            holding: Cell::default(),
+            holding: RefCell::default(),
         });
         drag::take_in(&window.desk, &split);
         menu::open_with_the_keyboard(&window.desk, &menus.0);
@@ -157,6 +168,7 @@ impl Window {
         commands::install(&window);
         window.follow();
         window.follow_the_width();
+        window.listen_to_the_system();
         let views: Rc<dyn Views> = window.clone();
         session.tell(Rc::downgrade(&views));
         window.show_title();
@@ -183,6 +195,7 @@ impl Window {
             if let Some(window) = this.upgrade() {
                 window.show_title();
                 window.show_undo();
+                window.hold_the_session();
                 commands::refresh(&window);
             }
         });
@@ -245,42 +258,21 @@ impl Window {
 
     /// In the editor there is a third thing beside the pages and the panel: where there is no room for all,
     /// the panel goes away first and then the small pictures, each with a button to show it over the pages.
+    ///
+    /// The breakpoints of libadwaita are not used: while they change something they take all the content away
+    /// for a moment, and with it the keyboard, which then is on the first button of the window.
     fn follow_the_width(self: &Rc<Self>) {
-        fn at(width: f64) -> adw::BreakpointCondition {
-            let kind = adw::BreakpointConditionLengthType::MaxWidth;
-            adw::BreakpointCondition::new_length(kind, width, adw::LengthUnit::Px)
-        }
-        // With larger text only the panel is wider, and by so much there must be more room.
-        let with_the_panel = || at(PANEL_FROM + PANEL_WIDTH * (style::text_scale().max(1.0) - 1.0));
-        let narrow = adw::Breakpoint::new(with_the_panel());
-        let narrower = adw::Breakpoint::new(at(PICTURES_FROM));
-        if let Some(settings) = gtk::Settings::default() {
-            let narrow = narrow.downgrade();
-            settings.connect_gtk_xft_dpi_notify(move |_| {
-                if let Some(narrow) = narrow.upgrade() {
-                    narrow.set_condition(Some(&with_the_panel()));
-                }
-            });
-        }
-        for (breakpoint, are_pictures_away) in [(&narrow, false), (&narrower, true)] {
-            for is_there in [true, false] {
-                let this = Rc::downgrade(self);
-                let change = move |_: &adw::Breakpoint| {
+        let this = Rc::downgrade(self);
+        self.root.connect_realize(move |root| {
+            let this = this.clone();
+            if let Some(surface) = root.surface() {
+                surface.connect_layout(move |_, _, _| {
                     if let Some(window) = this.upgrade() {
-                        window.is_narrow.set(is_there);
-                        window.desk.editor.set_narrow(is_there && are_pictures_away);
-                        window.arrange();
+                        window.arrange_later();
                     }
-                };
-                match is_there {
-                    true => breakpoint.connect_apply(change),
-                    false => breakpoint.connect_unapply(change),
-                };
+                });
             }
-        }
-        self.root.add_breakpoint(narrow);
-        // Of those that hold, the last one counts.
-        self.root.add_breakpoint(narrower);
+        });
         let show = self
             .split
             .bind_property("show-sidebar", &self.show_panel, "active");
@@ -300,16 +292,60 @@ impl Window {
         });
     }
 
+    /// Not while the widgets are being placed.
+    fn arrange_later(&self) {
+        if self.is_arranging.replace(true) {
+            return;
+        }
+        let this = self.this.clone();
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(window) = this.upgrade() {
+                window.is_arranging.set(false);
+                window.arrange();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     /// The panel is over the pages only in the editor: elsewhere it is all there is to do.
     fn arrange(&self) {
-        let is_over = self.desk.editor.is_open() && self.is_narrow.get();
+        let is_editing = self.desk.editor.is_open();
+        let width = f64::from(self.root.width());
+        // It has no size yet.
+        let is_known = width > 0.0;
+        // Larger text makes the panel wider, and by so much there must be more room.
+        let text = style::text_scale().max(1.0);
+        let panel = (PANEL_WIDTH * text).min(width * PANEL_SHARE);
+        let is_over = is_editing && is_known && width < PANEL_FROM + PANEL_WIDTH * (text - 1.0);
+        let beside = if is_over { width } else { width - panel };
+        // The page has at least half of what is left.
+        let are_pictures_away = width < PICTURES_FROM || beside < 2.0 * PICTURES_WIDTH;
+        let keyboard = gtk::prelude::GtkWindowExt::focus(&self.root);
         self.show_panel.set_visible(is_over);
         if self.split.is_collapsed() != is_over {
             self.split.set_collapsed(is_over);
             self.split.set_show_sidebar(!is_over);
         }
-        self.add.set_visible(!self.desk.editor.is_open());
+        self.desk
+            .editor
+            .set_narrow(is_editing && is_known && are_pictures_away);
+        self.add.set_visible(!is_editing);
         self.show_the_way_back();
+        // Whatever goes away, who had the keyboard and is still there has it.
+        if let Some(keyboard) = keyboard
+            && gtk::prelude::GtkWindowExt::focus(&self.root).as_ref() != Some(&keyboard)
+            && keyboard.is_mapped()
+        {
+            keyboard.grab_focus();
+        }
+    }
+
+    /// Puts the keyboard in the search of the tools, also where the panel is away.
+    pub fn search(&self) {
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(true);
+        }
+        self.panel.search();
     }
 
     fn show_the_way_back(&self) {
@@ -346,7 +382,7 @@ impl Window {
             let Some(window) = this.upgrade() else { return };
             window.leaving.take();
             let answer = match answer {
-                "save" => LeaveAnswer::Save,
+                "save" => return window.save_and_leave(),
                 "discard" => LeaveAnswer::Discard,
                 _ => LeaveAnswer::Stay,
             };
@@ -354,6 +390,68 @@ impl Window {
         });
         dialog.present(Some(&self.root));
         self.leaving.replace(Some(dialog));
+    }
+
+    /// The same way as saving without leaving: when there is no folder for the file it is asked for first, and
+    /// without an answer nothing is left.
+    fn save_and_leave(self: &Rc<Self>) {
+        if !self.session.needs_destination() {
+            return self
+                .session
+                .run(|desk| desk.answer_leaving(LeaveAnswer::Save));
+        }
+        let window = self.clone();
+        glib::spawn_future_local(async move {
+            let answer = match ask_folder(&window.root, &window.session).await {
+                true => LeaveAnswer::Save,
+                false => LeaveAnswer::Stay,
+            };
+            window.session.run(|desk| desk.answer_leaving(answer));
+        });
+    }
+
+    /// At the end of the session the desktop asks first, because the app holds it: see
+    /// [`Self::hold_the_session`]. Who goes on all the same, or ends the app from outside, sends this
+    /// signal, and there may be nobody to answer a question any more.
+    fn listen_to_the_system(self: &Rc<Self>) {
+        const END: i32 = 15;
+        let this = Rc::downgrade(self);
+        glib_unix::unix_signal_add_local(END, move || {
+            this.upgrade().map_or(glib::ControlFlow::Break, |window| {
+                window.told_to_end();
+                glib::ControlFlow::Continue
+            })
+        });
+    }
+
+    /// What was added, also the text being written, is saved in a new file as always. Only when there is no
+    /// place for it the question is asked, and the app stays.
+    fn told_to_end(self: &Rc<Self>) {
+        self.desk.editor.confirm_typed();
+        // A question that is open may be about something else, and its answer would do that.
+        self.session
+            .run(|desk| desk.answer_leaving(LeaveAnswer::Stay));
+        // It stops a job too, and removes what it had half done.
+        self.session.run(Desk::close);
+        let can_save = self.session.read(|desk| {
+            desk.leave_question()
+                .is_some_and(|question| question.can_save)
+        });
+        if !can_save || self.session.needs_destination() {
+            return;
+        }
+        self.session
+            .run(|desk| desk.answer_leaving(LeaveAnswer::Save));
+        // The session does not wait for ever, and neither does a disk that does not answer: then the app ends
+        // as it was told to.
+        let this = Rc::downgrade(self);
+        glib::timeout_add_local_once(TIME_TO_SAVE, move || {
+            if let Some(window) = this.upgrade() {
+                eprintln!("pdfapp: told to end, and what was added could not be saved");
+                window.session.end();
+                window.root.destroy();
+            }
+        });
     }
 
     // --------------------------------------------------------------------------- the closing
@@ -395,23 +493,34 @@ impl Window {
         self.stopping.replace(Some(dialog));
     }
 
-    /// During a job the desktop asks before ending the session, and says why.
+    /// During a job, and while something that was added is in no file, the desktop asks before ending the
+    /// session, and says why.
     fn hold_the_session(&self) {
         let Some(application) = self.root.application() else {
             return;
         };
-        if let Some(cookie) = self.holding.take() {
+        let reason = self.session.read(|desk| {
+            if desk.stage() == Stage::Running {
+                return desk.tool().map(|tool| tool.name.to_owned());
+            }
+            let file = desk.file(desk.editor()?.file())?;
+            let title = "app.editor.unsaved.title";
+            desk.has_unsaved_edits()
+                .then(|| texts::format(self.session.lang, title, &[&file.name]))
+        });
+        let before = self.holding.borrow().as_ref().map(|(_, why)| why.clone());
+        if before == reason {
+            return;
+        }
+        if let Some((Some(cookie), _)) = self.holding.take() {
             application.uninhibit(cookie);
         }
-        let job = self.session.read(|desk| {
-            let tool = desk.tool().filter(|_| desk.stage() == Stage::Running);
-            tool.map(|tool| tool.name)
-        });
-        if job.is_some() {
+        if let Some(reason) = reason {
             let what = gtk::ApplicationInhibitFlags::LOGOUT;
-            let cookie = application.inhibit(Some(&self.root), what, job);
+            let cookie = application.inhibit(Some(&self.root), what, Some(&reason));
             // Zero: this desktop has no such thing.
-            self.holding.set((cookie != 0).then_some(cookie));
+            let cookie = (cookie != 0).then_some(cookie);
+            self.holding.replace(Some((cookie, reason)));
         }
     }
 

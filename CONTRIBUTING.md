@@ -172,7 +172,10 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
     again only when what is on it is different.
   - `EditorPixelTests` compares what the app paints with the saved file as the engine draws it. The tolerance is for
     the soft edges and is not to be made larger. `PDFAPP_EDITOR_PICTURES=<folder>` saves both pictures.
-  - `EditorToolbar.ready` has the tools that the app can already use.
+  - Writing is in `CanvasWriting.swift`: the input methods of the system give the letters, and the text, its caret and its
+    lines are of the editor. After every command `Workspace.onTold` looks whether an input method is to be told to finish.
+  - The paper is white in every theme: what is painted on it takes the colours of the light one.
+  - The sheet where a person signs is `SigningSheet.swift`; what they draw on it is a `Signing` of the editor.
 - Nothing that waits runs on the main thread.
 - A debug build can be brought to a state without clicking, for a screenshot. The steps are in
   `Rehearsal.swift`:

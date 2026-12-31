@@ -5,6 +5,8 @@
 
 mod frame;
 mod records;
+mod signature;
+mod writing;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,6 +17,8 @@ use pdfapp_page::{ObjectId, PageKey, Point};
 
 pub use frame::*;
 pub use records::*;
+pub use signature::*;
+pub use writing::*;
 
 use crate::desk::{Desk, Picture};
 use crate::stay::Stay;
@@ -80,11 +84,41 @@ impl Desk {
         self.0.with(|desk| desk.answer_leaving(answer.into()));
     }
 
+    /// The keys of the editor, in groups, as people write them on a Mac: also without a document.
+    pub fn editor_shortcuts(&self) -> Vec<EditorKeyGroup> {
+        let groups = self.0.with(|desk| desk.editor_shortcuts());
+        let groups = groups.into_iter().map(|group| EditorKeyGroup {
+            title: group.title,
+            rows: group
+                .rows
+                .into_iter()
+                .map(|row| EditorKeyRow {
+                    label: row.label,
+                    keys: row.keys,
+                })
+                .collect(),
+        });
+        groups.collect()
+    }
+
     /// The person was asked something, or a file is being saved, before going on with what they
     /// wanted.
     pub fn is_leaving(&self) -> bool {
         self.0.with(|desk| desk.is_leaving())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EditorKeyGroup {
+    pub title: String,
+    pub rows: Vec<EditorKeyRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EditorKeyRow {
+    pub label: String,
+    /// Each of them does it.
+    pub keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -318,6 +352,12 @@ impl Canvas {
         self.read(Editor::is_dragging).unwrap_or(false)
     }
 
+    /// Lines are being drawn by hand: every movement of the pointer counts.
+    pub fn is_drawing(&self) -> bool {
+        self.read(|editor| editor.is_dragging() && editor.tool() == ed::Tool::Ink)
+            .unwrap_or(false)
+    }
+
     pub fn is_writing(&self) -> bool {
         self.read(Editor::is_writing).unwrap_or(false)
     }
@@ -419,6 +459,21 @@ impl Clip {
     }
 }
 
+/// What is being cut: objects, or a text.
+#[derive(uniffi::Object)]
+pub struct Cut(ed::Cut);
+
+#[uniffi::export]
+impl Cut {
+    pub fn clip(&self) -> Option<Arc<Clip>> {
+        self.0.clip().map(|clip| Arc::new(Clip(clip.clone())))
+    }
+
+    pub fn text(&self) -> Option<String> {
+        self.0.text().map(str::to_owned)
+    }
+}
+
 /// The type of the bytes of a [`Clip`] in the clipboard.
 #[uniffi::export]
 pub fn clip_type() -> String {
@@ -433,8 +488,16 @@ impl Canvas {
         clip.map(|clip| Arc::new(Clip(clip)))
     }
 
-    pub fn cut(&self) {
-        self.edit(Editor::cut);
+    /// What to put in the clipboard for a cut. Nothing is taken away until `finish_cut`.
+    pub fn begin_cut(&self) -> Option<Arc<Cut>> {
+        let cut = self.edit(Editor::begin_cut).flatten();
+        cut.map(|cut| Arc::new(Cut(cut)))
+    }
+
+    /// It is in the clipboard. False when there was nothing to take away.
+    pub fn finish_cut(&self, cut: Arc<Cut>) -> bool {
+        self.edit(|editor| editor.finish_cut(&cut.0))
+            .unwrap_or(false)
     }
 
     /// `at` is where the menu was opened. `None` for the keys.

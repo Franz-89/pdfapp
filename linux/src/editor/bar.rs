@@ -179,6 +179,12 @@ impl Bar {
             .always_show_arrow(true)
             .css_classes(["flat"])
             .build();
+        let (this, opener) = (Rc::downgrade(view), button.downgrade());
+        menu.connect_closed(move |_| {
+            if let (Some(view), Some(button)) = (this.upgrade(), opener.upgrade()) {
+                view.after_a_menu(&button);
+            }
+        });
         self.tools.append(&button);
         self.groups.borrow_mut().push(Group {
             button,
@@ -204,7 +210,11 @@ impl Bar {
         for group in &*self.groups.borrow() {
             let is_chosen = group.tools.contains(&chosen);
             let shown = if is_chosen { chosen } else { group.tools[0] };
-            group.button.set_icon_name(icons::of_editor(shown));
+            // Setting the same one again makes it anew, and tells a screen reader so.
+            let icon = icons::of_editor(shown);
+            if group.button.icon_name().as_deref() != Some(icon) {
+                group.button.set_icon_name(icon);
+            }
             let label = match is_chosen {
                 true => name_of(&groups, chosen).map(|name| format!("{}: {name}", group.label)),
                 false => None,

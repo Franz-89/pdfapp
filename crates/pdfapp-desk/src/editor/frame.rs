@@ -50,7 +50,8 @@ pub enum Mark {
     /// What the annotations of the page tint, over the objects: with the multiply blend mode.
     Multiply(Piece),
     /// Something added. Paint `look.draws` with `to_window`, all moved by `by` points of the page.
-    /// While an object is moved only `by` changes.
+    /// While an object is moved only `by` changes. A line that is being drawn is many of these with the
+    /// same `id`, and only the last ones are new: what an app keeps, keep it by the number of the look.
     Object {
         id: ObjectId,
         look: Arc<Look>,
@@ -156,9 +157,19 @@ impl Frame {
                 continue;
             }
             let start = parts.len();
-            changed(&page.marks, &old.marks, &mut parts, |mark| {
+            // A line that is being drawn changes only at its end.
+            let (marks, drawn) = without_drawn(&page.marks);
+            let (old_marks, old_drawn) = without_drawn(&old.marks);
+            changed(&marks, &old_marks, &mut parts, |mark| {
                 mark.bounds(page.to_window)
             });
+            let same = drawn.iter().zip(&old_drawn);
+            let same = same.take_while(|(new, old)| new.0 == old.0).count();
+            let different = drawn[same..].iter().chain(&old_drawn[same..]);
+            parts.extend(different.filter_map(|(_, bounds)| {
+                let corners = Quad::from(*bounds).0;
+                around(corners.map(|corner| page.to_window.apply(corner)))
+            }));
             // Nothing is painted out of the sheet.
             for part in &mut parts[start..] {
                 *part = common(*part, page.place);
@@ -174,6 +185,19 @@ impl Frame {
             Damage::Parts(parts)
         }
     }
+}
+
+/// The parts of the line that is being drawn, if there is one, and all the other marks.
+fn without_drawn(marks: &[Mark]) -> (Vec<&Mark>, Vec<(u64, Rect)>) {
+    let mut parts = Vec::new();
+    let others = marks.iter().filter(|mark| match mark {
+        Mark::Object { look, .. } if !look.parts.is_empty() => {
+            parts.extend_from_slice(&look.parts);
+            false
+        }
+        _ => true,
+    });
+    (others.collect(), parts)
 }
 
 fn common(one: Rect, other: Rect) -> Rect {

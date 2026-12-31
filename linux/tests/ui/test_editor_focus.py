@@ -3,7 +3,9 @@
 import subprocess
 import unittest
 
-from uitest import PAPERS, Case, pointer, wait
+import pyatspi
+
+from uitest import PAPERS, Case, has_state, pointer, role, wait
 
 RECTANGLE = ((100, 120), (260, 200))
 
@@ -41,10 +43,19 @@ class Focus(Case):
         # Not `App.key`, which gives the keyboard to the window first: here it must be there already.
         self.app.key(*keys)
 
-    def test_after_a_small_picture(self):
+    def small_picture(self, page):
         pages = self.app.find("list", self.app.text("app.editor.pages"))
-        name = self.app.text("app.editor.page-of", 1, 12)
-        self.app.point_and_click(next(n for n in pages if n.name == name))
+        name = self.app.text("app.editor.page-of", page, 12)
+        return next(n for n in pages if n is not None and n.name == name)
+
+    def test_after_a_small_picture(self):
+        """The page is another, so that nothing is as it was before the click."""
+        app = self.app
+        app.point_and_click(self.small_picture(2))
+        app.find("button", app.text("app.editor.page-of", 2, 12))
+        app.wait_for_keyboard(app.added()[0])
+        app.point_and_click(self.small_picture(1))
+        app.find("button", app.text("app.editor.page-of", 1, 12))
         self.assertKeysAreForThePages("a small picture")
 
     def test_after_the_controls_of_the_panel(self):
@@ -53,11 +64,15 @@ class Focus(Case):
         width = app.find("spin button", app.text("app.editor.property.width"))
         left, top, across, down = app.bounds(width)
         # With the padding of the panel and of the row, which GTK leaves out.
+        before = app.read(self.number())
         pointer("mousemove", left + across - 16 + 20, top + down // 2 + 8, "click", 1)
+        wait("a thicker line", lambda: app.read(self.number()) != before)
         self.assertKeysAreForThePages("a step more")
         fill = app.find("grouping", app.text("app.editor.property.fill"))
         blue = app.text("app.editor.color.blue")
-        app.point_and_click(next(n for n in fill if n is not None and n.name == blue))
+        button = next(n for n in fill if n is not None and n.name == blue)
+        app.point_and_click(button, padding=20, below=8)
+        wait("the color", lambda: has_state(button, pyatspi.STATE_PRESSED))
         self.assertKeysAreForThePages("a color")
 
     def test_after_the_other_buttons(self):
@@ -159,6 +174,107 @@ class Focus(Case):
         app.wait_for_keyboard(canvas)
         app.key("ctrl+a", "Delete")
         wait("nothing", lambda: app.added() == [])
+
+    def test_a_narrower_window_leaves_the_keyboard_where_it_is(self):
+        """What goes away takes nothing with it: the space bar would undo the work."""
+        app = self.app
+        app.wait_for_keyboard(app.added()[0])
+        for width in (880, 660, 880, 1200):
+            with self.subTest(width=width):
+                app.resize(width, 700)
+                wait("the window", lambda: app.width() == width)
+                app.wait_until_still(0, 0, width, 700)
+                app.wait_for_keyboard(app.added()[0])
+                before = self.place()
+                # Down and up again, as wide as it is.
+                app.key("space", "shift+space")
+                self.assertEqual(len(app.added()), 1)
+                app.key("shift+Down")
+                wait("it moves", lambda: self.place()[1] != before[1])
+        # Also when nothing is selected.
+        app.key("Escape")
+        app.resize(880, 700)
+        wait("the window", lambda: app.width() == 880)
+        app.wait_until_still(0, 0, 880, 700)
+        app.wait_for_keyboard(app.find("grouping", "contract.pdf"))
+
+    def number(self, name="width"):
+        return self.app.field(f"app.editor.property.{name}")
+
+    def test_what_is_not_a_number_changes_nothing(self):
+        app = self.app
+        app.set_number("app.editor.property.width", "8")
+        self.assertEqual(app.read(self.number()), "8 pt")
+        for typed in ("Delete", "x", "minus"):
+            for leave in ("Return", "a click"):
+                with self.subTest(typed=typed, leave=leave):
+                    app.click_at(100, 160)
+                    wait("selected", lambda: len(app.chosen()) == 1)
+                    field = self.number()
+                    app.click_on(field)
+                    app.wait_for_keyboard(field)
+                    app.key("ctrl+a", typed)
+                    if leave == "Return":
+                        app.key(leave)
+                    else:
+                        app.click_at(400, 450)
+                    app.click_at(100, 160)
+                    wait("selected", lambda: len(app.chosen()) == 1)
+                    wait("8 pt again", lambda: app.read(self.number()) == "8 pt")
+                    self.assertAlmostEqual(self.width(), 8 * 1.133, delta=2)
+
+    def test_the_keys_of_a_number(self):
+        app = self.app
+        field = self.number()
+        app.click_on(field)
+        app.wait_for_keyboard(field)
+        steps = ("Up", "2 pt"), ("Up", "2.5 pt"), ("Down", "2 pt"), ("Page_Up", "7 pt"), ("Page_Down", "2 pt")
+        for key, value in steps:
+            app.key(key)
+            wait(f"{value} after {key}", lambda: app.read(field) == value)
+        self.assertTrue(app.is_in(field))
+
+    def page_field(self):
+        name = self.app.text("app.editor.page-of", 1, 12)
+        self.app.press(self.app.find("button", name))
+        return self.app.find("text", name)
+
+    def test_the_small_pictures_are_one_stop(self):
+        """On the page in sight. Going in changes nothing: the arrows go from one to the next."""
+        app = self.app
+        app.type(self.page_field(), "7")
+        app.key("Return")
+        app.find("button", app.text("app.editor.page-of", 7, 12))
+        pages = app.find("list", app.text("app.editor.pages"))
+        app.key("ctrl+shift+Tab")
+        wait("the small pictures", lambda: app.is_in(pages))
+        self.assertEqual(app.focused().name, app.text("app.editor.page-of", 7, 12))
+        self.assertTrue(app.is_shown("button", app.text("app.editor.page-of", 7, 12)))
+        app.key("Down")
+        app.find("button", app.text("app.editor.page-of", 8, 12))
+        app.key("shift+Tab")
+        wait("out in one step", lambda: not app.is_in(pages))
+        app.key("Tab")
+        wait("in again", lambda: app.is_in(pages))
+        app.key("Tab")
+        wait("out on the other side", lambda: not app.is_in(pages))
+
+    def test_after_a_menu_is_sent_away(self):
+        app = self.app
+        zoom = next(n for n in app.all("button") if n.name.endswith("%"))
+        shapes = app.find("button", app.text("app.editor.tool.shapes"))
+        for button in (app.find("button", app.text("app.menu.main")), zoom, shapes):
+            with self.subTest(button.name):
+                app.press(button.getChildAtIndex(0))
+
+                def is_open():
+                    focus = app.focused()
+                    return focus is not None and role(focus) in ("menu item", "toggle button")
+
+                wait("the menu", is_open)
+                app.key("Escape")
+                app.wait_for_keyboard(app.added()[0])
+        self.assertKeysAreForThePages("a menu sent away")
 
     def test_pasting_after_a_menu(self):
         """From the menu it goes where the menu was opened. From the keyboard it does not, also when a menu

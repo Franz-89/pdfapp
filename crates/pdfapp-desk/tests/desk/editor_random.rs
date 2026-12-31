@@ -142,7 +142,14 @@ fn play(seed: u64) {
         };
         desk.edit(|editor| match what {
             0..3 => editor.press(pointer),
-            3..9 => editor.moved(pointer),
+            3..8 => editor.moved(pointer),
+            8 => {
+                let between = Pointer {
+                    at: random.point(),
+                    ..pointer
+                };
+                editor.moved_through(&[between, pointer]);
+            }
             9..12 => editor.release(pointer),
             12 => editor.give_up(),
             13 => {

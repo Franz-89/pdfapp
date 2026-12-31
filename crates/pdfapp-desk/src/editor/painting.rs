@@ -8,7 +8,7 @@ use pdfapp_page::{
     handles_around, move_objects,
 };
 
-use super::acting::Action;
+use super::acting::{Action, UNBORN};
 use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
 use super::looks::Placed;
 use super::pieces::Sheet;
@@ -111,11 +111,6 @@ impl Editor {
             page: on,
             now: Some(object),
             ..
-        }
-        | Action::Draw {
-            page: on,
-            now: Some(object),
-            ..
         } = &self.action
             && *on == page
         {
@@ -125,6 +120,15 @@ impl Editor {
                 look,
                 by,
             });
+        }
+        if let Action::Draw(drawing) = &self.action
+            && drawing.page == page
+        {
+            marks.extend(drawing.looks().into_iter().map(|look| Mark::Object {
+                id: UNBORN,
+                look,
+                by: Point::default(),
+            }));
         }
     }
 

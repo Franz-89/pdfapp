@@ -83,12 +83,18 @@ class Editing:
         pointer("mousemove", *self.on_screen(page, x, y, size))
         pointer("click", "--repeat", times, "--delay", 60, button)
 
-    def point_and_click(self, node, padding=0):
+    def width(self):
+        """Of the window, in pixels."""
+        shell = ["xdotool", "getwindowgeometry", "--shell", self._window_id()]
+        shell = subprocess.run(shell, capture_output=True, text=True, check=True).stdout
+        return int(dict(line.split("=") for line in shell.splitlines())["WIDTH"])
+
+    def point_and_click(self, node, padding=0, below=0):
         """A real click in the middle of something small: see `bounds`. GTK leaves out of the places that it
-        tells the `padding` of what is around it."""
+        tells the `padding` of what is around it, on the left and, with `below`, above."""
         left, top, width, height = self.bounds(node)
         self.give_keyboard()
-        pointer("mousemove", left + width // 2 + padding, top + height // 2, "click", 1)
+        pointer("mousemove", left + width // 2 + padding, top + height // 2 + below, "click", 1)
 
     def added(self):
         """The elements of what was added, in the order in which they are read."""

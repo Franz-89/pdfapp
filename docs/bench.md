@@ -107,7 +107,8 @@ itself: looking whether a file is a folder, which can wait for a disk, is now do
 
 2026-12-30, the same Mac, load average 6 to 7. `PDFAPP_MEASURE_EDITOR=file.pdf` opens a file already read in the
 editor, drags over its first page a rectangle of 400 × 400 points, filled and half transparent, for 240 frames, then
-scrolls for 240 and zooms with two fingers for 120. The file has 100 pages of text. **The window was out of sight**, as
+scrolls for 240 and zooms with two fingers for 120. With `PDFAPP_MEASURE_IMAGE=photo.jpg` it drags that too; then it writes
+240 letters. The line of the letters is of one run, that of the photo of one in the small window and of three in the large one. The file has 100 pages of text. **The window was out of sight**, as
 in the tests: the figures are the work of the app for a frame, from the event to the end of its transaction, and not
 what the screen shows. Median of 5 runs in a window of 1,200 × 800 points and of 3 in one of 2,560 × 1,350, at two
 pixels for a point.
@@ -118,13 +119,20 @@ pixels for a point.
 | All of it sharp | 124 ms | 225 ms | |
 | A frame while the object is dragged: middle, 99% | 1.8 ms, 3.0 ms | 5.5 ms, 10.1 ms | |
 | the longest in all the runs | 15.1 ms | 16.1 ms | under 33 ms |
+| A photo of 24 million pixels is dragged: middle, 99%, longest | 2.6, 7.0, 7.4 ms | 5.6, 7.3, 8.5 ms | under 33 ms |
+| A letter is written: middle, 99%, longest | 3.6, 5.0, 15.8 ms | 4.2, 9.6, 26.5 ms | under 33 ms |
+| Eight movements of the pen, in a line of up to 1,920 points: middle, 99% (evening series) | 5.1, 9.9 ms | 4.6, 38.8 ms | |
 | A frame while scrolling: middle, 99%, longest | 0.6, 2.7, 8.3 ms | 0.8, 4.8, 22.4 ms | under 33 ms |
 | A frame while zooming: middle, 99%, longest | 1.3, 2.8, 6.7 ms | 1.8, 4.1, 7.1 ms | under 33 ms |
 | Sharp after a change of the zoom | 106 ms (95–116) | 140 ms (137–141) | under 200 ms |
 | A frame through the bridge to Swift | 0.03 ms | 0.10 ms | |
 
-In 8 more runs with other builds going on (load average 8 to 14) one frame, while scrolling, took 43 ms; the longest of
-the others was 24.7 ms.
+**The longest frames have to be measured again on a quiet computer.** In the evening of the same day, with other builds,
+a virtual machine and little free memory, two series of 8 runs had the same middle figures and much longer single frames,
+over the target in every kind of movement: up to 103 ms at 1,200 × 800 and 368 ms at 2,560 × 1,350, and once the page took
+654 ms to be visible. In those frames the system had taken memory away and brought it back (100 to 350 pages read again
+from the disk) or had given the processor to others hundreds of times. In one frame of the series above the same happened:
+43 ms while scrolling.
 
 The start of the app is the same: 175 ms with the editor and 173 ms without, 25 launches of each in turn, out of sight.
 
@@ -277,8 +285,17 @@ built in release, one run each, on the document of 100 pages of text.
 | the same, GL | 58, 107 ms | 16.7, 18.5, 19.6 ms | 19–21, 134–186 ms | 16.8, 19.4, 21.5 ms |
 
 The targets are a page seen in 200 ms, no frame over 33 ms while something is dragged, and a sharp zoom in
-200 ms. One frame of 232 was over it, of 34.0 ms, with GL done by the processor. A window as large as a 4K
-screen was not measured: Xvfb here is smaller.
+200 ms. One frame of 232 was over it, of 34.0 ms, with GL done by the processor. 
+
+The same on a whole screen of 3840 × 2160 at 200%, on 2026-12-31, three runs each:
+
+| How GTK paints | Page seen, sharp | Dragging: middle, 99%, longest | Zoom to 200%, to 100%, to 400%: sharp | Scrolling: middle, 99%, longest |
+|---|---|---|---|---|
+| cairo | 84–89, 226–294 ms | 16.7, 18.9–24.3, 19.5–28.7 ms | 330–410, 110–160, 192–225 ms | 16.7, 19.2–21.2, 20.2–26.5 ms |
+| GL | 85–92, 243–277 ms | 16.7, 17.8–18.3, 19.0–24.2 ms | 260–295, 161–196, 242–278 ms | 16.7–20.6, 20.0–27.1, 23.9–29.5 ms |
+
+There the sharp zoom does **not** meet its target of 200 ms. The answer is at once (23 to 87 ms), with the picture
+of before made larger.
 
 The start did not change: 130 ms before the editor and 130 ms with it (medians of 10, one after the other).
 
@@ -317,6 +334,24 @@ Same day and computer, with other builds going on, 200 times each.
 | A step of the zoom | 0.03 ms | 0.08 ms |
 
 After scrolling through the whole document the pictures kept take 255 MB, which is their limit.
+
+`cargo run --release -p pdfapp-desk --example stroke_speed`: a line drawn by hand, all over a page. The
+first time is of a movement of the pen (the event, the new frame, and what changed since the last), the
+median of the last 100. 2026-12-31, same computer. Before, all the line was made again at each movement.
+
+| Points in the line | 100 | 1,000 | 6,000 | 50,000 |
+|---|---|---|---|---|
+| A movement, before | 0.02 ms | 0.33 ms | 2.58 ms | not measured |
+| A movement, opaque line | 0.01 ms | 0.01 ms | 0.01 ms | 0.01 ms |
+| A movement, transparent line | 0.01 ms | 0.02 ms | 0.08 ms | 0.38 ms |
+| The pen goes up, before | 0.23 ms | 0.51 ms | 3.59 ms | not measured |
+| The pen goes up | 0.22 ms | 0.31 ms | 1.6 ms | 3.8 ms |
+| The pointer moves over the line, before | 0.00 ms | 0.28 ms | 2.16 ms | not measured |
+| The pointer moves over the line | 0.00 ms | 0.01 ms | 0.05 ms | 0.40 ms |
+
+What is to be painted again at a movement is at most 51,000 square units of the window, a tenth of the page; it
+was all that the line covers. With 50,000 points there are two objects: a line is divided when 20,000 points
+are left in it. A transparent line is painted as one, so its parts are put together at each movement.
 
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
