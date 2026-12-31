@@ -293,7 +293,12 @@ impl View {
         match self.drag {
             Some(Drag::Board) => {
                 let pointer = self.pointer_on(place, at, 1);
-                self.hand(Hand::Move(pointer));
+                // Those that nobody has seen yet go together: they are drawn once.
+                if let Some(Event::Traced(places)) = self.events.last_mut() {
+                    places.push(pointer);
+                } else {
+                    self.events.push(Event::Traced(vec![pointer]));
+                }
             }
             Some(Drag::BoardBar { along, grip }) => {
                 let bars = self.board_bars();
@@ -326,12 +331,12 @@ impl View {
         self.hand(Hand::GiveUp);
     }
 
-    /// Something is dragged on the board: time to call it at every frame.
     /// A line is being drawn on a sheet of its own.
     pub fn is_on_pad(&self) -> bool {
         matches!(self.drag, Some(Drag::Pad(_)))
     }
 
+    /// Something is dragged on the board: time to call it at every frame.
     pub fn is_on_board(&self) -> bool {
         matches!(self.drag, Some(Drag::Board))
     }

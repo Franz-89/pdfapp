@@ -87,6 +87,31 @@ impl Image {
         self.near_corner(x, self.height - 1 - y, false)
     }
 
+    /// How many pixels are not the same. A small picture of a page, of which only a part is drawn, can be one
+    /// level of 256 away.
+    pub fn count_unlike(&self, other: &Image) -> usize {
+        assert_eq!((self.width, self.height), (other.width, other.height));
+        let (ours, theirs) = (
+            self.pixels.as_chunks::<3>().0,
+            other.pixels.as_chunks::<3>().0,
+        );
+        let is_unlike = |(one, other): &(&[u8; 3], &[u8; 3])| {
+            let mut levels = one.iter().zip(other.iter());
+            levels.any(|(one, other)| one.abs_diff(*other) > 2)
+        };
+        ours.iter().zip(theirs).filter(is_unlike).count()
+    }
+
+    /// Around all the pixels that are not the same: left, top, right and bottom.
+    pub fn place_unlike(&self, other: &Image) -> Option<[i32; 4]> {
+        let all = (0..self.height).flat_map(|y| (0..self.width).map(move |x| (x, y)));
+        all.filter(|&(x, y)| far(self.at(x, y), other.at(x, y)) > 2)
+            .fold(None, |place, (x, y)| {
+                let [left, top, right, bottom] = place.unwrap_or([x, y, x, y]);
+                Some([left.min(x), top.min(y), right.max(x), bottom.max(y)])
+            })
+    }
+
     pub fn part(&self, place: windows::Win32::Foundation::RECT) -> Image {
         let rows = (place.top..place.bottom).flat_map(|y| {
             let row = |x: i32| ((y * self.width + x) * 3) as usize;

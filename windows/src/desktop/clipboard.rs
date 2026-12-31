@@ -177,7 +177,12 @@ impl Shell {
         } else if format == png() {
             copied.picture.as_ref().and_then(|picture| {
                 let bitmap = &picture.bitmap;
-                written(bitmap.width, bitmap.height, &bitmap.rgba)
+                written(
+                    bitmap.width,
+                    bitmap.height,
+                    &bitmap.rgba,
+                    png::ColorType::Rgba,
+                )
             })
         } else if format == IMAGE {
             copied.picture.as_ref().map(|picture| dib_of(picture))
@@ -280,14 +285,14 @@ fn files() -> Vec<PathBuf> {
 // Images.
 
 /// As a PNG.
-fn written(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+fn written(width: u32, height: u32, pixels: &[u8], color: png::ColorType) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(rgba).ok()?;
+    writer.write_image_data(pixels).ok()?;
     writer.finish().ok()?;
     Some(bytes)
 }
@@ -399,8 +404,10 @@ impl Dib<'_> {
         let has_alpha = bits == 32
             && size >= 56
             && word(52) == Some(0xFF00_0000)
-            // Many leave it at zero everywhere, and mean an image like the others.
-            && pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0);
+            // Many leave it at zero everywhere, and mean an image like the others. Where nothing is seen
+            // through it says nothing either.
+            && pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0)
+            && pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
         Some(Dib {
             width,
             height,
@@ -455,7 +462,7 @@ pub(super) fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
     // SAFETY: the header is ours, and its table has room for every colour. The pixels are all the rows
     // that it speaks of, checked in `Dib::read`. Those that are written have the size that is asked for.
     // What is made is deleted.
-    let mut pixels = unsafe {
+    let pixels = unsafe {
         let context = CreateCompatibleDC(None);
         let mut place = std::ptr::null_mut();
         let section = CreateDIBSection(Some(context), &info, DIB_RGB_COLORS, &mut place, None, 0);
@@ -490,21 +497,35 @@ pub(super) fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         pixels
     };
+    let (wide, high) = (width as u32, height as u32);
+    let from = pixels.as_chunks::<4>().0;
+    if !dib.has_alpha {
+        // Without a fourth channel that says nothing: whoever reads the file would have to take it away,
+        // and that takes ten times as long as all the rest.
+        let mut colors = vec![0; from.len() * 3];
+        for (color, [blue, green, red, _]) in colors.as_chunks_mut::<3>().0.iter_mut().zip(from) {
+            *color = [*red, *green, *blue];
+        }
+        return written(wide, high, &colors, png::ColorType::Rgb);
+    }
     let row = width as usize * 4;
-    for (line, ours) in pixels.chunks_exact_mut(row).enumerate() {
+    let mut colors = vec![0; pixels.len()];
+    for (line, ours) in colors.chunks_exact_mut(row).enumerate() {
         // Theirs begin from below, when the height is not below zero.
-        let line = if dib.height > 0 {
+        let theirs = if dib.height > 0 {
             height as usize - 1 - line
         } else {
             line
         };
-        let theirs = dib.has_alpha.then(|| &dib.pixels[line * row..][..row]);
-        for (index, pixel) in ours.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            pixel.swap(0, 2);
-            pixel[3] = theirs.map_or(255, |theirs| theirs[index * 4 + 3]);
+        let theirs = dib.pixels[theirs * row..][..row].as_chunks::<4>().0;
+        let from = &from[line * width as usize..];
+        for ((color, [blue, green, red, _]), theirs) in
+            ours.as_chunks_mut::<4>().0.iter_mut().zip(from).zip(theirs)
+        {
+            *color = [*red, *green, *blue, theirs[3]];
         }
     }
-    written(width as u32, height as u32, &pixels)
+    written(wide, high, &colors, png::ColorType::Rgba)
 }
 
 #[cfg(test)]
@@ -541,7 +562,8 @@ mod tests {
     }
 
     fn read(png: &[u8]) -> Vec<u8> {
-        let decoder = png::Decoder::new(std::io::Cursor::new(png));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+        decoder.set_transformations(png::Transformations::ALPHA);
         let mut reader = decoder.read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut pixels).unwrap();
@@ -625,6 +647,30 @@ mod tests {
         }
     }
 
+    /// The fourth channel only where it says something: it makes everything after slow.
+    #[test]
+    fn what_is_whole_has_three_channels() {
+        let color = |bytes: &[u8]| {
+            let png = png_of(bytes).unwrap();
+            let reader = png::Decoder::new(std::io::Cursor::new(png)).read_info();
+            reader.unwrap().info().color_type
+        };
+        assert_eq!(color(&sample(24)), png::ColorType::Rgb);
+        assert_eq!(color(&sample(32)), png::ColorType::Rgb);
+        for (alpha, expected) in [
+            (0, png::ColorType::Rgb),
+            (255, png::ColorType::Rgb),
+            (128, png::ColorType::Rgba),
+        ] {
+            let mut bytes = with(&[0_u8; 124], 0, 124);
+            for (at, value) in [(4, 1), (8, 1), (12, 1 | 32 << 16), (52, 0xFF00_0000)] {
+                bytes = with(&bytes, at, value);
+            }
+            bytes.extend([1, 2, 3, alpha]);
+            assert_eq!(color(&bytes), expected, "{alpha}");
+        }
+    }
+
     #[test]
     fn an_image_that_says_nothing_of_what_is_seen_through_is_whole() {
         let mut bytes = with(&[0_u8; 124], 0, 124);
@@ -663,7 +709,9 @@ mod tests {
         assert!(png_of(&with(&whole, 20, u32::MAX)).is_some());
     }
 
-    /// Some bytes just before memory that nobody can touch: to read one more ends the program.
+    /// Some bytes just before memory that nobody can touch: for us, to read one more ends the program. Not
+    /// for the calls of Windows that read pixels: they stop there, and say that all went well. So this does
+    /// not prove that they read only what is there: what they are asked for has to be looked at.
     struct Guarded(*mut u8, usize);
 
     impl Guarded {
@@ -697,7 +745,7 @@ mod tests {
         }
     }
 
-    /// Whatever another program writes in a header, Windows reads only what is there: headers of every
+    /// Whatever another program writes in a header, Windows is asked only for what is there: headers of every
     /// size and kind, few and many colours, rows from above and from below, and bytes that are missing.
     #[test]
     fn whatever_the_header_says_only_what_is_there_is_read() {
@@ -763,7 +811,15 @@ mod tests {
             if let Some(dib) = Dib::read(held) {
                 let end = dib.pixels.as_ptr_range().end;
                 assert!(end <= held.as_ptr_range().end);
-                assert_eq!(dib.pixels.len(), row * height.unsigned_abs() as usize);
+                // Windows gets a header of ours, and is asked for all the rows that it speaks of. As many
+                // bytes as those take are there, and all of them are of what was given.
+                let known = Known::of(&dib).header;
+                let bits = known.biWidth as usize * usize::from(known.biBitCount);
+                let asked = bits.div_ceil(32) * 4 * known.biHeight.unsigned_abs() as usize;
+                assert_eq!(dib.pixels.len(), asked);
+                assert!(dib.pixels.as_ptr() >= held.as_ptr());
+                assert_eq!(dib.height, known.biHeight);
+                assert_eq!(asked, row * height.unsigned_abs() as usize);
             }
             if png_of(held).is_some() {
                 images += 1;

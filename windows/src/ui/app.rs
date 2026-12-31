@@ -48,6 +48,8 @@ pub enum Event {
     Typed(Typed),
     /// An assistive program selects a part of that text, in bytes.
     TextSelected(Range<usize>),
+    /// The pointer moved on the board, with the button down, through all these places in this order.
+    Traced(Vec<pdfapp_desk::editor::Pointer>),
     /// An image is taking long to be read.
     StillReading,
     /// The answer to [`Task::Copy`]: what is cut is removed only now, and only when it is safe.
@@ -357,6 +359,12 @@ pub trait App {
 
     /// A key, while the board has the keyboard. Returns whether it did something.
     fn board_key(&mut self, _key: Key, _held: Held) -> bool {
+        false
+    }
+
+    /// The same for the row of the digits, with the digit that is there: on some keyboards the row writes
+    /// digits only with Shift.
+    fn board_digit(&mut self, _character: char, _digit: u8, _held: Held) -> bool {
         false
     }
 

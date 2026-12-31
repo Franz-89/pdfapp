@@ -104,6 +104,11 @@ const WM_DRAW_WRONG: u32 = WM_APP + 7;
 #[cfg(debug_assertions)]
 const WM_COUNT_DRAWINGS: u32 = WM_APP + 8;
 
+/// Sent by the tests to a debug build: whether what is around the pages is left as it is after a change on
+/// them. To show it draws all of the window, and hides what was wrong in the parts drawn before.
+#[cfg(debug_assertions)]
+const WM_LEAVE_THE_REST: u32 = WM_APP + 9;
+
 /// The background has something to say, or there is something in the inbox.
 const WM_WAKE: u32 = WM_APP + 2;
 /// Does what is in `Shell::pending`.
@@ -204,6 +209,8 @@ pub struct Shell {
     is_caret_seen: Cell<bool>,
     #[cfg(debug_assertions)]
     drawings: Cell<usize>,
+    #[cfg(debug_assertions)]
+    leaves_the_rest: Cell<bool>,
     reading: reading::Reading,
     /// That images are being read was noticed, and then shown.
     told_reading: Cell<Option<bool>>,
@@ -296,6 +303,8 @@ impl Shell {
             is_caret_seen: Cell::new(true),
             #[cfg(debug_assertions)]
             drawings: Cell::default(),
+            #[cfg(debug_assertions)]
+            leaves_the_rest: Cell::default(),
             reading: reading::Reading::default(),
             told_reading: Cell::default(),
             caret_width: Cell::new(system::caret_width()),
@@ -458,6 +467,10 @@ impl Shell {
     }
 
     fn rebuild(&self) {
+        #[cfg(debug_assertions)]
+        trace::note("all is asked for again");
+        // Whatever was owed is shown now.
+        self.app.borrow_mut().has_only_board_news();
         self.set_timer(TIMER_FOLLOW, None);
         // Who listens hears where the keyboard is at the end, and then what has happened.
         let is_inside = self.is_rebuilding.replace(true);

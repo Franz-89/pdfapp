@@ -14,6 +14,7 @@ pub mod icons;
 pub mod layout;
 pub mod node;
 pub mod palette;
+pub mod parts;
 pub mod recent;
 pub mod tip;
 pub mod view;

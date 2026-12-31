@@ -76,7 +76,8 @@ impl Home {
         };
         let picture = self.desk.preview(self.small_picture(editor, page));
         let mut sheet = paper(Some(known), picture.map(Shared), 0, None);
-        let marks = editor.marks_on(PageKey(page));
+        let pixels = f64::from(WIDTH) * editor.view().screen().pixels;
+        let marks = editor.marks_on_at(PageKey(page), pixels / size.width.max(1e-3));
         sheet.marks = (!marks.is_empty()).then(|| Marks {
             images: Images::of(editor, &marks),
             marks: Rc::new(marks),

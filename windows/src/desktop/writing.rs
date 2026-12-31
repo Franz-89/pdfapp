@@ -102,7 +102,7 @@ impl Shell {
         DONE
     }
 
-    fn type_on_board(&self, typed: Typed) {
+    pub(super) fn type_on_board(&self, typed: Typed) {
         self.give(Event::Typed(typed));
         self.follow();
     }
