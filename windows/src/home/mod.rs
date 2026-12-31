@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_core::{APP_NAME, Lang, ToolId, texts};
-use pdfapp_desk::editor::{Cursor, Key};
+use pdfapp_desk::editor::{Cursor, Editor, Key};
 use pdfapp_desk::{
     AdviceKind, Background, Changes, Desk, DeskEvent, FileId, LeaveAnswer, Preferences,
     PreviewRequest, Service, Stage, Wake, counted, number, preview_pixels,
@@ -603,6 +603,15 @@ impl App for Home {
         is_used
     }
 
+    fn editor(&self) -> Option<&Editor> {
+        self.desk.editor()
+    }
+
+    fn input_has_finished(&mut self) {
+        self.desk.edit(Editor::input_method_finished);
+        self.look();
+    }
+
     fn board_cursor(&self, at: Point) -> Cursor {
         self.cursor_on_board(at)
     }
@@ -618,7 +627,11 @@ impl App for Home {
     }
 
     fn handle(&mut self, event: Event) {
-        let is_passing = matches!(&event, Event::Board(hand) if hand.is_passing());
+        let is_passing = match &event {
+            Event::Board(hand) => hand.is_passing(),
+            Event::Typed(_) => true,
+            _ => false,
+        };
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
         self.calls_to = None;
         if is_an_act(&event) {
@@ -676,6 +689,16 @@ impl App for Home {
                 }
             }
             Event::Dropped(paths, position) => self.dropped(paths, position),
+            Event::DroppedAt(paths, at) => self.dropped_on_board(paths, at),
+            Event::Typed(typed) => self.typed_on_board(typed),
+            Event::TextSelected(part) => self.select_text(part),
+            Event::StillReading => {
+                let words = self.text("app.editor.loading").to_owned();
+                self.tasks.push(Task::Say(words));
+            }
+            Event::Copied { cuts, is_done } => self.copied(cuts, is_done),
+            Event::Pasted(pasted) => self.pasted(pasted),
+            Event::FilesChosen(paths) if self.is_editing() => self.images_chosen(paths),
             Event::FilesChosen(paths) => {
                 // Among the pages: after those selected.
                 let place = self.desk.insert_position(&self.selected_pages());
@@ -788,6 +811,8 @@ fn is_an_act(event: &Event) -> bool {
         | Event::MenuAsked(..)
         | Event::MenuPicked(_)
         | Event::Dropped(..)
+        | Event::DroppedAt(..)
+        | Event::Pasted(_)
         | Event::Handed(_) => true,
         _ => false,
     }

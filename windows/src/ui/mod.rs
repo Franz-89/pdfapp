@@ -19,8 +19,8 @@ pub mod tip;
 pub mod view;
 
 pub use app::{
-    App, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Room, Shortcut, ShortcutKey,
-    Sight, Sweep, Task,
+    App, Copied, DropKind, Ending, Event, Held, MenuItem, MenuPlace, Moved, Pasted, Room, Shortcut,
+    ShortcutKey, Sight, Sweep, Task, Typed,
 };
 pub use board::{Board, Hand, Seen};
 pub use element::{
@@ -33,4 +33,4 @@ pub use icons::Icon;
 pub use layout::{Drawn, Item, Measure};
 pub use node::{Align, Length, Node, Slot};
 pub use palette::{Color, Palette};
-pub use view::{Change, Key, View};
+pub use view::{Change, Key, Source, View};

@@ -228,7 +228,7 @@ impl Home {
             .height(Length::Fill)
     }
 
-    fn drop_frame(&self) -> Option<Node> {
+    pub(super) fn drop_frame(&self) -> Option<Node> {
         self.is_dragged_over.then(|| {
             let frame = Node::column(Vec::new())
                 .width(Length::Fill)

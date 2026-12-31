@@ -331,7 +331,8 @@ impl Node {
         Node::element(id, name, Content::Page(Box::new(page)), Kind::Cell(buttons))
     }
 
-    /// The large pages of a document, with the places of what is on them.
+    /// The large pages of a document, with the places of what is on them. What has no height is as
+    /// high as it needs, and goes above its place when there is no room under it.
     pub fn board(
         id: impl Into<Id>,
         name: impl Into<String>,
@@ -350,7 +351,20 @@ impl Node {
 
     /// Something added to a page.
     pub fn object(id: impl Into<Id>, name: impl Into<String>, selected: bool) -> Node {
-        Node::element(id, name, Content::Object { selected }, Kind::Leaf)
+        let content = Content::Object {
+            selected,
+            is_writing: false,
+        };
+        Node::element(id, name, content, Kind::Leaf)
+    }
+
+    /// The text that is being written on a page.
+    pub fn writing(id: impl Into<Id>, name: impl Into<String>) -> Node {
+        let content = Content::Object {
+            selected: true,
+            is_writing: true,
+        };
+        Node::element(id, name, content, Kind::Leaf)
     }
 
     /// The same content in several forms, from the widest: the first that fits is there.

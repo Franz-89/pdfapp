@@ -150,6 +150,10 @@ pub struct Scene<'a> {
     pub is_active: bool,
     /// From 0 to 1, where the bar of unknown progress is.
     pub phase: f32,
+    /// How wide the caret of a text is.
+    pub caret: f32,
+    /// The caret of a text blinks.
+    pub is_caret_seen: bool,
 }
 
 /// How long the parts of a drawing take.
@@ -383,7 +387,7 @@ impl Painter {
         // SAFETY: as above.
         let ended = unsafe { canvas.target.EndDraw(None, None) };
         if let Some(device) = &mut self.device {
-            device.pictures.forget_old();
+            device.pictures.forget_old(scene.view.seen().is_some());
         }
         self.drawings.forget_old();
         #[cfg(debug_assertions)]

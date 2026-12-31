@@ -6,6 +6,7 @@ mod cells;
 mod dragging;
 mod fingers;
 mod focus;
+mod holder;
 mod keyboard;
 mod pointer;
 mod scrolling;
@@ -27,6 +28,7 @@ use pointer::Before;
 pub use board::{Along, modifiers};
 pub use cells::How;
 pub use dragging::Carried;
+pub use holder::Source;
 pub use scrolling::ScrollBar;
 pub use sliding::slider_track;
 
@@ -123,6 +125,7 @@ pub struct View {
     clicks: board::Clicks,
     /// Those that touch the board, and a pen.
     fingers: fingers::Fingers,
+    holder: holder::Holder,
     /// The bar of the board under the pointer.
     board_bar_hover: Option<Along>,
     /// The point of a grid that stays where it is when the size of its things changes.

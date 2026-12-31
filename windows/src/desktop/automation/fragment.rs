@@ -10,6 +10,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::core::{BOOL, BSTR, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
 
 use super::super::Shell;
+use super::text::text;
 use super::{OPTIONS, Root, Window, gone, nothing, numbers, on_screen, refused, unknowns};
 use crate::ui::view::{Along, How, hundredths};
 use crate::ui::{Content, Element, Event, Id, Item, Landmark, Role, Slider, View};
@@ -202,6 +203,9 @@ impl IRawElementProviderSimple_Impl for Fragment_Impl {
                 ) =>
             {
                 self.to_interface::<IRangeValueProvider>().cast()
+            }
+            UIA_TextPatternId | UIA_TextPattern2Id if element.is_writing() => {
+                text(&self.shell, &self.id)
             }
             UIA_ScrollItemPatternId if is_in_area => {
                 self.to_interface::<IScrollItemProvider>().cast()

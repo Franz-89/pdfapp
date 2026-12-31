@@ -15,7 +15,8 @@ pub struct Image {
     pixels: Vec<u8>,
 }
 
-/// How different two pictures of the same thing can be, in levels of 256.
+/// How different two pictures of the same thing can be, in levels of 256: beside each other a black and a
+/// white can be so far, and paler ones less.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub flat: i32,
@@ -160,12 +161,21 @@ impl Image {
     pub fn different_from(&self, other: &Image, limits: Limits) -> Vec<(i32, i32)> {
         assert_eq!((self.width, self.height), (other.width, other.height));
         let is_shifted = self.is_shifted_from(other);
-        let is_in_range = |color: [i32; 3], near: &[[i32; 3]]| {
+        // What is faint differs by less, also when it is in another place.
+        let share = |limit: i32, near: &[[i32; 3]], others: &[[i32; 3]]| {
+            const LEAST: i32 = 8;
+            let contrast = (0..3).map(|part| {
+                let values = near.iter().chain(others).map(|color| color[part]);
+                values.clone().max().unwrap_or(0) - values.min().unwrap_or(0)
+            });
+            (limit * contrast.max().unwrap_or(0) / 255).max(LEAST)
+        };
+        let is_in_range = |color: [i32; 3], near: &[[i32; 3]], edge: i32| {
             (0..3).all(|part| {
                 let values = near.iter().map(|color| color[part]);
                 let (least, most) = (values.clone().min(), values.max());
-                least.is_some_and(|least| color[part] >= least - limits.edge)
-                    && most.is_some_and(|most| color[part] <= most + limits.edge)
+                least.is_some_and(|least| color[part] >= least - edge)
+                    && most.is_some_and(|most| color[part] <= most + edge)
             })
         };
         let average = |near: &[[i32; 3]], part: usize| {
@@ -184,10 +194,12 @@ impl Image {
             }
             let (ours, theirs) = (self.near(x, y), other.near(x, y));
             let parts = |color: Color| [color.red, color.green, color.blue].map(i32::from);
-            let is_alike = is_in_range(parts(self.at(x, y)), &theirs)
-                && is_in_range(parts(other.at(x, y)), &ours);
-            let is_as_much = (0..3)
-                .all(|part| (average(&ours, part) - average(&theirs, part)).abs() <= limits.around);
+            let edge = share(limits.edge, &ours, &theirs);
+            let around = share(limits.around, &ours, &theirs);
+            let is_alike = is_in_range(parts(self.at(x, y)), &theirs, edge)
+                && is_in_range(parts(other.at(x, y)), &ours, edge);
+            let is_as_much =
+                (0..3).all(|part| (average(&ours, part) - average(&theirs, part)).abs() <= around);
             !is_alike && !is_as_much
         })
         .collect()

@@ -13,11 +13,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Shell;
 use super::keyboard::held;
+use crate::ui::Source;
 
 /// A timer comes only when nothing else waits. Once more, for a release that is just on its way.
 const LOOKS: u8 = 2;
 
 impl Shell {
+    /// A message of the mouse, while a pen or something else holds what is dragged. From here on the window
+    /// knows who the message is of.
+    pub(super) fn is_of_another_pointer(&self) -> bool {
+        let source = if is_of_finger() {
+            Source::MadeOfFinger
+        } else {
+            Source::Mouse
+        };
+        let mut view = self.view.borrow_mut();
+        view.comes_from(source);
+        view.is_of_another()
+    }
+
     /// The button has gone down.
     pub(super) fn press_begins(&self) {
         // What Windows makes of a finger may not be told by the state of the button.
@@ -63,7 +77,10 @@ impl Shell {
         }
         #[cfg(debug_assertions)]
         super::trace::note("the release was lost");
-        self.change(|view| view.pointer_up(view.last_pointer(), held()));
+        self.change(|view| {
+            view.comes_from(Source::Mouse);
+            view.pointer_up(view.last_pointer(), held());
+        });
         // SAFETY: only gives the pointer back.
         let _ = unsafe { ReleaseCapture() };
     }

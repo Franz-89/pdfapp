@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DragQueryFileW, HDROP, IDr
 use windows::core::{Ref, Result, implement};
 
 use super::Shell;
-use crate::ui::{DropKind, Event};
+use crate::ui::{DropKind, Event, Point};
 
 #[implement(IDropTarget)]
 pub struct Target {
@@ -53,11 +53,8 @@ impl Target {
         let (Some(shell), Some(held)) = (self.shell.upgrade(), &mut *self.held.borrow_mut()) else {
             return DROPEFFECT_NONE;
         };
-        let mut at = POINT { x: at.x, y: at.y };
-        // SAFETY: a window of ours and a place for the result.
-        let _ = unsafe { ScreenToClient(shell.window(), &mut at) };
         if held.kind == DropKind::Between {
-            held.position = shell.drop_over(Some(shell.logical(at)));
+            held.position = shell.drop_over(Some(in_window(&shell, at)));
         }
         // The files stay where they are, so a link is as good as a copy.
         [DROPEFFECT_COPY, DROPEFFECT_LINK]
@@ -148,10 +145,24 @@ impl IDropTarget_Impl for Target_Impl {
             }
         }
         if let (Some(held), Some(shell)) = (self.leave(), self.shell.upgrade()) {
-            shell.tell(Event::Dropped(held.paths, held.position));
+            let at = in_window(&shell, at);
+            let is_on_board = shell.view().is_over_board(at);
+            shell.tell(if is_on_board {
+                Event::DroppedAt(held.paths, at)
+            } else {
+                Event::Dropped(held.paths, held.position)
+            });
         }
         Ok(())
     }
+}
+
+/// A point of the screen.
+fn in_window(shell: &Shell, at: &POINTL) -> Point {
+    let mut at = POINT { x: at.x, y: at.y };
+    // SAFETY: a window of ours and a place for the result.
+    let _ = unsafe { ScreenToClient(shell.window(), &mut at) };
+    shell.logical(at)
 }
 
 /// The paths of what is dragged: of any length, and as they are, whatever is in the names.

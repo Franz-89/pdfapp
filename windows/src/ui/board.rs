@@ -13,6 +13,7 @@ use pdfapp_page::{Draw, ImageRef, Point as At};
 use super::app::Held;
 use super::element::Id;
 use super::geometry::{Point, Rect, rect};
+use super::palette::Color;
 
 /// The element where the pages are.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,6 +67,10 @@ impl Images {
         )
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn get(&self, image: ImageRef) -> Option<&Arc<Picture>> {
         let found = self.0.iter().find(|(one, _)| *one == image);
         found.map(|(_, picture)| picture)
@@ -77,6 +82,8 @@ impl Images {
 pub struct Seen {
     pub frame: Frame,
     pub images: Images,
+    /// Of the text being written, and of its caret.
+    pub ink: Color,
     /// How large all the pages are together, and how far they are scrolled.
     pub content: (f32, f32),
     pub scroll: (f32, f32),

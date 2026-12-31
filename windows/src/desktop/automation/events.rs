@@ -96,6 +96,24 @@ pub fn tell(shell: &Window, texts: &[Id]) {
     }
 }
 
+/// The text being written, or its caret, is another. Nobody must be borrowing anything.
+pub fn tell_text(shell: &Window, id: &Id, is_other_text: bool, is_other_selection: bool) {
+    // SAFETY: calls to UI Automation with a provider of ours.
+    unsafe {
+        if !UiaClientsAreListening().as_bool() {
+            return;
+        }
+        for (has_happened, event) in [
+            (is_other_text, UIA_Text_TextChangedEventId),
+            (is_other_selection, UIA_Text_TextSelectionChangedEventId),
+        ] {
+            if has_happened {
+                let _ = UiaRaiseAutomationEvent(&simple(shell, id), event);
+            }
+        }
+    }
+}
+
 /// The menu of a button has opened or closed.
 pub fn tell_menu(shell: &Window, button: &Id, is_open: bool) {
     let (old, new) = (menu_state(!is_open).0, menu_state(is_open).0);

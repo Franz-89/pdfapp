@@ -3,10 +3,11 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_core::{Accepts, Secret};
-use pdfapp_desk::editor::{Cursor, Key};
+use pdfapp_desk::editor::{Clip, Cursor, Editor, Key, Picture};
 
 use super::board::{Hand, Seen};
 use super::element::Id;
@@ -41,6 +42,21 @@ pub enum Event {
     Moved(Id, Moved),
     /// A slider was moved here.
     Slid(Id, f32),
+    /// The same on a board, at a point of the window.
+    DroppedAt(Vec<PathBuf>, Point),
+    /// Letters for the text that is being written on a board.
+    Typed(Typed),
+    /// An assistive program selects a part of that text, in bytes.
+    TextSelected(Range<usize>),
+    /// An image is taking long to be read.
+    StillReading,
+    /// The answer to [`Task::Copy`]: what is cut is removed only now, and only when it is safe.
+    Copied {
+        cuts: bool,
+        is_done: bool,
+    },
+    /// The answer to [`Task::Paste`].
+    Pasted(Pasted),
     /// The keyboard has left a field.
     Left(Id),
     /// Something was done on a board.
@@ -73,6 +89,49 @@ pub enum Event {
     TimeIsUp,
     /// The window came to the front.
     CameToFront,
+}
+
+/// What comes from the keyboard, or from an input method of Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    Letters(String),
+    /// Not yet decided: they take the place of those of before. The caret is so many units of UTF-16
+    /// after the start.
+    Composing(String, usize),
+    /// Nothing is left of what was not decided.
+    GivenUp,
+    /// The keyboard goes elsewhere: what is not decided stays as it is.
+    Kept,
+}
+
+/// What was in the clipboard.
+#[derive(Clone, Debug)]
+pub enum Pasted {
+    /// Copied by this same program.
+    Clip(Clip),
+    /// The same, by another one like it.
+    Objects(Vec<u8>),
+    /// A PNG or a JPEG.
+    Image(Vec<u8>),
+    Files(Vec<PathBuf>),
+    Text(String),
+}
+
+/// What goes in the clipboard.
+#[derive(Clone, Debug, Default)]
+pub struct Copied {
+    /// For this program.
+    pub clip: Option<Clip>,
+    pub text: String,
+    /// For the others, when it is only an image.
+    pub picture: Option<Arc<Picture>>,
+}
+
+impl PartialEq for Copied {
+    fn eq(&self, other: &Copied) -> bool {
+        let number = |copied: &Copied| copied.picture.as_ref().map(|picture| picture.id);
+        self.text == other.text && number(self) == number(other)
+    }
 }
 
 /// What a rectangle that selects does, from when the button of the mouse goes down.
@@ -189,6 +248,15 @@ pub enum Task {
     Open(Vec<PathBuf>),
     ShowInFolder(Vec<PathBuf>),
     Menu(Vec<MenuItem>, MenuPlace),
+    /// Then [`Event::Copied`], when it is to be cut or has failed.
+    Copy {
+        copied: Copied,
+        cuts: bool,
+    },
+    /// Then [`Event::Pasted`]. While a text is written it takes only texts.
+    Paste {
+        only_text: bool,
+    },
     /// Gives the keyboard to an element, and scrolls to it.
     Focus(Id),
     /// Gives the keyboard to the first thing to do in what has just appeared: see
@@ -281,6 +349,14 @@ pub trait App {
     fn board_key(&mut self, _key: Key, _held: Held) -> bool {
         false
     }
+
+    /// The document on the board: for what Windows and who listens ask about the text being written.
+    fn editor(&self) -> Option<&Editor> {
+        None
+    }
+
+    /// The input method has been told to finish: see [`Editor::must_finish_input_method`].
+    fn input_has_finished(&mut self) {}
 
     /// How the pointer looks at a point of the window, which is on the board.
     fn board_cursor(&self, _at: Point) -> Cursor {

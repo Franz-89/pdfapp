@@ -12,7 +12,7 @@ use pdfapp_desk::RunningJob;
 
 use super::super::*;
 use crate::ui::layout::tests::Typewriter;
-use crate::ui::{Element, Held, Key, MenuItem, Point, View};
+use crate::ui::{Copied, Element, Held, Key, MenuItem, Pasted, Point, View};
 
 pub type OnEvent = Box<dyn Fn(JobEvent) + Send + Sync>;
 
@@ -66,6 +66,15 @@ impl Service for Engine {
             signed: name.starts_with("signed"),
             pdfa: false,
             tagged: false,
+        })
+    }
+
+    /// An image file, whatever is in it.
+    fn picture(&self, _: &InputFile, _: u32) -> Result<Bitmap, PdfError> {
+        Ok(Bitmap {
+            width: 4,
+            height: 2,
+            rgba: vec![200; 32],
         })
     }
 
@@ -123,6 +132,10 @@ pub struct Window {
     pub engine: Arc<Engine>,
     pub background: Background,
     pub tasks: Vec<Task>,
+    /// What was copied last.
+    pub copied: Option<Copied>,
+    /// Another program has the clipboard.
+    pub is_clipboard_held: bool,
     pub folder: tempfile::TempDir,
     /// Of the screen.
     pub scale: f32,
@@ -159,6 +172,8 @@ impl Window {
             engine,
             background,
             tasks: Vec::new(),
+            copied: None,
+            is_clipboard_held: false,
             folder,
             scale: 1.0,
         };
@@ -189,6 +204,21 @@ impl Window {
                     Task::Show(id) => self.view.show_cell(id),
                     Task::Enter => self.view.enter(),
                     Task::StartAgain(grid) => self.view.start_again(grid),
+                    Task::Copy { copied, cuts } => {
+                        let is_done = !self.is_clipboard_held;
+                        if is_done {
+                            self.copied = Some(copied.clone());
+                        }
+                        let cuts = *cuts;
+                        self.home.handle(Event::Copied { cuts, is_done });
+                    }
+                    Task::Paste { only_text } => {
+                        let Some(copied) = &self.copied else { continue };
+                        let clip = copied.clip.clone().filter(|_| !only_text);
+                        let text = || Pasted::Text(copied.text.clone());
+                        let pasted = clip.map_or_else(text, Pasted::Clip);
+                        self.home.handle(Event::Pasted(pasted));
+                    }
                     _ => {}
                 }
             }
