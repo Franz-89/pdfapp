@@ -11,7 +11,7 @@ pub(crate) mod place;
 #[cfg(test)]
 mod reading;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdfapp_core::{ErrorCode, PageSize, PdfError};
 use pdfapp_page::{
@@ -25,12 +25,16 @@ use unicode_normalization::char::is_combining_mark;
 pub use look_back::{Shown, check};
 pub use place::boxes_above;
 
+use crate::changes;
 use crate::document::{self, array, dict};
-use canvas::{Canvas, Resources, Shared, matrix};
+use canvas::{Canvas, matrix};
+pub(crate) use canvas::{Resources, Shared, own};
 
 /// What came of writing the edits.
 pub struct Written {
-    /// The pages that changed, from 0, and what a reader must find at their end: for [`check`].
+    /// The pages where something that was there is another way, from 0.
+    pub changed: Vec<u32>,
+    /// Those to which something was added, from 0, and what a reader must find at their end: for [`check`].
     pub pages: Vec<(u32, Vec<Shown>)>,
     /// How many objects are under a form field or an annotation.
     pub covered: u32,
@@ -106,15 +110,22 @@ pub fn write(
 
     let mut shared = Shared::new(pdf, fonts, images);
     let before = pdf.new_stream(b"q\n");
+    let count =
+        |pages: &mut dyn Iterator<Item = PageKey>| pages.collect::<BTreeSet<_>>().len() as u32;
+    let to_change = count(&mut list.changes.iter().map(|change| change.piece.page));
+    let total = to_change + by_page.len() as u32;
+    let changed = changes::apply(&mut shared, &list.changes, &mut |done| {
+        progress(done, total)
+    })?;
     let mut written = Written {
+        changed,
         pages: Vec::new(),
         covered: 0,
         off_page: 0,
         cut_texts: 0,
         version: shared.version,
     };
-    let total = by_page.len() as u32;
-    for (done, (key, objects)) in (1..).zip(by_page) {
+    for (done, (key, objects)) in (to_change + 1..).zip(by_page) {
         let page = &pages[key.0 as usize];
         let resources = document::inherited(page, "/Resources").and_then(dict);
         let mut canvas = Canvas::new(&mut shared, Resources::copy_of(pdf, resources));
@@ -153,7 +164,7 @@ pub fn write(
 }
 
 /// Puts a content after the one of a page. `before` is a stream that saves the state.
-fn add_content(
+pub(crate) fn add_content(
     pdf: &QPdf,
     page: &QPdfDictionary,
     before: &QPdfStream,

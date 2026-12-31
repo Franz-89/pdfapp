@@ -37,6 +37,11 @@ pub struct Line {
     /// On the page as it is seen, in points: from the top left corner of its first letter as who
     /// reads it holds the page, clockwise.
     pub quad: Quad,
+    /// Where it starts on the base line of its largest letters, on the page as it is written: its
+    /// left end, also when it is read from the right.
+    pub start: Point,
+    /// Where it goes from there, one unit long.
+    pub direction: Point,
     /// As it is read. Spaces are added where the letters are apart.
     pub text: String,
     /// In the order in which they are seen, from the start of the line.
@@ -402,9 +407,17 @@ fn line(page: &PageContent, mut piece: Piece, id: u32, has_shadow: bool) -> Line
         .all(|show| page.is_same_paint(paint, show.paint()));
     let is_as_large = |show: &&Show| (show.size() - piece.size).abs() < 0.01 * piece.size;
     let scale = page.to_view.a.hypot(page.to_view.b);
+    let across = Point::new(-piece.direction.y, piece.direction.x);
+    let largest = shows
+        .iter()
+        .find(|show| is_as_large(show))
+        .unwrap_or(&shows[0]);
+    let base = page.letters(largest)[0].start.dot(across);
     Line {
         id,
         quad: quad(page, &piece),
+        start: piece.direction * piece.start + across * base,
+        direction: piece.direction,
         obstacles: obstacles(page, &text, &letters, has_copies),
         text,
         letters,

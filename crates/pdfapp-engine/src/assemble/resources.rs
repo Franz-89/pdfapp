@@ -503,7 +503,7 @@ fn with_resources(drawing: &QPdfObject, resources: QPdfDictionary) -> Option<QPd
 
 /// Finds more names than there are, because it also looks inside texts and inline images.
 /// That is harmless, and much faster than understanding the content.
-fn add_names(content: &[u8], names: &mut HashSet<String>) {
+pub fn add_names(content: &[u8], names: &mut HashSet<String>) {
     let is_end =
         |byte: u8| byte.is_ascii_whitespace() || byte == 0 || b"/[]<>(){}%".contains(&byte);
     let mut rest = content;

@@ -1,0 +1,99 @@
+//! Changes what is already on the pages of a document: its lines of text and its images.
+//!
+//! Each page is read once, and all its changes are made on the original: none sees what another one
+//! did. What changes a piece writes nothing: it says to [`Out`] which bytes take the place of which
+//! others. Then each page is written once, with all its changes.
+
+mod out;
+mod picture;
+#[cfg(test)]
+mod tests;
+mod uses;
+mod write;
+
+use std::collections::BTreeMap;
+
+use pdfapp_core::{ErrorCode, PdfError};
+use pdfapp_page::{Change, PageKey, Piece};
+
+pub use self::out::Out;
+use self::uses::Uses;
+use crate::content::ContentReader;
+use crate::content::pieces::{Original, Pieces};
+use crate::document;
+use crate::edits::Shared;
+
+/// Makes the changes, and gives the pages that have them, from 0. What is added to the same pages
+/// is written after, and so is seen over them.
+pub fn apply(
+    shared: &mut Shared,
+    changes: &[Change],
+    progress: &mut dyn FnMut(u32),
+) -> Result<Vec<u32>, PdfError> {
+    let mut by_page: BTreeMap<PageKey, Vec<(usize, &Change)>> = BTreeMap::new();
+    for (index, change) in changes.iter().enumerate() {
+        let of_page = by_page.entry(change.piece.page).or_default();
+        of_page.push((index, change));
+    }
+    if by_page.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pdf = shared.pdf;
+    let pages = document::pages(pdf)?;
+    let mut reader = ContentReader::new(pdf)?;
+    let mut uses = Uses::default();
+    let mut removed = Vec::new();
+    let mut done = Vec::with_capacity(by_page.len());
+    for (key, changes) in by_page {
+        let Some(page) = pages.get(key.0 as usize) else {
+            let (number, first) = (u64::from(key.0) + 1, changes[0].0 + 1);
+            let detail = format!("change {first} is on page {number} of {}", pages.len());
+            return Err(PdfError::new(ErrorCode::ObjectPageOutOfRange, detail)
+                .arg(number)
+                .arg(pages.len())
+                .arg(first));
+        };
+        let content = reader.page(key.0)?;
+        let pieces = Pieces::of(&content);
+        let mut out = Out::new(shared, &content);
+        let mut pictures = Vec::new();
+        for (index, change) in changes {
+            let (piece, original) = found(&pieces, index, change)?;
+            match original {
+                Original::Line(_) => return Err(refused(index, "lines are not changed yet")),
+                Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
+            }
+        }
+        picture::change(&content, &pictures, &mut out)?;
+        removed.append(&mut out.removed_images);
+        write::page(pdf, page, &content, out, &mut uses)?;
+        done.push(key.0);
+        progress(done.len() as u32);
+    }
+    picture::after_all(pdf, &removed)?;
+    Ok(done)
+}
+
+/// The piece that a change is about, if it is still the one that was changed.
+fn found<'a>(
+    pieces: &'a Pieces,
+    index: usize,
+    change: &Change,
+) -> Result<(&'a Piece, &'a Original), PdfError> {
+    let original = pieces.originals.get(change.piece.index as usize);
+    let piece = pieces.seen.find(change.piece).zip(original);
+    let Some((piece, original)) = piece.filter(|(piece, _)| change.is_about(piece)) else {
+        let detail = format!("change {}: something else is there", index + 1);
+        return Err(PdfError::new(ErrorCode::FileChanged, detail));
+    };
+    if !piece.accepts(&change.to) {
+        return Err(refused(index, "it cannot be done with this piece"));
+    }
+    Ok((piece, original))
+}
+
+/// The apps do not offer what cannot be done: this is for a list that someone else wrote.
+fn refused(index: usize, why: &str) -> PdfError {
+    let detail = format!("change {}: {why}", index + 1);
+    PdfError::new(ErrorCode::InvalidOption, detail).arg("edits")
+}
