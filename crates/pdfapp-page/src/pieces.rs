@@ -420,9 +420,28 @@ impl Piece {
         }
     }
 
+    /// The part of the original page to show when a piece is drawn alone: around all that it paints. The
+    /// letters of a line can go out of its box.
+    pub fn drawn_place(&self) -> Option<Rect> {
+        self.validate().ok()?;
+        let around = Rect::around(self.quad.0)?;
+        Some(match &self.kind {
+            PieceKind::Line(line) => {
+                let around_line = self.line_box(line);
+                around.grown((around_line.above + around_line.below) / 2.0)
+            }
+            PieceKind::Picture(_) => {
+                // Not without a side.
+                let size = around.size();
+                let least = MIN_LENGTH - size.width.min(size.height);
+                around.grown(least.max(0.0))
+            }
+        })
+    }
+
     /// For a piece that the engine has drawn alone, because the app cannot: from the square between
     /// (0, 0) and (1, 1), as in [`crate::Draw::Image`], to where that drawing goes. `place` is the part
-    /// of the original page that is in it.
+    /// of the original page that is in it: see [`Piece::drawn_place`].
     pub fn bitmap_to_page(&self, to: &To, place: Rect) -> Option<Matrix> {
         let size = place.size();
         let corner = Point::new(place.left, place.top);

@@ -7,6 +7,7 @@ mod choice;
 mod editor;
 mod editor_existing;
 mod editor_late;
+mod editor_moving;
 mod editor_offers;
 mod editor_random;
 mod files;

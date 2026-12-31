@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Action, Change, Object, PageHit, PageKey, Piece, PieceId, PieceKind, Pieces, Point, Selected,
-    Spot, To, hit_page,
+    Action, Change, Handle, MAX_SCALE, MIN_SCALE, Matrix, Object, PageHit, PageKey, Piece, PieceId,
+    PieceKind, Pieces, Point, Selected, Size, Spot, To, hit_page, keep_quad_on_page,
 };
 
 use super::acting::EarlyClick;
+use super::hand::unchanged;
+use super::images::Image;
 use super::sets::Edited;
-use super::{Editor, Merge, fonts};
+use super::{Editor, Event, KEPT_ON_PAGE, Merge, fonts};
 
 impl Editor {
     pub(super) fn pieces_on(&self, page: PageKey) -> Option<&Arc<Pieces>> {
@@ -21,24 +23,16 @@ impl Editor {
         self.pieces_on(id.page)?.find(id)
     }
 
-    /// Where a piece is now.
-    fn spot(&self, piece: &Piece) -> Option<Spot> {
-        let edits = self.state.edits_on(piece.id.page);
-        let edited = edits.get(&piece.id);
-        let width = edited.and_then(|edited| edited.width);
-        piece.spot(edited.map(|edited| &edited.change.to), width)
-    }
-
     /// Of all the pieces of a page that are still there.
     fn spots(&self, page: PageKey) -> Vec<Spot> {
         let pieces = self.pieces_on(page).into_iter();
         let pieces = pieces.flat_map(|pieces| &pieces.pieces);
-        pieces.filter_map(|piece| self.spot(piece)).collect()
+        pieces.filter_map(|piece| self.spot_now(piece)).collect()
     }
 
     /// The one selected, where it is.
     pub(super) fn selected_spot(&self) -> Option<Spot> {
-        self.spot(self.piece(self.state.piece()?)?)
+        self.spot_now(self.piece(self.state.piece()?)?)
     }
 
     /// What of the original page is at a point of it, where there is nothing that was added.
@@ -48,20 +42,37 @@ impl Editor {
         hit_page(none, &spots, page, nothing, at, self.reach(), fonts())
     }
 
-    /// A click where there is nothing that was added. An image as large as the page is taken only with two
-    /// clicks. Tells whether something is selected.
-    pub(super) fn take_piece(&mut self, click: EarlyClick) -> bool {
-        let piece = match self.piece_at(click.page, click.at) {
-            Some(PageHit::Piece(piece)) => piece,
-            Some(PageHit::WholePage(piece)) if click.clicks >= 2 => piece,
-            _ => return false,
+    pub(super) fn piece_handle_at(&self, spot: &Spot, at: Point) -> Option<Handle> {
+        let (none, spots): (&[Object], _) = (&[], std::slice::from_ref(spot));
+        let (page, selected) = (spot.id.page, Selected::Piece(spot.id));
+        match hit_page(none, spots, page, selected, at, self.reach(), fonts()) {
+            Some(PageHit::Handle(handle)) => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_on_selected_piece(&self, page: PageKey, at: Point) -> bool {
+        let found = self.piece_at(page, at);
+        let Some(PageHit::Piece(piece) | PageHit::WholePage(piece)) = found else {
+            return false;
         };
-        let is_new = self.state.piece() != Some(piece);
+        self.state.piece() == Some(piece)
+    }
+
+    /// A click where there is nothing that was added. An image as large as the page is taken only with two
+    /// clicks, or when it is already selected. Gives what is selected.
+    pub(super) fn take_piece(&mut self, click: EarlyClick) -> Option<PieceId> {
+        let selected = self.state.piece();
+        let piece = match self.piece_at(click.page, click.at)? {
+            PageHit::Piece(piece) => piece,
+            PageHit::WholePage(piece) if click.clicks >= 2 || selected == Some(piece) => piece,
+            _ => return None,
+        };
         self.select_piece(piece);
-        if is_new {
+        if selected != Some(piece) {
             self.say_selected();
         }
-        true
+        Some(piece)
     }
 
     /// The click is about what the engine will say, if it is not known yet.
@@ -81,31 +92,129 @@ impl Editor {
         piece.is_some_and(|piece| piece.may(action))
     }
 
-    /// Changes the piece selected, in one step of undo.
+    /// Changes a piece, in one step of undo. Without a real change there is no step.
     pub(super) fn change_piece(
         &mut self,
+        id: PieceId,
         name: &'static str,
         merge: Merge,
         to: To,
-        width: Option<f64>,
     ) -> bool {
-        let Some(piece) = self.state.piece().and_then(|piece| self.piece(piece)) else {
+        let Some(piece) = self.piece(id) else {
             return false;
         };
+        let width = self.width_now(piece, &to);
+        let is_as_it_was = unchanged(piece).as_ref() == Some(&to);
         let edited = Edited::new(piece, Change::new(piece, to), width);
         let Some(edited) = edited.filter(|edited| piece.accepts(&edited.change.to)) else {
             return false;
         };
-        let (id, is_gone) = (piece.id, edited.now.is_none());
+        let is_gone = edited.now.is_none();
         if !self.has_room_for_edit(&edited) {
             return false;
         }
         self.commit(name, merge, |state| {
-            state.edit(edited);
+            if is_as_it_was {
+                state.forget_edit(id);
+            } else {
+                state.edit(edited);
+            }
             if is_gone {
                 state.select(id.page, Vec::new());
             }
         })
+    }
+
+    /// The same with a key, which may be pressed again at once.
+    fn change_with_key(&mut self, id: PieceId, name: &'static str, merge: Merge, to: &To) {
+        let size = self.page_size(id.page);
+        let on_page = self.piece(id).and_then(|piece| {
+            let spot = piece.spot(Some(to), self.width_now(piece, to))?;
+            let by = keep_quad_on_page(spot.quad, size, KEPT_ON_PAGE);
+            piece.moved(Some(to), by)
+        });
+        let Some(to) = on_page else { return };
+        self.is_restless(id);
+        if self.change_piece(id, name, merge, to) {
+            self.say_place();
+        }
+        self.reveal_selected();
+    }
+
+    pub(super) fn nudge_piece(&mut self, id: PieceId, by: Point) {
+        let piece = self.piece(id);
+        let moved = piece.and_then(|piece| piece.moved(Some(&self.to_now(piece)?), by));
+        if let Some(to) = moved {
+            self.change_with_key(id, "app.editor.did.move", Merge::Nudge, &to);
+        }
+    }
+
+    /// Wider or higher by so many points: the other side follows, and for a line all its letters.
+    pub(super) fn grow_piece(&mut self, id: PieceId, wider: f64, higher: f64) {
+        const LEAST: f64 = 1.0;
+        let piece = self.piece(id);
+        let found = piece.and_then(|piece| Some((self.spot_now(piece)?, self.to_now(piece)?)));
+        let Some((spot, mut to)) = found else { return };
+        let size = spot.placement.size;
+        let (length, by) = if wider == 0.0 {
+            (size.height, higher)
+        } else {
+            (size.width, wider)
+        };
+        let scale = (length + by).max(LEAST.min(length)) / length;
+        match &mut to {
+            To::Line(change) => {
+                change.scale = (change.scale * scale).clamp(MIN_SCALE, MAX_SCALE);
+            }
+            To::Picture(change) => {
+                // The top left corner stays, as with what was added.
+                let placement = &mut change.placement;
+                let grown = Size::new(size.width * scale, size.height * scale);
+                let half = Point::new(grown.width - size.width, grown.height - size.height) * 0.5;
+                placement.center = placement.center + Matrix::rotation(placement.angle).apply(half);
+                placement.size = grown;
+            }
+            To::Gone => return,
+        }
+        self.change_with_key(id, "app.editor.did.resize", Merge::Grow, &to);
+    }
+
+    pub(super) fn turn_piece(&mut self, id: PieceId, degrees: f64) {
+        let to = self.piece(id).and_then(|piece| self.to_now(piece));
+        if let Some(To::Picture(mut change)) = to {
+            let angle = change.placement.angle + degrees;
+            change.placement.angle = angle.rem_euclid(360.0) % 360.0;
+            self.change_with_key(id, "app.editor.did.turn", Merge::Turn, &To::Picture(change));
+        }
+    }
+
+    /// Asks the app for an image to put in the place of the one selected.
+    pub(super) fn ask_to_replace(&mut self) {
+        if let Some(piece) = self.state.piece() {
+            self.replacing = Some((piece, self.moment()));
+            self.events.add(Event::ChooseImages);
+        }
+    }
+
+    pub(super) fn put_in_place_of(&mut self, id: PieceId, image: Arc<Image>) {
+        // Only its proportions count.
+        let side = |length: f64| (length * 100.0).round().clamp(1.0, f64::from(u32::MAX)) as u32;
+        let pixels = (side(image.size.width), side(image.size.height));
+        let image = self.keep_image(image);
+        let Some(piece) = self.piece(id) else { return };
+        // Not as it is in the middle of a drag, which is not a change yet.
+        let now = match self.to_settled(piece) {
+            Some(To::Picture(change)) => Some(change),
+            _ => None,
+        };
+        let new = piece.new_picture(now.as_ref(), image, pixels);
+        let name = self.name_of_piece(piece);
+        self.replace_in_hand(id, image, pixels);
+        if let Some(new) = new
+            && self.change_piece(id, "app.editor.did.replace", Merge::Never, To::Picture(new))
+        {
+            self.say(self.text("app.editor.said.replaced", &[&name]));
+        }
     }
 
     /// Changes about something that is no longer in the document, because it was changed on the disk, are

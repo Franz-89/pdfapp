@@ -235,12 +235,18 @@ impl Editor {
 
     /// Where what is selected is now, and how large, for who cannot see it.
     pub(super) fn say_place(&mut self) {
-        let Some(bounds) = self.state.bounds_of_chosen() else {
+        let of_piece = self.selected_spot();
+        let around_piece = of_piece.as_ref().and_then(|spot| Rect::around(spot.quad.0));
+        let Some(bounds) = self.state.bounds_of_chosen().or(around_piece) else {
             return;
         };
         let millimeters = |points: f64| format!("{:.0}", points * 25.4 / 72.0 + 0.0);
         let size = bounds.size();
-        let turned = self.state.only().map_or(0.0, |only| only.placement.angle);
+        let placement = match &of_piece {
+            Some(spot) => Some(spot.placement),
+            None => self.state.only().map(|only| only.placement),
+        };
+        let turned = placement.map_or(0.0, |placement| placement.angle);
         let mut words = self.text(
             "app.editor.said.place",
             &[

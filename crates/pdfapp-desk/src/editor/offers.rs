@@ -265,6 +265,7 @@ pub(super) fn command_name(command: Command) -> &'static str {
         Command::Italic => "app.editor.property.italic",
         Command::Insert => "app.editor.command.insert",
         Command::BringBack => "app.editor.command.bring-back",
+        Command::ReplaceImage => "app.editor.command.replace-image",
         Command::NewSignature => "app.editor.signature.new",
         Command::ForgetSignature => "app.editor.signature.forget",
         Command::ZoomIn => "app.editor.command.zoom-in",
@@ -341,6 +342,12 @@ impl Editor {
         }
     }
 
+    /// Those of some commands that make sense for what is selected.
+    fn offered(&self, commands: &[Command]) -> Vec<Command> {
+        let commands = commands.iter().copied();
+        commands.filter(|command| self.can(*command)).collect()
+    }
+
     fn entries(&self, groups: &[&[Command]]) -> Vec<Entry> {
         let mut entries = Vec::new();
         for group in groups.iter().filter(|group| !group.is_empty()) {
@@ -403,6 +410,13 @@ impl Editor {
                 clipboard,
                 &[Command::SelectAll],
                 &[Command::Bold, Command::Italic],
+            ])
+        } else if self.state.piece().is_some() {
+            let turns = [Command::Turn(-90.0), Command::Turn(90.0)];
+            self.entries(&[
+                &self.offered(&[Command::ReplaceImage]),
+                &self.offered(&[Command::Delete]),
+                &self.offered(&turns),
             ])
         } else if self.selected().is_empty() {
             self.entries(&[
@@ -680,7 +694,7 @@ impl Editor {
         } else if !self.selected().is_empty() {
             commands.extend([Command::Duplicate, Command::Delete]);
         } else if self.state.piece().is_some() {
-            commands.push(Command::Delete);
+            commands.extend(self.offered(&[Command::ReplaceImage, Command::Delete]));
         } else if self.can(Command::Insert) {
             commands.push(Command::Insert);
         }

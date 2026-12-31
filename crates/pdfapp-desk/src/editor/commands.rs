@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, To, move_objects,
+    Action, Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, To, move_objects,
     resize_objects,
 };
 
@@ -58,6 +58,9 @@ pub enum Command {
     /// Puts what is on pages that the document no longer has on its last page: see
     /// [`Editor::lost_text`].
     BringBack,
+    /// Asks the app for an image, with [`Event::ChooseImages`], to put it in the place of the image of
+    /// the document that is selected.
+    ReplaceImage,
     /// To this zoom, 1 being 100%.
     Zoom(f64),
     /// Asks the app for a signature in the place of the one there is, with
@@ -106,7 +109,13 @@ impl Editor {
                     || selects_piece
                     || self.tool != Tool::Select
             }
-            Command::Delete if selects_piece => self.may(pdfapp_page::Action::Delete),
+            Command::Delete if selects_piece => self.may(Action::Delete),
+            Command::Nudge(..) if selects_piece => self.may(Action::Move),
+            Command::Grow(..) if selects_piece => {
+                self.may(Action::Resize) || self.may(Action::Restyle)
+            }
+            Command::Turn(_) if selects_piece => self.may(Action::Turn),
+            Command::ReplaceImage => selects_piece && self.may(Action::Replace),
             Command::Cut | Command::Copy | Command::Delete => match &self.writing {
                 Some(writing) => !writing.typing.selection().is_empty(),
                 None => selects,
@@ -188,9 +197,19 @@ impl Editor {
             Command::Delete => self.delete(),
             Command::Duplicate => self.duplicate(),
             Command::Arrange(order) => self.arrange(order),
-            Command::Nudge(x, y) => self.nudge(Point::new(x, y)),
-            Command::Grow(x, y) => self.grow(x, y),
-            Command::Turn(degrees) => self.turn(degrees),
+            Command::Nudge(x, y) => match self.state.piece() {
+                Some(piece) => self.nudge_piece(piece, Point::new(x, y)),
+                None => self.nudge(Point::new(x, y)),
+            },
+            Command::Grow(x, y) => match self.state.piece() {
+                Some(piece) => self.grow_piece(piece, x, y),
+                None => self.grow(x, y),
+            },
+            Command::Turn(degrees) => match self.state.piece() {
+                Some(piece) => self.turn_piece(piece, degrees),
+                None => self.turn(degrees),
+            },
+            Command::ReplaceImage => self.ask_to_replace(),
             Command::EditText => {
                 if let Some(id) = self.state.selected.first().copied() {
                     self.write_in(id, None);
@@ -486,8 +505,8 @@ impl Editor {
             return self.delete_to(pdfapp_page::Motion::Left);
         }
         let words = self.name_of_selected();
-        if self.state.piece().is_some() {
-            if self.change_piece("app.editor.did.delete", Merge::Never, To::Gone, None) {
+        if let Some(piece) = self.state.piece() {
+            if self.change_piece(piece, "app.editor.did.delete", Merge::Never, To::Gone) {
                 self.say(self.text("app.editor.said.deleted", &[&words]));
             }
             return;

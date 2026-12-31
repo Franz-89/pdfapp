@@ -310,7 +310,7 @@
 //! # Inside
 //!
 //! `view` is where the pages are; `tiles` their pictures; `sets` with which changes they are drawn; `state` what
-//! is on the pages, with cheap copies for undo; `existing` what was already there and is changed; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
+//! is on the pages, with cheap copies for undo; `existing` what was already there and is changed, and `hand` how it is seen meanwhile; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
 //! `adding`, `images` and `signature` what comes from outside; `looks` and `painting` make the frame; `work` is what
 //! is asked of the background. Until the pointer is released nothing of `state` changes: what is seen
 //! meanwhile is in the action that is going on, and giving it up is forgetting it.
@@ -361,7 +361,9 @@ mod adding;
 mod commands;
 mod drawing;
 mod existing;
+mod figures;
 mod frame;
+mod hand;
 mod images;
 mod keys;
 mod lines;
@@ -386,12 +388,13 @@ use std::sync::Arc;
 use pdfapp_core::{Lang, PageLayers, PageSize, PageText, Stamp};
 use pdfapp_page::{
     Content, EditList, Fonts, ImageRef, MAX_CHANGES, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId,
-    PageKey, PieceId, Pieces, Placement, Point, Rect, Size,
+    PageKey, PictureChange, PieceId, Pieces, Placement, Point, Rect, Size, To,
 };
 
 pub use acting::{Cursor, Pointer};
 pub use adding::Cut;
 pub use commands::{Command, Order};
+pub(crate) use figures::Wish;
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
 pub(crate) use keys::key_groups;
@@ -407,8 +410,8 @@ pub use tiles::{Picture, Tile};
 pub use view::{Fit, Screen, View};
 pub use words::ObjectView;
 
-use images::with_only_used;
 pub(crate) use images::{Image, write_private};
+use images::{numbered, with_only_used};
 pub(crate) use styles::Styles;
 pub(crate) use tiles::simplified;
 use work::Asked;
@@ -419,6 +422,8 @@ use crate::FileId;
 use crate::history::History;
 use crate::words::text;
 use acting::{Action, Early, EarlyClick};
+use figures::Figures;
+use hand::{Hand, LastLooks};
 use looks::Looks;
 use sets::Sets;
 use state::State;
@@ -493,7 +498,8 @@ pub enum Event {
     Say(String),
     /// For everybody: a passing message.
     Tell(String),
-    /// Ask for the images, and give them to [`Editor::add_images`].
+    /// Ask for the images, and give them to [`Editor::add_images`] without a point. They can be to add, or
+    /// for [`Command::ReplaceImage`]: the editor knows.
     ChooseImages,
     /// There is no signature yet: show where to make one, and give it to
     /// [`Editor::sign_with`].
@@ -572,6 +578,12 @@ pub struct Editor {
     /// Since it was pressed it has been away from the edges of the window.
     has_been_inside: bool,
     writing: Option<Writing>,
+    /// What is being changed of the original pages, and what is on its way to its new place.
+    hands: Vec<Hand>,
+    figures: Figures,
+    last_looks: LastLooks,
+    /// Counts the waits for another key: see [`hand::Phase::Restless`].
+    waits: u64,
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
@@ -585,6 +597,8 @@ pub struct Editor {
     /// When the person asked to paste. The app looks in the clipboard away from the thread of the
     /// interface, and may bring what it finds later.
     pasting: Option<Moment>,
+    /// The image of the document in the place of which goes the one that the app was asked for.
+    replacing: Option<(PieceId, Moment)>,
     /// A cut of a part of the text that waits for the end of what is being composed.
     cutting: Option<Cut>,
     /// The highlights that will follow the words of their page when they come.
@@ -659,6 +673,10 @@ impl Editor {
             pointer: None,
             has_been_inside: false,
             writing: None,
+            hands: Vec::new(),
+            figures: Figures::default(),
+            last_looks: LastLooks::default(),
+            waits: 0,
             images: Vec::new(),
             loading: 0,
             asked: 0,
@@ -666,6 +684,7 @@ impl Editor {
             early_arrivals: HashMap::new(),
             touches: 0,
             pasting: None,
+            replacing: None,
             cutting: None,
             waiting_for_words: Vec::new(),
             waiting_for_pieces: None,
@@ -831,11 +850,21 @@ impl Editor {
     pub(crate) fn to_save(&self) -> (EditList, Vec<Arc<Image>>) {
         let there = self.state.all().filter(|object| self.is_there(object.page));
         let objects = there.map(|object| (**object).clone()).collect();
-        let (objects, images) = with_only_used(objects, |image| self.image(image).cloned());
+        let (objects, mut images) = with_only_used(objects, |image| self.image(image).cloned());
         let edits = self.state.all_edits().map(|edited| edited.change.clone());
-        let changes = edits.filter(|change| self.is_there(change.piece.page));
-        let list = EditList::new(objects).with_changes(changes.collect());
-        (list, images)
+        let mut changes: Vec<_> = edits
+            .filter(|change| self.is_there(change.piece.page))
+            .collect();
+        for change in &mut changes {
+            if let To::Picture(PictureChange {
+                image: Some(image), ..
+            }) = &mut change.to
+                && let Some(found) = self.image(*image)
+            {
+                *image = numbered(&mut images, found);
+            }
+        }
+        (EditList::new(objects).with_changes(changes), images)
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -936,6 +965,8 @@ impl Editor {
         self.known.texts.give_up(|_| true);
         self.known.pieces.give_up(|_| true);
         self.waiting_for_pieces = None;
+        self.hands.clear();
+        self.figures.clear();
         self.waiting_for_words.clear();
         self.known = Known::default();
         self.looks.forget_covered();
@@ -1125,7 +1156,9 @@ impl Editor {
     /// The pixels to draw for an image of [`Look::draws`]. It can be smaller than the image: what is
     /// saved is all of it.
     pub fn picture(&self, image: ImageRef) -> Option<Arc<Picture>> {
-        self.image(image).map(|image| image.shown.clone())
+        let of_piece = || self.figures.picture(image).cloned();
+        let shown = self.image(image).map(|image| image.shown.clone());
+        shown.or_else(of_piece)
     }
 
     fn page_size(&self, page: PageKey) -> Size {

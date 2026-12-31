@@ -139,6 +139,11 @@ impl Sets {
             .collect()
     }
 
+    /// What a set does to a piece. `None` when it leaves it as it was.
+    pub fn edit_of(&self, set: SetId, piece: PieceId) -> Option<&Arc<Edited>> {
+        self.find(piece.page.0, set)?.edits.get(&piece)
+    }
+
     pub fn changes(&self, page: u32, set: SetId) -> Arc<Vec<Change>> {
         let found = self.find(page, set);
         found.map_or_else(Arc::default, |known| known.list.clone())
