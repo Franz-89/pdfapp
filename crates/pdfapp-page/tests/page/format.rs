@@ -152,7 +152,7 @@ fn unknown_fields_are_refused_by_place_with_the_known_ones() {
     let error = refused("{\n  \"version\": 1,\n  \"objects\": [],\n  \"originals\": []\n}");
     assert_eq!(
         error,
-        "line 4, column 13: unknown field, expected one of `version`, `images`, `objects`"
+        "line 4, column 13: unknown field, expected one of `version`, `images`, `objects`, `changes`"
     );
     for (content, known) in [
         (r#"{"text": {"text": "a", "colour": "red"}}"#, "`color`"),
