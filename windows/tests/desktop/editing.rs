@@ -160,7 +160,7 @@ pub fn wait_objects(app: &App, count: usize) -> Vec<Found> {
 }
 
 /// A page with words, and two marks of other programs that tint what is under them.
-fn marked(rotation: i32) -> Vec<u8> {
+pub fn marked(rotation: i32) -> Vec<u8> {
     let mut pdf = PdfBuilder::new();
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
     let tint = |pdf: &mut PdfBuilder, color: &str| {

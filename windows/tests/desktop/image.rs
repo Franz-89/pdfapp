@@ -100,6 +100,16 @@ impl Image {
             .count()
     }
 
+    /// Around all the pixels that are not the same: left, top, right and bottom.
+    pub fn place_unlike(&self, other: &Image) -> Option<[i32; 4]> {
+        let all = (0..self.height).flat_map(|y| (0..self.width).map(move |x| (x, y)));
+        all.filter(|&(x, y)| far(self.at(x, y), other.at(x, y)) > 0)
+            .fold(None, |place, (x, y)| {
+                let [left, top, right, bottom] = place.unwrap_or([x, y, x, y]);
+                Some([left.min(x), top.min(y), right.max(x), bottom.max(y)])
+            })
+    }
+
     pub fn part(&self, place: windows::Win32::Foundation::RECT) -> Image {
         let rows = (place.top..place.bottom).flat_map(|y| {
             let row = |x: i32| ((y * self.width + x) * 3) as usize;
