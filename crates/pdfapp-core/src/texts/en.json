@@ -118,6 +118,8 @@
   "error.page-range-syntax": "“{0}” is not a valid list of pages. Write page numbers from 1 up, for example 1-3, 5, 8-",
   "error.page-range-reversed": "“{0}” is written backwards. Did you mean {1}?",
   "error.missing-characters": "The included fonts do not have these characters: {0} (object {1}).",
+  "error.cannot-write-in-line": "This line is written from left to right, and these characters go the other way: {0} (change {1}).",
+  "error.change-not-possible": "Change {0} cannot be made: something on the page would hide the new text, or other text would move. Nothing was saved.",
   "error.object-page-out-of-range": "Object {2} is on page {0}, which does not exist: the last page is {1}.",
   "error.page-not-editable": "Page {0} is broken in a way that would hide what you add. Nothing was written.",
   "error.page-out-of-range": "Page {0} does not exist: the last page is {1}.",

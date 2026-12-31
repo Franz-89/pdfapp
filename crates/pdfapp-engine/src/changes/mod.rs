@@ -5,7 +5,12 @@
 //! others. Then each page is written once, with all its changes.
 
 mod alone;
+mod check;
+#[cfg(test)]
+mod check_tests;
 mod ink;
+#[cfg(test)]
+mod ink_tests;
 pub mod letters;
 mod line;
 #[cfg(test)]
@@ -19,6 +24,7 @@ mod show;
 #[cfg(test)]
 mod tests;
 mod uses;
+mod way;
 #[cfg(test)]
 mod whole_tests;
 mod write;
@@ -26,7 +32,7 @@ mod write;
 use std::collections::{BTreeMap, HashSet};
 
 use pdfapp_core::{ErrorCode, PdfError};
-use pdfapp_page::{Change, EditList, Fonts, PageKey, Piece, Warning};
+use pdfapp_page::{Change, EditList, Fonts, PageKey, Piece, Rect, Warning};
 use qpdf::QPdf;
 
 pub use self::alone::alone;
@@ -36,7 +42,7 @@ use crate::assemble::object::Id;
 use crate::content::ContentReader;
 use crate::content::pieces::{Original, Pieces};
 use crate::document;
-use crate::edits::Shared;
+use crate::edits::{self, Shared, place};
 
 /// What came of the changes.
 #[derive(Default)]
@@ -91,7 +97,7 @@ pub fn apply(
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
-        line::change(&content, &lines, &mut out)?;
+        let asked = line::change(&content, &lines, &mut out)?;
         picture::change(&content, &pictures, &mut out)?;
         let images = std::mem::take(&mut out.removed_images);
         let untold = std::mem::take(&mut out.untold);
@@ -104,6 +110,16 @@ pub fn apply(
             kept.extend(&images);
         }
         removed.extend(images);
+        if !asked.is_empty() {
+            for font in shared.describe_fonts()? {
+                reader.forget_font(font);
+            }
+            let now = reader.page(key.0)?;
+            // An image that a person puts over a line hides it because they want so.
+            let has_images = pictures.is_empty();
+            check::check(&content, &now, &asked, has_images, shared.fonts)
+                .map_err(|(index, why)| not_possible(index, why))?;
+        }
         done.push(key.0);
         progress(done.len() as u32);
     }
@@ -152,8 +168,14 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
             }
         }
     }
+    let page = &document::pages(pdf)?[page as usize];
+    let from_view = place::reverse(content.to_view);
+    let above = edits::boxes_above(page).into_iter();
+    let above: Vec<Rect> = above
+        .filter_map(|one| place::around(from_view, one))
+        .collect();
     let mut foreseen = vec![Vec::new(); changes.len()];
-    let of_lines = line::foresee(&content, &lines, &touched, &fonts)?;
+    let of_lines = line::foresee(&content, &lines, &touched, &above, &fonts)?;
     for ((index, ..), surprises) in lines.iter().zip(of_lines) {
         foreseen[*index] = surprises;
     }
@@ -198,4 +220,14 @@ fn refused(index: usize, why: &str) -> PdfError {
 pub(crate) fn not_there(index: usize) -> PdfError {
     let detail = format!("change {}: something else is there", index + 1);
     PdfError::new(ErrorCode::FileChanged, detail)
+}
+
+/// It could be written, and would not come out as it must.
+fn not_possible(index: usize, why: &str) -> PdfError {
+    let number = index + 1;
+    PdfError::new(
+        ErrorCode::ChangeNotPossible,
+        format!("change {number}: {why}"),
+    )
+    .arg(number)
 }

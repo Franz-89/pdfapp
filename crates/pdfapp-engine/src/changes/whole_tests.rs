@@ -353,3 +353,84 @@ fn a_form_that_a_tag_speaks_of_is_not_copied() {
     assert_eq!(forms.get("/X").unwrap().get_id(), form as u32);
     assert!(read(&pdf, 0).letters.is_empty());
 }
+
+#[test]
+fn an_image_that_goes_too_is_no_neighbor() {
+    let mut raw = RawPdf::new();
+    let gray = "/Width 32 /Height 32 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let image = raw.add_stream(
+        &format!("/Subtype /Image {gray}"),
+        &[*b"PZPd"; 256].concat(),
+    );
+    let content = "q 90 0 0 90 50 300 cm /I Do Q BT /F1 9 Tf 60 500 Td (One) Tj ET";
+    let pdf = pages(raw, &format!("/XObject << /I {image} 0 R >>"), &[content]);
+    let pieces = Pieces::of(&read(&pdf, 0)).seen.pieces;
+    let picture = pieces.iter().find(|piece| piece.line().is_none()).unwrap();
+    let over = to(LineChange {
+        moved: Point::new(10.0, 160.0),
+        ..LineChange::default()
+    });
+    let over = change_of(&pdf, "One", over);
+    let told = |changes: &[Change]| {
+        let all = super::foresee(&pdf, 0, changes).unwrap().into_iter();
+        let all = all
+            .filter(|one| one.piece == over.piece)
+            .map(|one| one.what);
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(told(std::slice::from_ref(&over)), [Surprise::OverNeighbor]);
+    assert_eq!(told(&[over.clone(), Change::new(picture, To::Gone)]), []);
+}
+
+/// A field is over the page, whatever moves there.
+#[test]
+fn a_line_moved_under_a_field_is_told() {
+    let mut raw = RawPdf::new();
+    let content = raw.add_stream("", b"BT /F1 9 Tf 60 500 Td (One) Tj ET");
+    let tree = raw.reserve();
+    let look = raw.add_stream("/Subtype /Form /BBox [0 0 9 9]", b".5 g 0 0 9 9 re f");
+    let page = raw.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 400 600] /Contents {content} 0 R \
+         /Resources << /Font << {HELVETICA} >> >> /Rotate 90 /Annots [<< /Type /Annot \
+         /Subtype /Widget /FT /Tx /F 4 /Rect [50 300 200 320] /AP << /N {look} 0 R >> >>] >>"
+    ));
+    raw.set(
+        tree,
+        format!("<< /Type /Pages /Count 1 /Kids [{page} 0 R] >>"),
+    );
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let pdf = QPdf::read_from_memory(raw.finish(root)).unwrap();
+    let told = |x: f64| {
+        let moved = Point::new(x, 0.0);
+        let change = to(LineChange {
+            moved,
+            ..LineChange::default()
+        });
+        let all = super::foresee(&pdf, 0, &[change_of(&pdf, "One", change)]).unwrap();
+        all.into_iter().map(|one| one.what).collect::<Vec<_>>()
+    };
+    // The page is turned: down on it is to the left.
+    assert_eq!(
+        (told(-190.0), told(-90.0)),
+        (vec![Surprise::OverNeighbor], vec![])
+    );
+}
+
+/// A person puts an image over a line, and gives the line another color.
+#[test]
+fn an_image_that_is_put_over_a_changed_line_is_no_fault() {
+    let mut raw = RawPdf::new();
+    let gray = "/Width 32 /Height 32 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let image = raw.add_stream(
+        &format!("/Subtype /Image {gray}"),
+        &[*b"PZPd"; 256].concat(),
+    );
+    let content = "BT /F1 9 Tf 60 500 Td (One) Tj ET q 90 0 0 90 50 300 cm /I Do Q";
+    let pdf = pages(raw, &format!("/XObject << /I {image} 0 R >>"), &[content]);
+    let pieces = Pieces::of(&read(&pdf, 0)).seen.pieces;
+    let picture = pieces.iter().find(|piece| piece.line().is_none()).unwrap();
+    let up = picture.moved(None, Point::new(0.0, -150.0)).unwrap();
+    let changes = vec![change_of(&pdf, "One", colored()), Change::new(picture, up)];
+    let now = write(&pdf, changes).unwrap();
+    assert_eq!(read(&now, 0).letters.len(), 3);
+}
