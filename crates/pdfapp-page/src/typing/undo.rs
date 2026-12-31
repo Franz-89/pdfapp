@@ -2,8 +2,16 @@
 
 use std::collections::VecDeque;
 
+use super::LineLook;
 use crate::edits::MAX_TEXT;
 use crate::object::TextBox;
+
+/// All that changes at once in a text that is written: its look, without the text.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Look {
+    Box(TextBox),
+    Line(LineLook),
+}
 
 /// A change of the text or of its look. Only the part that changed is kept: a text can be long, and
 /// the words written in it many.
@@ -15,8 +23,8 @@ pub(super) struct Step {
     /// The selection, from its anchor to its head.
     pub before: (usize, usize),
     pub after: (usize, usize),
-    /// Before and after, without the text.
-    pub look: Option<Box<(TextBox, TextBox)>>,
+    /// Before and after.
+    pub look: Option<Box<(Look, Look)>>,
 }
 
 impl Step {
@@ -159,7 +167,16 @@ fn join(last: &mut Step, next: &Step, kind: Kind) -> bool {
 }
 
 /// Whether only the colour, or only the size, changed twice.
-fn is_one_choice(first: &TextBox, second: &TextBox, third: &TextBox) -> bool {
+fn is_one_choice(first: &Look, second: &Look, third: &Look) -> bool {
+    let (first, second, third) = match (first, second, third) {
+        (Look::Box(first), Look::Box(second), Look::Box(third)) => (first, second, third),
+        (Look::Line(first), Look::Line(second), Look::Line(third)) => {
+            let is_size = |b: &LineLook| b.color == first.color;
+            let is_color = |b: &LineLook| b.scale == first.scale;
+            return is_size(second) && is_size(third) || is_color(second) && is_color(third);
+        }
+        _ => return false,
+    };
     let with = |color, size| TextBox {
         color,
         size,

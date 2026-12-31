@@ -604,6 +604,11 @@
   "edits.already-used": "“{0}” è già usato da un altro oggetto",
   "edits.no-such-image": "“{0}” non è una delle immagini fornite, che sono {1}",
   "edits.no-inside": "“{0}” non è possibile per una linea o una freccia",
+  "edits.too-many-changes": "l'elenco contiene più di {0} modifiche",
+  "edits.change": "modifica {0}: {1}",
+  "edits.changed-twice": "“{0}” è già presente in un'altra modifica dell'elenco",
+  "edits.other-kind": "“{0}” riguarda un tipo di cosa diverso da “was”",
+  "edits.one-line": "“{0}” deve essere su una sola riga, senza tabulazioni e caratteri di controllo",
 
   "cli.about": "Strumenti PDF che funzionano sul tuo computer, senza inviare i tuoi file altrove.",
   "cli.usage": "Uso:",

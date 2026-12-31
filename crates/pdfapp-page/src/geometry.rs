@@ -3,7 +3,7 @@
 
 use std::ops::{Add, Mul, Sub};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, expecting = "a point with \"x\" and \"y\"")]
@@ -199,7 +199,10 @@ impl Quad {
 }
 
 /// Turns, scales and moves: `x' = a x + c y + e`, `y' = b x + d y + f`, in the order of a PDF.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Between programs it is a list of its six numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[f64; 6]", into = "[f64; 6]")]
 pub struct Matrix {
     pub a: f64,
     pub b: f64,
@@ -207,6 +210,18 @@ pub struct Matrix {
     pub d: f64,
     pub e: f64,
     pub f: f64,
+}
+
+impl From<[f64; 6]> for Matrix {
+    fn from([a, b, c, d, e, f]: [f64; 6]) -> Matrix {
+        Matrix { a, b, c, d, e, f }
+    }
+}
+
+impl From<Matrix> for [f64; 6] {
+    fn from(m: Matrix) -> [f64; 6] {
+        [m.a, m.b, m.c, m.d, m.e, m.f]
+    }
 }
 
 impl Matrix {
@@ -248,6 +263,19 @@ impl Matrix {
         )
     }
 
+    /// First the other one, then this one.
+    pub fn following(self, first: Matrix) -> Matrix {
+        let origin = self.apply(Point::new(first.e, first.f));
+        Matrix {
+            a: self.a * first.a + self.c * first.b,
+            b: self.b * first.a + self.d * first.b,
+            c: self.a * first.c + self.c * first.d,
+            d: self.b * first.c + self.d * first.d,
+            e: origin.x,
+            f: origin.y,
+        }
+    }
+
     /// First a scale, then a move, then this one.
     pub fn after(self, scale_x: f64, scale_y: f64, by: Point) -> Matrix {
         let origin = self.apply(by);
@@ -264,6 +292,9 @@ impl Matrix {
 
 /// A line made of straight and curved pieces. Filled, it covers what its pieces go around at least
 /// once, in whatever direction: the "nonzero" rule.
+///
+/// Between programs each piece is a list of the coordinates of its points: two for a line, six for a
+/// curve, none to close. A move is a line with a third number, 0.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Path {
     pub segments: Vec<Segment>,
@@ -276,6 +307,37 @@ pub enum Segment {
     /// The two control points and the end of a cubic Bézier curve.
     Curve(Point, Point, Point),
     Close,
+}
+
+impl Serialize for Path {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.segments.iter().map(|segment| match *segment {
+            Segment::Move(p) => vec![p.x, p.y, 0.0],
+            Segment::Line(p) => vec![p.x, p.y],
+            Segment::Curve(a, b, p) => vec![a.x, a.y, b.x, b.y, p.x, p.y],
+            Segment::Close => Vec::new(),
+        }))
+    }
+}
+
+impl<'de> Deserialize<'de> for Path {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
+        let segments = Vec::<Vec<f64>>::deserialize(deserializer)?;
+        let segments = segments.iter().map(|numbers| match numbers[..] {
+            [x, y, _] => Ok(Segment::Move(Point::new(x, y))),
+            [x, y] => Ok(Segment::Line(Point::new(x, y))),
+            [ax, ay, bx, by, x, y] => Ok(Segment::Curve(
+                Point::new(ax, ay),
+                Point::new(bx, by),
+                Point::new(x, y),
+            )),
+            [] => Ok(Segment::Close),
+            _ => Err(de::Error::custom("a path has an unknown piece")),
+        });
+        Ok(Path {
+            segments: segments.collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl Path {
@@ -410,6 +472,27 @@ mod tests {
         let m = Matrix::rotation(90.0).after(2.0, 3.0, Point::new(10.0, 20.0));
         // (1, 1) is scaled to (2, 3), moved to (12, 23) and turned.
         assert_eq!(m.apply(Point::new(1.0, 1.0)), Point::new(-23.0, 12.0));
+    }
+
+    #[test]
+    fn one_matrix_follows_another() {
+        let first = Matrix::rotation(30.0).after(2.0, 3.0, Point::new(10.0, 20.0));
+        let then = Matrix::rotation(90.0).after(-1.0, 5.0, Point::new(1.0, 2.0));
+        let p = Point::new(7.0, -4.0);
+        let (one, two) = (then.following(first).apply(p), then.apply(first.apply(p)));
+        assert!((one - two).length() < 1e-9);
+    }
+
+    #[test]
+    fn a_path_and_a_matrix_go_from_a_program_to_another() {
+        let mut path = Path::ellipse(Rect::new(0.1, 0.2, 10.0 / 3.0, 10.0));
+        path.add_polygon(Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0);
+        let json = serde_json::to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<Path>(&json).unwrap(), path);
+        assert!(serde_json::from_str::<Path>("[[1,2,3,4]]").is_err());
+        let matrix = Matrix::rotation(33.0).after(1.0, 2.0, Point::new(3.0, 4.0));
+        let json = serde_json::to_string(&matrix).unwrap();
+        assert_eq!(serde_json::from_str::<Matrix>(&json).unwrap(), matrix);
     }
 
     #[test]

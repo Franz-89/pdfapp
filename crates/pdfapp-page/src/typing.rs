@@ -1,5 +1,5 @@
-//! Writing in a text box: the caret, the selection, the composition of an input method and undo,
-//! the same on every system.
+//! Writing in a text box, or in a line of the original page: the caret, the selection, the composition
+//! of an input method and undo, the same on every system.
 //!
 //! The system only gives keys and text, and asks where things are. Places in the text are indexes of
 //! bytes, as everywhere in Rust: an index inside a character counts as its start, one after the
@@ -8,19 +8,23 @@
 
 use std::cell::OnceCell;
 use std::ops::Range;
+use std::sync::Arc;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
-use crate::draw::{Draw, draw_line, draw_text};
-use crate::edits::MAX_TEXT;
+use crate::changes::{LineChange, To, is_one_line};
+use crate::draw::{Draw, draw_line, draw_text, make_transparent};
+use crate::edits::{MAX_LINE_TEXT, MAX_TEXT};
 use crate::fonts::Fonts;
 use crate::geometry::{Point, Rect};
-use crate::object::{Placement, TextBox};
-use crate::text::{Caret, Line, StandIn, TextLayout, TextPosition};
+use crate::letters::{Letters, Rewritten};
+use crate::object::{Color, Placement, TextBox};
+use crate::pieces::{LineBox, Piece};
+use crate::text::{Caret, LayoutLine, StandIn, TextLayout, TextPosition};
 
 mod undo;
 
-use undo::{Kind, Step, Steps};
+use undo::{Kind, Look, Step, Steps};
 
 /// Where a key brings the caret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,7 +98,44 @@ struct Grab {
     clicks: u32,
 }
 
-/// A text box being written in.
+/// How a line of the original page looks different from how it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineLook {
+    /// See [`LineChange::scale`].
+    pub scale: f64,
+    /// Of the whole line. `None` leaves to each letter the color it has.
+    pub color: Option<Color>,
+}
+
+impl Default for LineLook {
+    fn default() -> LineLook {
+        LineLook {
+            scale: 1.0,
+            color: None,
+        }
+    }
+}
+
+/// The line of the original page being written in.
+#[derive(Clone, Debug)]
+struct InLine {
+    letters: Arc<Letters>,
+    look: LineLook,
+    around: LineBox,
+    /// As it was. The color is that of its first letter when it has several.
+    size: f64,
+    color: Color,
+    has_one_color: bool,
+}
+
+/// The text as it is laid out, and for a line of the original page its letters.
+#[derive(Clone, Debug)]
+struct Laid {
+    layout: TextLayout,
+    rewritten: Option<Rewritten>,
+}
+
+/// A text box being written in, or a line of the original page: see [`Typing::in_line`].
 ///
 /// It lays out the text once after each change, when something that needs it is asked.
 #[derive(Clone, Debug)]
@@ -119,7 +160,9 @@ pub struct Typing {
     wanted_x: Option<f64>,
     grab: Option<Grab>,
     steps: Steps,
-    layout: OnceCell<TextLayout>,
+    layout: OnceCell<Laid>,
+    /// `None` in a text box.
+    line: Option<InLine>,
 }
 
 fn at(index: usize) -> TextPosition {
@@ -218,6 +261,64 @@ impl Typing {
             grab: None,
             steps: Steps::default(),
             layout: OnceCell::new(),
+            line: None,
+        }
+    }
+
+    /// Starts writing in a line of the original page, as it was or as a change made it. `letters` are
+    /// those that the engine gives for it. `None` when it cannot be rewritten, and when the letters are
+    /// not of this line.
+    ///
+    /// All is as in a text box with these differences:
+    ///
+    /// - it never wraps and is never divided: Enter does nothing, and what is pasted becomes one line;
+    /// - the box is the [`crate::Spot::placement`] of the piece, with the width of the layout;
+    /// - its look is changed with [`Typing::restyle_line`];
+    /// - in the end, [`Typing::line_change`] is what became of it.
+    pub fn in_line(
+        piece: &Piece,
+        letters: Arc<Letters>,
+        change: Option<&LineChange>,
+        word_stop: WordStop,
+    ) -> Option<Typing> {
+        let line = piece.line().filter(|_| piece.is_writable())?;
+        let is_of_line = line.text == letters.text() && is_one_line(&line.text);
+        if !is_of_line || piece.validate().is_err() {
+            return None;
+        }
+        let same = LineChange::default();
+        let change = change.unwrap_or(&same);
+        change.validate().ok()?;
+        let first = letters.line().first().map_or(0, |written| written.style);
+        let style = letters.styles().get(first as usize)?;
+        let color = line.color.unwrap_or(style.color);
+        let look = TextBox {
+            font: style.similar.family,
+            bold: style.similar.bold,
+            italic: style.similar.italic,
+            ..TextBox::new(change.text.as_ref().unwrap_or(&line.text))
+        };
+        let mut typing = Typing::new(look, f64::INFINITY, word_stop).limited_to(MAX_LINE_TEXT);
+        typing.line = Some(InLine {
+            around: piece.line_box(line),
+            letters,
+            look: LineLook::default(),
+            size: line.size,
+            color,
+            has_one_color: line.color.is_some(),
+        });
+        typing.set_line_look(LineLook {
+            scale: change.scale,
+            color: change.color,
+        });
+        Some(typing)
+    }
+
+    fn set_line_look(&mut self, look: LineLook) {
+        if let Some(line) = &mut self.line {
+            line.look = look;
+            self.text.size = line.size * look.scale;
+            self.text.color = look.color.unwrap_or(line.color);
         }
     }
 
@@ -232,6 +333,9 @@ impl Typing {
     }
 
     /// The text with its font, size and colour: the content of the object. A composition is in it.
+    ///
+    /// For a line of the original page it is what is nearest to it, to show it to the person: the
+    /// included font that looks most like its own, its size and its colour as they are seen now.
     pub fn text_box(&self) -> &TextBox {
         &self.text
     }
@@ -255,11 +359,62 @@ impl Typing {
         self.marked.clone()
     }
 
+    /// In a line of the original page there is one line, without glyphs: those are in
+    /// [`Typing::rewritten`].
     pub fn layout(&self, fonts: &Fonts) -> &TextLayout {
+        &self.laid(fonts).layout
+    }
+
+    fn laid(&self, fonts: &Fonts) -> &Laid {
         self.layout.get_or_init(|| {
             let composed = self.marked.clone().unwrap_or_default();
-            fonts.layout_composing(&self.text, self.width, composed)
+            let Some(line) = &self.line else {
+                return Laid {
+                    layout: fonts.layout_composing(&self.text, self.width, composed),
+                    rewritten: None,
+                };
+            };
+            let text = self.text();
+            let rewritten = line.letters.rewrite_composing(text, &composed, fonts);
+            Laid {
+                layout: rewritten.layout(text, &line.around, line.look.scale),
+                rewritten: Some(rewritten),
+            }
         })
+    }
+
+    /// The letters of the font of a line of the original page. `None` in a text box.
+    pub fn letters(&self) -> Option<&Arc<Letters>> {
+        self.line.as_ref().map(|line| &line.letters)
+    }
+
+    /// Which letters the line of the original page has now. `None` in a text box.
+    pub fn rewritten(&self, fonts: &Fonts) -> Option<&Rewritten> {
+        self.laid(fonts).rewritten.as_ref()
+    }
+
+    /// The parts of a line of the original page that its own font cannot write, and that have letters of a
+    /// similar one: to be shown while writing. Nothing in a text box.
+    pub fn substituted(&self, fonts: &Fonts) -> Vec<Range<usize>> {
+        let rewritten = self.rewritten(fonts);
+        rewritten.map_or(Vec::new(), |line| line.substituted(self.text()))
+    }
+
+    /// What became of the line of the original page, which has also been moved: gone, when nothing that
+    /// can be seen is left of it. `None` in a text box.
+    pub fn line_change(&self, moved: Point) -> Option<To> {
+        let line = self.line.as_ref()?;
+        let text = self.text();
+        if text.trim().is_empty() {
+            return Some(To::Gone);
+        }
+        let is_as_it_was = |&color: &Color| line.has_one_color && color == line.color;
+        Some(To::Line(LineChange {
+            text: (text != line.letters.text()).then(|| text.to_owned()),
+            moved,
+            scale: line.look.scale,
+            color: line.look.color.filter(|color| !is_as_it_was(color)),
+        }))
     }
 
     /// The characters that cannot be saved, to say while writing: they are not seen, and nothing is
@@ -277,22 +432,48 @@ impl Typing {
     }
 
     /// The text as [`crate::draw()`] would draw its object, without laying it out again.
+    ///
+    /// For a line of the original page, `placement` is that of its [`crate::Spot`].
     pub fn draw(&self, placement: &Placement, opacity: f32, fonts: &Fonts) -> Vec<Draw> {
+        if let (Some(line), Some(rewritten)) = (&self.line, self.rewritten(fonts)) {
+            if opacity == 0.0 {
+                return Vec::new();
+            }
+            let LineLook { scale, color } = line.look;
+            let start = Point::new(0.0, line.around.above * scale);
+            let to_page = placement.to_page().after(scale, scale, start);
+            let draws = line.letters.draw_letters(rewritten, to_page, color, fonts);
+            return make_transparent(draws, opacity);
+        }
         draw_text(&self.text, self.layout(fonts), placement, opacity, fonts)
     }
 
     /// One of the [`TextLayout::lines`] alone, so that a program makes again only those that change.
+    /// A line of the original page has only one.
     pub fn draw_line(
         &self,
-        line: &Line,
+        line: &LayoutLine,
         placement: &Placement,
         opacity: f32,
         fonts: &Fonts,
     ) -> Vec<Draw> {
+        if self.line.is_some() {
+            return self.draw(placement, opacity, fonts);
+        }
         draw_line(&self.text, line, placement, opacity, fonts)
     }
 
     // --- Changes ---------------------------------------------------------------------------------
+
+    /// What can be in the text of all that comes from outside.
+    fn clean(&self, text: &str) -> String {
+        let clean = plain(text);
+        if self.line.is_none() {
+            return clean;
+        }
+        let lines = clean.split('\n').filter(|line| !line.is_empty());
+        lines.collect::<Vec<_>>().join(" ").replace('\t', " ")
+    }
 
     fn change_text(&mut self, range: Range<usize>, with: &str) -> (Range<usize>, usize) {
         let start = range.start;
@@ -329,7 +510,11 @@ impl Typing {
         if self.is_unfinished {
             return 0;
         }
-        let clean = plain(new);
+        let clean = self.clean(new);
+        if self.line.is_some() && clean.is_empty() && !new.is_empty() {
+            // Enter must not take away what is selected or being composed.
+            return 0;
+        }
         match range {
             None if clean.is_empty() && self.marked.is_none() => 0,
             Some(range) if clean.is_empty() => {
@@ -516,7 +701,7 @@ impl Typing {
     fn end_composition(&mut self) -> Option<Step> {
         let marked = self.marked.take()?;
         let typed = self.text()[marked.clone()].to_owned();
-        let clean = plain(&typed);
+        let clean = self.clean(&typed);
         let end = if clean == typed {
             // It may have letters without a glyph, which had room until now.
             self.layout.take();
@@ -592,7 +777,12 @@ impl Typing {
     /// Changes the font, the size or the colour of the whole text: one step of undo, also for a
     /// colour or a size that changes many times while it is being chosen. Gives false, and changes
     /// nothing, when the new look makes no sense. The text itself cannot be changed here.
+    ///
+    /// Not for a line of the original page: see [`Typing::restyle_line`].
     pub fn restyle(&mut self, change: impl FnOnce(&mut TextBox)) -> bool {
+        if self.line.is_some() {
+            return false;
+        }
         self.confirm();
         let text = std::mem::take(&mut self.text.text);
         let before = self.text.clone();
@@ -608,7 +798,7 @@ impl Typing {
             self.layout.take();
             self.wanted_x = None;
             let step = Step {
-                look: Some(Box::new((before, after))),
+                look: Some(Box::new((Look::Box(before), Look::Box(after)))),
                 ..Step::before((self.anchor, self.head.index))
             };
             self.remember(step, Kind::Look);
@@ -616,9 +806,38 @@ impl Typing {
         is_right
     }
 
-    /// The box became wider or narrower. It is not a step of undo: it is not the text that changed.
+    /// The same for a line of the original page: its size and its color.
+    pub fn restyle_line(&mut self, change: impl FnOnce(&mut LineLook)) -> bool {
+        self.confirm();
+        let Some(before) = self.line.as_ref().map(|line| line.look) else {
+            return false;
+        };
+        let mut after = before;
+        change(&mut after);
+        let as_change = LineChange {
+            scale: after.scale,
+            ..LineChange::default()
+        };
+        if as_change.validate().is_err() {
+            return false;
+        }
+        if after != before {
+            self.set_line_look(after);
+            self.layout.take();
+            self.wanted_x = None;
+            let step = Step {
+                look: Some(Box::new((Look::Line(before), Look::Line(after)))),
+                ..Step::before((self.anchor, self.head.index))
+            };
+            self.remember(step, Kind::Look);
+        }
+        true
+    }
+
+    /// The box became wider or narrower. It is not a step of undo: it is not the text that changed. A
+    /// line of the original page is as wide as its letters, whatever is said here.
     pub fn set_width(&mut self, width: f64) {
-        if width != self.width {
+        if width != self.width && self.line.is_none() {
             self.width = width;
             self.layout.take();
             self.wanted_x = None;
@@ -680,14 +899,18 @@ impl Typing {
 
     fn restore(
         &mut self,
-        look: Option<TextBox>,
+        look: Option<Look>,
         range: Range<usize>,
         with: &str,
         (anchor, head): (usize, usize),
     ) {
-        if let Some(look) = look {
-            let text = std::mem::take(&mut self.text.text);
-            self.text = TextBox { text, ..look };
+        match look {
+            Some(Look::Box(look)) => {
+                let text = std::mem::take(&mut self.text.text);
+                self.text = TextBox { text, ..look };
+            }
+            Some(Look::Line(look)) => self.set_line_look(look),
+            None => {}
         }
         self.put_back(range, with);
         (self.anchor, self.head) = (anchor, at(head));

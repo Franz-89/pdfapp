@@ -1,4 +1,4 @@
-//! The list of what was added to a document, and its JSON form. See the documentation of the crate
+//! The list of what was added to a document and changed in it, and its JSON form. See the documentation of the crate
 //! for the format.
 
 use std::collections::HashSet;
@@ -6,6 +6,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
+use crate::changes::Change;
 use crate::geometry::{Point, Quad};
 use crate::object;
 use crate::object::{
@@ -27,15 +28,24 @@ pub const MAX_TEXT: usize = 100_000;
 /// The most points in the lines of a drawing, and the most places of a highlight.
 pub const MAX_POINTS: usize = 100_000;
 
+/// The longest new text of a line of the original page, in bytes.
+pub const MAX_LINE_TEXT: usize = 10_000;
+/// How many times smaller or larger a line of the original page can become.
+pub const MIN_SCALE: f64 = 0.001;
+pub const MAX_SCALE: f64 = 1000.0;
+
 /// The most objects of a list.
 pub const MAX_OBJECTS: usize = 10_000;
-/// The largest list: the bytes of all its texts, and the points of all its drawings and highlights.
+/// The most changes of a list.
+pub const MAX_CHANGES: usize = 10_000;
+/// The largest list: the bytes of all its texts, those that were there before a change too, and the
+/// points of all its drawings and highlights.
 pub const MAX_CONTENT: usize = 1_000_000;
 /// The longest JSON of a list, in bytes. Every list that is valid is shorter.
 pub const MAX_JSON: usize = 128 << 20;
 
-/// Everything added to a document. It is always applied to the original, from the start: saving
-/// twice does not add twice.
+/// Everything added to a document and changed in it. It is always applied to the original, from the
+/// start: saving twice does not add twice.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct EditList {
@@ -43,6 +53,9 @@ pub struct EditList {
     pub version: u32,
     /// From the one at the back to the one at the front.
     pub objects: Vec<Object>,
+    /// Of what was already there: at most one for each piece. Their order does not matter.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
 }
 
 /// What is in the JSON, before looking at whether it makes sense.
@@ -54,6 +67,8 @@ pub struct EditList {
 struct SavedList {
     version: u32,
     objects: Vec<Object>,
+    #[serde(default)]
+    changes: Vec<Change>,
 }
 
 impl<'de> Deserialize<'de> for EditList {
@@ -71,6 +86,7 @@ impl TryFrom<SavedList> for EditList {
         let mut list = EditList {
             version: saved.version,
             objects: saved.objects,
+            changes: saved.changes,
         };
         list.number();
         list.validate()?;
@@ -94,7 +110,12 @@ impl EditList {
         EditList {
             version: EditList::VERSION,
             objects,
+            changes: Vec::new(),
         }
+    }
+
+    pub fn with_changes(self, changes: Vec<Change>) -> EditList {
+        EditList { changes, ..self }
     }
 
     /// An identifier that no object has.
@@ -132,8 +153,12 @@ impl EditList {
         if self.objects.len() > MAX_OBJECTS {
             return Err(EditsError::TooManyObjects { max: MAX_OBJECTS });
         }
-        let content: usize = self.objects.iter().map(|o| o.content.amount()).sum();
-        if content > MAX_CONTENT {
+        if self.changes.len() > MAX_CHANGES {
+            return Err(EditsError::TooManyChanges { max: MAX_CHANGES });
+        }
+        let added: usize = self.objects.iter().map(|o| o.content.amount()).sum();
+        let changed: usize = self.changes.iter().map(Change::amount).sum();
+        if added + changed > MAX_CONTENT {
             return Err(EditsError::TooMuchContent { max: MAX_CONTENT });
         }
         let mut ids = HashSet::new();
@@ -144,6 +169,16 @@ impl EditList {
             if !ids.insert(object.id) {
                 let invalid = Invalid::new("id", Problem::AlreadyUsed);
                 return Err(EditsError::Object { index, invalid });
+            }
+        }
+        let mut pieces = HashSet::new();
+        for (index, change) in self.changes.iter().enumerate() {
+            change
+                .validate()
+                .map_err(|invalid| EditsError::Change { index, invalid })?;
+            if !pieces.insert(change.piece) {
+                let invalid = Invalid::new("piece", Problem::ChangedTwice);
+                return Err(EditsError::Change { index, invalid });
             }
         }
         Ok(())
@@ -157,6 +192,15 @@ impl EditList {
             {
                 let invalid = Invalid::new("content.image", Problem::NoSuchImage { given });
                 return Err(EditsError::Object { index, invalid });
+            }
+        }
+        for (index, change) in self.changes.iter().enumerate() {
+            if change
+                .image()
+                .is_some_and(|image| image.0 as usize >= given)
+            {
+                let invalid = Invalid::new("to.picture.image", Problem::NoSuchImage { given });
+                return Err(EditsError::Change { index, invalid });
             }
         }
         Ok(())
@@ -178,6 +222,8 @@ struct WrittenFile<'a> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     images: &'a [String],
     objects: &'a [Object],
+    #[serde(skip_serializing_if = "<[Change]>::is_empty")]
+    changes: &'a [Change],
 }
 
 #[derive(Deserialize)]
@@ -190,6 +236,8 @@ struct SavedFile {
     #[serde(default)]
     images: Vec<String>,
     objects: Vec<Object>,
+    #[serde(default)]
+    changes: Vec<Change>,
 }
 
 /// Only this is looked at first: a list of a later version has fields unknown here, and what must
@@ -215,6 +263,7 @@ impl EditFile {
         let edits = EditList::try_from(SavedList {
             version: saved.version,
             objects: saved.objects,
+            changes: saved.changes,
         })?;
         edits.validate_images(saved.images.len())?;
         Ok(EditFile {
@@ -228,6 +277,7 @@ impl EditFile {
             version: self.edits.version,
             images: &self.images,
             objects: &self.edits.objects,
+            changes: &self.edits.changes,
         };
         serde_json::to_string_pretty(&written).expect("these types always have a JSON form")
     }
@@ -254,12 +304,20 @@ pub enum EditsError {
     TooManyObjects {
         max: usize,
     },
+    TooManyChanges {
+        max: usize,
+    },
     /// The texts and the drawings of the list are too much together: see [`MAX_CONTENT`].
     TooMuchContent {
         max: usize,
     },
     /// The object at this place of the list, from 0, cannot be used.
     Object {
+        index: usize,
+        invalid: Invalid,
+    },
+    /// The change at this place of the list, from 0, cannot be made.
+    Change {
         index: usize,
         invalid: Invalid,
     },
@@ -389,6 +447,9 @@ impl fmt::Display for EditsError {
             EditsError::TooManyObjects { max } => {
                 write!(f, "the list has more than {max} objects")
             }
+            EditsError::TooManyChanges { max } => {
+                write!(f, "the list has more than {max} changes")
+            }
             EditsError::TooMuchContent { max } => write!(
                 f,
                 "the texts and drawings of the list have more than {max} letters and points together"
@@ -396,13 +457,16 @@ impl fmt::Display for EditsError {
             EditsError::Object { index, invalid } => {
                 write!(f, "object {}: {invalid}", index + 1)
             }
+            EditsError::Change { index, invalid } => {
+                write!(f, "change {}: {invalid}", index + 1)
+            }
         }
     }
 }
 
 impl std::error::Error for EditsError {}
 
-/// The field of an object that cannot be used, and why.
+/// The field of an object or of a change that cannot be used, and why.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Invalid {
     pub field: &'static str,
@@ -426,10 +490,16 @@ pub enum Problem {
     },
     /// A line or an arrow has no inside to fill.
     NoInside,
+    /// A piece of the original page has one change at most.
+    ChangedTwice,
+    /// A line of text cannot become an image, nor the reverse.
+    OtherKind,
+    /// The text of a line has something in it that would divide it, or a control character.
+    NotOneLine,
 }
 
 impl Invalid {
-    fn new(field: &'static str, problem: Problem) -> Invalid {
+    pub(crate) fn new(field: &'static str, problem: Problem) -> Invalid {
         Invalid { field, problem }
     }
 }
@@ -446,13 +516,18 @@ impl fmt::Display for Invalid {
                 write!(f, "is not one of the images given, which are {given}")
             }
             Problem::NoInside => write!(f, "is not possible for a line or an arrow"),
+            Problem::ChangedTwice => write!(f, "is already changed by another one of the list"),
+            Problem::OtherKind => write!(f, "is about another kind of thing than \"was\""),
+            Problem::NotOneLine => {
+                write!(f, "must be one line, without tabs and control characters")
+            }
         }
     }
 }
 
 impl std::error::Error for Invalid {}
 
-fn between(field: &'static str, value: f64, min: f64, max: f64) -> Result<(), Invalid> {
+pub(crate) fn between(field: &'static str, value: f64, min: f64, max: f64) -> Result<(), Invalid> {
     if (min..=max).contains(&value) {
         Ok(())
     } else {
@@ -460,7 +535,7 @@ fn between(field: &'static str, value: f64, min: f64, max: f64) -> Result<(), In
     }
 }
 
-fn not_empty(field: &'static str, is_empty: bool) -> Result<(), Invalid> {
+pub(crate) fn not_empty(field: &'static str, is_empty: bool) -> Result<(), Invalid> {
     if is_empty {
         Err(Invalid::new(field, Problem::Empty))
     } else {
@@ -468,7 +543,7 @@ fn not_empty(field: &'static str, is_empty: bool) -> Result<(), Invalid> {
     }
 }
 
-fn at_most(field: &'static str, length: usize, max: usize) -> Result<(), Invalid> {
+pub(crate) fn at_most(field: &'static str, length: usize, max: usize) -> Result<(), Invalid> {
     if length > max {
         Err(Invalid::new(field, Problem::TooLong { max }))
     } else {
