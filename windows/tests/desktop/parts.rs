@@ -23,7 +23,7 @@ use crate::input::{HeldButton, move_to};
 use crate::pieces::{center, field, piece};
 use crate::samples::{Folder, LINES, lease, with_pieces};
 use crate::screen::{Screen, Theme};
-use crate::writing::{Clipboard, written};
+use crate::writing::{CaretWidth, Clipboard, written};
 
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 /// How long a session is.
@@ -722,6 +722,39 @@ fn lines_and_images_of_the_document_leave_nothing_behind() {
         watch.ends();
         close(app);
     }
+}
+
+/// On a page that is turned the lines go down, and the caret lies on its side: a wide one grows downwards.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_wide_caret_on_a_turned_page_leaves_nothing_behind() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let _screen = Screen::large();
+    let _wide = CaretWidth::set(9);
+    let folder = Folder::new();
+    let file = folder.add("pieces.pdf", &with_pieces(90));
+    let app = editing(&desktop, &file);
+    unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
+    still(&app);
+    let mut watch = Watch::new(&app, "a wide caret".into(), RIGHT);
+    click_at(&app, center(piece(&app, LINES[0]).place()));
+    field(&app);
+    for (key, what) in [
+        (VK_END, "the caret at the end"),
+        (VK_LEFT, "the caret one letter back"),
+        (VK_HOME, "the caret at the start"),
+    ] {
+        app.press(key);
+        pause(100);
+        watch.look(what);
+    }
+    app.write("a");
+    pause(100);
+    watch.look("a letter");
+    watch.ends();
+    close(app);
 }
 
 /// While a rectangle selects, what is beside the pages is about what is in it: not at every movement, but as

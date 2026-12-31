@@ -289,16 +289,13 @@ impl Shell {
             for caret in before.into_iter().chain([caret]) {
                 let scale = self.scale();
                 let units = |pixels: i32| pixels as f32 / scale;
-                let width = units(caret.right - caret.left).max(self.wide_caret());
-                self.invalidate(
-                    rect(
-                        units(caret.left),
-                        units(caret.top),
-                        width,
-                        units(caret.bottom - caret.top),
-                    )
-                    .inset(-2.0),
+                let place = rect(
+                    units(caret.left),
+                    units(caret.top),
+                    units(caret.right - caret.left),
+                    units(caret.bottom - caret.top),
                 );
+                self.invalidate(self.around_caret(place));
             }
             let height = caret.bottom - caret.top;
             let is_other = before.is_none_or(|before| before.bottom - before.top != height);
@@ -351,6 +348,12 @@ impl Shell {
         (self.caret_width.get() as f32 / self.scale()).max(1.0)
     }
 
+    /// All that a caret which is there can cover: it grows towards the end of the line, and that can be any way
+    /// on a page that is turned.
+    fn around_caret(&self, place: Rect) -> Rect {
+        place.inset(-self.wide_caret() - 1.0)
+    }
+
     /// The person can change it while a text is being written, and Windows does not always tell it.
     pub(super) fn read_caret_width(&self) {
         let width = system::caret_width();
@@ -375,13 +378,13 @@ impl Shell {
             });
             caret.zip(view.board_place()).map(|(caret, board)| {
                 let caret = from_page(caret);
-                rect(
+                let place = rect(
                     caret.x + board.x,
                     caret.y + board.y,
-                    caret.width.max(self.wide_caret()),
+                    caret.width,
                     caret.height,
-                )
-                .inset(-2.0)
+                );
+                self.around_caret(place)
             })
         };
         if let Some(place) = place {

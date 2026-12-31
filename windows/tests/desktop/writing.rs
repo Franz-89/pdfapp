@@ -542,10 +542,10 @@ fn the_first_keys_of_a_text_are_in_it() {
 }
 
 /// How wide the caret is in all of Windows, until the end of the test.
-struct CaretWidth(u32);
+pub struct CaretWidth(u32);
 
 impl CaretWidth {
-    fn set(width: u32) -> CaretWidth {
+    pub fn set(width: u32) -> CaretWidth {
         let mut before = 1_u32;
         let place = Some((&raw mut before).cast());
         let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
