@@ -457,6 +457,23 @@ fn the_same_change_is_refused_at_once_the_next_time() {
     assert_eq!(bench.saved_places(), [(1, 300.0)]);
 }
 
+/// What is on the pages is what is in the file: nobody is asked whether to save it.
+#[test]
+fn a_change_that_is_refused_after_saving_is_nothing_new() {
+    let mut bench = open_on(row());
+    bench.service.says().refuses = Some(refuses);
+    bench.drag(center(0), below(center(0), 300.0));
+    bench.rest();
+    bench.save();
+    assert!(!bench.editor().is_unsaved());
+    bench.drag(center(1), below(center(1), 500.0));
+    bench.rest();
+    assert!(!bench.editor().is_unsaved());
+    bench.drag(center(2), below(center(2), 300.0));
+    bench.rest();
+    assert!(bench.editor().is_unsaved());
+}
+
 /// The engine does not make the page without an image. It can still be moved.
 #[test]
 fn a_piece_that_cannot_be_taken_away_stays_under_the_hand() {
@@ -507,8 +524,8 @@ fn a_warning_that_comes_back_is_told_again() {
         bench.run(Command::Undo);
         bench.rest();
     }
-    // Also when the page was left at once.
-    bench.drag_at_once(center(0), below(center(0), 300.0));
+    // Also when the page was left at once, before it was drawn so.
+    bench.drag_at_once(center(0), below(center(0), 340.0));
     bench.desk.edit(|editor| editor.go_to(PageKey(2)));
     bench.settle();
     bench.rest();
