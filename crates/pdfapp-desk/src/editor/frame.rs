@@ -159,7 +159,10 @@ impl Frame {
             let start = parts.len();
             // A line that is being drawn changes only at its end.
             let (marks, drawn) = without_drawn(&page.marks);
-            let (old_marks, old_drawn) = without_drawn(&old.marks);
+            let (mut old_marks, old_drawn) = without_drawn(&old.marks);
+            if std::env::var("PDFAPP_LATE").is_ok_and(|late| late == "caret") {
+                old_marks.retain(|mark| !matches!(mark, Mark::Caret { .. }));
+            }
             changed(&marks, &old_marks, &mut parts, |mark| {
                 mark.bounds(page.to_window)
             });
@@ -175,9 +178,15 @@ impl Frame {
                 *part = common(*part, page.place);
             }
         }
-        changed(&self.over, &before.over, &mut parts, |over| {
-            Some(over.bounds())
-        });
+        // A trial: some of them do not say where they were.
+        let late = std::env::var("PDFAPP_LATE").unwrap_or_default();
+        let is_told = |over: &&Over| match over {
+            Over::Handle { .. } => late != "handles",
+            Over::Guide { .. } => late != "guides",
+            _ => true,
+        };
+        let told: Vec<Over> = before.over.iter().filter(is_told).cloned().collect();
+        changed(&self.over, &told, &mut parts, |over| Some(over.bounds()));
         parts.retain(|part| part.left < part.right && part.top < part.bottom);
         if parts.is_empty() {
             Damage::Nothing

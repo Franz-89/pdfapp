@@ -280,7 +280,8 @@ impl Shell {
         self.read_caret_width();
         if before != Some(caret) {
             // One that the person has made wide goes beyond what has changed in the text.
-            for caret in before.into_iter().chain([caret]) {
+            let is_late = std::env::var("PDFAPP_LATE").is_ok_and(|late| late == "caret");
+            for caret in before.into_iter().filter(|_| !is_late).chain([caret]) {
                 let scale = self.scale();
                 let units = |pixels: i32| pixels as f32 / scale;
                 let width = units(caret.right - caret.left).max(self.wide_caret());

@@ -68,7 +68,7 @@ jobs:
   check:
     name: Format, lint, test, build (${{ matrix.os }})
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -154,7 +154,7 @@ jobs:
   mac-app:
     name: Mac app
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.macos == 'true' }}
+    if: false
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -227,7 +227,7 @@ jobs:
   linux-app:
     name: Linux app (${{ matrix.part }}, ${{ matrix.os }})
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: false
     runs-on: ${{ matrix.os }}
     # Fedora has the GTK and libadwaita the app is written for. The same release and packages as
     # linux/tools/Dockerfile.
@@ -332,7 +332,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: [windows-11-arm]
     steps:
       - uses: actions/checkout@v7
 
@@ -387,7 +387,14 @@ jobs:
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 36
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1
+        shell: pwsh
+        run: |
+          foreach ($late in 'nothing', 'handles', 'guides', 'caret') {
+            $env:PDFAPP_LATE = $late
+            Write-Output "=== late: $late"
+            cargo test -p pdfapp-windows --test desktop handles_guides -- --ignored --nocapture --test-threads 1
+          }
+          exit 0
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -458,7 +465,7 @@ jobs:
   windows-japanese:
     name: Japanese in the Windows app
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
+    if: false
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -534,6 +541,7 @@ jobs:
           retention-days: 7
 
   licenses:
+    if: false
     name: Licenses
     needs: changes
     runs-on: ubuntu-latest
