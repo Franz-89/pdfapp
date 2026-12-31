@@ -294,16 +294,74 @@ fn what_is_not_shown_is_in_no_line() {
     assert_eq!(texts(&page.lines()), ["seen"]);
 }
 
-/// Two cells of a table, the first with more text than fits.
+/// The first cell of a table has more text than fits. The second is cut too, or is not, or their boxes
+/// have half a point in common.
 #[test]
-fn what_is_cut_is_in_no_line_and_cells_stay_apart() {
+fn a_text_cut_in_its_cell_is_not_joined_to_the_next() {
+    let first = "BT /F1 12 Tf 72 510 Td (A long text of a cell) Tj ET Q";
+    let second = "BT /F1 12 Tf 104 510 Td (Next cell) Tj ET Q";
+    for (one, two) in [
+        ("72 500 30 20", "102 500 90 20 re W n"),
+        ("72 500 30 20", ""),
+        ("72 500 32 20", "103.5 500 90 20 re W n"),
+    ] {
+        let page = plain(&format!("q {one} re W n {first} q {two} {second}"));
+        let lines = page.lines();
+        assert_eq!(texts(&lines), ["A long", "Next cell"], "{one} {two}");
+        assert_eq!((lines[0].is_cut, lines[1].is_cut), (true, false));
+        // All the letters of the first are known, also those that nobody sees.
+        assert_eq!(lines[0].letters.len() + lines[0].unseen.len(), 21);
+    }
+    // The second starts out of its cell.
+    let content = "BT /F1 12 Tf 72 510 Td (Cell) Tj ET \
+                   q 100 500 60 20 re W n BT /F1 12 Tf 90 510 Td (Next one) Tj ET Q";
+    let lines = plain(content).lines();
+    assert_eq!(
+        (texts(&lines), lines[1].unseen.len()),
+        (vec!["Cell", "ext one"], 1)
+    );
+    // Two cells with short texts, each in its box.
+    let content = "q 72 500 33 20 re W n BT /F1 12 Tf 74 510 Td (Rome) Tj ET Q \
+                   q 105 500 60 20 re W n BT /F1 12 Tf 115 510 Td (Italy) Tj ET Q";
+    assert_eq!(texts(&plain(content).lines()), ["Rome", "Italy"]);
+    // Words that have each a box of its own, and nothing cut, are still a line.
+    let content = "q 72 500 34 20 re W n BT /F1 12 Tf 72 510 Td (Words) Tj ET Q \
+                   q 109 500 60 20 re W n BT /F1 12 Tf 110 510 Td (in boxes) Tj ET Q";
+    let lines = plain(content).lines();
+    assert_eq!(
+        (texts(&lines), lines[0].is_cut),
+        (vec!["Words in boxes"], false)
+    );
+}
+
+/// Written a letter at a time, or a word, with those that are cut before and after.
+#[test]
+fn a_cut_line_knows_the_letters_that_nobody_sees() {
+    let content = "q 72 500 40 20 re W n BT /F1 12 Tf 30 510 Td (So) Tj (m) Tj (e ) Tj (long ) Tj (text ) Tj (in) Tj \
+                   ( a ) Tj (c) Tj (e) Tj (l) Tj (l) Tj ET Q \
+                   q 0 0 9 9 re W n BT /F1 12 Tf 200 510 Td (another) Tj ET Q";
+    let page = plain(content);
+    let lines = page.lines();
+    assert_eq!(texts(&lines), ["ong text "]);
+    let mut all: Vec<u32> = lines[0].letters.iter().map(|one| one.letter).collect();
+    all.extend(&lines[0].unseen);
+    all.sort_unstable();
+    assert_eq!(all, (0..24).collect::<Vec<u32>>());
+}
+
+#[test]
+fn what_is_seen_is_in_a_line_and_what_is_not_is_in_none() {
     let page = plain(
-        "q 72 500 30 20 re W n BT /F1 12 Tf 72 510 Td (A long text of a cell) Tj ET Q \
-         q 102 500 90 20 re W n BT /F1 12 Tf 104 510 Td (Next cell) Tj ET Q \
+        "q 72 500 30 20 re W n BT /F1 12 Tf 72 505 Td (A lWWWW) Tj ET Q \
+         q 100 400 25 60 re W n BT /F1 60 Tf 100 402 Td (W) Tj ET Q \
+         q 0 300 400 4 re W n BT /F1 12 Tf 72 295 Td (low ) Tj (row) Tj ET Q \
          q 0 0 9 9 re W n BT /F1 12 Tf 99 99 Td (all cut) Tj ET Q \
          BT /F1 12 Tf 390 50 Td (page) Tj 99 0 Td (off it) Tj ET",
     );
-    assert_eq!(texts(&page.lines()), ["A lon", "Next cell", "p"]);
+    let lines = page.lines();
+    assert_eq!(texts(&lines), ["A lWW", "W", "low row", "pa"]);
+    assert!(lines.iter().all(|line| line.is_cut));
+    assert_eq!(lines[0].unseen.len(), 2);
 }
 
 #[test]

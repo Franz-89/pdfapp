@@ -349,7 +349,11 @@ fn read_one() {
     let pdf = QPdf::read_from_memory(make(index)).unwrap();
     let start = Instant::now();
     let page = ContentReader::new(&pdf).unwrap().page(0);
-    let is_whole = page.is_ok_and(|page| page.is_complete);
+    let is_whole = page.is_ok_and(|page| {
+        // The lines are found also in a part of a page.
+        assert!(page.lines().len() <= page.letters.len());
+        page.is_complete
+    });
     println!("read {} {is_whole}", start.elapsed().as_secs_f64());
 }
 

@@ -11,7 +11,7 @@ use pdfapp_page::{Point, Quad, Rect};
 
 use super::obstacles::{Obstacle, obstacles};
 use super::reading::{self, Seen};
-use super::{Color, Letter, PageContent, Show};
+use super::{Color, Letter, PageContent, Show, shared};
 
 /// Letters farther than this are in two lines, or in two columns.
 const GAP: f64 = 1.5;
@@ -41,6 +41,12 @@ pub struct Line {
     pub text: String,
     /// In the order in which they are seen, from the start of the line.
     pub letters: Vec<InLine>,
+    /// Letters of its operators of which nothing is seen, because something cuts them, in
+    /// [`PageContent::letters`]. They are not in the text: whoever moves or deletes the line must take
+    /// them too.
+    pub unseen: Vec<u32>,
+    /// A part of the line is not seen: some letters, or a piece of one.
+    pub is_cut: bool,
     /// Of its largest letters on the page as it is seen, in points.
     pub size: f64,
     /// All its letters are as large.
@@ -85,8 +91,13 @@ struct Piece {
     end: f64,
     size: f64,
     is_invisible: bool,
-    /// Of its last letters.
     clip: Option<Rect>,
+    /// Something cuts it at its start, or at its end: what is beside it is another text.
+    is_cut: (bool, bool),
+    /// Of some letters only a part is seen.
+    is_partial: bool,
+    /// Letters of the same operators of which nothing is seen.
+    unseen: Vec<u32>,
     /// Made of more than one.
     is_joined: bool,
     letters: Vec<Placed>,
@@ -99,16 +110,38 @@ impl Piece {
         (self.angle, self.is_invisible)
     }
 
-    /// Whether each is cut by a box of its own, one beside the other, as in the cells of a table.
-    fn is_in_another_cell(&self, other: &Piece) -> bool {
-        let (Some(a), Some(b)) = (self.clip, other.clip) else {
-            return false;
+    /// Whether one is cut on the side of the other, and not by what cuts both, as a text that is too
+    /// long for its cell in a table: they are two texts.
+    fn is_severed_from(&self, other: &Piece) -> bool {
+        let is_before = self.start <= other.start;
+        let (first, second) = if is_before {
+            (self, other)
+        } else {
+            (other, self)
         };
-        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+        (first.is_cut.1 || second.is_cut.0) && first.clip != second.clip
+    }
+
+    /// How far apart two pieces can be and be a line, as a part of their size.
+    fn reach(&self, other: &Piece) -> f64 {
+        let boxes = self.clip.zip(other.clip);
+        // Words can have each a box of its own, and so have the cells of a table, which are farther.
+        if boxes.is_some_and(|(a, b)| shared(a, b).is_none()) {
+            0.5
+        } else {
+            GAP
+        }
     }
 
     fn join(&mut self, other: Piece) {
-        self.clip = other.clip;
+        if other.start < self.start {
+            self.is_cut.0 = other.is_cut.0;
+        }
+        if other.end >= self.end {
+            (self.is_cut.1, self.clip) = (other.is_cut.1, other.clip);
+        }
+        self.unseen.extend(other.unseen);
+        self.is_partial |= other.is_partial;
         self.start = self.start.min(other.start);
         self.end = self.end.max(other.end);
         self.is_joined = true;
@@ -126,11 +159,13 @@ struct Row {
 
 /// The lines of a page, in the order in which they are seen: from the top, level ones first.
 pub fn of(page: &PageContent) -> Vec<Line> {
-    let (mut ink, mut blank): (Vec<Piece>, Vec<Piece>) =
-        pieces(page).into_iter().partition(|piece| {
-            let mut letters = piece.letters.iter();
-            letters.any(|one| !is_blank(&page.letters[one.index as usize]))
-        });
+    let (mut unseen, seen): (Vec<Piece>, Vec<Piece>) = pieces(page)
+        .into_iter()
+        .partition(|piece| piece.letters.is_empty());
+    let (mut ink, mut blank): (Vec<Piece>, Vec<Piece>) = seen.into_iter().partition(|piece| {
+        let mut letters = piece.letters.iter();
+        letters.any(|one| !is_blank(&page.letters[one.index as usize]))
+    });
     let kinds: BTreeSet<(i32, bool)> = ink.iter().map(Piece::kind).collect();
     let mut left = MOST_COMPARED;
     let mut lines = Vec::new();
@@ -152,13 +187,20 @@ pub fn of(page: &PageContent) -> Vec<Line> {
                 chain.letters.extend(piece.letters);
             }
         }
-        lines.extend(close(chains, &mut left));
+        let mut chains = close(chains, &mut left);
+        with_unseen(
+            &mut chains,
+            unseen.extract_if(.., of_angle).collect(),
+            &mut left,
+        );
+        lines.extend(chains);
     }
     lines.sort_by_cached_key(|line| seen_place(page, line));
+    let mut said = reading::Said::default();
     let shadows = shadows(page, &lines);
     let lines = lines.into_iter().zip(0..).zip(shadows);
     lines
-        .map(|((piece, id), has_shadow)| line(page, piece, id, has_shadow))
+        .map(|((piece, id), has_shadow)| line(page, piece, id, has_shadow, &mut said))
         .collect()
 }
 
@@ -181,24 +223,62 @@ fn seen_place(page: &PageContent, line: &Piece) -> (i64, i64, i64) {
     )
 }
 
-/// Whether a letter is not seen, because something cuts it or it is out of the page.
-fn is_cut(page: &PageContent, show: &Show, letter: &Letter) -> bool {
-    let to_page = show.to_page();
-    let up = Point::new(to_page.c, to_page.d) * show.state.size;
-    // Its middle: letters cut a little are still read.
-    let height = if page.font(show).is_vertical {
-        0.0
-    } else {
-        0.3 * show.em
+/// How much is seen of a letter, after all that cuts it and the edge of the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Sight {
+    Whole,
+    /// With whether its start and its end are out.
+    Part(bool, bool),
+    Nothing,
+}
+
+fn sight(page: &PageContent, show: &Show, letter: &Letter) -> Sight {
+    /// Of a box a little larger than the letter, which nobody misses.
+    const WHOLE: f64 = 0.75;
+    const NOTHING: f64 = 0.02;
+    let sides = match show.state.clip {
+        Some(clip) => match shared(clip, page.sides) {
+            Some(sides) => sides,
+            None => return Sight::Nothing,
+        },
+        None => page.sides,
     };
-    let middle = (letter.start + letter.end) * 0.5 + up * height;
-    let is_out = |sides: Rect| {
+    let to_page = show.to_page();
+    let up = Point::new(to_page.c, to_page.d) * (show.state.size * show.em);
+    let across = Point::new(to_page.a, to_page.b) * show.state.size;
+    // A vertical letter has its line in the middle.
+    let (over, under) = if page.font(show).is_vertical {
+        (across * 0.5, across * -0.5)
+    } else {
+        (up * 0.8, up * -0.2)
+    };
+    let corners = [letter.start, letter.end].map(|end| [end + over, end + under]);
+    let Some(around) = Rect::around(corners.into_iter().flatten()) else {
+        return Sight::Nothing;
+    };
+    let is_out = |end: Point| {
+        let middle = end + (over + under) * 0.5;
         middle.x < sides.left
             || middle.x > sides.right
             || middle.y < sides.top
             || middle.y > sides.bottom
     };
-    is_out(page.sides) || show.state.clip.is_some_and(is_out)
+    let (starts_out, ends_out) = (is_out(letter.start), is_out(letter.end));
+    let area = |rect: Rect| (rect.right - rect.left) * (rect.bottom - rect.top);
+    let whole = area(around);
+    // Some letters have no width, as the accents of other ones.
+    let part = if whole > 0.0 {
+        shared(around, sides).map_or(0.0, area) / whole
+    } else {
+        f64::from(u8::from(!starts_out))
+    };
+    if part <= NOTHING {
+        Sight::Nothing
+    } else if part < WHOLE {
+        Sight::Part(starts_out, ends_out)
+    } else {
+        Sight::Whole
+    }
 }
 
 fn is_blank(letter: &Letter) -> bool {
@@ -228,12 +308,23 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
         let angle = direction.y.atan2(direction.x).to_degrees().round() as i32;
         let angle = angle.rem_euclid(360);
         let mut current: Option<Piece> = None;
+        let (mut unseen, mut is_partial) = (Vec::new(), false);
         for index in show.letters.clone() {
             let letter = &page.letters[index as usize];
-            if is_cut(page, show, letter) {
-                pieces.extend(current.take());
-                continue;
-            }
+            let is_cut = match sight(page, show, letter) {
+                Sight::Whole => (false, false),
+                Sight::Part(start, end) => {
+                    is_partial = true;
+                    (start, end)
+                }
+                Sight::Nothing => {
+                    unseen.push(index);
+                    if let Some(piece) = &mut current {
+                        piece.is_cut.1 = true;
+                    }
+                    continue;
+                }
+            };
             let placed = Placed {
                 index,
                 start: letter.start.dot(direction),
@@ -243,7 +334,10 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
                 let gap = (placed.start - piece.end) / size;
                 if -1.0 < gap && gap < GAP {
                     piece.end = piece.end.max(placed.end);
+                    piece.is_cut.1 = is_cut.1;
+                    piece.is_partial |= std::mem::take(&mut is_partial);
                     piece.letters.push(placed);
+                    piece.unseen.append(&mut unseen);
                     continue;
                 }
             }
@@ -257,9 +351,34 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
                 size,
                 is_invisible: show.is_invisible(),
                 clip: show.state.clip,
+                is_cut: (is_cut.0 || !unseen.is_empty(), is_cut.1),
+                is_partial: std::mem::take(&mut is_partial),
+                unseen: std::mem::take(&mut unseen),
                 is_joined: false,
                 letters: vec![placed],
             }));
+        }
+        if let Some(piece) = &mut current {
+            piece.unseen.append(&mut unseen);
+        } else if let [first, .., last] | [first @ last] = unseen[..] {
+            // Nothing of it is seen: it can be the rest of a line that is cut.
+            let (first, last) = (&page.letters[first as usize], &page.letters[last as usize]);
+            let across = Point::new(-direction.y, direction.x);
+            current = Some(Piece {
+                angle,
+                direction,
+                base: first.start.dot(across),
+                start: first.start.dot(direction),
+                end: last.end.dot(direction),
+                size,
+                is_invisible: show.is_invisible(),
+                clip: show.state.clip,
+                is_cut: (true, true),
+                is_partial: false,
+                unseen,
+                is_joined: false,
+                letters: Vec::new(),
+            });
         }
         pieces.extend(current);
     }
@@ -316,8 +435,8 @@ fn chains(rows: Vec<Row>) -> Vec<Piece> {
                 let gap = piece.start - chain.end;
                 let larger = piece.size.max(chain.size);
                 let smaller = piece.size.min(chain.size);
-                let is_near =
-                    gap < GAP * larger.min(1.6 * smaller) && !chain.is_in_another_cell(&piece);
+                let is_near = gap < chain.reach(&piece) * larger.min(1.6 * smaller)
+                    && !chain.is_severed_from(&piece);
                 let white = (chain.end, piece.start);
                 if is_near && !(gap > WORD_GAP * larger && is_gutter(&shapes, index, white, larger))
                 {
@@ -369,7 +488,7 @@ fn with_small(mut chains: Vec<Piece>, left: &mut usize) -> Vec<Piece> {
                 && chain.start < line.end + 0.35 * size
                 && chain.end > line.start - 0.35 * size
                 && chain.end - chain.start < 6.0 * size
-                && !chain.is_in_another_cell(line)
+                && !chain.is_severed_from(line)
         };
         let line = (*left > 0)
             .then(|| lines.iter_mut().find(touches))
@@ -396,7 +515,7 @@ fn close(mut chains: Vec<Piece>, left: &mut usize) -> Vec<Piece> {
             let gap = (next.start - line.end) / line.size.max(next.size);
             (line.base - next.base).abs() < SAME_ROW * line.size.min(next.size)
                 && (-0.1..0.6).contains(&gap)
-                && !line.is_in_another_cell(next)
+                && !line.is_severed_from(next)
         };
         let next = chains[index + 1..].iter().position(follows);
         match next.filter(|_| line.is_joined) {
@@ -408,6 +527,47 @@ fn close(mut chains: Vec<Piece>, left: &mut usize) -> Vec<Piece> {
         }
     }
     chains
+}
+
+/// Tells each line that is cut which letters go on from it, though nobody sees them.
+fn with_unseen(lines: &mut [Piece], mut unseen: Vec<Piece>, left: &mut usize) {
+    // Where each line gets to, with those.
+    let mut ends: Vec<(f64, f64)> = lines.iter().map(|line| (line.start, line.end)).collect();
+    unseen.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for is_after in [true, false] {
+        let mut rest = Vec::new();
+        for piece in unseen {
+            *left = left.saturating_sub(lines.len());
+            let goes_on = |(line, end): (&Piece, &(f64, f64))| {
+                let gap = if is_after {
+                    piece.start - end.1
+                } else {
+                    end.0 - piece.end
+                };
+                let is_cut = if is_after {
+                    line.is_cut.1
+                } else {
+                    line.is_cut.0
+                };
+                is_cut
+                    && line.clip == piece.clip
+                    && (line.base - piece.base).abs() < SAME_ROW * line.size
+                    && (-line.size..GAP * line.size).contains(&gap)
+            };
+            let found = lines.iter().zip(&ends).position(goes_on);
+            match found.filter(|_| *left > 0) {
+                Some(index) => {
+                    ends[index].0 = ends[index].0.min(piece.start);
+                    ends[index].1 = ends[index].1.max(piece.end);
+                    lines[index].unseen.extend(piece.unseen);
+                }
+                None => rest.push(piece),
+            }
+        }
+        // The other way from the nearest too.
+        rest.reverse();
+        unseen = rest;
+    }
 }
 
 /// For each line, whether another says the same almost in the same place.
@@ -442,9 +602,15 @@ fn shadows(page: &PageContent, lines: &[Piece]) -> Vec<bool> {
     found
 }
 
-fn line(page: &PageContent, mut piece: Piece, id: u32, has_shadow: bool) -> Line {
+fn line(
+    page: &PageContent,
+    mut piece: Piece,
+    id: u32,
+    has_shadow: bool,
+    said: &mut reading::Said,
+) -> Line {
     piece.letters.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let (text, letters) = reading::text(page, &seen(page, &piece.letters));
+    let (text, letters) = reading::text(page, &seen(page, &piece.letters), said);
     let has_copies = has_shadow || letters.iter().any(|one| one.is_copy);
     let shows: BTreeSet<u32> = piece
         .letters
@@ -469,6 +635,8 @@ fn line(page: &PageContent, mut piece: Piece, id: u32, has_shadow: bool) -> Line
         obstacles: obstacles(page, &text, &letters, has_copies),
         text,
         letters,
+        is_cut: piece.is_partial || !piece.unseen.is_empty(),
+        unseen: piece.unseen,
         size: piece.size * scale,
         is_one_size: shows.iter().all(is_as_large),
         color: paint.color.filter(|_| is_one_color),
