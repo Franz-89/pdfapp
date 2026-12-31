@@ -88,18 +88,20 @@ fn copies_of_a_letter_are_not_read_twice() {
          1 0 0 1 20 10 Tm (l) Tj (l) Tj 1 0 0 1 20 0 Tm [(l) 200 (l) 200 (l)] TJ ET",
     );
     let lines = page.lines();
-    assert_eq!(texts(&lines)[..3], ["bold", "shadow", "shadow"]);
-    assert_eq!(lines[0].letters.len(), 8);
-    assert_eq!(lines[0].letters.iter().filter(|one| one.is_copy).count(), 4);
-    for line in &lines[..3] {
+    assert_eq!(texts(&lines)[..2], ["bold", "shadow"]);
+    for line in &lines[..2] {
         assert_eq!(line.obstacles, [Obstacle::DrawnAgain]);
+        let copies = line.letters.iter().filter(|one| one.is_copy).count();
+        assert_eq!(copies * 2, line.letters.len());
     }
+    // The one on top is the line.
+    assert_eq!(page.to_view.apply(lines[1].start), Point::new(21.5, 552.0));
     // They only share a place and a letter.
     assert_eq!(
-        (lines[3].text.len(), &lines[3].obstacles[..]),
+        (lines[2].text.len(), &lines[2].obstacles[..]),
         (10, &[][..])
     );
-    assert_eq!(texts(&lines)[4..], ["ll", "lll"]);
+    assert_eq!(texts(&lines)[3..], ["ll", "lll"]);
 }
 
 #[test]

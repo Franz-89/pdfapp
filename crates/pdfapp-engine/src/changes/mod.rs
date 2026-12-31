@@ -4,6 +4,7 @@
 //! did. What changes a piece writes nothing: it says to [`Out`] which bytes take the place of which
 //! others. Then each page is written once, with all its changes.
 
+pub mod letters;
 mod out;
 mod picture;
 #[cfg(test)]
