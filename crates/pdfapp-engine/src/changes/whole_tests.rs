@@ -353,3 +353,31 @@ fn a_form_that_a_tag_speaks_of_is_not_copied() {
     assert_eq!(forms.get("/X").unwrap().get_id(), form as u32);
     assert!(read(&pdf, 0).letters.is_empty());
 }
+
+#[test]
+fn an_image_that_goes_too_is_no_neighbor() {
+    let mut raw = RawPdf::new();
+    let gray = "/Width 32 /Height 32 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let image = raw.add_stream(
+        &format!("/Subtype /Image {gray}"),
+        &[*b"PZPd"; 256].concat(),
+    );
+    let content = "q 90 0 0 90 50 300 cm /I Do Q BT /F1 9 Tf 60 500 Td (One) Tj ET";
+    let pdf = pages(raw, &format!("/XObject << /I {image} 0 R >>"), &[content]);
+    let pieces = Pieces::of(&read(&pdf, 0)).seen.pieces;
+    let picture = pieces.iter().find(|piece| piece.line().is_none()).unwrap();
+    let over = to(LineChange {
+        moved: Point::new(10.0, 160.0),
+        ..LineChange::default()
+    });
+    let over = change_of(&pdf, "One", over);
+    let told = |changes: &[Change]| {
+        let all = super::foresee(&pdf, 0, changes).unwrap().into_iter();
+        let all = all
+            .filter(|one| one.piece == over.piece)
+            .map(|one| one.what);
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(told(std::slice::from_ref(&over)), [Surprise::OverNeighbor]);
+    assert_eq!(told(&[over.clone(), Change::new(picture, To::Gone)]), []);
+}

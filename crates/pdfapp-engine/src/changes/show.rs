@@ -59,18 +59,14 @@ pub fn write(
 }
 
 /// The operators that show some letters at the end of the page, each with the looks of a show.
-pub fn lifted(
-    page: &PageContent,
-    letters: &[(u32, Added)],
-    out: &mut Out,
-) -> Result<String, PdfError> {
+pub fn lifted(page: &PageContent, letters: &[Added], out: &mut Out) -> Result<String, PdfError> {
     let mut text = String::new();
-    for letters in letters.chunk_by(|(a, _), (b, _)| a == b) {
-        let show = &page.shows[letters[0].0 as usize];
+    for letters in letters.chunk_by(|a, b| a.looks == b.looks) {
+        let show = &page.shows[letters[0].looks as usize];
         let mut pen = Pen::new(page, show);
         pen.run = 0;
         pen.start(out)?;
-        for (_, letter) in letters {
+        for letter in letters {
             pen.add(letter, out)?;
         }
         pen.set(&[], "ET\nQ");
@@ -232,6 +228,10 @@ impl<'a> Pen<'a> {
         self.write_back();
         self.end_text();
         if !self.array.is_empty() {
+            if self.font.is_vertical && !self.array.contains('<') {
+                // PDFium takes one with only numbers for text that goes right.
+                self.array.insert_str(0, "<>");
+            }
             let _ = writeln!(self.text, "[{}] TJ", self.array);
             self.array.clear();
         }
@@ -537,7 +537,8 @@ impl<'a> Pen<'a> {
         } else {
             across / show.state.stretch
         };
-        self.set(&[], &format!("[{}] TJ", decimal(goes * -1000.0, 3)));
+        let empty = if self.font.is_vertical { "<>" } else { "" };
+        self.set(&[], &format!("[{empty}{}] TJ", decimal(goes * -1000.0, 3)));
         (self.show, self.font) = (show, font);
         let name = self.font_name(out);
         self.set(&[], &format!("{name} {} Tf", decimal(show.state.size, 6)));

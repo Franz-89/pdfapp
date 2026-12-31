@@ -58,6 +58,12 @@ impl<'a> Shared<'a> {
             .try_for_each(|(_, font)| font.finish(self.pdf))
     }
 
+    /// Writes what is known of the included fonts, for who reads a page before the end, and gives them.
+    pub fn describe_fonts(&self) -> Result<Vec<Id>, PdfError> {
+        let fonts = self.used_fonts.values();
+        fonts.map(|font| font.describe(self.pdf)).collect()
+    }
+
     fn needs(&mut self, version: &'static str) {
         self.version = self.version.max(version);
     }

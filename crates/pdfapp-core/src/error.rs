@@ -85,6 +85,11 @@ error_codes! {
     /// A text to add has characters that the included fonts do not. They are only in the
     /// values for the message, which is for the person who wrote them: never in the detail.
     MissingCharacters => "missing-characters",
+    /// Characters that are read from right to left, in a line that goes the other way. They are only in
+    /// the values, as for the ones above.
+    CannotWriteInLine => "cannot-write-in-line",
+    /// A change of what is already on a page that would hide a letter, or move something else.
+    ChangeNotPossible => "change-not-possible",
 
     // Writing the result.
     DestinationNotFound => "destination-not-found",
@@ -209,7 +214,8 @@ impl fmt::Debug for PdfError {
         shown
             .field("code", &self.code)
             .field("detail", &self.detail);
-        if self.code != ErrorCode::MissingCharacters {
+        let has_text = [ErrorCode::MissingCharacters, ErrorCode::CannotWriteInLine];
+        if !has_text.contains(&self.code) {
             shown.field("args", &self.args);
         }
         shown.field("input", &self.input).finish()

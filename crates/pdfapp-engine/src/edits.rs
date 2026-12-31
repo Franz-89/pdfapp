@@ -65,8 +65,25 @@ pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> 
 
 /// `number` is that of the object, or of the change, in its list.
 pub(crate) fn missing_characters(missing: &[char], number: usize) -> PdfError {
+    let count = missing.len();
+    let detail = format!("the text {number} has {count} characters that are not in its font");
+    PdfError::new(ErrorCode::MissingCharacters, detail)
+        .arg(listed(missing))
+        .arg(number)
+}
+
+/// Characters that go from right to left, where the others do not.
+pub(crate) fn wrong_way(characters: &[char], number: usize) -> PdfError {
+    let count = characters.len();
+    let detail = format!("the text {number} has {count} characters that go the other way");
+    PdfError::new(ErrorCode::CannotWriteInLine, detail)
+        .arg(listed(characters))
+        .arg(number)
+}
+
+fn listed(characters: &[char]) -> String {
     const SHOWN: usize = 20;
-    let shown = missing.iter().take(SHOWN).map(|&c| {
+    let shown = characters.iter().take(SHOWN).map(|&c| {
         if c.is_control() || is_combining_mark(c) {
             format!("U+{:04X}", u32::from(c))
         } else {
@@ -74,14 +91,10 @@ pub(crate) fn missing_characters(missing: &[char], number: usize) -> PdfError {
         }
     });
     let mut shown = shown.collect::<Vec<_>>().join(" ");
-    if missing.len() > SHOWN {
+    if characters.len() > SHOWN {
         shown.push_str(" …");
     }
-    let count = missing.len();
-    let detail = format!("the text {number} has {count} characters that are not in its font");
-    PdfError::new(ErrorCode::MissingCharacters, detail)
-        .arg(shown)
-        .arg(number)
+    shown
 }
 
 pub(crate) fn not_editable(page: u32, why: &str) -> PdfError {

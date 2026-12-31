@@ -260,6 +260,11 @@ impl ContentReader {
         Ok(page)
     }
 
+    /// A font that has changed since it was read.
+    pub fn forget_font(&mut self, font: Id) {
+        self.fonts.remove(&font);
+    }
+
     /// Leaves the fonts that were used longest ago, when all are too much.
     fn forget_fonts(&mut self) {
         let mut size: usize = self.fonts.values().map(|known| known.size).sum();

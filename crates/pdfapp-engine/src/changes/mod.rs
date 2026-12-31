@@ -4,7 +4,12 @@
 //! did. What changes a piece writes nothing: it says to [`Out`] which bytes take the place of which
 //! others. Then each page is written once, with all its changes.
 
+mod check;
+#[cfg(test)]
+mod check_tests;
 mod ink;
+#[cfg(test)]
+mod ink_tests;
 pub mod letters;
 mod line;
 #[cfg(test)]
@@ -17,6 +22,7 @@ mod show;
 #[cfg(test)]
 mod tests;
 mod uses;
+mod way;
 #[cfg(test)]
 mod whole_tests;
 mod write;
@@ -76,10 +82,18 @@ pub fn apply(
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
-        line::change(&content, &lines, &mut out)?;
+        let asked = line::change(&content, &lines, &mut out)?;
         picture::change(&content, &pictures, &mut out)?;
         removed.append(&mut out.removed_images);
         write::page(pdf, page, &content, out, &mut uses)?;
+        if !asked.is_empty() {
+            for font in shared.describe_fonts()? {
+                reader.forget_font(font);
+            }
+            let now = reader.page(key.0)?;
+            check::check(&content, &now, &asked, shared.fonts)
+                .map_err(|(index, why)| not_possible(index, why))?;
+        }
         done.push(key.0);
         progress(done.len() as u32);
     }
@@ -139,4 +153,14 @@ fn found<'a>(
 fn refused(index: usize, why: &str) -> PdfError {
     let detail = format!("change {}: {why}", index + 1);
     PdfError::new(ErrorCode::InvalidOption, detail).arg("edits")
+}
+
+/// It could be written, and would not come out as it must.
+fn not_possible(index: usize, why: &str) -> PdfError {
+    let number = index + 1;
+    PdfError::new(
+        ErrorCode::ChangeNotPossible,
+        format!("change {number}: {why}"),
+    )
+    .arg(number)
 }
