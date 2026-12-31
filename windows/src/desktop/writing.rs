@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::keyboard::times;
-use super::{Shell, TIMER_CARET, TIMER_FOLLOW, automation};
+use super::{Shell, TIMER_CARET, TIMER_FOLLOW, automation, system};
 use crate::ui::board::from_page;
 use crate::ui::{Event, Id, Rect, Typed, rect};
 
@@ -275,6 +275,10 @@ impl Shell {
             }
             return;
         };
+        if !had_caret {
+            // The person can have changed it while this window did not hear of it.
+            self.caret_width.set(system::caret_width());
+        }
         if before != Some(caret) {
             // One that the person has made wide goes beyond what has changed in the text.
             for caret in before.into_iter().chain([caret]) {

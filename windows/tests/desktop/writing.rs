@@ -555,6 +555,21 @@ fn the_caret_is_as_wide_as_the_person_wants() {
     let field = begin(&app);
     app.write("i");
     wait_written(&field, "i");
+    // Beside the letter: there, and then not there.
+    let beside = |picture: &str| {
+        let (image, corner, place) = (app.client(), app.corner(), field.place());
+        let y = (place.top + place.bottom) / 2 - corner.1;
+        let from = place.left - corner.0 + 1;
+        let row: Vec<u8> = (from..from + 24).map(|x| image.at(x, y).red).collect();
+        image.save(picture);
+        row
+    };
+    let first = beside("caret-first");
+    let other = wait("a caret that blinks", || {
+        let now = beside("caret-other");
+        (now != first).then_some(now)
+    });
+    println!("beside the letter: {first:?}, and then {other:?}");
     let before = inks(field.place());
     assert_eq!(wide(&before), 0, "as thin as always, and not {before:?}");
     // Also while the text is being written.
@@ -564,7 +579,10 @@ fn the_caret_is_as_wide_as_the_person_wants() {
         wait(what, || {
             let now = inks(field.place());
             if now != last {
-                println!("the lines of ink are {now:?}");
+                println!(
+                    "the lines of ink are {now:?}, beside {:?}",
+                    beside("caret-wide")
+                );
                 last = now;
             }
             (wide(&last) == 1).then_some(())

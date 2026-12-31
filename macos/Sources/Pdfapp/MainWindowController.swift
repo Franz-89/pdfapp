@@ -98,6 +98,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: window)
         workspace.confirmTyped = { [weak self] in self?.panel.confirmTyped() }
         followSide()
+        area.onWidth = { [weak self] in self?.fitToolbar($0) }
         area.editor = { [unowned self] in self.editor }
         panel.onEditor = { [weak self] panel in
             panel.onDone = { self?.editor.focusAfterPointer() }
@@ -111,6 +112,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         window.initialFirstResponder = panel.firstFocus
         workspace.observe { [weak self] in self?.update($0) }
+        workspace.onStay = { [weak self] in
+            // Not from inside the end of the question.
+            DispatchQueue.main.async {
+                guard let self, let window = self.window else { return }
+                self.signing?.step(aside: false, over: window)
+            }
+        }
         update([.stage, .files])
     }
 
@@ -121,6 +129,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func update(_ change: Workspace.Change) {
         if change.contains(.question) { askToLeave() }
         showEditor()
+        // The document that was to be signed has gone.
+        if !area.isEditing, !workspace.desk.isLeaving() { signing?.close() }
         // The file asked about may have left, or opened by itself.
         if let question, workspace.desk.passwordAskedFor() != question.file { question.leave() }
         guard let window, !change.isDisjoint(with: [.stage, .files, .details, .pages, .editor]) else { return }
@@ -147,6 +157,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard isEditing != (window.toolbar !== toolbar) else { return }
         window.toolbar = isEditing ? editorBar.toolbar : toolbar
         if isEditing { editorBar.refresh() }
+        defer { fitToolbar(area.view.bounds.width) }
         side.canCollapse = isEditing
         side.isCollapsed = isEditing && window.frame.width < Self.narrow
         lastWidth = window.frame.width
@@ -154,6 +165,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private var lastWidth: CGFloat = 0
+
+    /// Under this many points, over the pages, the tools do not fit beside the name of the document.
+    private static let narrowBar: CGFloat = 640
+
+    private func fitToolbar(_ width: CGFloat) {
+        let isNarrow = area.isEditing && width < Self.narrowBar
+        let title: NSWindow.TitleVisibility = isNarrow ? .hidden : .visible
+        if window?.titleVisibility != title { window?.titleVisibility = title }
+        if area.isEditing { editorBar.isNarrow = isNarrow }
+    }
 
     func windowDidResize(_ notification: Notification) {
         guard let width = window?.frame.width, area.isEditing, (width < Self.narrow) != (lastWidth < Self.narrow) else { return }
@@ -173,7 +194,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard area.isEditing else { return }
         editor.canvas.giveUp()
         workspace.confirmTyped()
+        editor.canvas.confirmText()
+        editor.canvas.wakeCaret()
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { if area.isEditing { editor.canvas.wakeCaret() } }
 
     private var sideFollowing: NSKeyValueObservation?
 
@@ -199,7 +224,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         switch event {
         case .say(let words): announce(words)
         case .tell(let words): editor.tell(words)
-        case .chooseImages, .makeSignature: break
+        case .chooseImages: editor.canvas.chooseImages()
+        case .makeSignature: askSignature()
+        }
+    }
+
+    private(set) var signing: SigningSheet?
+
+    private func askSignature() {
+        guard let window else { return }
+        signing = SigningSheet.show(workspace, over: window) { [weak self] in
+            self?.signing = nil
+            self?.editor.focus()
         }
     }
 
@@ -220,7 +256,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             leaving = nil
             window?.endSheet(old.alert.window)
         }
-        guard let window, let question, window.attachedSheet == nil else { return }
+        guard let window, let question else { return }
+        // Before anything else, also before a signature that is being made: it comes back if the person stays.
+        if let signing, signing.isOn(window) { signing.step(aside: true, over: window) }
+        guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = question.title
         alert.informativeText = question.detail
@@ -299,7 +338,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Commands
 
     @objc func addFiles(_ sender: Any?) {
-        guard let window, workspace.desk.canAddFiles() else { return }
+        guard let window, signing == nil, workspace.desk.canAddFiles() else { return }
         let picker = NSOpenPanel()
         picker.allowsMultipleSelection = true
         picker.canChooseDirectories = true
@@ -316,11 +355,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The passwords that are missing are asked for first.
     @objc func start(_ sender: Any?) {
+        guard signing == nil else { return }
         workspace.confirmTyped()
         workspace.act { $0.start() }
     }
     @objc func stop(_ sender: Any?) { workspace.act { $0.stop() } }
     @objc func goBack(_ sender: Any?) {
+        guard signing == nil else { return }
         guard area.isEditing else { return workspace.act { $0.goBack() } }
         workspace.confirmTyped()
         // What is in the hand is put down before the pages go.
@@ -374,6 +415,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        // The window waits for the sheet.
+        if signing != nil { return false }
         if area.isEditing {
             switch item.action {
             case #selector(runEditorItem):
@@ -436,7 +479,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         workspace.confirmTyped()
-        guard window?.attachedSheet == nil || !(workspace.desk.mustAskToClose() || workspace.desk.hasUnsavedEdits()) else {
+        let isSigning = window.map { signing?.isOn($0) == true } ?? false
+        guard window?.attachedSheet == nil || isSigning || !(workspace.desk.mustAskToClose() || workspace.desk.hasUnsavedEdits()) else {
             return false
         }
         guard workspace.desk.mustAskToClose() else {
@@ -482,6 +526,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func windowWillClose(_ notification: Notification) {
+        signing?.close()
         onClose?(self)
     }
 }
@@ -498,6 +543,9 @@ final class WorkAreaController: NSViewController {
     private let desk: DeskController
     private let grid: PageGridController
     var editor: (() -> EditorController)?
+    /// The room for the pages, whenever it changes.
+    var onWidth: ((CGFloat) -> Void)?
+    private var width: CGFloat = 0
     private var shown: NSViewController?
 
     init(workspace: Workspace, desk: DeskController, grid: PageGridController) {
@@ -511,6 +559,14 @@ final class WorkAreaController: NSViewController {
 
     var isShowingPages: Bool { shown === grid }
     var isEditing: Bool { shown is EditorController }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard view.bounds.width != width else { return }
+        width = view.bounds.width
+        // Not from inside the layout that is going on.
+        DispatchQueue.main.async { [weak self] in self.map { $0.onWidth?($0.width) } }
+    }
 
     override func loadView() {
         view = NSView()

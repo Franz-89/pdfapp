@@ -9,6 +9,7 @@ final class EditorPanelController: PanelPageController {
     private let notes = NSStackView.vertical([], spacing: 8)
     private let fields = NSStackView.vertical([], spacing: 16)
     private let buttons = NSStackView.vertical([], spacing: 8)
+    private lazy var signature = SignatureView(Painter(workspace.canvas))
     private let missing = Label("", font: .caption, color: .secondaryLabelColor)
     private let advice: AdviceList
     private let destination: DestinationRow
@@ -36,7 +37,7 @@ final class EditorPanelController: PanelPageController {
         header.setCustomSpacing(12, after: header.arrangedSubviews[0])
         header.addFullWidth(heading)
         header.addFullWidth(notes)
-        for part in [header, fields, buttons] { body.addFullWidth(part) }
+        for part in [header, fields, signature, buttons] { body.addFullWidth(part) }
         footer.addFullWidth(advice)
         footer.addFullWidth(destination)
         footer.addFullWidth(missing)
@@ -69,6 +70,8 @@ final class EditorPanelController: PanelPageController {
             notes.isHidden = panel.notes.isEmpty
         }
         showFields(panel)
+        // Above the buttons that change it or delete it.
+        signature.show(panel.buttons.contains { $0.command == .newSignature } ? workspace.canvas.signature() : nil)
         if panel.buttons != before?.buttons {
             buttons.arrangedSubviews.forEach { $0.removeFromSuperview() }
             for item in panel.buttons { buttons.addFullWidth(button(item)) }
