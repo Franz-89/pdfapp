@@ -135,6 +135,19 @@ impl Previews {
         Some((next, is_given_up))
     }
 
+    /// What is wanted of a version of a file that is no longer there will not come, in any size. Tells
+    /// whether that is news.
+    pub fn give_up(&mut self, file: FileId, version: u32) -> bool {
+        let count = self.not_drawn.len();
+        for &request in self.wanted.iter().filter(|request| request.file == file) {
+            if self.get(request, version).is_none() && self.failed.insert(Key { request, version })
+            {
+                self.not_drawn.push(request);
+            }
+        }
+        self.not_drawn.len() > count
+    }
+
     /// The answer for a page: `None` when it was given up before starting.
     pub fn done(&mut self, key: Key, answer: Option<Result<Bitmap, ()>>, is_current: bool) {
         self.drawing.remove(&key);

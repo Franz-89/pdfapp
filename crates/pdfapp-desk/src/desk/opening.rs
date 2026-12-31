@@ -209,9 +209,7 @@ impl Desk {
         }
         if let Some(item) = self.items.get_mut(&id) {
             item.version += 1;
-            let version = item.version;
-            self.previews
-                .forget(|key| key.request.file != id || key.version == version);
+            self.forget_old_pictures(id);
         }
         self.stop_waiting_for(&[id]);
     }

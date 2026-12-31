@@ -1,13 +1,13 @@
 //! The editor when things come late, or not at all, or when the document becomes another one: the
 //! person goes on with what they are doing.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
-use pdfapp_desk::{LeaveAnswer, Stage};
+use pdfapp_desk::{LeaveAnswer, PreviewRequest, Stage};
 use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, Motion, ObjectId, PageKey, Point, Rect};
 
 use crate::bench::*;
@@ -1626,4 +1626,100 @@ fn a_signature_kept_that_is_read_late_does_not_come_back() {
         assert_eq!(bench.editor().has_signature(), !is_forgotten);
         assert!(!bench.folder.path().join("signature").exists());
     }
+}
+
+/// The small pictures of the first pages, as an app asks for them.
+fn small(bench: &mut Bench, pages: u32) -> Vec<PreviewRequest> {
+    let file = bench.id("a.pdf");
+    let request = |page| PreviewRequest {
+        file,
+        page,
+        pixels: 256,
+    };
+    let wanted: Vec<_> = (0..pages).map(request).collect();
+    bench.desk.want_previews(&wanted);
+    bench.settle();
+    wanted
+}
+
+#[test]
+fn the_small_pictures_are_of_the_document_that_is_edited() {
+    let (mut bench, path) = real(4);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let pages = small(&mut bench, 2);
+    let old: Vec<_> = pages
+        .iter()
+        .map(|&page| bench.desk.preview(page).unwrap())
+        .collect();
+    let is_old = |bench: &Bench, page: usize| {
+        let now = bench.desk.preview(pages[page]).unwrap();
+        Arc::ptr_eq(&now, &old[page])
+    };
+    bench.desk.take_failed_previews();
+
+    write_again(&mut bench, &path, 3);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(bench.editor().is_outdated());
+    let drawn = bench.service.says().drawn.len();
+    let more = small(&mut bench, 4);
+    assert!(is_old(&bench, 0) && is_old(&bench, 1));
+    // Those that were not ready can no longer be drawn, and nobody waits for them.
+    assert_eq!(bench.service.says().drawn.len(), drawn);
+    assert!(bench.desk.preview(more[2]).is_none());
+    assert_eq!(bench.desk.take_failed_previews(), more[2..]);
+    assert!(bench.desk.has_preview_failed(more[3]));
+
+    // Another one still, which does not open: the pages are always the same.
+    write_again(&mut bench, &path, 2);
+    bench.service.says().broken.insert("a.pdf".into());
+    bench.desk.look_again();
+    bench.settle();
+    small(&mut bench, 4);
+    assert!(is_old(&bench, 0) && is_old(&bench, 1));
+
+    // Another tool works on what is on the disk.
+    bench.service.says().broken.clear();
+    write_again(&mut bench, &path, 3);
+    bench.desk.go_back();
+    bench.desk.look_again();
+    bench.settle();
+    small(&mut bench, 3);
+    assert!(!is_old(&bench, 0) && !is_old(&bench, 1));
+    bench.choose(ToolId::Edit);
+    small(&mut bench, 4);
+    assert!(is_old(&bench, 0) && is_old(&bench, 1));
+
+    bench.desk.accept_new_document();
+    bench.settle();
+    let new = small(&mut bench, 3);
+    assert!(!is_old(&bench, 0) && !is_old(&bench, 1));
+    assert!(bench.desk.preview(new[2]).is_some());
+}
+
+#[test]
+fn a_small_picture_of_a_file_replaced_a_moment_ago_is_not_shown() {
+    let (mut bench, path) = real(4);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let old = small(&mut bench, 1)[0];
+    write_again(&mut bench, &path, 4);
+    // Nobody has looked at the disk yet.
+    let pages = small(&mut bench, 3);
+    assert!(bench.editor().is_outdated());
+    assert!(bench.desk.preview(old).is_some());
+    assert!(bench.desk.preview(pages[1]).is_none());
+    assert!(bench.desk.has_preview_failed(pages[1]));
+
+    // With nothing to lose the new one is taken at once.
+    let (mut bench, path) = real(4);
+    small(&mut bench, 1);
+    write_again(&mut bench, &path, 4);
+    let pages = small(&mut bench, 3);
+    assert!(!bench.editor().is_outdated());
+    assert!(pages.iter().all(|&page| bench.desk.preview(page).is_some()));
+    assert!(
+        !pages
+            .iter()
+            .any(|&page| bench.desk.has_preview_failed(page))
+    );
 }

@@ -470,10 +470,33 @@ impl Desk {
     }
 
     /// The picture of a page, or the one in another size while this one is not ready. Never the
-    /// one of a file as it was before a change.
+    /// one of a file as it was before a change, except beside the editor: its small pictures are of
+    /// the document that is being edited until the person accepts the new one.
     pub fn preview(&self, request: PreviewRequest) -> Option<Arc<Bitmap>> {
-        let item = self.items.get(&request.file)?;
-        self.previews.get(request, item.version)
+        self.previews
+            .get(request, self.shown_version(request.file)?)
+    }
+
+    /// Of which version of a file the pictures are.
+    fn shown_version(&self, file: FileId) -> Option<u32> {
+        let item = self.items.get(&file)?;
+        let editor = self.editor_beside(file);
+        Some(editor.map_or(item.version, Editor::version))
+    }
+
+    /// The editor, if it is on screen and is about this file.
+    fn editor_beside(&self, file: FileId) -> Option<&Editor> {
+        let editor = self.editor.as_ref()?;
+        (editor.file() == file && self.shows_editor()).then_some(editor)
+    }
+
+    /// Lets go of the pictures of a file as it was, but not of those beside the editor.
+    fn forget_old_pictures(&mut self, file: FileId) {
+        let item = self.items.get(&file).map(|item| item.version);
+        let editor = self.editor.as_ref().filter(|editor| editor.file() == file);
+        let kept = [item, editor.map(Editor::version)];
+        self.previews
+            .forget(|key| key.request.file != file || kept.contains(&Some(key.version)));
     }
 
     /// The previews that have become ready since the last call, with [`Changes::PREVIEWS`].
@@ -489,15 +512,30 @@ impl Desk {
     /// The page cannot be drawn, so its picture is not on its way: a plain sheet is all there
     /// is to show. It is tried again only when the file changes.
     pub fn has_preview_failed(&self, request: PreviewRequest) -> bool {
-        let item = self.items.get(&request.file);
-        item.is_some_and(|item| self.previews.has_failed(request, item.version))
+        let version = self.shown_version(request.file);
+        version.is_some_and(|version| self.previews.has_failed(request, version))
     }
 
     fn draw_previews(&mut self) {
+        // The document that is being edited is no longer on the disk: what was not drawn yet cannot be.
+        let edited = self.editor.as_ref().map(Editor::file);
+        let gone = edited.filter(|&file| {
+            let version = self.items.get(&file).map(|item| item.version);
+            let editor = self.editor_beside(file);
+            editor.is_some_and(|editor| editor.is_outdated() || Some(editor.version()) != version)
+        });
+        if let Some((file, version)) = gone.and_then(|file| Some((file, self.shown_version(file)?)))
+            && self.previews.give_up(file, version)
+        {
+            self.changes |= Changes::PREVIEWS;
+        }
         loop {
             let items = &self.items;
             let next = self.previews.next(|request| {
                 let item = items.get(&request.file)?;
+                if gone == Some(request.file) {
+                    return None;
+                }
                 Some(Drawable {
                     version: item.version,
                     size: item.page_size(request.page)?,
@@ -507,18 +545,29 @@ impl Desk {
                 return;
             };
             let request = key.request;
-            let input = self.items[&request.file].input();
+            let item = &self.items[&request.file];
+            let input = item.input();
+            // It may have been replaced since the last look, and the pages would be of the one before.
+            let stamp = self.editor_beside(request.file).map(|_| item.stamp);
             self.slowly(
                 Urgency::Urgent,
                 move |service| {
                     let is_wanted = !is_given_up.load(std::sync::atomic::Ordering::Relaxed);
                     let draw = || photos::render(service, &input, request.page, request.pixels);
-                    is_wanted.then(|| guarded(draw).map_err(drop))
+                    let drawn = is_wanted.then(|| guarded(draw).map_err(drop));
+                    let is_other = drawn.is_some()
+                        && stamp.is_some_and(|stamp| Stamp::of(&input.path) != stamp);
+                    (drawn, is_other)
                 },
-                move |desk, answer| {
+                move |desk, (answer, is_other)| {
                     let item = desk.items.get(&request.file);
                     let is_current = item.is_some_and(|item| item.version == key.version);
+                    // Not drawn again: until the disk has answered it would be the other one each time.
+                    let answer = if is_other { Some(Err(())) } else { answer };
                     desk.previews.done(key, answer, is_current);
+                    if is_other && is_current {
+                        desk.look_again();
+                    }
                     if desk.previews.has_news() {
                         desk.changes |= Changes::PREVIEWS;
                     }

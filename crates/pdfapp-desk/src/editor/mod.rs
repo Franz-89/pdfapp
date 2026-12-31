@@ -105,7 +105,9 @@
 //! [`Editor::is_dragging`] says so.
 //!
 //! For the small pictures of the pages beside the canvas there is [`Desk::want_previews`] with
-//! [`Editor::file`]; paint [`Editor::marks_on`] over them.
+//! [`Editor::file`]; paint [`Editor::marks_on`] over them. When [`Editor::is_outdated`] they stay those of the
+//! document that is being edited, as the pages: one that was not ready by then is a plain sheet, as
+//! [`Desk::has_preview_failed`] says.
 //!
 //! # The pointer
 //!
@@ -304,6 +306,7 @@
 //! [`Desk::add`]: crate::Desk::add
 //! [`Desk::has_unsaved_edits`]: crate::Desk::has_unsaved_edits
 //! [`Desk::want_previews`]: crate::Desk::want_previews
+//! [`Desk::has_preview_failed`]: crate::Desk::has_preview_failed
 //! [`Desk::accept_new_document`]: crate::Desk::accept_new_document
 //! [`Changes::EDITOR`]: crate::Changes::EDITOR
 //! [`Stage::Running`]: crate::Stage::Running

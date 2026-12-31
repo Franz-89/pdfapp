@@ -80,7 +80,7 @@ impl Desk {
         self.tool.is_some_and(|tool| tool.id == ToolId::Edit)
     }
 
-    fn shows_editor(&self) -> bool {
+    pub(super) fn shows_editor(&self) -> bool {
         self.is_editing() && self.stage != Stage::Tools
     }
 
@@ -128,6 +128,7 @@ impl Desk {
                     // waits for its password.
                     self.accepts_new &= !self.looking.is_empty();
                     editor.renew(version, stamp, &document.pages);
+                    self.forget_old_pictures(file);
                 } else {
                     editor.outdate();
                 }
@@ -238,6 +239,8 @@ impl Desk {
             && editor.is_outdated()
         {
             editor.renew(item.version, item.stamp, &document.pages);
+            let file = editor.file();
+            self.forget_old_pictures(file);
             self.follow_editor();
         }
     }
