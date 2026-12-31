@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk::{cairo, gdk, graphene, gsk, prelude::*};
-use pdfapp_desk::editor::{Frame, Look, Mark, Over, PageFrame, Picture, Piece, fonts};
+use pdfapp_desk::editor::{Frame, Look, Mark, Over, PageFrame, Picture, Tile, fonts};
 use pdfapp_page::{
     Blend, Cap, Color, Draw, Handle, ImageRef, Join, Matrix, PageKey, Paint, Path, Point, Quad,
     Rect, Segment, glyph_to_page,
@@ -216,8 +216,8 @@ impl Painter {
         let (mut textures, mut looks) = (self.textures.borrow_mut(), self.looks.borrow_mut());
         for mark in &page.marks {
             match mark {
-                Mark::Piece(piece) | Mark::Multiply(piece) => {
-                    if let Some(kept) = textures.get_mut(&piece.picture.id) {
+                Mark::Tile(tile) | Mark::Multiply(tile) => {
+                    if let Some(kept) = textures.get_mut(&tile.picture.id) {
                         kept.seen = now;
                     }
                 }
@@ -271,13 +271,13 @@ impl Painter {
     fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
         let pixels = with.pixels;
         match mark {
-            Mark::Piece(piece) => {
-                if let Some(node) = self.piece(piece, pixels) {
+            Mark::Tile(tile) => {
+                if let Some(node) = self.tile(tile, pixels) {
                     pile.put(node);
                 }
             }
-            Mark::Multiply(piece) => {
-                if let Some(node) = self.piece(piece, pixels) {
+            Mark::Multiply(tile) => {
+                if let Some(node) = self.tile(tile, pixels) {
                     pile.multiply(node);
                 }
             }
@@ -325,31 +325,31 @@ impl Painter {
     }
 
     /// Nothing for one so thin that it has no pixel of its own.
-    fn piece(&self, piece: &Piece, pixels: f64) -> Option<gsk::RenderNode> {
+    fn tile(&self, tile: &Tile, pixels: f64) -> Option<gsk::RenderNode> {
         // A stretched one can end in the middle of a pixel, where the next one starts: each would cover a
         // part of it, and the white sheet would show through as a line.
         let on_pixel = |at: f64| (at * pixels).round() / pixels;
         let place = Rect::new(
-            on_pixel(piece.to.left),
-            on_pixel(piece.to.top),
-            on_pixel(piece.to.right),
-            on_pixel(piece.to.bottom),
+            on_pixel(tile.to.left),
+            on_pixel(tile.to.top),
+            on_pixel(tile.to.right),
+            on_pixel(tile.to.bottom),
         );
-        let (from, to) = (piece.from.size(), place.size());
+        let (from, to) = (tile.from.size(), place.size());
         if [from.width, from.height, to.width, to.height]
             .iter()
             .any(|side| *side <= 0.0)
         {
             return None;
         }
-        let texture = self.texture(&piece.picture);
+        let texture = self.texture(&tile.picture);
         let (across, down) = (to.width / from.width, to.height / from.height);
         let (wide, high) = (f64::from(texture.width()), f64::from(texture.height()));
         let whole = Rect::new(
-            place.left - piece.from.left * across,
-            place.top - piece.from.top * down,
-            place.left + (wide - piece.from.left) * across,
-            place.top + (high - piece.from.top) * down,
+            place.left - tile.from.left * across,
+            place.top - tile.from.top * down,
+            place.left + (wide - tile.from.left) * across,
+            place.top + (high - tile.from.top) * down,
         );
         let node = gsk::TextureNode::new(&texture, &rect(whole)).upcast();
         let is_whole = from.width == wide && from.height == high;

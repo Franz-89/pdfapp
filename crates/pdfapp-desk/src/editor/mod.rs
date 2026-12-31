@@ -64,7 +64,7 @@
 //! For each [`PageFrame`], from the first: paint `place` white, cut by it, paint its `marks` in order.
 //! Then, without the cut, [`Frame::over`]. Around the pages there is the background of the window.
 //!
-//! - [`Mark::Piece`]: the part `from` of a picture, stretched over `to`. A picture never changes: keep the
+//! - [`Mark::Tile`]: the part `from` of a picture, stretched over `to`. A picture never changes: keep the
 //!   texture made of it by [`Picture::id`], and let it go when no frame has had it for a while. Stretch
 //!   it smoothly. The pixels are RGBA, not multiplied by their alpha.
 //! - [`Mark::Object`]: paint [`Look::draws`], which are in points of the page, moved by `by`, with
@@ -100,7 +100,7 @@
 //!
 //! ## Through a bridge to another language
 //!
-//! A frame crosses the bridge at every movement, so only numbers cross: for a piece the [`Picture::id`], `from`,
+//! A frame crosses the bridge at every movement, so only numbers cross: for a tile the [`Picture::id`], `from`,
 //! `to` and whether it multiplies; for an object the [`Look::id`] and `by`; the rest as it is, which is short.
 //! The bridge keeps the last frame. When the other side meets a number that it does not know, it asks for the
 //! thing itself, once: [`Frame::picture`] for the pixels, [`Frame::look`] for the draws. It keeps what it made
@@ -309,7 +309,7 @@
 //!
 //! # Inside
 //!
-//! `view` is where the pages are; `pieces` their pictures; `state` what is on the pages, with cheap copies for
+//! `view` is where the pages are; `tiles` their pictures; `state` what is on the pages, with cheap copies for
 //! undo; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
 //! `adding`, `images` and `signature` what comes from outside; `looks` and `painting` make the frame; `work` is what
 //! is asked of the background. Until the pointer is released nothing of `state` changes: what is seen
@@ -367,10 +367,10 @@ mod lines;
 mod looks;
 mod offers;
 mod painting;
-mod pieces;
 mod signature;
 mod state;
 mod styles;
+mod tiles;
 mod told;
 mod view;
 mod words;
@@ -399,16 +399,16 @@ pub use offers::{
     Choice, ColorChoice, ContextMenu, Control, Entry, Field, Item, Menu, Number, Panel, Property,
     ToolGroup, ToolItem,
 };
-pub use pieces::{Picture, Piece};
 pub use signature::{SignatureSource, Signing, SigningWords};
 pub use styles::{Change, Properties, Shared};
+pub use tiles::{Picture, Tile};
 pub use view::{Fit, Screen, View};
 pub use words::ObjectView;
 
 use images::with_only_used;
 pub(crate) use images::{Image, write_private};
-pub(crate) use pieces::simplified;
 pub(crate) use styles::Styles;
+pub(crate) use tiles::simplified;
 use work::Asked;
 use work::{Arrival, Loaded, Moment};
 pub(crate) use work::{Lost, Work};
@@ -418,8 +418,8 @@ use crate::history::History;
 use crate::words::text;
 use acting::{Action, Early};
 use looks::Looks;
-use pieces::Pieces;
 use state::State;
+use tiles::Tiles;
 use told::Events;
 use writing::Writing;
 
@@ -536,7 +536,7 @@ pub struct Editor {
     view: View,
     /// The app has said how large the window is.
     has_screen: bool,
-    pieces: Pieces,
+    tiles: Tiles,
     known: Known,
     is_planned: bool,
     /// The zoom has just changed, and may change again at once.
@@ -627,7 +627,7 @@ impl Editor {
             edition: 0,
             view: View::new(pages),
             has_screen: false,
-            pieces: Pieces::default(),
+            tiles: Tiles::default(),
             known: Known::default(),
             is_planned: false,
             is_settling: false,
@@ -844,7 +844,7 @@ impl Editor {
         if !self.is_outdated {
             self.is_outdated = true;
             self.is_held = false;
-            self.pieces.want(Vec::new());
+            self.tiles.want(Vec::new());
             self.changed();
         }
     }
@@ -914,7 +914,7 @@ impl Editor {
         self.stamp = stamp;
         self.is_outdated = false;
         self.is_held = false;
-        self.pieces.clear();
+        self.tiles.clear();
         self.known.layers.give_up(|_| true);
         self.known.texts.give_up(|_| true);
         self.waiting_for_words.clear();

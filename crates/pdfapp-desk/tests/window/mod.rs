@@ -90,16 +90,16 @@ pub fn is_page_sharp(frame: &Frame, place: usize) -> bool {
     let height = page.place.bottom.min(screen.height) - page.place.top.max(0.0);
     let is_whole = |scale: f64| (scale - screen.pixels).abs() < 0.05;
     let sharp = page.marks.iter().filter_map(|mark| match mark {
-        Mark::Piece(piece) => Some(piece),
+        Mark::Tile(tile) => Some(tile),
         _ => None,
     });
     let covered: f64 = sharp
         // One of a single colour is of a single pixel.
-        .filter(|piece| {
-            let (from, to) = (piece.from.size(), piece.to.size());
+        .filter(|tile| {
+            let (from, to) = (tile.from.size(), tile.to.size());
             is_whole(from.width / to.width) || from.width == 1.0
         })
-        .map(|piece| piece.to.size().width * piece.to.size().height)
+        .map(|tile| tile.to.size().width * tile.to.size().height)
         .sum();
     covered >= page.place.size().width * height - 1.0
 }

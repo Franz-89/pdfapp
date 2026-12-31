@@ -1,6 +1,6 @@
 //! The large pages: their pictures, what was added to them, and the signs over them.
 
-use pdfapp_desk::editor::{Letters, Mark, Over, Piece};
+use pdfapp_desk::editor::{Letters, Mark, Over, Tile};
 use pdfapp_page::{Blend, Handle, Matrix, Paint, Point as At, Quad};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BLEND_MODE_MULTIPLY, D2D1_COLOR_F,
@@ -171,9 +171,9 @@ impl Canvas<'_> {
         let painter = &mut *self.painter;
         for mark in seen.frame.pages.iter().flat_map(|page| &page.marks) {
             match mark {
-                Mark::Piece(piece) | Mark::Multiply(piece) => {
+                Mark::Tile(tile) | Mark::Multiply(tile) => {
                     if let Some(device) = &mut painter.device {
-                        device.pictures.keep(&piece.picture);
+                        device.pictures.keep(&tile.picture);
                     }
                 }
                 Mark::Object { look, .. } => painter.drawings.keep(look),
@@ -190,8 +190,8 @@ impl Canvas<'_> {
         corner: (f32, f32),
     ) -> Result<()> {
         match mark {
-            Mark::Piece(piece) => self.piece(piece, corner, false),
-            Mark::Multiply(piece) => self.piece(piece, corner, true),
+            Mark::Tile(tile) => self.tile(tile, corner, false),
+            Mark::Multiply(tile) => self.tile(tile, corner, true),
             Mark::Object { look, by, .. } => {
                 let to_window = to_window.after(1.0, 1.0, *by);
                 let is_seen = look.bounds.is_some_and(|bounds| {
@@ -297,22 +297,22 @@ impl Canvas<'_> {
 
     /// A part of the picture of a page. One that cannot be copied leaves a white sheet; a lost
     /// device is told at the end.
-    fn piece(&mut self, piece: &Piece, corner: (f32, f32), multiplies: bool) -> Result<()> {
-        let to = moved(from_page(piece.to), corner);
+    fn tile(&mut self, tile: &Tile, corner: (f32, f32), multiplies: bool) -> Result<()> {
+        let to = moved(from_page(tile.to), corner);
         if to.intersect(&self.part).is_empty() {
             return Ok(());
         }
         let device = self.painter.device.as_mut().expect("it is drawing");
-        let Ok(copy) = device.pictures.piece(&self.target, &piece.picture) else {
+        let Ok(copy) = device.pictures.tile(&self.target, &tile.picture) else {
             return Ok(());
         };
-        let from = from_page(piece.from);
+        let from = from_page(tile.from);
         if multiplies {
             self.multiply(&copy, from, to);
             return Ok(());
         }
         // SAFETY: calls to Direct2D while drawing; the way to draw edges is put back. With soft
-        // edges there would be a line between two pieces beside each other.
+        // edges there would be a line between two tiles beside each other.
         unsafe {
             self.target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             self.picture(&copy, from, to);
@@ -421,7 +421,7 @@ impl Canvas<'_> {
                         continue;
                     };
                     let device = self.painter.device.as_mut().expect("it is drawing");
-                    let Ok(copy) = device.pictures.piece(&self.target, picture) else {
+                    let Ok(copy) = device.pictures.tile(&self.target, picture) else {
                         continue;
                     };
                     self.with(then(*to_page, to_window), |canvas| {

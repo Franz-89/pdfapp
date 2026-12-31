@@ -159,7 +159,7 @@ final class Painter {
     }
 }
 
-/// The pixels of a piece of a page. Plain ones are a colour and no picture.
+/// The pixels of a tile of a page. Plain ones are a colour and no picture.
 enum PaintedPicture {
     case plain(CGColor)
     case image(CGImage)
@@ -186,7 +186,7 @@ enum PaintedPicture {
         context.saveGState()
         defer { context.restoreGState() }
         if multiplies, !Painter.isFaulty { context.setBlendMode(.multiply) }
-        // Two pieces beside each other would both be faint on the pixel they share.
+        // Two tiles beside each other would both be faint on the pixel they share.
         context.setShouldAntialias(false)
         switch self {
         case .plain(let color):

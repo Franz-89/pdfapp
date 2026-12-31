@@ -44,7 +44,7 @@ pub struct Says {
     pub inspected: usize,
     /// The names and the pages drawn.
     pub drawn: Vec<(String, u32)>,
-    /// The pieces of pages drawn for the editor, and those given up before.
+    /// The tiles of pages drawn for the editor, and those given up before.
     pub areas: Vec<Area>,
     pub given_up: usize,
     /// The pages that cannot be drawn.
@@ -55,7 +55,7 @@ pub struct Says {
     /// So many of the next questions about layers, text and boxes are lost, as when the worker
     /// dies.
     pub loses: usize,
-    /// The next pieces of this page, so many, make the worker die.
+    /// The next tiles of this page, so many, make the worker die.
     pub kills: Option<(u32, usize)>,
     /// The pages whose layers were asked for.
     pub layers_asked: Vec<u32>,
@@ -68,7 +68,7 @@ pub struct Says {
     pub tries: usize,
     /// What happens to the file while the next small picture is drawn.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
-    /// The next piece of a page says here that it has begun, and waits. When it can go on, the file
+    /// The next tile of a page says here that it has begun, and waits. When it can go on, the file
     /// is another one.
     pub waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// The next image to be read says here that it has begun, and waits.
@@ -215,7 +215,7 @@ impl Service for FakeService {
         })
     }
 
-    /// Each layer has its colour, and no piece is plain.
+    /// Each layer has its colour, and no tile is plain.
     fn render_area(
         &self,
         _: &InputFile,

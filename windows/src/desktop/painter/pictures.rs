@@ -45,7 +45,7 @@ enum Key {
     /// A small page, by its place in memory.
     Page(usize),
     /// A part of a large one, or an image, by its number.
-    Piece(u64),
+    Tile(u64),
 }
 
 struct Kept {
@@ -63,17 +63,17 @@ impl Pictures {
     }
 
     /// Also what can be seen through.
-    pub fn piece(
+    pub fn tile(
         &mut self,
         target: &ID2D1HwndRenderTarget,
         picture: &Picture,
     ) -> Result<ID2D1Bitmap> {
-        self.copy_of(target, Key::Piece(picture.id), &picture.bitmap, None)
+        self.copy_of(target, Key::Tile(picture.id), &picture.bitmap, None)
     }
 
     /// It is in the window, also when it is not drawn this time.
     pub fn keep(&mut self, picture: &Picture) {
-        if let Some(kept) = self.all.get_mut(&Key::Piece(picture.id)) {
+        if let Some(kept) = self.all.get_mut(&Key::Tile(picture.id)) {
             kept.used = self.now;
         }
     }
