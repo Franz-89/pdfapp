@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pdfapp_core::PdfError;
 use pdfapp_page::{Color, FontId, Fonts, LineChange, Matrix, Point, Rect, Source, Surprise, To};
 
+use super::follow::{Moved, NewPlace};
 use super::letters::{self, LineLetters};
 use super::near::Near;
 use super::out::Untold;
@@ -52,21 +53,27 @@ pub struct Added {
 
 /// Every line of a page that changes, with its place in the list of changes. Once for each page: two
 /// lines can share an operator.
-pub fn change(
+pub fn change<'a>(
     page: &PageContent,
-    changes: &[(usize, &Line, &To)],
+    changes: &[(usize, &'a Line, &To)],
     out: &mut Out,
-) -> Result<(), PdfError> {
+) -> Result<Vec<Moved<'a>>, PdfError> {
     let covers = covers(page);
     let mut plan = Plan::default();
-    for (index, line, to) in changes {
+    let mut moved = Vec::with_capacity(changes.len());
+    for &(index, line, to) in changes {
         match to {
-            To::Gone => plan.remove_line(page, line),
+            To::Gone => {
+                plan.remove_line(page, line);
+                moved.push(Moved { line, to: None });
+            }
             To::Line(change) => {
-                let places = Places::of(page, line, change, *index, out.shared.fonts, &covers)?;
+                let places = Places::of(page, line, change, index, out.shared.fonts, &covers)?;
+                let to = Some(places.new_place());
+                moved.push(Moved { line, to });
                 plan.change(page, line, places);
             }
-            To::Picture(_) => return Err(super::refused(*index, "a line is not an image")),
+            To::Picture(_) => return Err(super::refused(index, "a line is not an image")),
         }
     }
     plan.forget_words(page, out);
@@ -77,7 +84,7 @@ pub fn change(
         let line = show::lifted(page, line, out)?;
         out.draw_after(&line);
     }
-    Ok(())
+    Ok(moved)
 }
 
 /// What happens to the shows of a page.
@@ -260,9 +267,26 @@ struct Places {
     is_hidden: bool,
     /// It is drawn over the rest of the page, where nothing hides it.
     is_lifted: bool,
+    /// The two ends of the line, and how many times larger it is.
+    start: Point,
+    end: Point,
+    scale: f64,
 }
 
 impl Places {
+    /// For what is over the line.
+    fn new_place(&self) -> NewPlace {
+        let own = self.shown.iter().filter_map(|(_, new)| match new.glyph {
+            Glyph::Own(letter) => Some((letter, new.at)),
+            _ => None,
+        });
+        NewPlace {
+            letters: own.collect(),
+            start: self.start,
+            end: self.end,
+            scale: self.scale,
+        }
+    }
     /// `index` is that of the change in its list.
     fn of(
         page: &PageContent,
@@ -278,12 +302,29 @@ impl Places {
             _ => change.color,
         };
         let is_still = change.moved == Point::default() && change.scale == 1.0;
+        let along = |at: Point| (at - line.start).dot(line.direction);
+        // Without the spaces at its end, that no mark is over.
+        let says = |letter: &&Letter| {
+            let text = letter.characters.as_deref();
+            !text.is_some_and(|text| text.chars().all(char::is_whitespace))
+        };
+        let ends = line
+            .letters
+            .iter()
+            .map(|one| &page.letters[one.letter as usize]);
+        let ends = ends.filter(says);
+        let length = ends
+            .map(|one| along(one.start).max(along(one.end)))
+            .fold(0.0, f64::max);
         let mut places = Places {
             shown: Vec::new(),
             unseen: Vec::new(),
             says_other: change.text.as_ref().is_some_and(|text| *text != line.text),
             is_hidden: false,
             is_lifted: false,
+            start: line.start,
+            end: line.start + line.direction * length,
+            scale: change.scale,
         };
         let own = |letter: u32, at: Point| {
             let glyph = Glyph::Own(letter);
@@ -309,9 +350,15 @@ impl Places {
         let from_line = place::reverse(to_line);
         let moved = in_line(page, to_line, change.moved);
         let letters = letters::of(page, line, false)?;
+        // From the page as it is written to the line as it is seen.
+        let unit = page.to_view.a.hypot(page.to_view.b);
         // A new letter is shown by the operator of the last one with its looks.
         let mut hosts: HashMap<u32, u32> = HashMap::new();
-        for new in new_letters(&letters, change, index, fonts)? {
+        let (new, width) = new_letters(&letters, change, index, fonts)?;
+        let to_page = |along: f64| from_line.apply(Point::new(along, 0.0) * change.scale + moved);
+        places.start = to_page(0.0);
+        places.end = to_page(width.unwrap_or(length * unit));
+        for new in new {
             let at = from_line.apply(new.at * change.scale + moved);
             let first = letters.styles[new.style as usize].show;
             let host = *hosts.get(&new.style).unwrap_or(&first);
@@ -350,12 +397,12 @@ impl Places {
 
 /// What will not come out as a person expects, for each of the changes of a page made together. `images`
 /// are those that change too.
-pub fn foresee(
+pub fn foresee<'a>(
     page: &PageContent,
-    changes: &[(usize, &Line, &To)],
+    changes: &[(usize, &'a Line, &To)],
     images: &HashSet<u32>,
     fonts: &Fonts,
-) -> Result<Vec<Vec<Surprise>>, PdfError> {
+) -> Result<(Vec<Vec<Surprise>>, Vec<Moved<'a>>), PdfError> {
     let covers = covers(page);
     let mut all = Vec::with_capacity(changes.len());
     for &(index, line, to) in changes {
@@ -402,7 +449,12 @@ pub fn foresee(
         let found = found.into_iter().filter(|(is, _)| *is);
         found.map(|(_, what)| what).collect()
     });
-    Ok(found.collect())
+    let found = found.collect();
+    let moved = changes.iter().zip(&all).map(|((_, line, _), one)| Moved {
+        line,
+        to: one.places.as_ref().map(Places::new_place),
+    });
+    Ok((found, moved.collect()))
 }
 
 /// A changed line with the boxes of its letters before and after.
@@ -633,12 +685,13 @@ struct Placed {
     at: Point,
 }
 
+/// Those of the changed line, and how long it is if its text is another one.
 fn new_letters(
     letters: &LineLetters,
     change: &LineChange,
     index: usize,
     fonts: &Fonts,
-) -> Result<Vec<Placed>, PdfError> {
+) -> Result<(Vec<Placed>, Option<f64>), PdfError> {
     let Some(text) = &change.text else {
         let written = letters.letters.line().iter().zip(&letters.line);
         let own = written.filter_map(|(written, letter)| {
@@ -648,7 +701,7 @@ fn new_letters(
                 at: written.at,
             })
         });
-        return Ok(own.collect());
+        return Ok((own.collect(), None));
     };
     // They would go from left to right, the wrong way.
     let mut turned: Vec<char> = text.chars().filter(|&c| is_right_to_left(c)).collect();
@@ -677,5 +730,5 @@ fn new_letters(
             at: one.at,
         })
     });
-    Ok(glyphs.collect())
+    Ok((glyphs.collect(), Some(new.width)))
 }

@@ -5,6 +5,9 @@
 //! others. Then each page is written once, with all its changes.
 
 mod alone;
+mod follow;
+#[cfg(test)]
+mod follow_tests;
 mod ink;
 pub mod letters;
 mod line;
@@ -94,12 +97,13 @@ pub fn apply(
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
-        line::change(&content, &lines, &mut out)?;
+        let moved = line::change(&content, &lines, &mut out)?;
         picture::change(&content, &pictures, &mut out)?;
         let images = std::mem::take(&mut out.removed_images);
         let untold = std::mem::take(&mut out.untold);
         let copied = write::page(pdf, page, &content, out, &mut uses)?;
         picture::forget_tags(pdf, &content, &untold, &copied.runs);
+        originals.extend(follow::follow(pdf, page, &content, &pieces.lines(), &moved));
         if content.is_complete {
             originals.extend(copied.originals);
         } else {
@@ -156,9 +160,14 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
         }
     }
     let mut foreseen = vec![Vec::new(); changes.len()];
-    let of_lines = line::foresee(&content, &lines, &touched, &fonts)?;
+    let (of_lines, moved) = line::foresee(&content, &lines, &touched, &fonts)?;
+    let page = &document::pages(pdf)?[page as usize];
+    let notes = follow::left_behind(page, &content, &pieces.lines(), &moved);
     let mut uses = Uses::default();
-    for ((index, line, to), mut surprises) in lines.iter().zip(of_lines) {
+    for (at, ((index, line, to), mut surprises)) in lines.iter().zip(of_lines).enumerate() {
+        if notes.contains(&at) {
+            surprises.push(Surprise::NoteStays);
+        }
         if says_less(to) && is_elsewhere(pdf, &content, line, &mut uses)? {
             surprises.push(Surprise::StaysElsewhere);
         }
