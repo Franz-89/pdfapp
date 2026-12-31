@@ -277,7 +277,8 @@ class Around(Case):
         app.draw("rectangle", (100, 60), (260, 120), page=2)
         app.click("app.action.retry")
         app.find("label", app.text("app.editor.failed-page"))
-        self.assertEqual(len(app.added()), 1)
+        # The words on the page are made again, and something can go away while it is looked at.
+        wait("what was added", lambda: len(app.added()) == 1)
         self.assertQuiet(app)
 
     def test_the_menu_of_the_window(self):
