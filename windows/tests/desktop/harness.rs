@@ -81,6 +81,31 @@ fn put_consoles_away() {
     }
 }
 
+/// Windows itself, or a program of the machine, can open a small window above all the others, and nobody
+/// is there to close it. Only on the machines of GitHub, and never one of the app.
+fn put_popup_away(window: HWND, owner: u32) {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    let filter = format!("PID eq {owner}");
+    let who = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH", "/FI", &filter])
+        .output();
+    let who = who.map(|told| String::from_utf8_lossy(&told.stdout).trim().to_owned());
+    let mut place = RECT::default();
+    let mut title = [0_u16; 200];
+    // SAFETY: places for the results.
+    let length = unsafe {
+        let _ = GetWindowRect(window, &mut place);
+        GetWindowTextW(window, &mut title)
+    };
+    let title = String::from_utf16_lossy(&title[..length.max(0) as usize]);
+    println!("a popup of another program is put away: {who:?}, {title:?}, at {place:?}");
+    screen_shot("popup-of-another");
+    // SAFETY: a window that is gone is not found.
+    let _ = unsafe { ShowWindow(window, SW_HIDE) };
+}
+
 impl Desktop {
     pub fn take() -> Desktop {
         static TURN: Mutex<()> = Mutex::new(());
@@ -189,7 +214,7 @@ fn errors_file() -> PathBuf {
     Path::new(PICTURES).join("app-errors.txt")
 }
 
-fn errors() -> String {
+pub fn errors() -> String {
     std::fs::read_to_string(errors_file()).unwrap_or_default()
 }
 
@@ -743,6 +768,9 @@ impl App<'_> {
                 break;
             }
             let class = class_of(window);
+            if start.elapsed() > Duration::from_secs(2) && class == "Xaml_WindowedPopupClass" {
+                put_popup_away(window, owner);
+            }
             if others.last() != Some(&class) {
                 others.push(class);
             }
@@ -777,8 +805,11 @@ impl App<'_> {
                     self.process.id(),
                     errors()
                 );
-                let count = LOST.fetch_add(1, Ordering::SeqCst) + 1;
-                assert!(count < 2, "{count} clicks have been lost");
+                // What another program has taken, the app has not lost.
+                if owner == self.process.id() {
+                    let count = LOST.fetch_add(1, Ordering::SeqCst) + 1;
+                    assert!(count < 2, "{count} clicks have been lost");
+                }
             }
             if is_lost || !self.is_in_front() {
                 self.click(&still_there);

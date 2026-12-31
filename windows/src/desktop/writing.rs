@@ -246,6 +246,8 @@ impl Shell {
     /// keep for itself.
     fn take_input_methods(&self, takes: bool) {
         let how = if takes { IACE_DEFAULT } else { 0 };
+        #[cfg(debug_assertions)]
+        super::trace::note(&format!("the input methods are on: {takes}"));
         // SAFETY: about the input of our window.
         let _ = unsafe { ImmAssociateContextEx(self.window(), HIMC::default(), how) };
     }
