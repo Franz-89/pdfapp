@@ -177,6 +177,7 @@ impl Desk {
     pub(super) fn close_editor(&mut self) {
         if let Some(editor) = self.editor.take() {
             self.accepts_new = false;
+            self.saves_after_text = None;
             self.forget_the_file();
             self.styles = editor.styles().clone();
             self.signature = editor.signature().cloned();
@@ -528,6 +529,10 @@ impl Desk {
         let editor = self.editor.as_ref()?;
         if editor.is_outdated() {
             return Some(editor.outdated_text());
+        }
+        // For a text just typed one can ask to save, once.
+        if editor.waits_for_text() && self.saves_after_text.is_none() {
+            return None;
         }
         if let Some(words) = editor.loading_text() {
             return Some(words);
