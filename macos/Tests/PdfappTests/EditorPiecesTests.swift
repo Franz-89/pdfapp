@@ -180,7 +180,7 @@ final class EditorPiecesTests: DocumentCase {
         canvas.copy(nil)
         settle { ObjectClipboard.board.data(forType: .png) != nil }
         let copied = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ObjectClipboard.board.data(forType: .png))))
-        XCTAssertEqual(Double(copied.pixelsWide) / Double(copied.pixelsHigh), 1.5, accuracy: 0.02)
+        XCTAssertEqual([copied.pixelsWide, copied.pixelsHigh], [240, 160], "all the pixels that it has in the document")
         let corner = try XCTUnwrap(copied.colorAt(x: copied.pixelsWide / 4, y: copied.pixelsHigh / 4)?.usingColorSpace(.sRGB))
         XCTAssertGreaterThan(corner.blueComponent, 0.7, "blue is above on the left, as on the page: \(corner)")
         canvas.paste(nil)

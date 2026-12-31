@@ -501,7 +501,8 @@ enum ObjectClipboard {
         // Its images are read from the disk.
         let change = board.changeCount
         DispatchQueue.global(qos: .userInitiated).async {
-            let made = picture?.image(isOpaque: false).flatMap {
+            // The file of one that was added can say more than what is seen, such as where a photo was taken.
+            let made = clip.png() ?? picture?.image(isOpaque: false).flatMap {
                 NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
             }
             let bytes = clip.toBytes()

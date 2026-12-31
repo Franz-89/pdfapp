@@ -492,7 +492,13 @@ impl Clip {
         self.0.text()
     }
 
-    /// When it is only an image: for a program that takes only a picture.
+    /// The file of an image of the document, with all its pixels, for a program that takes only a picture. `None` for
+    /// one that was added, or when it cannot be read. Slow with a large one.
+    pub fn png(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.0.png()?).ok()
+    }
+
+    /// The same for any image. A large one has fewer pixels here.
     pub fn picture(&self) -> Option<Arc<Picture>> {
         let picture = self.0.picture()?.clone();
         Some(Arc::new(Picture::Tile(picture)))

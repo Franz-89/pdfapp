@@ -60,9 +60,8 @@ final class EditorPiecesLeavingTests: DocumentCase {
     func testSavingALineHalfWritten() throws {
         for isReady in [true, false] {
             try startWriting(isReady: isReady)
-            // The button can be pressed when the letters have come.
-            XCTAssertEqual(workspace.desk.canRun(), isReady)
-            settle { self.workspace.desk.canRun() }
+            // Before the letters have come the save is remembered, and begins by itself.
+            XCTAssertTrue(workspace.desk.canRun())
             workspace.start()
             settle { self.workspace.stage == .results }
             let path = try XCTUnwrap(workspace.desk.summary()?.created.first)
