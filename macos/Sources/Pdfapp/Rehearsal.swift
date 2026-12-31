@@ -8,7 +8,7 @@
     /// (the password sheet), `remove` (the first file), `undo`, `close`, `quit`, `exit` (at once), `press=title` (a button of the
     /// sheet), `type=text` (in its field), `escape`, `select=2-4`, `pages=right` (or `left`, `duplicate`,
     /// `delete`, `later`, `divide`, `reset`), `dragging=3-5:9`, `scroll=100`, `zoom=200`, `size=960x640`, `dark`, `light`, `wait=0.5`, `open=path` (as from Finder),
-    /// `use=rectangle` (a tool of the editor), `drag=1:100,100-300,200` and `click=1:100,100` (page, points of it),
+    /// `use=rectangle` (a tool of the editor), `drag=1:100,100-300,200` and `click=1:100,100` (page, points of it), `hold=` as `drag` without letting go, `taken` (as while a picture is over the image selected),
     /// `command=duplicate`, `write=text` (`|` is a new line) and `compose=text` in the text being written, `sign=draw` and `sign=done` on the sheet of the signature, `panel` (shows or hides it), `shortcuts=path.png` (the window with the keys), `tell=key` (a passing message), `windows` (prints them), `cli=folder` (the
     /// sheet of the command line tool, with that folder in the place of /usr/local/bin).
     @MainActor
@@ -81,7 +81,8 @@
             case "scroll": controller.rehearsedGrid.rehearseScroll(to: (Int(value) ?? 1) - 1)
             case "zoom": controller.rehearsedGrid.rehearseZoom(CGFloat(Double(value) ?? 150))
             case "use": use(value, in: controller)
-            case "drag", "click": drag(value, isClick: parts[0] == "click", in: controller.editor.canvas)
+            case "drag", "click", "hold": drag(value, isClick: parts[0] == "click", isHeld: parts[0] == "hold", in: controller.editor.canvas)
+            case "taken": controller.editor.canvas.over.isTaken = true
             case "write":
                 controller.editor.canvas.insertText(
                     value.replacingOccurrences(of: "|", with: "\n"), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -166,7 +167,7 @@
         }
 
         /// `1:100,100-300,200` is on the first page, in its points.
-        private static func drag(_ value: String, isClick: Bool, in canvas: CanvasView) {
+        private static func drag(_ value: String, isClick: Bool, isHeld: Bool, in canvas: CanvasView) {
             let numbers = value.split { ":,-".contains($0) }.compactMap { Double($0) }
             guard let page = canvas.frameShown?.pages.first(where: { Double($0.page) + 1 == numbers[0] }) else { return print("no page") }
             let toWindow = page.toWindow.cgAffine
@@ -176,7 +177,7 @@
             let held = EditorHeld(shift: false, primary: false, alt: false)
             canvas.workspace.edit { $0.press(at: ends[0], held: held, clicks: 1) }
             if !isClick { canvas.workspace.edit { $0.moved(at: ends[1], held: held) } }
-            canvas.workspace.edit { $0.release(at: ends[1], held: held) }
+            if !isHeld { canvas.workspace.edit { $0.release(at: ends[1], held: held) } }
         }
 
         /// Writes what the window shows, with its sheet beside it as `name-sheet.png`. The program that takes pictures of

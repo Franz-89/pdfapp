@@ -5,8 +5,8 @@ import XCTest
 @testable import Pdfapp
 
 /// What is seen is what is saved, for what was already in a document: the page in the window, at rest after a change,
-/// beside the same page of the saved file, drawn whole by the engine with nothing of the editor in it. Letter by letter
-/// and pixel by pixel, because both are the work of the same engine.
+/// beside the same page of the saved file, drawn whole by the engine with nothing of the editor in it. Pixel by pixel,
+/// because both are the work of the same engine.
 @MainActor
 final class EditorPiecesPixelTests: DocumentCase {
     private func change(_ change: EditorChange) { workspace.edit { $0.change(change: change) } }
@@ -15,19 +15,26 @@ final class EditorPiecesPixelTests: DocumentCase {
         try XCTUnwrap(pieces.first { $0.page == page && $0.name.contains(words) }, "\(pieces.map(\.name))")
     }
 
-    /// How the layers and the window differ from the saved file, at a sharpness.
-    private func faults(_ real: Painted, _ page: UInt32, dpi: Int, _ name: String) throws -> [String] {
+    /// How the layers and the window differ from the saved file, at a sharpness. The sides of an image that is a little
+    /// turned have steps, and PDFium does not put them on the same pixels when it draws a part of a page and all of it:
+    /// with `isTurned` they can be a pixel away.
+    private func faults(_ real: Painted, _ page: UInt32, dpi: Int, _ name: String, isTurned: Bool = false) throws -> [String] {
         show(page, dpi: dpi)
+        // A passing message can be over the page.
+        descendants(controller.window?.contentView, of: ToastView.self).forEach { $0.isHidden = true }
         let (layers, window) = (try painted(page), try seen(page))
         layers.write("\(name)-\(page)-\(dpi)-layers")
         window.write("\(name)-\(page)-\(dpi)-window")
         real.write("\(name)-\(page)-\(dpi)-engine")
-        let inLayers = layers.difference(from: real)
+        // One level, for the size of the page that is not a whole number of pixels.
+        let inLayers = layers.apart(from: real)
+        let isRight = isTurned ? layers.difference(from: real).isNothing : inLayers.most <= 1
+        if ProcessInfo.processInfo.environment["PDFAPP_EDITOR_PICTURES"] != nil { print("APART \(name) \(page) \(dpi) \(inLayers)") }
         let onScreen = window.difference(from: try real.asOnTheScreen(window.screen), exactness: Painted.ofAScreen)
-        return [inLayers.isNothing ? nil : "layers: \(inLayers)", onScreen.isNothing ? nil : "window: \(onScreen)"].compactMap { $0 }
+        return [isRight ? nil : "layers: \(inLayers)", onScreen.isNothing ? nil : "window: \(onScreen)"].compactMap { $0 }
     }
 
-    private func check(_ name: String, _ page: UInt32, line: UInt = #line, _ edit: () throws -> Void) throws {
+    private func check(_ name: String, _ page: UInt32, isTurned: Bool = false, line: UInt = #line, _ edit: () throws -> Void) throws {
         try openDocument(try letter("\(name).pdf"), size: Self.large)
         show(page, dpi: Self.sharpnesses[0])
         settle { self.pieces.contains { $0.page == page } }
@@ -37,7 +44,7 @@ final class EditorPiecesPixelTests: DocumentCase {
         workspace.goBack()
         for dpi in Self.sharpnesses {
             let real = try drawnByTheEngine(saved, dpi: dpi)[Int(page)]
-            let found = try faults(real, page, dpi: dpi, name)
+            let found = try faults(real, page, dpi: dpi, name, isTurned: isTurned)
             XCTAssertEqual(found, [], "\(name), page \(page + 1), \(dpi) dpi", line: line)
         }
         controller.window?.orderOut(nil)
@@ -79,7 +86,7 @@ final class EditorPiecesPixelTests: DocumentCase {
 
     func testAnImageMovedTurnedAndReplaced() throws {
         for page in [0, 1] as [UInt32] {
-            try check("image", page) {
+            try check("image", page, isTurned: true) {
                 try pull(try picture(page), by: CGPoint(x: 40, y: -30))
                 canvas.run(.turn(degrees: 25))
             }
