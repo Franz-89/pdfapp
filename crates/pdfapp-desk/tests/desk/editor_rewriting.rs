@@ -1,6 +1,7 @@
 //! Writing in a line that was already on a page.
 
 use pdfapp_core::ToolId;
+use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
 use pdfapp_page::{Color, LineChange, Motion, Point, Rect, Refusal, To, WhyNot};
 
@@ -1181,6 +1182,31 @@ fn a_save_waits_for_what_was_just_typed() {
         let To::Line(change) = change else { panic!() };
         assert_eq!(change.text.as_deref(), Some("Totala 100"));
     }
+}
+
+/// An app asks again what can be done only when it is told that something changed.
+#[test]
+fn what_is_typed_before_the_letters_come_is_told_to_the_app() {
+    let both = Changes::EDITOR | Changes::OPTIONS;
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.take_changes();
+    assert!(!bench.desk.can_run());
+    bench.desk.edit(|editor| editor.type_text("a"));
+    assert!(bench.desk.take_changes().contains(both));
+    assert!(bench.desk.can_run());
+    bench.desk.edit(|editor| editor.type_text("b"));
+    assert!(bench.desk.take_changes().contains(Changes::EDITOR));
+    bench.desk.start();
+    assert!(bench.desk.take_changes().contains(Changes::OPTIONS));
+    assert!(!bench.desk.can_run());
+
+    // Also when an input method composes it.
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.take_changes();
+    bench.desk.edit(|editor| editor.compose("a", 1..1, None));
+    assert!(bench.desk.take_changes().contains(both));
 }
 
 /// An image comes in the meantime: it is waited for too.
