@@ -468,11 +468,13 @@ impl Editor {
         for page in near {
             // Of a document that was opened again it is not known yet whether they still fit.
             let is_checked = self.known.pieces.get(page).is_some();
-            let edits = if is_checked {
-                self.edits_to_draw(PageKey(page))
+            let (edits, ahead) = if is_checked {
+                let page = PageKey(page);
+                (self.edits_to_see(page), self.edits_ahead(page))
             } else {
                 Default::default()
             };
+            self.sets.look_ahead(page, ahead.as_ref());
             if self.sets.wish(page, &edits) {
                 // It may be the change before that could not be drawn.
                 self.tiles.try_again(page);
@@ -484,9 +486,6 @@ impl Editor {
     /// The pages of which all that is different in the window has been drawn are seen as they are now.
     fn show_what_has_come(&mut self) {
         for page in self.sets.late() {
-            if self.must_stay_as_seen(page) {
-                continue;
-            }
             let (wished, shown) = (self.sets.wished(page), self.sets.shown(page));
             let is_seen = self.view.visible().contains(&page);
             let sheet = self.sheet(PageKey(page));
@@ -531,7 +530,9 @@ impl Editor {
         let (changing, others): (Vec<u32>, Vec<u32>) = visible
             .clone()
             .partition(|page| late.contains(page) && !self.is_settling);
-        for page in others {
+        // One without what the hand holds will be another one soon: only if there is time.
+        let is_brief = |page| self.is_holding_on(PageKey(page)) && !self.is_settling;
+        for page in others.into_iter().filter(|&page| !is_brief(page)) {
             add(self.small(PageKey(page)));
         }
         if self.is_settling {
@@ -539,7 +540,7 @@ impl Editor {
         }
         let screen = self.view.screen();
         add(self.sharp(visible.clone(), 0.0));
-        for page in changing {
+        for page in changing.into_iter().filter(|&page| !is_brief(page)) {
             add(self.small(PageKey(page)));
         }
         let before = visible.start.checked_sub(1);
@@ -550,6 +551,9 @@ impl Editor {
         let near =
             visible.start.saturating_sub(1)..(visible.end + 1).min(self.view.page_count() as u32);
         add(self.sharp(near, screen.height.max(screen.width) / 3.0));
+        for page in visible.filter(|&page| is_brief(page)) {
+            add(self.small(PageKey(page)));
+        }
         wanted
     }
 
@@ -607,7 +611,20 @@ impl Editor {
             let different = self.sets.different(page.0, shown, wished);
             let is_held = self.is_holding_on(page);
             let alike = self.sets.alike(page.0, wished);
-            for (rank, layer) in (1..).zip(self.layers(page.0)) {
+            if let Some(ahead) = self.sets.ahead(page.0) {
+                let without = self.sets.different(page.0, wished, ahead);
+                let cells = sheet.cells(part);
+                for cell in cells.filter(|cell| sheet.touches(*cell, &without)) {
+                    let key = Key {
+                        sheet,
+                        layer: Layer::Page,
+                        set: ahead,
+                        cell,
+                    };
+                    found.push((1, 0.0, key));
+                }
+            }
+            for (rank, layer) in (2..).zip(self.layers(page.0)) {
                 let set = self.set_of(page.0, layer);
                 for cell in sheet.cells(part) {
                     // A page without what is in hand lasts for as long as the hand moves: only what is

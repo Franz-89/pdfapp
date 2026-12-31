@@ -116,6 +116,13 @@ impl Bench {
         self.desk.edit(|editor| editor.release(pointer));
     }
 
+    /// A click on a line writes in it: this only selects it.
+    pub fn select_line(&mut self, x: f64, y: f64) {
+        self.click(x, y);
+        assert!(self.editor().is_writing());
+        self.run(Command::Escape);
+    }
+
     pub fn outlines(&self) -> usize {
         let over = self.editor().frame().over;
         let is_outline = |over: &&Over| matches!(over, Over::Outline(_));
@@ -153,7 +160,7 @@ fn a_click_selects_what_was_already_there() {
     assert_eq!(bench.editor().panel().title, "Line: Total 100, page 1");
     bench.click(500.0, 500.0);
     assert_eq!(bench.outlines(), 0);
-    bench.click(120.0, 107.0);
+    bench.select_line(120.0, 107.0);
     assert!(bench.run(Command::Escape));
     assert_eq!(bench.outlines(), 0);
     assert!(!bench.run(Command::Escape));
@@ -331,7 +338,7 @@ fn a_page_that_cannot_be_drawn_with_a_change_stays_as_it_was_and_it_is_told() {
     // Without the change it is drawn as always, and another change is tried.
     bench.service.says().refuses_changes = None;
     bench.run(Command::Undo);
-    bench.click(120.0, 107.0);
+    bench.select_line(120.0, 107.0);
     bench.run(Command::Delete);
     assert_eq!(bench.seen(120.0, 107.0), PLAIN);
 }
@@ -410,7 +417,7 @@ fn changes_of_a_document_that_is_another_one_stay_where_they_fit() {
     let mut bench = open_on(pieces());
     bench.click(350.0, 230.0);
     bench.run(Command::Delete);
-    bench.click(120.0, 107.0);
+    bench.select_line(120.0, 107.0);
     bench.run(Command::Delete);
     bench.said();
     // The line says something else now, the image is the same.
@@ -463,7 +470,13 @@ fn at_rest_the_page_is_what_the_person_did() {
         for _ in 0..25 {
             let (x, y) = middles[below(4) as usize];
             match below(9) {
-                0..=2 => bench.press_and_release(x, y, 1),
+                0..=2 => {
+                    bench.press_and_release(x, y, 1);
+                    if below(2) == 0 {
+                        // Out of the line, if it is one.
+                        bench.desk.edit(|editor| editor.run(Command::Escape));
+                    }
+                }
                 3 | 4 => {
                     bench.desk.edit(|editor| editor.run(Command::Delete));
                 }

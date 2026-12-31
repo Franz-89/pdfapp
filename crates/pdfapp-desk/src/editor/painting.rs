@@ -93,6 +93,14 @@ impl Editor {
             window: Some(Rect::new(0.0, 0.0, screen.width, screen.height)),
         };
         self.add_hands(page, &mut marks);
+        if let Some(writing) = &self.writing
+            && let Some(line) = writing.line()
+            && line.page == page
+        {
+            // Until the text is another one its letters are those of the page.
+            let is_painted = !self.is_seen_in_page(line) && self.is_out_of_page(line);
+            self.add_writing(writing, is_painted, seen, &mut marks);
+        }
         self.add_objects(page, seen, &mut marks);
         marks.extend(tiles(Layer::Multiply).map(Mark::Multiply));
         marks.extend(tiles(Layer::Above).map(Mark::Tile));
@@ -135,7 +143,7 @@ impl Editor {
         for object in self.state.on(page) {
             match writing {
                 Some(writing) if writing.object.id == object.id => {
-                    self.add_writing(writing, seen, marks);
+                    self.add_writing(writing, true, seen, marks);
                 }
                 _ => {
                     let Placed { look, by } = self.placed(object, seen.pixel);
@@ -148,7 +156,7 @@ impl Editor {
             }
         }
         if let Some(writing) = writing.filter(|writing| writing.is_new) {
-            self.add_writing(writing, seen, marks);
+            self.add_writing(writing, true, seen, marks);
         }
         if let Action::Create {
             page: on,
@@ -207,7 +215,7 @@ impl Editor {
         }
     }
 
-    fn add_writing(&self, writing: &Writing, seen: Seen, marks: &mut Vec<Mark>) {
+    fn add_writing(&self, writing: &Writing, has_letters: bool, seen: Seen, marks: &mut Vec<Mark>) {
         let typing = &writing.typing;
         let object = &writing.object;
         let quads = |range| {
@@ -233,7 +241,12 @@ impl Editor {
                     && window.top <= place.bottom
             })
         };
-        let lines = writing.lines().into_iter().filter(is_seen);
+        let lines = if has_letters {
+            writing.lines()
+        } else {
+            Vec::new()
+        };
+        let lines = lines.into_iter().filter(is_seen);
         marks.extend(lines.map(|Placed { look, by }| Mark::Object {
             id: object.id,
             look,

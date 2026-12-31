@@ -100,10 +100,22 @@ impl Editor {
         merge: Merge,
         to: To,
     ) -> bool {
+        let width = self.piece(id).and_then(|piece| self.width_now(piece, &to));
+        self.change_piece_as_wide(id, name, merge, to, width)
+    }
+
+    /// The same for a line with another text, which is so wide.
+    pub(super) fn change_piece_as_wide(
+        &mut self,
+        id: PieceId,
+        name: &'static str,
+        merge: Merge,
+        to: To,
+        width: Option<f64>,
+    ) -> bool {
         let Some(piece) = self.piece(id) else {
             return false;
         };
-        let width = self.width_now(piece, &to);
         let is_as_it_was = unchanged(piece).as_ref() == Some(&to);
         let edited = Edited::new(piece, Change::new(piece, to), width);
         let Some(edited) = edited.filter(|edited| piece.accepts(&edited.change.to)) else {
@@ -174,6 +186,24 @@ impl Editor {
             To::Gone => return,
         }
         self.change_with_key(id, "app.editor.did.resize", Merge::Grow, &to);
+    }
+
+    /// Its size, in points, or its color. One step of undo while it is being chosen.
+    pub(super) fn restyle_piece(&mut self, id: PieceId, change: super::Change) {
+        let piece = self.piece(id);
+        let found = piece.and_then(|piece| Some((piece.line()?.size, self.to_now(piece)?)));
+        let Some((size, To::Line(mut line))) = found else {
+            return;
+        };
+        match change {
+            super::Change::TextSize(to) if self.may(Action::Restyle) && size > 0.0 => {
+                line.scale = (to / size).clamp(MIN_SCALE, MAX_SCALE);
+            }
+            super::Change::Color(color) if self.may(Action::Recolor) => line.color = Some(color),
+            _ => return,
+        }
+        let merge = Merge::Style(change.kind());
+        self.change_with_key(id, "app.editor.did.style", merge, &To::Line(line));
     }
 
     pub(super) fn turn_piece(&mut self, id: PieceId, degrees: f64) {

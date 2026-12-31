@@ -125,6 +125,10 @@ impl Editor {
                 selects
             }
             Command::Next | Command::Previous => !self.is_empty(),
+            Command::EditText if selects_piece => {
+                let piece = self.state.piece();
+                piece.is_some_and(|piece| self.can_write_in(piece))
+            }
             Command::EditText => selects && self.state.only().is_some_and(|only| is_text(only)),
             Command::Bold | Command::Italic => !self.properties().bold.is_absent(),
             Command::Insert => !matches!(self.tool, Tool::Select | Tool::Image | Tool::Ink),
@@ -211,7 +215,9 @@ impl Editor {
             },
             Command::ReplaceImage => self.ask_to_replace(),
             Command::EditText => {
-                if let Some(id) = self.state.selected.first().copied() {
+                if let Some(piece) = self.state.piece() {
+                    self.write_in_line(piece, None);
+                } else if let Some(id) = self.state.selected.first().copied() {
                     self.write_in(id, None);
                 }
             }

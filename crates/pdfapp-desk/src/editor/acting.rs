@@ -475,9 +475,15 @@ impl Editor {
         match action {
             Action::None | Action::InText => {}
             Action::Press {
-                on: On::Piece(piece, _),
+                on: On::Piece(piece, handle),
                 ..
-            } => self.let_go_of_piece(piece),
+            } => {
+                self.let_go_of_piece(piece);
+                let is_plain = !pointer.held.shift && !pointer.held.primary;
+                if handle.is_none() && is_plain && self.can_write_in(piece) {
+                    self.write_in_line(piece, Some(pointer));
+                }
+            }
             Action::Press { on, .. } => self.clicked(on, pointer),
             Action::Piece(held) => self.end_drag_of_piece(&held),
             Action::Move { start, by, .. } => self.end_move(&start, by),
@@ -649,6 +655,7 @@ impl Editor {
             piece.is_some_and(|piece| piece.may(pdfapp_page::Action::Move))
         };
         match self.piece_at(page, self.view.to_page(page, at)) {
+            Some(PageHit::Piece(piece)) if self.can_write_in(piece) => Cursor::Text,
             Some(PageHit::Piece(piece)) if is_moved(piece) => Cursor::Move,
             Some(PageHit::WholePage(piece))
                 if self.state.piece() == Some(piece) && is_moved(piece) =>

@@ -35,7 +35,8 @@ pub(super) struct Hand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// It may be only a click.
+    /// It may be only a click, or a line being written in where nothing is different yet: the page is seen
+    /// as it is, and is drawn without it meanwhile.
     Pressed,
     Moving,
     /// It is changed with the keys or with a control, and may be changed again at once: until this wait
@@ -46,8 +47,9 @@ pub(super) enum Phase {
 }
 
 impl Hand {
-    fn is_held(&self) -> bool {
-        self.phase != Phase::Settling
+    /// The page is to be seen without it.
+    fn is_out(&self) -> bool {
+        matches!(self.phase, Phase::Moving | Phase::Restless(_))
     }
 }
 
@@ -57,7 +59,8 @@ const RESTLESS: Duration = Duration::from_millis(150);
 /// What the engine gives to draw a piece alone.
 enum Figure {
     Waiting(Query),
-    Letters(Arc<Letters>),
+    /// Its letters have outlines.
+    Letters,
     Picture {
         number: ImageRef,
         picture: Arc<Picture>,
@@ -73,6 +76,8 @@ enum Figure {
 #[derive(Default)]
 pub(super) struct Figures {
     of: HashMap<PieceId, (u64, Figure)>,
+    /// Of the lines among them, also when they have no outlines.
+    letters: HashMap<PieceId, Arc<Letters>>,
     used: u64,
     numbers: u32,
     /// Counts the waits of [`Phase::Restless`].
@@ -128,6 +133,7 @@ impl Figures {
             let oldest = self.of.iter().min_by_key(|(_, (used, _))| *used);
             if let Some((&oldest, _)) = oldest {
                 self.of.remove(&oldest);
+                self.letters.remove(&oldest);
             }
         }
     }
@@ -222,11 +228,23 @@ impl Editor {
         self.plan_again();
     }
 
-    /// The changes with which a page is to be drawn: without what is in hand.
-    pub(super) fn edits_to_draw(&self, page: PageKey) -> Edits {
+    /// The changes with which a page is to be seen: without what is in hand.
+    pub(super) fn edits_to_see(&self, page: PageKey) -> Edits {
+        self.edits_without(page, Hand::is_out)
+    }
+
+    /// Those with which it will be seen as soon as what is pressed moves.
+    pub(super) fn edits_ahead(&self, page: PageKey) -> Option<Edits> {
+        let is_pressed = |hand: &Hand| hand.phase == Phase::Pressed;
+        let mut here = self.hands.iter().filter(|hand| hand.piece.page == page);
+        here.any(is_pressed)
+            .then(|| self.edits_without(page, |hand| hand.is_out() || is_pressed(hand)))
+    }
+
+    fn edits_without(&self, page: PageKey, is_out: impl Fn(&Hand) -> bool) -> Edits {
         let mut edits = self.state.edits_on(page);
-        let held = self.hands.iter().filter(|hand| hand.is_held());
-        for hand in held.filter(|hand| hand.piece.page == page) {
+        let out = self.hands.iter().filter(|hand| is_out(hand));
+        for hand in out.filter(|hand| hand.piece.page == page) {
             let piece = self.piece(hand.piece);
             // One that cannot be deleted cannot be taken away either: it stays under its look.
             let piece = piece.filter(|piece| piece.may(Action::Delete));
@@ -243,24 +261,18 @@ impl Editor {
 
     pub(super) fn is_holding_on(&self, page: PageKey) -> bool {
         let mut hands = self.hands.iter();
-        hands.any(|hand| hand.piece.page == page && hand.is_held())
-    }
-
-    /// At the press nothing is seen to happen: the page stays as it is until the first movement.
-    pub(super) fn must_stay_as_seen(&self, page: u32) -> bool {
-        let mut hands = self.hands.iter();
-        hands.any(|hand| hand.piece.page.0 == page && hand.phase == Phase::Pressed)
+        hands.any(|hand| hand.piece.page == page && hand.is_out())
     }
 
     /// Those that the page shows where they are need no look any more.
     pub(super) fn put_down_what_is_seen(&mut self) {
         let mut hands = std::mem::take(&mut self.hands);
-        hands.retain(|hand| hand.is_held() || !self.is_seen_in_page(hand.piece));
+        hands.retain(|hand| hand.phase != Phase::Settling || !self.is_seen_in_page(hand.piece));
         self.hands = hands;
     }
 
     /// Whether the page, as it is shown now, has the piece as it is now.
-    fn is_seen_in_page(&self, id: PieceId) -> bool {
+    pub(super) fn is_seen_in_page(&self, id: PieceId) -> bool {
         let Some(piece) = self.piece(id) else {
             return true;
         };
@@ -272,11 +284,19 @@ impl Editor {
         seen == self.to_now(piece)
     }
 
+    /// The page is shown without this piece, or never will be.
+    pub(super) fn is_out_of_page(&self, id: PieceId) -> bool {
+        let page = id.page.0;
+        let edited = self.sets.edit_of(self.sets.shown(page), id);
+        edited.is_some_and(|edited| edited.now.is_none()) || self.tiles.has_failed(page)
+    }
+
     /// The pieces that the page does not show as they are now.
     pub(super) fn add_hands(&self, page: PageKey, marks: &mut Vec<Mark>) {
         let hands = self.hands.iter().filter(|hand| hand.piece.page == page);
         for (number, hand) in (1..).zip(hands) {
-            if self.is_seen_in_page(hand.piece) {
+            // What is being written is painted with its caret.
+            if self.is_seen_in_page(hand.piece) || self.is_writing_in(hand.piece) {
                 continue;
             }
             let Some((look, by)) = self.look_in_hand(hand.piece) else {
@@ -306,8 +326,11 @@ impl Editor {
         }
         let draws = match (&to, figure) {
             (To::Picture(change), _) if change.image.is_some() => change.draw(),
-            (To::Line(change), Some(Figure::Letters(letters))) => {
-                letters.draw(piece, change, fonts())
+            // The picture of a line shows the text that it had.
+            (To::Line(change), figure)
+                if change.text.is_some() || matches!(figure, Some(Figure::Letters)) =>
+            {
+                self.letters(id)?.draw(piece, change, fonts())
             }
             (_, Some(Figure::Picture { number, place, .. })) => vec![Draw::Image {
                 image: *number,
@@ -343,7 +366,7 @@ impl Editor {
         };
         let scale = self.scale_for(place);
         let is_there = match self.figures.of.get(&id) {
-            Some((_, Figure::Waiting(_) | Figure::Letters(_))) => true,
+            Some((_, Figure::Waiting(_) | Figure::Letters)) => true,
             Some((_, Figure::Picture { scale: before, .. })) => *before >= scale * 0.99,
             Some((_, Figure::Lost)) | None => false,
         };
@@ -379,13 +402,27 @@ impl Editor {
 
     pub(crate) fn letters_found(&mut self, id: PieceId, letters: Option<Result<Letters, Lost>>) {
         match letters {
-            Some(Ok(letters)) if letters.has_outlines() && self.is_of(id, &letters) => {
-                self.figures.put(id, Figure::Letters(Arc::new(letters)));
+            Some(Ok(letters)) if self.is_of(id, &letters) => {
+                let has_outlines = letters.has_outlines();
+                self.figures.letters.insert(id, Arc::new(letters));
+                if has_outlines {
+                    self.figures.put(id, Figure::Letters);
+                } else {
+                    self.ask_picture_of(id);
+                }
             }
-            Some(_) => self.ask_picture_of(id),
+            Some(_) => {
+                self.ask_picture_of(id);
+                self.cannot_write_yet(id);
+            }
             None => self.forget_waiting(id),
         }
+        self.write_if_waiting(id);
         self.changed();
+    }
+
+    pub(super) fn letters(&self, id: PieceId) -> Option<&Arc<Letters>> {
+        self.figures.letters.get(&id)
     }
 
     fn is_of(&self, id: PieceId, letters: &Letters) -> bool {
@@ -429,11 +466,8 @@ impl Editor {
             self.figures.of.remove(&id);
         }
         // Another piece was taken meanwhile, and then this one again.
-        if self
-            .hands
-            .iter()
-            .any(|hand| hand.piece == id && hand.is_held())
-        {
+        let mut hands = self.hands.iter();
+        if hands.any(|hand| hand.piece == id && hand.phase != Phase::Settling) {
             self.ask_figure(id);
         }
     }

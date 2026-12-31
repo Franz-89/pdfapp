@@ -10,6 +10,7 @@ mod editor_late;
 mod editor_moving;
 mod editor_offers;
 mod editor_random;
+mod editor_rewriting;
 mod files;
 mod job;
 mod leaving;

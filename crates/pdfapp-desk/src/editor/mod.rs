@@ -221,6 +221,18 @@
 //! When the window is narrow the panel goes first, below 900 units, and then the small pictures, below 700; each
 //! with a button to show it over the pages.
 //!
+//! # What was already on the page
+//!
+//! The lines of text and the images of the document can be changed too, and an app has nothing to do for it:
+//! the same presses, keys, commands, controls of the panel and marks of a frame are for them. A click on a line
+//! writes in it, and [`Editor::is_writing`] is true as for a text that was added; its letters may have to come
+//! from the engine first, a tenth of a second at most. Enter ends the writing there. For
+//! [`Command::ReplaceImage`] there is [`Event::ChooseImages`], answered as always.
+//!
+//! What is being moved or written is a [`Mark::Object`] over the page, and goes back into the page when the
+//! engine has drawn it there. Its [`Look`] can have a [`Draw::Image`] whose number is not one of the images
+//! that were added: [`Editor::picture`] knows it too.
+//!
 //! # The clipboard
 //!
 //! [`Editor::run`] and [`Editor::key`] answer [`Answer::Copy`], [`Answer::Cut`] or [`Answer::Paste`]: the
@@ -426,7 +438,7 @@ use sets::Sets;
 use state::State;
 use tiles::Tiles;
 use told::Events;
-use writing::Writing;
+use writing::{EarlyWriting, Writing};
 
 /// The fonts of the texts, for the shapes of their letters: see [`Fonts::outline`].
 pub fn fonts() -> &'static Fonts {
@@ -575,6 +587,8 @@ pub struct Editor {
     /// Since it was pressed it has been away from the edges of the window.
     has_been_inside: bool,
     writing: Option<Writing>,
+    /// A line of the document to write in as soon as its letters are known.
+    waiting_for_letters: Option<EarlyWriting>,
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
@@ -667,6 +681,7 @@ impl Editor {
             pointer: None,
             has_been_inside: false,
             writing: None,
+            waiting_for_letters: None,
             hands: Vec::new(),
             figures: Figures::default(),
             images: Vec::new(),
@@ -1230,8 +1245,12 @@ impl Editor {
     /// Whether these can be added without going over the limits of a list. If not, it says so.
     fn has_room_for(&mut self, new: &[Object]) -> bool {
         let count = self.state.all().count() + new.len();
+        let edits = self.state.all_edits().map(|edited| edited.change.amount());
         let old = self.state.all().map(|object| object.content.amount());
-        let content: usize = old.chain(new.iter().map(|o| o.content.amount())).sum();
+        let content: usize = old
+            .chain(edits)
+            .chain(new.iter().map(|o| o.content.amount()))
+            .sum();
         let has_room = count <= MAX_OBJECTS && content <= MAX_CONTENT;
         if !has_room {
             self.tell(self.text("app.editor.full", &[]));

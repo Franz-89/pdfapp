@@ -76,6 +76,8 @@ pub(crate) struct Sets {
     /// The one that a page must have, and the one with which it is seen until that has come.
     wished: HashMap<u32, SetId>,
     shown: HashMap<u32, SetId>,
+    /// The one that a page will need as soon as the hand moves.
+    ahead: HashMap<u32, SetId>,
 }
 
 /// More than these of a page are forgotten, and drawn again if they come back.
@@ -88,6 +90,23 @@ impl Sets {
     pub fn wish(&mut self, page: u32, edits: &Edits) -> bool {
         let id = self.number(page, edits);
         self.wished.insert(page, id).unwrap_or_default() != id
+    }
+
+    /// The page will soon be seen with these changes, if any.
+    pub fn look_ahead(&mut self, page: u32, edits: Option<&Edits>) {
+        match edits {
+            Some(edits) => {
+                let id = self.number(page, edits);
+                self.ahead.insert(page, id);
+            }
+            None => {
+                self.ahead.remove(&page);
+            }
+        }
+    }
+
+    pub fn ahead(&self, page: u32) -> Option<SetId> {
+        self.ahead.get(&page).copied()
     }
 
     fn number(&mut self, page: u32, edits: &Edits) -> SetId {
