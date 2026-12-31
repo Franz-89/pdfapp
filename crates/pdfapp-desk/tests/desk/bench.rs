@@ -695,12 +695,16 @@ impl Bench {
         bench
     }
 
-    /// Until there is nothing more to do.
+    /// Until there is nothing more to do. What asks for itself again and again never comes to it, and fails.
     pub fn settle(&mut self) {
+        const MOST: usize = 5_000;
+        let mut done = 0;
         loop {
             let mut has_worked = false;
             while self.background.run_next() {
                 has_worked = true;
+                done += 1;
+                assert!(done < MOST, "it never ends");
             }
             self.background.advance(Duration::from_millis(30));
             let is_woken = self.wakes.swap(0, Ordering::SeqCst) > 0;
