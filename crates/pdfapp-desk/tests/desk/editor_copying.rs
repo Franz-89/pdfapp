@@ -44,7 +44,7 @@ impl Bench {
         clip
     }
 
-    fn new_image(&mut self, name: &str) -> PathBuf {
+    pub fn new_image(&mut self, name: &str) -> PathBuf {
         let path = self.folder.path().join(name);
         std::fs::write(&path, "an image").unwrap();
         path

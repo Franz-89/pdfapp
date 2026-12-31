@@ -124,6 +124,8 @@ pub struct Desk {
     progress: f64,
     summary: Option<Summary>,
     start_failure: Option<String>,
+    /// A save was asked for and waits for a text just typed. How many had been lost until then.
+    saves_after_text: Option<u32>,
     is_closing: bool,
 
     destination_revision: u64,
@@ -224,6 +226,7 @@ impl Desk {
             progress: 0.0,
             summary: None,
             start_failure: None,
+            saves_after_text: None,
             is_closing: false,
             is_destination_missing: false,
             destination_looked_at: None,
@@ -261,6 +264,7 @@ impl Desk {
         }
         self.draw_previews();
         self.follow_editor();
+        self.go_on_saving();
         self.go_on_leaving();
     }
 
