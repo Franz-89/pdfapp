@@ -1,6 +1,7 @@
 """Writing on a page, with real keys, and what a screen reader is told of it."""
 
 import subprocess
+import time
 import unittest
 
 import pyatspi
@@ -131,6 +132,21 @@ class Text(Case):
         self.holds(app, field, "MaXrio Rossi, via Roma\nBologna")
         self.assertQuiet(app)
 
+    def test_the_last_line_is_not_empty(self):
+        """At the end of a text, where the caret is while writing, as in the fields of GTK."""
+        app, field = self.writing()
+        self.type("fine")
+        self.holds(app, field, "fine")
+        line = lambda at: tuple(field.queryText().getStringAtOffset(at, pyatspi.TEXT_GRANULARITY_LINE))
+        self.assertEqual(line(4), ("fine", 0, 4))
+        app.key("Return")
+        self.holds(app, field, "fine\n")
+        self.assertEqual(line(5), ("", 5, 5))
+        self.type("ok")
+        self.holds(app, field, "fine\nok")
+        self.assertEqual(line(7), ("ok", 5, 7))
+        self.assertQuiet(app)
+
     def test_accents_with_dead_keys_and_compose(self):
         app, field = self.writing()
         app.key("dead_grave", "a", "dead_tilde", "n", "dead_diaeresis", "o")
@@ -172,6 +188,47 @@ class Text(Case):
             keeper.give("text/plain;charset=utf-8", path)
             app.key("ctrl+a", "ctrl+v")
             self.holds(app, field, "tre\nquattro")
+        self.assertQuiet(app)
+
+    def test_what_comes_late_does_not_land_in_another_text(self):
+        """Nor in a new one, when the text that asked for it has been left."""
+        app, field = self.writing()
+        words = self.folder / "words"
+        words.write_text("late")
+        said = app.text("app.editor.cannot-paste")
+        with Keeper() as keeper:
+            keeper.give("text/plain;charset=utf-8", words)
+            self.type("first")
+            # The app has heard of what there is.
+            time.sleep(1)
+            keeper.hang(1.5)
+            app.key("ctrl+v")
+            # The same text, with another letter in the meantime.
+            self.type("x")
+            self.holds(app, field, "firstxlate")
+            keeper.hang(1.5)
+            app.key("ctrl+v")
+            app.key("Escape")
+            app.find("label", said)
+            self.assertEqual(len(app.added()), 1)
+            app, _ = self.writing(app, at=(100, 400))
+            self.type("second")
+            keeper.hang(2)
+            app.key("ctrl+v")
+            app, third = self.writing(app, at=(100, 550))
+            self.type("third")
+            time.sleep(3)
+            self.assertEqual(self.content(third), "third")
+        self.assertQuiet(app)
+
+    def test_what_the_keyboard_selects_is_for_the_middle_button(self):
+        app, field = self.writing()
+        self.type("one two")
+        app.key("ctrl+shift+Left")
+        wait("a selection", lambda: field.queryText().getNSelections() == 1)
+        app.key("End")
+        pointer("mousemove", *app.on_screen(1, 102, 140), "click", 2)
+        wait("the word", lambda: "twoone two" == self.content(field))
         self.assertQuiet(app)
 
     def test_the_middle_button_pastes_what_is_selected(self):
@@ -316,6 +373,17 @@ class Japanese(Text):
         # Which letters depends on the word that the list has second.
         self.assertRegex(wait("the warning", warning), "[\u3040-\u9fff]$")
         self.assertQuiet(app)
+
+    def test_told_to_end_with_nothing_that_can_be_written(self):
+        app, field = self.start()
+        self.type("ka")
+        self.holds(app, field, "か")
+        start = time.monotonic()
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=20), 0)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertNotIn("could not be saved", app.log())
+        self.assertNotIn("contract-edited.pdf", self.files())
 
     def test_a_click_ends_what_is_being_composed(self):
         """What the input method answers after it does not land in another text."""

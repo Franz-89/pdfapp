@@ -1,6 +1,7 @@
 """A program that has the clipboard, for the tests of what is copied and pasted.
 
-It does what it reads: `take` what is there and be the one that has it, `give FORM PATH ...`, or say the `text`.
+It does what it reads: `take` what is there and be the one that has it, `give FORM PATH ...`,
+`promise FORM` and never give it, or say the `text`.
 """
 
 import json
@@ -43,6 +44,20 @@ def settle(clipboard):
     return clipboard.get_formats()
 
 
+class Promise(Gdk.ContentProvider):
+    """Says that it has something in a form, and never gives it."""
+
+    def __init__(self, form):
+        super().__init__()
+        self.form = form
+
+    def do_ref_formats(self):
+        return Gdk.ContentFormats.new([self.form])
+
+    def do_write_mime_type_async(self, *_):
+        pass
+
+
 def main():
     Gtk.init()
     clipboard = Gdk.Display.get_default().get_clipboard()
@@ -66,6 +81,9 @@ def main():
                     content = GLib.Bytes.new(file.read())
                 given.append(Gdk.ContentProvider.new_for_bytes(form, content))
             clipboard.set_content(Gdk.ContentProvider.new_union(given))
+            print("given", flush=True)
+        elif words[0] == "promise":
+            clipboard.set_content(Promise(words[1]))
             print("given", flush=True)
         else:
             print(json.dumps(read(clipboard, FORMS[1]).get_data().decode()), flush=True)

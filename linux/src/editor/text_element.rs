@@ -75,8 +75,9 @@ impl TextElement {
         if imp.caret.replace(caret) != caret {
             self.update_caret_position();
         }
-        if *imp.selection.borrow() != selection {
-            imp.selection.replace(selection);
+        let before = imp.selection.replace(selection.clone());
+        // Where nothing is selected it is only the caret, which has been told.
+        if before != selection && !(before.is_empty() && selection.is_empty()) {
             self.update_selection_bound();
         }
     }
@@ -173,9 +174,15 @@ mod imp {
                     By::Word => typing.word_at(at),
                     By::Line => {
                         let ends = typing.boundaries(Part::Line, pdfapp_desk::editor::fonts());
-                        let start = ends.iter().rev().find(|&&end| end <= at);
+                        // At the end of the text, where the caret nearly always is, it is the last line, as in
+                        // the fields of GTK. After Return the last line is empty.
+                        let is_after_it = at == text.len() && !text.ends_with('\n');
+                        let starts = ends.iter().rev();
+                        let start = starts
+                            .copied()
+                            .find(|&end| end < at + usize::from(!is_after_it));
                         let end = ends.iter().find(|&&end| end > at);
-                        start.copied().unwrap_or(0)..end.copied().unwrap_or(text.len())
+                        start.unwrap_or(0)..end.copied().unwrap_or(text.len())
                     }
                     _ => typing.paragraph_at(at),
                 })

@@ -488,7 +488,7 @@ impl Window {
             return;
         }
         self.desk.editor.finish_signing();
-        self.desk.editor.confirm_typed();
+        self.desk.editor.finish_what_is_begun();
         // A question that is open may be about something else, and its answer would do that.
         self.session
             .run(|desk| desk.answer_leaving(LeaveAnswer::Stay));

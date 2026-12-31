@@ -62,9 +62,11 @@ impl EditorView {
             let Some(view) = this.upgrade() else {
                 return false;
             };
+            // The frame around the pages is of the desk, which does not hear of what was let go here.
+            view.on_drop.borrow().iter().for_each(|run| run());
             let at = view.canvas.to_editor(x, y);
             if let Ok(picture) = value.get::<gdk::Texture>() {
-                view.add_texture(&picture, Some(at));
+                view.add_texture(&picture, at);
                 return true;
             }
             let Ok(files) = value.get::<gdk::FileList>() else {
@@ -87,17 +89,5 @@ impl EditorView {
         if !images.is_empty() {
             self.edit(|editor| editor.add_images(images, at));
         }
-    }
-
-    /// Pixels that another program gives, in whatever form it has them.
-    pub(super) fn add_texture(self: &Rc<Self>, picture: &gdk::Texture, at: Option<Point>) {
-        let (this, picture) = (Rc::downgrade(self), picture.clone());
-        glib::spawn_future_local(async move {
-            // A large one takes a while.
-            let bytes = gio::spawn_blocking(move || picture.save_to_png_bytes().to_vec()).await;
-            if let (Some(view), Ok(bytes)) = (this.upgrade(), bytes) {
-                view.edit(|editor| editor.add_image_bytes(bytes, at));
-            }
-        });
     }
 }

@@ -3,9 +3,11 @@ pointer."""
 
 import itertools
 import json
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -138,6 +140,15 @@ class Keeper:
         """Puts the content of some files in the clipboard, each in its form: `give(form, path, ...)`."""
         order = " ".join(str(word).replace(" ", "%20") for word in forms_and_files)
         assert self._ask(f"give {order}") == "given"
+
+    def promise(self, form):
+        """Says that there is something in a form, and never gives it."""
+        assert self._ask(f"promise {form}") == "given"
+
+    def hang(self, seconds):
+        """The program does nothing for some seconds, and then answers."""
+        self.process.send_signal(signal.SIGSTOP)
+        threading.Timer(seconds, self.process.send_signal, [signal.SIGCONT]).start()
 
     def text(self):
         """The text in the clipboard now."""
