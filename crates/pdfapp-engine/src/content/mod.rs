@@ -22,7 +22,7 @@ mod reading;
 pub(crate) mod resources;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod walk;
 
 use std::collections::HashMap;
@@ -38,10 +38,11 @@ use self::font::{Code, Font};
 use self::layers::Layers;
 pub use self::operands::{Operand, Operands};
 pub use self::operations::{Operation, Part, Stream};
+use self::resources::Resources;
 pub use self::resources::Space;
 pub use self::state::{Color, Paint, State};
-use crate::assemble::object::{Id, id};
-use crate::document::{self, array};
+use crate::assemble::object::{Id, id, is_exact};
+use crate::document::{self, array, dict};
 use crate::edits::{not_editable, place};
 
 /// Reads the pages of a document. It keeps the fonts, which many pages share.
@@ -283,6 +284,26 @@ impl PageContent {
 
     pub fn resources_of(&self, run: u32) -> Option<&QPdfObject> {
         self.resources[self.runs[run as usize].resources as usize].as_ref()
+    }
+
+    /// What a name, without its slash, stands for in a run. PDFium looks in the page too.
+    pub fn find(&self, run: u32, part: &str, name: &[u8]) -> Option<QPdfObject> {
+        let in_run =
+            |run| Resources::new(self.resources_of(run).cloned().and_then(dict)).find(part, name);
+        in_run(run).or_else(|| in_run(0))
+    }
+
+    /// The name, with its slash, that a run has for an object.
+    pub fn name_of(&self, run: u32, part: &str, object: &QPdfObject) -> Option<String> {
+        let wanted = id(object)?;
+        let names = self
+            .resources_of(run)
+            .cloned()
+            .and_then(dict)?
+            .get(part)
+            .and_then(dict)?;
+        let mut keys = names.keys().into_iter();
+        keys.find(|key| is_exact(key) && names.get(key).and_then(|one| id(&one)) == Some(wanted))
     }
 
     pub fn operation(&self, at: At) -> Operation {

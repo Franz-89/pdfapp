@@ -5,8 +5,13 @@
 //! others. Then each page is written once, with all its changes.
 
 pub mod letters;
+mod line;
+#[cfg(test)]
+mod line_tests;
+mod marks;
 mod out;
 mod picture;
+mod show;
 #[cfg(test)]
 mod tests;
 mod uses;
@@ -57,14 +62,15 @@ pub fn apply(
         let content = reader.page(key.0)?;
         let pieces = Pieces::of(&content);
         let mut out = Out::new(shared, &content);
-        let mut pictures = Vec::new();
+        let (mut lines, mut pictures) = (Vec::new(), Vec::new());
         for (index, change) in changes {
             let (piece, original) = found(&pieces, index, change)?;
             match original {
-                Original::Line(_) => return Err(refused(index, "lines are not changed yet")),
+                Original::Line(line) => lines.push((index, &**line, &change.to)),
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
+        line::change(&content, &lines, &mut out)?;
         picture::change(&content, &pictures, &mut out)?;
         removed.append(&mut out.removed_images);
         write::page(pdf, page, &content, out, &mut uses)?;

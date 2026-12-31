@@ -46,6 +46,9 @@ pub struct Line {
     pub text: String,
     /// In the order in which they are seen, from the start of the line.
     pub letters: Vec<InLine>,
+    /// Those that go on from them and that a crop hides, in [`PageContent::letters`]: they are not in
+    /// the text, but whoever takes the line away must take them too.
+    pub cut: Vec<u32>,
     /// Of its largest letters on the page as it is seen, in points.
     pub size: f64,
     /// All its letters are as large.
@@ -97,6 +100,15 @@ struct Piece {
     /// Made of more than one.
     is_joined: bool,
     letters: Vec<Placed>,
+    cut: Vec<u32>,
+}
+
+impl Line {
+    /// With the copies, and what a crop hides.
+    pub fn all_letters(&self) -> impl Iterator<Item = u32> {
+        let letters = self.letters.iter().map(|one| one.letter);
+        letters.chain(self.cut.iter().copied())
+    }
 }
 
 impl Piece {
@@ -120,6 +132,7 @@ impl Piece {
         self.end = self.end.max(other.end);
         self.is_joined = true;
         self.letters.extend(other.letters);
+        self.cut.extend(other.cut);
     }
 }
 
@@ -232,10 +245,11 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
         let angle = direction.y.atan2(direction.x).to_degrees().round() as i32;
         let angle = angle.rem_euclid(360);
         let mut current: Option<Piece> = None;
+        let mut cut = Vec::new();
         for index in show.letters.clone() {
             let letter = &page.letters[index as usize];
             if is_cut(page, show, letter) {
-                pieces.extend(current.take());
+                cut.push(index);
                 continue;
             }
             let placed = Placed {
@@ -249,6 +263,7 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
                 if -1.0 < gap && gap < GAP {
                     piece.end = piece.end.max(placed.end);
                     piece.letters.push(placed);
+                    piece.cut.append(&mut cut);
                     continue;
                 }
             }
@@ -264,7 +279,11 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
                 clip: show.state.clip,
                 is_joined: false,
                 letters: vec![placed],
+                cut: std::mem::take(&mut cut),
             }));
+        }
+        if let Some(piece) = &mut current {
+            piece.cut.append(&mut cut);
         }
         pieces.extend(current);
     }
@@ -453,6 +472,7 @@ fn with_shadows(page: &PageContent, mut lines: Vec<Piece>) -> Vec<Piece> {
             letter.is_shadow = true;
         }
         lines[index].letters.extend(under.letters);
+        lines[index].cut.extend(under.cut);
     }
     lines
 }
@@ -493,6 +513,7 @@ fn line(page: &PageContent, mut piece: Piece, id: u32) -> Line {
         obstacles: obstacles(page, &text, &letters, has_copies),
         text,
         letters,
+        cut: piece.cut,
         size: piece.size * scale,
         is_one_size: shows.iter().all(is_as_large),
         color: paint.color.filter(|_| is_one_color),

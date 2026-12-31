@@ -149,6 +149,7 @@ impl Walk<'_> {
                         };
                     }
                 }
+                b"w" => state.line_width = operands().number(0),
                 b"gs" => self.set_look(&operands(), &mut state, place.resources),
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
                     let operands = operands();
@@ -237,6 +238,7 @@ impl Walk<'_> {
         }
         state.fill_alpha = look.fill_alpha.unwrap_or(state.fill_alpha);
         state.stroke_alpha = look.stroke_alpha.unwrap_or(state.stroke_alpha);
+        state.line_width = look.line_width.unwrap_or(state.line_width);
         state.is_blended = look.is_blended.unwrap_or(state.is_blended);
         state.is_masked = look.is_masked.unwrap_or(state.is_masked);
     }

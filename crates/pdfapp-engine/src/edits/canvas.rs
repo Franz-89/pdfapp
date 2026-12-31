@@ -62,7 +62,7 @@ impl<'a> Shared<'a> {
         self.version = self.version.max(version);
     }
 
-    fn font(&mut self, id: FontId) -> &mut UsedFont {
+    pub fn font(&mut self, id: FontId) -> &mut UsedFont {
         let pdf = self.pdf;
         self.used_fonts
             .entry(id)
@@ -428,7 +428,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
         let (accents, letters): (Vec<_>, Vec<_>) =
             glyphs.iter().partition(|glyph| glyph.text.is_empty());
         if let Some(first) = letters.first() {
-            let entry = self.shared.font(font).entry.as_object().clone();
+            let entry = self.shared.font(font).entry();
             let name = self.resources.name("/Font", &entry);
             // The letters of a font go up.
             let start = matrix(to_page.after(1.0, -1.0, first.at));
@@ -489,7 +489,7 @@ fn thickest(draws: &[Draw]) -> f64 {
 }
 
 /// A number as written in a PDF, which has no exponents.
-fn decimal(value: f64, digits: usize) -> String {
+pub fn decimal(value: f64, digits: usize) -> String {
     let mut text = format!("{value:.digits$}");
     if text.contains('.') {
         text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());

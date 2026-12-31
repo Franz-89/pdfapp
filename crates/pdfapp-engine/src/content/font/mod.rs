@@ -108,6 +108,17 @@ pub struct Code {
     pub length: u8,
 }
 
+impl Code {
+    pub fn bytes(self) -> Vec<u8> {
+        self.value.to_be_bytes()[4 - usize::from(self.length)..].to_vec()
+    }
+
+    /// The one that the space between words is added to.
+    pub fn is_space(self) -> bool {
+        (self.value, self.length) == (32, 1)
+    }
+}
+
 impl Font {
     pub fn read(font: &QPdfDictionary, budget: &Budget) -> Font {
         if !budget.spend(FONT) {

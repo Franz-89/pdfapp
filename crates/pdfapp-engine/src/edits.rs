@@ -28,7 +28,7 @@ pub use place::boxes_above;
 use crate::changes;
 use crate::document::{self, array, dict};
 use canvas::{Canvas, matrix};
-pub(crate) use canvas::{Resources, Shared, own};
+pub(crate) use canvas::{Resources, Shared, decimal, own};
 
 /// What came of writing the edits.
 pub struct Written {
@@ -49,7 +49,6 @@ pub struct Written {
 /// Refuses a list with a text that the fonts cannot write whole. What was written goes only in the
 /// values for the message: see [`ErrorCode::MissingCharacters`].
 pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> {
-    const SHOWN: usize = 20;
     for (index, object) in list.objects.iter().enumerate() {
         let Content::Text(text) = &object.content else {
             continue;
@@ -59,24 +58,30 @@ pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> 
         if missing.is_empty() {
             continue;
         }
-        let shown = missing.iter().take(SHOWN).map(|&c| {
-            if c.is_control() || is_combining_mark(c) {
-                format!("U+{:04X}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        });
-        let mut shown = shown.collect::<Vec<_>>().join(" ");
-        if missing.len() > SHOWN {
-            shown.push_str(" …");
-        }
-        let (count, number) = (missing.len(), index + 1);
-        let detail = format!("object {number} has {count} characters that are not in its font");
-        return Err(PdfError::new(ErrorCode::MissingCharacters, detail)
-            .arg(shown)
-            .arg(number));
+        return Err(missing_characters(&missing, index + 1));
     }
     Ok(())
+}
+
+/// `number` is that of the object, or of the change, in its list.
+pub(crate) fn missing_characters(missing: &[char], number: usize) -> PdfError {
+    const SHOWN: usize = 20;
+    let shown = missing.iter().take(SHOWN).map(|&c| {
+        if c.is_control() || is_combining_mark(c) {
+            format!("U+{:04X}", u32::from(c))
+        } else {
+            c.to_string()
+        }
+    });
+    let mut shown = shown.collect::<Vec<_>>().join(" ");
+    if missing.len() > SHOWN {
+        shown.push_str(" …");
+    }
+    let count = missing.len();
+    let detail = format!("the text {number} has {count} characters that are not in its font");
+    PdfError::new(ErrorCode::MissingCharacters, detail)
+        .arg(shown)
+        .arg(number)
 }
 
 pub(crate) fn not_editable(page: u32, why: &str) -> PdfError {

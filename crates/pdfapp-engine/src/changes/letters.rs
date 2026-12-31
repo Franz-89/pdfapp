@@ -183,13 +183,18 @@ impl<'a> Making<'a> {
             show: index,
             font,
             // The letters of a font go up.
-            shape: Matrix {
-                e: 0.0,
-                f: 0.0,
-                ..shape.after(state.size * state.stretch, -state.size, Point::default())
+            // Those of the included ones are as tall as their size, these as their own box.
+            shape: {
+                let size = state.size * font.em;
+                let shape = shape.after(size * state.stretch, -size, Point::default());
+                Matrix {
+                    e: 0.0,
+                    f: 0.0,
+                    ..shape
+                }
             },
             spacing: along(state.letter_space * state.stretch),
-            word_space: state.word_space / state.size,
+            word_space: state.word_space / (state.size * font.em),
             color: show.paint().color.map_or(BLACK, seen_color),
             has_outlines,
             letters: Vec::new(),
@@ -227,7 +232,8 @@ impl<'a> Making<'a> {
         self.letters.push(Letter {
             text: key.1.clone(),
             outline,
-            width: self.font.glyph(code).width + if is_space { self.word_space } else { 0.0 },
+            width: self.font.glyph(code).width / self.font.em
+                + if is_space { self.word_space } else { 0.0 },
         });
         self.codes.push(Some(code));
         let index = self.letters.len() as u32 - 1;

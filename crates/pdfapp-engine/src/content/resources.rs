@@ -52,6 +52,7 @@ pub struct Look {
     pub font: Option<(QPdfDictionary, f64)>,
     pub fill_alpha: Option<f64>,
     pub stroke_alpha: Option<f64>,
+    pub line_width: Option<f64>,
     /// Mixes its color with what is below in a way of its own.
     pub is_blended: Option<bool>,
     /// A drawing says how much each point is seen.
@@ -223,6 +224,7 @@ impl Look {
             font: font(),
             fill_alpha: alpha("/ca"),
             stroke_alpha: alpha("/CA"),
+            line_width: alpha("/LW"),
             is_blended: state.get("/BM").map(|mode| {
                 let first = array(mode.clone()).and_then(|modes| modes.get(0));
                 let mode = name(&first.unwrap_or(mode));

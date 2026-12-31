@@ -20,7 +20,7 @@ pub struct Pieces {
 }
 
 pub enum Original {
-    Line(Line),
+    Line(Box<Line>),
     /// In [`PageContent::images`]. More than one for a picture that is cut in strips.
     Images(Vec<u32>),
 }
@@ -29,7 +29,7 @@ impl Pieces {
     pub fn of(page: &PageContent) -> Pieces {
         let lines = page.lines().into_iter();
         let mut all: Vec<(u32, Original)> = lines
-            .map(|line| (line.painted, Original::Line(line)))
+            .map(|line| (line.painted, Original::Line(Box::new(line))))
             .collect();
         let images = (0..).zip(&page.images);
         all.extend(images.map(|(index, image)| (image.painted, Original::Images(vec![index]))));
