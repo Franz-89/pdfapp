@@ -26,9 +26,9 @@ use windows::core::HSTRING;
 use super::keyboard::{held, is_repeated, key};
 use super::{
     LEAST_WINDOW, Shell, TIMER_CARET, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE,
-    TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST, TIMER_TELL, TIMER_TIP, TIMER_WAIT,
-    WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance,
-    native, system,
+    TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_READING, TIMER_REST, TIMER_TELL, TIMER_TIP,
+    TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi,
+    instance, native, system,
 };
 #[cfg(debug_assertions)]
 use super::{WM_DRAW_WRONG, WM_LOSE_DEVICE, WM_USE_JAPANESE};
@@ -118,6 +118,7 @@ impl Shell {
                     }
                     TIMER_PROGRESS => self.redraw(),
                     TIMER_TELL => self.tell_all(),
+                    TIMER_READING => self.reading_takes_long(),
                     TIMER_TIP => self.tip_is_due(),
                     TIMER_MEASURE => self.go_on_measuring(),
                     _ => return None,
@@ -414,7 +415,7 @@ impl Shell {
                     let is_link = self.view.borrow().is_link_at(at);
                     // Until a dialog of Windows appears, which can take a while: then the window
                     // is disabled and does not hear of the pointer.
-                    let is_opening = self.inbox.is_asking();
+                    let is_opening = self.inbox.is_asking() || self.shows_reading();
                     let shape = match (is_opening, is_link) {
                         (true, _) => IDC_APPSTARTING,
                         (false, true) => IDC_HAND,

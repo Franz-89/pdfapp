@@ -1465,3 +1465,12 @@ fn several_images_that_cannot_be_read_are_all_told() {
         "{toast:?}"
     );
 }
+
+#[test]
+fn an_image_that_takes_long_is_told() {
+    let mut window = editing(1000.0);
+    window.does(Event::StillReading);
+    let words = text("app.editor.loading").to_owned();
+    assert!(window.tasks.contains(&Task::Say(words)));
+    assert!(!window.has("desk.toast"), "it takes no place on the pages");
+}

@@ -692,6 +692,10 @@ impl App for Home {
             Event::DroppedAt(paths, at) => self.dropped_on_board(paths, at),
             Event::Typed(typed) => self.typed_on_board(typed),
             Event::TextSelected(part) => self.select_text(part),
+            Event::StillReading => {
+                let words = self.text("app.editor.loading").to_owned();
+                self.tasks.push(Task::Say(words));
+            }
             Event::Copied { cuts, is_done } => self.copied(cuts, is_done),
             Event::Pasted(pasted) => self.pasted(pasted),
             Event::FilesChosen(paths) if self.is_editing() => self.images_chosen(paths),

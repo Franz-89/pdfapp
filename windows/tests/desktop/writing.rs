@@ -10,9 +10,9 @@ use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SPI_GETCARETWIDTH, SPI_SETCARETWIDTH, SPIF_SENDCHANGE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SystemParametersInfoW, WM_APP, WM_CHAR,
-    WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN,
+    CURSORINFO, GetCursorInfo, IDC_APPSTARTING, LoadCursorW, PostMessageW, SPI_GETCARETWIDTH,
+    SPI_SETCARETWIDTH, SPIF_SENDCHANGE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SystemParametersInfoW, WM_APP, WM_CHAR, WM_INPUTLANGCHANGEREQUEST, WM_KEYDOWN,
 };
 use windows::core::{PCWSTR, w};
 
@@ -702,5 +702,50 @@ fn a_key_that_is_held_down_counts_every_time() {
     wait_written(&field, "xxxxx");
     tell(WM_KEYDOWN, VK_BACK.0 as usize, 3);
     wait_written(&field, "xx");
+    app.close_without_saving();
+}
+
+/// Whether the pointer says that something goes on meanwhile.
+fn pointer_waits() -> bool {
+    let mut now = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetCursorInfo(&mut now).unwrap();
+        LoadCursorW(None, IDC_APPSTARTING).is_ok_and(|waits| waits == now.hCursor)
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_large_image_shows_that_it_is_coming() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let middle = sheet(&app, WIDTH).at(300.0, 300.0);
+    app.come_to_front();
+    crate::input::move_to(middle.0, middle.1);
+    assert!(!pointer_waits());
+    Clipboard::open().put(CF_DIB.0 as u32, &plain_dib(6000, 5000, [0, 0, 255]));
+    let start = std::time::Instant::now();
+    app.press_with(&CTRL, VK_V);
+    let has_come = || !objects(&app).is_empty();
+    let seen = wait("a sign or the image", || {
+        pointer_waits()
+            .then_some(true)
+            .or_else(|| has_come().then_some(false))
+    });
+    let time = start.elapsed();
+    println!("the pointer waits: {seen}, after {time:?}");
+    assert!(
+        seen || time.as_millis() < 1500,
+        "a long time without a word"
+    );
+    wait_objects(&app, 1);
+    println!("the image is there after {:?}", start.elapsed());
+    wait("the pointer of always", || (!pointer_waits()).then_some(()));
     app.close_without_saving();
 }

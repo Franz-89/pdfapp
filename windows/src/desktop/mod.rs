@@ -21,6 +21,7 @@ mod messages;
 mod native;
 mod open;
 mod painter;
+mod reading;
 mod release;
 mod system;
 mod taskbar;
@@ -127,6 +128,8 @@ const TIMER_FOLLOW: usize = 9;
 const TIMER_FINGER: usize = 10;
 /// Until the caret of a text is seen, or no longer.
 const TIMER_CARET: usize = 11;
+/// An image has taken long enough to be told of.
+const TIMER_READING: usize = 12;
 
 /// Shows the app in a window until it is closed. What wakes the app goes through the inbox.
 pub fn run(app: Box<dyn App>, inbox: Arc<Inbox>) -> Result<()> {
@@ -192,6 +195,9 @@ pub struct Shell {
     /// What is known outside of the text being written.
     told_text: RefCell<writing::Told>,
     is_caret_seen: Cell<bool>,
+    reading: reading::Reading,
+    /// That images are being read was noticed, and then shown.
+    told_reading: Cell<Option<bool>>,
     /// As the person has chosen it in Windows, in pixels.
     caret_width: Cell<u32>,
     /// An input method is being told to finish: what it answers meanwhile does not count.
@@ -278,6 +284,8 @@ impl Shell {
             copied: RefCell::default(),
             told_text: RefCell::default(),
             is_caret_seen: Cell::new(true),
+            reading: reading::Reading::default(),
+            told_reading: Cell::default(),
             caret_width: Cell::new(system::caret_width()),
             is_finishing: Cell::new(false),
             parts_wanted: RefCell::default(),
@@ -537,6 +545,7 @@ impl Shell {
         }
         self.keep_progress_moving();
         self.keep_dragging();
+        self.keep_telling_of_images();
         let progress = self.app.borrow().progress();
         self.taskbar.borrow_mut().show(self.window(), progress);
         self.show_tip();
