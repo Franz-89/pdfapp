@@ -404,6 +404,8 @@ final class EditorWritingTests: EditorTestCase {
         canvas.insertText("one\ntwo\nthree", replacementRange: nowhere)
         does("moveToBeginningOfDocument:")
         for _ in 0..<2 { does("deleteToEndOfParagraph:") }
+        XCTAssertEqual(written, "two\nthree", "at the end of a line, only its end")
+        does("deleteToEndOfParagraph:")
         XCTAssertEqual(written, "\nthree")
         does("yank:")
         XCTAssertEqual(written, "one\ntwo\nthree", "all the pieces")
