@@ -7,6 +7,7 @@
 mod check;
 #[cfg(test)]
 mod check_tests;
+mod hid;
 mod ink;
 #[cfg(test)]
 mod ink_tests;
@@ -19,6 +20,9 @@ mod near;
 mod out;
 mod picture;
 mod show;
+mod sight;
+#[cfg(test)]
+mod sight_tests;
 #[cfg(test)]
 mod tests;
 mod uses;
@@ -73,7 +77,6 @@ pub fn apply(
         };
         let content = reader.page(key.0)?;
         let pieces = Pieces::of(&content);
-        let mut out = Out::new(shared, &content);
         let (mut lines, mut pictures) = (Vec::new(), Vec::new());
         for (index, change) in changes {
             let (piece, original) = found(&pieces, index, change)?;
@@ -82,8 +85,17 @@ pub fn apply(
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
-        let asked = line::change(&content, &lines, &mut out)?;
+        let mut places = line::places(&content, &lines, shared.fonts)?;
+        sight::settle(shared, page, &content, &lines, &pictures, &mut places)?;
+        let mut out = Out::new(shared, &content);
+        let moves = lines.iter().zip(&places);
+        line::write(
+            &content,
+            moves.map(|((_, line, _), to)| (*line, to.as_ref())),
+            &mut out,
+        )?;
         picture::change(&content, &pictures, &mut out)?;
+        let asked = line::asked(&lines, &places);
         removed.append(&mut out.removed_images);
         write::page(pdf, page, &content, out, &mut uses)?;
         if !asked.is_empty() {
@@ -129,7 +141,11 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
     let above: Vec<Rect> = above
         .filter_map(|one| place::around(from_view, one))
         .collect();
-    let foreseen = line::foresee(&content, &lines, &images, &above, &fonts)?;
+    let mut places = line::places(&content, &lines, &fonts)?;
+    let files = BTreeMap::new();
+    let shared = Shared::new(pdf, &fonts, &files);
+    sight::settle(&shared, page, &content, &lines, &[], &mut places)?;
+    let foreseen = line::foresee(&content, &lines, &places, &images, &above, &fonts);
     for ((index, ..), surprises) in lines.iter().zip(foreseen) {
         let piece = changes[*index].piece;
         warnings.extend(surprises.into_iter().map(|what| Warning { piece, what }));

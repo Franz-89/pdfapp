@@ -6,7 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use pdfapp_page::{Fonts, Point, Rect};
+use unicode_normalization::UnicodeNormalization;
 
+use super::hid::Hid;
 use super::ink;
 use super::line::{Added, Glyph};
 use super::near::Near;
@@ -27,8 +29,9 @@ pub struct Asked<'a> {
     /// Where they go, though nobody sees them.
     pub unseen: Vec<Added>,
     pub is_in_order: bool,
-    /// It was told that something hides a part of it.
-    pub is_cut: bool,
+    /// Whether each letter must be out of all that is known to hide something: not when a drawing showed
+    /// that it is seen, or when it was told that it is not.
+    pub is_clear: bool,
 }
 
 /// The change that did not come out, by its place in the list, and what is wrong.
@@ -51,20 +54,19 @@ pub fn check(
             .ok_or((first.index, "the page grew too much"));
     }
     let mut left = others(before, after, asked).ok_or((first.index, "another letter changed"))?;
-    let after_covers: Near<u32> = after.covers().into_iter().collect();
+    let [before_covers, after_covers] =
+        [before, after].map(|page| page.covers().into_iter().collect::<Near<u32>>());
     for one in asked {
-        let hid = hiding(before, one.line, fonts);
         let sight = Sight {
             after,
             covers: &after_covers,
-            hid: &hid.covers,
-            cut: hid.cut,
+            hid: Hid::of(&own_ink(before, one.line, fonts), &before_covers),
         };
         let mut last = None;
         for (letter, is_seen) in one
             .letters
             .iter()
-            .map(|letter| (letter, !one.is_cut))
+            .map(|letter| (letter, one.is_clear))
             .chain(one.unseen.iter().map(|letter| (letter, false)))
         {
             let from = last.filter(|_| one.is_in_order && is_seen);
@@ -88,6 +90,12 @@ pub fn check(
 
 fn is_near(a: Point, b: Point) -> bool {
     (a - b).length() < FAR
+}
+
+/// A ligature, which is one character for who writes it, can be read as its letters.
+fn is_same_text(a: Option<&str>, b: Option<&str>) -> bool {
+    let letters = |text: &str| text.nfkc().collect::<String>();
+    a == b || a.zip(b).is_some_and(|(a, b)| letters(a) == letters(b))
 }
 
 /// The letters of a page that are not of the lines that did not change, by where they start.
@@ -161,7 +169,7 @@ impl Left<'_> {
             let is_large = (self.page.show(letter).size() - size).abs() <= 0.01 * size.abs();
             after.is_none_or(|after| *index > after)
                 && is_near(letter.start, asked.at)
-                && (is_part || letter.characters == says)
+                && (is_part || is_same_text(letter.characters.as_deref(), says.as_deref()))
                 && is_large
         };
         let (x, y) = cell(asked.at);
@@ -178,51 +186,20 @@ impl Left<'_> {
     }
 }
 
-/// What hid a part of a line before it changed.
-struct Hiding {
-    covers: Vec<Rect>,
-    cut: f64,
-}
-
-fn hiding(page: &PageContent, line: &Line, fonts: &Fonts) -> Hiding {
-    let inks = own_ink(page, line, fonts);
-    let covers = page.covers().into_iter().filter(|(cover, over)| {
-        let mut inks = inks.iter();
-        inks.any(|(show, ink)| *over > show.painted && ink::meet(cover.grown(-ROOM), *ink))
-    });
-    let cut = inks
-        .iter()
-        .filter_map(|(show, ink)| Some(ink::beyond(*ink, show.state.clip?)));
-    Hiding {
-        covers: covers.map(|(cover, _)| cover).collect(),
-        cut: cut.fold(0.0, f64::max),
-    }
-}
-
 struct Sight<'a> {
     after: &'a PageContent,
     covers: &'a Near<u32>,
-    hid: &'a [Rect],
-    cut: f64,
+    hid: Hid,
 }
 
 impl Sight<'_> {
     /// Whether a letter is seen on the changed page, but for what hid its line before.
     fn sees(&self, index: u32, ink: Rect) -> bool {
         let show = self.after.show(&self.after.letters[index as usize]);
-        let is_cut = show
-            .state
-            .clip
-            .is_some_and(|clip| ink::beyond(ink, clip) > self.cut + 2.0 * ROOM);
-        let is_same = |a: Rect, b: Rect| {
-            is_near(Point::new(a.left, a.top), Point::new(b.left, b.top))
-                && is_near(Point::new(a.right, a.bottom), Point::new(b.right, b.bottom))
-        };
-        let mut covers = self
-            .covers
-            .to(ink)
-            .filter(|(cover, over)| *over > show.painted && ink::meet(cover.grown(-ROOM), ink));
-        let is_covered = covers.any(|(cover, _)| !self.hid.iter().any(|one| is_same(*one, *cover)));
+        let is_cut = self.hid.is_cut(ink, show.state.clip, 2.0 * ROOM);
+        let mut covers = self.covers.to(ink);
+        let is_covered =
+            covers.any(|(cover, over)| *over > show.painted && self.hid.is_covered(ink, *cover));
         !show.is_hidden && !is_cut && !is_covered
     }
 }

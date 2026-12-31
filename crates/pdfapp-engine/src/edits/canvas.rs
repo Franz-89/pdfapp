@@ -48,6 +48,11 @@ impl<'a> Shared<'a> {
         }
     }
 
+    /// For a page that is only to be drawn, and shares nothing with those that are saved.
+    pub fn fresh(&self) -> Shared<'a> {
+        Shared::new(self.pdf, self.fonts, self.files)
+    }
+
     /// Puts the fonts in the document, once all the pages are written.
     pub fn finish(&mut self) -> Result<(), PdfError> {
         let mut fonts: Vec<_> = self.used_fonts.drain().collect();
