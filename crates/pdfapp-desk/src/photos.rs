@@ -60,6 +60,7 @@ pub(crate) fn inspect(service: &dyn Service, file: &InputFile) -> Result<DocInfo
         signed: false,
         pdfa: false,
         tagged: false,
+        needs_adobe: false,
     })
 }
 
