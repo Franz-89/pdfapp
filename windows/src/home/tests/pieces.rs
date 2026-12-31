@@ -188,6 +188,42 @@ fn a_text_that_waits_for_its_line_is_told_as_a_text() {
     assert!(window.home.take_tasks().contains(&Task::Say(words)));
 }
 
+/// Who writes quickly and saves at once has what they wrote in the file.
+#[test]
+fn a_save_waits_for_the_line_that_is_being_written() {
+    let mut window = some();
+    let at = window.at(110.0, 107.0);
+    window.view.pointer_down(at, NONE);
+    window.view.pointer_up(at, NONE);
+    for event in window.view.take_events() {
+        window.home.handle(event);
+    }
+    window
+        .home
+        .handle(Event::Typed(Typed::Letters("abc".to_owned())));
+    let save = Shortcut {
+        key: ShortcutKey::Letter('S'),
+        held: CTRL,
+        in_field: false,
+    };
+    assert!(window.home.takes(save));
+    window.home.handle(Event::Pressing(save));
+    assert!(window.engine.job.lock().unwrap().is_none(), "not yet");
+    window.settle();
+    let (job, _) = window.engine.job.lock().unwrap().take().expect("a job");
+    let changes = &job.options.edits("edits").changes;
+    let [
+        Edited {
+            to: To::Line(line), ..
+        },
+    ] = &changes[..]
+    else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(line.text.as_deref(), Some("toabctal 100"));
+    assert!(window.has("progress"), "and it is shown");
+}
+
 #[test]
 fn letters_in_a_line_and_a_drag_of_it_ask_only_for_the_pages() {
     let mut window = some();
