@@ -1402,6 +1402,31 @@ fn a_file_that_changes_does_not_take_away_the_edits() {
     assert_eq!(bench.editor().frame().pages[0].sheet, SheetState::Drawn);
 }
 
+/// Another program has put a form that only Adobe Acrobat shows in the place of the document.
+#[test]
+fn a_document_that_becomes_a_form_for_adobe_is_not_taken() {
+    let mut bench = Bench::with(FakeService::with(&[("a.pdf", document(2))]));
+    let path = bench.add_real("a.pdf", "one");
+    bench.choose(ToolId::Edit);
+    bench.edit(|editor| editor.set_screen(SCREEN));
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.said();
+    std::fs::write(&path, "another one").unwrap();
+    let mut says = bench.service.says();
+    says.documents.insert("a.pdf".into(), only_for_adobe());
+    drop(says);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(bench.editor().is_outdated() && !bench.desk.can_run());
+    bench.desk.accept_new_document();
+    bench.settle();
+    // What was done is still here, and why the new one is not.
+    let words = text(&format!("error.{}", ErrorCode::UnsupportedForm), &[]);
+    assert!(bench.said().contains(&Event::Tell(words)));
+    assert!(bench.editor().is_outdated());
+    assert_eq!(bench.added().len(), 1);
+}
+
 /// The files are not looked at beside the results: the editor must not ask for ever.
 #[test]
 fn a_file_that_changes_beside_the_results_is_noticed_too() {

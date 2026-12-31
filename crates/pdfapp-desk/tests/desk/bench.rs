@@ -90,6 +90,7 @@ pub fn document(pages: usize) -> DocInfo {
         signed: false,
         pdfa: false,
         tagged: false,
+        needs_adobe: false,
     }
 }
 
@@ -110,6 +111,14 @@ pub fn signed() -> DocInfo {
 pub fn damaged() -> DocInfo {
     DocInfo {
         damaged: true,
+        ..document(1)
+    }
+}
+
+/// Its pages are made only by Adobe Acrobat.
+pub fn only_for_adobe() -> DocInfo {
+    DocInfo {
+        needs_adobe: true,
         ..document(1)
     }
 }
