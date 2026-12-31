@@ -14,7 +14,7 @@ pub struct ObjectView {
     pub id: ObjectId,
     pub page: PageKey,
     /// Such as "Text: Mario Rossi, page 1". When others on the page would have the same one, each has its
-    /// number in the order of the page: "Rectangle 2, page 1".
+    /// number in the order of the page: "Rectangle 2, page 1". A text without words is "Text, page 1".
     pub name: String,
     /// Where it is in the window, also when it is out of sight.
     pub place: Rect,
@@ -147,7 +147,11 @@ impl Editor {
                 if !is_all {
                     start.push('…');
                 }
-                return Name::Text(start);
+                if !start.is_empty() {
+                    return Name::Text(start);
+                }
+                // One that has just been begun.
+                "app.editor.tool.text"
             }
             Content::Image(_) => "app.editor.object.image",
             Content::Highlight(_) => "app.editor.object.highlight",
