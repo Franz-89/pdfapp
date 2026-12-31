@@ -87,6 +87,11 @@ impl Image {
         self.near_corner(x, self.height - 1 - y, false)
     }
 
+    /// How many levels of 256 a pixel is away from the same one of another picture.
+    pub fn how_far(&self, other: &Image, (x, y): (i32, i32)) -> i32 {
+        far(self.at(x, y), other.at(x, y))
+    }
+
     /// How many pixels are not the same. A small picture of a page, of which only a part is drawn, can be one
     /// level of 256 away.
     pub fn count_unlike(&self, other: &Image) -> usize {
