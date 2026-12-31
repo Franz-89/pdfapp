@@ -451,10 +451,11 @@ impl Scene {
             return Look::NoInk;
         }
         let is_ink = |at: &(usize, usize)| self.differs(&self.on_top, *at) >= FAINT.max(most / 2);
+        let trace = ROUNDING.max(most / WEAK);
         let (mut ink, mut gone) = (0_u32, 0_u32);
         for at in all().filter(is_ink) {
             ink += 1;
-            gone += u32::from(self.is_gone(at));
+            gone += u32::from(self.is_gone(at, trace));
         }
         Look::Gone(f64::from(gone) / f64::from(ink))
     }
@@ -467,13 +468,12 @@ impl Scene {
         each.max().unwrap_or(0)
     }
 
-    /// Whether nothing of the lines is there or beside, or only a trace of what is over the rest: PDFium puts a letter on whole pixels, and the one over
+    /// Whether nothing of the lines is there or beside, or no more than a trace: PDFium puts a letter on whole pixels, and the one over
     /// the rest can be one further.
-    fn is_gone(&self, (x, y): (usize, usize)) -> bool {
+    fn is_gone(&self, (x, y): (usize, usize), trace: u8) -> bool {
         let around = |at: usize, size: usize| at.saturating_sub(1)..(at + 2).min(size);
         let mut all = around(y, self.view.height)
             .flat_map(|y| around(x, self.view.width).map(move |x| (x, y)));
-        let trace = ROUNDING.max(self.differs(&self.on_top, (x, y)) / WEAK);
         all.all(|at| self.differs(&self.written, at) <= trace)
     }
 }
