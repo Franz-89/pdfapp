@@ -1,6 +1,7 @@
 //! What a person adds to the pages of a PDF: text, images, highlights, shapes, lines drawn by hand
-//! and signatures. This crate knows where they are, how their text is laid out, what they look like
-//! and what is under the pointer. It has no interface and never opens a PDF.
+//! and signatures; and what they change of the lines of text and of the images that are already there.
+//! This crate knows where all of it is, how the text is laid out, what it looks like and what is under
+//! the pointer. It has no interface and never opens a PDF.
 //!
 //! **What is seen is what is saved.** [`draw()`] turns an object into a list of [`Draw`]. The apps
 //! paint that list and the engine writes the same list in the PDF. Neither of them computes the
@@ -72,6 +73,28 @@
 //! assert_eq!(typing.text(), "Mario");
 //! ```
 //!
+//! # What is already on the page
+//!
+//! The engine reads the original page once and gives its [`Piece`]s: the lines of text and the images,
+//! from the back to the front, each with what can be done with it. The original never changes, so they
+//! stay the same while a person works. What changes is the list: at most one [`Change`] for each piece,
+//! which says how it is in the end.
+//!
+//! - **Where a piece is now:** [`Piece::spot`]. [`hit_page`] says what a click takes, of the objects and
+//!   of the pieces; [`piece_handles`], [`resize_picture`], [`rotate`], [`scale_line`] and
+//!   [`Piece::moved`] do the rest.
+//! - **What it looks like while it is dragged:** a line is drawn with [`Letters::draw`], a new image with
+//!   [`PictureChange::draw`]. For the old image, and for letters without outlines, the engine draws the
+//!   piece alone, and [`Piece::bitmap_to_page`] says where that goes. When the hand stops, the engine
+//!   draws the page with the changes.
+//! - **Writing in a line:** the engine gives its [`Letters`], and [`Typing::in_line`] is the same writing
+//!   as in a text box. The letters, and where they go, are those of [`Letters::rewrite`]: the engine
+//!   writes the same ones in the PDF.
+//!
+//! The box of an image is upright, however the image is turned or mirrored inside it:
+//! [`Piece::placement`] is where it was, [`PictureChange::placement`] where it goes, and
+//! [`Piece::to_page`] what that does to each of its points.
+//!
 //! # The JSON format
 //!
 //! The list of the objects is also a file that a person can write, with [`EditFile`]:
@@ -110,6 +133,8 @@
 //!   side is used upright, as a person sees it, and that is what its proportions are about.
 //! - `objects` go from the back to the front. They are at most 10,000, with at most 1,000,000 bytes of
 //!   text and points of drawings together.
+//! - `changes` can be left out. They are what is different in the original page, at most one for each
+//!   piece and 10,000 in all: see below.
 //!
 //! Every object has:
 //!
@@ -132,17 +157,45 @@
 //!
 //! Colors are written `"#rrggbb"`.
 //!
+//! ## The changes
+//!
+//! ```
+//! let file = pdfapp_page::EditFile::from_json(r##"{
+//!   "version": 1,
+//!   "objects": [],
+//!   "changes": [
+//!     {
+//!       "piece": { "page": 1, "index": 4 },
+//!       "was": { "line": "Total 100" },
+//!       "to": { "line": { "text": "Total 120", "color": "#ff0000" } }
+//!     },
+//!     { "piece": { "page": 1, "index": 7 }, "was": { "picture": [800, 600] }, "to": "gone" }
+//!   ]
+//! }"##).unwrap();
+//! assert_eq!(file.edits.changes.len(), 2);
+//! ```
+//!
+//! | Field | Meaning |
+//! |---|---|
+//! | `piece` | its `page`, from 1, and its `index` among the pieces of the page, from 0 |
+//! | `was` | what was there, `{"line": …}` with the text or `{"picture": [width, height]}` with the pixels: if something else is there, nothing is written |
+//! | `to` | `"gone"`, or how it is in the end: `{"line": …}` or `{"picture": …}` |
+//!
+//! | In the end | Fields |
+//! |---|---|
+//! | `line` | those that are needed of `text`, on one line and of at most 10,000 bytes, `moved` (`x`, `y`), `scale`, from 0.001 to 1000 around the start of the line, and `color` |
+//! | `picture` | `placement`, where the box around the old image goes, and if needed `image`, the index of a new one that fills it |
+//!
 //! ## Adding to the format
 //!
-//! Edits to what is already on a page (a line of text, an image of the original) will point to a
-//! piece of the original content, not to an object: they need a list of their own beside `objects`.
-//! See [`EditList::VERSION`] for how to add it without breaking the lists already saved.
+//! See [`EditList::VERSION`] for how to add to it without breaking the lists already saved.
 //!
 //! # The fonts
 //!
 //! Liberation Sans, Serif and Mono, in four styles, are inside the program: see `fonts/README.md`.
 //! [`Fonts::missing`] says which characters they cannot write.
 
+mod changes;
 mod covered;
 mod draw;
 mod edits;
@@ -150,30 +203,37 @@ mod font_files;
 mod fonts;
 mod geometry;
 mod ink;
+mod letters;
 mod object;
 mod outline;
+mod pieces;
 mod pointer;
 mod selection;
 mod text;
 mod typing;
 
+pub use changes::{Change, LineChange, PictureChange, Surprise, To, Warning, Was};
 pub use covered::{OffPage, covered, off_page};
 pub use draw::{Blend, Cap, Draw, Join, Paint, draw, draw_laid_out, drawn_bounds, glyph_to_page};
 pub use edits::{
-    EditFile, EditList, EditsError, Invalid, JsonProblem, MAX_CONTENT, MAX_JSON, MAX_LENGTH,
-    MAX_OBJECTS, MAX_POINTS, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem,
+    EditFile, EditList, EditsError, Invalid, JsonProblem, MAX_CHANGES, MAX_CONTENT, MAX_JSON,
+    MAX_LENGTH, MAX_LINE_TEXT, MAX_OBJECTS, MAX_POINTS, MAX_SCALE, MAX_TEXT, MAX_THICKNESS,
+    MIN_LENGTH, MIN_SCALE, Problem,
 };
 pub use font_files::FontUnavailable;
 pub use fonts::{Family, FontId, Fonts};
 pub use geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};
 pub use ink::HandLine;
+pub use letters::{Letter, Letters, PlacedLetter, Rewritten, Source, Style, Written};
 pub use object::{
     Align, Color, Content, DrawnSignature, Highlight, ImageRef, Ink, Object, ObjectId, PageKey,
     Placement, Replaced, Shape, ShapeKind, Signature, Stroke, TextBox,
 };
+pub use pieces::{Can, Line, Picture, Piece, PieceId, PieceKind, Spot, SpotKind, WhyNot};
 pub use pointer::{
-    Aligned, Guide, Handle, Hit, Turning, align, handles, hit, keep_on_page, resize, rotate,
+    Aligned, Guide, Handle, Hit, PageHit, Selected, Turning, align, handles, hit, hit_page,
+    keep_on_page, keep_quad_on_page, piece_handles, resize, resize_picture, rotate, scale_line,
 };
 pub use selection::{bounds_of, handles_around, move_objects, resize_objects, rotate_objects};
-pub use text::{Caret, Line, PlacedGlyph, StandIn, TextLayout, TextPosition};
-pub use typing::{Counted, Motion, Part, Typing, WordStop};
+pub use text::{Caret, LayoutLine, PlacedGlyph, StandIn, TextLayout, TextPosition};
+pub use typing::{Counted, LineLook, Motion, Part, Typing, WordStop};

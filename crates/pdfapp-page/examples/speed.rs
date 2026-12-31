@@ -76,6 +76,59 @@ fn page_of(count: u64) -> Vec<Object> {
         .collect()
 }
 
+/// In a line of 120 letters of the original page, with a font whose letters are all known.
+fn key_in_a_line(fonts: &Fonts) {
+    let words = "The quick brown fox jumps over the lazy dog. ".repeat(3);
+    let words = &words[..120];
+    let layout = fonts.layout(&TextBox::new(words), f64::INFINITY);
+    let glyphs = &layout.lines[0].glyphs;
+    let font = FontId::default();
+    let letters = glyphs.iter().map(|glyph| Letter {
+        text: words[glyph.text.clone()].to_owned(),
+        outline: Some(fonts.outline(font, glyph.glyph).clone()),
+        width: fonts.advance(font, glyph.glyph),
+    });
+    let style = Style {
+        letters: letters.collect(),
+        shape: Matrix::IDENTITY.after(12.0, 12.0, Point::default()),
+        spacing: 0.0,
+        color: Color::BLACK,
+        similar: font,
+    };
+    let line = (0..).zip(glyphs).map(|(letter, glyph)| Written {
+        style: 0,
+        letter,
+        at: Point::new(glyph.at.x, 0.0),
+    });
+    let letters = Letters::new(vec![style], line.collect()).expect("real letters");
+    let piece = Piece {
+        id: PieceId::default(),
+        quad: Rect::new(50.0, 90.0, 50.0 + layout.width, 104.0).into(),
+        kind: PieceKind::Line(Line {
+            text: words.to_owned(),
+            size: 12.0,
+            color: Some(Color::BLACK),
+            is_uniform: true,
+            start: Point::new(50.0, 101.0),
+            angle: 0.0,
+        }),
+        can: Can {
+            be_rewritten: true,
+            ..Can::default()
+        },
+        why_not: None,
+    };
+    let placement = piece.placement().expect("a real place");
+    let mut typing =
+        Typing::in_line(&piece, letters.into(), None, WordStop::End).expect("its own letters");
+    typing.select(60, 60);
+    measure("a key in a line of the original page, 120 letters", || {
+        assert_eq!(typing.insert("x", None), 0);
+        black_box(typing.draw(&placement, 1.0, fonts));
+        black_box(typing.rects(typing.selection(), fonts));
+    });
+}
+
 fn main() {
     println!("{:<58} {:>11} {:>11}", "", "median", "longest");
     let words = "The quick brown fox jumps over the lazy dog, è già ora. ";
@@ -123,6 +176,7 @@ fn main() {
             black_box(typing.to_utf16(caret));
         });
     }
+    key_in_a_line(&fonts);
     let objects = page_of(500);
     measure("500 objects of every kind drawn", || {
         for object in &objects {

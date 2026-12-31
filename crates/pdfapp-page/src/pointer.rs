@@ -7,11 +7,12 @@ use std::borrow::Borrow;
 use std::collections::HashSet;
 
 use crate::draw::{Draw, arrow_half_width, hand_strokes, marks};
-use crate::edits::{MAX_LENGTH, MIN_LENGTH};
+use crate::edits::{MAX_LENGTH, MAX_SCALE, MIN_LENGTH, MIN_SCALE};
 use crate::fonts::Fonts;
 use crate::geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};
 use crate::ink;
 use crate::object::{Content, Ink, Object, ObjectId, PageKey, Placement, TextBox, on_the_plane};
+use crate::pieces::{PieceId, Spot, SpotKind};
 use crate::selection::{bounds_of, handles_around};
 
 /// The places to drag of a selected object.
@@ -68,31 +69,40 @@ fn at_side(placement: &Placement, side: (f64, f64)) -> Point {
 /// lines, so it has none for it. A box too small for all of them has only those at the corners.
 pub fn handles(object: &Object, reach: f64) -> Vec<(Handle, Point)> {
     let placement = &object.placement;
-    let Size { width, height } = placement.size;
-    let mut shown = Vec::with_capacity(9);
     if is_line(object) {
-        shown.extend([Handle::Start, Handle::End]);
+        handles_at(placement, &[Handle::Start, Handle::End], reach)
     } else if matches!(object.content, Content::Text(_)) {
-        shown.extend([Handle::Left, Handle::Right, Handle::Rotate]);
+        let shown = [Handle::Left, Handle::Right, Handle::Rotate];
+        handles_at(placement, &shown, reach)
     } else {
-        shown.extend([
-            Handle::TopLeft,
-            Handle::TopRight,
-            Handle::BottomRight,
-            Handle::BottomLeft,
-        ]);
-        if width >= 6.0 * reach {
-            shown.extend([Handle::Top, Handle::Bottom]);
-        }
-        if height >= 6.0 * reach {
-            shown.extend([Handle::Left, Handle::Right]);
-        }
-        shown.push(Handle::Rotate);
+        box_handles(placement, reach)
     }
+}
+
+/// All those of a box that can be resized and turned, or as many as it has room for.
+fn box_handles(placement: &Placement, reach: f64) -> Vec<(Handle, Point)> {
+    let Size { width, height } = placement.size;
+    let mut shown = vec![
+        Handle::TopLeft,
+        Handle::TopRight,
+        Handle::BottomRight,
+        Handle::BottomLeft,
+    ];
+    if width >= 6.0 * reach {
+        shown.extend([Handle::Top, Handle::Bottom]);
+    }
+    if height >= 6.0 * reach {
+        shown.extend([Handle::Left, Handle::Right]);
+    }
+    shown.push(Handle::Rotate);
+    handles_at(placement, &shown, reach)
+}
+
+fn handles_at(placement: &Placement, shown: &[Handle], reach: f64) -> Vec<(Handle, Point)> {
     let up = Matrix::rotation(placement.angle).apply(Point::new(0.0, -ROTATE_DISTANCE * reach));
     shown
-        .into_iter()
-        .map(|handle| {
+        .iter()
+        .map(|&handle| {
             let at = at_side(placement, handle.side());
             let at = if handle == Handle::Rotate {
                 at + up
@@ -181,22 +191,36 @@ fn nearest_handle(handles: Vec<(Handle, Point)>, at: Point, reach: f64) -> Optio
 }
 
 fn handle_at(object: &Object, at: Point, reach: f64) -> Option<Handle> {
-    let Size { width, height } = object.placement.size;
-    let whole = Rect::new(0.0, 0.0, width, height);
+    let (placement, handles) = (&object.placement, handles(object, reach));
+    let width = placement.size.width;
     // Something remains in the middle of a small object, to move it.
-    let reach_inside = if is_line(object) {
-        reach.min(width / 3.0)
+    if is_line(object) {
+        nearest_handle(handles, at, reach.min(width / 3.0))
     } else if matches!(object.content, Content::Text(_)) {
-        reach.min(width / 4.0)
+        let is_inside = is_in_box(placement, at);
+        let reach_inside = reach.min(width / 4.0);
+        nearest_handle(handles, at, if is_inside { reach_inside } else { reach })
     } else {
-        reach.min(width.min(height) / 3.0)
-    };
-    let reach_here = if is_line(object) || whole.contains(object.placement.to_box(at)) {
-        reach_inside
-    } else {
-        reach
-    };
-    nearest_handle(handles(object, reach), at, reach_here)
+        nearest_around(placement, handles, at, reach)
+    }
+}
+
+fn is_in_box(placement: &Placement, at: Point) -> bool {
+    let Size { width, height } = placement.size;
+    Rect::new(0.0, 0.0, width, height).contains(placement.to_box(at))
+}
+
+/// Of a box taken anywhere inside: something remains in the middle of a small one, to move it.
+fn nearest_around(
+    placement: &Placement,
+    handles: Vec<(Handle, Point)>,
+    at: Point,
+    reach: f64,
+) -> Option<Handle> {
+    let Size { width, height } = placement.size;
+    let reach_inside = reach.min(width.min(height) / 3.0);
+    let is_inside = is_in_box(placement, at);
+    nearest_handle(handles, at, if is_inside { reach_inside } else { reach })
 }
 
 /// Zero on the object, `None` when it is out of reach.
@@ -320,6 +344,149 @@ fn pieces(lines: &Lines, is_filled: bool) -> impl Iterator<Item = (Point, Point)
     })
 }
 
+// --- What was already on the page ------------------------------------------------------------------
+
+/// What a person is working on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selected<'a> {
+    /// Added to the page. None of them when nothing is selected.
+    Objects(&'a [ObjectId]),
+    /// Of the original page.
+    Piece(PieceId),
+}
+
+/// What the pointer takes on a page, of all that is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PageHit {
+    /// Of what is selected.
+    Handle(Handle),
+    Object(ObjectId),
+    /// Of the original page.
+    Piece(PieceId),
+    /// An image as large as the page, where nothing else is. It is taken only with a second gesture,
+    /// made on purpose: a click on a scan is not about the scan.
+    WholePage(PieceId),
+}
+
+/// What a click at a point of a page takes: a handle of what is selected, or else what a person added,
+/// as [`hit`] says, or else a piece of the original page. Of the pieces that are exactly there it is the
+/// smallest, or else the nearest within reach.
+///
+/// `spots` are where the pieces are now, from the back to the front.
+pub fn hit_page<O: Borrow<Object>>(
+    objects: &[O],
+    spots: &[Spot],
+    page: PageKey,
+    selected: Selected,
+    at: Point,
+    reach: f64,
+    fonts: &Fonts,
+) -> Option<PageHit> {
+    if !at.is_finite() || !(0.0..=MAX_LENGTH).contains(&reach) {
+        return None;
+    }
+    let on_page = || {
+        let there = spots.iter().filter(|spot| spot.id.page == page);
+        there.filter(|spot| spot.placement.validate(false).is_ok())
+    };
+    let chosen = match selected {
+        Selected::Objects(chosen) => chosen,
+        Selected::Piece(piece) => {
+            let spot = on_page().find(|spot| spot.id == piece);
+            if let Some(handle) = spot.and_then(|spot| {
+                nearest_around(&spot.placement, piece_handles(spot, reach), at, reach)
+            }) {
+                return Some(PageHit::Handle(handle));
+            }
+            &[]
+        }
+    };
+    match hit(objects, page, chosen, at, reach, fonts) {
+        Some(Hit::Object(object)) => return Some(PageHit::Object(object)),
+        Some(Hit::Handle(handle)) => return Some(PageHit::Handle(handle)),
+        None => {}
+    }
+    let is_page = |spot: &Spot| matches!(spot.kind, SpotKind::Picture { is_page: true });
+    let mut best: Option<(&Spot, (bool, f64, f64))> = None;
+    for spot in on_page() {
+        let corners = [(spot.quad.in_order().0.to_vec(), true)];
+        let area = area(&corners[0].0);
+        let distance = if is_inside(&corners, at) {
+            0.0
+        } else {
+            let sides = pieces(&corners, true);
+            let distances = sides.map(|(from, to)| at.distance_to(from, to));
+            distances.fold(f64::INFINITY, f64::min)
+        };
+        if distance > reach || !(distance + area).is_finite() {
+            continue;
+        }
+        let rank = (is_page(spot), distance, area);
+        // Of two that are equal, the one at the front.
+        if best.is_none_or(|(_, before)| rank <= before) {
+            best = Some((spot, rank));
+        }
+    }
+    best.map(|(spot, _)| {
+        if is_page(spot) {
+            PageHit::WholePage(spot.id)
+        } else {
+            PageHit::Piece(spot.id)
+        }
+    })
+}
+
+fn area(corners: &[Point]) -> f64 {
+    let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+    sides.map(|(&a, &b)| a.cross(b)).sum::<f64>().abs() / 2.0
+}
+
+/// The handles to draw around a piece of the original page, and where. An image has those of one that
+/// was added. A line has one, which makes it larger or smaller: see [`scale_line`]. A piece that can
+/// only be moved has none.
+pub fn piece_handles(spot: &Spot, reach: f64) -> Vec<(Handle, Point)> {
+    if !spot.can.be_scaled {
+        return Vec::new();
+    }
+    match spot.kind {
+        SpotKind::Line { .. } => handles_at(&spot.placement, &[Handle::BottomRight], reach),
+        SpotKind::Picture { .. } => box_handles(&spot.placement, reach),
+    }
+}
+
+/// Where the box of an image of the original page is after its handle is dragged to a point of the page,
+/// as [`resize`] says for one that was added. `start` is where it was when the drag started. To turn it,
+/// see [`rotate`].
+pub fn resize_picture(
+    start: &Placement,
+    handle: Handle,
+    to: Point,
+    keep_proportions: bool,
+) -> Placement {
+    let is_of_a_box = !matches!(handle, Handle::Rotate | Handle::Start | Handle::End);
+    if !is_of_a_box || !to.is_finite() || start.validate(false).is_err() {
+        return *start;
+    }
+    resize_box(start, handle, on_the_plane(to), keep_proportions)
+}
+
+/// The [`crate::LineChange::scale`] of a line after its handle is dragged to a point of the page. Its
+/// start on the baseline does not move. `spot` is where it was when the drag started.
+pub fn scale_line(spot: &Spot, to: Point) -> f64 {
+    let SpotKind::Line { start, scale } = spot.kind else {
+        return 1.0;
+    };
+    let along = at_side(&spot.placement, Handle::BottomRight.side()) - start;
+    // The point of the diagonal nearest to the pointer.
+    let wanted = (to - start).dot(along) / along.dot(along);
+    if !wanted.is_finite() {
+        return scale;
+    }
+    let height = spot.placement.size.height;
+    let least = scale * (SMALLEST / height).min(1.0);
+    (scale * wanted).max(least).clamp(MIN_SCALE, MAX_SCALE)
+}
+
 /// Whether a filled shape covers a point, by the nonzero rule.
 fn is_inside(lines: &Lines, at: Point) -> bool {
     let mut turns = 0;
@@ -363,7 +530,13 @@ pub fn resize(object: &Object, handle: Handle, to: Point, keep_proportions: bool
         return start;
     }
     let keep_proportions = keep_proportions && !matches!(object.content, Content::Text(_));
+    resize_box(&start, handle, to, keep_proportions)
+}
 
+/// The same for a box, dragged by one of its sides or corners to a point not too far.
+fn resize_box(start: &Placement, handle: Handle, to: Point, keep_proportions: bool) -> Placement {
+    let (side_x, side_y) = handle.side();
+    let fixed = at_side(start, (-side_x, -side_y));
     let Size { width, height } = start.size;
     let dragged = Matrix::rotation(-start.angle).apply(to - fixed);
     let wanted = Size::new(
@@ -617,6 +790,28 @@ pub fn keep_on_page(objects: &[Object], page: Size, margin: f64, fonts: &Fonts) 
             break;
         }
     }
+    if by.is_finite() { by } else { NONE }
+}
+
+/// The same for a piece of the original page, by the corners of its [`Spot`]. Add it with
+/// [`crate::Piece::moved`].
+pub fn keep_quad_on_page(quad: Quad, page: Size, margin: f64) -> Point {
+    const NONE: Point = Point::new(0.0, 0.0);
+    let is_usable = |length: f64| (0.0..=MAX_LENGTH).contains(&length);
+    let bounds = Rect::around(quad.0).unwrap_or_default();
+    let is_near = quad.0.iter().all(|&p| p.is_finite());
+    if !is_near || ![page.width, page.height, margin].into_iter().all(is_usable) {
+        return NONE;
+    }
+    let whole = Rect::new(0.0, 0.0, page.width, page.height).grown(1e-9);
+    if whole.and(bounds) == whole {
+        return NONE;
+    }
+    let size = bounds.size();
+    let across = margin.min(size.width).min(page.width / 2.0);
+    let down = margin.min(size.height).min(page.height / 2.0);
+    let place = Rect::new(across, down, page.width - across, page.height - down);
+    let by = shift_into(&[(quad.in_order().0.to_vec(), true)], true, place);
     if by.is_finite() { by } else { NONE }
 }
 

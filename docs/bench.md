@@ -85,7 +85,8 @@ last 100 movements.
 
 `cargo run --release -p pdfapp-page --example speed`, the objects alone: 2,000 characters are laid out in
 0.07 ms, 500 objects of every kind drawn in 1.5 ms, and the first text, which reads the font, takes 0.4 ms at
-most.
+most. A key in a line of 120 letters of the original page takes 0.03 ms, drawing included (2026-12-31, with other
+builds going on).
 
 ### The fonts
 

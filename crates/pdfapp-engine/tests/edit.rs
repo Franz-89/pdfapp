@@ -1365,3 +1365,19 @@ fn whatever_is_added_can_be_saved() {
         assert_eq!(ran.notices.iter().find(is_alarm), None, "round {round}");
     }
 }
+
+#[test]
+fn a_list_that_changes_the_original_is_refused_and_not_half_done() {
+    let bench = Bench::new();
+    let change = Change {
+        piece: PieceId::default(),
+        was: Was::Line("Mario".into()),
+        to: To::Gone,
+    };
+    let list = EditList::new(vec![block(1, 0, 50.0, 50.0, RED)]).with_changes(vec![change]);
+    let input = bench.file("a.pdf", numbered(1));
+    let options = Options::new().with("edits", list);
+    let error = bench.run(ToolId::Edit, &[input], options).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidOption);
+    assert!(!format!("{error:?}").contains("Mario"));
+}

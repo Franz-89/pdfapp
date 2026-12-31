@@ -21,7 +21,7 @@ pub enum Family {
     Mono,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FontId {
     pub family: Family,
     pub bold: bool,
