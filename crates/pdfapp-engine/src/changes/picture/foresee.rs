@@ -10,7 +10,7 @@ use super::leave::{Asked, Leaving};
 use super::{Changed, planned};
 use crate::assemble::object::{Id, id};
 use crate::assemble::resources::add_names;
-use crate::changes::reach::{Contents, Plan};
+use crate::changes::reach::{Contents, Plan, copies};
 use crate::content::PageContent;
 use crate::document::dict;
 
@@ -85,6 +85,8 @@ fn staying(pdf: &QPdf, page: &PageContent, changes: &[Changed]) -> Result<HashSe
     if objects.is_empty() || !page.is_complete {
         return Ok(objects);
     }
+    let copies = copies(pdf, &objects);
+    objects.extend(copies.keys());
     // What will not be drawn: the images, and the forms around them, which change or are copied.
     let mut gone: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for &index in &images {
@@ -115,8 +117,11 @@ fn staying(pdf: &QPdf, page: &PageContent, changes: &[Changed]) -> Result<HashSe
             plan.drawn.extend(drawn(page, run, &names));
         }
     }
-    let contents = Contents::of(pdf)?;
-    Ok(contents.needed(pdf, &objects, &plan))
+    let mut needed = Contents::of(pdf)?.needed(pdf, &objects, &plan);
+    let of_copies = copies.iter().filter(|(copy, _)| needed.contains(copy));
+    let of_copies: Vec<Id> = of_copies.map(|(_, image)| *image).collect();
+    needed.extend(of_copies);
+    Ok(needed)
 }
 
 /// What some names stand for in the content of a run.

@@ -78,6 +78,35 @@ fn what_covers_the_page_is_told() {
     assert!(!seen("400 0 0 500 0 0 cm /I Do")[0].picture.is_page);
 }
 
+/// The page is 400 by 600.
+#[test]
+fn the_tiles_of_a_scan_are_the_page() {
+    let are_page = |content: &str| -> Vec<bool> {
+        let seen = seen(content).into_iter();
+        seen.map(|one| one.picture.is_page).collect()
+    };
+    let tile = |size: (i32, i32), at: (i32, i32)| {
+        format!("q {} 0 0 {} {} {} cm /I Do Q ", size.0, size.1, at.0, at.1)
+    };
+    let halves = tile((400, 300), (0, 0)) + &tile((400, 300), (0, 300));
+    assert_eq!(are_page(&halves), [true; 2]);
+    let nine: String = (0..9)
+        .map(|index| tile((134, 200), (index % 3 * 133, index / 3 * 200)))
+        .collect();
+    assert_eq!(are_page(&nine), [true; 9]);
+    // Turned, and with a margin.
+    let turned = "q 0 280 -390 0 395 10 cm /I Do Q q 0 290 -390 0 395 290 cm /I Do Q";
+    assert_eq!(are_page(turned), [true; 2]);
+    // What is over them covers nothing more: it is counted once.
+    let half = tile((400, 300), (0, 0)) + &tile((400, 300), (0, 0));
+    assert_eq!(are_page(&half), [false; 2]);
+    let four = tile((190, 250), (5, 5)) + &tile((190, 250), (205, 305));
+    assert_eq!(are_page(&four), [false; 2]);
+    // A picture over a scan can be taken.
+    let over = tile((400, 600), (0, 0)) + &tile((100, 100), (50, 50));
+    assert_eq!(are_page(&over), [true, false]);
+}
+
 #[test]
 fn a_crop_in_a_shape_is_told() {
     let is_shaped = |crop: &str, place: &str| {
