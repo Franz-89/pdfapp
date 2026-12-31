@@ -247,12 +247,7 @@ impl Shell {
             }
             // Windows makes the one that is not there from the other, and loses what is seen through.
             if let Some(bytes) = first_of([CLEAR_IMAGE, IMAGE]).and_then(take) {
-                let inbox = self.inbox.clone();
-                std::thread::spawn(move || {
-                    // Without a byte it is not an image, and the person is told.
-                    let image = png_of(&bytes).unwrap_or_default();
-                    inbox.send(Event::Pasted(Pasted::Image(image)));
-                });
+                self.read_image(bytes);
                 return;
             }
         }
@@ -449,7 +444,7 @@ impl Known {
 }
 
 /// An image of the clipboard as a PNG. Windows reads the pixels, however they are made.
-fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn png_of(bytes: &[u8]) -> Option<Vec<u8>> {
     let dib = Dib::read(bytes)?;
     let known = Known::of(&dib);
     let (width, height) = (dib.width, dib.height.abs());

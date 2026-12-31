@@ -48,6 +48,8 @@ pub enum Event {
     Typed(Typed),
     /// An assistive program selects a part of that text, in bytes.
     TextSelected(Range<usize>),
+    /// An image is taking long to be read.
+    StillReading,
     /// The answer to [`Task::Copy`]: what is cut is removed only now, and only when it is safe.
     Copied {
         cuts: bool,

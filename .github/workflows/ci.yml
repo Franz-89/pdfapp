@@ -409,7 +409,7 @@ jobs:
         env:
           PDFAPP_MEASURE_EDITOR: 1
           PDFAPP_MEASURE_EDITOR_FILE: editor.txt
-          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
+          PDFAPP_WORKER: target/release/pdfapp-worker.exe
         run: |
           Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
           Get-Content editor.txt
