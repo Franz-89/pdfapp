@@ -512,6 +512,10 @@ impl CaretWidth {
         let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
         unsafe { SystemParametersInfoW(SPI_GETCARETWIDTH, 0, place, flags) }.unwrap();
         CaretWidth::put(width);
+        let mut now = 0_u32;
+        let place = Some((&raw mut now).cast());
+        unsafe { SystemParametersInfoW(SPI_GETCARETWIDTH, 0, place, flags) }.unwrap();
+        println!("the caret was {before} wide, and is {now}");
         CaretWidth(before)
     }
 
@@ -558,7 +562,11 @@ fn the_caret_is_as_wide_as_the_person_wants() {
     let one = |what: &str| {
         let mut last = Vec::new();
         wait(what, || {
-            last = inks(field.place());
+            let now = inks(field.place());
+            if now != last {
+                println!("the lines of ink are {now:?}");
+                last = now;
+            }
             (wide(&last) == 1).then_some(())
         });
         // The letter before can touch it.
@@ -608,12 +616,12 @@ fn an_image_that_comes_late_does_not_end_what_is_written() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     wait_written(&field, WORDS);
-    // The image comes, and the text goes on.
-    wait_objects(&app, 2);
+    // The image comes, and the text goes on: it is a field, and not among the things.
+    wait_objects(&app, 1);
     app.write("!");
     wait_written(&field, "Mario Rossi, Dublin 2026!");
     app.press(VK_ESCAPE);
-    let names: Vec<String> = objects(&app).iter().map(|one| one.name()).collect();
+    let names: Vec<String> = wait_objects(&app, 2).iter().map(Found::name).collect();
     let is_there = |words: &str| names.iter().any(|name| name.contains(words));
     assert!(is_there("Dublin 2026!") && is_there("Image"), "{names:?}");
     app.close_without_saving();
@@ -649,12 +657,15 @@ fn what_other_programs_copy_comes_as_they_mean_it() {
         (text, wide("Rent\t950")),
     ]);
     app.press_with(&CTRL, VK_V);
-    let one = wait_objects(&app, 1).remove(0);
-    // A pasted text can be gone on with.
-    app.press(VK_ESCAPE);
-    wait("the text of the cells", || {
-        one.name().contains("950").then_some(())
+    // A pasted text can be gone on with, as one that is being written.
+    let field = wait("a text with the keyboard", || {
+        app.focused()
+            .filter(|found| found.id().starts_with("editor.object."))
     });
+    assert!(written(&field).contains("950"), "{}", written(&field));
+    app.press(VK_ESCAPE);
+    let one = wait_objects(&app, 1).remove(0);
+    assert!(one.name().contains("950"), "{}", one.name());
     app.press(VK_DELETE);
     wait_objects(&app, 0);
     // A picture with an empty text beside it.

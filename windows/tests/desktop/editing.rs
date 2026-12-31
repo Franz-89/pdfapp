@@ -941,7 +941,10 @@ fn a_mouse_on_the_page_does_not_touch_what_a_pen_draws() {
     let (from, to) = (on.at(320.0, 200.0), on.at(420.0, 260.0));
     choose_shape(&app, Lang::En, "rectangle");
     drag(&app, from, to);
-    near(wait_objects(&app, 4).remove(3).place(), from, to);
+    // They are told from the top of the page down.
+    let all = wait_objects(&app, 4);
+    let on_the_right = all.iter().map(Found::place).max_by_key(|place| place.left);
+    near(on_the_right.unwrap(), from, to);
     app.close_without_saving();
 }
 
