@@ -231,3 +231,20 @@ Dopo il punto 6 Francesco prova la prima parte prima che si vada avanti con la s
 ## Lasciato a chi costruisce
 
 Librerie per font e forme delle lettere, purché con licenza ammessa (candidati: `skrifa`, `harfrust`, `subsetter`); formato del JSON; come il ponte UniFFI espone `pdfapp-desk`; tasti esatti; aspetto delle maniglie; come dividere i passi in PR.
+
+## Com'è andata, prima parte
+
+Solo ciò che, costruendo, è risultato diverso da quanto scritto sopra.
+
+- **Un'app alla volta, non un oggetto alla volta nelle tre app.** Le regole dell'editor sono state scritte prima, tutte, in `pdfapp-desk`. Poi ogni app ha avuto tre passi: pagina grande e forme; testo e immagini; disegno, evidenziazione e firma.
+- **Il file che cambia sul disco** non ferma il lavoro. L'app lo dice e chiede quando passare al documento nuovo, con gli oggetti dov'erano; quelli su una pagina che non c'è più si possono riportare. Se il file era solo sparito per un momento, come in una cartella sincronizzata, si va avanti da soli.
+- **Una pagina che non finisce mai di disegnarsi** teneva ferme le altre. Dopo 5 secondi lascia il posto, e i processi che guardano le pagine sono sempre due.
+- **L'evidenziazione** può partire prima che si sappia dove sono le parole: le segue appena arrivano.
+- **Righe a mano e testi lunghissimi** rallentavano a ogni punto e a ogni lettera. Ora l'editor dice che cosa è nuovo, e le app ridisegnano solo quello.
+- **Le linee più sottili di un pixel** si vedono spesse un pixel, come le mostra il motore.
+- **Dopo aver scritto, il programma rilegge la pagina** come farebbe un lettore. Su una pagina rotta in un modo che nasconderebbe ciò che si aggiunge non crea il file, e dice quale pagina è; se non è sicuro del posto, avvisa.
+- **Immagini:** da una foto si tolgono le note private (luogo, data, apparecchio). Un PNG compresso male, come quelli che un'app scrive in fretta quando si incolla, si ricomprime senza perdita.
+- **I font** nei pacchetti del Mac stanno una volta sola in una cartella: dentro ogni programma, per due processori, erano quattro copie. Se uno manca o è cambiato l'editor non si apre, e l'app lo dice.
+- **Linux: alla fine della sessione,** se nessuno risponde, le modifiche si salvano in un file nuovo accanto all'originale. Il resto del recupero automatico resta escluso.
+- **Il confronto dei pixel** nella prima versione confrontava il disegno dell'app con se stesso, o perdonava troppo. Ora la finestra si confronta con il file salvato disegnato dal solo motore, e ogni app è stata guastata apposta per vedere se il confronto se ne accorge.
+- **Due obiettivi non sono raggiunti sempre** (le misure sono in [bench.md](../../bench.md)). In Linux senza scheda grafica, su un 4K al 200% a tutto schermo, dopo uno zoom la pagina è nitida in 0,3–0,4 s invece di 0,2. In Windows e Linux, in un testo di 100.000 lettere, qualche lettera richiede più di 33 ms.
