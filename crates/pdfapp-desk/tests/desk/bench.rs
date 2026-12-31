@@ -36,6 +36,8 @@ pub struct Says {
     pub passwords: HashMap<String, String>,
     pub broken: HashSet<String>,
     pub refusal: Option<PdfError>,
+    /// The fonts of the app are not where they should be.
+    pub lacks_fonts: bool,
     pub job: Option<JobSpec>,
     pub on_event: Option<OnEvent>,
     pub released: Vec<PathBuf>,
@@ -275,6 +277,13 @@ impl Service for FakeService {
             height: side / 2,
             rgba: vec![9; (side * (side / 2) * 4) as usize],
         })
+    }
+
+    fn check_fonts(&self) -> Result<(), PdfError> {
+        if self.says().lacks_fonts {
+            return Err(PdfError::new(ErrorCode::FontsUnavailable, ""));
+        }
+        Ok(())
     }
 
     fn submit(

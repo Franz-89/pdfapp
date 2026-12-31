@@ -1729,3 +1729,17 @@ fn a_line_has_handles_and_no_outline() {
     );
     assert_eq!(count(|over| matches!(over, Over::Around(_))), 1);
 }
+
+#[test]
+fn without_its_fonts_the_editor_does_not_open_and_says_why() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().lacks_fonts = true;
+    let mut bench = Bench::on(service, ToolId::Edit, &["a.pdf"]);
+    assert!(bench.desk.editor().is_none());
+    assert_eq!(bench.failure(), Some(error(ErrorCode::FontsUnavailable)));
+    // The other tools do not write.
+    bench.choose(ToolId::Rotate);
+    assert_eq!(bench.failure(), None);
+    bench.choose(ToolId::Edit);
+    assert_eq!(bench.failure(), Some(error(ErrorCode::FontsUnavailable)));
+}

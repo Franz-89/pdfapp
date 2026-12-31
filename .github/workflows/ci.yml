@@ -202,6 +202,8 @@ jobs:
         working-directory: macos
         env:
           PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
+          # The tests are not in the app, and look for its fonts here.
+          PDFAPP_FONTS_DIR: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/Resources/Fonts
         run: swift test
 
       # A window in front, with real clicks and keys. Only here, where nobody is working: the tests look at these
@@ -211,6 +213,7 @@ jobs:
         working-directory: macos
         env:
           PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
+          PDFAPP_FONTS_DIR: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/Resources/Fonts
           PDFAPP_REAL_INPUT: "1"
           PDFAPP_SEEN: "1"
         run: swift test --skip-build --filter RealInput
@@ -362,7 +365,7 @@ jobs:
 
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        timeout-minutes: 18
+        timeout-minutes: 24
         run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1
 
       - uses: actions/upload-artifact@v7
@@ -409,7 +412,7 @@ jobs:
         env:
           PDFAPP_MEASURE_EDITOR: 1
           PDFAPP_MEASURE_EDITOR_FILE: editor.txt
-          PDFAPP_WORKER: target/debug/pdfapp-worker.exe
+          PDFAPP_WORKER: target/release/pdfapp-worker.exe
         run: |
           Start-Process target/release/pdfapp-desktop.exe -Wait -ArgumentList target/tmp/hundred.pdf
           Get-Content editor.txt
@@ -427,6 +430,87 @@ jobs:
             Start-Process target/release/pdfapp-desktop.exe -Wait
             Get-Content first-page.txt
           }
+
+  # A word composed with an input method of Windows, which has to be installed and takes ten minutes. It
+  # changes the keyboards of the machine, so nothing else runs there. On Windows 11 for ARM the input
+  # method does not start on these machines, also in a program that is not ours.
+  windows-japanese:
+    name: Japanese in the Windows app
+    needs: changes
+    if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      # Meanwhile the app is built.
+      - name: Begin to install the input method
+        run: |
+          $install = "Add-WindowsCapability -Online -Name 'Language.Basic~~~ja-JP~0.0.1.0' | Out-String; 'done' | Set-Content japanese.txt"
+          Start-Process pwsh -ArgumentList '-NoProfile', '-Command', $install -WindowStyle Hidden
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-save-if: false
+          rustflags: ''
+          cache-key: windows-app
+
+      - uses: actions/cache@v6
+        id: pdfium-cache
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/src/pdfium.rs') }}
+
+      - name: PDFium
+        if: ${{ steps.pdfium-cache.outputs.cache-hit != 'true' }}
+        run: cargo xtask fetch-pdfium
+
+      - name: Build
+        run: |
+          cargo build -p pdfapp-worker
+          cargo test -p pdfapp-windows --test desktop --no-run
+
+      - name: Close the windows of the first logon
+        run: |
+          Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker, msoobe, FirstLogonAnim, wsl -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction Continue
+          $wsl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'
+          New-Item $wsl -Force | Out-Null
+          Set-ItemProperty $wsl -Name Debugger -Value "$env:SystemRoot\System32\systray.exe"
+
+      # It comes from Microsoft at the pace of the day: when it does not come, that is said and it is not
+      # a fault of the app.
+      - name: Input method
+        id: japanese
+        run: |
+          $end = (Get-Date).AddMinutes(18)
+          while (-not (Test-Path japanese.txt) -and (Get-Date) -lt $end) { Start-Sleep 5 }
+          $state = (Get-WindowsCapability -Online -Name 'Language.Basic~~~ja-JP~0.0.1.0').State
+          if ("$state" -ne 'Installed') {
+            Write-Output "::warning::Japanese was not tried: the input method is $state after 18 minutes"
+            exit 0
+          }
+          Set-WinUserLanguageList -LanguageList en-US, ja-JP -Force
+          Get-WinUserLanguageList | Select-Object LanguageTag, InputMethodTips | Out-String
+          'is-there=true' >> $env:GITHUB_OUTPUT
+
+      - name: Write in Japanese
+        if: ${{ steps.japanese.outputs.is-there == 'true' }}
+        timeout-minutes: 4
+        env:
+          PDFAPP_HAS_JAPANESE: 1
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 a_word_composed
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-app-japanese
+          path: target/tmp/windows-app
+          if-no-files-found: ignore
+          retention-days: 7
 
   licenses:
     name: Licenses

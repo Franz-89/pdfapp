@@ -4,8 +4,8 @@ use pdfapp_core::Secret;
 
 use super::board::Board;
 use super::element::{
-    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Page, Picture, Slider, Surface,
-    TextStyle, Tone,
+    Button, ButtonKind, Cell, Content, Element, Id, Landmark, Look, Marks, Page, Picture, Slider,
+    Surface, TextStyle, Tone,
 };
 use super::geometry::{Rect, Size, size};
 use super::grid::Grid;
@@ -69,6 +69,7 @@ impl Stack {
 pub(super) enum Kind {
     Leaf,
     Picture(Picture, Size),
+    Drawing(Marks),
     Stack(Stack, Vec<Node>),
     Scroll(Box<Node>),
     /// One above the other, in the same place. With a dialog on top the others only look on.
@@ -331,7 +332,8 @@ impl Node {
         Node::element(id, name, Content::Page(Box::new(page)), Kind::Cell(buttons))
     }
 
-    /// The large pages of a document, with the places of what is on them.
+    /// The large pages of a document, with the places of what is on them. What has no height is as
+    /// high as it needs, and goes above its place when there is no room under it.
     pub fn board(
         id: impl Into<Id>,
         name: impl Into<String>,
@@ -343,6 +345,26 @@ impl Node {
             .height(Length::Fill)
     }
 
+    /// A sheet to draw on, this large. It has its own size, whatever the size of the texts: the points
+    /// of what is drawn start at its corner. The name is written while it is empty.
+    pub fn pad(
+        id: impl Into<Id>,
+        name: impl Into<String>,
+        marks: Option<Marks>,
+        size: Size,
+    ) -> Node {
+        Node::element(id, name, Content::Pad { marks }, Kind::Leaf)
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+    }
+
+    /// Something drawn on a white sheet, this large, only to be looked at.
+    pub fn drawing(marks: Marks, size: Size) -> Node {
+        Node::new(Kind::Drawing(marks), None)
+            .width(Length::Fixed(size.width))
+            .height(Length::Fixed(size.height))
+    }
+
     /// A page of a [`Node::board`]. Its things have their place on the board.
     pub fn leaf(id: impl Into<Id>, name: impl Into<String>, things: Vec<(Rect, Node)>) -> Node {
         Node::element(id, name, Content::Leaf, Kind::Board(things))
@@ -350,7 +372,20 @@ impl Node {
 
     /// Something added to a page.
     pub fn object(id: impl Into<Id>, name: impl Into<String>, selected: bool) -> Node {
-        Node::element(id, name, Content::Object { selected }, Kind::Leaf)
+        let content = Content::Object {
+            selected,
+            is_writing: false,
+        };
+        Node::element(id, name, content, Kind::Leaf)
+    }
+
+    /// The text that is being written on a page.
+    pub fn writing(id: impl Into<Id>, name: impl Into<String>) -> Node {
+        let content = Content::Object {
+            selected: true,
+            is_writing: true,
+        };
+        Node::element(id, name, content, Kind::Leaf)
     }
 
     /// The same content in several forms, from the widest: the first that fits is there.
@@ -442,7 +477,7 @@ impl Node {
                 *things = all.map(|(place, node)| (place, change(node))).collect();
             }
             // What is in a grid is asked for later.
-            Kind::Leaf | Kind::Picture(..) | Kind::Grid => {}
+            Kind::Leaf | Kind::Picture(..) | Kind::Drawing(_) | Kind::Grid => {}
         }
         self
     }

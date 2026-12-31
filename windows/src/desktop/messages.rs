@@ -25,12 +25,13 @@ use windows::core::HSTRING;
 
 use super::keyboard::{held, is_repeated, key};
 use super::{
-    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE, TIMER_PAINT_AGAIN,
-    TIMER_PROGRESS, TIMER_REST, TIMER_TELL, TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM,
-    WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
+    LEAST_WINDOW, Shell, TIMER_CARET, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE,
+    TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_READING, TIMER_REST, TIMER_TELL, TIMER_TIP,
+    TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi,
+    instance, native, system,
 };
 #[cfg(debug_assertions)]
-use super::{WM_DRAW_WRONG, WM_LOSE_DEVICE};
+use super::{WM_COUNT_DRAWINGS, WM_DRAW_WRONG, WM_LOSE_DEVICE, WM_USE_JAPANESE};
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
@@ -98,6 +99,7 @@ impl Shell {
                         self.rebuild();
                     }
                     TIMER_FINGER => self.finger_stays(),
+                    TIMER_CARET => self.blink(),
                     TIMER_WAIT => {
                         self.set_timer(TIMER_WAIT, None);
                         self.tell(Event::TimeIsUp);
@@ -116,6 +118,7 @@ impl Shell {
                     }
                     TIMER_PROGRESS => self.redraw(),
                     TIMER_TELL => self.tell_all(),
+                    TIMER_READING => self.reading_takes_long(),
                     TIMER_TIP => self.tip_is_due(),
                     TIMER_MEASURE => self.go_on_measuring(),
                     _ => return None,
@@ -206,6 +209,8 @@ impl Shell {
                 // SAFETY: only reads.
                 let is_ours = unsafe { IsChild(self.window(), to) }.as_bool();
                 self.set_active(is_ours);
+                self.stop_composing();
+                self.tend_the_text();
                 let has_given_up = self.view.borrow_mut().pointer_cancelled();
                 if has_given_up && !is_ours {
                     // What a rectangle had selected is as before.
@@ -262,6 +267,11 @@ impl Shell {
                 Some(LRESULT(brush.0 as isize))
             }
 
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP
+                if self.is_of_another_pointer() =>
+            {
+                DONE
+            }
             WM_MOUSEMOVE => {
                 self.look_at_movement(wparam);
                 let mut leave = TRACKMOUSEEVENT {
@@ -277,7 +287,11 @@ impl Shell {
                 // SAFETY: a window of ours and a point.
                 let _ = unsafe { ClientToScreen(self.window(), &mut on_screen) };
                 let is_still = self.mouse_at.replace(on_screen) == on_screen;
+                let before = self.mouse_was_at(on_screen);
                 self.change(|view| {
+                    for at in before {
+                        view.pointer_moved(at, held());
+                    }
                     if is_still {
                         view.moved_under_pointer(at);
                     }
@@ -294,6 +308,7 @@ impl Shell {
                 unsafe { SetCapture(self.window()) };
                 let is_soon = self.is_pressed_again();
                 self.press_begins();
+                self.mouse_is_pressed_at(lparam);
                 self.change(|view| {
                     let at = self.pointer(lparam);
                     if is_soon {
@@ -338,9 +353,7 @@ impl Shell {
             WM_CAPTURECHANGED => {
                 self.look_at_button();
                 self.press_ends();
-                self.change(|view| {
-                    view.pointer_cancelled();
-                });
+                self.change(View::mouse_is_taken);
                 DONE
             }
             WM_MOUSEWHEEL => {
@@ -363,6 +376,23 @@ impl Shell {
                         view.wheel(at, -steps * step);
                     }
                 });
+                DONE
+            }
+            WM_CHAR
+            | WM_IME_SETCONTEXT
+            | WM_IME_STARTCOMPOSITION
+            | WM_IME_COMPOSITION
+            | WM_IME_ENDCOMPOSITION => self.letters(message, wparam, lparam),
+            WM_RENDERFORMAT => {
+                self.render_copied(wparam.0 as u32);
+                DONE
+            }
+            WM_RENDERALLFORMATS => {
+                self.render_all_copied();
+                DONE
+            }
+            WM_DESTROYCLIPBOARD => {
+                self.forget_copied();
                 DONE
             }
             WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
@@ -390,7 +420,7 @@ impl Shell {
                     let is_link = self.view.borrow().is_link_at(at);
                     // Until a dialog of Windows appears, which can take a while: then the window
                     // is disabled and does not hear of the pointer.
-                    let is_opening = self.inbox.is_asking();
+                    let is_opening = self.inbox.is_asking() || self.shows_reading();
                     let shape = match (is_opening, is_link) {
                         (true, _) => IDC_APPSTARTING,
                         (false, true) => IDC_HAND,
@@ -417,6 +447,10 @@ impl Shell {
                 self.redraw();
                 DONE
             }
+            #[cfg(debug_assertions)]
+            WM_COUNT_DRAWINGS => Some(LRESULT(self.drawings.get() as isize)),
+            #[cfg(debug_assertions)]
+            WM_USE_JAPANESE => Some(LRESULT(self.use_japanese().into())),
             #[cfg(debug_assertions)]
             WM_DRAW_WRONG => {
                 self.painter.borrow_mut().fault = super::painter::Fault::numbered(wparam.0);

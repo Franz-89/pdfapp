@@ -60,7 +60,8 @@ impl Session {
                 glib::ControlFlow::Break
             });
         };
-        let desk = Desk::new(service, preferences, lang, Arc::new(wake));
+        let mut desk = Desk::new(service, preferences, lang, Arc::new(wake));
+        desk.offer_editor();
         let session = Rc::new(Session {
             lang,
             desk: RefCell::new(Some(desk)),

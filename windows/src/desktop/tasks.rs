@@ -39,6 +39,14 @@ impl Shell {
                 Task::ChooseFolder { start, button } => {
                     choose::folder(self.window(), start, button, self.inbox.clone());
                 }
+                Task::Copy { copied, cuts } => {
+                    let is_done = self.copy(copied);
+                    if cuts || !is_done {
+                        // Before any key that is already waiting, as all that the inbox has.
+                        self.inbox.send(Event::Copied { cuts, is_done });
+                    }
+                }
+                Task::Paste { only_text } => self.paste(only_text),
                 Task::ChooseColor(start) => {
                     choose::color(self.window(), start, self.inbox.clone());
                 }

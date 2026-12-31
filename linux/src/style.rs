@@ -86,6 +86,33 @@ paper > .remove {{ min-width: 24px; min-height: 24px; padding: 0; -gtk-icon-size
   background: var(--window-bg-color); box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent); }}
 .pages .cut:hover, .pages .cut.made {{ color: var(--accent-color); }}
 .pages .cut.made image {{ background: var(--accent-bg-color); color: var(--accent-fg-color); box-shadow: none; }}
+canvas {{ background: var(--sidebar-bg-color); }}
+/* It would tint the first line of what is seen of a page. */
+.editor-pages undershoot {{ background: none; box-shadow: none; }}
+/* Behind the pages of the editor only its ends would be seen: there it is around the pages. */
+.desk.open.editing {{ background: none; box-shadow: none; }}
+.desk.open .drop-frame {{ background: color-mix(in srgb, var(--accent-bg-color) 9%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-color); }}
+.editor-bar {{ padding: 6px 12px; border-bottom: 1px solid var(--border-color); }}
+.editor-bar menubutton.chosen > button {{ background: color-mix(in srgb, currentColor 10%, transparent); }}
+.editor-foot {{ padding: 3px 6px; }}
+.editor-foot button {{ min-height: 24px; padding: 3px 8px; font-weight: 500; }}
+.editor-foot entry {{ min-height: 24px; }}
+.thumbs {{ background: none; padding: 6px 0; }}
+.thumbs > row {{ padding: 0; margin: 0 8px; border-radius: 9px; background: none; }}
+.thumbs > row:hover {{ background: color-mix(in srgb, currentColor 5%, transparent); }}
+.thumbs > row:selected {{ background: color-mix(in srgb, var(--accent-bg-color) 16%, transparent); }}
+.thumbs .thumb {{ padding: 10px 0 8px 0; }}
+.thumbs .pill {{ border-radius: 99px; margin-top: 7px; min-width: 14px; padding: 1px 8px; font-weight: 600;
+  font-feature-settings: \"tnum\"; }}
+.thumbs > row:selected .pill {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
+.fallen {{ color: rgb(0 0 0 / 75%); }}
+.fallen button {{ color: rgb(0 0 0 / 85%); background: rgb(0 0 0 / 10%); }}
+.strip {{ padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border-color); }}
+.strip .message {{ font-size: smaller; }}
+.swatch {{ padding: 4px; min-width: 22px; min-height: 22px; }}
+.swatch:checked {{ background: none; box-shadow: inset 0 0 0 2px var(--accent-color); }}
+.usual > button {{ min-width: 24px; padding: 4px; }}
 .actions button {{ padding: 5px 7px; font-weight: 500; }}
 .no-pages {{ padding: 8px 14px; border-radius: 9px; }}
 .no-pages:focus-visible {{ outline: 2px solid color-mix(in srgb, var(--accent-color) 55%, transparent); }}

@@ -142,6 +142,12 @@ impl Desk {
                 }
             }
         } else {
+            // From here on a text can be written at any moment, and the measure of a text cannot fail.
+            if let Err(error) = self.service.check_fonts() {
+                self.start_failure = Some(error.message(self.lang));
+                self.changes |= Changes::OPTIONS;
+                return;
+            }
             // Of all the windows: what is cut in one means nothing in another.
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let number = NEXT.fetch_add(1, Ordering::Relaxed);

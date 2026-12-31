@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::Pointer::{
-    GetPointerInfo, GetPointerType, POINTER_FLAG_SECONDBUTTON, POINTER_INFO,
+    GetPointerInfo, GetPointerInfoHistory, GetPointerType, POINTER_FLAG_SECONDBUTTON, POINTER_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     POINTER_INPUT_TYPE, POINTER_MESSAGE_FLAG_INCONTACT, PT_PEN, PT_TOUCH, WM_POINTERCAPTURECHANGED,
@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::keyboard::held;
 use super::messages::client_point;
 use super::{Shell, TIMER_FINGER};
+use crate::ui::Point;
 
 /// How long a finger stays before the menu opens, in milliseconds: as for the menus of Windows.
 const STAYS: u32 = 600;
@@ -54,7 +55,13 @@ impl Shell {
             _ if wparam.0 as u32 >> 16 & POINTER_MESSAGE_FLAG_INCONTACT == 0 => {
                 self.view.borrow_mut().finger_gone(number, held())
             }
-            _ => self.view.borrow_mut().finger_moved(number, at, held()),
+            // All the places where it has been since the last time: a line drawn quickly stays round.
+            _ => self
+                .places_before(number, at)
+                .into_iter()
+                .fold(false, |_, at| {
+                    self.view.borrow_mut().finger_moved(number, at, held())
+                }),
         };
         if !is_ours {
             return None;
@@ -65,6 +72,30 @@ impl Shell {
         }
         self.settle();
         DONE
+    }
+
+    /// Where a finger or a pen has been, from the oldest, and where it is now.
+    fn places_before(&self, number: u32, now: Point) -> Vec<Point> {
+        const MOST: usize = 64;
+        let mut count = MOST as u32;
+        let mut history = [POINTER_INFO::default(); MOST];
+        // SAFETY: there is room for as many as said.
+        let is_known =
+            unsafe { GetPointerInfoHistory(number, &mut count, Some(history.as_mut_ptr())) }
+                .is_ok();
+        let count = if is_known {
+            (count as usize).min(MOST)
+        } else {
+            0
+        };
+        // The first one is of now.
+        let before = history[..count].iter().skip(1).rev().map(|pointer| {
+            let mut at = pointer.ptPixelLocation;
+            // SAFETY: a window of ours, and a point of the screen.
+            let _ = unsafe { ScreenToClient(self.window(), &mut at) };
+            self.logical(at)
+        });
+        before.chain([now]).collect()
     }
 
     pub(super) fn finger_stays(&self) {

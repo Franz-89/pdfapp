@@ -20,9 +20,10 @@ use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SPI_GETMESSAGEDURATION, SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX,
-    SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SPI_GETCARETWIDTH,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_GETMESSAGEDURATION,
+    SPI_GETWHEELSCROLLLINES, SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_ACTION,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
 
@@ -98,6 +99,14 @@ pub fn message_time() -> Duration {
     // SAFETY: the setting is a number of 32 bits.
     unsafe { ask(SPI_GETMESSAGEDURATION, 0, (&raw mut seconds).cast()) };
     Duration::from_secs(u64::from(seconds.max(5)))
+}
+
+/// How wide the person wants the caret of the texts, in pixels.
+pub fn caret_width() -> u32 {
+    let mut width: u32 = 1;
+    // SAFETY: the setting is a number of 32 bits.
+    unsafe { ask(SPI_GETCARETWIDTH, 0, (&raw mut width).cast()) };
+    width.clamp(1, 20)
 }
 
 /// False when the person asked Windows for no animations.

@@ -15,6 +15,7 @@ shift
 # The volume over vendor/ keeps the PDFium of Linux apart from the one of this computer.
 exec docker run --rm --init --name "pdfapp-linux-run-$$" \
     --memory "${PDFAPP_MEMORY:-4g}" --env CARGO_BUILD_JOBS="${PDFAPP_JOBS:-4}" \
+    --env PDFAPP_RENDERER \
     -v "$root":/src -w /src \
     -v pdfapp-linux-target:/target \
     -v pdfapp-linux-cargo:/opt/cargo/registry \

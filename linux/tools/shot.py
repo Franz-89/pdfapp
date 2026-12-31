@@ -37,7 +37,9 @@ def main():
     try:
         if args.files:
             app.settle()
-        if args.tool:
+        if args.tool == "edit":
+            app.edit()
+        elif args.tool:
             app.choose(args.tool)
         if args.size:
             width, height = (int(side) * args.scale for side in args.size.split("x"))

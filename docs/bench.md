@@ -242,6 +242,16 @@ Of the 6 times only the first draws new pictures: for the others they are still 
 In that run the app started in 77 to 87 ms on x64 and 89 to 103 ms on ARM64. Before the editor the same
 kind of machines took 80 to 95 ms and 56 to 104 ms, so it does not start later.
 
+A pasted image that has to be turned into a file first, as the oldest programs give it, takes longer.
+2026-12-31, on the same kind of machines, from the pixels until the image is on the page. One run each.
+
+| Image | x64 | ARM64 |
+|---|---|---|
+| 6,000 x 5,000, 30 million pixels | 4.5 s | 4.4 s |
+| 12,000 x 9,000, 108 million pixels | 12.7 s | 13.1 s |
+
+The window answers meanwhile, and after 0.7 seconds it shows that something is coming.
+
 ### The Linux app
 
 2026-12-28, in a **virtual machine without a graphics card**: Fedora 45 for ARM64 with GNOME 51 on
@@ -286,6 +296,37 @@ desktop above, where GTK draws in another way.
 | Memory with an empty desk | 108 MB | 130 MB |
 | With one PDF of 100 pages: app + workers | 113 + 11 MB | 136 + 12 MB |
 | With 300 PDFs of 2 pages: app + workers | 123 + 34 MB | 141 + 35 MB |
+
+#### The editor of the pages
+
+2026-12-30, in a container on the Apple M4 Pro above, on a screen without a monitor (X11), **without a
+graphics card**, while other programs were being built. With GL the processor does the work of the card
+(llvmpipe), so those numbers say nothing of a real one. `linux/tools/ui.sh editor WIDTH HEIGHT SCALE`, the app
+built in release, one run each, on the document of 100 pages of text.
+
+| Window, scale, how GTK paints | Page seen, sharp | Dragging one of 20 objects: middle, 99%, longest | Zoom: seen, sharp | Scrolling: middle, 99%, longest |
+|---|---|---|---|---|
+| 1200 × 800, 100%, cairo | 35, 54 ms | 16.7, 18.6, 21.8 ms | 9–13, 93–106 ms | 16.8, 18.5, 19.6 ms |
+| the same, GL | 51, 65 ms | 16.7, 19.3, 19.8 ms | 13–16, 86–117 ms | 16.8, 18.0, 18.4 ms |
+| 1600 × 1000, 100%, cairo | 31, 48 ms | 16.7, 19.2, 23.7 ms | 19–32, 90–177 ms | 16.7, 21.5, 90.9 ms |
+| the same, GL | 126, 161 ms | 16.7, 25.2, 34.0 ms | 15–18, 104–125 ms | 16.9, 18.2, 18.9 ms |
+| 1200 × 850, 200%, cairo | 90, 178 ms | 16.7, 20.2, 23.1 ms | 14–25, 127–177 ms | 16.8, 21.6, 42.0 ms |
+| the same, GL | 58, 107 ms | 16.7, 18.5, 19.6 ms | 19–21, 134–186 ms | 16.8, 19.4, 21.5 ms |
+
+The targets are a page seen in 200 ms, no frame over 33 ms while something is dragged, and a sharp zoom in
+200 ms. One frame of 232 was over it, of 34.0 ms, with GL done by the processor. 
+
+The same on a whole screen of 3840 × 2160 at 200%, on 2026-12-31, three runs each:
+
+| How GTK paints | Page seen, sharp | Dragging: middle, 99%, longest | Zoom to 200%, to 100%, to 400%: sharp | Scrolling: middle, 99%, longest |
+|---|---|---|---|---|
+| cairo | 84–89, 226–294 ms | 16.7, 18.9–24.3, 19.5–28.7 ms | 330–410, 110–160, 192–225 ms | 16.7, 19.2–21.2, 20.2–26.5 ms |
+| GL | 85–92, 243–277 ms | 16.7, 17.8–18.3, 19.0–24.2 ms | 260–295, 161–196, 242–278 ms | 16.7–20.6, 20.0–27.1, 23.9–29.5 ms |
+
+There the sharp zoom does **not** meet its target of 200 ms. The answer is at once (23 to 87 ms), with the picture
+of before made larger.
+
+The start did not change: 130 ms before the editor and 130 ms with it (medians of 10, one after the other).
 
 ### What is added to a page
 
@@ -345,6 +386,10 @@ was all that the line covers. A line is one object however long it is. A transpa
 
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
+The packages for the Mac have the fonts in a folder instead, once for all the programs and both processors: the
+disk image went from 32.3 to 25.5 MB and the command line archive from 19.1 to 16.7 MB. The app reads and checks
+them when the editor opens for the first time, in 6 ms; the worker only those it writes with. The installer for
+Windows compresses the same bytes once, so there it would gain nothing, and the Flatpak 1.5 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without
 (median of 300, on the Mac; not measured on Windows and Linux).
 

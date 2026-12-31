@@ -141,6 +141,8 @@ later and Xcode.
 ```sh
 macos/build.sh debug        # first: it builds the app and makes the Swift code of the bridge
 (cd macos && PDFAPP_WORKER="$PWD/build/pdfapp.app/Contents/MacOS/pdfapp-worker" swift test)
+# After a release build, which has the fonts in a folder, the tests need its place too:
+# PDFAPP_FONTS_DIR="$PWD/build/pdfapp.app/Contents/Resources/Fonts"
 (cd macos/ffi && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd macos/ffi && cargo deny check licenses)
 ```
@@ -221,12 +223,19 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
 - The pages one by one are in `src/pages.rs` and `src/pages`. The grid holds places and not pages: a
   change to the pages never moves its elements, each shows another page. While GTK is filling an
   element, do not touch the widget around it: it is not owned yet, and taking it frees it.
+- The editor of the pages is in `src/editor.rs` and `src/editor`. Its pages are nodes of GSK, made in
+  pixels of the screen and kept for as long as they do not change: `painting.rs` says why. A texture never
+  has a filter of its own there: without a graphics card GTK would blur it on a screen at 200%.
 - The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and
   drive it through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press,
   read, wait with a deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita
   fails them. `ui.sh test_window.py` runs one file. The documents they use are made and read by
   `linux/examples/papers.rs`, and `false_desktop.py` stands for the file manager and the portals of
   Flatpak.
+- `test_editor_pixels.py` compares what is seen in the editor with the saved file: the pixels of the window
+  with one picture of the page that the worker draws. Its two limits are not to be made larger. Everything
+  that paints is to be tried in the way of a graphics card too, which here the processor stands for:
+  `PDFAPP_RENDERER=gl linux/tools/container.sh ui.sh test_editor_pixels.py`.
 - `ui.sh gallery` takes a picture of every screen, in the language, colors and sizes asked.
 - Pictures of the window and what the app printed are left in `linux/shots`. Look at them.
 - The build puts `pdfapp-worker` and PDFium beside the app, where a package has them.
@@ -237,6 +246,9 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
   and its workers with 0, 1 and 300 files (`PDFAPP_MEASURE_FIRST_PAGE`).
 - `linux/tools/container.sh check.sh release scroll` prints how long the frames take while a long
   document scrolls page by page, and how long it takes to move a thousand of its pages.
+- `linux/tools/ui.sh editor [WIDTH HEIGHT SCALE]`, with the app built in release, prints how soon a page is
+  seen in the editor, and how long the frames take while something is dragged, zoomed and scrolled
+  (`PDFAPP_MEASURE_EDITOR`).
 - GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
 
 ### The Flatpak
@@ -347,8 +359,9 @@ CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_p
   and the memory with 0, 1 and 300 files, in `PDFAPP_MEASURE_FIRST_PAGE_FILE` or on the standard error.
   The test `a_thousand_pages_to_measure` leaves the folder in `target/tmp/measure`.
 - `PDFAPP_MEASURE_EDITOR=1` edits the document it is given: how long until its page is on the screen,
-  the frames while something is dragged and while it scrolls, and how soon a larger page is sharp. It
-  writes them in `PDFAPP_MEASURE_EDITOR_FILE` or to the standard error.
+  the frames while something is dragged and while it scrolls, how soon a larger page is sharp, and how
+  long two large pasted images take. It writes them in `PDFAPP_MEASURE_EDITOR_FILE` or to the standard
+  error.
 - `PDFAPP_MEASURE_PAGES=1` puts together the document it is given, scrolls over a thousand pages, and writes
   how long the frames took, in `PDFAPP_MEASURE_PAGES_FILE` or to the standard error. CI does it after every
   release build, on a computer without a graphics card.

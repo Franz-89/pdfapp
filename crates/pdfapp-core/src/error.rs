@@ -105,6 +105,8 @@ error_codes! {
     PageTimedOut => "page-timed-out",
     /// The PDFium library is missing or cannot be loaded.
     RendererUnavailable => "renderer-unavailable",
+    /// An included font that is beside the program is missing, or is not the right file.
+    FontsUnavailable => "fonts-unavailable",
     RenderFailed => "render-failed",
     OutOfMemory => "out-of-memory",
     /// A bug.
@@ -191,6 +193,12 @@ impl PdfError {
     /// What to tell people.
     pub fn message(&self, lang: Lang) -> String {
         texts::error(lang, self)
+    }
+}
+
+impl From<pdfapp_page::FontUnavailable> for PdfError {
+    fn from(error: pdfapp_page::FontUnavailable) -> Self {
+        Self::new(ErrorCode::FontsUnavailable, error.to_string())
     }
 }
 

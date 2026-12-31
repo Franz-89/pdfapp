@@ -50,6 +50,7 @@ pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> 
         let Content::Text(text) = &object.content else {
             continue;
         };
+        text.font_id().check()?;
         let missing = fonts.missing(text.font_id(), &text.text);
         if missing.is_empty() {
             continue;

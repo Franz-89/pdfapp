@@ -2,6 +2,7 @@
 pointer."""
 
 import itertools
+import json
 import subprocess
 import sys
 import tempfile
@@ -112,3 +113,37 @@ class OtherProgram:
         self.process.kill()
         self.process.wait()
         self.said.close()
+
+
+class Keeper:
+    """Another program that takes what is in the clipboard, and from then on is the one that has it."""
+
+    def __enter__(self):
+        program = ROOT / "linux/tests/ui/clipboard_keeper.py"
+        self.process = subprocess.Popen(
+            [sys.executable, program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+        return self
+
+    def _ask(self, order):
+        self.process.stdin.write(f"{order}\n")
+        self.process.stdin.flush()
+        return self.process.stdout.readline().strip()
+
+    def take(self):
+        """Gives the forms of what it took."""
+        return self._ask("take").split()
+
+    def give(self, form, path):
+        """Puts the content of a file in the clipboard, in one form."""
+        assert self._ask(f"give {form} {path}") == "given"
+
+    def text(self):
+        """The text in the clipboard now."""
+        return json.loads(self._ask("text"))
+
+    def __exit__(self, *_):
+        self.process.kill()
+        self.process.wait()
+        self.process.stdin.close()
+        self.process.stdout.close()

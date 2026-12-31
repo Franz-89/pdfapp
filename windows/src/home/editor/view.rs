@@ -10,7 +10,8 @@ use super::{BOARD, id_of};
 use crate::home::{Home, commands};
 use crate::ui::board::from_page;
 use crate::ui::{
-    Align, Board, ButtonKind, Icon, Landmark, Length, Node, Rect, Surface, TextStyle, rect,
+    Align, Board, ButtonKind, Icon, Landmark, Length, Mood, Node, Picture, Rect, Surface,
+    TextStyle, rect,
 };
 
 /// Below these widths of the window something beside the pages goes, and is there on request.
@@ -77,6 +78,7 @@ impl Home {
                 vec![line(true), self.properties_view(editor)],
             ));
         }
+        layers.extend(self.drop_frame());
         layers.extend(self.toast_view());
         middle.push(Node::layers(layers));
         if sides.has_panel {
@@ -95,8 +97,10 @@ impl Home {
     /// The pages, with what was added to them for who does not see it.
     fn board_view(&self, editor: &Editor) -> Node {
         let objects = editor.objects();
-        let current = match editor.selected() {
-            [only] => Some(id_of(*only)),
+        let writing = objects.iter().find(|object| object.is_writing);
+        let current = match (writing, editor.selected()) {
+            (Some(writing), _) => Some(id_of(writing.id)),
+            (None, [only]) => Some(id_of(*only)),
             _ => None,
         };
         let mut on_pages: HashMap<PageKey, Vec<&ObjectView>> = HashMap::new();
@@ -115,29 +119,40 @@ impl Home {
             .filter(|page| page.sheet == SheetState::Failed)
             .map(|page| page.page)
             .collect();
-        let leaves = pages.into_iter().map(|page| {
-            let page = PageKey(page);
-            let place = from_page(editor.view().place(page));
-            let objects = on_pages.remove(&page).unwrap_or_default();
-            let mut things: Vec<(Rect, Node)> = Vec::new();
-            if failed.contains(&page) {
-                things.push(self.failed_page(editor, page, place));
-            }
-            things.extend(objects.into_iter().map(|object| {
-                let on_board = from_page(object.place);
-                let at = rect(
-                    on_board.x - place.x,
-                    on_board.y - place.y,
-                    on_board.width,
-                    on_board.height,
-                );
-                let node = Node::object(id_of(object.id), &object.name, object.is_selected);
-                (at, node)
-            }));
-            let name = self.page_name(page.0, count);
-            let leaf = Node::leaf(format!("editor.page.{}", page.0 + 1), name, things);
-            (place, leaf)
-        });
+        let leaves =
+            pages.into_iter().map(|page| {
+                let page = PageKey(page);
+                let place = from_page(editor.view().place(page));
+                let objects = on_pages.remove(&page).unwrap_or_default();
+                let mut things: Vec<(Rect, Node)> = Vec::new();
+                if failed.contains(&page) {
+                    things.push(self.failed_page(editor, page, place));
+                }
+                things.extend(objects.into_iter().map(|object| {
+                    let on_board = from_page(object.place);
+                    let at = rect(
+                        on_board.x - place.x,
+                        on_board.y - place.y,
+                        on_board.width,
+                        on_board.height,
+                    );
+                    let id = id_of(object.id);
+                    // What it says is read as a text, and not as a name.
+                    let node = if object.is_writing {
+                        Node::writing(id, self.text("app.editor.tool.text"))
+                    } else {
+                        Node::object(id, &object.name, object.is_selected)
+                    };
+                    (at, node)
+                }));
+                let warning = editor.warning().zip(writing);
+                things.extend(warning.filter(|(_, writing)| writing.page == page).map(
+                    |(words, writing)| self.warning_view(words, from_page(writing.place), place),
+                ));
+                let name = self.page_name(page.0, count);
+                let leaf = Node::leaf(format!("editor.page.{}", page.0 + 1), name, things);
+                (place, leaf)
+            });
         let leaves = leaves.collect();
         let name = self.desk.file(editor.file()).map(|file| file.name);
         let name = name.filter(|name| !name.trim().is_empty());
@@ -145,6 +160,30 @@ impl Home {
         Node::board(BOARD, name, Board { current }, leaves)
             .landmark(Landmark::Main)
             .entrance()
+    }
+
+    /// Under the text that is being written, what is wrong with it.
+    fn warning_view(&self, words: &str, writing: Rect, page: Rect) -> (Rect, Node) {
+        let scale = self.room.text_scale;
+        let side = (16.0 * scale).round();
+        let words = Node::text("editor.warning", words, TextStyle::Body).told();
+        let line = Node::line(vec![
+            Node::picture(Picture::Icon(Icon::Warning, Mood::Warning), side, side),
+            words.width(Length::Fill),
+        ]);
+        let width = (300.0 * scale).min(self.editing.place.width - 24.0);
+        let node = line
+            .spacing(8.0)
+            .padding([12.0, 8.0, 12.0, 8.0])
+            .width(Length::Fixed(width))
+            .on(Surface::Toast);
+        let under = rect(
+            writing.x - page.x,
+            writing.bottom() - page.y + 12.0,
+            width,
+            0.0,
+        );
+        (under, node)
     }
 
     pub(super) fn page_name(&self, page: u32, count: u32) -> String {

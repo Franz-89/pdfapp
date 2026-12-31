@@ -1,6 +1,6 @@
 //! How quick the editor of the pages is. With `PDFAPP_MEASURE_EDITOR=1` in the environment the
 //! first document is edited by itself: how long until its page is seen, something is dragged over
-//! it for some seconds, it is made larger until it is sharp, and it scrolls. What was measured is
+//! it for some seconds, it is made larger until it is sharp, it scrolls, and large images are pasted. What was measured is
 //! written in the file in `PDFAPP_MEASURE_EDITOR_FILE`, or on the standard error, and the program
 //! ends.
 
@@ -25,6 +25,8 @@ const SCROLLING: Duration = Duration::from_secs(5);
 /// How many things are on the page while one of them is dragged.
 const THINGS: usize = 20;
 const ZOOMS: usize = 6;
+/// The images that are pasted: of a good camera, and of a very large scan.
+const PASTED: [(u32, u32); 2] = [(6000, 5000), (12000, 9000)];
 /// Whatever is wrong must not keep the computer busy for ever.
 const PATIENCE: Duration = Duration::from_secs(90);
 const NONE: Held = Held {
@@ -63,6 +65,8 @@ enum Stage {
     /// Made larger, for the time with this number; whether it has been drawn larger already.
     Zooming(usize, Instant, bool),
     Scrolling(Instant),
+    /// An image is pasted, the one with this number, when there were so many things.
+    Pasting(usize, Instant, usize),
     Done,
 }
 
@@ -305,10 +309,25 @@ impl Shell {
             }
             Stage::Scrolling(_) => {
                 self.with_board(|measured| measured.end_of("scrolling"));
-                Stage::Done
+                self.paste_large(0)
+            }
+            Stage::Pasting(number, start, before) if self.things() > before => {
+                let time = milliseconds(start.elapsed());
+                let (width, height) = PASTED[number];
+                let size = f64::from(width) * f64::from(height) / 1e6;
+                self.with_board(|measured| {
+                    let words =
+                        format!("an image of {size:.0} million pixels is pasted: {time:.0} ms");
+                    let _ = writeln!(measured.lines, "{words}");
+                });
+                if number + 1 < PASTED.len() {
+                    self.paste_large(number + 1)
+                } else {
+                    Stage::Done
+                }
             }
             // The pictures are on their way.
-            Stage::Opening(..) | Stage::Zooming(..) => {
+            Stage::Opening(..) | Stage::Zooming(..) | Stage::Pasting(..) => {
                 self.redraw();
                 return true;
             }
@@ -323,6 +342,30 @@ impl Shell {
         // The first of those that do not wait for a drawing.
         self.ask_for_a_frame();
         true
+    }
+
+    fn things(&self) -> usize {
+        let app = self.app.borrow();
+        app.editor().map_or(0, |editor| editor.objects().len())
+    }
+
+    /// As the clipboard gives it, in the form that has to be turned into a file.
+    fn paste_large(&self, number: usize) -> Stage {
+        let (width, height) = PASTED[number];
+        let row = (width as usize * 3).div_ceil(4) * 4;
+        let mut bytes = vec![0_u8; 40 + row * height as usize];
+        let known = [(0, 40), (4, width), (8, height), (12, 1 | 24 << 16)];
+        for (at, value) in known {
+            bytes[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
+        }
+        // Not all the same, or it would be read sooner than a photo.
+        for (index, byte) in bytes[40..].iter_mut().enumerate() {
+            *byte = ((index * 7) ^ (index >> 9)) as u8;
+        }
+        let before = self.things();
+        let start = Instant::now();
+        self.read_image(bytes);
+        Stage::Pasting(number, start, before)
     }
 
     fn tell_board(&self, hand: Hand) {

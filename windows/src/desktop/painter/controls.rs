@@ -73,6 +73,19 @@ impl Canvas<'_> {
             }
             Content::Swatch { color, selected } => self.swatch(*color, *selected, place, look),
             Content::Board(_) => self.board(place)?,
+            Content::Pad { marks } => {
+                self.paper(place);
+                match marks {
+                    Some(marks) => self.marks_on_sheet(marks, place)?,
+                    None => {
+                        self.line(name, TextStyle::Body, place, Align::Center, rgb(0x5D5D5D))?
+                    }
+                }
+                // Where one writes.
+                let y = place.y + place.height * 0.78;
+                let base = rect(place.x + 24.0, y, place.width - 48.0, 1.0);
+                self.fill(base.snapped(self.scale), 0.0, rgb(0xC4C4C4));
+            }
             Content::Slider(slider) => self.slider(slider, item.rect, look, is_enabled),
             Content::Button(button) => {
                 self.button(button, element.written(), place, look, is_enabled)?;
@@ -448,6 +461,12 @@ impl Canvas<'_> {
             (false, false) => 12.0,
         };
         self.fill(thumb(inside), inside / 2.0, done);
+    }
+
+    /// White in every theme, as a page.
+    pub(super) fn paper(&mut self, place: Rect) {
+        self.fill(place, RADIUS, rgb(0xFFFFFF));
+        self.outline(place, RADIUS, 1.0, self.palette.strong_edge);
     }
 
     /// A colour, and a ring around the one in use. None at all is a sheet with a line across.

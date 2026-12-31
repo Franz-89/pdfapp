@@ -4,6 +4,7 @@
 //! mouse of them.
 
 use super::View;
+use super::dragging::Drag;
 use crate::ui::app::{Event, Held};
 use crate::ui::board::{Hand, on_board};
 use crate::ui::geometry::{Point, point};
@@ -15,6 +16,10 @@ const SHAKE: f32 = 10.0;
 pub(super) struct Fingers {
     /// By their number, which Windows gives, and where they are now.
     down: Vec<(u32, Point)>,
+    /// Those that came while something else was going on: they do nothing until they go.
+    others: Vec<u32>,
+    /// What is down is a pen: a hand that lies beside it is not a second finger.
+    is_pen: bool,
     /// Where the last one came down.
     last: Point,
     doing: Doing,
@@ -48,10 +53,30 @@ impl View {
         held: Held,
         (is_soon, is_pen): (bool, bool),
     ) -> bool {
-        if self.fingers.down.is_empty() {
-            if self.board_at(at).is_none() {
-                return false;
-            }
+        let is_for_us = self.board_at(at).is_some() || self.pad_at(at).is_some();
+        if self.fingers.down.is_empty() && !is_for_us {
+            return false;
+        }
+        self.with_fingers(|view| view.finger_comes(number, at, held, (is_soon, is_pen)));
+        true
+    }
+
+    fn finger_comes(
+        &mut self,
+        number: u32,
+        at: Point,
+        held: Held,
+        (is_soon, is_pen): (bool, bool),
+    ) {
+        // Two fingers are one thing. A pen and a finger are not, nor a finger and a mouse.
+        let is_first = self.fingers.down.is_empty();
+        let is_another = !is_first && (is_pen || self.fingers.is_pen);
+        if is_another || self.is_of_another() {
+            self.fingers.others.push(number);
+            return;
+        }
+        if is_first {
+            self.fingers.is_pen = is_pen;
             let last = std::mem::replace(&mut self.fingers.last, at);
             let is_near = (at.x - last.x).abs().max((at.y - last.y).abs()) <= 2.0 * SHAKE;
             if is_soon && is_near && !is_pen {
@@ -74,11 +99,19 @@ impl View {
             self.fingers.doing = Doing::Nothing;
         }
         self.fingers.down.push((number, at));
-        true
+    }
+
+    pub fn has_fingers(&self) -> bool {
+        !self.fingers.down.is_empty()
     }
 
     /// False when it is not one of those that came down on the board.
     pub fn finger_moved(&mut self, number: u32, at: Point, held: Held) -> bool {
+        self.fingers.others.contains(&number)
+            || self.with_fingers(|view| view.finger_goes_on(number, at, held))
+    }
+
+    fn finger_goes_on(&mut self, number: u32, at: Point, held: Held) -> bool {
         let before = self.fingers.down.clone();
         let Some(finger) = self.fingers.down.iter_mut().find(|(one, _)| *one == number) else {
             return false;
@@ -110,14 +143,19 @@ impl View {
 
     /// The same.
     pub fn finger_up(&mut self, number: u32, at: Point, held: Held) -> bool {
-        let count = self.fingers.down.len();
-        self.fingers.down.retain(|(one, _)| *one != number);
-        if self.fingers.down.len() == count {
+        let others = self.fingers.others.len();
+        self.fingers.others.retain(|one| *one != number);
+        if self.fingers.others.len() != others {
+            return true;
+        }
+        if !self.fingers.down.iter().any(|(one, _)| *one == number) {
             return false;
         }
         if let Doing::One { .. } = self.fingers.doing {
-            self.pointer_up(at, held);
+            // Before it is forgotten: what it holds is still its own.
+            self.with_fingers(|view| view.pointer_up(at, held));
         }
+        self.fingers.down.retain(|(one, _)| *one != number);
         // The one that is left does not begin anything.
         self.fingers.doing = Doing::Nothing;
         true
@@ -126,12 +164,15 @@ impl View {
     /// It is no longer there, and nobody has said that it went up: it did where it was last.
     pub fn finger_gone(&mut self, number: u32, held: Held) -> bool {
         let last = self.fingers.down.iter().find(|(one, _)| *one == number);
+        let is_other = self.fingers.others.contains(&number);
         let last = last.map(|(_, at)| *at);
+        let last = last.or(is_other.then_some(self.pointer));
         last.is_some_and(|at| self.finger_up(number, at, held))
     }
 
     /// Windows has taken them all, such as when another window comes.
     pub fn fingers_lost(&mut self) {
+        self.fingers.others.clear();
         if !std::mem::take(&mut self.fingers.down).is_empty() {
             self.pointer_cancelled();
         }
@@ -140,6 +181,10 @@ impl View {
 
     /// There is a finger that has not moved: it may open the menu if it stays.
     pub fn is_finger_still(&self) -> bool {
+        // On a sheet to sign on it only stays still.
+        if !matches!(self.drag, Some(Drag::Board)) {
+            return false;
+        }
         matches!(
             self.fingers.doing,
             Doing::One {
