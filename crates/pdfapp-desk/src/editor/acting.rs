@@ -12,7 +12,7 @@ use pdfapp_page::{
 
 use super::drawing::Drawing;
 use super::state::Again;
-use super::work::Work;
+use super::work::{Moment, Work};
 use super::{Editor, KEPT_ON_PAGE, Merge, Modifiers, Tool, centered, fonts, is_text, lines};
 
 /// Where the pointer is, in the window.
@@ -71,6 +71,16 @@ pub(super) struct Early {
     to: Point,
     /// How near to the words it had to start.
     reach: f64,
+}
+
+/// A click where there was nothing that was added, on a page whose pieces were not known yet.
+#[derive(Clone, Copy)]
+pub(super) struct EarlyClick {
+    pub page: PageKey,
+    pub at: Point,
+    pub clicks: u32,
+    /// Nothing comes of it if the person has done something else since.
+    pub since: Moment,
 }
 
 /// How long a highlight waits for the words after it was made.
@@ -165,7 +175,7 @@ pub(super) const UNBORN: ObjectId = ObjectId(u64::MAX);
 
 impl Editor {
     /// In points of the page.
-    fn reach(&self) -> f64 {
+    pub(super) fn reach(&self) -> f64 {
         REACH / self.view.scale()
     }
 
@@ -252,9 +262,19 @@ impl Editor {
         let adds = pointer.held.shift || pointer.held.primary;
         let found = hit(self.state.on(page), page, &[], at, reach, fonts());
         let Some(Hit::Object(id)) = found else {
+            let click = EarlyClick {
+                page,
+                at,
+                clicks: pointer.clicks,
+                since: self.moment(),
+            };
+            if !adds && self.take_piece(click) {
+                return start(page, On::Nothing);
+            }
             if !adds || page != self.state.page {
                 self.deselect();
             }
+            self.wait_for_pieces(click, adds);
             return start(page, On::Nothing);
         };
         if pointer.clicks >= 2 && !adds && self.text_of(Hit::Object(id)).is_some() {
@@ -322,7 +342,17 @@ impl Editor {
                     self.say_selected();
                 }
             }
-            _ => self.deselect(),
+            _ => {
+                let click = EarlyClick {
+                    page,
+                    at: on_page,
+                    clicks: 1,
+                    since: self.moment(),
+                };
+                if !self.take_piece(click) {
+                    self.deselect();
+                }
+            }
         }
     }
 

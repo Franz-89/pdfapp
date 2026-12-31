@@ -5,6 +5,7 @@ mod bench;
 mod changed;
 mod choice;
 mod editor;
+mod editor_existing;
 mod editor_late;
 mod editor_offers;
 mod editor_random;

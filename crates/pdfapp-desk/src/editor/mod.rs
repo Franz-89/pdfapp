@@ -309,8 +309,8 @@
 //!
 //! # Inside
 //!
-//! `view` is where the pages are; `tiles` their pictures; `state` what is on the pages, with cheap copies for
-//! undo; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
+//! `view` is where the pages are; `tiles` their pictures; `sets` with which changes they are drawn; `state` what
+//! is on the pages, with cheap copies for undo; `existing` what was already there and is changed; `acting` the pointer; `commands` and `keys` the rest of what a person does; `writing` the text;
 //! `adding`, `images` and `signature` what comes from outside; `looks` and `painting` make the frame; `work` is what
 //! is asked of the background. Until the pointer is released nothing of `state` changes: what is seen
 //! meanwhile is in the action that is going on, and giving it up is forgetting it.
@@ -360,6 +360,7 @@ mod acting;
 mod adding;
 mod commands;
 mod drawing;
+mod existing;
 mod frame;
 mod images;
 mod keys;
@@ -367,6 +368,7 @@ mod lines;
 mod looks;
 mod offers;
 mod painting;
+mod sets;
 mod signature;
 mod state;
 mod styles;
@@ -383,8 +385,8 @@ use std::sync::Arc;
 
 use pdfapp_core::{Lang, PageLayers, PageSize, PageText, Stamp};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId, PageKey,
-    Placement, Point, Rect, Size,
+    Content, EditList, Fonts, ImageRef, MAX_CHANGES, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId,
+    PageKey, PieceId, Pieces, Placement, Point, Rect, Size,
 };
 
 pub use acting::{Cursor, Pointer};
@@ -416,8 +418,9 @@ pub(crate) use work::{Lost, Work};
 use crate::FileId;
 use crate::history::History;
 use crate::words::text;
-use acting::{Action, Early};
+use acting::{Action, Early, EarlyClick};
 use looks::Looks;
+use sets::Sets;
 use state::State;
 use tiles::Tiles;
 use told::Events;
@@ -513,6 +516,7 @@ enum Merge {
 struct Known {
     layers: Asked<PageLayers>,
     texts: Asked<Arc<PageText>>,
+    pieces: Asked<Arc<Pieces>>,
     /// The form fields and annotations of the whole document, as if of its first page.
     above: Asked<HashMap<u32, Vec<Rect>>>,
 }
@@ -537,6 +541,9 @@ pub struct Editor {
     /// The app has said how large the window is.
     has_screen: bool,
     tiles: Tiles,
+    sets: Sets,
+    /// The set with which each page could not be drawn, when it was told.
+    told_undrawn: HashMap<u32, sets::SetId>,
     known: Known,
     is_planned: bool,
     /// The zoom has just changed, and may change again at once.
@@ -582,7 +589,9 @@ pub struct Editor {
     cutting: Option<Cut>,
     /// The highlights that will follow the words of their page when they come.
     waiting_for_words: Vec<Early>,
-    /// Counts them.
+    /// A click on a page whose pieces were not known yet.
+    waiting_for_pieces: Option<EarlyClick>,
+    /// Counts the early highlights.
     early: u64,
     signature: Option<Clip>,
 
@@ -628,6 +637,8 @@ impl Editor {
             view: View::new(pages),
             has_screen: false,
             tiles: Tiles::default(),
+            sets: Sets::default(),
+            told_undrawn: HashMap::new(),
             known: Known::default(),
             is_planned: false,
             is_settling: false,
@@ -657,6 +668,7 @@ impl Editor {
             pasting: None,
             cutting: None,
             waiting_for_words: Vec::new(),
+            waiting_for_pieces: None,
             early: 0,
             signature: None,
             looks: Looks::default(),
@@ -708,8 +720,8 @@ impl Editor {
 
     /// Nothing has been added to the pages that there are: there is nothing to save.
     pub fn is_empty(&self) -> bool {
-        let is_there = self.state.pages().any(|page| self.is_there(page));
-        !is_there && !self.is_writing_something()
+        let mut pages = self.state.pages().chain(self.state.edited_pages());
+        !pages.any(|page| self.is_there(page)) && !self.is_writing_something()
     }
 
     /// Nothing at all, not even something that undo could bring back.
@@ -820,7 +832,10 @@ impl Editor {
         let there = self.state.all().filter(|object| self.is_there(object.page));
         let objects = there.map(|object| (**object).clone()).collect();
         let (objects, images) = with_only_used(objects, |image| self.image(image).cloned());
-        (EditList::new(objects), images)
+        let edits = self.state.all_edits().map(|edited| edited.change.clone());
+        let changes = edits.filter(|change| self.is_there(change.piece.page));
+        let list = EditList::new(objects).with_changes(changes.collect());
+        (list, images)
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -915,13 +930,18 @@ impl Editor {
         self.is_outdated = false;
         self.is_held = false;
         self.tiles.clear();
+        self.sets.clear();
+        self.told_undrawn.clear();
         self.known.layers.give_up(|_| true);
         self.known.texts.give_up(|_| true);
+        self.known.pieces.give_up(|_| true);
+        self.waiting_for_pieces = None;
         self.waiting_for_words.clear();
         self.known = Known::default();
         self.looks.forget_covered();
         self.leave_lost_page();
         self.tell_lost();
+        self.forget_unfit_edits();
         self.plan_again();
         self.changed();
     }
@@ -1148,6 +1168,8 @@ impl Editor {
 
     /// After the objects have changed.
     fn look_after(&mut self) {
+        // The pages may have to be drawn with other changes.
+        self.plan_again();
         let there: HashSet<ObjectId> = self.state.all().map(|object| object.id).collect();
         self.looks.keep_only(|id| there.contains(&id));
         self.told_covered.retain(|id| there.contains(id));
@@ -1183,13 +1205,38 @@ impl Editor {
     /// Whether these can be added without going over the limits of a list. If not, it says so.
     fn has_room_for(&mut self, new: &[Object]) -> bool {
         let count = self.state.all().count() + new.len();
-        let old = self.state.all().map(|object| object.content.amount());
-        let content: usize = old.chain(new.iter().map(|o| o.content.amount())).sum();
-        let has_room = count <= MAX_OBJECTS && content <= MAX_CONTENT;
+        let content: usize = new.iter().map(|object| object.content.amount()).sum();
+        let content = content + self.amount_without(None);
+        self.is_within_limits(count <= MAX_OBJECTS && content <= MAX_CONTENT)
+    }
+
+    /// The same for a change of what was already there, in the place of the one there may be.
+    fn has_room_for_edit(&mut self, new: &sets::Edited) -> bool {
+        let piece = new.change.piece;
+        let others = self
+            .state
+            .all_edits()
+            .filter(|edited| edited.change.piece != piece);
+        let count = others.count() + 1;
+        let content = new.change.amount() + self.amount_without(Some(piece));
+        self.is_within_limits(count <= MAX_CHANGES && content <= MAX_CONTENT)
+    }
+
+    fn is_within_limits(&mut self, has_room: bool) -> bool {
         if !has_room {
             self.tell(self.text("app.editor.full", &[]));
         }
         has_room
+    }
+
+    /// What all that is added and changed takes of [`MAX_CONTENT`], but for the change of this piece.
+    fn amount_without(&self, piece: Option<PieceId>) -> usize {
+        let objects = self.state.all().map(|object| object.content.amount());
+        let edits = self.state.all_edits();
+        let edits = edits.filter(|edited| Some(edited.change.piece) != piece);
+        objects
+            .chain(edits.map(|edited| edited.change.amount()))
+            .sum()
     }
 
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they
@@ -1235,7 +1282,8 @@ impl Editor {
     }
 
     fn select(&mut self, page: PageKey, ids: Vec<ObjectId>) {
-        if (page, &ids) != (self.state.page, &self.state.selected) {
+        let is_other = (page, &ids) != (self.state.page, &self.state.selected);
+        if is_other || self.state.piece().is_some() {
             self.state.select(page, ids);
             self.let_go_of_touched();
             self.selections += 1;
@@ -1244,9 +1292,23 @@ impl Editor {
         }
     }
 
-    /// Scrolls to an object if it is out of sight.
+    fn select_piece(&mut self, piece: PieceId) {
+        if self.state.piece() != Some(piece) {
+            self.state.select_piece(piece);
+            self.let_go_of_touched();
+            self.selections += 1;
+            self.merge = Merge::Never;
+            self.changed();
+        }
+    }
+
+    /// Scrolls to what is selected if it is out of sight.
     fn reveal_selected(&mut self) {
-        if let Some(bounds) = self.state.bounds_of_chosen() {
+        let of_piece = || {
+            self.selected_spot()
+                .and_then(|spot| Rect::around(spot.quad.0))
+        };
+        if let Some(bounds) = self.state.bounds_of_chosen().or_else(of_piece) {
             self.reveal(self.state.page, bounds);
         }
     }

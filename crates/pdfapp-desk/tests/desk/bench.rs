@@ -16,6 +16,7 @@ use pdfapp_desk::{
     AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
     RunningJob, Service,
 };
+use pdfapp_page::{Change, Piece, Pieces, Rect};
 use tempfile::TempDir;
 
 use crate::photos::FakePhotos;
@@ -52,6 +53,13 @@ pub struct Says {
     pub layers: HashMap<u32, PageLayers>,
     pub texts: HashMap<u32, PageText>,
     pub boxes: Vec<PageBoxes>,
+    /// What was already on each page. See [`color_of`].
+    pub pieces: HashMap<u32, Vec<Piece>>,
+    pub pieces_asked: Vec<u32>,
+    /// The tiles drawn with some changes.
+    pub changed_areas: Vec<(Area, Vec<Change>)>,
+    /// Pages cannot be drawn with changes, for this reason.
+    pub refuses_changes: Option<ErrorCode>,
     /// So many of the next questions about layers, text and boxes are lost, as when the worker
     /// dies.
     pub loses: usize,
@@ -165,6 +173,37 @@ impl FakeService {
     }
 }
 
+/// Where a piece is, the false engine paints this.
+pub fn color_of(piece: &Piece) -> [u8; 4] {
+    [(20 + 20 * piece.id.index % 220) as u8, 0, 0, 255]
+}
+
+/// Paints each piece where the changes leave it.
+fn paint(rgba: &mut [u8], area: Area, pieces: &[Piece], changes: &[Change]) {
+    for change in changes {
+        let piece = pieces.iter().find(|piece| piece.id == change.piece);
+        assert!(change.is_about(piece.expect("a piece of the page")));
+        assert_eq!(change.piece.page.0, area.page);
+    }
+    for piece in pieces {
+        let change = changes.iter().find(|change| change.piece == piece.id);
+        let Some(spot) = piece.spot(change.map(|change| &change.to), None) else {
+            continue;
+        };
+        let place = Rect::around(spot.quad.0).unwrap();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let at = |along: u32, start: u32| (f64::from(start + along) + 0.5) / area.scale;
+                let point = pdfapp_page::Point::new(at(x, area.x), at(y, area.y));
+                if place.contains(point) {
+                    let first = (y * area.width + x) as usize * 4;
+                    rgba[first..first + 4].copy_from_slice(&color_of(piece));
+                }
+            }
+        }
+    }
+}
+
 struct FakeJob(Arc<AtomicBool>);
 
 impl RunningJob for FakeJob {
@@ -215,11 +254,30 @@ impl Service for FakeService {
         })
     }
 
-    /// Each layer has its colour, and no tile is plain.
+    fn pieces(&self, _: &InputFile, page: u32) -> Result<Pieces, PdfError> {
+        self.says().pieces_asked.push(page);
+        self.may_lose()?;
+        Ok(Pieces {
+            pieces: self.says().pieces.get(&page).cloned().unwrap_or_default(),
+            is_complete: true,
+        })
+    }
+
     fn render_area(
+        &self,
+        file: &InputFile,
+        area: Area,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.render_changed(file, area, &[], query)
+    }
+
+    /// Each layer has its colour, and no tile is plain.
+    fn render_changed(
         &self,
         _: &InputFile,
         area: Area,
+        changes: &[Change],
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
         area.check()?;
@@ -252,6 +310,13 @@ impl Service for FakeService {
         if says.dead_pages.contains(&area.page) {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
         }
+        if !changes.is_empty() {
+            assert_ne!(area.layer, Layer::Multiply, "it never changes");
+            if let Some(code) = says.refuses_changes {
+                return Err(PdfError::new(code, ""));
+            }
+            says.changed_areas.push((area, changes.to_vec()));
+        }
         says.areas.push(area);
         let shade = match area.layer {
             Layer::Page => 200,
@@ -260,6 +325,13 @@ impl Service for FakeService {
         };
         let mut rgba = vec![shade; (area.width * area.height * 4) as usize];
         rgba[0] = 1;
+        if let Some(pieces) = says
+            .pieces
+            .get(&area.page)
+            .filter(|_| area.layer == Layer::Page)
+        {
+            paint(&mut rgba, area, pieces, changes);
+        }
         Ok(Some(Bitmap {
             width: area.width,
             height: area.height,
@@ -447,12 +519,16 @@ impl Bench {
         bench
     }
 
-    /// Until there is nothing more to do.
+    /// Until there is nothing more to do. What asks for itself again and again never comes to it, and fails.
     pub fn settle(&mut self) {
+        const MOST: usize = 5_000;
+        let mut done = 0;
         loop {
             let mut has_worked = false;
             while self.background.run_next() {
                 has_worked = true;
+                done += 1;
+                assert!(done < MOST, "it never ends");
             }
             self.background.advance(Duration::from_millis(30));
             let is_woken = self.wakes.swap(0, Ordering::SeqCst) > 0;
@@ -462,6 +538,28 @@ impl Bench {
                 return;
             }
         }
+    }
+
+    /// The next thing only, and what the desk makes of it. False when there was nothing.
+    pub fn step(&mut self) -> bool {
+        let has_worked = self.background.run_next();
+        self.wakes.store(0, Ordering::SeqCst);
+        self.desk.pump();
+        self.events.extend(self.desk.take_events());
+        has_worked
+    }
+
+    /// The same for one of those that wait, whichever, as with threads that are not all as quick. The
+    /// number is any.
+    pub fn step_at(&mut self, number: usize) -> bool {
+        let has_worked = match self.background.waiting() {
+            0 => self.background.run_next(),
+            waiting => self.background.run_at(number % waiting),
+        };
+        self.wakes.store(0, Ordering::SeqCst);
+        self.desk.pump();
+        self.events.extend(self.desk.take_events());
+        has_worked
     }
 
     /// Long enough for all that was lost to be asked for again, or given up.

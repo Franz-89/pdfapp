@@ -637,6 +637,9 @@ impl Editor {
         if self.is_writing() {
             return self.text(Tool::Text.name(), &[]);
         }
+        if self.state.piece().is_some() {
+            return self.name_of_selected();
+        }
         match self.state.only() {
             Some(only) => self.kind(only),
             None if !self.selected().is_empty() => self.name_of_selected(),
@@ -655,7 +658,7 @@ impl Editor {
         if self.is_about_signature() {
             notes.push(self.text("app.editor.signature.note", &[]));
         }
-        if self.selected().is_empty() && !self.is_writing() {
+        if !self.state.has_selection() && !self.is_writing() {
             notes.push(self.text(&format!("{}.hint", self.tool().name()), &[]));
         }
         notes
@@ -676,6 +679,8 @@ impl Editor {
             commands.push(Command::Escape);
         } else if !self.selected().is_empty() {
             commands.extend([Command::Duplicate, Command::Delete]);
+        } else if self.state.piece().is_some() {
+            commands.push(Command::Delete);
         } else if self.can(Command::Insert) {
             commands.push(Command::Insert);
         }

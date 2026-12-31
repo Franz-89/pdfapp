@@ -11,7 +11,9 @@ use pdfapp_page::{
 use super::acting::{Action, UNBORN};
 use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
 use super::looks::Placed;
+use super::sets::SetId;
 use super::tiles::Sheet;
+use super::work::changes;
 use super::writing::Writing;
 use super::{Editor, Tool, fonts};
 
@@ -67,7 +69,21 @@ impl Editor {
         let place = self.view.place(page);
         let sheet = self.sheet(page);
         let part = self.part_in_sight(page, 0.0);
-        let tiles = |layer| self.tiles.show(sheet, layer, part, place).into_iter();
+        let tiles = |layer| {
+            let set = if changes(layer) {
+                self.sets.shown(page.0)
+            } else {
+                SetId::ORIGINAL
+            };
+            let drawn = (sheet, layer, set);
+            // Only a part that has just come into the window may have to be taken from elsewhere.
+            let alike = if changes(layer) && !self.tiles.has_all(drawn, part) {
+                self.sets.alike(page.0, set)
+            } else {
+                Vec::new()
+            };
+            self.tiles.show(drawn, &alike, part, place).into_iter()
+        };
         let mut marks: Vec<Mark> = tiles(Layer::Page).map(Mark::Tile).collect();
         let state = if !marks.is_empty() {
             SheetState::Drawn
@@ -301,17 +317,17 @@ impl Editor {
     fn outline(&self, object: &Object) -> Quad {
         let to_window = self.view.to_window(object.page);
         let out = out_of_box(object) + OUTLINE / self.view.scale();
-        let placement = Placement {
-            size: Size::new(
-                object.placement.size.width + 2.0 * out,
-                object.placement.size.height + 2.0 * out,
-            ),
-            ..object.placement
-        };
+        let placement = grown(&object.placement, out);
         Quad(placement.corners().0.map(|corner| to_window.apply(corner)))
     }
 
     fn add_selection(&self, over: &mut Vec<Over>) {
+        if let Some(spot) = self.selected_spot() {
+            let to_window = self.view.to_window(spot.id.page);
+            let out = OUTLINE / self.view.scale();
+            let around = grown(&spot.placement, out).corners();
+            over.push(Over::Outline(Quad(around.0.map(|p| to_window.apply(p)))));
+        }
         if self.state.selected.is_empty() {
             return;
         }
@@ -343,6 +359,15 @@ impl Editor {
             handle,
             at: to_window.apply(at),
         }));
+    }
+}
+
+/// Larger by so much on every side.
+fn grown(placement: &Placement, by: f64) -> Placement {
+    let Size { width, height } = placement.size;
+    Placement {
+        size: Size::new(width + 2.0 * by, height + 2.0 * by),
+        ..*placement
     }
 }
 
