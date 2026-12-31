@@ -1137,6 +1137,8 @@ fn a_line_is_where_the_hand_has_been() {
     pen.draw(from, to, || move_to(mouse.0 + 5, mouse.1 + 9));
     let line = wait_objects(&app, 1).remove(0).place();
     near("a pen", line, [from.0, from.1, to.0, to.1], 6);
+    // While it is over the screen Windows keeps the pointer where it is, and would press there.
+    drop(pen);
 
     // A circle in one moment: Windows makes few messages of it.
     let (middle, radius) = (on.at(300.0, 260.0), 70.0_f64);
@@ -1153,7 +1155,8 @@ fn a_line_is_where_the_hand_has_been() {
         let (x, y) = at(step);
         crate::input::movement(x, y)
     });
-    let all: Vec<INPUT> = [press(MOUSEEVENTF_LEFTDOWN)]
+    let begin = crate::input::movement(start.0, start.1);
+    let all: Vec<INPUT> = [begin, press(MOUSEEVENTF_LEFTDOWN)]
         .into_iter()
         .chain(turns)
         .chain([press(MOUSEEVENTF_LEFTUP)])

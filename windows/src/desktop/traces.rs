@@ -90,7 +90,7 @@ impl Shell {
             unsafe { GetMouseMovePointsEx(size, &start, &mut history, GMMP_USE_DISPLAY_POINTS) };
         let history: Vec<Last> = history[..usize::try_from(count).unwrap_or(0).min(MOST)]
             .iter()
-            // A pen that is over the screen without touching it is in the same history.
+            // As with the messages: what Windows has made from a finger or a pen is not of this mouse.
             .filter(|point| !has_mark_of_finger(point.dwExtraInfo))
             .map(|point| Last {
                 at: POINT {
