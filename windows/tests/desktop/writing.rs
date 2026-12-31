@@ -73,18 +73,27 @@ fn wait_written(on: &Found, expected: &str) {
 /// The keyboard of the United States that writes accents.
 const WITH_ACCENTS: PCWSTR = w!("00020409");
 
-/// Another keyboard for the app, as when a person chooses it in the task bar.
-fn use_keyboard(app: &App, name: PCWSTR) -> bool {
+/// Asks the app to use another keyboard, as when a person chooses it in the task bar.
+fn ask_for_keyboard(app: &App, name: PCWSTR) -> Option<HKL> {
     unsafe {
-        let Ok(layout) = LoadKeyboardLayoutW(name, KLF_NOTELLSHELL) else {
-            return false;
-        };
-        let asked = PostMessageW(
+        let layout = LoadKeyboardLayoutW(name, KLF_NOTELLSHELL).ok()?;
+        PostMessageW(
             Some(app.window),
             WM_INPUTLANGCHANGEREQUEST,
             WPARAM(0),
             LPARAM(layout.0 as isize),
-        );
+        )
+        .ok()?;
+        Some(layout)
+    }
+}
+
+/// The same, and waits until it is in use.
+fn use_keyboard(app: &App, name: PCWSTR) -> bool {
+    let Some(layout) = ask_for_keyboard(app, name) else {
+        return false;
+    };
+    unsafe {
         let thread = GetWindowThreadProcessId(app.window, None);
         let start = Instant::now();
         while GetKeyboardLayout(thread) != layout && start.elapsed().as_secs() < 2 {
@@ -92,7 +101,7 @@ fn use_keyboard(app: &App, name: PCWSTR) -> bool {
         }
         let now = GetKeyboardLayout(thread);
         println!("the keyboard is {now:?} after {:?}", start.elapsed());
-        asked.is_ok() && app.answers()
+        app.answers()
     }
 }
 
@@ -911,4 +920,55 @@ fn no_accent_is_lost() {
     assert_eq!(right, 200, "{now}");
     assert_eq!(slow, "ééééé");
     app.close_without_saving();
+}
+
+/// The first text of an app that has just started, when Windows gets its input ready.
+#[test]
+#[ignore = "needs a desktop"]
+fn no_accent_is_lost_in_the_first_text() {
+    const APPS: usize = 10;
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let accent = || {
+        let keys = [VK_OEM_7, VK_E].map(|which| [key(which, 0, false), key(which, 0, true)]);
+        send(&keys.concat());
+    };
+    let mut lost = [0; 2];
+    for number in 0..2 * APPS {
+        // Whoever has this keyboard has it before writing. The other way is not of a person: the
+        // keyboard changes when the text is already there, and the accent comes at once.
+        let is_late = number % 2 == 1;
+        let app = editing(&desktop, &file);
+        let field = if is_late {
+            let field = begin(&app);
+            assert!(ask_for_keyboard(&app, WITH_ACCENTS).is_some());
+            assert!(app.answers());
+            field
+        } else {
+            assert!(use_keyboard(&app, WITH_ACCENTS));
+            begin(&app)
+        };
+        accent();
+        let start = Instant::now();
+        let now = loop {
+            let now = written(&field);
+            if !now.is_empty() || start.elapsed().as_secs() >= 5 {
+                break now;
+            }
+            sleep(Duration::from_millis(10));
+        };
+        if now != "é" {
+            lost[usize::from(is_late)] += 1;
+            println!(
+                "app {number}, changed late {is_late}: {now:?}; the app says:\n{}",
+                crate::harness::errors()
+            );
+        }
+        app.close_without_saving();
+    }
+    let [before, late] = lost;
+    println!("lost with the keyboard of before: {before} of {APPS}");
+    println!("lost when it has just been changed: {late} of {APPS}");
+    assert_eq!(before, 0);
 }
