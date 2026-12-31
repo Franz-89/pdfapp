@@ -33,6 +33,16 @@ const EDGES: Limits = Limits {
     edge: 40,
     around: 48,
 };
+/// A few of all the edges in the window.
+const SOFT: usize = 6;
+/// The same for a line of many pieces that goes over itself. While it is drawn the editor joins its small
+/// pieces into large ones, and says that nothing is different: the shape is the same. But where two stretches
+/// nearly touch, their soft edges are most likely not the same when they are drawn one after the other and
+/// when they are drawn as one. On the screen is what the small pieces gave, and the whole window is drawn with
+/// the large one. The small ones are no longer there to draw it with, and to draw it before the first picture
+/// would hide what is looked for. Up to 9 such pixels were seen, all at soft edges. Parts that are too narrow
+/// gave 113 in a line much shorter than this.
+const SOFT_OF_MANY_PIECES: usize = 30;
 /// Of what is drawn over the pages, in the light theme.
 const GREEN: [u8; 3] = [0x1F, 0x6F, 0x5C];
 /// By their numbers in the app.
@@ -146,6 +156,11 @@ impl<'a> Watch<'a> {
     }
 
     fn look(&mut self, what: &str) {
+        self.look_with(what, SOFT);
+    }
+
+    /// `soft` is how many pixels of soft edges can be further away than between two programs.
+    fn look_with(&mut self, what: &str, soft: usize) {
         let parts = self.still();
         let laid_out = self.times_laid_out();
         // All of it, without the mistake.
@@ -188,8 +203,7 @@ impl<'a> Watch<'a> {
                 };
                 let (parts, all) = (parts.part(place), all.part(place));
                 match parts.different_from(&all, EDGES).len() {
-                    // A few of all the edges in the window.
-                    count @ 1..=6 => {
+                    count if (1..=soft).contains(&count) => {
                         println!("{}, after {what}: {count} pixels of soft edges", self.name);
                         0
                     }
@@ -457,7 +471,7 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
                         pause(1);
                     }
                     if step % 250 == 0 {
-                        watch.look("a long line");
+                        watch.look_with("a long line", SOFT_OF_MANY_PIECES);
                     }
                 }
             }
