@@ -617,11 +617,360 @@ fn numbers_out_of_every_page_do_no_harm() {
     assert!(page.letters.iter().all(|one| one.end.is_finite()));
 }
 
+#[test]
+fn a_text_after_an_image_is_not_a_part_of_it() {
+    let image = b"q 9 0 0 9 50 50 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q ".to_vec();
+    let after = b"BT /F1 12 Tf (\xe9t\xe9) Tj 72 700 Td (After) Tj ET".to_vec();
+    let fonts =
+        "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+    let page = agree(&document(
+        RawPdf::new(),
+        fonts,
+        "",
+        &[image, after].concat(),
+    ));
+    assert_eq!(text(&page), "étéAfter");
+    let bytes = &page.streams[0].bytes[page.operation(page.images[0].at).range()];
+    assert!(bytes.ends_with(b"x EI"));
+}
+
+/// Two forms with a font of the same name draw one that has none.
+#[test]
+fn a_form_takes_the_fonts_of_each_place_that_draws_it() {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let inner = raw.add_stream(
+        "/Subtype /Form /BBox [0 0 99 99]",
+        b"BT /F1 10 Tf (iW) Tj ET",
+    );
+    let mut around = |font: &str| {
+        let resources = format!(
+            "/Subtype /Form /BBox [0 0 99 99] /Resources << /XObject << /C {inner} 0 R >> \
+             /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /{font} >> >> >>"
+        );
+        raw.add_stream(&resources, b"/C Do")
+    };
+    let (a, b) = (around("Courier"), around("Helvetica"));
+    let others = format!("/XObject << /A {a} 0 R /B {b} 0 R >>");
+    let page = agree(&document(raw, HELVETICA, &others, b"/A Do /B Do"));
+    let widths: Vec<f64> = page.letters.iter().map(|one| one.width).collect();
+    assert_eq!(widths, [0.6, 0.6, 0.222, 0.944]);
+    assert_eq!(page.streams.len(), 4);
+    assert_eq!(page.times_drawn(page.runs[2].stream), 2);
+}
+
+/// Bytes that are few when they are packed.
+fn packed(byte: &[u8], times: usize) -> Vec<u8> {
+    use std::io::Write;
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    let some = byte.repeat((1 << 20) / byte.len());
+    for _ in 0..times * byte.len() * (1 << 20) / some.len() / byte.len() {
+        packed.write_all(&some).unwrap();
+    }
+    packed.finish().unwrap()
+}
+
+/// The same few bytes, taken out again and again.
+#[test]
+fn what_is_referred_to_many_times_costs_each_time() {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let zeros = raw.add_stream("/Filter /FlateDecode", &packed(b"\0", 60));
+    let mut fonts = String::new();
+    let mut content = String::from("BT ");
+    for number in 0..45 {
+        fonts += &format!(
+            "/C{number} << /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X \
+             /CIDToGIDMap {zeros} 0 R >>] >> "
+        );
+        content += &format!("/C{number} 9 Tf <0001> Tj ");
+    }
+    let page = soon(&document(raw, &fonts, "", content.as_bytes())).unwrap();
+    assert!(page.fonts.iter().filter(|font| font.is_known).count() < 10);
+
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let letter = raw.add_stream("/Filter /FlateDecode", &packed(b"n ", 60));
+    let letters: String = (0..40).map(|n| format!("/a{n} {letter} 0 R ")).collect();
+    let fonts = format!(
+        "/F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /Widths [1] /CharProcs << {letters} >> /Encoding << >> >>"
+    );
+    soon(&document(raw, &fonts, "", b"BT /F3 9 Tf (a) Tj ET")).unwrap();
+
+    let mut raw = RawPdf::new();
+    let filters = "/Filter [/FlateDecode /ASCIIHexDecode]";
+    let blank = raw.add_stream(filters, &packed(b" ", 60));
+    let many = format!("{blank} 0 R ").repeat(100);
+    let tree = raw.reserve();
+    let page = raw.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 9 9] /Contents [{many}] >>"
+    ));
+    raw.set(
+        tree,
+        format!("<< /Type /Pages /Count 1 /Kids [{page} 0 R] >>"),
+    );
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    assert!(soon(&raw.finish(root)).is_err());
+}
+
+/// Each form is within the limit, all of them are not.
+#[test]
+fn the_forms_of_a_page_have_one_limit() {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let blank = packed(b" ", 30);
+    let forms: Vec<usize> = (0..3)
+        .map(|_| raw.add_stream("/Subtype /Form /Filter /FlateDecode", &blank))
+        .collect();
+    let names: String = forms
+        .iter()
+        .map(|form| format!("/X{form} {form} 0 R "))
+        .collect();
+    let draw: String = forms.iter().map(|form| format!("/X{form} Do ")).collect();
+    let others = format!("/XObject << {names} >>");
+    let page = soon(&document(raw, "", &others, draw.as_bytes())).unwrap();
+    assert!(!page.is_complete);
+    assert_eq!(page.streams.len(), 3);
+}
+
+/// Where each byte can become thousands, without a limit in qpdf.
+#[test]
+fn a_long_lzw_content_is_refused() {
+    let read = |length: usize| {
+        let mut raw = RawPdf::new();
+        // Clear the table, the end, and what is after it.
+        let bytes = [vec![0x80, 0x40, 0x40], vec![0; length]].concat();
+        let content = raw.add_stream("/Filter /LZWDecode", &bytes);
+        let page = raw.add(format!(
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 9 9] /Contents {content} 0 R >>"
+        ));
+        raw.add(format!("<< /Type /Pages /Count 1 /Kids [{page} 0 R] >>"));
+        let root = raw.add("<< /Type /Catalog /Pages 3 0 R >>");
+        soon(&raw.finish(root)).is_ok()
+    };
+    assert!(read(1000));
+    assert!(!read(600 << 10));
+}
+
+#[test]
+fn numbers_past_all_letters_do_no_harm() {
+    let huge = "99999999999999999999.0";
+    let mut raw = RawPdf::new();
+    let two = "1 begincodespacerange <0000> <ffff> endcodespacerange";
+    let inner = format!("/W [0 {huge} 700]");
+    let fonts = composite(&mut raw, "/Identity-H", &inner, two);
+    let fonts = format!(
+        "{fonts} /F1 << /Type /Font /Subtype /Type1 /BaseFont /X /FirstChar -{huge} \
+         /Widths [500] /Encoding << /Differences [{huge} /A /B] >> >>"
+    );
+    let page = read(&document(
+        raw,
+        &fonts,
+        "",
+        b"BT /F2 9 Tf <0005> Tj /F1 9 Tf (a) Tj ET",
+    ));
+    assert_eq!(page.letters[0].width, 0.7);
+    assert_eq!(page.letters.len(), 2);
+}
+
+#[test]
+fn an_operator_with_the_wrong_kind_of_text_shows_nothing() {
+    let content = b"BT /F1 9 Tf 9 9 Td (one) TJ [(two)] Tj [(three)] TJ ET";
+    let page = agree(&document(RawPdf::new(), HELVETICA, "", content));
+    assert_eq!(text(&page), "three");
+}
+
+#[test]
+fn a_map_that_starts_from_an_unknown_one_still_says_something() {
+    let mut raw = RawPdf::new();
+    let map = raw.add_stream(
+        "",
+        b"/Adobe-Identity-UCS usecmap 1 begincodespacerange <00> <ff> endcodespacerange \
+          2 beginbfchar <41> <0058> <42> <0059> endbfchar",
+    );
+    let font =
+        format!("/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {map} 0 R >>");
+    assert_eq!(
+        text(&read(&document(raw, &font, "", b"BT /F1 9 Tf (AB) Tj ET"))),
+        "XY"
+    );
+}
+
+/// A font of the file, whatever its name says, with codes of one byte.
+fn embedded(name: &str, flags: u32, others: &str) -> PageContent {
+    let mut raw = RawPdf::new();
+    let mono = pdfapp_page::FontId {
+        family: pdfapp_page::Family::Mono,
+        ..Default::default()
+    };
+    let file = raw.add_stream("", mono.file());
+    let font = format!(
+        "/F1 << /Type /Font /Subtype /TrueType /BaseFont /{name} {others} /FontDescriptor << \
+         /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontFile2 {file} 0 R >> >>"
+    );
+    read(&document(raw, &font, "", b"BT /F1 9 Tf (W) Tj ET"))
+}
+
+#[test]
+fn a_font_of_the_file_has_its_own_widths() {
+    let page = embedded("ABCDEF+Arial", 32, "/Encoding /WinAnsiEncoding");
+    assert!((page.letters[0].width - 0.6).abs() < 0.001);
+}
+
+/// Without an encoding, only one whose letters are signs has codes of its own.
+#[test]
+fn the_flags_say_whether_the_codes_are_those_of_every_font() {
+    let characters = |flags| {
+        embedded("X", flags, "/Widths [600] /FirstChar 87").letters[0]
+            .characters
+            .clone()
+    };
+    assert_eq!(characters(32).as_deref(), Some("W"));
+    // Neither its encoding nor the one of the program has a sign for symbols: it is the character
+    // that the program gives to the glyph.
+    assert_eq!(characters(4).as_deref(), Some("W"));
+    let signs = embedded(
+        "X",
+        8,
+        "/Widths [600] /FirstChar 87 /Encoding << /Differences [88 /a] >>",
+    );
+    assert_eq!(signs.letters[0].characters.as_deref(), Some("W"));
+    let signs = embedded(
+        "X",
+        4,
+        "/Widths [600] /FirstChar 87 /Encoding << /Differences [88 /a] >>",
+    );
+    assert_eq!(signs.letters[0].characters, None);
+}
+
+#[test]
+fn letters_drawn_in_their_own_units_are_as_tall_as_their_box() {
+    let size = |font: &str| {
+        let fonts = format!(
+            "/F3 << /Type /Font /Subtype /Type3 /FirstChar 97 /LastChar 98 /Widths [50 50] \
+             /CharProcs << >> /Encoding << /Differences [97 /a /b] >> {font} >>"
+        );
+        let content = b"BT /F3 1 Tf .1 0 0 .1 72 700 Tm (ab) Tj ET";
+        let page = read(&document(RawPdf::new(), &fonts, "", content));
+        (page.shows[0].size() * 1000.0).round() / 1000.0
+    };
+    assert_eq!(
+        size("/FontMatrix [1 0 0 1 0 0] /FontBBox [0 -20 60 80]"),
+        10.0
+    );
+    assert_eq!(size("/FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 0 0]"), 7.5);
+    assert_eq!(
+        size("/FontMatrix [.001 0 0 .001 0 0] /FontBBox [0 -20 60 80]"),
+        0.1
+    );
+}
+
+#[test]
+fn marks_know_the_one_that_speaks_for_them() {
+    let page = plain(
+        "BT /F1 9 Tf /A BMC /B <</ActualText (b)>> BDC /C BMC (x) Tj EMC EMC /D BMC (y) Tj ET",
+    );
+    let said: Vec<Option<u32>> = page.marks.iter().map(|mark| mark.said_by).collect();
+    assert_eq!(said, [None, Some(1), Some(1), None]);
+}
+
+#[test]
+fn a_form_on_a_hidden_layer_stays_hidden() {
+    let mut raw = RawPdf::new();
+    let layer = raw.add("<< /Type /OCG /Name (Hidden) >>");
+    let form = raw.add_stream(
+        "/Subtype /Form /BBox [0 0 99 99]",
+        b"/A BMC EMC BT /F1 9 Tf (a) Tj ET",
+    );
+    let others = format!(
+        "/XObject << /X {form} 0 R >> /Properties << /L {layer} 0 R /N << /Type /OCMD \
+         /OCGs [{layer} 0 R] /P /AnyOff >> >>"
+    );
+    let content = b"/OC /L BDC /X Do EMC /OC /N BDC BT /F1 9 Tf (b) Tj ET EMC";
+    let page = read(&document(raw, HELVETICA, &others, content));
+    let hidden: Vec<bool> = page.shows.iter().map(|show| show.is_hidden).collect();
+    // The second is shown when a layer is off, and it is.
+    assert_eq!(hidden, [true, false]);
+}
+
+#[test]
+fn stretching_does_not_change_vertical_text() {
+    let mut raw = RawPdf::new();
+    let fonts = composite(&mut raw, "/Identity-V", "", "");
+    let content = b"BT /F2 10 Tf 50 Tz 1 Tc 100 500 Td [<0001> 100 <0002>] TJ <0003> Tj ET";
+    let page = read(&document(raw, &fonts, "", content));
+    let y: Vec<f64> = page.letters.iter().map(|one| one.start.y).collect();
+    assert_eq!(y, [500.0, 490.0, 481.0]);
+}
+
+/// The map from letters to glyphs has two bytes for each, the larger first.
+#[test]
+fn a_letter_without_a_map_of_characters_is_what_its_glyph_is() {
+    let sans = pdfapp_page::FontId::default();
+    let fonts = pdfapp_page::Fonts::new();
+    let layout = fonts.layout(&pdfapp_page::TextBox::new("ж"), 100.0);
+    let glyph = layout.lines[0].glyphs[0].glyph;
+    assert_ne!(
+        glyph.to_be_bytes()[0],
+        0,
+        "a glyph with a small number proves nothing"
+    );
+    let mut raw = RawPdf::new();
+    let file = raw.add_stream("", sans.file());
+    let map = raw.add_stream("", &[&[0, 0, 0, 0][..], &glyph.to_be_bytes()].concat());
+    let inner = format!(
+        "/CIDToGIDMap {map} 0 R /FontDescriptor << /Type /FontDescriptor /FontName /X /Flags 4 \
+         /FontFile2 {file} 0 R >>"
+    );
+    let fonts = composite(&mut raw, "/Identity-H", &inner, "");
+    let page = read(&document(raw, &fonts, "", b"BT /F2 9 Tf <00020003> Tj ET"));
+    let said: Vec<Option<&str>> = page
+        .letters
+        .iter()
+        .map(|one| one.characters.as_deref())
+        .collect();
+    assert_eq!(said, [Some("ж"), None]);
+}
+
+/// The operators are found by one reader and their values by another: where a text ends for one, it
+/// must end for the other.
+#[test]
+fn both_readers_agree_on_where_values_end() {
+    let mut dice = Dice(0xbeef);
+    const SOME: [&[u8]; 16] = [
+        b"(", b")", b"\\", b"<", b">", b"<<", b">>", b"[", b"]", b"/a", b"%", b"\n", b" ", b"41",
+        b"\\(", b"\xe9",
+    ];
+    for _ in 0..5000 {
+        let mut content = Vec::new();
+        for _ in 0..dice.next(14) {
+            content.extend_from_slice(SOME[dice.next(SOME.len())]);
+        }
+        content.extend_from_slice(b" x)]>> \n");
+        let stream = Stream::new(None, vec![(None, content.clone())]);
+        for &one in &stream.operations {
+            // The operator itself, read as a value: not a part of a text, nor inside an array.
+            let bytes = &content[one.range()];
+            let read = Operands::read(bytes);
+            let last = read.get(0);
+            let operator = stream.operator(one);
+            assert_eq!(
+                last,
+                Some(&Operand::Other(operator)),
+                "{}",
+                bytes.escape_ascii()
+            );
+        }
+    }
+}
+
 /// Numbers that look random and are always the same.
-struct Dice(u64);
+pub struct Dice(pub u64);
 
 impl Dice {
-    fn next(&mut self, sides: usize) -> usize {
+    pub fn next(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

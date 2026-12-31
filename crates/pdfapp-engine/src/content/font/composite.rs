@@ -7,16 +7,19 @@ use hayro_cmap::{CMap, WritingMode};
 use qpdf::{QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
 use super::program::Program;
-use super::{Code, Glyph, Vertical, characters_map, first_code, known_map, mapped, readable};
+use super::{
+    Code, Glyph, MOST_MAP, Vertical, characters_map, first_code, known_map, mapped, readable,
+};
 use crate::assemble::object::name;
-use crate::content::bytes;
+use crate::content::bytes::{Budget, MOST, decoded};
 use crate::document::{array, dict, number};
 
 /// The letters of a font are at most these.
 const LETTERS: usize = 1 << 16;
 
-/// A list of widths can say again and again all the letters.
-const MOST_WIDTHS: usize = 1 << 20;
+/// What reading a width costs, beside bytes that are only copied: a list can say again and again those
+/// of all the letters.
+const WIDTH: usize = 64;
 
 /// Real maps have a few kinds of codes.
 const MOST_KINDS: usize = 256;
@@ -37,6 +40,8 @@ pub struct Composite {
     /// The characters of the glyphs, from the program. Read only for a letter without them.
     of_glyphs: OnceCell<BTreeMap<u32, char>>,
     known: RefCell<HashMap<Code, Glyph>>,
+    /// For what is read later.
+    budget: Budget,
 }
 
 enum Codes {
@@ -47,7 +52,7 @@ enum Codes {
 
 impl Composite {
     /// `inner` is the one that `font` is made of.
-    pub fn read(font: &QPdfDictionary, inner: &QPdfDictionary) -> Composite {
+    pub fn read(font: &QPdfDictionary, inner: &QPdfDictionary, budget: &Budget) -> Composite {
         let encoding = font.get("/Encoding");
         let encoding_name = encoding.as_ref().and_then(name);
         let mut is_vertical = encoding_name
@@ -62,7 +67,7 @@ impl Composite {
                     && encoding.get_type() == QPdfObjectType::Stream
                 {
                     let entries = QPdfStream::from(encoding.clone()).get_dictionary();
-                    let map = bytes::decoded(encoding);
+                    let map = decoded(encoding, MOST_MAP, budget);
                     let map = map.and_then(|map| CMap::parse(&map, known_map));
                     let mode = map.as_ref().and_then(|map| map.metadata().writing_mode);
                     is_vertical = match entries.get("/WMode").and_then(number) {
@@ -85,12 +90,18 @@ impl Composite {
             is_vertical,
             is_known: codes.is_some(),
             codes: codes.unwrap_or(Codes::Plain),
-            characters: characters_map(font),
-            widths: widths.map_or(Vec::new(), |list| read_widths(&list, usual_width)),
+            characters: characters_map(font, budget),
+            widths: widths.map_or(Vec::new(), |list| read_widths(&list, usual_width, budget)),
             usual_width,
-            verticals: verticals.map_or(HashMap::new(), |list| read_verticals(&list)),
+            verticals: verticals.map_or(HashMap::new(), |list| read_verticals(&list, budget)),
             usual_vertical: usual_vertical.unwrap_or((880.0, -1000.0)),
-            glyph_map: inner.get("/CIDToGIDMap").and_then(bytes::decoded),
+            glyph_map: inner.get("/CIDToGIDMap").and_then(|map| {
+                let mut map = decoded(map, MOST, budget)?;
+                map.truncate(LETTERS * 2);
+                map.shrink_to_fit();
+                Some(map)
+            }),
+            budget: budget.clone(),
             of_glyphs: OnceCell::new(),
             known: RefCell::default(),
         }
@@ -129,10 +140,7 @@ impl Composite {
         if let Some(known) = self.known.borrow().get(&code) {
             return known.clone();
         }
-        let letter = match &self.codes {
-            Codes::Plain => code.value,
-            Codes::Map(map) => map.lookup_cid_code(code.value, code.length).unwrap_or(0),
-        };
+        let (letter, _) = self.letter(code);
         let width = self.widths.get(letter as usize);
         let width = f64::from(*width.unwrap_or(&self.usual_width)) / 1000.0;
         let map = self.characters.as_ref();
@@ -152,6 +160,7 @@ impl Composite {
         });
         let glyph = Glyph {
             width,
+            has_width: true,
             characters,
             vertical,
         };
@@ -159,31 +168,74 @@ impl Composite {
         glyph
     }
 
+    /// The number of the letter of a code, and the glyph that the font gives it, if it says it.
+    pub fn letter(&self, code: Code) -> (u32, Option<u32>) {
+        let letter = match &self.codes {
+            Codes::Plain => code.value,
+            Codes::Map(map) => map.lookup_cid_code(code.value, code.length).unwrap_or(0),
+        };
+        (
+            letter,
+            self.glyph_map.as_ref().map(|map| mapped_glyph(map, letter)),
+        )
+    }
+
+    /// The codes of two bytes of which the font says the characters.
+    pub fn said(&self) -> impl Iterator<Item = Code> {
+        let map = self.characters.as_ref().filter(|_| self.is_known);
+        (0..map.map_or(0, |_| 1 << 16)).filter_map(move |value| {
+            let code = Code { value, length: 2 };
+            mapped(map?, value)?;
+            let is_one = match &self.codes {
+                Codes::Plain => true,
+                Codes::Map(_) => self.code(&(value as u16).to_be_bytes()) == code,
+            };
+            is_one.then_some(code)
+        })
+    }
+
     fn character_of_glyph(&self, letter: u32) -> Option<char> {
         let glyph = match &self.glyph_map {
-            Some(map) => {
-                let bytes = map.get(letter as usize * 2..letter as usize * 2 + 2)?;
-                u32::from(u16::from_be_bytes([bytes[0], bytes[1]]))
-            }
+            Some(map) => mapped_glyph(map, letter),
             None => letter,
         };
         let of_glyphs = self.of_glyphs.get_or_init(|| {
-            let program = self.descriptor.as_ref().and_then(Program::of);
+            let program = self
+                .descriptor
+                .as_ref()
+                .and_then(|one| Program::of(one, &self.budget));
             program.map_or(BTreeMap::new(), |program| program.characters())
         });
         (glyph != 0).then(|| of_glyphs.get(&glyph).copied())?
     }
 }
 
+/// 0 when the map does not go so far.
+fn mapped_glyph(map: &[u8], letter: u32) -> u32 {
+    let at = letter as usize * 2;
+    let glyph = map.get(at..at + 2);
+    glyph.map_or(0, |bytes| {
+        u32::from(u16::from_be_bytes([bytes[0], bytes[1]]))
+    })
+}
+
 /// Goes over a list of measures: `first [a b c]`, or `first last a`, with `N` numbers for each
 /// letter.
-fn read_list<const N: usize>(list: &QPdfArray, mut set: impl FnMut(usize, [f64; N])) {
+fn read_list<const N: usize>(
+    list: &QPdfArray,
+    budget: &Budget,
+    mut set: impl FnMut(usize, [f64; N]),
+) {
     let at = |index| list.get(index).and_then(number);
     let mut index = 0;
-    let mut left = MOST_WIDTHS;
+
     while let Some(first) = at(index) {
         let first = first.max(0.0) as usize;
         if let Some(own) = list.get(index + 1).and_then(array) {
+            // Many fonts can have the same one.
+            if !budget.spend(own.len() * WIDTH) {
+                return;
+            }
             let own: Vec<f64> = own.iter().map(|w| number(w).unwrap_or(0.0)).collect();
             for (letter, values) in (first..LETTERS).zip(own.as_chunks::<N>().0) {
                 set(letter, *values);
@@ -199,20 +251,20 @@ fn read_list<const N: usize>(list: &QPdfArray, mut set: impl FnMut(usize, [f64; 
             };
             *value = said;
         }
-        for letter in first..(last.max(0.0) as usize + 1).min(LETTERS) {
-            if left == 0 {
-                return;
-            }
-            left -= 1;
+        let letters = first..(last.max(0.0) as usize).saturating_add(1).min(LETTERS);
+        if !budget.spend((letters.len() + 1) * WIDTH) {
+            return;
+        }
+        for letter in letters {
             set(letter, values);
         }
         index += 2 + N;
     }
 }
 
-fn read_widths(list: &QPdfArray, usual: f32) -> Vec<f32> {
+fn read_widths(list: &QPdfArray, usual: f32, budget: &Budget) -> Vec<f32> {
     let mut widths = Vec::new();
-    read_list(list, |letter, [width]| {
+    read_list(list, budget, |letter, [width]| {
         if widths.len() <= letter {
             widths.resize(letter + 1, usual);
         }
@@ -221,9 +273,9 @@ fn read_widths(list: &QPdfArray, usual: f32) -> Vec<f32> {
     widths
 }
 
-fn read_verticals(list: &QPdfArray) -> HashMap<u32, Vertical> {
+fn read_verticals(list: &QPdfArray, budget: &Budget) -> HashMap<u32, Vertical> {
     let mut verticals = HashMap::new();
-    read_list(list, |letter, values| {
+    read_list(list, budget, |letter, values| {
         let [advance, x, y] = values.map(|value| value / 1000.0);
         let start = (x, y);
         verticals.insert(letter as u32, Vertical { advance, start });

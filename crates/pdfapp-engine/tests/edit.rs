@@ -310,6 +310,9 @@ fn by_poppler(file: &std::path::Path) -> Option<Seen> {
 
 /// What a page has under its label, and may leave in disorder.
 const CONTENTS: &[&[u8]] = &[
+    // A text that is not plain, right after an image: all that follows is still read.
+    b"2 0 0 2 30 30 cm q BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q BT /F1 9 Tf (\xe9) Tj ET \
+      .5 0 0 .5 0 0 cm q q 0 0 20 20 re W n",
     b"0.5 0 0 0.5 60 60 cm 1 0 0 rg 0.2 g 0 0 50 50 re f",
     b"q q 2 0 0 2 0 0 cm 1 0 0 RG 0 0 30 30 re S",
     b"0 0 30 30 re W n 0 1 0 rg 0 0 90 90 re f",
