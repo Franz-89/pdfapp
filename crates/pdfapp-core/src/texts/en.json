@@ -394,7 +394,7 @@
   "app.editor.can.turn": "turn it",
   "app.editor.can.replace": "replace it",
   "app.editor.can.delete": "delete it",
-  "app.editor.foreseen.cut": "A part of it will not be seen: the document cuts it there.",
+  "app.editor.foreseen.cut": "A part of it will not be seen there.",
   "app.editor.foreseen.over-neighbor": "It goes over something near it.",
   "app.editor.foreseen.off-page": "It goes out of the page.",
   "app.editor.foreseen.on-top": "In the saved file it will be over everything else on the page.",

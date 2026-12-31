@@ -28,7 +28,7 @@ const MOST_VALUES: usize = 2_000_000;
 const DEEPEST: usize = 64;
 
 /// The texts of a tag that describe what it is about.
-pub const WORDS: [&str; 3] = ["/Alt", "/ActualText", "/E"];
+pub const WORDS: [&str; 4] = ["/Alt", "/ActualText", "/E", "/T"];
 
 /// The names in a content. `None` when it cannot be read.
 type Said = Option<HashSet<String>>;

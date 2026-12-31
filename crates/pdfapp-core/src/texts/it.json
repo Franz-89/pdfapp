@@ -394,7 +394,7 @@
   "app.editor.can.turn": "ruotarla",
   "app.editor.can.replace": "sostituirla",
   "app.editor.can.delete": "eliminarla",
-  "app.editor.foreseen.cut": "Una parte non sarà visibile: il documento la taglia in quel punto.",
+  "app.editor.foreseen.cut": "Una parte non sarà visibile in quel punto.",
   "app.editor.foreseen.over-neighbor": "Si sovrappone a qualcosa che si trova vicino.",
   "app.editor.foreseen.off-page": "Esce dalla pagina.",
   "app.editor.foreseen.on-top": "Nel file salvato sarà sopra tutto il resto della pagina.",
