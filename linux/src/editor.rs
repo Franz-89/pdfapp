@@ -480,6 +480,9 @@ impl EditorView {
             Event::Tell(words) => self.show_message(&words),
             Event::ChooseImages => self.choose_images(),
             Event::MakeSignature => self.ask_to_sign(),
+            Event::Answer(answer) => {
+                self.answer(answer, None);
+            }
         }
     }
 

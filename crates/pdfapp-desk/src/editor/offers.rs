@@ -421,6 +421,7 @@ impl Editor {
             let turns = [Command::Turn(-90.0), Command::Turn(90.0)];
             self.entries(&[
                 &self.offered(&[Command::ReplaceImage]),
+                clipboard,
                 &self.offered(&[Command::Delete]),
                 &self.offered(&turns),
             ])

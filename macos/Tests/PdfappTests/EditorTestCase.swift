@@ -353,6 +353,6 @@ class EditorTestCase: DeskTestCase {
 }
 
 extension [EditorObject] {
-    /// Without what was already in the document, whose numbers are in the upper half.
-    var added: [EditorObject] { filter { $0.id >> 63 == 0 } }
+    /// Without what was already in the document.
+    var added: [EditorObject] { filter { ![.line, .picture, .pagePicture].contains($0.kind) } }
 }

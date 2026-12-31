@@ -190,6 +190,13 @@ impl Clip {
         texts.collect::<Vec<_>>().join("\n")
     }
 
+    /// When it is only an image: for a program that takes only a picture, with what is transparent in it.
+    pub fn picture(&self) -> Option<&Arc<Picture>> {
+        let [only] = self.objects() else { return None };
+        let ImageRef(place) = only.content.image()?;
+        self.images().get(place as usize).map(|image| &image.shown)
+    }
+
     /// Reads the files of the images: not on the thread of the interface when there are some.
     pub fn to_bytes(&self) -> std::io::Result<Vec<u8>> {
         let list = EditList::new(self.0.objects.clone());

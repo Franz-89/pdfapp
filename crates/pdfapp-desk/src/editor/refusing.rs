@@ -137,7 +137,7 @@ impl Editor {
         };
         let action = match command {
             Command::EditText => Action::Retype,
-            Command::Delete => Action::Delete,
+            Command::Delete | Command::Cut => Action::Delete,
             Command::Nudge(..) => Action::Move,
             Command::Grow(..) if piece.line().is_some() => Action::Restyle,
             Command::Grow(..) => Action::Resize,

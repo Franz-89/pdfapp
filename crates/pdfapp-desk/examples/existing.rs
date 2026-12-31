@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::{Area, Bitmap, InputFile, Lang, Layer, Query, ToolId};
 use pdfapp_desk::editor::{
-    Change, Command, Editor, Event, Mark, Pointer, Screen, SheetState, Tile,
+    Answer, Change, Clip, Command, Editor, Event, Mark, Pointer, Screen, SheetState, Tile,
 };
 use pdfapp_desk::{EngineService, Service, Stage};
 use pdfapp_page::{Action, Color, ObjectId, PageKey, Piece, Point, Rect};
@@ -225,6 +225,31 @@ impl Session {
         self.settle("written");
     }
 
+    /// As an app does: when the picture is not there yet it is told to do it again.
+    fn copy(&mut self, piece: &Piece) {
+        self.click(center(piece));
+        self.app.wait_for_quiet();
+        self.app.told.clear();
+        let start = Instant::now();
+        self.app.edit(|editor| editor.run(Command::Copy));
+        let mut clip = self.app.edit(Editor::copy);
+        while clip.is_none() && start.elapsed() < Duration::from_secs(20) {
+            self.app.wait_a_moment();
+            if self.app.told.contains(&Event::Answer(Answer::Copy)) {
+                clip = self.app.edit(Editor::copy);
+            }
+        }
+        let time = start.elapsed().as_secs_f64() * 1000.0;
+        let picture = clip.as_ref().and_then(Clip::picture);
+        self.done
+            .push(match picture.map(|picture| &picture.bitmap) {
+                Some(Bitmap { width, height, .. }) => {
+                    format!("copied {width} x {height} {time:.0} ms")
+                }
+                None => "not copied".to_owned(),
+            });
+    }
+
     fn drag(&mut self, piece: &Piece, by: Point, what: &str) {
         let start = center(piece);
         let pointer = self.pointer(start);
@@ -399,6 +424,7 @@ pub fn play(worker: &Path, file: &Path, page: u32, folder: &Path, more: usize) -
         }
     }
     if let Some(image) = images.iter().find(|one| may(one, Action::Move)) {
+        play.copy(image);
         play.drag(image, Point::new(16.0, -11.0), "image moved");
         play.run(Command::Grow(-10.0, 0.0), "image smaller");
         play.run(Command::Turn(90.0), "image turned");
