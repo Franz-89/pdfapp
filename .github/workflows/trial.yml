@@ -1,0 +1,116 @@
+# Never to be merged: it looks for a crash of the Linux app when it is told to end, seen only on x64.
+name: Trial
+
+on:
+  push:
+    branches: [initial-development-p3-trial-end-signal]
+
+concurrency:
+  group: trial
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fall:
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:45
+      # Only to choose where the cores go.
+      options: --privileged
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: before-66
+            app: fc243a5c7f9eb2e083608be49d689aeea1e4b9e1
+          - case: with-66
+            app: d6434ebb658502e935a9a888ef6b18e0b609b087
+          - case: with-66-worker-of-before
+            app: d6434ebb658502e935a9a888ef6b18e0b609b087
+            worker: fc243a5c7f9eb2e083608be49d689aeea1e4b9e1
+          - case: sharp-pages
+            app: 52b80542e73aa81bfea9610f4cea889217326d15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: trial-branch
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.app }}
+          path: code
+      - uses: actions/checkout@v7
+        if: ${{ matrix.worker }}
+        with:
+          ref: ${{ matrix.worker }}
+          path: other
+
+      - name: System packages
+        run: |
+          dnf install -y --setopt=install_weak_deps=False --setopt=fastestmirror=True \
+            --setopt=max_parallel_downloads=10 --setopt=minrate=200k --setopt=timeout=20 --setopt=retries=10 \
+            gdb $(grep -v '^#' code/linux/tools/packages.txt)
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rust-src-dir: code
+          cache: false
+
+      - name: Build
+        run: code/linux/tools/check.sh build
+
+      - name: The worker of before
+        if: ${{ matrix.worker }}
+        run: |
+          cd other
+          cargo xtask fetch-pdfium
+          cargo build --locked -p pdfapp-worker
+          install -m 755 target/debug/pdfapp-worker ../code/linux/target/debug/pdfapp-worker
+
+      - name: The case alone
+        run: |
+          echo core > /proc/sys/kernel/core_pattern
+          ulimit -c unlimited
+          cp trial-branch/trial/fall.py code/linux/tools/fall.py
+          sed -i 's/ | editor)$/ | editor | fall)/' code/linux/tools/ui.sh
+          export PDFAPP_ROOT=$PWD/code MOST_FALLS=6
+          mkdir -p falls
+          code/linux/tools/ui.sh fall "$PWD/falls/four" 60 TERM,TERM,HUP,INT > falls/told-all.txt 2>&1 || true
+          grep -E '^(FALL|FIRST|DONE)|Error' falls/told-all.txt || tail -30 falls/told-all.txt
+
+      - name: The whole file of tests, as in CI
+        run: |
+          ulimit -c unlimited
+          mkdir -p falls/file && cd falls/file
+          for n in 1 2 3; do
+            ../../code/linux/tools/ui.sh test_desktop.py > log-$n.txt 2>&1 || true
+            grep -E '^(FAIL|ERROR|AssertionError|Ran|OK|FAILED)' log-$n.txt || true
+            for core in $(ls | grep '^core' | grep -v try); do mv "$core" "$core-try$n"; done
+          done
+
+      - name: Where it fell
+        env:
+          DEBUGINFOD_URLS: https://debuginfod.fedoraproject.org/
+        run: |
+          app=code/linux/target/debug/pdfapp
+          for core in $(find falls -name 'core*' | sort | head -4); do
+            echo "=================== $core"
+            timeout 900 gdb -q -batch -ex 'set debuginfod enabled on' -ex 'set print frame-arguments scalars' \
+              -ex 'info threads' -ex 'bt 60' -ex 'thread apply all bt 30' "$app" "$core" > "$core.txt" 2>&1 || true
+            grep -v -E '^(Downloading|\[New|warning: (Can|could))' "$core.txt" | cut -c1-260 | head -260
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: falls-${{ matrix.case }}
+          path: |
+            falls/**/*.txt
+          if-no-files-found: ignore
+          retention-days: 3
