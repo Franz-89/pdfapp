@@ -469,6 +469,8 @@ impl Shell {
     fn rebuild(&self) {
         #[cfg(debug_assertions)]
         trace::note("all is asked for again");
+        // Whatever was owed is shown now.
+        self.app.borrow_mut().has_only_board_news();
         self.set_timer(TIMER_FOLLOW, None);
         // Who listens hears where the keyboard is at the end, and then what has happened.
         let is_inside = self.is_rebuilding.replace(true);

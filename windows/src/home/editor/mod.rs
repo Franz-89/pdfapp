@@ -73,8 +73,6 @@ pub struct Editing {
     /// Where the pages are in the window.
     place: Rect,
     scale: f32,
-    /// What has just happened has only changed the pages.
-    has_only_board_news: bool,
     /// One of the pages in sight, when they were last shown, cannot be drawn.
     has_failed: Cell<bool>,
     sheets: Rc<Keys>,
@@ -159,13 +157,6 @@ fn ink_of(editor: &Editor) -> Color {
     Color { red, green, blue }
 }
 
-impl Editing {
-    /// The window has nothing to show again.
-    pub(super) fn has_nothing_new(&mut self) {
-        self.has_only_board_news = true;
-    }
-}
-
 impl Home {
     pub(super) fn is_editing(&self) -> bool {
         self.desk.editor().is_some()
@@ -213,14 +204,10 @@ impl Home {
         editor.map_or(Cursor::Arrow, |editor| editor.cursor(at))
     }
 
-    pub(super) fn has_only_board_news(&mut self) -> bool {
-        std::mem::take(&mut self.editing.has_only_board_news)
-    }
-
     // What has happened.
 
-    /// After every change on the desk. `is_passing` when what the person does goes on.
-    pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
+    /// After every change on the desk. Whether only the pages have something new to show.
+    pub(super) fn take_editor(&mut self, changes: Changes) -> bool {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
             // It would wait for an answer, unseen.
@@ -242,7 +229,7 @@ impl Home {
             }
         }
         if file.is_none() {
-            return;
+            return false;
         }
         // Also when nothing on the pages is different: it may have only something to ask.
         for told in self.edit(Editor::take_events).unwrap_or_default() {
@@ -257,7 +244,7 @@ impl Home {
             }
         }
         if !changes.contains(Changes::EDITOR) {
-            return;
+            return false;
         }
         self.follow_the_page();
         // The words on a page that cannot be drawn go with it, and are not of the board.
@@ -268,8 +255,7 @@ impl Home {
         if is_warned {
             self.editing.warned = warning.map(str::to_owned);
         }
-        let is_only_board = is_only_board && !is_warned;
-        self.editing.has_only_board_news = is_passing && is_only_board && self.tasks.is_empty();
+        is_only_board && !is_warned
     }
 
     /// The small pages show which one is in sight.

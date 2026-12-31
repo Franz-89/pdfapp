@@ -79,6 +79,8 @@ pub struct Home {
     /// Where one was signing when a question came over it.
     under: Option<Dialog>,
     toast: Option<String>,
+    /// Something else than the pages has changed since the window last asked.
+    owes_all: bool,
     /// Files that came during a job.
     waiting: Vec<PathBuf>,
     /// The password options that are shown as they are.
@@ -145,6 +147,7 @@ impl Home {
             dialog: None,
             under: None,
             toast: None,
+            owes_all: true,
             waiting: Vec::new(),
             in_clear: BTreeSet::new(),
             is_dragged_over: false,
@@ -220,11 +223,14 @@ impl Home {
         }
         self.tell_failure();
         self.tell_adding();
-        self.take_editor(changes, is_passing);
-        if is_passing && !has_news && self.tasks.is_empty() && self.is_editing() {
-            // Nothing at all is news, as when time passes with the button down: that is not everything.
-            self.editing.has_nothing_new();
-        }
+        let is_only_board = self.take_editor(changes);
+        // Not only of this event: several can come before the window shows anything. When time passes with
+        // the button down there is often nothing new at all.
+        let is_little = is_passing
+            && self.is_editing()
+            && self.tasks.is_empty()
+            && (is_only_board || !has_news);
+        self.owes_all |= !is_little;
         if self.dialog.is_none() && !self.is_leaving {
             // The question has its answer, and the person stays: what was drawn is still there.
             self.dialog = self.under.take();
@@ -611,7 +617,7 @@ impl App for Home {
     }
 
     fn has_only_board_news(&mut self) -> bool {
-        Home::has_only_board_news(self)
+        !std::mem::take(&mut self.owes_all)
     }
 
     fn board_key(&mut self, key: Key, held: Held) -> bool {

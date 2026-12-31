@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use pdfapp_core::Lang;
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Gdi::{RDW_UPDATENOW, RedrawWindow};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCaretBlinkTime, SWP_NOZORDER, SendMessageW, SetCaretBlinkTime, SetWindowPos, WM_APP,
@@ -15,13 +16,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::editing::{BOARD, choose_shape, click_at, editing, marked, still, wait_objects};
 use crate::harness::{App, Desktop, errors, wait};
-use crate::image::Image;
+use crate::image::{Image, Limits};
 use crate::input::{HeldButton, move_to};
 use crate::samples::{Folder, lease};
 use crate::screen::{Screen, Theme};
-use crate::writing::written;
+use crate::writing::{Clipboard, written};
 
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
+/// How far soft edges can be.
+const EDGES: Limits = Limits {
+    flat: 2,
+    edge: 40,
+    around: 48,
+};
 /// By their numbers in the app.
 const RIGHT: usize = 0;
 /// The parts are drawn twelve units too narrow on each side.
@@ -153,7 +160,12 @@ impl<'a> Watch<'a> {
             return;
         };
         self.compared += 1;
-        let different = parts.count_unlike(&all);
+        // Of a line that is drawn the small pieces become a large one after a while, and where they met its soft
+        // edge changes a little: as much as between two programs is not something old.
+        let different = match parts.count_unlike(&all) {
+            0 => 0,
+            _ => parts.different_from(&all, EDGES).len(),
+        };
         if different > 0 {
             self.different += 1;
             if self.fault == RIGHT {
@@ -404,11 +416,14 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
         app.use_it("editor.tool.text");
         click_at(&app, (board.left + 200, board.top + 120));
         let words = "The quick brown fox jumps over the lazy dog. ".repeat(130);
-        app.write(&words);
         let field = wait("the text with the keyboard", || {
             app.focused()
                 .filter(|found| found.id().starts_with("editor.object."))
         });
+        let units = words.encode_utf16().chain([0]);
+        let bytes: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+        Clipboard::open().put(CF_UNICODETEXT.0 as u32, &bytes);
+        app.press_with(&CTRL, VK_V);
         wait("the end of a long text", || {
             (written(&field).len() == words.len()).then_some(())
         });

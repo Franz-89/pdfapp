@@ -307,10 +307,10 @@ fn images_are_left_on_the_page_and_drawn_where_they_are() {
 }
 
 /// The clipboard, open for this test.
-struct Clipboard;
+pub struct Clipboard;
 
 impl Clipboard {
-    fn open() -> Clipboard {
+    pub fn open() -> Clipboard {
         wait("the clipboard", || unsafe { OpenClipboard(None) }.ok());
         Clipboard
     }
@@ -331,7 +331,7 @@ impl Clipboard {
         unsafe { GetClipboardData(format) }.is_ok()
     }
 
-    fn put(&self, format: u32, bytes: &[u8]) {
+    pub fn put(&self, format: u32, bytes: &[u8]) {
         unsafe { EmptyClipboard() }.unwrap();
         self.add(format, bytes);
     }

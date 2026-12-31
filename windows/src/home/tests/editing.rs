@@ -1979,3 +1979,22 @@ fn a_hand_that_is_still_changes_nothing() {
         }
     }
 }
+
+/// Whatever comes before the window shows it: what is owed to it does not get lost behind something small.
+#[test]
+fn what_is_to_be_shown_waits_for_the_window() {
+    let mut window = editing(1000.0);
+    // Nothing at all, and then a button.
+    window.home.pump();
+    window.home.handle(Event::Pressed("editor.shapes".into()));
+    assert!(!App::has_only_board_news(&mut window.home));
+    // A button, and then nothing at all.
+    window.home.handle(Event::Pressed("editor.tool.ink".into()));
+    window.home.pump();
+    window.home.handle(Event::Board(Hand::Wait));
+    assert!(!App::has_only_board_news(&mut window.home));
+    // It was shown.
+    window.home.take_tasks();
+    window.home.pump();
+    assert!(App::has_only_board_news(&mut window.home));
+}
