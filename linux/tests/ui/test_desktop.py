@@ -210,6 +210,42 @@ class Desktop(Case):
         self.assertEqual(app.process.wait(timeout=30), 0)
         self.assertIn("a-edited.pdf", self.files())
 
+    def test_told_to_end_over_a_question_and_another_file(self):
+        """The question is about the results, and the usual name is taken."""
+        app = self.edited(self.make("lease", "a.pdf", 2))
+        app.key("ctrl+s")
+        app.find("button", app.text("app.action.continue"))
+        first = (self.folder / "a-edited.pdf").read_bytes()
+        app.draw("ellipse", (320, 120), (480, 200))
+        app.click("app.action.continue")
+        app.find("button", app.text("app.editor.unsaved.discard"))
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertEqual((self.folder / "a-edited.pdf").read_bytes(), first)
+        self.assertEqual(len([name for name in self.files() if name.startswith("a-edited")]), 2)
+
+    def test_told_to_end_when_it_cannot_save(self):
+        """It ends all the same, leaves nothing behind and says it, without the name of the file."""
+        kept = self.folder / "kept"
+        kept.mkdir()
+        app = self.edited(self.make("lease", "kept/private.pdf", 2))
+        shutil.rmtree(kept)
+        app.process.terminate()
+        start = time.monotonic()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertEqual([name for name in self.files() if name.endswith(".pdf")], [])
+        self.assertIn("could not be saved", app.log())
+        self.assertNotIn("private", app.log())
+
+    def test_told_to_end_with_nothing_added(self):
+        app = self.open_with_portals(self.make("lease", "a.pdf", 2))
+        app.settle()
+        app.edit()
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertEqual(self.files().count("a-edited.pdf"), 0)
+
     def test_told_to_end_with_nowhere_to_save_it_asks(self):
         app = self.edited(self.in_portal("b.pdf"))
         app.process.terminate()

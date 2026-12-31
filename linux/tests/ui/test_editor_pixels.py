@@ -16,29 +16,34 @@ ZOOMS = (75, 150)
 TURNED = (842, 595)
 # How different they can be, of 255. Neither is to be made larger to let a test pass.
 # A pixel, after mixing it with those around it: every program draws soft edges in its own way.
-EDGES = 24
-# What is different in at least 3 by 3 pixels: the colors, without the soft edges. Two colors that show
-# through each other are rounded at each step by both programs, which makes 2.
+EDGES = 16
+# The colors: what is different in at least 3 by 3 pixels, where the saved page is of one color. In small letters
+# there is no such place, only soft edges. Two colors that show through each other are rounded at each step by
+# both programs, which makes 2.
 AREAS = 2.5
 
 
-def difference(one, other, before, after, to):
-    """The largest difference between two pictures, in any color. Something can be done to them before, and to
-    the difference after."""
-    both = ["(", str(one), str(other), *before, ")"]
-    command = ["magick", *both, "-compose", "difference", "-composite", *after]
+def largest(command, to):
+    """The largest value in a picture made by a command, in any color."""
     # In 8 bits half a level is lost.
-    command += ["-depth", "16", str(to)]
-    subprocess.run(command, check=True)
+    subprocess.run(["magick", *command, "-depth", "16", str(to)], check=True)
     command = ["magick", str(to), "-format", "%[fx:maxima*255]", "info:"]
     return float(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
 
 
-def differences(one, other, name):
+def differences(seen, saved, name):
     """That of the edges, and that of the areas."""
+    seen, saved = str(seen), str(saved)
+    between = ["-compose", "difference", "-composite"]
+    edges = ["(", seen, saved, "-blur", "0x1", ")", *between]
+    # White where all the pixels around one are the same but for a few levels.
+    flat = ["(", saved, "-morphology", "Edge", "Square:1", "-separate", "-evaluate-sequence", "max"]
+    flat += ["-threshold", "2%", "-negate", ")"]
+    areas = ["(", seen, saved, *between, "-morphology", "Erode", "Square:1", ")", *flat]
+    areas += ["-compose", "multiply", "-composite"]
     return [
-        difference(one, other, ["-blur", "0x1"], [], SHOTS / f"{name}-edges.png"),
-        difference(one, other, [], ["-morphology", "Erode", "Square:1"], SHOTS / f"{name}-areas.png"),
+        largest(edges, SHOTS / f"{name}-edges.png"),
+        largest(areas, SHOTS / f"{name}-areas.png"),
     ]
 
 
@@ -94,18 +99,44 @@ class Pixels(Case):
         path = SHOTS / f"{self.id().rsplit('.', 1)[-1]}-{zoom}-seen.png"
         return app.page_in_sight(1, zoom, size, path)
 
-    def drawn(self, file, place, path):
+    def drawn(self, file, place, path, page=1):
         """The same part of the page, drawn by the engine from a file."""
         (width, height), (left, top), (across, down) = place
         whole = self.folder / "whole.ppm"
         longest = str(max(width, height))
-        subprocess.run([PAPERS, "draw", str(file), longest, str(whole)], check=True)
+        subprocess.run([PAPERS, "draw", str(file), longest, str(whole), str(page)], check=True)
         with open(whole, "rb") as picture:
             head = picture.readline().split()
         self.assertEqual((int(head[1]), int(head[2])), (width, height))
         crop = f"{across}x{down}+{left}+{top}"
         subprocess.run(["magick", str(whole), "-crop", crop, "+repage", str(path)], check=True)
         return path
+
+    def test_after_the_first_page(self):
+        """The one below is painted too, and what is on it."""
+        app = self.edit(self.make("lease", "a.pdf", 2), 75)
+        name = app.text("app.editor.page-of", 1, 2)
+        app.press(app.find("button", name))
+        app.type(app.find("text", name), "2")
+        app.key("Return")
+        app.find("button", app.text("app.editor.page-of", 2, 2))
+        app.draw("rectangle", (60, 60), (200, 130), page=2)
+        app.draw("arrow", (230, 160), (400, 230), page=2)
+        app.key("Escape")
+        wait("nothing selected", lambda: app.chosen() == [])
+        pointer("mousemove", 5, 5)
+        name = "test_after_the_first_page"
+        picture, place = app.page_in_sight(2, 75, A4, SHOTS / f"{name}-seen.png")
+        app.click("app.editor.unsaved.save")
+        new = self.folder / "a-edited.pdf"
+        wait("the new file", new.exists)
+        app.find("button", app.text("app.action.continue"))
+        saved = self.drawn(new, place, SHOTS / f"{name}-saved.png", page=2)
+        edges, areas = differences(picture, saved, name)
+        print(f"{name}-75%: edges {edges:.1f}, areas {areas:.1f} of 255")
+        self.assertLess(edges, EDGES)
+        self.assertLess(areas, AREAS)
+        self.assertQuiet(app)
 
     def shapes(self, app, size=A4):
         """One of each, plain and then with a fill, thick and see-through."""

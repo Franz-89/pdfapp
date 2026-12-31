@@ -287,6 +287,10 @@ impl DeskView {
         }
         self.pages.update(changes);
         self.show_what_there_is(self.has_keyboard());
+        match self.editor.is_open() {
+            true => self.root.add_css_class("editing"),
+            false => self.root.remove_css_class("editing"),
+        }
         self.editor.update(changes);
         let has_documents = !self.shows_pages() && !self.editor.is_open();
         if changes.contains(Changes::PREVIEWS) && has_documents {

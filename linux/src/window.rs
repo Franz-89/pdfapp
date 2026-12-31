@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -28,6 +29,8 @@ const PANEL_SHARE: f64 = 0.45;
 /// Narrower than this the editor has no panel beside the pages, and then no small pictures.
 const PANEL_FROM: f64 = 900.0;
 const PICTURES_FROM: f64 = 700.0;
+/// How long saving can take when the app has been told to end.
+const TIME_TO_SAVE: Duration = Duration::from_secs(5);
 const PICTURES_WIDTH: f64 = crate::editor::PICTURES_WIDTH;
 
 pub struct Window {
@@ -409,28 +412,45 @@ impl Window {
 
     /// At the end of the session the desktop asks first, because the app holds it: see
     /// [`Self::hold_the_session`]. Who goes on all the same, or ends the app from outside, sends this
-    /// signal, and there may be nobody to answer a question any more: what was added is saved, beside the original as
-    /// always. Only when there is no place for it the question is asked, and the app stays.
+    /// signal, and there may be nobody to answer a question any more.
     fn listen_to_the_system(self: &Rc<Self>) {
         const END: i32 = 15;
         let this = Rc::downgrade(self);
         glib_unix::unix_signal_add_local(END, move || {
-            let Some(window) = this.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            window.desk.editor.confirm_typed();
-            // It stops a job too, and removes what it had half done.
-            window.session.run(Desk::close);
-            let can_save = window.session.read(|desk| {
-                desk.leave_question()
-                    .is_some_and(|question| question.can_save)
-            });
-            if can_save && !window.session.needs_destination() {
-                window
-                    .session
-                    .run(|desk| desk.answer_leaving(LeaveAnswer::Save));
+            this.upgrade().map_or(glib::ControlFlow::Break, |window| {
+                window.told_to_end();
+                glib::ControlFlow::Continue
+            })
+        });
+    }
+
+    /// What was added, also the text being written, is saved in a new file as always. Only when there is no
+    /// place for it the question is asked, and the app stays.
+    fn told_to_end(self: &Rc<Self>) {
+        self.desk.editor.confirm_typed();
+        // A question that is open may be about something else, and its answer would do that.
+        self.session
+            .run(|desk| desk.answer_leaving(LeaveAnswer::Stay));
+        // It stops a job too, and removes what it had half done.
+        self.session.run(Desk::close);
+        let can_save = self.session.read(|desk| {
+            desk.leave_question()
+                .is_some_and(|question| question.can_save)
+        });
+        if !can_save || self.session.needs_destination() {
+            return;
+        }
+        self.session
+            .run(|desk| desk.answer_leaving(LeaveAnswer::Save));
+        // The session does not wait for ever, and neither does a disk that does not answer: then the app ends
+        // as it was told to.
+        let this = Rc::downgrade(self);
+        glib::timeout_add_local_once(TIME_TO_SAVE, move || {
+            if let Some(window) = this.upgrade() {
+                eprintln!("pdfapp: told to end, and what was added could not be saved");
+                window.session.end();
+                window.root.destroy();
             }
-            glib::ControlFlow::Continue
         });
     }
 

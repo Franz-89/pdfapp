@@ -6,7 +6,8 @@
 //!                                 turned, noted, whose pages have annotations over them,
 //!                                 or named, whose pages have the name of the file too
 //! papers measure FOLDER            the documents that the app measures itself with
-//! papers draw PATH LONGEST PICTURE  the first page as the engine draws it, all in one picture, whose
+//! papers draw PATH LONGEST PICTURE [PAGE]
+//!                                 the first page, or another, as the engine draws it, all in one picture, whose
 //!                                 longest side has so many pixels
 //! papers read PATH [PASSWORD]     prints the label and the rotation of each page
 //! ```
@@ -43,7 +44,9 @@ fn main() {
         }
         Some("draw") => {
             let longest = word(2).map(|longest| longest.parse().expect("a number of pixels"));
-            draw(Path::new(&args[1]), longest.unwrap(), Path::new(&args[3]));
+            let page = word(4).map_or(1, |page| page.parse().expect("a page"));
+            let (path, picture) = (Path::new(&args[1]), Path::new(&args[3]));
+            draw(path, page, longest.expect("a number of pixels"), picture);
         }
         // What `linux/tools/first_page.py` measures with.
         Some("measure") => to_measure(Path::new(&args[1])),
@@ -54,13 +57,13 @@ fn main() {
 }
 
 /// Nothing of the app is in it: the worker opens the file and draws it.
-fn draw(path: &Path, longest: u32, picture: &Path) {
+fn draw(path: &Path, page: u32, longest: u32, picture: &Path) {
     let here = std::env::current_exe().expect("this program has a path");
     // It is beside the app, and this is in the folder of the examples.
     let folder = here.parent().and_then(Path::parent).expect("a folder");
     let engine = Engine::new(EngineConfig::new(folder.join("pdfapp-worker"))).expect("the worker");
     let bitmap = engine
-        .render(&InputFile::new(path), 0, longest)
+        .render(&InputFile::new(path), page - 1, longest)
         .expect("a page");
     let mut bytes = format!("P6 {} {} 255\n", bitmap.width, bitmap.height).into_bytes();
     for &[red, green, blue, alpha] in bitmap.rgba.as_chunks().0 {

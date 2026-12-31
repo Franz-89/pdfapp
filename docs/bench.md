@@ -285,8 +285,17 @@ built in release, one run each, on the document of 100 pages of text.
 | the same, GL | 58, 107 ms | 16.7, 18.5, 19.6 ms | 19–21, 134–186 ms | 16.8, 19.4, 21.5 ms |
 
 The targets are a page seen in 200 ms, no frame over 33 ms while something is dragged, and a sharp zoom in
-200 ms. One frame of 232 was over it, of 34.0 ms, with GL done by the processor. A window as large as a 4K
-screen was not measured: Xvfb here is smaller.
+200 ms. One frame of 232 was over it, of 34.0 ms, with GL done by the processor. 
+
+The same on a whole screen of 3840 × 2160 at 200%, on 2026-12-31, three runs each:
+
+| How GTK paints | Page seen, sharp | Dragging: middle, 99%, longest | Zoom to 200%, to 100%, to 400%: sharp | Scrolling: middle, 99%, longest |
+|---|---|---|---|---|
+| cairo | 84–89, 226–294 ms | 16.7, 18.9–24.3, 19.5–28.7 ms | 330–410, 110–160, 192–225 ms | 16.7, 19.2–21.2, 20.2–26.5 ms |
+| GL | 85–92, 243–277 ms | 16.7, 17.8–18.3, 19.0–24.2 ms | 260–295, 161–196, 242–278 ms | 16.7–20.6, 20.0–27.1, 23.9–29.5 ms |
+
+There the sharp zoom does **not** meet its target of 200 ms. The answer is at once (23 to 87 ms), with the picture
+of before made larger.
 
 The start did not change: 130 ms before the editor and 130 ms with it (medians of 10, one after the other).
 

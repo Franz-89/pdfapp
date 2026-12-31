@@ -315,7 +315,7 @@ impl Painter {
                 cap,
                 join,
             } => {
-                let stroke = gsk::Stroke::new((width * (to.a * to.d).sqrt()).max(THINNEST) as f32);
+                let stroke = gsk::Stroke::new((width * (to.a * to.d).sqrt()) as f32);
                 stroke.set_line_cap(match cap {
                     Cap::Butt => gsk::LineCap::Butt,
                     Cap::Round => gsk::LineCap::Round,
@@ -377,9 +377,6 @@ impl Painter {
         }
     }
 }
-
-/// In pixels. The engine never draws a thinner line, and neither do the other programs: it would nearly vanish.
-const THINNEST: f64 = 1.0;
 
 /// How an object is drawn, the whole pixels from the origin of the window to where it is drawn, and how to go
 /// from points of the page to there.
