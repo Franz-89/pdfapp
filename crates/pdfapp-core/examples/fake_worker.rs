@@ -12,6 +12,7 @@ use pdfapp_core::naming::Suffix;
 use pdfapp_core::notice::Notice;
 use pdfapp_core::protocol::{ProducedFile, Request, Response, RunRequest, read_frame, write_frame};
 use pdfapp_core::{PageLayers, PageText, ToolId};
+use pdfapp_page::Pieces;
 
 fn main() {
     // A copy with this name stands for a worker that the system cannot run.
@@ -31,6 +32,7 @@ fn main() {
                 input,
                 page,
                 max_px,
+                ..
             } => {
                 misbehave(&input.path);
                 hold(&input.path, &page.to_string());
@@ -48,7 +50,7 @@ fn main() {
                     &pixels,
                 );
             }
-            Request::RenderArea { input, area } => {
+            Request::RenderArea { input, area, .. } => {
                 if stem(&input.path) == "opens" {
                     thread::sleep(Duration::from_millis(2500));
                 }
@@ -72,6 +74,12 @@ fn main() {
                 );
             }
             Request::Cancel => {}
+            Request::Pieces { .. } => answer(&Response::Pieces(Pieces::default()), &[]),
+            Request::Foresee { .. } => answer(&Response::Warnings(Vec::new()), &[]),
+            // No test asks for these of a false worker.
+            Request::Letters { .. } | Request::PictureOf { .. } => {
+                answer(&Response::Cancelled, &[]);
+            }
             Request::BoxesAbove { .. } => answer(&Response::Boxes(Vec::new()), &[]),
             Request::Picture { .. } => answer(
                 &Response::Bitmap {

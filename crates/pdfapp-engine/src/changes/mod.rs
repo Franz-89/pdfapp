@@ -4,6 +4,7 @@
 //! did. What changes a piece writes nothing: it says to [`Out`] which bytes take the place of which
 //! others. Then each page is written once, with all its changes.
 
+mod alone;
 mod ink;
 pub mod letters;
 mod line;
@@ -24,6 +25,7 @@ use pdfapp_core::{ErrorCode, PdfError};
 use pdfapp_page::{Change, Fonts, PageKey, Piece, Warning};
 use qpdf::QPdf;
 
+pub use self::alone::alone;
 pub use self::out::Out;
 use self::uses::Uses;
 use crate::content::ContentReader;
@@ -110,8 +112,7 @@ fn found<'a>(
     let original = pieces.originals.get(change.piece.index as usize);
     let piece = pieces.seen.find(change.piece).zip(original);
     let Some((piece, original)) = piece.filter(|(piece, _)| change.is_about(piece)) else {
-        let detail = format!("change {}: something else is there", index + 1);
-        return Err(PdfError::new(ErrorCode::FileChanged, detail));
+        return Err(not_there(index));
     };
     if !piece.accepts(&change.to) {
         return Err(refused(index, "it cannot be done with this piece"));
@@ -123,4 +124,10 @@ fn found<'a>(
 fn refused(index: usize, why: &str) -> PdfError {
     let detail = format!("change {}: {why}", index + 1);
     PdfError::new(ErrorCode::InvalidOption, detail).arg("edits")
+}
+
+/// Something else is where the piece of a change was.
+pub(crate) fn not_there(index: usize) -> PdfError {
+    let detail = format!("change {}: something else is there", index + 1);
+    PdfError::new(ErrorCode::FileChanged, detail)
 }

@@ -420,6 +420,25 @@ impl Piece {
         Some(self.to_page(to)?.after(size.width, size.height, corner))
     }
 
+    /// The part of the original page to show when a piece is drawn alone: around all that it paints. The
+    /// letters of a line can go out of its box.
+    pub fn drawn_place(&self) -> Option<Rect> {
+        self.validate().ok()?;
+        let around = Rect::around(self.quad.0)?;
+        Some(match &self.kind {
+            PieceKind::Line(line) => {
+                let around_line = self.line_box(line);
+                around.grown((around_line.above + around_line.below) / 2.0)
+            }
+            PieceKind::Picture(_) => {
+                // Not without a side.
+                let size = around.size();
+                let least = MIN_LENGTH - size.width.min(size.height);
+                around.grown(least.max(0.0))
+            }
+        })
+    }
+
     /// The change that moves it so much more. `None` for a piece that is gone.
     pub fn moved(&self, to: Option<&To>, by: Point) -> Option<To> {
         let by = if by.is_finite() { by } else { Point::default() };

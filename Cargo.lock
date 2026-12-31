@@ -925,6 +925,7 @@ dependencies = [
  "libc",
  "pdfapp-core",
  "pdfapp-engine",
+ "pdfapp-page",
  "pdfapp-testkit",
  "tempfile",
 ]
