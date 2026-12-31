@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use pdfapp_core::{ErrorCode, InputFile, PdfError};
-use pdfapp_page::{Change, Color, Fonts, LineChange, Point, To};
+use pdfapp_page::{Change, Color, Fonts, LineChange, Point, Surprise, To};
 use pdfapp_testkit::RawPdf;
 use pdfium_render::prelude::PdfDocument;
 use qpdf::QPdf;
@@ -496,4 +496,240 @@ fn a_line_that_a_later_shape_would_hide_is_drawn_over_the_rest() {
     let after = try_change(&pdf, &[("First", moved(3.0, 14.0))]).unwrap();
     let bytes = String::from_utf8_lossy(&after.page.streams[0].bytes);
     assert!(bytes.rfind("TJ") < bytes.find("/A gs"), "{bytes}");
+}
+
+/// Over the rest of the page it has the opacity that it had, for its inside and for its edge. When what
+/// it looks like depends on what is around it, it stays where it is.
+#[test]
+fn a_line_drawn_over_the_rest_looks_as_before_or_stays() {
+    let others = "/ExtGState << /Pale << /ca .5 /CA .5 >> /Two << /ca .5 /CA .25 >> \
+                  /Mix << /BM /Multiply >> /Mask << /SMask << /S /Alpha >> >> >>";
+    let is_lifted = |look: &str, mode: u8| {
+        let content = format!(
+            "q /{look} gs BT {mode} Tr /F1 10 Tf 12 300 Td (First) Tj ET Q 1 g 10 281 200 14 re f"
+        );
+        let pdf = document(RawPdf::new(), HELVETICA, others, content.as_bytes());
+        let document = QPdf::read_from_memory(&pdf).unwrap();
+        let page = ContentReader::new(&document).unwrap().page(0).unwrap();
+        let foreseen = {
+            let pieces = Pieces::of(&page).seen.pieces;
+            let change = Change::new(&pieces[0], moved(3.0, 14.0));
+            super::foresee(&document, 0, &[change]).unwrap()
+        };
+        let after = try_change(&pdf, &[("First", moved(3.0, 14.0))])
+            .unwrap()
+            .page;
+        let state = |page: &PageContent| {
+            let state = &page.shows.last().unwrap().state;
+            let fill = state.fills().then_some(state.fill_alpha);
+            let stroke = state.strokes().then_some(state.stroke_alpha);
+            (fill, stroke, state.is_blended, state.is_masked)
+        };
+        assert_eq!(state(&after), state(&page), "{look} {mode}");
+        let is_lifted = after.fills[0].over == 0;
+        let what = if is_lifted {
+            Surprise::OnTop
+        } else {
+            Surprise::Cut
+        };
+        assert_eq!(foreseen[0].what, what, "{look} {mode}");
+        is_lifted
+    };
+    assert!(is_lifted("Pale", 0) && is_lifted("Pale", 2));
+    assert!(is_lifted("Two", 0) && is_lifted("Two", 1));
+    assert!(!is_lifted("Two", 2));
+    assert!(!is_lifted("Mix", 0) && !is_lifted("Mask", 0));
+}
+
+#[test]
+fn what_will_not_come_out_as_expected_is_foreseen() {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let image = raw.add_stream(
+        "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+        b"x",
+    );
+    let others = format!(
+        "/XObject << /I {image} 0 R >> /ExtGState << /A << /ca .5 >> /B << /BM /Multiply >> >>"
+    );
+    let content = b"BT /F1 10 Tf 12 300 Td (First) Tj 0 -12 Td (Second) Tj ET \
+                    q 10 195 60 14 re W n BT /F1 10 Tf 12 200 Td (Boxed) Tj ET Q \
+                    q 30 0 0 30 200 100 cm /I Do Q BT /F1 9 Tf 202 104 Td (On it) Tj ET /A gs BT /F1 10 Tf 12 90 Td (Pale) Tj ET \
+                    /B gs q 10 45 60 14 re W n BT /F1 10 Tf 12 50 Td (Mixed) Tj ET Q";
+    let pdf = document(raw, HELVETICA, &others, content);
+    let pdf = QPdf::read_from_memory(pdf).unwrap();
+    let page = ContentReader::new(&pdf).unwrap().page(0).unwrap();
+    let pieces = Pieces::of(&page).seen.pieces;
+    let surprises = |text: &str, to: To| -> Vec<Surprise> {
+        let mut lines = pieces.iter();
+        let is_it = |one: &&pdfapp_page::Piece| one.line().is_some_and(|line| line.text == text);
+        let piece = lines.find(is_it).unwrap();
+        let warnings = super::foresee(&pdf, 0, &[Change::new(piece, to)]).unwrap();
+        assert!(warnings.iter().all(|one| one.piece == piece.id));
+        warnings.into_iter().map(|one| one.what).collect()
+    };
+    let red = || colored(255, 0, 0);
+    // Lines one under the other do not touch, though their boxes do.
+    for to in [
+        To::Gone,
+        red(),
+        moved(40.0, 0.0),
+        scaled(0.8),
+        retyped("First of all"),
+    ] {
+        assert_eq!(surprises("First", to), []);
+    }
+    assert_eq!(
+        surprises("First", moved(0.0, 7.0)),
+        [Surprise::OverNeighbor]
+    );
+    assert_eq!(surprises("First", scaled(4.0)), [Surprise::OverNeighbor]);
+    assert_eq!(
+        surprises("First", moved(195.0, 180.0)),
+        [Surprise::OverNeighbor, Surprise::OnTop]
+    );
+    assert_eq!(surprises("First", moved(-15.0, 0.0)), [Surprise::OffPage]);
+    let long = "First ".repeat(20);
+    assert_eq!(
+        surprises("First", retyped(long.trim())),
+        [Surprise::OffPage]
+    );
+    assert_eq!(surprises("Boxed", moved(5.0, 0.0)), []);
+    // What it was on already is nothing to tell.
+    assert_eq!(surprises("On it", moved(2.0, -3.0)), []);
+    assert_eq!(surprises("Boxed", moved(200.0, -200.0)), [Surprise::OnTop]);
+    assert_eq!(surprises("Pale", red()), [Surprise::OtherColor]);
+    assert_eq!(surprises("Pale", moved(5.0, 0.0)), []);
+    // It would look another way over the rest: it stays, and is cut.
+    assert_eq!(surprises("Mixed", moved(200.0, 0.0)), [Surprise::Cut]);
+}
+
+/// A line written in one of many ways, some of which leave a state for the next one.
+fn some_line(random: &mut impl FnMut(u32) -> u32, number: u32, y: u32) -> String {
+    let x = 40 + random(60);
+    let mut state = String::new();
+    for (operator, values) in [
+        ("Tc", ["0", "1", "-.2"]),
+        ("Tw", ["0", "1", "-.5"]),
+        ("Tz", ["100", "80", "120"]),
+        ("TL", ["12", "0", "-7"]),
+    ] {
+        if random(3) == 0 {
+            state += &format!("{} {operator} ", values[random(3) as usize]);
+        }
+    }
+    let color = ["0 g", "1 0 0 rg", "0 0 1 rg"][random(3) as usize];
+    let show = match random(5) {
+        0 => format!("(Line {number}) Tj ( with) Tj ( words) Tj"),
+        1 => format!("[(Li) 30 (ne {number}) -40 ( with w) 20 (ords)] TJ"),
+        2 => format!("0 0 Td 0 TL (Line {number}) ' ( with words) Tj 0 -9 Td"),
+        3 => format!("(Line {number} ) Tj [(with) -200] TJ (words) Tj"),
+        _ => format!("0 TL 1 0 (Line {number} with words) \""),
+    };
+    match random(4) {
+        0 => format!("q {color} 1 0 0 1 {x} {y} cm BT {state} /F1 9 Tf {show} ET Q\n"),
+        1 => format!("{color} BT {state} /F1 4.5 Tf 2 0 0 2 {x} {y} Tm {show} ET\n"),
+        2 => format!(
+            "BT {color} /F1 9 Tf {state} {x} {} Td 0 -100 TD {show} ET\n",
+            y + 100
+        ),
+        _ => format!("{color} BT {state} /F1 9 Tf {x} {y} Td {show} T* ET\n"),
+    }
+}
+
+#[test]
+fn many_changes_on_many_pages_do_what_they_say_and_nothing_else() {
+    let mut last = 1_u32;
+    let mut random = move |below: u32| {
+        last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (last >> 8) % below
+    };
+    for page in 0..60 {
+        let count = 3 + random(5);
+        let places = (0..count).map(|number| (number, 60 + 45 * number));
+        let content: String = places
+            .map(|(number, y)| some_line(&mut random, number, y))
+            .collect();
+        let pdf = document(RawPdf::new(), HELVETICA, "", content.as_bytes());
+        let lines = Pieces::of(&{
+            let document = QPdf::read_from_memory(&pdf).unwrap();
+            ContentReader::new(&document).unwrap().page(0).unwrap()
+        });
+        let texts: Vec<String> = lines
+            .seen
+            .pieces
+            .iter()
+            .map(|one| one.line().unwrap().text.clone())
+            .collect();
+        assert_eq!(texts.len(), count as usize, "{texts:?}\n{content}");
+        let mut changes: Vec<(&str, To)> = Vec::new();
+        for text in &texts {
+            let to = match random(4) {
+                0 => continue,
+                1 => To::Gone,
+                _ => {
+                    let by = |random: &mut dyn FnMut(u32) -> u32| f64::from(random(17)) - 8.0;
+                    let has = [
+                        random(2) == 0,
+                        random(2) == 0,
+                        random(2) == 0,
+                        random(3) == 0,
+                    ];
+                    To::Line(LineChange {
+                        moved: if has[0] {
+                            Point::new(by(&mut random), by(&mut random))
+                        } else {
+                            Point::default()
+                        },
+                        scale: if has[1] {
+                            0.8 + f64::from(random(5)) / 10.0
+                        } else {
+                            1.0
+                        },
+                        color: has[2].then_some(Color(10, 200, 30)),
+                        text: has[3].then(|| text.rsplit_once('w').unwrap().0.trim_end().into()),
+                    })
+                }
+            };
+            changes.push((text, to));
+        }
+        let changed = change(&content, &changes);
+        let mut expected = Vec::new();
+        for (number, text) in (0..count).zip(&texts) {
+            let y = f64::from(60 + 45 * number);
+            let of_line = |one: &&Seen| (one.y - y).abs() < 1.0;
+            let letters: Vec<&Seen> = changed.before.iter().filter(of_line).collect();
+            let start = letters[0];
+            let to = changes
+                .iter()
+                .find(|(line, _)| line == text)
+                .map(|(_, to)| to);
+            let change = match to {
+                None => LineChange::default(),
+                Some(To::Line(change)) => change.clone(),
+                Some(_) => continue,
+            };
+            let kept = change.text.as_ref().unwrap_or(text).replace(' ', "").len();
+            expected.extend(letters[..kept].iter().map(|one| Seen {
+                c: one.c,
+                x: start.x + change.moved.x + (one.x - start.x) * change.scale,
+                y: one.y - change.moved.y,
+                size: one.size * change.scale,
+                color: change.color.unwrap_or(one.color),
+            }));
+        }
+        assert_eq!(
+            changed.after.len(),
+            expected.len(),
+            "{page} {changes:?}\n{content}"
+        );
+        for one in &expected {
+            let is_it = |now: &&Seen| {
+                let far = [now.x - one.x, now.y - one.y, now.size - one.size];
+                now.c == one.c && now.color == one.color && far.iter().all(|by| by.abs() < 0.12)
+            };
+            let found = changed.after.iter().find(is_it);
+            assert!(found.is_some(), "{page} {one:?} {changes:?}\n{content}");
+        }
+    }
 }

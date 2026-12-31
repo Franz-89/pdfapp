@@ -22,7 +22,7 @@ mod write;
 use std::collections::{BTreeMap, HashSet};
 
 use pdfapp_core::{ErrorCode, PdfError};
-use pdfapp_page::{Change, PageKey, Piece, Warning};
+use pdfapp_page::{Change, Fonts, PageKey, Piece, Warning};
 use qpdf::QPdf;
 
 pub use self::out::Out;
@@ -116,23 +116,33 @@ pub fn apply(
 pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>, PdfError> {
     let content = ContentReader::new(pdf)?.page(page)?;
     let pieces = Pieces::of(&content);
+    let fonts = Fonts::new();
+    let mut foreseen = Vec::with_capacity(changes.len());
+    // They are looked at together, with their places among the changes.
     let mut pictures = Vec::new();
     for (index, change) in changes.iter().enumerate() {
         let (piece, original) = found(&pieces, index, change)?;
-        if let Original::Images(images) = original {
-            pictures.push((&images[..], piece, &change.to));
-        }
+        foreseen.push(match original {
+            Original::Line(line) => line::foresee(&content, line, &change.to, index, &fonts)?,
+            Original::Images(images) => {
+                pictures.push((index, (&images[..], piece, &change.to)));
+                Vec::new()
+            }
+        });
     }
-    let foreseen = picture::foresee(pdf, &content, &pictures)?;
-    let of_each = pictures.iter().zip(foreseen);
-    let warnings = of_each.flat_map(|((_, piece, _), surprises)| {
-        let piece = piece.id;
+    let (places, pictures): (Vec<usize>, Vec<picture::Changed>) = pictures.into_iter().unzip();
+    let of_pictures = picture::foresee(pdf, &content, &pictures)?;
+    for (index, surprises) in places.into_iter().zip(of_pictures) {
+        foreseen[index] = surprises;
+    }
+    let of_each = changes.iter().zip(foreseen);
+    let warnings = of_each.flat_map(|(change, surprises)| {
+        let piece = change.piece;
         surprises
             .into_iter()
             .map(move |what| Warning { piece, what })
     });
-    let warnings = warnings.collect();
-    Ok(warnings)
+    Ok(warnings.collect())
 }
 
 /// The piece that a change is about, if it is still the one that was changed.
