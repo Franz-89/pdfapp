@@ -8,6 +8,7 @@ mod alone;
 mod check;
 #[cfg(test)]
 mod check_tests;
+mod hid;
 mod ink;
 #[cfg(test)]
 mod ink_tests;
@@ -21,6 +22,9 @@ mod out;
 mod picture;
 mod reach;
 mod show;
+mod sight;
+#[cfg(test)]
+mod sight_tests;
 #[cfg(test)]
 mod tests;
 mod uses;
@@ -51,6 +55,8 @@ pub struct Applied {
     pub pages: Vec<u32>,
     /// How many images that were deleted or replaced are still in the file.
     pub staying: u32,
+    /// How long the contents of the pages are, unpacked.
+    pub read: usize,
 }
 
 /// Makes the changes. What is added to the same pages is written after, and so is seen over them.
@@ -77,6 +83,7 @@ pub fn apply(
     let mut kept: HashSet<Id> = HashSet::new();
     let mut originals: HashSet<Id> = HashSet::new();
     let mut done = Vec::with_capacity(by_page.len());
+    let mut read = 0;
     for (key, changes) in by_page {
         let Some(page) = pages.get(key.0 as usize) else {
             let (number, first) = (u64::from(key.0) + 1, changes[0].0 + 1);
@@ -87,8 +94,12 @@ pub fn apply(
                 .arg(first));
         };
         let content = reader.page(key.0)?;
+        read += content
+            .streams
+            .iter()
+            .map(|one| one.bytes.len())
+            .sum::<usize>();
         let pieces = Pieces::of(&content);
-        let mut out = Out::new(shared, &content);
         let (mut lines, mut pictures) = (Vec::new(), Vec::new());
         for (index, change) in changes {
             let (piece, original) = found(&pieces, index, change)?;
@@ -97,7 +108,15 @@ pub fn apply(
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
-        let asked = line::change(&content, &lines, &mut out)?;
+        let mut places = line::places(&content, &lines, shared.fonts)?;
+        sight::settle(shared, page, &content, &lines, &pictures, &mut places)?;
+        let mut out = Out::new(shared, &content);
+        let moves = lines.iter().zip(&places);
+        line::write(
+            &content,
+            moves.map(|((_, line, _), to)| (*line, to.as_ref())),
+            &mut out,
+        )?;
         picture::change(&content, &pictures, &mut out)?;
         let images = std::mem::take(&mut out.removed_images);
         let untold = std::mem::take(&mut out.untold);
@@ -110,6 +129,7 @@ pub fn apply(
             kept.extend(&images);
         }
         removed.extend(images);
+        let asked = line::asked(&lines, &places);
         if !asked.is_empty() {
             for font in shared.describe_fonts()? {
                 reader.forget_font(font);
@@ -138,6 +158,7 @@ pub fn apply(
     Ok(Applied {
         pages: done,
         staying: removed.iter().filter(|image| stays.contains(image)).count() as u32,
+        read,
     })
 }
 
@@ -175,7 +196,11 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
         .filter_map(|one| place::around(from_view, one))
         .collect();
     let mut foreseen = vec![Vec::new(); changes.len()];
-    let of_lines = line::foresee(&content, &lines, &touched, &above, &fonts)?;
+    let mut places = line::places(&content, &lines, &fonts)?;
+    let files = BTreeMap::new();
+    let shared = Shared::new(pdf, &fonts, &files);
+    sight::settle(&shared, page, &content, &lines, &pictures, &mut places)?;
+    let of_lines = line::foresee(&content, &lines, &places, &touched, &above, &fonts);
     for ((index, ..), surprises) in lines.iter().zip(of_lines) {
         foreseen[*index] = surprises;
     }

@@ -6,7 +6,7 @@ use std::fs;
 use pdfapp_core::{Area, Bitmap, ErrorCode, InputFile, Layer, PageChanges};
 use pdfapp_engine::{Renderer, edits, open, save};
 use pdfapp_page::{
-    Change, Color, EditList, Fonts, LineChange, PageKey, Piece, Point, Surprise, To,
+    Change, Color, EditList, Fonts, ImageRef, LineChange, PageKey, Piece, Point, Surprise, To,
 };
 use pdfapp_testkit::RawPdf;
 use qpdf::QPdf;
@@ -422,4 +422,75 @@ fn many_pages_are_taken_one_at_a_time() {
         let letters = doc.renderer.letters(&doc.input, piece.id).unwrap();
         assert_eq!(letters.text(), (page + 1).to_string());
     }
+}
+
+fn png(gray: u8) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, 2, 1);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[gray; 2]).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+#[test]
+fn a_new_image_that_changes_on_the_disk_is_drawn_again() {
+    let mut doc = doc(document());
+    let path = doc.folder.path().join("new.png");
+    fs::write(&path, png(40)).unwrap();
+    let pieces = doc.renderer.pieces(&doc.input, 0).unwrap().pieces;
+    let picture = pieces
+        .iter()
+        .find(|piece| piece.picture().is_some())
+        .unwrap();
+    let new = picture.new_picture(None, ImageRef(0), (2, 1)).unwrap();
+    let changes = PageChanges {
+        list: vec![Change::new(picture, To::Picture(new))],
+        images: vec![InputFile::new(&path)],
+    };
+    let dark = doc.area(0, Layer::Page, &changes);
+    assert!(dark == doc.area(0, Layer::Page, &changes));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, png(200)).unwrap();
+    assert!(dark != doc.area(0, Layer::Page, &changes));
+}
+
+/// Packed they are nothing, and PDFium holds each of their points.
+#[test]
+fn pages_with_a_long_content_are_kept_one_at_a_time() {
+    let kept = |points: usize| {
+        let content = format!(
+            "BT /F1 12 Tf 30 100 Td (Page) Tj ET {}",
+            "0 0 m ".repeat(points)
+        );
+        let mut raw = RawPdf::new();
+        let (tree, content) = (raw.reserve(), raw.add_stream("", content.as_bytes()));
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let page = raw.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 200 150] /Contents {content} 0 R \
+             /Resources << /Font << /F1 {font} >> >> >>"
+        ));
+        raw.set(
+            tree,
+            format!("<< /Type /Pages /Count 1 /Kids [{page} 0 R] >>"),
+        );
+        let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+        let mut doc = doc(raw.finish(root));
+        let line = doc.line(0, "Page");
+        let gone = of(vec![Change::new(&line, To::Gone)]);
+        let red = LineChange {
+            color: Some(Color(255, 0, 0)),
+            ..LineChange::default()
+        };
+        let red = of(vec![line_change(&line, red)]);
+        for changes in [&gone, &red] {
+            doc.area(0, Layer::Page, changes);
+        }
+        let drawings = doc.renderer.drawings();
+        doc.area(0, Layer::Page, &gone);
+        doc.renderer.drawings() == drawings
+    };
+    assert!(kept(1000));
+    assert!(!kept(800_000));
 }

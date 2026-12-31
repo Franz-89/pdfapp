@@ -1,15 +1,11 @@
 //! The last look at a changed page: what is wrong in what was written, whoever wrote it.
 
-use std::collections::BTreeMap;
-
 use pdfapp_page::{Fonts, LineChange, To};
 use pdfapp_testkit::RawPdf;
-use qpdf::QPdf;
 
 use super::check::{Wrong, check};
-use super::{Out, line};
+use super::line;
 use crate::content::tests::{HELVETICA, document, read};
-use crate::edits::Shared;
 
 /// Asks for `Total 258.00` in place of `Total 250.00`, and looks at a page that has other operators in its
 /// place.
@@ -19,20 +15,16 @@ fn judged(new: &str) -> Result<(), Wrong> {
         document(RawPdf::new(), HELVETICA, "", content.as_bytes())
     };
     let old = page("BT /F1 12 Tf 50 200 Td (Total 250.00) Tj ET");
-    let (pdf, before, after) = (
-        QPdf::read_from_memory(&old).unwrap(),
-        read(&old),
-        read(&page(new)),
-    );
+    let (before, after) = (read(&old), read(&page(new)));
     let lines = before.lines();
     let to = To::Line(LineChange {
         text: Some("Total 258.00".into()),
         ..LineChange::default()
     });
-    let (fonts, files) = (Fonts::new(), BTreeMap::new());
-    let mut shared = Shared::new(&pdf, &fonts, &files);
-    let mut out = Out::new(&mut shared, &before);
-    let asked = line::change(&before, &[(3, &lines[0], &to)], &mut out).unwrap();
+    let fonts = Fonts::new();
+    let changes = [(3, &lines[0], &to)];
+    let places = line::places(&before, &changes, &fonts).unwrap();
+    let asked = line::asked(&changes, &places);
     check(&before, &after, &asked, true, &fonts)
 }
 
