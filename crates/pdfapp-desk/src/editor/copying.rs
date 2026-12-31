@@ -101,6 +101,16 @@ fn smaller(bitmap: &Bitmap, longest: u32) -> Bitmap {
 }
 
 impl Editor {
+    /// The picture of an image of the document was asked for by a copy or a cut, and the app has not taken it yet.
+    /// It is false again when it was taken, and when it was given up: [`Changes::EDITOR`] comes for both. A paste
+    /// asked for meanwhile can wait for that. What the clipboard has then can be newer than the copy: an app that
+    /// finds it so does not take the picture, and tells `app.editor.image-not-copied-meanwhile`.
+    ///
+    /// [`Changes::EDITOR`]: crate::Changes::EDITOR
+    pub fn is_copying(&self) -> bool {
+        self.copying.is_some()
+    }
+
     /// The piece selected, for the clipboard. `None` also when its picture is on its way.
     pub(super) fn copy_piece(&mut self, id: PieceId, cuts: bool) -> Option<Clip> {
         let piece = self.piece(id)?;
@@ -172,13 +182,13 @@ impl Editor {
     pub(super) fn forget_copy(&mut self) {
         self.events
             .withdraw(|event| matches!(event, Event::Answer(_)));
-        if let Some(Copying {
-            step: Step::Asked(query),
-            ..
-        }) = self.copying.take()
-        {
+        let Some(copying) = self.copying.take() else {
+            return;
+        };
+        if let Step::Asked(query) = copying.step {
             query.cancel();
         }
+        self.changed();
     }
 
     pub(crate) fn piece_copied(&mut self, id: PieceId, answer: Option<Result<Arc<Image>, Lost>>) {
@@ -189,6 +199,8 @@ impl Editor {
         let Some(copying) = self.copying.take_if(is_it) else {
             return;
         };
+        // Also when nothing comes of it.
+        self.changed();
         let not_copied = self.text("app.editor.image-not-copied", &[]);
         let image = match answer {
             // While a text is written the clipboard is for that, and later it would be a surprise.
@@ -218,13 +230,13 @@ impl Editor {
         if is_smaller {
             self.tell(self.text("app.editor.copy-is-smaller", &[]));
         }
-        self.changed();
     }
 
     /// What the app was told that it can take, once.
     pub(super) fn take_copied(&mut self, cuts: bool) -> Option<(Clip, CopiedPiece)> {
         let is_it = |one: &mut Copying| one.cuts == cuts && matches!(one.step, Step::Ready(_));
         let copying = self.copying.take_if(is_it)?;
+        self.changed();
         match copying.step {
             Step::Ready(clip) => Some((clip, copying.copied)),
             Step::Asked(_) => None,

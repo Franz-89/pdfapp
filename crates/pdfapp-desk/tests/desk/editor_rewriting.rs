@@ -3,7 +3,7 @@
 use pdfapp_core::ToolId;
 use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
-use pdfapp_page::{Color, LineChange, Motion, Point, Rect, Refusal, To, WhyNot};
+use pdfapp_page::{Color, LineChange, Motion, ObjectId, Point, Rect, Refusal, To, WhyNot};
 
 use crate::bench::*;
 use crate::editor::NONE;
@@ -1255,4 +1255,26 @@ fn a_save_that_waits_is_forgotten_elsewhere() {
     bench.settle();
     assert_eq!(bench.service.says().jobs, 0);
     assert!(bench.editor().is_unsaved());
+}
+
+/// Its name for a screen reader is short, and has more than the words.
+#[test]
+fn the_words_of_a_line_are_all_there_as_they_are_now() {
+    let long = "word ".repeat(30);
+    let mut bench = open_on(vec![line(0, &long, 100.0, 100.0), pieces()[1].clone()]);
+    let first = ObjectId(1 << 63);
+    assert_eq!(bench.editor().words_of(first), Some(long.clone()));
+    assert_eq!(bench.editor().words_of(ObjectId(1 << 63 | 1)), None);
+    bench.desk.edit(|editor| editor.focus(first));
+    bench.run(Command::EditText);
+    bench.settle();
+    bench.edit(|editor| editor.go(Motion::TextEnd, false));
+    bench.edit(|editor| editor.type_text("end"));
+    let new = Some(format!("{long}end"));
+    assert_eq!(bench.editor().words_of(first), new);
+    bench.run(Command::Escape);
+    assert_eq!(bench.editor().words_of(first), new);
+    bench.desk.edit(|editor| editor.focus(first));
+    bench.run(Command::Delete);
+    assert_eq!(bench.editor().words_of(first), None);
 }

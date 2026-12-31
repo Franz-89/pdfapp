@@ -406,6 +406,7 @@
   "app.editor.cannot-paste": "Ciò che hai copiato non può essere usato qui.",
   "app.editor.cannot-copy": "Impossibile copiare: un altro programma sta usando gli Appunti. Riprova.",
   "app.editor.image-not-copied": "L'immagine non è stata copiata. Riprova.",
+  "app.editor.image-not-copied-meanwhile": "L'immagine non è stata copiata perché nel frattempo è stato copiato qualcos'altro.",
   "app.editor.copy-is-smaller": "Questa immagine è molto grande: la copia ha meno pixel dell'originale.",
   "app.editor.cannot-cut-large": "Questa immagine è troppo grande per essere tagliata senza perdere pixel. Puoi spostarla nella sua pagina oppure copiarla.",
   "app.editor.failed-page": "Non è possibile mostrare questa pagina. Puoi comunque aggiungere contenuti.",

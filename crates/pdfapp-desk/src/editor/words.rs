@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, Object, ObjectId, PageKey, Piece, PieceKind, Quad, Rect, ShapeKind, To,
+    Content, Line, Object, ObjectId, PageKey, Piece, PieceKind, Quad, Rect, ShapeKind, To,
 };
 
 use super::Editor;
-use super::existing::number_of;
+use super::existing::{number_of, piece_with};
 use crate::words::counted;
 
 /// What an element of a page is, for the role that a screen reader gives it.
@@ -191,6 +191,31 @@ impl Editor {
             }
         }
         views
+    }
+
+    /// All that a line of the document or a text box says now, also while it is written: the value for a screen
+    /// reader. The name in [`Editor::objects`] has only the start of it. `None` for what has no text.
+    pub fn words_of(&self, id: ObjectId) -> Option<String> {
+        if let Some(piece) = piece_with(id) {
+            let piece = self.piece(piece)?;
+            return self.words_now(piece, piece.line()?);
+        }
+        let writing = self.writing.as_ref();
+        if let Some(writing) = writing.filter(|writing| writing.object.id == id) {
+            return Some(writing.typing.text().to_owned());
+        }
+        match &self.state.find(id)?.content {
+            Content::Text(text) => Some(text.text.clone()),
+            _ => None,
+        }
+    }
+
+    /// `None` when the line is no longer there.
+    fn words_now(&self, piece: &Piece, line: &Line) -> Option<String> {
+        match self.to_now(piece)? {
+            To::Line(change) => Some(change.text.unwrap_or_else(|| line.text.clone())),
+            _ => None,
+        }
     }
 
     fn view_of(&self, object: &Object, is_covered: bool) -> ObjectView {

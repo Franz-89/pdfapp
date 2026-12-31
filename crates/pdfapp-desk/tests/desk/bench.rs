@@ -453,6 +453,9 @@ impl Service for FakeService {
         }
         self.may_lose()?;
         let mut says = self.says();
+        if says.is_changed {
+            return Err(PdfError::new(ErrorCode::FileChanged, ""));
+        }
         says.copied.push((piece, scale));
         if says.loses_alone {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
