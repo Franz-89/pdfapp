@@ -677,9 +677,10 @@ fn lines_and_images_of_the_document_leave_nothing_behind() {
         let app = editing(&desktop, &file);
         unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
         still(&app);
-        let mut watch = Watch::new(&app, "pieces".into(), fault);
+        // Before what is around the pages is left as it is: who listens would not hear of the line.
         click_at(&app, center(piece(&app, LINES[0]).place()));
         field(&app);
+        let mut watch = Watch::new(&app, "pieces".into(), fault);
         app.press(VK_END);
         for letters in ["0", "W", "ę", " euro"] {
             app.write(letters);
@@ -747,9 +748,9 @@ fn a_wide_caret_on_a_turned_page_leaves_nothing_behind() {
     let app = editing(&desktop, &file);
     unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
     still(&app);
-    let mut watch = Watch::new(&app, "a wide caret".into(), RIGHT);
     click_at(&app, center(piece(&app, LINES[0]).place()));
     field(&app);
+    let mut watch = Watch::new(&app, "a wide caret".into(), RIGHT);
     for (key, what) in [
         (VK_END, "the caret at the end"),
         (VK_LEFT, "the caret one letter back"),

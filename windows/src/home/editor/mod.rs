@@ -94,6 +94,8 @@ pub struct Editing {
     warned: Option<String>,
     /// What an image that is held over it would take the place of.
     drops_on: Option<ObjectId>,
+    /// A paste that was asked for while what is to be pasted was on its way.
+    is_paste_due: bool,
     /// What is being cut, until it is in the clipboard.
     cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
@@ -260,6 +262,11 @@ impl Home {
                 Told::Answer(answer) => self.answer(answer, true),
             }
         }
+        // After the answer, which puts in the clipboard what is to be pasted.
+        let is_copying = self.desk.editor().is_some_and(Editor::is_copying);
+        if !is_copying && std::mem::take(&mut self.editing.is_paste_due) {
+            self.paste();
+        }
         if !changes.contains(Changes::EDITOR) {
             return false;
         }
@@ -380,11 +387,17 @@ impl Home {
                 });
                 self.copy(copied, true, is_late);
             }
-            Answer::Paste => {
-                let only_text = self.desk.editor().is_some_and(Editor::is_writing);
-                self.tasks.push(Task::Paste { only_text });
+            // Until then the clipboard has what was there before the copy.
+            Answer::Paste if self.desk.editor().is_some_and(Editor::is_copying) => {
+                self.editing.is_paste_due = true;
             }
+            Answer::Paste => self.paste(),
         }
+    }
+
+    fn paste(&mut self) {
+        let only_text = self.desk.editor().is_some_and(Editor::is_writing);
+        self.tasks.push(Task::Paste { only_text });
     }
 
     /// The pixels of an image of the document come a moment after the key: until then there is nothing.
@@ -410,7 +423,7 @@ impl Home {
                 return;
             }
             Put::Busy => "app.editor.cannot-copy",
-            Put::Overtaken => "app.editor.image-not-copied",
+            Put::Overtaken => "app.editor.image-not-copied-meanwhile",
         };
         self.say(self.text(why).to_owned());
     }

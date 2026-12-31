@@ -353,6 +353,21 @@ fn what_is_in_the_document_is_copied_and_cut() {
 
 /// The pixels of an image come later than the key. What is copied meanwhile is newer, and the image stays.
 #[test]
+fn a_paste_waits_for_the_image_that_is_on_its_way() {
+    let mut window = some();
+    window.click_page_at(350.0, 230.0);
+    assert!(window.home.board_key(editor::Key::Character('c'), CTRL));
+    window.perform();
+    for _ in 0..2 {
+        assert!(window.home.board_key(editor::Key::Character('v'), CTRL));
+        window.perform();
+    }
+    assert_eq!(window.objects().len(), 3, "not what was there before");
+    window.settle();
+    assert_eq!(window.objects().len(), 4, "once");
+}
+
+#[test]
 fn an_image_that_comes_late_does_not_take_the_place_of_what_is_newer() {
     for key in ['c', 'x'] {
         let mut window = some();
@@ -365,7 +380,7 @@ fn an_image_that_comes_late_does_not_take_the_place_of_what_is_newer() {
         assert_eq!(window.copied.as_ref().unwrap().text, "newer", "{key}");
         assert_eq!(
             window.name("desk.toast"),
-            text("app.editor.image-not-copied")
+            text("app.editor.image-not-copied-meanwhile")
         );
         assert_eq!(window.objects().len(), 3, "nothing is taken away");
         // Nobody else copies: it is there, and what was cut is gone.

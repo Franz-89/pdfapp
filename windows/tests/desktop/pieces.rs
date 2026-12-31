@@ -124,7 +124,14 @@ fn change_all(app: &App, folder: &Folder, rotation: i32) -> Vec<(&'static str, R
     app.write("0 euro");
     wait_written(&line, "Total 1000 euro");
     app.press(VK_RETURN);
-    piece(app, "Total 1000 euro");
+    // What is added is beside where the line was, and only there is something new to see.
+    let grown = piece(app, "Total 1000 euro").place();
+    let corrected = RECT {
+        left: corrected.left.min(grown.left),
+        top: corrected.top.min(grown.top),
+        right: corrected.right.max(grown.right),
+        bottom: corrected.bottom.max(grown.bottom),
+    };
 
     drag_by(moved, by(220.0, 130.0));
     wait("a line that has moved", || {
@@ -289,8 +296,10 @@ fn who_listens_finds_the_lines_and_the_images_and_reads_in_them() {
     });
     wait("the line in its place after a scroll", || {
         let apart = last.place().top - image.place().top;
-        // 74 points, at 125% on a screen at 150%.
-        ((apart - 185).abs() <= 4).then_some(())
+        // 74 points apart on the page, at whatever size it is now.
+        let page = page();
+        let wanted = 74.0 * f64::from(page.right - page.left) / 420.0;
+        ((f64::from(apart) - wanted).abs() <= 4.0).then_some(())
     });
     app.press_with(&CTRL, VK_0);
     still(&app);
@@ -470,8 +479,9 @@ unsafe extern "system" {
     fn NtResumeProcess(process: HANDLE) -> i32;
 }
 
-/// The engine of the app, which does nothing until this is dropped.
-struct Asleep(HANDLE);
+/// The engine of the app, which does nothing until this is dropped. It has several processes, and which one
+/// gets the next thing to do is not known.
+struct Asleep(Vec<HANDLE>);
 
 impl Asleep {
     fn engine_of(app: &App) -> Asleep {
@@ -481,24 +491,31 @@ impl Asleep {
                 dwSize: size_of::<PROCESSENTRY32W>() as u32,
                 ..Default::default()
             };
+            let mut engines = Vec::new();
             let mut is_there = Process32FirstW(all, &mut process).is_ok();
-            while is_there && process.th32ParentProcessID != app.process() {
+            while is_there {
+                if process.th32ParentProcessID == app.process() {
+                    let id = process.th32ProcessID;
+                    let engine = OpenProcess(PROCESS_SUSPEND_RESUME, false, id).unwrap();
+                    assert_eq!(NtSuspendProcess(engine), 0);
+                    engines.push(engine);
+                }
                 is_there = Process32NextW(all, &mut process).is_ok();
             }
             let _ = CloseHandle(all);
-            assert!(is_there, "the app has no engine");
-            let engine = OpenProcess(PROCESS_SUSPEND_RESUME, false, process.th32ProcessID).unwrap();
-            assert_eq!(NtSuspendProcess(engine), 0);
-            Asleep(engine)
+            assert!(!engines.is_empty(), "the app has no engine");
+            Asleep(engines)
         }
     }
 }
 
 impl Drop for Asleep {
     fn drop(&mut self) {
-        unsafe {
-            NtResumeProcess(self.0);
-            let _ = CloseHandle(self.0);
+        for &engine in &self.0 {
+            unsafe {
+                NtResumeProcess(engine);
+                let _ = CloseHandle(engine);
+            }
         }
     }
 }
@@ -527,7 +544,7 @@ fn an_image_that_comes_late_leaves_the_clipboard_to_what_is_newer() {
         drop(asleep);
         app.wait_name(
             "desk.toast",
-            texts::get(Lang::En, "app.editor.image-not-copied"),
+            texts::get(Lang::En, "app.editor.image-not-copied-meanwhile"),
         );
         assert_eq!(Clipboard::open().text(), "newer");
         assert_eq!(pieces(&app).len(), count);
