@@ -404,7 +404,7 @@ final class CanvasView: NSView {
         workspace.edit { canvas in
             if case .cut = answer { _ = canvas.beginCut() } else { _ = canvas.copy() }
         }
-        workspace.onEditorEvent?(.tell(words: text("app.editor.image-not-copied")))
+        workspace.onEditorEvent?(.tell(words: text("app.editor.image-not-copied-meanwhile")))
     }
 
     private func tellNotCopied() { workspace.onEditorEvent?(.tell(words: text("app.editor.cannot-copy"))) }

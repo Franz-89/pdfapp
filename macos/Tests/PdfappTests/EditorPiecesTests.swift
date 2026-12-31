@@ -204,7 +204,7 @@ final class EditorPiecesTests: DocumentCase {
             let toast = try XCTUnwrap(descendants(controller.editor.view, of: ToastView.self).first)
             settle { !toast.isHidden }
             settle()
-            XCTAssertEqual(descendants(toast, of: NSTextField.self).first?.stringValue, text("app.editor.image-not-copied"))
+            XCTAssertEqual(descendants(toast, of: NSTextField.self).first?.stringValue, text("app.editor.image-not-copied-meanwhile"))
             XCTAssertEqual(ObjectClipboard.board.string(forType: .string), "newer", "\(command)")
             XCTAssertNil(ObjectClipboard.board.data(forType: .png))
             XCTAssertEqual(pieces.count, 5, "it is still on the page")
