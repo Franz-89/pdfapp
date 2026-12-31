@@ -139,10 +139,7 @@ impl Composite {
         if let Some(known) = self.known.borrow().get(&code) {
             return known.clone();
         }
-        let letter = match &self.codes {
-            Codes::Plain => code.value,
-            Codes::Map(map) => map.lookup_cid_code(code.value, code.length).unwrap_or(0),
-        };
+        let (letter, _) = self.letter(code);
         let width = self.widths.get(letter as usize);
         let width = f64::from(*width.unwrap_or(&self.usual_width)) / 1000.0;
         let map = self.characters.as_ref();
@@ -162,6 +159,7 @@ impl Composite {
         });
         let glyph = Glyph {
             width,
+            has_width: true,
             characters,
             vertical,
         };
@@ -169,12 +167,35 @@ impl Composite {
         glyph
     }
 
+    /// The number of the letter of a code, and the glyph that the font gives it, if it says it.
+    pub fn letter(&self, code: Code) -> (u32, Option<u32>) {
+        let letter = match &self.codes {
+            Codes::Plain => code.value,
+            Codes::Map(map) => map.lookup_cid_code(code.value, code.length).unwrap_or(0),
+        };
+        (
+            letter,
+            self.glyph_map.as_ref().map(|map| mapped_glyph(map, letter)),
+        )
+    }
+
+    /// The codes of two bytes of which the font says the characters.
+    pub fn said(&self) -> impl Iterator<Item = Code> {
+        let map = self.characters.as_ref().filter(|_| self.is_known);
+        (0..map.map_or(0, |_| 1 << 16)).filter_map(move |value| {
+            let code = Code { value, length: 2 };
+            mapped(map?, value)?;
+            let is_one = match &self.codes {
+                Codes::Plain => true,
+                Codes::Map(_) => self.code(&(value as u16).to_be_bytes()) == code,
+            };
+            is_one.then_some(code)
+        })
+    }
+
     fn character_of_glyph(&self, letter: u32) -> Option<char> {
         let glyph = match &self.glyph_map {
-            Some(map) => {
-                let bytes = map.get(letter as usize * 2..letter as usize * 2 + 2)?;
-                u32::from(u16::from_be_bytes([bytes[0], bytes[1]]))
-            }
+            Some(map) => mapped_glyph(map, letter),
             None => letter,
         };
         let of_glyphs = self.of_glyphs.get_or_init(|| {
@@ -186,6 +207,15 @@ impl Composite {
         });
         (glyph != 0).then(|| of_glyphs.get(&glyph).copied())?
     }
+}
+
+/// 0 when the map does not go so far.
+fn mapped_glyph(map: &[u8], letter: u32) -> u32 {
+    let at = letter as usize * 2;
+    let glyph = map.get(at..at + 2);
+    glyph.map_or(0, |bytes| {
+        u32::from(u16::from_be_bytes([bytes[0], bytes[1]]))
+    })
 }
 
 /// Goes over a list of measures: `first [a b c]`, or `first last a`, with `N` numbers for each

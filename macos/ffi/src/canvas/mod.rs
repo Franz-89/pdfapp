@@ -140,6 +140,7 @@ records::same! { LeaveAnswer = pdfapp_desk::LeaveAnswer { Save, Discard, Stay } 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct EditorObject {
     pub id: u64,
+    pub kind: EditorObjectKind,
     pub page: u32,
     pub name: String,
     /// In the window, also when it is out of sight.
@@ -457,6 +458,7 @@ impl Canvas {
         let objects = self.read(Editor::objects).unwrap_or_default();
         let objects = objects.into_iter().map(|object| EditorObject {
             id: object.id.0,
+            kind: object.kind.into(),
             page: object.page.0,
             name: object.name,
             place: object.place.into(),
@@ -465,6 +467,12 @@ impl Canvas {
             is_covered: object.is_covered,
         });
         objects.collect()
+    }
+
+    /// The numbers of what is selected. Much cheaper than all the objects, of which a page can have thousands.
+    pub fn selected(&self) -> Vec<u64> {
+        let numbers = self.read(|editor| editor.selected().iter().map(|id| id.0).collect());
+        numbers.unwrap_or_default()
     }
 
     pub fn focus(&self, id: u64) -> bool {
@@ -482,6 +490,18 @@ impl Clip {
     /// For the other programs.
     pub fn text(&self) -> String {
         self.0.text()
+    }
+
+    /// The file of an image of the document, with all its pixels, for a program that takes only a picture. `None` for
+    /// one that was added, or when it cannot be read. Slow with a large one.
+    pub fn png(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.0.png()?).ok()
+    }
+
+    /// The same for any image. A large one has fewer pixels here.
+    pub fn picture(&self) -> Option<Arc<Picture>> {
+        let picture = self.0.picture()?.clone();
+        Some(Arc::new(Picture::Tile(picture)))
     }
 
     /// For another window, or another time. Slow with images, whose files it reads. `None` when they

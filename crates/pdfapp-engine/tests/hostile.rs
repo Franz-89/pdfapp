@@ -5,6 +5,8 @@ use std::io::Write;
 use std::process::Command;
 use std::time::Instant;
 
+use pdfapp_core::protocol::RunRequest;
+use pdfapp_core::{InputFile, Options, ToolId};
 use pdfapp_engine::content::ContentReader;
 use pdfapp_testkit::RawPdf;
 use qpdf::QPdf;
@@ -333,6 +335,89 @@ const FILES: [(&str, Make, bool); 24] = [
     ),
 ];
 
+/// Nodes one inside the other, each listing the next one twice.
+fn doubled(levels: usize, last: &str) -> Vec<u8> {
+    let mut raw = RawPdf::new();
+    let mut next = raw.add(last);
+    for _ in 0..levels {
+        let kids = format!("<< /Type /Pages /Kids [{next} 0 R {next} 0 R] /Count 2 >>");
+        next = raw.add(kids);
+    }
+    let root = raw.add(format!("<< /Type /Catalog /Pages {next} 0 R >>"));
+    raw.finish(root)
+}
+
+fn page(more: &str) -> String {
+    format!("<< /Type /Page /MediaBox [0 0 200 200] {more} >>")
+}
+
+type MakeFile = fn() -> Vec<u8>;
+
+/// Page trees that ask for more than they are. They are opened, drawn, turned and repaired.
+const TREES: [(&str, MakeFile); 6] = [
+    ("too many pages", || doubled(40, &page(""))),
+    ("many pages with a large dictionary", || {
+        let entries: String = (0..9000).map(|key| format!("/K{key} 0 ")).collect();
+        doubled(15, &page(&format!("/X << {entries} >>")))
+    }),
+    ("many pages with a long list", || {
+        doubled(15, &page(&format!("/X [{}]", "0 ".repeat(45_000))))
+    }),
+    ("many nodes with nothing", || {
+        let nulls = "null ".repeat(18_000);
+        doubled(15, &format!("<< /Type /Pages /Kids [{nulls}] /Count 0 >>"))
+    }),
+    ("many pages in all", || doubled(15, &page(""))),
+    ("a page many times under a tall tree", || {
+        let mut raw = RawPdf::new();
+        let root = raw.reserve();
+        let mut parent = root;
+        for _ in 0..2000 {
+            parent = raw.add(format!("<< /Type /Pages /Parent {parent} 0 R >>"));
+        }
+        let page = raw.add(format!("<< /Type /Page /Parent {parent} 0 R >>"));
+        let kids = format!("{page} 0 R ").repeat(30_000);
+        raw.set(
+            root,
+            format!("<< /Type /Pages /Kids [{kids}] /Count 1 /MediaBox [0 0 200 200] >>"),
+        );
+        let catalog = raw.add(format!("<< /Type /Catalog /Pages {root} 0 R >>"));
+        raw.finish(catalog)
+    }),
+];
+
+/// Everything that a person can do with a document.
+fn use_tree(index: usize) {
+    let folder = tempfile::tempdir().unwrap();
+    let input = InputFile::new(folder.path().join("a.pdf"));
+    std::fs::write(&input.path, TREES[index].1()).unwrap();
+    let mut slowest: f64 = 0.0;
+    let mut time = |name: &str, does: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        let is_done = does();
+        let seconds = start.elapsed().as_secs_f64();
+        eprintln!("  {name}: {seconds:.2} s, {is_done}");
+        slowest = slowest.max(seconds);
+    };
+    time("open", &mut || pdfapp_engine::inspect(&input).is_ok());
+    let mut renderer = pdfapp_engine::Renderer::new();
+    time("draw", &mut || renderer.render(&input, 0, 300).is_ok());
+    for tool in [ToolId::Rotate, ToolId::Repair] {
+        let request = RunRequest {
+            tool,
+            inputs: vec![input.clone()],
+            options: Options::new().validated(tool.spec()).unwrap(),
+            pages: None,
+            temp_dir: folder.path().to_owned(),
+            temp_prefix: tool.as_str().into(),
+        };
+        time(tool.as_str(), &mut || {
+            pdfapp_engine::run(&request, &mut |_, _| {}).is_ok()
+        });
+    }
+    println!("read {slowest} true");
+}
+
 fn make(index: usize) -> Vec<u8> {
     let mut made = Made::default();
     FILES[index].1(&mut made);
@@ -346,6 +431,9 @@ fn read_one() {
         return;
     };
     let index: usize = index.to_str().unwrap().parse().unwrap();
+    if let Some(tree) = index.checked_sub(FILES.len()) {
+        return use_tree(tree);
+    }
     let pdf = QPdf::read_from_memory(make(index)).unwrap();
     let start = Instant::now();
     let page = ContentReader::new(&pdf).unwrap().page(0);
@@ -381,8 +469,12 @@ fn small_files_take_neither_minutes_nor_gigabytes() {
         return;
     }
     let mut wrong = Vec::new();
-    for (index, (name, _, is_whole)) in FILES.iter().enumerate() {
-        let size = make(index).len() / 1000;
+    let contents = (0..)
+        .zip(FILES)
+        .map(|(index, (name, _, is_whole))| (name, make(index).len(), is_whole));
+    let trees = TREES.iter().map(|(name, make)| (*name, make().len(), true));
+    for (index, (name, size, is_whole)) in contents.chain(trees).enumerate() {
+        let size = size / 1000;
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "read_one", "--nocapture"])
             .env(FILE, index.to_string())
@@ -396,8 +488,8 @@ fn small_files_take_neither_minutes_nor_gigabytes() {
         // It only grows: the first that is too much is the one.
         let memory = most_memory();
         println!("{name}: {size} kB, {seconds:.2} s, {memory} MB at most so far, {was_whole}");
-        if seconds > SECONDS || memory > MEGABYTES || was_whole != *is_whole {
-            wrong.push(*name);
+        if seconds > SECONDS || memory > MEGABYTES || was_whole != is_whole {
+            wrong.push(name);
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");

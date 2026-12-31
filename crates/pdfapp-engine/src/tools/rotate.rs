@@ -36,6 +36,7 @@ impl Tool for Rotate {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(all.len() as u32),
         }])
     }
 }

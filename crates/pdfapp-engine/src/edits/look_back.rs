@@ -7,7 +7,7 @@ use pdfapp_core::{ErrorCode, InputFile, PdfError};
 use pdfapp_page::Rect;
 use pdfium_render::prelude::{PdfPageObjectCommon, PdfPageObjectType, PdfPageObjectsCommon};
 
-use crate::render;
+use crate::render::{self, Reading};
 
 /// Something that was added to a page, as a reader finds it.
 #[derive(Clone, Debug)]
@@ -89,7 +89,7 @@ pub fn check(
         password: original.password.clone(),
     };
     // What PDFium cannot open, it could not open before either.
-    let document = match render::load(&result) {
+    let document = match render::load(&result, Reading::AsItIs) {
         Err(error) if error.code != ErrorCode::RendererUnavailable => return Ok(0),
         document => document?,
     };

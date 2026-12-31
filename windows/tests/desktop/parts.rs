@@ -15,14 +15,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::editing::{
-    BOARD, choose_shape, click_at, drag, editing, marked, sheet, still, wait_objects,
+    BOARD, choose_shape, click_at, drag, editing, marked, pieces, sheet, still, wait_objects,
 };
 use crate::harness::{App, Desktop, errors, wait};
 use crate::image::{Image, Limits};
 use crate::input::{HeldButton, move_to};
-use crate::samples::{Folder, lease};
+use crate::pieces::{center, field, piece};
+use crate::samples::{Folder, LINES, lease, with_pieces};
 use crate::screen::{Screen, Theme};
-use crate::writing::{Clipboard, written};
+use crate::writing::{CaretWidth, Clipboard, written};
 
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
 /// How long a session is.
@@ -233,6 +234,11 @@ impl<'a> Watch<'a> {
                     let name = format!("old-{}-{}", self.name.replace(' ', "-"), self.different);
                     parts.save(&format!("{name}-parts"));
                     all.save(&format!("{name}-all"));
+                    // What was drawn, and with what on the pages.
+                    let said = errors();
+                    let lines: Vec<&str> = said.lines().collect();
+                    let last = &lines[lines.len().saturating_sub(60)..];
+                    println!("{}", last.join("\n"));
                 }
             }
         }
@@ -296,9 +302,9 @@ fn random_session(desktop: &Desktop, file: &PathBuf, (scale, seed): (u32, u64), 
                 chance.between(board.top + EDGE, board.bottom - EDGE),
             )
         };
-        let (from, to) = (spot(), spot());
+        let (mut from, to) = (spot(), spot());
         // The first one draws something, or there would be nothing to drag.
-        let which = if step == 0 { 0 } else { chance.below(12) };
+        let which = if step == 0 { 0 } else { chance.below(15) };
         let what = match which {
             0..=2 => {
                 let shape = chance.one_of(&["rectangle", "ellipse", "arrow", "line"]);
@@ -341,6 +347,45 @@ fn random_session(desktop: &Desktop, file: &PathBuf, (scale, seed): (u32, u64), 
                 watch.look("a letter at the start of a line");
                 app.press(VK_ESCAPE);
                 continue;
+            }
+            // What was already in the document: a line is written in, and any piece is dragged.
+            11..=13 => {
+                app.press(VK_ESCAPE);
+                app.press(VK_ESCAPE);
+                let is_in_sight = |place: &RECT| {
+                    let (x, y) = center(*place);
+                    (board.left + EDGE..board.right - EDGE).contains(&x)
+                        && (board.top + EDGE..board.bottom - EDGE).contains(&y)
+                };
+                let writes = which < 13;
+                let places = pieces(&app).into_iter().filter_map(|piece| {
+                    let place = Some(piece.place()).filter(is_in_sight)?;
+                    (!writes || piece.name().starts_with("Line")).then_some(center(place))
+                });
+                let places: Vec<(i32, i32)> = places.collect();
+                if places.is_empty() {
+                    continue;
+                }
+                from = chance.one_of(&places);
+                if writes {
+                    click_at(&app, from);
+                    pause(100);
+                    // The font of these documents does not have the last one: it is lent, with dots under it.
+                    for letters in ["one two", "W", "i", "ę"] {
+                        app.write(letters);
+                        pause(60);
+                        watch.look("letters in a line of the document");
+                    }
+                    app.press(VK_HOME);
+                    app.write("à");
+                    pause(60);
+                    watch.look("a letter at the start of a line of the document");
+                    app.press(VK_RETURN);
+                    pause(60);
+                    watch.look("a line that goes back into the page");
+                    continue;
+                }
+                "dragging what is in the document"
             }
             // Whatever is there: a thing, one of its handles, or nothing, and then a rectangle selects.
             9 | 10 => {
@@ -398,6 +443,7 @@ fn in_random_sessions_nothing_stays_old() {
     let files = [
         folder.add("marked.pdf", &marked(0)),
         folder.add("Lease agreement.pdf", &lease(4)),
+        folder.add("pieces.pdf", &with_pieces(0)),
     ];
     // One that is new in every round. It can be done again with its number, which is told.
     let round = std::env::var("GITHUB_RUN_NUMBER").ok();
@@ -411,7 +457,7 @@ fn in_random_sessions_nothing_stays_old() {
     });
     for (scale, seed) in asked.unwrap_or(vec![(100, 1), (150, 2), (100, 1_000 + new)]) {
         screen.set_scale(scale);
-        random_session(&desktop, &files[seed as usize % 2], (scale, seed), RIGHT);
+        random_session(&desktop, &files[seed as usize % 3], (scale, seed), RIGHT);
     }
     screen.set_scale(100);
 }
@@ -619,6 +665,111 @@ fn handles_guides_and_a_caret_leave_nothing_behind() {
         watch.ends();
         close(app);
     }
+}
+
+/// A line of the document while it is written in, moved and made larger, and an image. While they are in hand the
+/// page is drawn without them, and they are drawn over it.
+#[test]
+#[ignore = "needs a desktop"]
+fn lines_and_images_of_the_document_leave_nothing_behind() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("pieces.pdf", &with_pieces(0));
+    for &fault in right_and_narrow() {
+        let app = editing(&desktop, &file);
+        unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
+        still(&app);
+        // Before what is around the pages is left as it is: who listens would not hear of the line.
+        click_at(&app, center(piece(&app, LINES[0]).place()));
+        field(&app);
+        let mut watch = Watch::new(&app, "pieces".into(), fault);
+        app.press(VK_END);
+        for letters in ["0", "W", "ę", " euro"] {
+            app.write(letters);
+            pause(100);
+            watch.look("letters in a line");
+        }
+        for (key, what) in [
+            (VK_LEFT, "the caret one letter back"),
+            (VK_HOME, "the caret at the start"),
+            (VK_DELETE, "a letter less at the start"),
+        ] {
+            app.press(key);
+            pause(100);
+            watch.look(what);
+        }
+        app.press(VK_RETURN);
+        pause(100);
+        watch.look("the line in the page");
+        for (words, what) in [
+            (LINES[3], "a line that is dragged"),
+            ("document 2,", "an image that is dragged"),
+        ] {
+            let from = center(piece(&app, words).place());
+            app.come_to_front();
+            move_to(from.0, from.1);
+            let held = HeldButton::press();
+            for (x, y) in [(20, 9), (75, 60), (60, 90)] {
+                move_to(from.0 + x, from.1 + y);
+                pause(100);
+                watch.look(what);
+            }
+            drop(held);
+            pause(100);
+            watch.look("where it was left");
+        }
+        // The image is selected: the handle of a corner.
+        let place = piece(&app, "document 2,").place();
+        app.come_to_front();
+        move_to(place.right, place.bottom);
+        let held = HeldButton::press();
+        for by in [15, 60, 30] {
+            move_to(place.right + by, place.bottom + by);
+            pause(100);
+            watch.look("an image that is made larger");
+        }
+        drop(held);
+        pause(100);
+        watch.look("the larger image in the page");
+        watch.ends();
+        close(app);
+    }
+}
+
+/// On a page that is turned the lines go down, and the caret lies on its side: a wide one grows downwards.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_wide_caret_on_a_turned_page_leaves_nothing_behind() {
+    let desktop = Desktop::take();
+    let _theme = Theme::light();
+    let _caret = StillCaret::new();
+    let _screen = Screen::large();
+    let _wide = CaretWidth::set(9);
+    let folder = Folder::new();
+    let file = folder.add("pieces.pdf", &with_pieces(90));
+    let app = editing(&desktop, &file);
+    unsafe { SetWindowPos(app.window, None, 0, 0, 1500, 980, SWP_NOZORDER) }.unwrap();
+    still(&app);
+    click_at(&app, center(piece(&app, LINES[0]).place()));
+    field(&app);
+    let mut watch = Watch::new(&app, "a wide caret".into(), RIGHT);
+    for (key, what) in [
+        (VK_END, "the caret at the end"),
+        (VK_LEFT, "the caret one letter back"),
+        (VK_HOME, "the caret at the start"),
+    ] {
+        app.press(key);
+        pause(100);
+        watch.look(what);
+    }
+    app.write("a");
+    pause(100);
+    watch.look("a letter");
+    watch.ends();
+    close(app);
 }
 
 /// While a rectangle selects, what is beside the pages is about what is in it: not at every movement, but as

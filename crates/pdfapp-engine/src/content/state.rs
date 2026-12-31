@@ -21,17 +21,18 @@ pub struct Paint {
     pub color: Option<Color>,
     /// The last operation that set it. `None` for the color that its space starts with.
     pub set: Option<At>,
-    /// The operation that chose its color space, when it is not the same.
+    /// The operation that chose its color space, which can be the same. `None` for the gray that a page
+    /// starts with.
     pub space: Option<(At, Space)>,
 }
 
 impl Paint {
     /// Of an operation that chooses the space too.
-    pub fn device(at: At, color: Option<Color>) -> Paint {
+    pub fn device(at: At, space: Space, color: Option<Color>) -> Paint {
         Paint {
             color,
             set: Some(at),
-            space: None,
+            space: Some((at, space)),
         }
     }
 }
@@ -65,14 +66,20 @@ pub struct State {
     pub mode: u8,
     pub fill: Paint,
     pub stroke: Paint,
+    /// In the units of the content.
+    pub line_width: f64,
     pub fill_alpha: f64,
     pub stroke_alpha: f64,
     /// Mixes its color with what is below in a way of its own, such as multiplying them.
     pub is_blended: bool,
     /// A drawing says how much each point is seen.
     pub is_masked: bool,
+    /// The operation that chose that drawing.
+    pub masked_by: Option<At>,
     /// Nothing outside this box is seen, on the page as it is written. What clips can be smaller.
     pub clip: Option<Rect>,
+    /// The last thing that clips, in [`PageContent::crops`](super::PageContent::crops).
+    pub crop: Option<u32>,
 }
 
 impl Default for State {
@@ -92,16 +99,29 @@ impl Default for State {
             mode: 0,
             fill: Paint::default(),
             stroke: Paint::default(),
+            line_width: 1.0,
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
             is_blended: false,
             is_masked: false,
+            masked_by: None,
             clip: None,
+            crop: None,
         }
     }
 }
 
 impl State {
+    /// The letters are filled.
+    pub fn fills(&self) -> bool {
+        matches!(self.mode, 0 | 2 | 4 | 6)
+    }
+
+    /// The letters have an outline.
+    pub fn strokes(&self) -> bool {
+        matches!(self.mode, 1 | 2 | 5 | 6)
+    }
+
     pub fn transform(&mut self, by: Matrix) {
         self.to_page = place::compose(self.to_page, by);
     }
@@ -111,13 +131,8 @@ impl State {
         self.text = self.line;
     }
 
-    /// Nothing outside the box around these points of the content is seen any more.
-    pub fn clip_to(&mut self, points: impl IntoIterator<Item = Point>) {
-        let points = points.into_iter().map(|point| self.to_page.apply(point));
-        // Without a path readers cut nothing.
-        let Some(new) = Rect::around(points) else {
-            return;
-        };
+    /// Nothing outside this box is seen any more.
+    pub fn clip_to(&mut self, new: Rect) {
         self.clip = Some(self.clip.map_or(new, |old| {
             let (left, top) = (new.left.max(old.left), new.top.max(old.top));
             let (right, bottom) = (new.right.min(old.right), new.bottom.min(old.bottom));

@@ -53,6 +53,7 @@ impl Target {
         let (Some(shell), Some(held)) = (self.shell.upgrade(), &mut *self.held.borrow_mut()) else {
             return DROPEFFECT_NONE;
         };
+        shell.dragged_to(&held.paths, in_window(&shell, at));
         if held.kind == DropKind::Between {
             held.position = shell.drop_over(Some(in_window(&shell, at)));
         }

@@ -2,20 +2,12 @@
 
 use std::collections::BTreeSet;
 
+use pdfapp_page::Action;
+
 use super::font::Font;
 use super::lines::{InLine, Line};
 use super::reading::is_right_to_left;
 use super::{PageContent, Show};
-
-/// Something a person does to a line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Retype,
-    Move,
-    Resize,
-    Recolor,
-    Delete,
-}
 
 /// Why a line cannot be changed. The first ones are the most important.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,8 +66,12 @@ pub fn obstacles(
         if says.is_none_or(|characters| characters.contains(is_private)) {
             found.insert(Obstacle::UnknownCharacters);
         }
+        let show = page.show(letter);
+        // It goes with the letter that is seen.
+        if one.is_copy && show.is_invisible() {
+            continue;
+        }
         if last.replace(letter.show) != Some(letter.show) {
-            let show = page.show(letter);
             found.extend(of_show(show, page.font(show)));
         }
     }

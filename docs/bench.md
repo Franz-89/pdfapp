@@ -43,7 +43,9 @@ A document of 100 pages of text. Release builds.
 - **Mac:** the figures are the work of the app for a frame, not what the screen shows, and the computer had other
   builds going on. That evening, short of memory, single frames took up to 368 ms: the system had taken the
   memory away and brought it back. In a window of 2,560 × 1,350 the page is seen in 57 ms, the longest frame of a
-  drag is 16.1 ms and the zoom is sharp after 140 ms.
+  drag is 16.1 ms and the zoom is sharp after 140 ms. What was already in the document, on 2026-12-31, on four documents,
+  one of them with 2,000 lines on a page: from the click to the caret in a line at most 34 ms, a letter at most 15 ms, a
+  movement of a line or an image at most 5.1 ms. The page has the change 8 to 17 ms after the end, once 158 ms.
 - **Windows:** one run each, and more for the images; the longest frame of a drag was 13.7 to 29.1 ms in the runs of
   those days. In a text of about 100,000 letters without paragraphs, a letter that makes the lines wrap again does
   **not** meet the target: on x64 4 of 20 took more than 33 ms, the longest 78 ms, and 93 in the round before. The
@@ -54,6 +56,20 @@ A document of 100 pages of text. Release builds.
   whole screen of 3840 × 2160 at 200% the zoom does **not** meet its target: sharp after 330 to 410 ms (260 to 295
   with GL). It answers at once, with the picture of before made larger.
 - The start of the three apps did not change with the editor.
+
+The lines and images that are already in a document, on Linux, in the same container on 2026-12-31. The first page has
+2,000 lines, all told to a screen reader; a real one of 30 lines gives the same.
+
+| | Cairo | GL by the processor | Target |
+|---|---|---|---|
+| From the click on a line to its caret: middle, longest | 18, 19 ms | 15, 38 ms | under 100 ms |
+| A letter | 6, 15 ms | 7, 17 ms | under 33 ms |
+| From the release of a line to the page with it | 36, 42 ms | 37, 38 ms | under 200 ms |
+| Longest frame while a line is dragged | 19.7 ms | 27.7 ms | under 33 ms |
+| Longest frame while scrolling and zooming | 18.9 ms | 21.7 ms | under 33 ms |
+
+At 200% one frame of 240 took 38 ms with cairo while scrolling. With GL by the processor zooming there does **not** meet
+the target: 24 frames of 60, up to 80 ms.
 
 ### The work behind it
 
@@ -187,11 +203,13 @@ output; on Windows the same name with `_FILE` at the end names a file to write i
 | `PDFAPP_MEASURE_LAUNCH=1` | From the start to the first window that answers; then it quits |
 | `PDFAPP_MEASURE_PAGES` | How long the frames take while the pages of a long document scroll. On the Mac it is the path of the document, elsewhere `1` |
 | `PDFAPP_MEASURE_FIRST_PAGE` | Windows and Linux: until the first page of a document given to the window is seen, five times, and the memory with 0, 1 and 300 files. On Windows it is a folder with `first.pdf`, which the test `a_thousand_pages_to_measure` leaves in `target/tmp/measure` |
-| `PDFAPP_MEASURE_EDITOR` | The table of the page editor. On the Mac it is the path of the document, elsewhere `1` |
+| `PDFAPP_MEASURE_EDITOR` | The table of the page editor. On the Mac it is the path of the document, elsewhere `1`. On Linux `pieces` measures the lines and images of the document |
+| `PDFAPP_MEASURE_PIECES=1` | Windows: from a click on a line of the document to the caret, a letter in it, dragging it, and until the page has it. The test `a_thousand_pages_to_measure` leaves `target/tmp/crowded.pdf`, with two thousand lines |
 
 - **Mac:** add `PDFAPP_SEEN=1` for the start and for figures of what the screen shows, when nobody is using the
   computer: see the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#rules). `PDFAPP_MEASURE_IMAGE=photo.jpg` drags that
   too, and `PDFAPP_MEASURE_LINES=1` measures only long lines, long texts and the paper of the signature.
+  `PDFAPP_MEASURE_PIECES=1` measures only the lines and the first image that are in the document.
 - **Linux:** `linux/tools/container.sh check.sh release` prints the start, the first page and the memory;
-  `check.sh release scroll` the scrolling; `ui.sh editor WIDTH HEIGHT SCALE`, with the app built in release, the editor.
+  `check.sh release scroll` the scrolling; `ui.sh editor WIDTH HEIGHT SCALE`, with the app built in release, the editor, and `ui.sh pieces FILE` the lines and images of a document.
 - **Windows:** CI does it after every release build.

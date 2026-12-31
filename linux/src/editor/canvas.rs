@@ -14,8 +14,8 @@ use pdfapp_desk::editor::{Damage, Frame, Mark, ObjectView, Picture, Screen, Shee
 use pdfapp_linux::style;
 use pdfapp_page::{Color, ImageRef, ObjectId, PageKey, Point, Rect};
 
-use super::elements::{Element, PageElement};
-use super::painting::{Ink, Painter, With, solid};
+use super::elements::{Element, Pace, PageElement};
+use super::painting::{Ink, Painter, With, paint_target, solid};
 use super::text_element::TextElement;
 use crate::session::Session;
 
@@ -44,18 +44,21 @@ pub struct Asks {
     pub ink: Box<dyn Fn() -> Option<Color>>,
     pub session: Weak<Session>,
     pub picture: Box<dyn Fn(ImageRef) -> Option<Arc<Picture>>>,
-    /// A screen reader puts the keyboard on something that was added.
+    /// A screen reader puts the keyboard on something of a page.
     pub focused: Box<dyn Fn(ObjectId)>,
 }
 
-/// A page of the accessibility tree, with what was added to it.
+/// A page of the accessibility tree, with what is on it.
 pub struct PageView {
     pub page: PageKey,
     /// Such as "Page 3 of 10".
     pub name: String,
     /// In the window of the editor.
     pub place: Rect,
+    /// What was added.
     pub objects: Vec<ObjectView>,
+    /// The lines and images of the document that are in sight.
+    pub pieces: Vec<ObjectView>,
 }
 
 impl Canvas {
@@ -147,20 +150,25 @@ impl Canvas {
     pub fn clear(&self) {
         self.imp().frame.take();
         self.imp().painter.forget_all();
-        self.show_elements(Vec::new());
+        for page in self.imp().pages.take() {
+            page.unparent();
+        }
         self.set_fallen(Vec::new());
         self.queue_draw();
     }
 
     /// The pages with something on them, or in sight, for who does not see them.
-    pub fn show_elements(&self, pages: Vec<PageView>) {
-        self.imp().show_elements(pages);
+    /// False when some are left for the next time: see [`Pace`].
+    pub fn show_elements(&self, pages: Vec<PageView>, is_moving: bool) -> bool {
+        let mut pace = Pace::new(is_moving);
+        self.imp().show_elements(pages, &mut pace);
         if !self.is_being_placed() {
             self.queue_allocate();
         }
+        !pace.is_short
     }
 
-    /// The element of something that was added.
+    /// The element of something on a page.
     pub fn element_of(&self, id: ObjectId) -> Option<Element> {
         let pages = self.imp().pages.borrow();
         pages.iter().find_map(|page| page.element_of(id))
@@ -198,6 +206,13 @@ impl Canvas {
         }
         if is_there {
             self.queue_allocate();
+        }
+    }
+
+    /// The place of what an image that is held over the pages would replace.
+    pub fn mark(&self, place: Option<Rect>) {
+        if self.imp().marked.replace(place) != place {
+            self.queue_draw();
         }
     }
 
@@ -251,6 +266,22 @@ impl Canvas {
         self.is_drawn() && frame.as_ref().is_some_and(is_sharp)
     }
 
+    /// A text is being written, and is on the screen.
+    pub fn has_caret(&self) -> bool {
+        let frame = self.imp().frame.borrow();
+        frame.as_ref().and_then(caret_of).is_some()
+    }
+
+    /// Something of the document is painted here and not by the engine, as while it is moved.
+    pub fn has_something_in_hand(&self) -> bool {
+        let frame = self.imp().frame.borrow();
+        let mut pages = frame.iter().flat_map(|frame| &frame.pages);
+        pages.any(|page| {
+            let mut marks = page.marks.iter();
+            marks.any(|mark| matches!(mark, Mark::Object { .. } | Mark::Caret { .. }))
+        })
+    }
+
     /// The pages in sight that cannot be drawn.
     pub fn failed(&self) -> Vec<PageKey> {
         let frame = self.imp().frame.borrow();
@@ -290,6 +321,7 @@ mod imp {
         pub warning: gtk::Label,
         /// What the warning is about.
         pub warned: Cell<Rect>,
+        pub marked: Cell<Option<Rect>>,
         /// The bars follow the editor, and not the person.
         is_following: Cell<bool>,
         bars: RefCell<[Option<(gtk::Adjustment, glib::SignalHandlerId)>; 2]>,
@@ -467,7 +499,7 @@ mod imp {
                 || !self.fallen.borrow().is_empty()
         }
 
-        pub fn show_elements(&self, views: Vec<PageView>) {
+        pub fn show_elements(&self, views: Vec<PageView>, pace: &mut Pace) {
             let canvas = self.obj();
             let mut before = self.pages.take();
             let mut now = Vec::new();
@@ -486,26 +518,31 @@ mod imp {
                     .asks
                     .get()
                     .map_or_else(Weak::new, |asks| asks.session.clone());
-                page.show(view, &session, move |id| {
+                let focused = move |id| {
                     if let Some(canvas) = this.upgrade()
                         && let Some(asks) = canvas.imp().asks.get()
                     {
                         (asks.focused)(id);
                     }
-                });
+                };
+                page.show(view, &session, focused, pace);
                 now.push(page);
-            }
-            // They are read in the order of the pages.
-            let mut last: Option<PageElement> = None;
-            for page in &now {
-                page.insert_after(&*canvas, last.as_ref());
-                last = Some(page.clone());
             }
             for old in before {
                 if old.focus_child().is_some() {
                     canvas.grab_focus();
                 }
-                old.unparent();
+                match old.empty(pace) {
+                    true => old.unparent(),
+                    false => now.push(old),
+                }
+            }
+            // They are read in the order of the pages.
+            now.sort_by_key(PageElement::page);
+            let mut last: Option<PageElement> = None;
+            for page in &now {
+                page.insert_after(&*canvas, last.as_ref());
+                last = Some(page.clone());
             }
             self.pages.replace(now);
         }
@@ -626,6 +663,9 @@ mod imp {
                     accent: ink.accent,
                 };
                 self.painter.paint(snapshot, frame, &ink, with);
+                if let Some(place) = self.marked.get() {
+                    paint_target(snapshot, place, &ink.accent);
+                }
                 snapshot.restore();
             }
             for (_, words) in &*self.fallen.borrow() {

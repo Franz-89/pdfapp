@@ -11,11 +11,11 @@ pub(crate) mod place;
 #[cfg(test)]
 mod reading;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdfapp_core::{ErrorCode, PageSize, PdfError};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, Object, PageKey, Size, covered, draw, off_page,
+    Content, EditList, Fonts, ImageRef, Matrix, Object, PageKey, Size, covered, draw, off_page,
 };
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
@@ -25,12 +25,20 @@ use unicode_normalization::char::is_combining_mark;
 pub use look_back::{Shown, check};
 pub use place::boxes_above;
 
+use crate::changes;
 use crate::document::{self, array, dict};
-use canvas::{Canvas, Resources, Shared, matrix};
+use canvas::Canvas;
+pub(crate) use canvas::{Resources, Shared, decimal, matrix, own};
 
 /// What came of writing the edits.
 pub struct Written {
-    /// The pages that changed, from 0, and what a reader must find at their end: for [`check`].
+    /// The pages where something that was there is another way, from 0.
+    pub changed: Vec<u32>,
+    /// How many images that were deleted or replaced are still in the file.
+    pub staying: u32,
+    /// How long the contents that changed are, unpacked.
+    pub read: usize,
+    /// Those to which something was added, from 0, and what a reader must find at their end: for [`check`].
     pub pages: Vec<(u32, Vec<Shown>)>,
     /// How many objects are under a form field or an annotation.
     pub covered: u32,
@@ -45,7 +53,6 @@ pub struct Written {
 /// Refuses a list with a text that the fonts cannot write whole. What was written goes only in the
 /// values for the message: see [`ErrorCode::MissingCharacters`].
 pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> {
-    const SHOWN: usize = 20;
     for (index, object) in list.objects.iter().enumerate() {
         let Content::Text(text) = &object.content else {
             continue;
@@ -55,24 +62,43 @@ pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> 
         if missing.is_empty() {
             continue;
         }
-        let shown = missing.iter().take(SHOWN).map(|&c| {
-            if c.is_control() || is_combining_mark(c) {
-                format!("U+{:04X}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        });
-        let mut shown = shown.collect::<Vec<_>>().join(" ");
-        if missing.len() > SHOWN {
-            shown.push_str(" …");
-        }
-        let (count, number) = (missing.len(), index + 1);
-        let detail = format!("object {number} has {count} characters that are not in its font");
-        return Err(PdfError::new(ErrorCode::MissingCharacters, detail)
-            .arg(shown)
-            .arg(number));
+        return Err(missing_characters(&missing, index + 1));
     }
     Ok(())
+}
+
+/// `number` is that of the object, or of the change, in its list.
+pub(crate) fn missing_characters(missing: &[char], number: usize) -> PdfError {
+    let count = missing.len();
+    let detail = format!("the text {number} has {count} characters that are not in its font");
+    PdfError::new(ErrorCode::MissingCharacters, detail)
+        .arg(listed(missing))
+        .arg(number)
+}
+
+/// Characters that go from right to left, where the others do not.
+pub(crate) fn wrong_way(characters: &[char], number: usize) -> PdfError {
+    let count = characters.len();
+    let detail = format!("the text {number} has {count} characters that go the other way");
+    PdfError::new(ErrorCode::CannotWriteInLine, detail)
+        .arg(listed(characters))
+        .arg(number)
+}
+
+fn listed(characters: &[char]) -> String {
+    const SHOWN: usize = 20;
+    let shown = characters.iter().take(SHOWN).map(|&c| {
+        if c.is_control() || is_combining_mark(c) {
+            format!("U+{:04X}", u32::from(c))
+        } else {
+            c.to_string()
+        }
+    });
+    let mut shown = shown.collect::<Vec<_>>().join(" ");
+    if characters.len() > SHOWN {
+        shown.push_str(" …");
+    }
+    shown
 }
 
 pub(crate) fn not_editable(page: u32, why: &str) -> PdfError {
@@ -106,15 +132,24 @@ pub fn write(
 
     let mut shared = Shared::new(pdf, fonts, images);
     let before = pdf.new_stream(b"q\n");
+    let count =
+        |pages: &mut dyn Iterator<Item = PageKey>| pages.collect::<BTreeSet<_>>().len() as u32;
+    let to_change = count(&mut list.changes.iter().map(|change| change.piece.page));
+    let total = to_change + by_page.len() as u32;
+    let applied = changes::apply(&mut shared, &list.changes, &mut |done| {
+        progress(done, total)
+    })?;
     let mut written = Written {
+        changed: applied.pages,
+        staying: applied.staying,
+        read: applied.read,
         pages: Vec::new(),
         covered: 0,
         off_page: 0,
         cut_texts: 0,
         version: shared.version,
     };
-    let total = by_page.len() as u32;
-    for (done, (key, objects)) in (1..).zip(by_page) {
+    for (done, (key, objects)) in (to_change + 1..).zip(by_page) {
         let page = &pages[key.0 as usize];
         let resources = document::inherited(page, "/Resources").and_then(dict);
         let mut canvas = Canvas::new(&mut shared, Resources::copy_of(pdf, resources));
@@ -124,7 +159,8 @@ pub fn write(
         let (content, resources, mut shown) = canvas.finish();
         if !content.is_empty() {
             page.set("/Resources", resources.dictionary());
-            add_content(pdf, page, &before, &content).map_err(|why| not_editable(key.0, &why))?;
+            add_content(pdf, page, &before, place::to_page(page), &content)
+                .map_err(|why| not_editable(key.0, &why))?;
             let to_page = place::to_page(page);
             for one in &mut shown {
                 one.place = one.place.and_then(|around| {
@@ -152,11 +188,13 @@ pub fn write(
     Ok(written)
 }
 
-/// Puts a content after the one of a page. `before` is a stream that saves the state.
-fn add_content(
+/// Puts a content after the one of a page. `before` is a stream that saves the state. `units` are those
+/// of what is added, to the page as it is written.
+pub(crate) fn add_content(
     pdf: &QPdf,
     page: &QPdfDictionary,
     before: &QPdfStream,
+    units: Matrix,
     added: &str,
 ) -> Result<(), String> {
     let original: Vec<QPdfObject> = match page.get("/Contents") {
@@ -210,7 +248,7 @@ fn add_content(
     let mut after = b"\n".to_vec();
     after.extend_from_slice(&ending.closing);
     after.extend_from_slice(b"\nQ\nq ");
-    after.extend_from_slice(matrix(place::to_page(page)).as_bytes());
+    after.extend_from_slice(matrix(units).as_bytes());
     after.extend_from_slice(b" cm\n");
     after.extend_from_slice(added.as_bytes());
     after.extend_from_slice(b"Q\n");

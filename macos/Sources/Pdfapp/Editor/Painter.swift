@@ -24,7 +24,7 @@ final class Painter {
     var selectedText = CGColor(srgbRed: 0.7, green: 0.84, blue: 1, alpha: 1)
     private var pictures: [UInt64: Kept<PaintedPicture>] = [:]
     private var looks: [UInt64: Kept<PaintedLook>] = [:]
-    private var images: [UInt32: CGImage] = [:]
+    private var images: [UInt32: Kept<CGImage>] = [:]
     private var glyphs: [Glyph: CGPath] = [:]
     private var file: UInt32?
 
@@ -46,6 +46,9 @@ final class Painter {
         pictures = pictures.filter { $0.value.isUsed > limit }
         looks = looks.filter { $0.value.isUsed > limit }
         last = last.filter { looks[$0.value] != nil }
+        // An image of the document in the hand has another number each time that it is drawn sharper. The looks keep
+        // their own.
+        images = images.filter { $0.value.isUsed > limit }
         // The numbers of the images are those of one document.
         if canvas.file() != file {
             file = canvas.file()
@@ -58,6 +61,8 @@ final class Painter {
 
     /// How many pictures and shapes are kept.
     var kept: Int { pictures.count + looks.count + images.count }
+
+    var keptImages: Int { images.count }
 
     func clear() {
         pictures = [:]
@@ -145,9 +150,13 @@ final class Painter {
     }
 
     private func image(_ number: UInt32) -> CGImage? {
-        if let known = images[number] { return known }
-        let image = canvas.image(image: number)?.image(isOpaque: false)
-        images[number] = image
+        let now = ProcessInfo.processInfo.systemUptime
+        if images[number] != nil {
+            images[number]!.isUsed = now
+            return images[number]!.thing
+        }
+        guard let image = canvas.image(image: number)?.image(isOpaque: false) else { return nil }
+        images[number] = Kept(thing: image, isUsed: now)
         return image
     }
 

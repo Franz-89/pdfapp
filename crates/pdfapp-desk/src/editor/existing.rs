@@ -205,7 +205,7 @@ impl Editor {
             } else {
                 state.edit(edited);
             }
-            if is_gone {
+            if is_gone && state.piece() == Some(id) {
                 state.select(id.page, Vec::new());
             }
         })

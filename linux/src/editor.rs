@@ -4,7 +4,7 @@
 //! tell. Here is how it is done with GTK.
 //!
 //! - `canvas`: the widget with the pages; `painting`: the nodes it is painted with;
-//! - `elements`: what was added, for who does not see it;
+//! - `elements`: what is on the pages, for who does not see it;
 //! - `pointer` and `keys`: what is passed on;
 //! - `typing` and `text_element`: writing, with the input method, and what a screen reader hears of it;
 //! - `images`: those chosen, dropped and pasted;
@@ -43,7 +43,7 @@ mod values;
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::accessible::Property;
@@ -70,6 +70,11 @@ pub const PICTURES_WIDTH: f64 = thumbs::ROOM;
 
 /// How long nothing is written before what is around the pages follows the text.
 const PAUSE: Duration = Duration::from_millis(500);
+
+/// How long after the pages have stopped the lines and images in sight become elements.
+const STILL: Duration = Duration::from_millis(150);
+/// When there are many they are made a few at a time, with room for a frame between.
+const BETWEEN: Duration = Duration::from_millis(10);
 
 /// How long a passing message stays, in seconds.
 const TOLD_FOR: u32 = 6;
@@ -101,11 +106,15 @@ pub struct EditorView {
     pause: RefCell<Option<glib::SourceId>>,
     /// How far the pages were scrolled at the last look, and the zoom.
     looked_from: Cell<(Point, f64)>,
+    /// The other look at what is on the pages, for when they no longer move or when some of it is left.
+    rest: RefCell<Option<glib::SourceId>>,
+    moved_at: Cell<Option<Instant>>,
     /// What to do again when something around the pages may be different.
     on_change: RefCell<Vec<Box<dyn Fn()>>>,
     on_leaving: RefCell<Vec<Box<dyn Fn()>>>,
     on_drop: RefCell<Vec<Box<dyn Fn()>>>,
     unanswered: pasting::Unanswered,
+    late: clipboard::Late,
 }
 
 impl EditorView {
@@ -173,16 +182,20 @@ impl EditorView {
             is_all_different: Cell::default(),
             pause: RefCell::default(),
             looked_from: Cell::default(),
+            rest: RefCell::default(),
+            moved_at: Cell::default(),
             on_change: RefCell::default(),
             on_leaving: RefCell::default(),
             on_drop: RefCell::default(),
             unanswered: pasting::Unanswered::default(),
+            late: clipboard::Late::default(),
         });
         stay_where_there_is_room(&view.split);
         view.follow_the_canvas();
         pointer::follow(&view);
         keys::follow(&view);
         view.take_drops();
+        view.watch_the_clipboard();
         view.bar.follow(&view);
         view.foot.follow(&view);
         view.thumbs.follow(&view);
@@ -289,6 +302,7 @@ impl EditorView {
     fn answer(self: &Rc<Self>, answer: Answer, at: Option<Point>) -> bool {
         match answer {
             Answer::Copy | Answer::Cut => self.copy(answer == Answer::Cut),
+            Answer::Paste if self.waits_for_the_copy(at) => {}
             Answer::Paste => self.paste(at),
             Answer::Ignored | Answer::Done => {}
         }
@@ -425,6 +439,11 @@ impl EditorView {
             self.show_the_frame();
             self.look_at_the_sheet();
             events.into_iter().for_each(|event| self.tell(event));
+            let is_outdated =
+                |desk: &pdfapp_desk::Desk| desk.editor().is_some_and(Editor::is_outdated);
+            if is_new || self.session.read(is_outdated) {
+                self.give_up_the_copy();
+            }
         }
         if changes.intersects(Changes::STAGE | Changes::OPTIONS) || is_new {
             self.strip.refresh(self);
@@ -467,9 +486,15 @@ impl EditorView {
             Event::Say(words) => self
                 .canvas
                 .announce(&words, gtk::AccessibleAnnouncementPriority::Medium),
-            Event::Tell(words) => self.show_message(&words),
+            Event::Tell(words) => {
+                if words == self.session.text("app.editor.image-not-copied") {
+                    self.give_up_the_copy();
+                }
+                self.show_message(&words);
+            }
             Event::ChooseImages => self.choose_images(),
             Event::MakeSignature => self.ask_to_sign(),
+            Event::Answer(answer) => self.copy_what_was_late(answer == Answer::Cut),
         }
     }
 
@@ -515,6 +540,9 @@ impl EditorView {
             };
             let (is_writing, from) = self.session.read(view).unwrap_or_default();
             let has_moved = self.looked_from.replace(from) != from;
+            if has_moved {
+                self.moved_at.set(Some(Instant::now()));
+            }
             if self.is_all_different.take() || has_moved || !is_writing {
                 self.look_at_all();
             } else {
@@ -557,7 +585,7 @@ impl EditorView {
     }
 
     /// The pages in sight and those with something on them.
-    fn show_the_elements(&self, objects: Vec<ObjectView>) {
+    fn show_the_elements(self: &Rc<Self>, objects: Vec<ObjectView>) {
         let lang = self.session.lang;
         let pages = self.session.read(|desk| {
             let Some(editor) = desk.editor() else {
@@ -565,7 +593,7 @@ impl EditorView {
             };
             let view = editor.view();
             let count = editor.page_count().to_string();
-            let page = |page: PageKey, objects: Vec<ObjectView>| PageView {
+            let page = |page: PageKey| PageView {
                 page,
                 name: texts::format(
                     lang,
@@ -573,19 +601,30 @@ impl EditorView {
                     &[&(page.0 + 1).to_string(), &count],
                 ),
                 place: view.place(page),
-                objects,
+                objects: Vec::new(),
+                pieces: Vec::new(),
             };
-            let mut pages: Vec<PageView> = Vec::new();
+            let mut pages: Vec<PageView> = view.visible().map(PageKey).map(page).collect();
+            let screen = view.screen();
             for object in objects {
-                // What is in the document comes after all that was added, on whatever page.
-                match pages.iter_mut().find(|page| page.page == object.page) {
-                    Some(page) => page.objects.push(object),
-                    None => pages.push(page(object.page, vec![object])),
+                let is_piece = object.kind.is_of_document();
+                let is_in_sight = object.place.right > 0.0
+                    && object.place.bottom > 0.0
+                    && object.place.left < screen.width
+                    && object.place.top < screen.height;
+                // Tab goes also to those that are out of sight, and then they come into it.
+                if is_piece && !is_in_sight && !object.is_selected {
+                    continue;
                 }
-            }
-            for seen in view.visible().map(PageKey) {
-                if !pages.iter().any(|page| page.page == seen) {
-                    pages.push(page(seen, Vec::new()));
+                // What is in the document comes after all that was added, on whatever page.
+                let place = pages.iter().position(|page| page.page == object.page);
+                let place = place.unwrap_or_else(|| {
+                    pages.push(page(object.page));
+                    pages.len() - 1
+                });
+                match is_piece {
+                    true => pages[place].pieces.push(object),
+                    false => pages[place].objects.push(object),
                 }
             }
             pages.sort_by_key(|page| page.page);
@@ -597,7 +636,29 @@ impl EditorView {
         });
         self.canvas
             .update_property(&[Property::Label(&name.unwrap_or_default())]);
-        self.canvas.show_elements(pages);
+        let since = self.moved_at.get().map(|moved| moved.elapsed());
+        let still = since.map_or(Duration::ZERO, |since| STILL.saturating_sub(since));
+        let is_whole = self.canvas.show_elements(pages, !still.is_zero());
+        self.look_again_later((!is_whole).then_some(still.max(BETWEEN)));
+    }
+
+    /// For what is left of the elements.
+    fn look_again_later(self: &Rc<Self>, after: Option<Duration>) {
+        let this = Rc::downgrade(self);
+        let rest = after.map(|after| {
+            // After what the person does and what is painted.
+            glib::timeout_add_local_full(after, glib::Priority::LOW, move || {
+                if let Some(view) = this.upgrade() {
+                    view.rest.take();
+                    view.is_all_different.set(true);
+                    view.look_around();
+                }
+                glib::ControlFlow::Break
+            })
+        });
+        if let Some(before) = self.rest.replace(rest) {
+            before.remove();
+        }
     }
 
     /// It is among the notes of the panel too, but who writes looks at the text.

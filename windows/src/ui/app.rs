@@ -55,7 +55,7 @@ pub enum Event {
     /// The answer to [`Task::Copy`]: what is cut is removed only now, and only when it is safe.
     Copied {
         cuts: bool,
-        is_done: bool,
+        how: Put,
     },
     /// The answer to [`Task::Paste`].
     Pasted(Pasted),
@@ -127,6 +127,16 @@ pub enum Pasted {
     Image(Vec<u8>),
     Files(Vec<PathBuf>),
     Text(String),
+}
+
+/// How it went to put something in the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Put {
+    Done,
+    /// Another program has the clipboard, and does not give it back.
+    Busy,
+    /// It came late, and something else was copied meanwhile, which is not to be lost.
+    Overtaken,
 }
 
 /// What goes in the clipboard.
@@ -260,10 +270,14 @@ pub enum Task {
     Open(Vec<PathBuf>),
     ShowInFolder(Vec<PathBuf>),
     Menu(Vec<MenuItem>, MenuPlace),
+    /// What was asked to be copied is still to come: whatever others copy from here on is newer.
+    WillCopy,
     /// Then [`Event::Copied`], when it is to be cut or has failed.
     Copy {
         copied: Copied,
         cuts: bool,
+        /// It is what [`Task::WillCopy`] was about.
+        is_late: bool,
     },
     /// Then [`Event::Pasted`]. While a text is written it takes only texts.
     Paste {
@@ -418,6 +432,11 @@ pub trait App {
 
     /// Something is being dragged over the window, or has left.
     fn dragged_over(&mut self, _is_over: bool) {}
+
+    /// These files are held here, or no longer over the large pages. Returns whether to show the window again.
+    fn dragged_to(&mut self, _files: &[PathBuf], _at: Option<Point>) -> bool {
+        false
+    }
 
     /// How far the work in progress is, for the task bar.
     fn progress(&self) -> Option<f64> {

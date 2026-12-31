@@ -88,6 +88,8 @@ them all, and so does a merge into the main branches.
      `.at_input(0)` to those you find later;
    - `cx.options().text("angle")` reads an option, already checked and with its default;
    - `save::save(&pdf, &cx.temp_out("pdf"))` writes a result and keeps its protection;
+   - `Produced::pages` says how many pages a result must have: they are counted in the file at the end,
+     and the tool fails if one is missing;
    - `cx.notice(...)` tells the person something, `cx.progress(done, total)` how far it is;
    - a tool that draws pages sets `draws_pages` in the catalogue and reports its progress before
      the first page and after each one: a page that never ends is then given up;
@@ -167,6 +169,11 @@ say its character, and cuts widths to thousandths: those differences are expecte
 How letters are joined into lines is a choice, not something that a PDF says. To look at it, a JSON object for
 each line of a page: `cargo run --release -p pdfapp-engine --example page_lines -- <file> <page>`.
 
+Which images are pictures is a choice too: a PDF uses them also for lines, shadows and shades. The rules are in
+`content/pictures.rs`, and how a picture is changed in `changes/picture.rs`. To look at both on a real file,
+`cargo run --release -p pdfapp-engine --example change_picture -- <file> <page>` lists the pictures of a page,
+and with a change writes a copy of the document.
+
 ### Comparing what is seen with what is saved
 
 Each app has a test that takes the pixels of its window and compares them with the saved file, drawn by the
@@ -176,8 +183,8 @@ run the one of every app you touched, and look at the pictures.
 | Where | How | Pictures |
 |---|---|---|
 | The shapes alone, without an app | `PDFAPP_PAGE_PICTURES=<folder> cargo test -p pdfapp-page` | in that folder |
-| Mac | `swift test --filter EditorPixelTests`, as [below](#the-mac-app) | with `PDFAPP_EDITOR_PICTURES=<folder>` |
-| Linux | `linux/tools/container.sh ui.sh test_editor_pixels.py`; again with `PDFAPP_RENDERER=gl` before it, which is how a graphics card paints | `linux/shots` |
+| Mac | `swift test --filter PixelTests`, as [below](#the-mac-app) | with `PDFAPP_EDITOR_PICTURES=<folder>` |
+| Linux | `linux/tools/container.sh ui.sh part pixels`; again with `PDFAPP_RENDERER=gl` before it, which is how a graphics card paints | `linux/shots` |
 | Windows | in CI, with the other tests of the desktop | the artifacts `windows-app-*` |
 
 Without an app at all: `cargo run -p pdfapp-desk --example editor` plays a session with the real worker and
@@ -222,6 +229,10 @@ After a release build, which has the fonts in a folder, `swift test` also needs
   - A text can be very long: what is done after each letter does not ask for all of it, nor for all the objects.
   - `CanvasWriting.swift`: the input methods of the system give the letters; the text, its caret and its lines
     are of the editor.
+- What was already in a document is tried on small ones made by `DocumentCase`. For real ones, in the window:
+  `PDFAPP_CORPUS=<folder> swift test --filter RealDocumentTests`, with `PDFAPP_CORPUS_PART=2/10` for a part of them.
+- A page can have thousands of lines. `SpokenPages`, which tells them to screen readers, makes nothing until somebody
+  asks, and a movement of the pages does not make it again.
 - For a picture of a state without clicking, in a debug build (the steps are in `Rehearsal.swift`):
   `macos/build/pdfapp.app/Contents/MacOS/pdfapp --rehearse dark add=file.pdf tool=rotate wait=1 picture=/tmp/a.png quit`
 
@@ -253,6 +264,8 @@ look at them.
 - The canvas is in `src/editor.rs` and `src/editor`. Its pages are nodes of GSK, in pixels of the screen, kept
   for as long as they do not change: `painting.rs` says why. A texture never has a filter of its own there:
   without a graphics card GTK would blur it on a screen at 200%.
+- What is on the pages is told to a screen reader by `src/editor/elements.rs`. A page can have thousands of lines, and
+  an element costs GTK up to half a millisecond: only those in sight have one, made a few at a time when the pages rest.
 - The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and drive it
   through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press, read, wait with a
   deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita fails them.

@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use pdfapp_core::protocol::{Request, Response, RunRequest, read_frame, write_frame};
 use pdfapp_core::{
     Area, Engine, EngineConfig, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Layer,
-    Options, ToolId,
+    Options, PageChanges, Query, ToolId,
 };
-use pdfapp_testkit::{Permissions, RawPdf, check, encrypt, numbered, rotations};
+use pdfapp_page::{Change, To};
+use pdfapp_testkit::{Permissions, check, encrypt, numbered, rotations, with_endless_page};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_pdfapp-worker");
 
@@ -132,41 +133,10 @@ fn an_abandoned_worker_ends_and_cleans_up() {
     assert!(!staging.exists(), "the temporary files are still there");
 }
 
-/// Two pages; drawing the second never ends, because its pattern repeats a million times a
-/// million times.
-fn endless_second_page() -> Vec<u8> {
-    let mut pdf = RawPdf::new();
-    let catalog = pdf.reserve();
-    let pages = pdf.reserve();
-    let size = "[0 0 1200 1200]";
-    let pattern = pdf.add_stream(
-        &format!(
-            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox {size} \
-             /XStep 0.001 /YStep 0.001 /Resources << >>"
-        ),
-        b"q 1100 1100 100 100 re f Q",
-    );
-    let empty = pdf.add_stream("", b"");
-    let tiled = pdf.add_stream("", b"q /Pattern cs /P1 scn 0 0 1200 1200 re f Q");
-    let first = pdf.add(format!(
-        "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {empty} 0 R >>"
-    ));
-    let second = pdf.add(format!(
-        "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {tiled} 0 R \
-         /Resources << /Pattern << /P1 {pattern} 0 R >> >> >>"
-    ));
-    pdf.set(
-        pages,
-        format!("<< /Type /Pages /Kids [{first} 0 R {second} 0 R] /Count 2 >>"),
-    );
-    pdf.set(catalog, format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
-    pdf.finish(catalog)
-}
-
 #[test]
 fn a_page_that_pdfium_never_ends_is_given_up() {
     let folder = tempfile::tempdir().unwrap();
-    let endless = write(folder.path(), "endless.pdf", endless_second_page());
+    let endless = write(folder.path(), "endless.pdf", with_endless_page(2));
     let good = write(folder.path(), "good.pdf", numbered(1));
     let engine = Engine::new(EngineConfig {
         lang: Lang::En,
@@ -216,10 +186,75 @@ fn an_area_and_the_lines_of_a_page_are_asked_of_a_worker() {
     );
 }
 
+/// All that the editor asks of what is already on a page.
+#[test]
+fn a_changed_page_is_asked_of_a_worker() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = write(folder.path(), "a.pdf", numbered(2));
+    let engine = engine();
+    let query = Query::new();
+    let found = engine.pieces_for(&file, 1, &query).unwrap().unwrap();
+    let piece = &found.pieces[0];
+    assert_eq!((found.pieces.len(), piece.id.page.0), (1, 1));
+    let letters = engine.letters_for(&file, piece.id, &query).unwrap();
+    assert_eq!(letters.unwrap().text(), "2");
+    let alone = engine
+        .picture_of(&file, piece.id, 2.0, &query)
+        .unwrap()
+        .unwrap();
+    let (clear, ink) = ([0, 0, 0, 0], [0, 0, 0, 255]);
+    let pixels = alone.rgba.as_chunks().0;
+    assert!(pixels.contains(&clear) && pixels.contains(&ink));
+    let error = engine.picture_of(&file, piece.id, f64::NAN, &query);
+    assert_eq!(error.unwrap_err().code, ErrorCode::RenderFailed);
+
+    let changes = PageChanges {
+        list: vec![Change::new(piece, To::Gone)],
+        images: Vec::new(),
+    };
+    let foreseen = engine.foresee(&file, 1, &changes.list, &query).unwrap();
+    assert_eq!(foreseen.unwrap(), []);
+    let area = Area {
+        page: 1,
+        scale: 0.5,
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 420,
+        layer: Layer::Page,
+    };
+    let is_blank = |rgba: &[u8]| rgba.iter().all(|&byte| byte == 255);
+    let drawn = engine
+        .render_changed(&file, area, &changes, &query)
+        .unwrap()
+        .unwrap();
+    assert!(is_blank(&drawn.rgba));
+    let before = engine.render_area(&file, area).unwrap();
+    assert!(!is_blank(&before.rgba) && drawn != before);
+    let small = engine.render_with(&file, 1, 100, &changes).unwrap();
+    assert!(is_blank(&small.rgba) && !is_blank(&engine.render(&file, 1, 100).unwrap().rgba));
+
+    // Given up, and about a file that is another one.
+    let dropped = Query::new();
+    dropped.cancel();
+    assert!(engine.pieces_for(&file, 1, &dropped).unwrap().is_none());
+    assert!(
+        engine
+            .render_changed(&file, area, &changes, &dropped)
+            .unwrap()
+            .is_none()
+    );
+    write(folder.path(), "a.pdf", numbered(1));
+    let error = engine
+        .render_changed(&file, area, &changes, &query)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::PageOutOfRange);
+}
+
 #[test]
 fn an_area_of_a_page_that_never_ends_is_given_up() {
     let folder = tempfile::tempdir().unwrap();
-    let file = write(folder.path(), "endless.pdf", endless_second_page());
+    let file = write(folder.path(), "endless.pdf", with_endless_page(2));
     let engine = Engine::new(EngineConfig {
         query_timeout: Duration::from_secs(5),
         ..EngineConfig::new(WORKER)
@@ -263,6 +298,7 @@ fn a_worker_stops_drawing_what_is_dropped() {
             height: 4320,
             layer: Layer::Page,
         },
+        changes: PageChanges::default(),
     };
     write_frame(&mut input, &request, &[]).unwrap();
     write_frame(&mut input, &Request::Cancel, &[]).unwrap();

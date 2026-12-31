@@ -4,17 +4,67 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, Object, ObjectId, PageKey, Piece, PieceKind, Quad, Rect, ShapeKind, To,
+    Content, Line, Object, ObjectId, PageKey, Piece, PieceKind, Quad, Rect, ShapeKind, To,
 };
 
 use super::Editor;
-use super::existing::number_of;
+use super::existing::{number_of, piece_with};
 use crate::words::counted;
+
+/// What an element of a page is, for the role that a screen reader gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    /// Added by the person, as those up to [`ObjectKind::Signature`].
+    Text,
+    Image,
+    /// A rectangle, an ellipse, a line or an arrow.
+    Shape,
+    /// By hand.
+    Drawing,
+    Highlight,
+    /// Drawn by hand or an image.
+    Signature,
+    /// Of the document itself, as those that follow: a line of text.
+    Line,
+    Picture,
+    /// An image as large as its page, such as a scan.
+    PagePicture,
+}
+
+impl ObjectKind {
+    fn of(object: &Object) -> ObjectKind {
+        match &object.content {
+            Content::Text(_) => ObjectKind::Text,
+            Content::Image(_) => ObjectKind::Image,
+            Content::Shape(_) => ObjectKind::Shape,
+            Content::Ink(_) => ObjectKind::Drawing,
+            Content::Highlight(_) => ObjectKind::Highlight,
+            Content::Signature(_) => ObjectKind::Signature,
+        }
+    }
+
+    fn of_piece(piece: &Piece) -> ObjectKind {
+        match &piece.kind {
+            PieceKind::Line(_) => ObjectKind::Line,
+            PieceKind::Picture(picture) if picture.is_page => ObjectKind::PagePicture,
+            PieceKind::Picture(_) => ObjectKind::Picture,
+        }
+    }
+
+    /// It was already on the page, and nobody has added it.
+    pub fn is_of_document(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::Line | ObjectKind::Picture | ObjectKind::PagePicture
+        )
+    }
+}
 
 /// An object as a screen reader needs it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectView {
     pub id: ObjectId,
+    pub kind: ObjectKind,
     pub page: PageKey,
     /// Such as "Text: Mario Rossi, page 1". When others on the page would have the same one, each has its
     /// number in the order of the page: "Rectangle 2, page 1". A text without words is "Text, page 1".
@@ -101,6 +151,7 @@ impl Editor {
                 names.push(self.name_of(piece));
                 views.push(ObjectView {
                     id: number_of(piece.id),
+                    kind: ObjectKind::of_piece(piece),
                     page,
                     name: String::new(),
                     place: place.unwrap_or_default(),
@@ -142,6 +193,31 @@ impl Editor {
         views
     }
 
+    /// All that a line of the document or a text box says now, also while it is written: the value for a screen
+    /// reader. The name in [`Editor::objects`] has only the start of it. `None` for what has no text.
+    pub fn words_of(&self, id: ObjectId) -> Option<String> {
+        if let Some(piece) = piece_with(id) {
+            let piece = self.piece(piece)?;
+            return self.words_now(piece, piece.line()?);
+        }
+        let writing = self.writing.as_ref();
+        if let Some(writing) = writing.filter(|writing| writing.object.id == id) {
+            return Some(writing.typing.text().to_owned());
+        }
+        match &self.state.find(id)?.content {
+            Content::Text(text) => Some(text.text.clone()),
+            _ => None,
+        }
+    }
+
+    /// `None` when the line is no longer there.
+    fn words_now(&self, piece: &Piece, line: &Line) -> Option<String> {
+        match self.to_now(piece)? {
+            To::Line(change) => Some(change.text.unwrap_or_else(|| line.text.clone())),
+            _ => None,
+        }
+    }
+
     fn view_of(&self, object: &Object, is_covered: bool) -> ObjectView {
         let to_window = self.view.to_window(object.page);
         let corners = Quad::from(object.bounds()).0;
@@ -149,6 +225,7 @@ impl Editor {
         let writing = self.writing.as_ref();
         ObjectView {
             id: object.id,
+            kind: ObjectKind::of(object),
             page: object.page,
             name: String::new(),
             place: place.unwrap_or_default(),

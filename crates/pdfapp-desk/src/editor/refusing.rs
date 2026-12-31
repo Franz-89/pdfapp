@@ -87,6 +87,7 @@ fn foreseen(what: Surprise) -> &'static str {
         Surprise::OffPage => "app.editor.foreseen.off-page",
         Surprise::OnTop => "app.editor.foreseen.on-top",
         Surprise::OtherColor => "app.editor.foreseen.other-color",
+        Surprise::NoteStays => "app.editor.foreseen.note-stays",
         Surprise::StaysElsewhere => "app.editor.foreseen.stays-elsewhere",
     }
 }
@@ -137,7 +138,10 @@ impl Editor {
         };
         let action = match command {
             Command::EditText => Action::Retype,
-            Command::Delete => Action::Delete,
+            Command::Cut if piece.may(Action::Delete) => {
+                return self.tell(self.text("app.editor.cannot-cut-large", &[]));
+            }
+            Command::Delete | Command::Cut => Action::Delete,
             Command::Nudge(..) => Action::Move,
             Command::Grow(..) if piece.line().is_some() => Action::Restyle,
             Command::Grow(..) => Action::Resize,

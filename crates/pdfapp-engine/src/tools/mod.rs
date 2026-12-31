@@ -8,7 +8,7 @@ mod merge;
 mod organize;
 mod pdf_to_images;
 mod protect;
-mod repair;
+pub(crate) mod repair;
 mod rotate;
 mod split;
 mod unlock;

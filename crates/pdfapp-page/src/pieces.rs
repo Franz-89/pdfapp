@@ -420,6 +420,15 @@ impl Piece {
         }
     }
 
+    /// For a piece that the engine has drawn alone, because the app cannot: from the square between
+    /// (0, 0) and (1, 1), as in [`crate::Draw::Image`], to where that drawing goes. `place` is the part
+    /// of the original page that is in it: see [`Piece::drawn_place`].
+    pub fn bitmap_to_page(&self, to: &To, place: Rect) -> Option<Matrix> {
+        let size = place.size();
+        let corner = Point::new(place.left, place.top);
+        Some(self.to_page(to)?.after(size.width, size.height, corner))
+    }
+
     /// The part of the original page to show when a piece is drawn alone: around all that it paints. The
     /// letters of a line can go out of its box.
     pub fn drawn_place(&self) -> Option<Rect> {
@@ -437,15 +446,6 @@ impl Piece {
                 around.grown(least.max(0.0))
             }
         })
-    }
-
-    /// For a piece that the engine has drawn alone, because the app cannot: from the square between
-    /// (0, 0) and (1, 1), as in [`crate::Draw::Image`], to where that drawing goes. `place` is the part
-    /// of the original page that is in it: see [`Piece::drawn_place`].
-    pub fn bitmap_to_page(&self, to: &To, place: Rect) -> Option<Matrix> {
-        let size = place.size();
-        let corner = Point::new(place.left, place.top);
-        Some(self.to_page(to)?.after(size.width, size.height, corner))
     }
 
     /// The change that moves it so much more. `None` for a piece that is gone.

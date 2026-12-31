@@ -13,11 +13,20 @@ use read_fonts::{FontRef, TableProvider};
 use crate::content::budget::Budget;
 use crate::content::bytes::{MOST, decoded};
 
+/// Where a descriptor has the file of its font.
+pub const FILES: [&str; 3] = ["/FontFile2", "/FontFile", "/FontFile3"];
+
 pub enum Program {
     TrueType(Vec<u8>),
     /// From a file of its own, or from an OpenType one.
     Cff(Vec<u8>),
     Type1(Box<Type1Font>),
+}
+
+/// The file of a font, whatever its format.
+pub fn file(descriptor: &QPdfDictionary, budget: &Budget) -> Option<Vec<u8>> {
+    let mut files = FILES.iter().filter_map(|key| descriptor.get(key));
+    decoded(files.next()?, MOST, budget)
 }
 
 impl Program {

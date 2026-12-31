@@ -13,6 +13,11 @@ pub fn pages(pdf: &QPdf) -> Result<Vec<QPdfDictionary>, PdfError> {
     pdf.get_pages().map_err(|error| qpdf_error(&error))
 }
 
+/// How many pages there are.
+pub fn page_count(pdf: &QPdf) -> Result<u32, PdfError> {
+    pdf.get_num_pages().map_err(|error| qpdf_error(&error))
+}
+
 /// The value as a dictionary, or `None` when it is something else.
 pub fn dict(object: QPdfObject) -> Option<QPdfDictionary> {
     (object.get_type() == QPdfObjectType::Dictionary).then(|| object.into())
@@ -32,11 +37,13 @@ pub fn number(object: QPdfObject) -> Option<f64> {
     .then(|| QPdfScalar::from(object).as_f64())
 }
 
+/// The nodes that a page can have above. qpdf refuses more, and in a damaged document the parents can
+/// be in a circle.
+pub(crate) const DEEPEST: usize = 100;
+
 /// An attribute of a page that can also be written in one of its parents: `/Resources`,
 /// `/MediaBox`, `/CropBox` and `/Rotate`.
 pub fn inherited(page: &QPdfDictionary, key: &str) -> Option<QPdfObject> {
-    // A damaged document can have parents in a circle.
-    const DEEPEST: usize = 64;
     if let Some(value) = page.get(key) {
         return Some(value);
     }
@@ -104,8 +111,12 @@ fn rectangle(page: &QPdfDictionary, key: &str) -> Option<[f64; 4]> {
 /// How many points one unit of the page is. No more than Acrobat allows, which is already a page of
 /// hundreds of kilometers.
 pub fn user_unit(page: &QPdfDictionary) -> f64 {
-    page.get("/UserUnit")
-        .and_then(number)
+    usable_unit(page.get("/UserUnit").and_then(number))
+}
+
+/// A `/UserUnit` as it is written, or what it is without a sensible one.
+pub(crate) fn usable_unit(written: Option<f64>) -> f64 {
+    written
         .filter(|&unit| unit > 0.0)
         .unwrap_or(1.0)
         .min(75_000.0)

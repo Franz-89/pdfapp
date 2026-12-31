@@ -1,7 +1,7 @@
 """A program that has the clipboard, for the tests of what is copied and pasted.
 
 It does what it reads: `take` what is there and be the one that has it, `give FORM PATH ...`,
-`promise FORM` and never give it, or say the `text`.
+`promise FORM` and never give it, or say the `text` or the `size` of the picture.
 """
 
 import json
@@ -85,6 +85,9 @@ def main():
         elif words[0] == "promise":
             clipboard.set_content(Promise(words[1]))
             print("given", flush=True)
+        elif words[0] == "size":
+            picture = Gdk.Texture.new_from_bytes(read(clipboard, "image/png"))
+            print(picture.get_width(), picture.get_height(), flush=True)
         else:
             print(json.dumps(read(clipboard, FORMS[1]).get_data().decode()), flush=True)
         return True

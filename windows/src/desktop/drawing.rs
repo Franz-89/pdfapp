@@ -11,6 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 use super::painter::{Scene, Times};
 use super::{Brushes, Shell, TIMER_PAINT_AGAIN, system, text_size};
 use crate::ui::parts::joined;
+#[cfg(debug_assertions)]
+use pdfapp_desk::editor::Mark;
+
 use crate::ui::{Rect, Room, rect};
 
 impl Shell {
@@ -50,12 +53,22 @@ impl Shell {
         #[cfg(debug_assertions)]
         self.drawings.set(self.drawings.get() + 1);
         #[cfg(debug_assertions)]
-        super::trace::note(&match parts.len() {
-            0 => "all is drawn".to_owned(),
-            count => format!("{count} parts are drawn, such as {:?}", parts[0]),
-        });
+        super::trace::note(&format!(
+            "{}; {} highlights of the document on the pages",
+            match parts.len() {
+                0 => "all is drawn".to_owned(),
+                count => format!("{count} parts are drawn: {parts:?}"),
+            },
+            self.view.borrow().seen().map_or(0, |seen| {
+                let marks = seen.frame.pages.iter().flat_map(|page| &page.marks);
+                marks
+                    .filter(|mark| matches!(mark, Mark::Multiply(_)))
+                    .count()
+            }),
+        ));
         self.measure_drawing(times);
         self.measure_board(times);
+        self.measure_pieces();
         self.measure_first_page();
         if !self.painted.replace(true)
             && let Some(launch) = self.launch.take()

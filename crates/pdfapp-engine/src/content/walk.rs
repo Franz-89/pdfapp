@@ -2,21 +2,28 @@
 //! letters and of the images.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use pdfapp_page::{Matrix, Point, Rect};
 use qpdf::QPdfDictionary;
 
 use super::budget::Budget;
+use super::crops::{Crop, Cropper, Outline, corners};
+use super::font::on_one_line;
 use super::operands::{Operand, Operands};
 use super::operations::Stream;
 use super::resources::{Drawing, Form, Picture, Resources, Space, matrix};
 use super::state::{Color, Paint, State};
 use super::{At, ContentReader, Font, Image, Letter, Mark, PageContent, Painted, Run, Show, bytes};
+use super::{Fill, shared};
 use crate::assemble::object::{Id, id};
 use crate::document::dict;
 use crate::edits::ending::is_space;
 use crate::edits::place;
+
+/// The lines of a shape that is looked at. Larger ones are letters and drawings, which hide little.
+const PLAIN: usize = 10;
 
 /// Forms inside forms. Real pages have a few.
 const DEEPEST: usize = 24;
@@ -61,33 +68,13 @@ struct Place {
     is_hidden: bool,
 }
 
-pub fn page(
-    reader: &mut ContentReader,
-    content: Stream,
-    resources: Option<QPdfDictionary>,
-    to_view: Matrix,
-    sides: Rect,
-) -> PageContent {
+/// `start` has only the content of the page, and nothing of what it paints.
+pub fn page(reader: &mut ContentReader, start: PageContent) -> PageContent {
+    let resources = start.resources[0].clone().and_then(dict);
     let budget = reader.budget.clone();
     let mut walk = Walk {
         reader,
-
-        page: PageContent {
-            streams: vec![Rc::new(content)],
-            runs: vec![Run {
-                stream: 0,
-                drawn_by: None,
-            }],
-            fonts: Vec::new(),
-            marks: Vec::new(),
-            shows: Vec::new(),
-            letters: Vec::new(),
-            images: Vec::new(),
-            painted: Vec::new(),
-            to_view,
-            sides,
-            is_complete: true,
-        },
+        page: start,
         resources: vec![Resources::new(resources)],
         forms: HashMap::new(),
         own_resources: HashMap::new(),
@@ -116,6 +103,7 @@ impl Walk<'_> {
         let mut saved = Vec::new();
         // The first operation of the path being made, and whether it will clip.
         let (mut path, mut clips) = (None, false);
+        let mut has_cropping_letters = false;
         for (index, &operation) in stream.operations.iter().enumerate() {
             enough(self.budget.work(operation.range().len() + OPERATION))?;
             let at = At {
@@ -131,8 +119,14 @@ impl Walk<'_> {
                 b"h" => {}
                 b"W" | b"W*" => clips = true,
                 b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                    let made = path.unwrap_or(index)..index;
+                    if !matches!(operator, b"n" | b"S" | b"s") && made.len() <= PLAIN {
+                        self.fill(&stream, made.clone(), &state, &place)?;
+                    }
                     if clips {
-                        state.clip_to(points(&stream, path.unwrap_or(index)..index));
+                        let outline = Outline::read(&stream, made.clone());
+                        let first = made.start as u32;
+                        self.crop(Cropper::Path { first, end: at }, &outline, &mut state)?;
                     }
                     (path, clips) = (None, false);
                 }
@@ -164,9 +158,19 @@ impl Walk<'_> {
                         };
                     }
                 }
-                b"gs" => self.set_look(&operands(), &mut state, place.resources),
+                b"w" => state.line_width = operands().number(0),
+                b"sh" => self.shade(&state, &place)?,
+                b"gs" => self.set_look(at, &operands(), &mut state, place.resources),
+                b"ET" if std::mem::take(&mut has_cropping_letters) => {
+                    // Their shapes are not worked out.
+                    let all = Outline::of_box(self.page.sides);
+                    let to_page = std::mem::replace(&mut state.to_page, Matrix::IDENTITY);
+                    self.crop(Cropper::Letters(at), &all.without_corners(), &mut state)?;
+                    state.to_page = to_page;
+                }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
                     let operands = operands();
+                    has_cropping_letters |= state.mode > 3;
                     if operator == b"\"" {
                         state.word_space = operands.number(2);
                         state.letter_space = operands.number(1);
@@ -195,6 +199,46 @@ impl Walk<'_> {
                     self.set_color(at, operator, &operands, &mut state, place.resources);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Takes note of a shape that hides what is under it.
+    fn fill(
+        &mut self,
+        stream: &Stream,
+        path: std::ops::Range<usize>,
+        state: &State,
+        place: &Place,
+    ) -> Result<(), TooMuch> {
+        let is_opaque = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+        let has_ink = !matches!(state.fill.space, Some((_, Space::Nothing)));
+        if place.is_hidden || !is_opaque || !has_ink {
+            return Ok(());
+        }
+        let points = Outline::read(stream, path).points.into_iter();
+        let around = Rect::around(points.map(|point| state.to_page.apply(point)));
+        self.cover(around, state)
+    }
+
+    /// Takes note of a shade, which fills all that it can. It can end before.
+    fn shade(&mut self, state: &State, place: &Place) -> Result<(), TooMuch> {
+        let is_opaque = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+        if place.is_hidden || !is_opaque {
+            return Ok(());
+        }
+        self.cover(Some(self.page.sides), state)
+    }
+
+    fn cover(&mut self, around: Option<Rect>, state: &State) -> Result<(), TooMuch> {
+        let around = around.and_then(|around| match state.clip {
+            Some(clip) => shared(around, clip),
+            None => Some(around),
+        });
+        if let Some(around) = around {
+            enough(self.budget.keep_one::<Fill>())?;
+            let over = self.page.painted.len() as u32;
+            self.page.fills.push(Fill { around, over });
         }
         Ok(())
     }
@@ -238,7 +282,7 @@ impl Walk<'_> {
         })
     }
 
-    fn set_look(&mut self, operands: &Operands, state: &mut State, resources: usize) {
+    fn set_look(&mut self, at: At, operands: &Operands, state: &mut State, resources: usize) {
         let name = operands.name(0).unwrap_or_default();
         let look = self.find(resources, |walk, list| walk.resources[list].look(name));
         let Some(look) = look else { return };
@@ -248,8 +292,12 @@ impl Walk<'_> {
         }
         state.fill_alpha = look.fill_alpha.unwrap_or(state.fill_alpha);
         state.stroke_alpha = look.stroke_alpha.unwrap_or(state.stroke_alpha);
+        state.line_width = look.line_width.unwrap_or(state.line_width);
         state.is_blended = look.is_blended.unwrap_or(state.is_blended);
-        state.is_masked = look.is_masked.unwrap_or(state.is_masked);
+        if let Some(is_masked) = look.is_masked {
+            state.is_masked = is_masked;
+            state.masked_by = is_masked.then_some(at);
+        }
     }
 
     fn set_color<'a>(
@@ -268,9 +316,9 @@ impl Walk<'_> {
         };
         let color = |space| color(space, &operands());
         match operator {
-            b"g" | b"G" => *paint = Paint::device(at, color(Space::Gray)),
-            b"rg" | b"RG" => *paint = Paint::device(at, color(Space::Rgb)),
-            b"k" | b"K" => *paint = Paint::device(at, color(Space::Cmyk)),
+            b"g" | b"G" => *paint = Paint::device(at, Space::Gray, color(Space::Gray)),
+            b"rg" | b"RG" => *paint = Paint::device(at, Space::Rgb, color(Space::Rgb)),
+            b"k" | b"K" => *paint = Paint::device(at, Space::Cmyk, color(Space::Cmyk)),
             b"cs" | b"CS" => {
                 let operands = operands();
                 let name = operands.name(0).unwrap_or_default();
@@ -298,7 +346,7 @@ impl Walk<'_> {
                 let is_text = |entry: &&[Operand]| matches!(&entry[0], Operand::Name(name) if **name == *b"ActualText");
                 if let Some([_, Operand::Text(said)]) = entries.chunks(2).find(is_text) {
                     enough(self.budget.keep(said.len()))?;
-                    text = Some(text_string(said).into());
+                    text = Some(on_one_line(&text_string(said)).into());
                 }
             }
             Some(Operand::Name(name)) if operands.all().len() > 1 => {
@@ -347,6 +395,28 @@ impl Walk<'_> {
         }
     }
 
+    fn crop(&mut self, by: Cropper, outline: &Outline, state: &mut State) -> Result<(), TooMuch> {
+        let to_page = |point: &Point| state.to_page.apply(*point);
+        // Without a path readers cut nothing.
+        let Some(around) = Rect::around(outline.points.iter().map(to_page)) else {
+            return Ok(());
+        };
+        enough(self.budget.keep_one::<Crop>())?;
+        let corners = outline
+            .corners()
+            .map(|all| all.map(|point| to_page(&point)));
+        let outer = state.crop.replace(self.page.crops.len() as u32);
+        self.page.crops.push(Crop {
+            by,
+            corners,
+            around,
+            to_page: state.to_page,
+            outer,
+        });
+        state.clip_to(around);
+        Ok(())
+    }
+
     fn draw_form(
         &mut self,
         at: At,
@@ -366,15 +436,21 @@ impl Walk<'_> {
         }
         enough(self.budget.keep_one::<Run>())?;
         let run = self.page.runs.len() as u32;
+        state.transform(form.matrix);
         self.page.runs.push(Run {
             stream,
             drawn_by: Some(at),
+            resources: resources as u32,
+            to_page: state.to_page,
+            sides: form.sides.and_then(|[left, bottom, right, top]| {
+                Rect::around(corners(left, bottom, right, top))
+            }),
         });
-        state.transform(form.matrix);
         state.text = Matrix::IDENTITY;
         state.line = Matrix::IDENTITY;
         if let Some([left, bottom, right, top]) = form.sides {
-            state.clip_to(corners(left, bottom, right, top));
+            let outline = Outline::of_box(Rect::new(left, bottom, right, top));
+            self.crop(Cropper::Box(run), &outline, &mut state)?;
         }
         let mut inside = place.inside.clone();
         inside.push(stream);
@@ -405,6 +481,7 @@ impl Walk<'_> {
             None => match form.resources.clone().and_then(dict) {
                 Some(own) => {
                     self.resources.push(Resources::new(Some(own)));
+                    self.page.resources.push(form.resources.clone());
                     self.own_resources.insert(id, self.resources.len() - 1);
                     self.resources.len() - 1
                 }
@@ -443,6 +520,8 @@ impl Walk<'_> {
                 object: picture.object,
                 pixels: picture.pixels,
                 is_stencil: picture.is_stencil,
+                has_mask: picture.has_mask,
+                colors: picture.colors,
                 to_page,
                 state: *state,
                 mark: place.mark,
@@ -588,10 +667,6 @@ fn matrix_of(operands: &Operands) -> Matrix {
     matrix([5, 4, 3, 2, 1, 0].map(|from_last| operands.number(from_last)))
 }
 
-fn corners(left: f64, bottom: f64, right: f64, top: f64) -> [Point; 4] {
-    [(left, bottom), (right, bottom), (right, top), (left, top)].map(|(x, y)| Point::new(x, y))
-}
-
 /// An image written in the content, from `BI` to `EI`.
 fn written_picture(content: &[u8]) -> Picture {
     // Its entries end where its bytes start, which can look like anything.
@@ -613,34 +688,21 @@ fn written_picture(content: &[u8]) -> Picture {
         object: None,
         pixels: (side(b"W", b"Width"), side(b"H", b"Height")),
         is_stencil: value(b"IM", b"ImageMask") == Some(&Operand::Other(b"true")),
+        has_mask: false,
+        colors: {
+            let mut hasher = DefaultHasher::new();
+            for (short, long) in [
+                (b"CS".as_slice(), b"ColorSpace".as_slice()),
+                (b"BPC", b"BitsPerComponent"),
+                (b"F", b"Filter"),
+                (b"D", b"Decode"),
+            ] {
+                format!("{:?}", value(short, long)).hash(&mut hasher);
+            }
+            hasher.finish()
+        },
         is_hidden: false,
     }
-}
-
-/// The points that a path goes through, or is pulled by.
-fn points(stream: &Stream, operations: std::ops::Range<usize>) -> Vec<Point> {
-    let mut points = Vec::new();
-    for &operation in &stream.operations[operations] {
-        let operands = || Operands::read(stream.operands(operation));
-        let pairs = match stream.operator(operation) {
-            b"m" | b"l" => 1,
-            b"v" | b"y" => 2,
-            b"c" => 3,
-            b"re" => {
-                let operands = operands();
-                let [height, width, y, x] = [0, 1, 2, 3].map(|index| operands.number(index));
-                points.extend(corners(x, y, x + width, y + height));
-                continue;
-            }
-            _ => continue,
-        };
-        let operands = operands();
-        points.extend(
-            (0..pairs)
-                .map(|pair| Point::new(operands.number(pair * 2 + 1), operands.number(pair * 2))),
-        );
-    }
-    points
 }
 
 fn color(space: Space, operands: &Operands) -> Option<Color> {

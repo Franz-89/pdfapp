@@ -11,9 +11,7 @@ use pdfapp_page::{
 use super::acting::{Action, UNBORN};
 use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
 use super::looks::Placed;
-use super::sets::SetId;
 use super::tiles::Sheet;
-use super::work::changes;
 use super::writing::Writing;
 use super::{Editor, Tool, fonts};
 
@@ -70,17 +68,13 @@ impl Editor {
         let sheet = self.sheet(page);
         let part = self.part_in_sight(page, 0.0);
         let tiles = |layer| {
-            let set = if changes(layer) {
-                self.sets.shown(page.0)
-            } else {
-                SetId::ORIGINAL
-            };
+            let set = self.sets.shown(page.0);
             let drawn = (sheet, layer, set);
             // Only a part that has just come into the window may have to be taken from elsewhere.
-            let alike = if changes(layer) && !self.tiles.has_all(drawn, part) {
-                self.sets.alike(page.0, set)
-            } else {
+            let alike = if self.tiles.has_all(drawn, part) {
                 Vec::new()
+            } else {
+                self.sets.alike(page.0, set)
             };
             self.tiles.show(drawn, &alike, part, place).into_iter()
         };

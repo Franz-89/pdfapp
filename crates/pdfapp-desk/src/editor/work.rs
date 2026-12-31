@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Query};
+use pdfapp_core::{
+    Bitmap, ErrorCode, InputFile, Layer, PageBoxes, PageChanges, PageLayers, PageText, Query,
+};
 use pdfapp_page::{Change, PageKey, PieceId, Pieces, Point, Rect};
 
 use super::figures::Wish;
@@ -18,7 +20,7 @@ use crate::service::Service;
 
 pub(crate) enum Work {
     /// With these changes of what is already on the page.
-    Tile(Key, Arc<Vec<Change>>, Query),
+    Tile(Key, PageChanges, Query),
     Layers(u32, Query),
     Text(u32, Query),
     /// The lines of text and the images that are already on a page.
@@ -30,7 +32,7 @@ pub(crate) enum Work {
     /// Wait so long, and then [`Editor::small_can_be_drawn`] about this revision.
     SmallLater(u64, Duration),
     /// A small picture of a page with its changes, with the longest side of so many pixels.
-    Small(u32, u32, Edits),
+    Small(u32, u32, PageChanges, Edits),
     /// Wait so long for the next key. Then [`Editor::hand_rested`].
     Rested(u64, Duration),
     /// The fields and annotations of the whole document.
@@ -51,6 +53,9 @@ pub(crate) enum Work {
         taken: usize,
         then: Arrival,
     },
+    /// The picture of a piece for the clipboard, with so many pixels in a point. The pictures already here take
+    /// so many bytes.
+    Copy(PieceId, f64, usize, Query),
     /// Keep this signature for the next times, or delete the one kept.
     Remember(Option<Clip>),
 }
@@ -145,6 +150,8 @@ impl Lost {
             ErrorCode::TimedOut => Lost::Time,
             ErrorCode::InvalidOption
             | ErrorCode::MissingCharacters
+            | ErrorCode::CannotWriteInLine
+            | ErrorCode::ChangeNotPossible
             | ErrorCode::ObjectPageOutOfRange
             | ErrorCode::PageNotEditable => Lost::Refused,
             _ => Lost::Page,
@@ -345,15 +352,6 @@ impl<T> Asked<T> {
     }
 }
 
-/// Whether a layer is another one when the content of the page is changed. A link that covers only one line
-/// goes with it, and it is drawn over the page.
-pub(super) fn changes(layer: Layer) -> bool {
-    match layer {
-        Layer::Page | Layer::Above => true,
-        Layer::Multiply => false,
-    }
-}
-
 /// What the pictures of the pages may take when the person has not moved for a while, in bytes. What
 /// is in the window and just out of it stays anyway.
 const AT_REST: usize = 100 << 20;
@@ -369,6 +367,7 @@ impl Editor {
         if self.waiting_for_letters.is_some() && !self.awaits_letters() {
             self.stop_waiting_for_letters();
         }
+        self.write_what_was_left();
         let work = self.next_thing();
         if matches!(
             work,
@@ -445,6 +444,7 @@ impl Editor {
         }
         if let Some((key, query)) = self.tiles.next() {
             let changes = self.sets.changes(key.sheet.page, key.set);
+            let changes = self.with_files(changes.iter().cloned());
             return Some(Work::Tile(key, changes, query));
         }
         if let Some(work) = self.ask_layers(|tiles, page| tiles.is_free(page)) {
@@ -530,7 +530,7 @@ impl Editor {
             let sheet = self.sheet(PageKey(page));
             let part = self.part_in_sight(PageKey(page), 0.0);
             let alike = self.sets.alike(page, wished);
-            let layers: Vec<Layer> = self.layers(page).filter(|layer| changes(*layer)).collect();
+            let layers: Vec<Layer> = self.layers(page).collect();
             // One out of sight waits too: who comes back to it finds it as it was, and not with a part that is
             // not there.
             let is_there = |&layer: &Layer| {
@@ -585,7 +585,8 @@ impl Editor {
         let page = self.small_wanted.iter().copied().find(is_old)?;
         self.is_drawing_small = true;
         let edits = self.good_edits(PageKey(page));
-        Some(Work::Small(page, self.small_pixels, edits))
+        let changes = self.with_files(edits.values().map(|edited| edited.change.clone()));
+        Some(Work::Small(page, self.small_pixels, changes, edits))
     }
 
     pub(crate) fn small_drawn(
@@ -624,6 +625,19 @@ impl Editor {
 
     pub(crate) fn take_small_news(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.small_news)
+    }
+
+    /// The changes as the engine takes them, with the files of the new images.
+    fn with_files(&self, changes: impl Iterator<Item = Change>) -> PageChanges {
+        let mut list: Vec<Change> = changes.collect();
+        let mut images = Vec::new();
+        list.iter_mut()
+            .for_each(|change| self.number_image(change, &mut images));
+        let images = images.iter().map(|image| InputFile::new(&image.path));
+        PageChanges {
+            list,
+            images: images.collect(),
+        }
     }
 
     pub(super) fn plan_again(&mut self) {
@@ -683,15 +697,6 @@ impl Editor {
         [Some(Layer::Page), multiply, above].into_iter().flatten()
     }
 
-    /// The changes with which a layer of a page is to be drawn.
-    fn set_of(&self, page: u32, layer: Layer) -> SetId {
-        if changes(layer) {
-            self.sets.wished(page)
-        } else {
-            SetId::ORIGINAL
-        }
-    }
-
     fn small(&self, page: PageKey) -> Vec<Key> {
         let (wide, high) = self.view.pixels_of(page);
         if wide.max(high) <= SMALL {
@@ -704,7 +709,7 @@ impl Editor {
         let whole = Rect::new(0.0, 0.0, f64::from(sheet.size.0), f64::from(sheet.size.1));
         let mut keys = Vec::new();
         for layer in self.layers(page.0) {
-            let set = self.set_of(page.0, layer);
+            let set = self.sets.wished(page.0);
             keys.extend(sheet.cells(whole).map(|cell| Key {
                 sheet,
                 layer,
@@ -733,7 +738,7 @@ impl Editor {
                 let without = self.sets.different(page.0, wished, ahead);
                 let cells = sheet.cells(part);
                 for cell in cells.filter(|cell| sheet.touches(*cell, &without)) {
-                    for layer in self.layers(page.0).filter(|layer| changes(*layer)) {
+                    for layer in self.layers(page.0) {
                         let key = Key {
                             sheet,
                             layer,
@@ -745,15 +750,15 @@ impl Editor {
                 }
             }
             for (rank, layer) in (2..).zip(self.layers(page.0)) {
-                let set = self.set_of(page.0, layer);
+                let set = self.sets.wished(page.0);
                 for cell in sheet.cells(part) {
                     // A page without what is in hand lasts for as long as the hand moves: only what is
                     // different is worth a drawing.
                     let drawn = (sheet, layer, wished);
-                    if is_held && changes(layer) && self.tiles.has_sharp(drawn, &alike, cell) {
+                    if is_held && self.tiles.has_sharp(drawn, &alike, cell) {
                         continue;
                     }
-                    let is_other = changes(layer) && sheet.touches(cell, &different);
+                    let is_other = sheet.touches(cell, &different);
                     let rank = if is_other { 0 } else { rank };
                     let center = sheet.cell(cell).center() * (1.0 / screen.pixels);
                     let at = Point::new(place.left, place.top) + center;

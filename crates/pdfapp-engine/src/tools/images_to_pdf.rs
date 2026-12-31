@@ -31,6 +31,7 @@ impl Tool for ImagesToPdf {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(total),
         }])
     }
 }

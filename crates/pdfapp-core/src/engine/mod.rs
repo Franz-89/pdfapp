@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use pdfapp_page::{Change, Letters, PieceId, Pieces, Warning};
+
 use crate::APP_NAME;
 use crate::area::{Area, PageBoxes, PageLayers, PageText};
 use crate::error::{ErrorCode, PdfError};
 use crate::job::{Bitmap, DocInfo, InputFile, JobEvent, JobSpec};
-use crate::protocol::{Request, Response};
+use crate::protocol::{PageChanges, Request, Response};
 use crate::query::Query;
 use crate::sandbox::Sandbox;
 use crate::stamp::Stamp;
@@ -49,15 +51,24 @@ pub struct EngineConfig {
     pub sandbox: Sandbox,
 }
 
+/// Many times what the largest page takes on a slow computer.
+fn longest_page() -> Duration {
+    // So that a test of an app has not to wait for a minute until a page is given up.
+    #[cfg(debug_assertions)]
+    if let Ok(Ok(seconds)) = std::env::var("PDFAPP_PAGE_SECONDS").map(|value| value.parse()) {
+        return Duration::from_secs(seconds);
+    }
+    Duration::from_secs(60)
+}
+
 impl EngineConfig {
     pub fn new(worker: impl Into<PathBuf>) -> EngineConfig {
         EngineConfig {
             worker: worker.into(),
             max_workers: None,
             lang: Lang::system(),
-            query_timeout: Duration::from_secs(60),
-            // Many times what the largest page takes on a slow computer.
-            page_timeout: Duration::from_secs(60),
+            query_timeout: longest_page(),
+            page_timeout: longest_page(),
             view_idle: Duration::from_secs(12),
             view_memory: 256 << 20,
             sandbox: Sandbox::of_this_program(),
@@ -169,10 +180,23 @@ impl Engine {
     /// Draws a page, 0-based, with the longest side of `max_px` pixels. Blocks: do not call it
     /// from the thread that draws.
     pub fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
+        self.render_with(file, page, max_px, &PageChanges::default())
+    }
+
+    /// Like [`Engine::render`], with some of the pieces of the page changed.
+    pub fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &PageChanges,
+    ) -> Result<Bitmap, PdfError> {
+        self.check_images(changes)?;
         let request = Request::Render {
             input: file.clone(),
             page,
             max_px,
+            changes: changes.clone(),
         };
         match self.query(file, &request)? {
             (Response::Bitmap { width, height }, rgba) => bitmap(width, height, rgba),
@@ -198,10 +222,25 @@ impl Engine {
         area: Area,
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
+        self.render_changed(file, area, &PageChanges::default(), query)
+    }
+
+    /// Like [`Engine::render_area_for`], with some of the pieces of the page changed, by the same code
+    /// that saves them. Fails with the errors of the tool that saves, and with `file-changed` when a
+    /// piece is not there any more.
+    pub fn render_changed(
+        &self,
+        file: &InputFile,
+        area: Area,
+        changes: &PageChanges,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
         area.check()?;
+        self.check_images(changes)?;
         let request = Request::RenderArea {
             input: file.clone(),
             area,
+            changes: changes.clone(),
         };
         match self.view(file, area.page, &request, query)? {
             Some((Response::Bitmap { width, height }, rgba)) => {
@@ -287,6 +326,122 @@ impl Engine {
             (Response::Bitmap { width, height }, rgba) => bitmap(width, height, rgba),
             _ => Err(unexpected()),
         }
+    }
+
+    /// The lines of text and the images of a page, 0-based, that a person can change. `None` when the
+    /// request was dropped, here and below. All of these block.
+    pub fn pieces_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<Pieces>, PdfError> {
+        let request = Request::Pieces {
+            input: file.clone(),
+            page,
+        };
+        match self.view(file, page, &request, query)? {
+            Some((Response::Pieces(pieces), _)) => {
+                let is_of_page = pieces.pieces.iter().all(|piece| piece.id.page.0 == page);
+                is_of_page.then_some(Some(pieces)).ok_or_else(unexpected)
+            }
+            None => Ok(None),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// How a line of a page is written, and what can be written in it.
+    pub fn letters_for(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        query: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        let request = Request::Letters {
+            input: file.clone(),
+            piece,
+        };
+        match self.view(file, piece.page.0, &request, query)? {
+            Some((Response::Letters(letters), _)) => Ok(Some(letters)),
+            None => Ok(None),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// One piece of a page alone, on nothing, with `scale` pixels in a point, or fewer for a large one:
+    /// the part of the page that [`pdfapp_page::Piece::drawn_place`] says. The pixels are RGBA with
+    /// straight alpha.
+    pub fn picture_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.piece_alone(file, piece, scale, false, query)
+    }
+
+    /// The same to keep it, as when it is copied: with up to [`MOST_COPIED`](crate::MOST_COPIED) pixels.
+    pub fn copy_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.piece_alone(file, piece, scale, true, query)
+    }
+
+    fn piece_alone(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        is_copy: bool,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if !(scale.is_finite() && scale > 0.0) {
+            let detail = format!("a piece at a scale of {scale}");
+            return Err(PdfError::new(ErrorCode::RenderFailed, detail));
+        }
+        let request = Request::PictureOf {
+            input: file.clone(),
+            piece,
+            scale,
+            is_copy,
+        };
+        match self.view(file, piece.page.0, &request, query)? {
+            Some((Response::Bitmap { width, height }, rgba)) => {
+                bitmap(width, height, rgba).map(Some)
+            }
+            None => Ok(None),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// What will not come out as a person expects of the changes of a page, 0-based.
+    pub fn foresee(
+        &self,
+        file: &InputFile,
+        page: u32,
+        changes: &[Change],
+        query: &Query,
+    ) -> Result<Option<Vec<Warning>>, PdfError> {
+        let request = Request::Foresee {
+            input: file.clone(),
+            page,
+            changes: changes.to_vec(),
+        };
+        match self.view(file, page, &request, query)? {
+            Some((Response::Warnings(warnings), _)) => Ok(Some(warnings)),
+            None => Ok(None),
+            _ => Err(unexpected()),
+        }
+    }
+
+    fn check_images(&self, changes: &PageChanges) -> Result<(), PdfError> {
+        let mut images = changes.images.iter();
+        images.try_for_each(|image| check_seen(&self.config.sandbox, &image.path))
     }
 
     /// How many requests about a page wait for a worker. For the tests, which cannot know it otherwise

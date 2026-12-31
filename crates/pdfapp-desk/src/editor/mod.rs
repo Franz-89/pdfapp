@@ -28,6 +28,7 @@
 //!    of the button, and the results in a strip above the pages, with the button of [`Desk::go_back`] to
 //!    take it away. Saving again makes another file: [`Desk::can_run`] says when it can be done,
 //!    also beside the results.
+//!    A save asked for while a text just typed is still being added begins by itself after it.
 //!
 //! `examples/editor.rs` plays all of this without a window.
 //!
@@ -147,8 +148,9 @@
 //! - One finger that taps twice on a screen, on every system: when the second tap comes ask
 //!   [`Editor::double_tap`]. If it says true it has zoomed, and that tap is over: do not pass it on. If it says
 //!   false the tap means something else, and is an [`Editor::press`] with two clicks and its release.
-//! - Files dropped on the pages: images to [`Editor::add_images`] with the point; everything else to
-//!   [`Desk::add`], which says what it does not take.
+//! - Files dropped on the pages: images to [`Editor::drop_images`] with the point; everything else to
+//!   [`Desk::add`], which says what it does not take. While one image is held over the pages ask
+//!   [`Editor::drop_target`] at each movement: what it gives will be replaced by it, and is to be marked.
 //!
 //! # The keys and the text
 //!
@@ -238,12 +240,16 @@
 //! [`Editor::run`] and [`Editor::key`] answer [`Answer::Copy`], [`Answer::Cut`] or [`Answer::Paste`]: the
 //! clipboard is of the app, which then does what follows.
 //!
-//! - Images are given as files or as bytes, dropped, pasted or chosen: [`Editor::add_images`],
-//!   [`Editor::add_image_bytes`]. They are read in the background. [`Desk::add`] does the same with files dropped
+//! - Images are given as files or as bytes. Pasted or chosen: [`Editor::add_images`],
+//!   [`Editor::add_image_bytes`]. Dropped: [`Editor::drop_images`], [`Editor::drop_image_bytes`]. They are read in the background. [`Desk::add`] does the same with files dropped
 //!   anywhere on the window. The photos of an iPhone need a [`PhotoConverter`].
 //! - Copy: [`Editor::copy_text`] while writing, otherwise [`Editor::copy`]. Put [`Clip::to_bytes`] in the clipboard
 //!   with the type [`Clip::TYPE`], and [`Clip::text`] as text; with images it reads their files, so do it away
 //!   from the thread of the interface, or keep the clip and make the bytes only when they are asked for.
+//!   [`Clip::png`] and [`Clip::picture`] are for a program that takes only a picture.
+//! - An image of the document has to come from the engine, in some hundredths of a second. Then [`Editor::copy`]
+//!   and [`Editor::begin_cut`] give nothing, which is no fault, and [`Event::Answer`] says when to do the same
+//!   again.
 //! - Cut, in two halves, because another program can keep the clipboard busy: [`Editor::begin_cut`] gives what
 //!   to copy, with [`Cut::clip`] or [`Cut::text`], and takes nothing away; when it is in the clipboard,
 //!   [`Editor::finish_cut`] takes it away, in one step of undo. While letters are being composed with an input
@@ -373,6 +379,7 @@
 mod acting;
 mod adding;
 mod commands;
+mod copying;
 mod drawing;
 mod existing;
 mod figures;
@@ -409,6 +416,7 @@ use pdfapp_page::{
 pub use acting::{Cursor, Pointer};
 pub use adding::Cut;
 pub use commands::{Command, Order};
+pub(crate) use copying::as_image;
 pub(crate) use figures::Wish;
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
@@ -423,7 +431,7 @@ pub use signature::{SignatureSource, Signing, SigningWords};
 pub use styles::{Change, Properties, Shared};
 pub use tiles::{Picture, Tile};
 pub use view::{Fit, Screen, View};
-pub use words::ObjectView;
+pub use words::{ObjectKind, ObjectView};
 
 pub(crate) use images::{Image, write_private};
 use images::{numbered, with_only_used};
@@ -437,6 +445,7 @@ use crate::FileId;
 use crate::history::History;
 use crate::words::text;
 use acting::{Action, Early, EarlyClick};
+use copying::Copying;
 use figures::Figures;
 use hand::{Hand, LastLooks};
 use looks::Looks;
@@ -520,6 +529,9 @@ pub enum Event {
     /// There is no signature yet: show where to make one, and give it to
     /// [`Editor::sign_with`].
     MakeSignature,
+    /// The answer to a command that had to wait: do with it what you do with that of [`Editor::run`]. It is
+    /// [`Answer::Copy`] or [`Answer::Cut`].
+    Answer(Answer),
 }
 
 /// Which changes go together in one step of undo, when nothing else is done between them.
@@ -596,6 +608,12 @@ pub struct Editor {
     writing: Option<Writing>,
     /// A line of the document to write in as soon as its letters are known.
     waiting_for_letters: Option<EarlyWriting>,
+    /// Those that were left before that, with something typed in them.
+    left_early: Vec<EarlyWriting>,
+    /// How many times such a text could not be written.
+    lost_texts: u32,
+    /// What is being written now is one of those, and not what the person sees.
+    is_writing_aside: bool,
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
@@ -628,6 +646,8 @@ pub struct Editor {
     pasting: Option<Moment>,
     /// The image of the document in the place of which goes the one that the app was asked for.
     replacing: Option<(PieceId, Moment)>,
+    /// An image of the document that is being copied.
+    copying: Option<Copying>,
     /// The last selected of what was added, and of what is in the document.
     last_object: Option<ObjectId>,
     last_piece: Option<PieceId>,
@@ -709,6 +729,9 @@ impl Editor {
             has_been_inside: false,
             writing: None,
             waiting_for_letters: None,
+            left_early: Vec::new(),
+            lost_texts: 0,
+            is_writing_aside: false,
             hands: Vec::new(),
             figures: Figures::default(),
             last_looks: LastLooks::default(),
@@ -729,6 +752,7 @@ impl Editor {
             touches: 0,
             pasting: None,
             replacing: None,
+            copying: None,
             last_object: None,
             last_piece: None,
             cutting: None,
@@ -832,6 +856,26 @@ impl Editor {
         self.loading > 0 || self.has_early_text()
     }
 
+    /// Only a text just typed is still to be added, and no image: a save can be asked for, and is done after it.
+    pub(crate) fn waits_for_text(&self) -> bool {
+        self.loading == 0 && self.has_early_text()
+    }
+
+    /// How many texts could not be added. It says whether one was lost since.
+    pub(crate) fn lost_texts(&self) -> u32 {
+        self.lost_texts
+    }
+
+    /// What it waits for, in words.
+    pub fn loading_text(&self) -> Option<String> {
+        let words = if self.loading > 0 {
+            "app.editor.loading"
+        } else {
+            "app.editor.adding-text"
+        };
+        self.is_loading().then(|| self.text(words, &[]))
+    }
+
     /// The document has changed on the disk since it was opened. What was added is still here, and
     /// is not saved in a document that is another one: see
     /// [`Desk::accept_new_document`](crate::Desk::accept_new_document).
@@ -908,15 +952,20 @@ impl Editor {
             changes.extend(edits.values().map(|edited| edited.change.clone()));
         }
         for change in &mut changes {
-            if let To::Picture(PictureChange {
-                image: Some(image), ..
-            }) = &mut change.to
-                && let Some(found) = self.image(*image)
-            {
-                *image = numbered(&mut images, found);
-            }
+            self.number_image(change, &mut images);
         }
         (EditList::new(objects).with_changes(changes), images)
+    }
+
+    /// The new image of a change is one of these, and is added to them when it is not there.
+    fn number_image(&self, change: &mut pdfapp_page::Change, images: &mut Vec<Arc<Image>>) {
+        if let To::Picture(PictureChange {
+            image: Some(image), ..
+        }) = &mut change.to
+            && let Some(found) = self.image(*image)
+        {
+            *image = numbered(images, found);
+        }
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -999,6 +1048,8 @@ impl Editor {
     pub(crate) fn renew(&mut self, version: u32, stamp: Option<Stamp>, pages: &[PageSize]) {
         // On its page, before the page is another one or is no longer there.
         self.finish();
+        self.give_up_what_was_left();
+        self.forget_copy();
         self.edition += 1;
         let (screen, zoom) = (self.view.screen(), self.view.zoom());
         let page = self.view.current_page();

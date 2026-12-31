@@ -23,8 +23,8 @@ use pdfapp_page::{PageKey, Point, Quad, Rect};
 use pdfapp_testkit::{Page, PdfBuilder, Permissions, RawPdf, check, encrypt, labels, rotations};
 use tempfile::TempDir;
 
-#[path = "../examples/editor.rs"]
-mod editor;
+#[path = "../examples/existing.rs"]
+mod existing;
 
 /// `cargo` does not say where the worker is. It is beside some folder with this test.
 fn worker() -> PathBuf {
@@ -438,7 +438,55 @@ fn a_file_whose_name_is_not_unicode_is_like_the_others() {
 fn a_document_is_edited_and_saved() {
     needs_pdfium();
     let folder = tempfile::tempdir().unwrap();
-    assert!(editor::session(&worker(), folder.path()).is_file());
+    assert!(existing::session::session(&worker(), folder.path()).is_file());
+}
+
+/// The other example: what was already on the page is changed, and the saved file shows what was seen.
+#[test]
+fn what_is_in_a_document_is_changed_and_saved() {
+    needs_pdfium();
+    let folder = tempfile::tempdir().unwrap();
+    let words = |text: &str, y: u32| format!("BT /F1 18 Tf 60 {y} Td ({text}) Tj ET\n");
+    let content = [
+        words("The parties agree", 700),
+        words("on the price of 100", 660),
+        words("before the end of May", 620),
+        "q 120 0 0 80 300 300 cm /Im Do Q\n".to_owned(),
+    ];
+    let mut pdf = RawPdf::new();
+    let image = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 8";
+    let colors: Vec<u8> = (0..8 * 8 * 3).collect();
+    let image = pdf.add_stream(image, &colors);
+    let font = pdf
+        .add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    let content = pdf.add_stream("", content.concat().as_bytes());
+    let pages = pdf.reserve();
+    let page = pdf.add(format!(
+        "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 595 842] /Contents {content} 0 R \
+         /Resources << /Font << /F1 {font} 0 R >> /XObject << /Im {image} 0 R >> >> >>"
+    ));
+    pdf.set(
+        pages,
+        format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+    );
+    let root = pdf.add(format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    let document = folder.path().join("a.pdf");
+    fs::write(&document, pdf.finish(root)).unwrap();
+    let played = existing::play(&worker(), &document, 0, folder.path(), 3).expect("four pieces");
+    assert_eq!(played.difference, None, "{:?}", played.done);
+    let done = played.done.join(", ");
+    for one in [
+        "written",
+        "moved",
+        "deleted",
+        "copied 12 x 8 ",
+        "image turned",
+        "image replaced",
+    ] {
+        assert!(done.contains(one), "{one} in {done}");
+    }
+    assert!(!done.contains("NOTHING IS SEEN"), "{done}");
 }
 
 /// How many drags were tried, and how many lines go both ways.

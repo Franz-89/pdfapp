@@ -5,15 +5,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, ImageRef, Object, ObjectId, PageKey, Point, Signature, bounds_of, move_objects,
+    Action, Content, ImageRef, Object, ObjectId, PageKey, PieceId, Point, Signature, bounds_of,
+    hit, move_objects,
 };
 
 use super::acting::{UNBORN, owned};
 use super::commands::COPY_STEP;
+use super::copying::CopiedPiece;
+use super::existing::number_of;
 use super::images::{Clip, Image, NotLoaded, Source, numbered, set_image};
 use super::looks::fitting;
 use super::work::{Arrival, Load, Loaded, Moment, Use, Work};
-use super::{Editor, Merge, Tool, centered};
+use super::{Editor, Merge, Tool, centered, fonts};
 
 /// What is being cut. See [`Editor::begin_cut`].
 #[derive(Clone, Debug)]
@@ -30,6 +33,8 @@ enum What {
         /// As they were on the page.
         copied: Vec<Arc<Object>>,
     },
+    /// A line or an image of the document.
+    Piece { clip: Clip, copied: CopiedPiece },
     Text {
         /// The one being written.
         object: ObjectId,
@@ -43,7 +48,7 @@ impl Cut {
     /// Some objects, for the clipboard as in [`Editor::copy`].
     pub fn clip(&self) -> Option<&Clip> {
         match &self.what {
-            What::Objects { clip, .. } => Some(clip),
+            What::Objects { clip, .. } | What::Piece { clip, .. } => Some(clip),
             What::Text { .. } => None,
         }
     }
@@ -51,7 +56,7 @@ impl Cut {
     /// A part of a text, for the clipboard as in [`Editor::copy_text`].
     pub fn text(&self) -> Option<&str> {
         match &self.what {
-            What::Objects { .. } => None,
+            What::Objects { .. } | What::Piece { .. } => None,
             What::Text { text, .. } => Some(text),
         }
     }
@@ -60,20 +65,71 @@ impl Cut {
 impl Editor {
     // --------------------------------------------------------------------------------- the images
 
-    /// Adds some images to a page: where they were dropped in the window, or else in the middle of
-    /// what is in sight. They are read in the background, and are on the page when they are ready:
+    /// Adds some images to a page: at a point of the window, such as that of the menu, or else in the middle
+    /// of what is in sight. They are read in the background, and are on the page when they are ready:
     /// see [`Editor::is_loading`]. What cannot be used is told.
+    ///
+    /// Without a point they can also be the answer to [`Event::ChooseImages`](super::Event::ChooseImages).
     pub fn add_images(&mut self, files: Vec<PathBuf>, at: Option<Point>) {
-        if at.is_some() {
-            // Dropped there: if nothing came of the last paste, or of the last request for an image, it has
-            // nothing to do with it.
-            self.forget_paste();
+        self.bring(files.into_iter().map(Source::File).collect(), at);
+    }
+
+    /// An image pasted, chosen, or given by another program: a PNG, a JPEG or, where the app reads them, a
+    /// HEIC. A system that has it in another form turns it into a PNG first.
+    pub fn add_image_bytes(&mut self, bytes: Vec<u8>, at: Option<Point>) {
+        self.bring(vec![Source::Bytes(bytes)], at);
+    }
+
+    /// Images let go over the pages. A single one over [`Editor::drop_target`] takes its place, and otherwise
+    /// they are added there.
+    pub fn drop_images(&mut self, files: Vec<PathBuf>, at: Point) {
+        self.let_fall(files.into_iter().map(Source::File).collect(), at);
+    }
+
+    /// The same for one that another program gives without a file.
+    pub fn drop_image_bytes(&mut self, bytes: Vec<u8>, at: Point) {
+        self.let_fall(vec![Source::Bytes(bytes)], at);
+    }
+
+    /// The image of the document that would be replaced by one let go at a point of the window: only the one
+    /// that is selected, where nothing that was added is over it. It costs nothing: ask at each movement.
+    pub fn drop_target(&self, at: Point) -> Option<ObjectId> {
+        let piece = self.replaced_by_drop(at)?;
+        Some(number_of(piece))
+    }
+
+    fn replaced_by_drop(&self, at: Point) -> Option<PieceId> {
+        let spot = self.selected_spot()?;
+        let is_free = self.writing.is_none() && !self.action.is_going_on();
+        if !at.is_finite() || !is_free || !self.may(Action::Replace) {
+            return None;
         }
-        let mut sources: Vec<Source> = files.into_iter().map(Source::File).collect();
-        let replacing = self
-            .replacing
-            .take()
-            .filter(|(piece, since)| *since == self.moment() && self.state.piece() == Some(*piece));
+        let page = spot.id.page;
+        let on_page = self.view.to_page(page, at);
+        let added = self.state.on(page);
+        // What is over it is what one clicks there.
+        let found = hit(added, page, &[], on_page, self.reach(), fonts());
+        let (inside, size) = (spot.placement.to_box(on_page), spot.placement.size);
+        let is_over_it =
+            (0.0..=size.width).contains(&inside.x) && (0.0..=size.height).contains(&inside.y);
+        (found.is_none() && is_over_it).then_some(spot.id)
+    }
+
+    fn let_fall(&mut self, sources: Vec<Source>, at: Point) {
+        // If nothing came of the last paste, or of the last request for an image, it has nothing to do with it.
+        self.forget_paste();
+        match self.replaced_by_drop(at) {
+            Some(piece) if sources.len() == 1 => {
+                self.start_load(Load::Images(sources), Use::InPlaceOf { piece });
+            }
+            _ => self.load(sources, Some(at)),
+        }
+    }
+
+    fn bring(&mut self, mut sources: Vec<Source>, at: Option<Point>) {
+        let replacing = self.replacing.take().filter(|(piece, since)| {
+            at.is_none() && *since == self.moment() && self.state.piece() == Some(*piece)
+        });
         if let Some((piece, _)) = replacing {
             // One goes in the place of one.
             sources.truncate(1);
@@ -83,12 +139,6 @@ impl Editor {
             return;
         }
         self.load(sources, at);
-    }
-
-    /// An image pasted, or given by another program: a PNG, a JPEG or, where the app reads them, a
-    /// HEIC. A system that has it in another form turns it into a PNG first.
-    pub fn add_image_bytes(&mut self, bytes: Vec<u8>, at: Option<Point>) {
-        self.load(vec![Source::Bytes(bytes)], at);
     }
 
     /// What comes now was not pasted.
@@ -122,11 +172,7 @@ impl Editor {
 
     pub(super) fn start_load(&mut self, load: Load, then: Use) {
         self.loading += 1;
-        let taken = self
-            .images
-            .iter()
-            .map(|image| image.shown.bitmap.rgba.len());
-        let taken = taken.sum();
+        let taken = self.taken_by_images();
         let then = Arrival {
             then,
             number: self.asked,
@@ -135,6 +181,12 @@ impl Editor {
         self.asked += 1;
         self.orders.push_back(Work::Load { load, taken, then });
         self.changed();
+    }
+
+    /// In bytes, by the pictures already here.
+    pub(super) fn taken_by_images(&self) -> usize {
+        let images = self.images.iter();
+        images.map(|image| image.shown.bitmap.rgba.len()).sum()
     }
 
     /// The answer to [`Work::Load`].
@@ -276,8 +328,20 @@ impl Editor {
     /// What is selected, for [`Editor::paste`] in this document or in another, and for the clipboard
     /// of the system: see [`Clip`]. While writing there is only text: see
     /// [`Editor::copy_text`].
+    ///
+    /// A line of the document is a text. An image of it may have to come from the engine: then there is
+    /// nothing yet, and [`Event::Answer`](super::Event::Answer) follows.
     pub fn copy(&mut self) -> Option<Clip> {
-        if self.writing.is_some() || self.state.selected.is_empty() {
+        if self.writing.is_some() {
+            return None;
+        }
+        if let Some((clip, _)) = self.take_copied(false) {
+            return Some(clip);
+        }
+        if let Some(piece) = self.state.piece() {
+            return self.copy_piece(piece, false);
+        }
+        if self.state.selected.is_empty() {
             return None;
         }
         let objects = owned(&self.state.chosen());
@@ -295,7 +359,20 @@ impl Editor {
     /// selected. Nothing is taken away yet: when it is in the clipboard give it to
     /// [`Editor::finish_cut`], and otherwise forget it.
     pub fn begin_cut(&mut self) -> Option<Cut> {
-        let what = if self.writing.is_none() {
+        let what = if self.writing.is_none()
+            && let Some((clip, copied)) = self.take_copied(true)
+        {
+            What::Piece { clip, copied }
+        } else if self.writing.is_none()
+            && let Some(piece) = self.state.piece()
+        {
+            if !self.may_cut_piece() {
+                return None;
+            }
+            let copied = self.as_copied(piece)?;
+            let clip = self.copy_piece(piece, true)?;
+            What::Piece { clip, copied }
+        } else if self.writing.is_none() {
             What::Objects {
                 clip: self.copy()?,
                 copied: self.state.chosen(),
@@ -336,6 +413,7 @@ impl Editor {
                 self.cut_text(*object, place.clone(), text)
             }
             What::Objects { copied, .. } => self.cut_objects(copied),
+            What::Piece { copied, .. } => self.cut_piece(copied),
         }
     }
 
@@ -406,7 +484,8 @@ impl Editor {
 
     /// Both halves at once, without knowing whether what was copied is in the clipboard. Another
     /// program can keep it busy, and then what was cut is lost: use [`Editor::begin_cut`] and
-    /// [`Editor::finish_cut`]. It stays only until the apps have them.
+    /// [`Editor::finish_cut`]. It stays only until the apps have them. It does nothing for an image of the
+    /// document.
     pub fn cut(&mut self) {
         self.give_up_action();
         if let Some(cut) = self.begin_cut() {

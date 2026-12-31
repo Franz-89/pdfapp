@@ -9,7 +9,7 @@ use super::away::cannot_be_read;
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
-use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Wish, Work, key_groups};
+use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Wish, Work, as_image, key_groups};
 use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
@@ -190,6 +190,7 @@ impl Desk {
     pub(super) fn close_editor(&mut self) {
         if let Some(editor) = self.editor.take() {
             self.accepts_new = false;
+            self.saves_after_text = None;
             self.forget_the_file();
             self.styles = editor.styles().clone();
             self.signature = editor.signature().cloned();
@@ -232,11 +233,11 @@ impl Desk {
     pub(super) fn follow_editor(&mut self) {
         self.check_leaving();
         let is_shown = self.shows_editor();
+        let can_save = self.edits_missing().is_none();
         let Some(editor) = &mut self.editor else {
             return;
         };
         let was_ready = self.could_save;
-        let can_save = !editor.is_empty() && !editor.is_loading();
         self.could_save = can_save;
         if editor.take_changed() {
             self.changes |= Changes::EDITOR;
@@ -385,6 +386,14 @@ impl Desk {
                 move |service, input, query| service.picture_of(input, piece, sharp.scale(), query),
                 move |editor, answer| editor.picture_found(piece, sharp, answer),
             ),
+            Work::Copy(piece, scale, taken, query) => self.ask_of_document(
+                query,
+                move |service, input, query| {
+                    let drawn = service.copy_of(input, piece, scale, query)?;
+                    drawn.map(|drawn| as_image(&drawn, taken)).transpose()
+                },
+                move |editor, answer| editor.piece_copied(piece, answer),
+            ),
             Work::Foresee(page, set, changes, query) => self.ask_of_document(
                 query,
                 move |service, input, query| service.foresee(input, page, &changes, query),
@@ -396,9 +405,7 @@ impl Desk {
                 };
                 self.outbox.send_after(time, Box::new(later));
             }
-            Work::Small(page, pixels, edits) => {
-                let changes = edits.values().map(|edited| edited.change.clone());
-                let changes: Vec<_> = changes.collect();
+            Work::Small(page, pixels, changes, edits) => {
                 self.ask_of_document(
                     Query::new(),
                     move |service, input, _| {
@@ -536,8 +543,12 @@ impl Desk {
         if editor.is_outdated() {
             return Some(editor.outdated_text());
         }
-        if editor.is_loading() {
-            return Some(self.text("app.editor.loading", &[]));
+        // For a text just typed one can ask to save, once.
+        if editor.waits_for_text() && self.saves_after_text.is_none() {
+            return None;
+        }
+        if let Some(words) = editor.loading_text() {
+            return Some(words);
         }
         let nothing = || self.text("app.pages.unchanged", &[]);
         let reason = || editor.lost_text().unwrap_or_else(nothing);

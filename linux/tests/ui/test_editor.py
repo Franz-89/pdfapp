@@ -128,6 +128,9 @@ class Editor(Case):
         app.wait_for_keyboard(app.added()[0])
         app.key("Tab")
         app.wait_for_keyboard(app.added()[1])
+        # After what was added there is what was already on the page: here only its number.
+        app.key("Tab")
+        app.wait_for_keyboard(app.piece("1"))
         app.key("Tab")
         wait("out of the pages", lambda: not app.is_in(app.find("grouping", "contract.pdf")))
         app.key("shift+Tab")

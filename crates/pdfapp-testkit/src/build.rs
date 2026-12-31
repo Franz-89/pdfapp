@@ -264,3 +264,36 @@ impl PdfBuilder {
 pub fn numbered(pages: u32) -> Vec<u8> {
     PdfBuilder::new().numbered(pages).build()
 }
+
+/// So many empty pages; drawing the second never ends, because its pattern repeats a million times a
+/// million times. What a page is like can be mended when a file is opened, but not this.
+pub fn with_endless_page(count: usize) -> Vec<u8> {
+    let mut pdf = RawPdf::new();
+    let catalog = pdf.reserve();
+    let pages = pdf.reserve();
+    let size = "[0 0 1200 1200]";
+    let pattern = pdf.add_stream(
+        &format!(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox {size} \
+             /XStep 0.001 /YStep 0.001 /Resources << >>"
+        ),
+        b"q 1100 1100 100 100 re f Q",
+    );
+    let empty = pdf.add_stream("", b"");
+    let tiled = pdf.add_stream("", b"q /Pattern cs /P1 scn 0 0 1200 1200 re f Q");
+    let mut kids = String::new();
+    for place in 1..=count {
+        let content = if place == 2 { tiled } else { empty };
+        let page = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox {size} /Contents {content} 0 R \
+             /Resources << /Pattern << /P1 {pattern} 0 R >> >> >>"
+        ));
+        kids += &format!("{page} 0 R ");
+    }
+    pdf.set(
+        pages,
+        format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"),
+    );
+    pdf.set(catalog, format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.finish(catalog)
+}

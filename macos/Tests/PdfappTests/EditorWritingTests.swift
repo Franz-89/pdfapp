@@ -439,7 +439,7 @@ final class EditorWritingTests: EditorTestCase {
         XCTAssertEqual(written, "")
         XCTAssertEqual(free.string(forType: .string), "Mario")
         canvas.run(.escape)
-        workspace.edit { _ = $0.focus(id: $0.objects()[0].id) }
+        workspace.edit { _ = $0.focus(id: $0.objects().added[0].id) }
         canvas.cut(nil)
         XCTAssertEqual(objects.count, 0)
         controller.window?.undoManager?.undo()
@@ -468,7 +468,7 @@ final class EditorWritingTests: EditorTestCase {
 
 /// Something dragged over the window.
 @MainActor
-private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
+final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingDestinationWindow: NSWindow?
     var draggingLocation = NSPoint.zero

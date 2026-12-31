@@ -150,6 +150,10 @@ class Keeper:
         self.process.send_signal(signal.SIGSTOP)
         threading.Timer(seconds, self.process.send_signal, [signal.SIGCONT]).start()
 
+    def size(self):
+        """Of the picture in the clipboard, in pixels."""
+        return tuple(int(side) for side in self._ask("size").split())
+
     def text(self):
         """The text in the clipboard now."""
         return json.loads(self._ask("text"))

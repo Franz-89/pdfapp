@@ -10,8 +10,8 @@ from uitest import Case, Keeper, has_state, pointer, role, wait
 
 
 class Text(Case):
-    def edit(self, lang="en", **looks):
-        app = self.open(self.make("lease", "contract.pdf", 3), lang=lang, **looks)
+    def edit(self, lang="en", kind="lease", **looks):
+        app = self.open(self.make(kind, "contract.pdf", 3), lang=lang, **looks)
         app.settle()
         app.resize(1200, 800)
         app.edit()
@@ -315,26 +315,34 @@ class Japanese(Text):
 
         self.engine = engine
 
-    def start(self):
+    def start(self, line=None):
+        """In a new text, or at the end of the line of the document that is at a point."""
         # It is written among the settings, and the app has its own in the tests.
         def address():
             found = subprocess.run(["ibus", "address"], capture_output=True, text=True).stdout.strip()
             return found if found.startswith("unix:") else None
 
         where = wait("the address of ibus", address)
-        app = self.edit(extra={"GTK_IM_MODULE": "ibus", "IBUS_ADDRESS": where})
-        app, field = self.writing(app)
+        kind = "letter" if line else "lease"
+        app = self.edit(kind=kind, extra={"GTK_IM_MODULE": "ibus", "IBUS_ADDRESS": where})
+        if line:
+            app.click_at(*line)
+            field = self.field(app)
+            app.key("End")
+        else:
+            app, field = self.writing(app)
+        before = self.content(field)
         wait("the Japanese input method", self.engine)
 
         def composes():
             """It starts a moment after it has been chosen: until then the letters are plain."""
             self.type("a")
-            is_ready = self.content(field) == "あ"
+            is_ready = self.content(field) == before + "あ"
             subprocess.run(["xdotool", "key", "Escape" if is_ready else "BackSpace"], check=True)
             return is_ready
 
         wait("letters being composed", composes)
-        self.holds(app, field, "")
+        self.holds(app, field, before)
         return app, field
 
     def lists(self):
@@ -372,6 +380,26 @@ class Japanese(Text):
 
         # Which letters depends on the word that the list has second.
         self.assertRegex(wait("the warning", warning), "[\u3040-\u9fff]$")
+        self.assertQuiet(app)
+
+    def test_inside_a_line_of_the_document(self):
+        app, field = self.start(line=(120, 146))
+        said = "on the price of 100"
+        self.type("nihon")
+        self.holds(app, field, said + "にほn")
+        app.screenshot("japanese-in-a-line", is_still=False)
+        subprocess.run(["xdotool", "key", "space", "space"], check=True)
+        [place] = wait("the list", self.lists)
+        # Under the end of the line.
+        x, y = app.on_screen(1, 215, 146)
+        self.assertLess(abs(place["X"] - x), 60)
+        self.assertTrue(0 <= place["Y"] - y < 60, place)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        # No font of the app has them.
+        self.holds(app, field, said)
+        subprocess.run(["ibus", "engine", "xkb:us::eng"], check=True)
+        self.type("0")
+        self.holds(app, field, said + "0")
         self.assertQuiet(app)
 
     def test_told_to_end_with_nothing_that_can_be_written(self):

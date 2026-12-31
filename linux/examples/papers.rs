@@ -4,6 +4,8 @@
 //! papers make KIND PATH [PAGES]   KIND: plain, report, lease, slides, signed, heavy, loose,
 //!                                 locked, locked-too, restricted, damaged, broken, torn, sizes, colors,
 //!                                 turned, noted, whose pages have annotations over them,
+//!                                 letter and letter-turned, with lines and an image to change,
+//!                                 scan, an image as large as the page, crowded, with 2,000 lines,
 //!                                 or named, whose pages have the name of the file too
 //! papers measure FOLDER            the documents that the app measures itself with
 //! papers draw PATH LONGEST PICTURE [PAGE]
@@ -19,6 +21,7 @@ use std::path::Path;
 use pdfapp_core::{Engine, EngineConfig, InputFile};
 use pdfapp_testkit::{
     Page, PdfBuilder, Permissions, check, encrypt, labels, numbered, rotations, to_measure,
+    with_endless_page,
 };
 
 fn main() {
@@ -109,13 +112,14 @@ fn make(kind: &str, pages: u32) -> Vec<u8> {
             let color = format!("{:.1} {:.1} 0.5 rg", part(page), part(page / 6));
             Page::new(page.to_string()).draw(&format!("{color} 0 0 595 842 re f"))
         }),
-        // The page in the middle says that it is something else: it cannot be drawn.
-        "torn" => document(pages, |page| match page {
-            2 => lease(page).entry("/Type /Outlines"),
-            _ => lease(page),
-        }),
+        // The second page cannot be drawn: with `PDFAPP_PAGE_SECONDS` it is given up soon.
+        "torn" => with_endless_page(pages as usize),
         "turned" => document(pages, |page| lease(page).rotate(90)),
         "noted" => noted(pages),
+        "letter" => letters(pages, 0),
+        "letter-turned" => letters(pages, 90),
+        "scan" => scan(pages),
+        "crowded" => document(pages, crowded),
         "broken" => b"This is not a PDF.".to_vec(),
         _ => panic!("no such kind: {kind}"),
     }
@@ -215,6 +219,81 @@ fn noted(pages: u32) -> Vec<u8> {
     .join(" ");
     let page = |pdf: PdfBuilder, page| pdf.page(lease(page).entry(&format!("/Annots [{notes}]")));
     (1..=pages).fold(pdf, page).build()
+}
+
+/// The entry of a page with an image that it calls `/Im`.
+fn image(pdf: &mut PdfBuilder, width: usize, height: usize) -> String {
+    let pixels: Vec<u8> = (0..width * height)
+        .flat_map(|at| {
+            let (x, y) = (at % width, at / width);
+            // Never the same from one side to the other: it is seen when it is turned.
+            let shade = |of: usize, all: usize| (of * 200 / all) as u8;
+            [40 + shade(x, width), 40 + shade(y, height), 150]
+        })
+        .collect();
+    let entries = format!(
+        "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB \
+         /BitsPerComponent 8"
+    );
+    let image = pdf.stream(&entries, &pixels);
+    format!("/Resources << /XObject << /Im {image} 0 R >> >>")
+}
+
+/// Lines and an image to change. The first line has nothing around it. Each page but the first has its number in
+/// every line.
+fn letters(pages: u32, turned: i32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let image = image(&mut pdf, 120, 80);
+    let line = |y: u32, color: &str, size: u32, words: &str, page: u32| {
+        let page = if page > 1 {
+            format!(" p{page}")
+        } else {
+            String::new()
+        };
+        format!("{color} rg BT /F1 {size} Tf 60 {y} Td ({words}{page}) Tj ET\n")
+    };
+    let page = |pdf: PdfBuilder, page: u32| {
+        let content = [
+            line(740, "0 0 0", 18, "The parties agree", page),
+            line(690, "0 0 0", 18, "on the price of 100", page),
+            line(640, "0.1 0.25 0.7", 24, "before the end of May", page),
+            line(590, "0 0 0", 12, "in two copies, one for each", page),
+            "q 180 0 0 120 60 400 cm /Im Do Q\n".to_owned(),
+        ];
+        pdf.page(
+            Page::new(page.to_string())
+                .draw(&content.concat())
+                .entry(&image)
+                .rotate(turned),
+        )
+    };
+    (1..=pages).fold(pdf, page).build()
+}
+
+fn scan(pages: u32) -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let image = image(&mut pdf, 298, 421);
+    let page = |pdf: PdfBuilder, page: u32| {
+        pdf.page(
+            Page::new(page.to_string())
+                .draw("q 595 0 0 842 0 0 cm /Im Do Q")
+                .entry(&image),
+        )
+    };
+    (1..=pages).fold(pdf, page).build()
+}
+
+/// As many lines as a page of a list of prices has at most: ten columns of two hundred.
+fn crowded(page: u32) -> Page {
+    let mut lines = "BT /F1 6 Tf\n".to_owned();
+    for place in 0..2000 {
+        let (column, row) = (place / 200, place % 200);
+        let (x, y) = (60 + column * 110, 1640 - row * 7);
+        lines += &format!("1 0 0 1 {x} {y} Tm (item {place} at {row}.50) Tj\n");
+    }
+    Page::new(page.to_string())
+        .size(1190, 1684)
+        .draw(&(lines + "ET"))
 }
 
 fn signed(pages: u32) -> Vec<u8> {

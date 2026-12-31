@@ -47,6 +47,7 @@ impl Tool for Compress {
     fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
         let level = Level::from_option(cx.options().text("level"));
         let pdf = cx.open(0)?;
+        let pages = document::page_count(&pdf)?;
 
         // Sharing comes first: a shared image is encoded once, for the largest of its uses.
         graph::share_identical_streams(&pdf)?;
@@ -84,6 +85,7 @@ impl Tool for Compress {
             temp,
             suffix: pdfapp_core::Suffix::Tool,
             ext: "pdf",
+            pages: Some(pages),
         }])
     }
 }

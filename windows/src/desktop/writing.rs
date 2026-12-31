@@ -45,6 +45,9 @@ pub struct Told {
 
 /// What is asked of the text at every change.
 struct Now {
+    /// Also before the letters of a line of the document have come: what is typed is kept, and an input
+    /// method that is off would let its keys go by.
+    takes_input: bool,
     of: Option<Id>,
     text: String,
     selection: Range<usize>,
@@ -175,10 +178,10 @@ impl Shell {
             self.app.borrow_mut().input_has_finished();
             self.is_finishing.set(false);
         }
-        let takes = Some(now.of.is_some());
+        let takes = Some(now.takes_input);
         let had = std::mem::replace(&mut self.told_text.borrow_mut().takes_input, takes);
         if had != takes {
-            self.take_input_methods(now.of.is_some());
+            self.take_input_methods(now.takes_input);
         }
         self.follow_caret(&now);
         let Now {
@@ -206,9 +209,11 @@ impl Shell {
         let app = self.app.borrow();
         let editor = app.editor();
         let must_finish = editor.is_some_and(Editor::must_finish_input_method);
+        let takes_input = editor.is_some_and(Editor::is_writing);
         let Some((editor, typing)) = editor.and_then(|editor| Some((editor, editor.typing()?)))
         else {
             return Now {
+                takes_input,
                 of: None,
                 text: String::new(),
                 selection: 0..0,
@@ -234,6 +239,7 @@ impl Shell {
         let mut writing = writing.filter(|element| element.is_writing());
         let of = writing.next().map(|element| element.id()).or(current);
         Now {
+            takes_input,
             of: of.or(view.board()).cloned(),
             text: typing.text().to_owned(),
             selection: typing.selection(),
@@ -283,16 +289,13 @@ impl Shell {
             for caret in before.into_iter().chain([caret]) {
                 let scale = self.scale();
                 let units = |pixels: i32| pixels as f32 / scale;
-                let width = units(caret.right - caret.left).max(self.wide_caret());
-                self.invalidate(
-                    rect(
-                        units(caret.left),
-                        units(caret.top),
-                        width,
-                        units(caret.bottom - caret.top),
-                    )
-                    .inset(-2.0),
+                let place = rect(
+                    units(caret.left),
+                    units(caret.top),
+                    units(caret.right - caret.left),
+                    units(caret.bottom - caret.top),
                 );
+                self.invalidate(self.around_caret(place));
             }
             let height = caret.bottom - caret.top;
             let is_other = before.is_none_or(|before| before.bottom - before.top != height);
@@ -345,6 +348,12 @@ impl Shell {
         (self.caret_width.get() as f32 / self.scale()).max(1.0)
     }
 
+    /// All that a caret which is there can cover: it grows towards the end of the line, and that can be any way
+    /// on a page that is turned.
+    fn around_caret(&self, place: Rect) -> Rect {
+        place.inset(-self.wide_caret() - 1.0)
+    }
+
     /// The person can change it while a text is being written, and Windows does not always tell it.
     pub(super) fn read_caret_width(&self) {
         let width = system::caret_width();
@@ -369,13 +378,13 @@ impl Shell {
             });
             caret.zip(view.board_place()).map(|(caret, board)| {
                 let caret = from_page(caret);
-                rect(
+                let place = rect(
                     caret.x + board.x,
                     caret.y + board.y,
-                    caret.width.max(self.wide_caret()),
+                    caret.width,
                     caret.height,
-                )
-                .inset(-2.0)
+                );
+                self.around_caret(place)
             })
         };
         if let Some(place) = place {

@@ -4,6 +4,7 @@ mod bench;
 mod choosing;
 mod editing;
 mod pages;
+mod pieces;
 mod spoken;
 
 use std::path::PathBuf;

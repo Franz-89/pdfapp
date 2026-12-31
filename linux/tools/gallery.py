@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -175,6 +176,37 @@ def several_texts(app):
     app.key("ctrl+a")
 
 
+def in_a_line(app):
+    app.piece("before the end")
+    app.click_at(150, 194)
+    wait("the line", lambda: (now := app.focused()) is not None and role(now) == "text")
+    app.key("End")
+    subprocess.run(["xdotool", "type", "--delay", "20", " 2027"], check=True)
+    app.key(*["ctrl+shift+Left"])
+
+
+def with_line(app):
+    in_a_line(app)
+    app.key("Escape")
+    app.set_color("app.editor.property.color", "app.editor.color.red")
+
+
+def with_old_image(app):
+    app.click_at(150, 382)
+    wait("the image of the document", app.chosen)
+
+
+def its_menu(app):
+    with_old_image(app)
+    app.key("shift+F10")
+    app.find("menu item", app.text("app.editor.command.replace-image"))
+
+
+def over_the_image(app):
+    """It says that the line covers something."""
+    app.pull((150, 194), (200, 380))
+
+
 def with_image(app):
     folder = Path(tempfile.mkdtemp())
     with Keeper() as keeper:
@@ -300,6 +332,7 @@ def main():
         heavy,
     )
     mixed = gallery.make(("report", "Yearly report.pdf", 6), ("slides", "Workshop slides.pdf", 9))
+    os.environ["PDFAPP_PAGE_SECONDS"] = "5"
     [torn] = gallery.make(("torn", "Old lease.pdf", 5))
     [sizes] = gallery.make(("sizes", "Mixed sizes.pdf", 14))
     [long] = gallery.make(("lease", "Long agreement.pdf", 1200))
@@ -351,6 +384,12 @@ def main():
     show("75-editor-by-hand", edited(by_hand), lease)
     show("76-editor-signing", edited(signing), lease)
     show("77-editor-signed", edited(with_signature), lease)
+    [letter] = gallery.make(("letter", "Agreement.pdf", 2))
+    show("80-in-a-line", edited(in_a_line), letter)
+    show("81-line", edited(with_line), letter)
+    show("82-old-image", edited(with_old_image), letter)
+    show("83-old-image-menu", edited(its_menu), letter)
+    show("84-line-over-image", edited(over_the_image), letter)
     show("30-menu", key("F10"), report)
     show("31-context", key("shift+F10"), *three)
     show("32-shortcuts", key("ctrl+question"), report)

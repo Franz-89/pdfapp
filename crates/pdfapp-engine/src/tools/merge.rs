@@ -58,6 +58,7 @@ impl Tool for Merge {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(pages.len() as u32),
         }])
     }
 }

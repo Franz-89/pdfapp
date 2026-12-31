@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::*;
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -26,6 +28,7 @@ use crate::found::Found;
 use crate::harness::{App, Desktop, wait};
 use crate::input::{key, send};
 use crate::outside::drop_files;
+use crate::pieces::{center, piece};
 use crate::samples::{Folder, lease, photo};
 use crate::screen::{Screen, Theme};
 
@@ -58,7 +61,7 @@ pub fn written(on: &Found) -> String {
     unsafe { range.GetText(-1) }.unwrap().to_string()
 }
 
-fn wait_written(on: &Found, expected: &str) {
+pub fn wait_written(on: &Found, expected: &str) {
     let mut last = String::new();
     wait(&format!("the text {expected:?}"), || {
         let now = written(on);
@@ -215,7 +218,7 @@ fn accents_with_two_keys_and_letters_that_cannot_be_saved() {
 }
 
 /// Where the input method was installed for this test, it has to be there.
-fn not_tried(why: &str) {
+pub fn not_tried(why: &str) {
     assert!(std::env::var_os("PDFAPP_HAS_JAPANESE").is_none(), "{why}");
     println!("not tried: {why}");
 }
@@ -276,6 +279,22 @@ fn a_word_composed_in_japanese() {
     wait("the input method to have finished", || {
         objects(&app).is_empty().then_some(())
     });
+
+    // In a line of the document, right after the click: the input method is on before its letters are there.
+    click_at(&app, center(piece(&app, "1. Section").place()));
+    app.press(VK_N);
+    app.press(VK_I);
+    let line = crate::pieces::field(&app);
+    wait("a word being composed in the line", || {
+        written(&line).contains('に').then_some(())
+    });
+    still(&app);
+    app.shot("pieces-composing");
+    app.press(VK_RETURN);
+    let warning = app.by_id("editor.warning");
+    assert!(warning.name().contains('に'), "{}", warning.name());
+    wait_written(&line, "1. Section");
+    app.press(VK_ESCAPE);
     app.close();
 }
 
@@ -315,7 +334,7 @@ impl Clipboard {
         Clipboard
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         unsafe {
             let memory = GetClipboardData(CF_UNICODETEXT.0 as u32).unwrap();
             let memory = HGLOBAL(memory.0);
@@ -324,6 +343,16 @@ impl Clipboard {
                 .unwrap();
             let _ = GlobalUnlock(memory);
             text
+        }
+    }
+
+    pub fn bytes(&self, format: u32) -> Vec<u8> {
+        unsafe {
+            let memory = HGLOBAL(GetClipboardData(format).unwrap().0);
+            let start = GlobalLock(memory) as *const u8;
+            let bytes = std::slice::from_raw_parts(start, GlobalSize(memory)).to_vec();
+            let _ = GlobalUnlock(memory);
+            bytes
         }
     }
 
@@ -525,10 +554,10 @@ fn the_first_keys_of_a_text_are_in_it() {
 }
 
 /// How wide the caret is in all of Windows, until the end of the test.
-struct CaretWidth(u32);
+pub struct CaretWidth(u32);
 
 impl CaretWidth {
-    fn set(width: u32) -> CaretWidth {
+    pub fn set(width: u32) -> CaretWidth {
         let mut before = 1_u32;
         let place = Some((&raw mut before).cast());
         let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);

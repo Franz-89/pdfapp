@@ -6,11 +6,12 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use pdfapp_core::protocol::{ProducedFile, RunRequest};
-use pdfapp_core::{InputFile, Notice, Options, PdfError, Suffix};
+use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PdfError, Suffix};
 use qpdf::QPdf;
 
 use crate::document::{self, Traits};
-use crate::{damage, open, tools};
+use crate::render::{self, Reading};
+use crate::{open, tools};
 
 /// One of the tools of the catalogue.
 pub trait Tool: Sync {
@@ -26,6 +27,8 @@ pub struct Produced {
     pub suffix: Suffix,
     /// Without the dot.
     pub ext: &'static str,
+    /// How many pages a PDF must have after what was asked: [`run`] counts them in the file.
+    pub pages: Option<u32>,
 }
 
 /// What a tool has to work with.
@@ -81,12 +84,11 @@ impl<'a> RunCx<'a> {
     /// An error says which input it is about.
     pub fn open(&self, index: usize) -> Result<QPdf, PdfError> {
         let input = &self.request.inputs[index];
-        let opened = open::pdf_and_bytes(input).map_err(|error| error.at_input(index));
-        let (pdf, bytes) = opened?;
-        if damage::is_damaged(input, bytes.as_deref(), &pdf) {
+        let opened = open::whole(input).map_err(|error| error.at_input(index))?;
+        if opened.damaged {
             self.notice(Notice::OriginalDamaged);
         }
-        Ok(pdf)
+        Ok(opened.pdf)
     }
 
     /// Opens an input that is not a PDF, for reading. For an error found later in its content,
@@ -148,23 +150,88 @@ pub fn run(
     request: &RunRequest,
     on_progress: &mut dyn FnMut(u32, u32),
 ) -> Result<Outcome, PdfError> {
+    run_tool(tools::get(request.tool), request, on_progress)
+}
+
+fn run_tool(
+    tool: &dyn Tool,
+    request: &RunRequest,
+    on_progress: &mut dyn FnMut(u32, u32),
+) -> Result<Outcome, PdfError> {
     let mut cx = RunCx {
         request,
         on_progress,
         notices: RefCell::default(),
         outputs: 0,
     };
-    let files = tools::get(request.tool).run(&mut cx)?;
+    let files = tool.run(&mut cx)?;
+    let mut protected = 0;
+    for file in &files {
+        if protected < MOST_PROTECTED {
+            protected += u32::from(check_pages(request, file)?);
+        }
+    }
     Ok(Outcome {
         files,
         notices: cx.notices.into_inner(),
     })
 }
 
+/// Checking a password is slow on purpose: of a protected document divided in more parts than these,
+/// the others are not read back.
+const MOST_PROTECTED: u32 = 10;
+
+/// Fails for a result that has not the pages it should have: nobody would look for a missing one.
+/// Tells whether it is protected.
+fn check_pages(request: &RunRequest, file: &Produced) -> Result<bool, PdfError> {
+    let Some(expected) = file.pages else {
+        return Ok(false);
+    };
+    let result = InputFile::new(&file.temp);
+    // The new password, or the one of an original, which a result can keep.
+    let old = request.inputs.iter().map(|input| &input.password);
+    let mut passwords = request
+        .options
+        .password("new-password")
+        .into_iter()
+        .chain(old.flatten())
+        .map(|password| result.clone().with_password(password.reveal()));
+    let mut opened = passwords.next().unwrap_or(result.clone());
+    let mut found = open::listed_pages(&opened);
+    for other in passwords {
+        let is_wrong = |error: &PdfError| error.code == ErrorCode::WrongPassword;
+        if !found.as_ref().is_err_and(is_wrong) {
+            break;
+        }
+        found = open::listed_pages(&other);
+        opened = other;
+    }
+    match found {
+        Ok((Some(pages), protected)) if pages == expected => Ok(protected),
+        Ok((Some(pages), _)) => {
+            let detail = format!("the result has {pages} pages, not {expected}");
+            Err(PdfError::new(ErrorCode::Internal, detail))
+        }
+        // What only qpdf does not like is not refused: the person would have nothing.
+        _ if shown_pages(&opened) == Some(expected) => Ok(false),
+        Ok((None, _)) => {
+            let detail = format!("not every program finds {expected} pages in the result");
+            Err(PdfError::new(ErrorCode::Internal, detail))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// How many pages PDFium finds. `None` when it cannot open the file, or is not there.
+fn shown_pages(input: &InputFile) -> Option<u32> {
+    let document = render::load(input, Reading::AsItIs).ok()?;
+    Some(document.pages().len() as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfapp_core::{ErrorCode, ToolId};
+    use pdfapp_core::ToolId;
 
     #[test]
     fn an_error_says_which_input_it_is_about() {
@@ -201,5 +268,145 @@ mod tests {
             (ErrorCode::FileNotFound, Some(2))
         );
         assert_eq!(error.at_input(0).input, Some(2), "the first answer stays");
+    }
+
+    #[test]
+    fn a_result_without_one_of_its_pages_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let temp = folder.path().join("0.pdf");
+        let secret = pdfapp_testkit::encrypt(
+            &pdfapp_testkit::numbered(3),
+            "user",
+            "owner",
+            pdfapp_testkit::Permissions::All,
+        );
+        let request = |password: Option<&str>| {
+            let input = InputFile::new(folder.path().join("a.pdf"));
+            RunRequest {
+                tool: ToolId::Rotate,
+                inputs: vec![match password {
+                    Some(password) => input.with_password(password),
+                    None => input,
+                }],
+                options: Options::new(),
+                pages: None,
+                temp_dir: folder.path().to_owned(),
+                temp_prefix: String::new(),
+            }
+        };
+        let checked = |bytes: &[u8], pages, password| {
+            std::fs::write(&temp, bytes).unwrap();
+            let file = Produced {
+                temp: temp.clone(),
+                suffix: Suffix::Tool,
+                ext: "pdf",
+                pages,
+            };
+            check_pages(&request(password), &file).map_err(|error| error.code)
+        };
+        let three = pdfapp_testkit::numbered(3);
+        assert_eq!(checked(&three, Some(3), None), Ok(false));
+        assert_eq!(checked(&three, Some(4), None), Err(ErrorCode::Internal));
+        assert_eq!(checked(&three, Some(2), None), Err(ErrorCode::Internal));
+        assert_eq!(checked(b"a picture", None, None), Ok(false));
+        assert_eq!(checked(&secret, Some(3), Some("user")), Ok(true));
+        assert_eq!(
+            checked(&secret, Some(4), Some("user")),
+            Err(ErrorCode::Internal)
+        );
+        // Other programs would show two pages.
+        let text = String::from_utf8_lossy(&three).replace("/Count 3", "/Count 2");
+        assert_eq!(
+            checked(text.as_bytes(), Some(3), None),
+            Err(ErrorCode::Internal)
+        );
+    }
+
+    /// A tool that says how many pages its results must have, and writes these.
+    struct Writes(Vec<(Vec<u8>, u32)>);
+
+    impl Tool for Writes {
+        fn run(&self, cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
+            let write = |(bytes, pages): &(Vec<u8>, u32)| {
+                let temp = cx.temp_out("pdf");
+                std::fs::write(&temp, bytes).unwrap();
+                Produced {
+                    temp,
+                    suffix: Suffix::Tool,
+                    ext: "pdf",
+                    pages: Some(*pages),
+                }
+            };
+            Ok(self.0.iter().map(write).collect())
+        }
+    }
+
+    #[test]
+    fn every_result_of_a_tool_is_counted() {
+        let folder = tempfile::tempdir().unwrap();
+        let ran = |results: Vec<(Vec<u8>, u32)>, passwords: &[Option<&str>]| {
+            let input = |password: &Option<&str>| {
+                let input = InputFile::new(folder.path().join("a.pdf"));
+                match password {
+                    Some(password) => input.with_password(*password),
+                    None => input,
+                }
+            };
+            let request = RunRequest {
+                tool: ToolId::Merge,
+                inputs: passwords.iter().map(input).collect(),
+                options: Options::new(),
+                pages: None,
+                temp_dir: folder.path().to_owned(),
+                temp_prefix: String::new(),
+            };
+            let outcome = run_tool(&Writes(results), &request, &mut |_, _| {});
+            outcome.map(drop).map_err(|error| error.code)
+        };
+        let two = || pdfapp_testkit::numbered(2);
+        let secret = || {
+            let all = pdfapp_testkit::Permissions::All;
+            pdfapp_testkit::encrypt(&two(), "user", "owner", all)
+        };
+        let wrong = Err(ErrorCode::Internal);
+        assert_eq!(ran(vec![(two(), 2), (two(), 2)], &[None]), Ok(()));
+        assert_eq!(ran(vec![(two(), 2), (two(), 3)], &[None]), wrong);
+        let known = [Some("user")];
+        assert_eq!(ran(vec![(secret(), 2), (secret(), 2)], &known), Ok(()));
+        assert_eq!(ran(vec![(secret(), 2), (secret(), 3)], &known), wrong);
+        // The result has the protection of any of the originals.
+        let several = [None, Some("other"), Some("owner")];
+        assert_eq!(ran(vec![(secret(), 2)], &several), Ok(()));
+        assert_eq!(ran(vec![(secret(), 3)], &several), wrong);
+        assert_eq!(
+            ran(vec![(secret(), 2)], &[None]),
+            Err(ErrorCode::PasswordRequired)
+        );
+    }
+
+    /// The person would have nothing, and there is nothing wrong.
+    #[test]
+    fn a_result_that_only_qpdf_refuses_is_good() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut raw = pdfapp_testkit::RawPdf::new();
+        let mut node = raw.add("<< /Type /Page /MediaBox [0 0 200 200] >>");
+        for _ in 0..150 {
+            node = raw.add(format!("<< /Type /Pages /Kids [{node} 0 R] /Count 1 >>"));
+        }
+        let root = raw.add(format!("<< /Type /Catalog /Pages {node} 0 R >>"));
+        let request = RunRequest {
+            tool: ToolId::Rotate,
+            inputs: vec![InputFile::new(folder.path().join("a.pdf"))],
+            options: Options::new(),
+            pages: None,
+            temp_dir: folder.path().to_owned(),
+            temp_prefix: String::new(),
+        };
+        let run = |pages| {
+            let tool = Writes(vec![(raw.finish(root), pages)]);
+            run_tool(&tool, &request, &mut |_, _| {}).map_err(|error| error.code)
+        };
+        assert!(run(1).is_ok());
+        assert_eq!(run(2).unwrap_err(), ErrorCode::DamagedPdf);
     }
 }

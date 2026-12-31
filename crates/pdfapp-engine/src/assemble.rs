@@ -11,7 +11,7 @@ mod labels;
 mod layers;
 pub(crate) mod object;
 mod outline;
-mod resources;
+pub(crate) mod resources;
 mod source;
 mod wiring;
 mod xmp;
@@ -275,6 +275,11 @@ pub fn assemble<'a>(
     let not_calculated: usize = wirings.iter().map(|w| w.not_calculated.len()).sum();
     if not_calculated > 0 {
         notices.push(Notice::CalculationsRemoved(not_calculated as u32));
+    }
+    let written = document::page_count(&target)?;
+    if written as usize != pages.len() {
+        let detail = format!("{written} pages instead of {}", pages.len());
+        return Err(PdfError::new(ErrorCode::Internal, detail));
     }
     Ok(Assembled {
         notices,

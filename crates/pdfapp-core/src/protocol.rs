@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 
-use pdfapp_page::EditList;
+use pdfapp_page::{Change, EditList, Letters, PieceId, Pieces, Warning};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -43,12 +43,14 @@ pub enum Request {
         page: u32,
         /// Longest side of the image.
         max_px: u32,
+        changes: PageChanges,
     },
     /// Answered with [`Response::Bitmap`].
     RenderArea {
         #[serde(with = "wire::input")]
         input: InputFile,
         area: Area,
+        changes: PageChanges,
     },
     TextLines {
         #[serde(with = "wire::input")]
@@ -77,6 +79,50 @@ pub enum Request {
         /// 0-based.
         page: u32,
     },
+    /// What a person can change of a page.
+    Pieces {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+        /// 0-based.
+        page: u32,
+    },
+    /// What can be written in a line of a page.
+    Letters {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+        piece: PieceId,
+    },
+    /// One piece alone, on nothing. Answered with [`Response::Bitmap`].
+    PictureOf {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+        piece: PieceId,
+        /// Pixels per point.
+        scale: f64,
+        /// To keep, with up to [`MOST_COPIED`] pixels, and not only to show.
+        is_copy: bool,
+    },
+    /// What will not come out as expected of the changes of a page.
+    Foresee {
+        #[serde(with = "wire::input")]
+        input: InputFile,
+        /// 0-based.
+        page: u32,
+        changes: Vec<Change>,
+    },
+}
+
+/// The pixels of a picture that is copied out of a document: with more than these it is made smaller. It is 256
+/// megabytes in the worker, and as much in the app.
+pub const MOST_COPIED: u32 = 64_000_000;
+
+/// What a person changed of one page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageChanges {
+    pub list: Vec<Change>,
+    /// The files of the new images, each in the place that its [`pdfapp_page::ImageRef`] says.
+    #[serde(with = "wire::inputs")]
+    pub images: Vec<InputFile>,
 }
 
 /// Everything a tool may read is in `inputs`; everything it may write is in `temp_dir`.
@@ -117,6 +163,9 @@ pub enum Response {
     Cancelled,
     Layers(PageLayers),
     Boxes(Vec<PageBoxes>),
+    Pieces(Pieces),
+    Letters(Letters),
+    Warnings(Vec<Warning>),
     /// The body has `width * height * 4` bytes.
     Bitmap {
         width: u32,
@@ -386,6 +435,23 @@ mod tests {
         assert_eq!(got.options, options);
         assert_eq!(got.pages, Some(2..5));
         assert_eq!(got.tool, ToolId::Protect);
+        assert!(!format!("{sent:?}").contains("old"));
+        // The password of a new image too.
+        let images = vec![InputFile::new("c.png").with_password("old")];
+        let changes = PageChanges {
+            list: Vec::new(),
+            images,
+        };
+        let sent = Request::Render {
+            input: InputFile::new("a.pdf"),
+            page: 0,
+            max_px: 9,
+            changes: changes.clone(),
+        };
+        let Request::Render { changes: got, .. } = round_trip(&sent) else {
+            panic!("another request")
+        };
+        assert_eq!(got, changes);
         assert!(!format!("{sent:?}").contains("old"));
     }
 

@@ -411,6 +411,8 @@ pub enum Content {
         selected: bool,
         /// It is a text, and it is being written.
         is_writing: bool,
+        /// It was already on the page: what was added is over it, wherever it is among the others.
+        is_of_page: bool,
     },
 }
 
@@ -591,6 +593,7 @@ impl Element {
             | Content::Object {
                 selected,
                 is_writing: false,
+                ..
             } => Some(selected),
             Content::Row { selected, .. } => selected,
             Content::Cell(ref cell) => Some(cell.is_selected),

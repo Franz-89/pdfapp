@@ -37,6 +37,7 @@ impl Tool for Organize {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(pages.len() as u32),
         }])
     }
 }

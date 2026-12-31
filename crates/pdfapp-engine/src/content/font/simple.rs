@@ -29,14 +29,14 @@ impl Lazy<'_> {
     }
 }
 
-/// What each of the 256 codes draws. `font_name` is without its slash.
+/// What each of the 256 codes draws, and what it stands for. `font_name` is without its slash.
 pub fn glyphs(
     font: &QPdfDictionary,
     font_name: &str,
     kind: Kind,
     descriptor: Option<&QPdfDictionary>,
     budget: &Budget,
-) -> Vec<Glyph> {
+) -> (Vec<Glyph>, Vec<Option<Sign>>) {
     let mut program = Lazy {
         descriptor,
         budget,
@@ -62,7 +62,7 @@ pub fn glyphs(
         .collect();
     let characters = with_program(characters, &signs, &mut program);
 
-    let widths = widths(font, kind, descriptor);
+    let (widths, missing) = widths(font, kind, descriptor);
     // A font of the file can have the name of a standard one, and other letters.
     let by_program = widths.is_none() && kind != Kind::Drawn;
     let by_program = by_program
@@ -70,21 +70,21 @@ pub fn glyphs(
         .flatten();
     let instead = standard.unwrap_or_else(|| Standard::instead_of(font_name, flags));
     let glyph = |(code, characters): (usize, Option<Rc<str>>)| {
-        let width = match (&widths, &by_program) {
+        let sign = signs[code].as_ref();
+        let known = match (&widths, &by_program) {
             (Some(widths), _) => widths[code],
-            (None, Some(program)) => program_width(program, signs[code].as_ref(), &characters),
-            (None, None) => signs[code]
-                .as_ref()
-                .and_then(|sign| instead.width(sign, only(&characters)))
-                .unwrap_or(0.0),
+            (None, Some(program)) => Some(program_width(program, sign, &characters)),
+            (None, None) => sign.and_then(|sign| instead.width(sign, only(&characters))),
         };
         Glyph {
-            width,
+            width: known.unwrap_or(missing),
+            has_width: known.is_some(),
             characters,
             vertical: None,
         }
     };
-    characters.into_iter().enumerate().map(glyph).collect()
+    let glyphs = characters.into_iter().enumerate().map(glyph).collect();
+    (glyphs, signs)
 }
 
 /// The letters of Helvetica, for a text without a font.
@@ -96,6 +96,7 @@ pub fn helvetica() -> Vec<Glyph> {
         let width = sign.and_then(|sign| helvetica.width(&sign, only(&characters)));
         Glyph {
             width: width.unwrap_or(0.0),
+            has_width: width.is_some(),
             characters,
             vertical: None,
         }
@@ -210,13 +211,15 @@ fn program_width(widths: &Widths, sign: Option<&Sign>, characters: &Option<Rc<st
     by_name.or_else(by_character).copied().unwrap_or(0.0)
 }
 
-/// The widths that the font says. `None` when it says none.
+/// The widths that the font says, `None` when it says none, and that of the letters it forgets.
 fn widths(
     font: &QPdfDictionary,
     kind: Kind,
     descriptor: Option<&QPdfDictionary>,
-) -> Option<Vec<f64>> {
-    let said = font.get("/Widths").and_then(array)?;
+) -> (Option<Vec<Option<f64>>>, f64) {
+    let Some(said) = font.get("/Widths").and_then(array) else {
+        return (None, 0.0);
+    };
     let first = font.get("/FirstChar").and_then(number).unwrap_or(0.0) as i64;
     let one = if kind == Kind::Drawn {
         numbers::<6>(font, "/FontMatrix").map_or(0.001, |matrix| matrix[0])
@@ -229,9 +232,6 @@ fn widths(
         let index = usize::try_from(code.saturating_sub(first)).ok()?;
         said.get(index).and_then(number)
     };
-    Some(
-        (0..256)
-            .map(|c| width(c).unwrap_or(missing) * one)
-            .collect(),
-    )
+    let widths = (0..256).map(|c| Some(width(c)? * one)).collect();
+    (Some(widths), missing * one)
 }

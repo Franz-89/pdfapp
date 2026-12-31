@@ -75,6 +75,11 @@ impl Budget {
         self.take(&self.0.letters, 1)
     }
 
+    /// The bytes that are kept until now.
+    pub fn kept(&self) -> usize {
+        MEMORY - self.0.memory.get()
+    }
+
     pub fn work_left(&self) -> usize {
         self.0.work.get()
     }

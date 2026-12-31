@@ -269,6 +269,7 @@ class Around(Case):
         self.assertQuiet(app)
 
     def test_a_page_that_cannot_be_drawn(self):
+        self.give_up_pages_soon()
         app = self.edit(self.make("torn", "contract.pdf", 3))
         app.press(app.find("button", app.text("app.editor.page-of", 1, 3)))
         app.type(app.find("text", app.text("app.editor.page-of", 1, 3)), "2")

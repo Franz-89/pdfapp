@@ -6,12 +6,6 @@ import XCTest
 
 @MainActor
 final class EditorTests: EditorTestCase {
-    private func assertEqual(_ one: CGRect, _ other: CGRect, _ accuracy: CGFloat = 0.6, line: UInt = #line) {
-        for (a, b) in [(one.minX, other.minX), (one.minY, other.minY), (one.maxX, other.maxX), (one.maxY, other.maxY)] {
-            XCTAssertEqual(a, b, accuracy: accuracy, "\(one) \(other)", line: line)
-        }
-    }
-
     func testThePageIsInTheMiddle() throws {
         try open(try contract())
         let page = try XCTUnwrap(canvas.frameShown?.pages.first)
@@ -218,6 +212,13 @@ final class EditorTests: EditorTestCase {
             try press("\t", code: 48)
             XCTAssertEqual(objects.map(\.isSelected), (0..<3).map { $0 == index })
         }
+        // Then the lines of the document on that page, one by one.
+        let lines = editor.objects().filter { !$0.isAdded && $0.page == 0 }.map(\.id)
+        XCTAssertGreaterThan(lines.count, 20)
+        for id in lines {
+            try press("\t", code: 48)
+            XCTAssertEqual(editor.selected(), [id])
+        }
         try press("\t", code: 48)
         XCTAssertFalse(controller.window?.firstResponder === canvas, "out of the pages")
     }
@@ -252,7 +253,7 @@ final class EditorTests: EditorTestCase {
         assertEqual(try box(objects[0]), CGRect(x: 100, y: 100, width: 100, height: 60))
         canvas.cut(nil)
         XCTAssertEqual(objects.count, 0)
-        XCTAssertEqual(first.workspace.canvas.objects().count, 1)
+        XCTAssertEqual(first.workspace.canvas.objects().added.count, 1)
         first.window?.orderOut(nil)
     }
 
@@ -497,7 +498,8 @@ final class EditorTests: EditorTestCase {
         let pages = try XCTUnwrap(canvas.accessibilityChildren() as? [NSAccessibilityElement])
         XCTAssertEqual(pages.first?.accessibilityLabel(), text("app.editor.page-of", "1", "3"))
         let said = try XCTUnwrap(pages.first?.accessibilityChildren() as? [SpokenObject])
-        XCTAssertEqual(said.map { $0.accessibilityLabel() }, objects.map(\.name), "from above")
+        XCTAssertEqual(said.prefix(2).map { $0.accessibilityLabel() }, objects.map(\.name), "from above")
+        XCTAssertGreaterThan(said.count, 20, "the lines of the document come after")
         XCTAssertTrue(said[0].isAccessibilityFocused())
         XCTAssertTrue(canvas.accessibilityFocusedUIElement as AnyObject === said[0])
         let expected = controller.window!.convertToScreen(canvas.convert(objects[1].place.cgRect, to: nil))

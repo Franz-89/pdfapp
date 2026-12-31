@@ -23,6 +23,7 @@ impl Tool for Protect {
         if pdf.is_encrypted() {
             return Err(already());
         }
+        let pages = document::page_count(&pdf)?;
 
         cx.notice_changed(&pdf);
         // The standard of PDF/A forbids encryption.
@@ -38,6 +39,7 @@ impl Tool for Protect {
             temp,
             suffix: Suffix::Tool,
             ext: "pdf",
+            pages: Some(pages),
         }])
     }
 }

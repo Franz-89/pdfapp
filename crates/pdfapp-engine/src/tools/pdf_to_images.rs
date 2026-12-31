@@ -87,6 +87,7 @@ fn draw_pages(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
             temp,
             suffix: Suffix::Page(page + 1),
             ext,
+            pages: None,
         });
         cx.progress(done, total);
     }
@@ -126,6 +127,7 @@ fn extract(cx: &mut RunCx) -> Result<Vec<Produced>, PdfError> {
                     temp,
                     suffix: Suffix::Image(produced.len() as u32 + 1),
                     ext,
+                    pages: None,
                 });
             }
             Err(reason) => reasons.push(reason),

@@ -12,20 +12,23 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_uchar, c_ulong, c_void};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::RangeInclusive;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use pdfapp_core::{
-    Area, Bitmap, ErrorCode, InputFile, Layer, PageLayers, PageText, PdfError, Stamp, pages,
+    Area, Bitmap, ErrorCode, InputFile, Layer, PageChanges, PageLayers, PageText, PdfError, Stamp,
+    pages,
 };
 use pdfium_render::prelude::*;
 
 use crate::cells::{CELL, Cell, CellKey, Cells};
-use crate::render::{library, to_memory};
-use crate::{document, images, open, text};
+use crate::changed::Made;
+use crate::pdf_file::PdfFile;
+use crate::render::{Listed, Reading, library, to_memory};
+use crate::{images, open, text};
 
 // Values of PDFium's headers.
 const ANNOT: c_int = 0x01;
@@ -39,6 +42,7 @@ const GRAY: u32 = 0xff80_8080;
 /// A colour with three different shades, which shows a mode that mixes the channels. PDFium
 /// fills the pictures, which are RGBA, as if they were BGRA: this is (40, 150, 220).
 const MIXED: u32 = 0xffdc_9628;
+const FORMAT_ERROR: c_ulong = 3;
 const PASSWORD_ERROR: c_ulong = 4;
 const SECURITY_ERROR: c_ulong = 5;
 
@@ -61,6 +65,13 @@ const KEPT_PAGES: u64 = 96 << 20;
 
 /// Each open document holds its file.
 const MAX_DOCUMENTS: usize = 8;
+
+/// Pages with changes. One is made for each thing that a person does, and those before serve who goes
+/// back.
+const MAX_CHANGED: usize = 4;
+const CHANGED_BYTES: usize = 64 << 20;
+/// What PDFium holds for each byte of a content that is only points, the most seen.
+const READ_WEIGHT: usize = 16;
 
 /// Longest side of the drawing that tells what the layers of a page hold.
 const TRIAL: f64 = 1000.0;
@@ -85,8 +96,33 @@ pub(crate) struct Views {
     drawings: u64,
 }
 
+/// A page as a person has changed it.
+struct Changed {
+    /// Where it was in the original document, from 0.
+    page: u32,
+    changes: PageChanges,
+    /// To notice that the files of the new images have changed.
+    images: Vec<Option<Stamp>>,
+    /// Where it is now.
+    in_document: u32,
+    bytes: Rc<[u8]>,
+    /// In bytes, by estimate.
+    weight: usize,
+}
+
+impl Changed {
+    fn is_same(&self, other: &Changed) -> bool {
+        self.page == other.page
+            && self.changes == other.changes
+            && self.images == other.images
+            && self.images.iter().all(Option::is_some)
+    }
+}
+
 /// A document open for areas.
 struct Sheets {
+    /// `None` for a document as it is in its file.
+    changed: Option<Changed>,
     serial: u64,
     input: InputFile,
     /// To notice that the file has changed.
@@ -158,6 +194,16 @@ impl Views {
     ) -> Result<Option<Bitmap>, PdfError> {
         area.check()?;
         let at = self.document(input)?;
+        self.render_of(at, area, dropped)
+    }
+
+    /// Like [`Views::render`], of one of the open documents, by its place.
+    pub(crate) fn render_of(
+        &mut self,
+        at: usize,
+        area: Area,
+        dropped: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Bitmap>, PdfError> {
         let facts = self.facts(at, area.page)?;
         let (width, height) = (facts.width * area.scale, facts.height * area.scale);
         if !(width <= MAX_PAGE_SIDE && height <= MAX_PAGE_SIDE) {
@@ -290,10 +336,9 @@ impl Views {
     /// The place of the document of this file, opened unless it is open already and unchanged.
     pub(crate) fn document(&mut self, input: &InputFile) -> Result<usize, PdfError> {
         let stamp = Stamp::of(&input.path);
-        let open = self
-            .documents
-            .iter()
-            .position(|open| open.input.path == input.path);
+        let mut documents = self.documents.iter();
+        let open =
+            documents.position(|open| open.changed.is_none() && open.input.path == input.path);
         if let Some(at) = open {
             let open = self.documents.remove(at);
             if stamp.is_some() && open.stamp == stamp && open.input == *input {
@@ -310,6 +355,77 @@ impl Views {
         let document = Sheets::load(input, stamp, self.ticks)?;
         self.documents.push(document);
         Ok(self.documents.len() - 1)
+    }
+
+    /// The place of the document with a page changed. It is made only when it is not kept from before,
+    /// and the page may have another number in it.
+    pub(crate) fn changed(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        changes: &PageChanges,
+        make: impl FnOnce() -> Result<Made, PdfError>,
+    ) -> Result<(usize, u32), PdfError> {
+        let stamps = changes.images.iter().map(|image| Stamp::of(&image.path));
+        let key = Changed {
+            page,
+            changes: changes.clone(),
+            images: stamps.collect(),
+            in_document: 0,
+            bytes: Rc::default(),
+            weight: 0,
+        };
+        let stamp = Stamp::of(&input.path);
+        let open = self.documents.iter().position(|open| {
+            let is_it = |changed: &Changed| changed.is_same(&key);
+            let is_unchanged = stamp.is_some() && open.stamp == stamp && open.input == *input;
+            is_unchanged && open.changed.as_ref().is_some_and(is_it)
+        });
+        let document = match open {
+            Some(at) => self.documents.remove(at),
+            None => {
+                let made = make()?;
+                self.ticks += 1;
+                let changed = Changed {
+                    in_document: made.page,
+                    weight: made.bytes.len() + made.read * READ_WEIGHT,
+                    bytes: made.bytes.into(),
+                    ..key
+                };
+                Sheets::of_changed(input, stamp, self.ticks, changed, made.unit)?
+            }
+        };
+        let page = document.changed.as_ref().map_or(page, |it| it.in_document);
+        self.documents.push(document);
+        self.trim_changed();
+        Ok((self.documents.len() - 1, page))
+    }
+
+    /// The document of [`Views::changed`], as a file.
+    pub(crate) fn bytes_of(&self, at: usize) -> Rc<[u8]> {
+        let changed = self.documents[at].changed.as_ref();
+        changed.map_or_else(Rc::default, |changed| changed.bytes.clone())
+    }
+
+    /// Lets go of the changed pages used longest ago. The last one stays whatever its size.
+    fn trim_changed(&mut self) {
+        let (mut count, mut size) = (0, 0);
+        let mut forgotten = Vec::new();
+        // From the one used last.
+        for open in self.documents.iter().rev() {
+            let Some(changed) = &open.changed else {
+                continue;
+            };
+            count += 1;
+            size += changed.weight;
+            if count > MAX_CHANGED || (count > 1 && size > CHANGED_BYTES) {
+                forgotten.push(open.serial);
+            }
+        }
+        for serial in forgotten {
+            self.cells.forget(serial);
+            self.documents.retain(|open| open.serial != serial);
+        }
     }
 
     /// The size of a page and how it is drawn, loading it when not known yet.
@@ -383,8 +499,40 @@ fn copy(cell: &Cell, key: CellKey, area: Area, end: (u32, u32), rgba: &mut [u8])
 
 impl Sheets {
     fn load(input: &InputFile, stamp: Option<Stamp>, serial: u64) -> Result<Self, PdfError> {
+        let listed = Listed::read(input);
+        let opened = open_document(library()?, input, listed.reading)?;
+        Self::of(input, stamp, serial, opened, listed.units)
+    }
+
+    fn of_changed(
+        input: &InputFile,
+        stamp: Option<Stamp>,
+        serial: u64,
+        changed: Changed,
+        unit: f64,
+    ) -> Result<Self, PdfError> {
+        let bytes = changed.bytes.clone();
+        // SAFETY: the bytes go with the document and do not move.
+        let document = unsafe { library()?.bindings().FPDF_LoadMemDocument64(&bytes, None) };
+        if document.is_null() {
+            return Err(refused("PDFium does not load the changed page"));
+        }
+        let mut units = vec![1.0; changed.in_document as usize];
+        units.push(unit);
+        let opened = (document, Box::new(bytes) as Source);
+        let mut open = Self::of(input, stamp, serial, opened, units)?;
+        open.changed = Some(changed);
+        Ok(open)
+    }
+
+    fn of(
+        input: &InputFile,
+        stamp: Option<Stamp>,
+        serial: u64,
+        (document, source): (FPDF_DOCUMENT, Source),
+        units: Vec<f64>,
+    ) -> Result<Self, PdfError> {
         let library = library()?;
-        let (document, source) = open_document(library, input)?;
         // SAFETY: all fields are numbers, pointers and optional functions, for which zero is
         // "none". Nothing is interactive here.
         let mut form_info: Box<FPDF_FORMFILLINFO> = Box::new(unsafe { std::mem::zeroed() });
@@ -409,7 +557,8 @@ impl Sheets {
             form,
             loaded: Vec::new(),
             facts: HashMap::new(),
-            units: user_units(input),
+            units,
+            changed: None,
             _form_info: form_info,
             _source: source,
         })
@@ -825,27 +974,39 @@ fn split(black: [u8; 4], white: [u8; 4]) -> ([u8; 4], [u8; 4]) {
     )
 }
 
-/// How many points one unit of each page is. Read with qpdf, once for each document. None when qpdf
-/// cannot read it: points then.
-pub(crate) fn user_units(input: &InputFile) -> Vec<f64> {
-    if images::is_image(input) {
-        return Vec::new();
-    }
-    open::pdf(input)
-        .and_then(|pdf| document::pages(&pdf))
-        .map(|pages| pages.iter().map(document::user_unit).collect())
-        .unwrap_or_default()
-}
-
 pub(crate) fn refused(detail: impl Into<String>) -> PdfError {
     PdfError::new(ErrorCode::RenderFailed, detail)
 }
 
-/// Opens a document as for whole pages: from the file, or, for an image and for protections that
-/// PDFium refuses, from a copy in memory.
+/// Opens a document as for whole pages: as [`Listed`] says, and from a copy in memory also for an
+/// image and for protections that PDFium refuses.
 fn open_document(
     library: &'static Pdfium,
     input: &InputFile,
+    reading: Reading,
+) -> Result<(FPDF_DOCUMENT, Source), PdfError> {
+    let Reading::Counting { pages, .. } = reading else {
+        return open_once(library, input, reading);
+    };
+    if let Ok((document, source)) = open_once(library, input, reading) {
+        let bindings = library.bindings();
+        // SAFETY: the document is open, and nobody has it after it is closed.
+        unsafe {
+            if bindings.FPDF_GetPageCount(document) as u32 == pages {
+                return Ok((document, source));
+            }
+            bindings.FPDF_CloseDocument(document);
+        }
+    }
+    // The number may be in a compressed tree, where it cannot be hidden.
+    let copy = Listed::in_order(input).map_or(Reading::AsItIs, |listed| listed.reading);
+    open_once(library, input, copy)
+}
+
+fn open_once(
+    library: &'static Pdfium,
+    input: &InputFile,
+    reading: Reading,
 ) -> Result<(FPDF_DOCUMENT, Source), PdfError> {
     // PDFium keeps the reason of a failure in a global variable.
     static LOADING: Mutex<()> = Mutex::new(());
@@ -863,7 +1024,20 @@ fn open_document(
         return from_memory(bytes, None).ok_or_else(|| refused("PDFium does not load the image"));
     }
 
-    let mut file = Box::new(open::file(input)?);
+    let hides_count = matches!(
+        reading,
+        Reading::Counting {
+            hides_count: true,
+            ..
+        }
+    );
+    if let Reading::Copy(copy) = reading
+        && let Some(opened) = from_memory(copy, None)
+    {
+        return Ok(opened);
+    }
+
+    let mut file = Box::new(PdfFile::new(open::file(input)?, hides_count));
     let length = file
         .seek(SeekFrom::End(0))
         .map_err(|error| PdfError::reading(&error))?;
@@ -871,7 +1045,7 @@ fn open_document(
     let mut access = Box::new(FPDF_FILEACCESS {
         m_FileLen: length,
         m_GetBlock: Some(read_block),
-        m_Param: ptr::from_mut::<File>(&mut file).cast(),
+        m_Param: ptr::from_mut::<PdfFile>(&mut file).cast(),
     });
     let attempt = |password: Option<&str>| {
         // SAFETY: the reader and the file it reads go with the document and do not move.
@@ -888,7 +1062,7 @@ fn open_document(
         Ok(document) => return Ok((document, Box::new((access, file)))),
         Err(reason) => reason,
     };
-    if reason == PASSWORD_ERROR
+    if matches!(reason, PASSWORD_ERROR | FORMAT_ERROR)
         && let Ok(pdf) = open::pdf(input)
         && let Ok(bytes) = to_memory(&pdf)
         && let Some(opened) = from_memory(bytes, None)
@@ -915,7 +1089,7 @@ unsafe extern "C" fn read_block(
     // SAFETY: `file` is the one given with this function, and `buffer` has room for `size`.
     let (file, buffer) = unsafe {
         (
-            &mut *file.cast::<File>(),
+            &mut *file.cast::<PdfFile>(),
             std::slice::from_raw_parts_mut(buffer, size as usize),
         )
     };

@@ -1,63 +1,114 @@
 import AppKit
 import PdfappCore
 
-/// The pages and what was added to them, for VoiceOver and the other programs that read the screen: the canvas is one
-/// view, and there is nothing in it that they can find by themselves.
+/// The pages with what was added to them, and the lines and the images of the document, for VoiceOver and the other
+/// programs that read the screen: the canvas is one view, and there is nothing in it that they can find by themselves.
+///
+/// A page can have thousands of lines. So nothing is made until somebody asks, and a movement of the pages only makes
+/// what is known old: it is not looked at again until the next question.
 @MainActor
 final class SpokenPages {
     private unowned let view: CanvasView
     /// The same object is always the same element, or who is listening would lose their place.
     private var objects: [UInt64: SpokenObject] = [:]
     private var sheets: [UInt32: SpokenSheet] = [:]
+    /// What was selected the last time, and whether it was being written.
+    private var before: Selected?
     private var focusedObject: UInt64?
     /// As they are in the frame on screen: who reads the screen asks for many of them, one at a time.
-    private var known: [EditorObject]?
+    private var known: Known?
+
+    private struct Selected: Equatable {
+        let objects: [UInt64]
+        let isWriting: Bool
+        /// The letters of a line of the document can come after the click.
+        let hasLetters: Bool
+    }
+
+    private struct Known {
+        let objects: [EditorObject]
+        let places: [UInt64: Int]
+        let pages: [UInt32: [Int]]
+
+        init(_ objects: [EditorObject]) {
+            self.objects = objects
+            places = Dictionary(objects.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+            pages = Dictionary(grouping: objects.indices) { objects[$0].page }
+        }
+    }
 
     init(_ view: CanvasView) { self.view = view }
 
+    /// Tells who listens. The tests listen here.
+    var tell: (Any, NSAccessibility.Notification) -> Void = { NSAccessibility.post(element: $0, notification: $1) }
+
     private var canvas: Canvas { view.workspace.canvas }
 
-    /// Another frame is on screen.
-    func forget() { known = nil }
+    /// Somebody has asked what is on the pages. Before that nobody is told anything about a single line.
+    private var isHeard: Bool { !sheets.isEmpty || NSWorkspace.shared.isVoiceOverEnabled }
 
-    private func found() -> [EditorObject] {
-        let found = known ?? canvas.objects()
+    /// Another frame is on screen.
+    func forget() {
+        known = nil
+        guard !objects.isEmpty, looking == nil else { return }
+        // Once for many frames: what has gone is told when the pages are at rest.
+        let look = DispatchWorkItem { [weak self] in
+            self?.looking = nil
+            self?.tellGone()
+        }
+        looking = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: look)
+    }
+
+    private var looking: DispatchWorkItem?
+
+    private func found() -> Known {
+        let found = known ?? Known(canvas.objects())
         known = found
         return found
     }
 
-    func object(_ id: UInt64) -> EditorObject? { found().first { $0.id == id } }
+    func object(_ id: UInt64) -> EditorObject? {
+        let found = found()
+        return found.places[id].map { found.objects[$0] }
+    }
 
     fileprivate func place(of page: UInt32) -> CGRect {
         if let there = view.frameShown?.pages.first(where: { $0.page == page }) { return there.place.cgRect }
-        return found().filter { $0.page == page }.map(\.place.cgRect).reduce(CGRect.null) { $0.union($1) }
+        let found = found()
+        return (found.pages[page] ?? []).map { found.objects[$0].place.cgRect }.reduce(CGRect.null) { $0.union($1) }
     }
 
     /// Those in sight, and those with something added.
     func pages() -> [NSAccessibilityElement] {
-        let found = found()
-        objects = objects.filter { id, _ in found.contains { $0.id == id } }
-        let count = Int(canvas.pageCount())
-        let numbers = Set((view.frameShown?.pages ?? []).map(\.page)).union(found.map(\.page)).sorted()
+        let numbers = Set((view.frameShown?.pages ?? []).map(\.page)).union(found().pages.keys).sorted()
         sheets = sheets.filter { numbers.contains($0.key) }
+        let count = Int(canvas.pageCount())
         return numbers.map { page in
-            let sheet = sheets[page] ?? SpokenSheet(view, page: page)
-            sheets[page] = sheet
-            let inside = found.filter { $0.page == page }.map { element($0, in: sheet) }
-            sheet.setAccessibilityRole(.group)
+            let sheet = sheet(page)
             sheet.setAccessibilityLabel(text("app.editor.page-of", number(Int(page) + 1), number(count)))
-            sheet.setAccessibilityParent(view)
-            sheet.setAccessibilityChildren(inside)
             return sheet
         }
     }
 
-    private func element(_ object: EditorObject, in sheet: NSAccessibilityElement) -> SpokenObject {
+    private func sheet(_ page: UInt32) -> SpokenSheet {
+        let sheet = sheets[page] ?? SpokenSheet(view, page: page)
+        sheets[page] = sheet
+        return sheet
+    }
+
+    /// What is on a page, in the order in which it is read.
+    fileprivate func inside(_ page: UInt32) -> [SpokenObject] {
+        let found = found()
+        return (found.pages[page] ?? []).map { element(found.objects[$0]) }
+    }
+
+    private func element(_ object: EditorObject) -> SpokenObject {
         let known = objects[object.id]
         let element = known.flatMap { ($0 is SpokenText) == object.isWriting ? $0 : nil }
             ?? (object.isWriting ? SpokenText(view) : SpokenObject(view))
         objects[object.id] = element
-        element.show(object, in: sheet)
+        element.show(object, in: sheet(object.page))
         return element
     }
 
@@ -66,60 +117,116 @@ final class SpokenPages {
     func followLetters(_ change: CanvasView.Written) -> Bool {
         guard spoken != nil || isOld, let focusedObject, let element = objects[focusedObject] as? SpokenText else { return false }
         (spoken, isOld) = (nil, true)
-        if change == .text { NSAccessibility.post(element: element, notification: .valueChanged) }
-        NSAccessibility.post(element: element, notification: .selectedTextChanged)
+        if change == .text { tell(element, .valueChanged) }
+        tell(element, .selectedTextChanged)
         return true
     }
 
     /// The text being written, or its selection, has changed.
     func followText(_ typing: EditorTyping) {
-        if isOld, let element = find({ $0.isWriting }) {
-            (spoken, isOld) = (typing, false)
-            NSAccessibility.post(element: element, notification: .valueChanged)
-            NSAccessibility.post(element: element, notification: .selectedTextChanged)
-            return
-        }
-        guard let spoken, spoken != typing, let element = find({ $0.isWriting }) else {
-            spoken = typing
-            return
-        }
-        self.spoken = typing
-        if spoken.text != typing.text { NSAccessibility.post(element: element, notification: .valueChanged) }
-        NSAccessibility.post(element: element, notification: .selectedTextChanged)
+        let isNew = isOld ? true : spoken.map { $0 != typing } ?? false
+        let hasOtherLetters = isOld || spoken?.text != typing.text
+        (spoken, isOld) = (typing, false)
+        guard isNew, let element = focused() else { return }
+        if hasOtherLetters { tell(element, .valueChanged) }
+        tell(element, .selectedTextChanged)
     }
 
     private var spoken: EditorTyping?
     /// Letters came after `spoken`.
     private var isOld = false
 
-    private func find(_ isIt: (EditorObject) -> Bool) -> SpokenObject? {
-        _ = pages()
-        return objects.values.first { isIt($0.object) }
+    /// What is being written comes before what is selected.
+    func focused() -> SpokenObject? {
+        let found = found().objects
+        return (found.first { $0.isWriting } ?? found.first { $0.isSelected }).map(element)
     }
 
-    func focused() -> Any? { find { $0.isWriting || $0.isSelected } }
-
     func element(at point: NSPoint) -> Any? {
-        let pages = pages()
-        // The one in front is the last.
-        let inside = pages.flatMap { $0.accessibilityChildren() as? [SpokenObject] ?? [] }
-        if let object = inside.last(where: { $0.accessibilityFrame().contains(point) }) { return object }
-        return pages.first { $0.accessibilityFrame().contains(point) }
+        guard let window = view.window else { return nil }
+        let at = view.convert(window.convertPoint(fromScreen: point), from: nil)
+        // The one in front is the last. What was added is over the document, and comes before it in the list.
+        let there = found().objects.filter { $0.place.cgRect.contains(at) }
+        if let object = there.last(where: \.isAdded) ?? there.last { return element(object) }
+        return pages().first { $0.accessibilityFrame().contains(point) }
+    }
+
+    /// The images, one after the other, for who does not want to go through every line.
+    func rotors() -> [NSAccessibilityCustomRotor] {
+        rotor = rotor ?? NSAccessibilityCustomRotor(rotorType: .image, itemSearchDelegate: images)
+        return [rotor!]
+    }
+
+    private var rotor: NSAccessibilityCustomRotor?
+    private lazy var images = SpokenImages(self)
+
+    /// The next one after an element, or before it. From the start, or from the end, when it is nobody's.
+    fileprivate func image(after current: Any?, isForward: Bool, called words: String) -> SpokenObject? {
+        let all = found().objects
+        let here = (current as? SpokenObject).flatMap { found().places[$0.object.id] }
+        let isIt = { (object: EditorObject) in
+            object.role == .image && (words.isEmpty || object.name.localizedCaseInsensitiveContains(words))
+        }
+        let next = isForward ? all[(here.map { $0 + 1 } ?? 0)...].first(where: isIt) : all[..<(here ?? all.count)].last(where: isIt)
+        return next.map(element)
+    }
+
+    private func tellGone() {
+        // While a text is written nothing goes away, and the list is long.
+        guard !objects.isEmpty, !canvas.isWriting() else { return }
+        let found = found()
+        for (id, element) in objects where found.places[id] == nil {
+            tell(element, .uiElementDestroyed)
+            objects[id] = nil
+        }
     }
 
     /// Takes who listens to what has just been selected.
     func follow() {
-        let found = found()
-        let gone = objects.filter { id, _ in !found.contains { $0.id == id } }
-        for (id, element) in gone {
-            NSAccessibility.post(element: element, notification: .uiElementDestroyed)
-            objects[id] = nil
+        let selected = Selected(objects: canvas.selected(), isWriting: canvas.isWriting(), hasLetters: canvas.selectedSpan() != nil)
+        guard selected != before else { return }
+        before = selected
+        guard isHeard else {
+            // Whoever comes later asks what has the focus.
+            tell(view, .focusedUIElementChanged)
+            return
         }
-        let selected = found.first { $0.isSelected || $0.isWriting }?.id
-        guard selected != focusedObject else { return }
-        (focusedObject, isOld) = (selected, false)
+        tellGone()
+        let now = focused()
+        guard now?.object.id != focusedObject || now is SpokenText != wasText else { return }
+        (focusedObject, wasText, isOld) = (now?.object.id, now is SpokenText, false)
         // With nothing selected who listens is back on the pages.
-        NSAccessibility.post(element: focused() ?? view, notification: .focusedUIElementChanged)
+        tell(now ?? view, .focusedUIElementChanged)
+    }
+
+    private var wasText = false
+}
+
+private final class SpokenImages: NSObject, @preconcurrency NSAccessibilityCustomRotorItemSearchDelegate {
+    private unowned let pages: SpokenPages
+
+    init(_ pages: SpokenPages) { self.pages = pages }
+
+    @MainActor
+    func rotor(
+        _ rotor: NSAccessibilityCustomRotor, resultFor search: NSAccessibilityCustomRotor.SearchParameters
+    ) -> NSAccessibilityCustomRotor.ItemResult? {
+        let found = pages.image(
+            after: search.currentItem?.targetElement, isForward: search.searchDirection == .next, called: search.filterString)
+        return found.map { NSAccessibilityCustomRotor.ItemResult(targetElement: $0) }
+    }
+}
+
+extension EditorObject {
+    /// And not something that was already in the document.
+    var isAdded: Bool { ![.line, .picture, .pagePicture].contains(kind) }
+
+    var role: NSAccessibility.Role {
+        switch kind {
+        case .image, .picture, .pagePicture, .signature: .image
+        case .line: .staticText
+        case .text, .shape, .drawing, .highlight: .layoutItem
+        }
     }
 }
 
@@ -140,32 +247,36 @@ final class SpokenSheet: NSAccessibilityElement {
         self.view = view
         self.page = page
         super.init()
+        setAccessibilityRole(.group)
+        setAccessibilityParent(view)
     }
 
     override func accessibilityFrame() -> NSRect { view.onScreen(view.spoken.place(of: page)) }
+    override func accessibilityChildren() -> [Any]? { view.spoken.inside(page) }
 }
 
-/// Something added to a page.
+/// Something on a page: added to it, or a line or an image of the document.
 @MainActor
-class SpokenObject: NSAccessibilityElement {
+class SpokenObject: NSAccessibilityElement, @preconcurrency NSAccessibilityElementProtocol {
     unowned let view: CanvasView
     private(set) var object = EditorObject(
-        id: 0, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
+        id: 0, kind: .text, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
         isCovered: false)
 
     init(_ view: CanvasView) {
         self.view = view
         super.init()
-        setAccessibilityRole(.layoutItem)
     }
 
     func show(_ object: EditorObject, in sheet: NSAccessibilityElement) {
+        if self.object.id == 0 { setAccessibilityRole(object.role) }
         self.object = object
-        setAccessibilityLabel(object.name)
-        setAccessibilityHelp(object.isCovered ? text("app.editor.covered") : nil)
         setAccessibilityParent(sheet)
-        setAccessibilityCustomActions(actions())
     }
+
+    override func accessibilityIdentifier() -> String { "\(object.id)" }
+    override func accessibilityLabel() -> String? { (now ?? object).name }
+    override func accessibilityHelp() -> String? { now?.isCovered == true ? text("app.editor.covered") : nil }
 
     private func focus() {
         view.window?.makeFirstResponder(view)
@@ -192,18 +303,26 @@ class SpokenObject: NSAccessibilityElement {
     }
 
     /// The commands of its menu, without opening it.
-    private func actions() -> [NSAccessibilityCustomAction] {
-        let commands: [EditorCommand] = [
-            .delete, .duplicate, .arrange(order: .front), .arrange(order: .forward), .arrange(order: .backward), .arrange(order: .back),
-            .turn(degrees: -90), .turn(degrees: 90),
-        ]
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        let canvas = view.workspace.canvas!
+        // What was in the document stays at its height among the others. What cannot be done with it is told.
+        let commands: [EditorCommand] =
+            switch object.kind {
+            case .line: [.copy, .delete]
+            case .picture, .pagePicture: [.replaceImage, .copy, .delete, .turn(degrees: -90), .turn(degrees: 90)]
+            default: [
+                .delete, .duplicate, .arrange(order: .front), .arrange(order: .forward), .arrange(order: .backward),
+                .arrange(order: .back), .turn(degrees: -90), .turn(degrees: 90),
+            ]
+            }
         return commands.compactMap { command in
-            guard let item = view.workspace.canvas.item(command: command) else { return nil }
+            guard let item = canvas.item(command: command) else { return nil }
             return NSAccessibilityCustomAction(name: item.label) { [weak self] in
                 guard let self else { return false }
                 self.focus()
+                let isPossible = self.view.workspace.canvas.can(command: command)
                 self.view.run(command)
-                return true
+                return isPossible
             }
         }
     }
@@ -214,7 +333,11 @@ class SpokenObject: NSAccessibilityElement {
 final class SpokenText: SpokenObject {
     override init(_ view: CanvasView) {
         super.init(view)
-        setAccessibilityRole(.textArea)
+    }
+
+    override func show(_ object: EditorObject, in sheet: NSAccessibilityElement) {
+        super.show(object, in: sheet)
+        setAccessibilityRole(object.kind == .line ? .textField : .textArea)
     }
 
     private var canvas: Canvas { view.workspace.canvas }

@@ -6,7 +6,8 @@ import PdfappCore
 /// writes in a text, prints the times, and quits. With `PDFAPP_MEASURE_IMAGE=photo.jpg` it drags that too.
 /// `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window. With `PDFAPP_MEASURE_LINES=1` it only draws by hand: a
 /// movement at the end of lines of many points, solid and transparent, and on the paper of the signature; and a letter in
-/// the middle of long texts.
+/// the middle of long texts. With `PDFAPP_MEASURE_PIECES=1` it clicks, writes in and drags the lines that are in the
+/// document, and drags its first image.
 @MainActor
 final class EditorTime {
     static func reportIfAsked(_ controller: MainWindowController) {
@@ -60,6 +61,7 @@ final class EditorTime {
                 print("page-sharp-ms \(self.passed())")
                 let isOfLines = ProcessInfo.processInfo.environment["PDFAPP_MEASURE_LINES"] == "1"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if ProcessInfo.processInfo.environment["PDFAPP_MEASURE_PIECES"] == "1" { return self.pieces() }
                     if isOfLines { self.controller.editorBar.choose(.ink); self.line(0) } else { self.drag() }
                 }
             }
@@ -91,6 +93,96 @@ final class EditorTime {
         } then: {
             self.workspace.edit { $0.release(at: from, held: held) }
             self.dragImage()
+        }
+    }
+
+    // MARK: What was already in the document
+
+    /// The engine has drawn all that changed: nothing is over the pages any more.
+    private var isInPage: Bool {
+        canvas.frameShown?.pages.allSatisfy { page in
+            page.sheet == .drawn && page.marks.allSatisfy { if case .object = $0 { false } else { true } }
+        } == true
+    }
+
+    private var free: EditorHeld { EditorHeld(shift: false, primary: true, alt: false) }
+
+    /// Some lines that are in the window, one after the other, and then the first image.
+    private func pieces() {
+        controller.window?.makeFirstResponder(canvas)
+        let start = CACurrentMediaTime()
+        let found = workspace.canvas.objects().filter { !$0.isAdded && canvas.bounds.contains($0.place.cgRect) }
+        print(String(format: "pieces %d in sight, list-ms %.1f", found.count, (CACurrentMediaTime() - start) * 1000))
+        let isImage = { (piece: EditorObject) in
+            self.workspace.edit { _ = $0.focus(id: piece.id) }
+            return self.workspace.canvas.can(command: .replaceImage)
+        }
+        let some = stride(from: 0, to: found.count, by: max(found.count / 24, 1)).map { found[$0] }.filter { !isImage($0) }
+        // To look for it among thousands would take longer than everything else.
+        let image = found.count < 200 ? found.first(where: isImage) : nil
+        canvas.run(.escape)
+        write(in: Array(some.prefix(12)), image, [], [])
+    }
+
+    private func write(in lines: [EditorObject], _ image: EditorObject?, _ carets: [Double], _ pages: [Double]) {
+        guard let line = lines.first else {
+            print("click-to-caret-ms \(Self.told(carets))")
+            print("written-to-page-ms \(Self.told(pages))")
+            return hold(image)
+        }
+        let place = line.place.cgRect
+        let at = EditorPoint(x: place.midX, y: place.midY)
+        let clicked = CACurrentMediaTime()
+        workspace.edit { $0.press(at: at, held: EditorHeld(shift: false, primary: false, alt: false), clicks: 1) }
+        workspace.edit { $0.release(at: at, held: EditorHeld(shift: false, primary: false, alt: false)) }
+        let goOn = { (carets: [Double], pages: [Double]) in
+            self.canvas.run(.escape)
+            self.canvas.run(.escape)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.write(in: Array(lines.dropFirst()), image, carets, pages) }
+        }
+        // One that cannot be rewritten is only selected.
+        guard workspace.canvas.isWriting() else { return goOn(carets, pages) }
+        wait({ self.workspace.canvas.typing() != nil || !self.workspace.canvas.isWriting() }) {
+            CATransaction.flush()
+            let carets = carets + [CACurrentMediaTime() - clicked]
+            self.frames("write-in-line", 40) { step in
+                self.canvas.insertText(step % 7 == 6 ? " " : "e", replacementRange: NSRange(location: NSNotFound, length: 0))
+            } then: {
+                let ended = CACurrentMediaTime()
+                self.canvas.run(.escape)
+                self.wait({ self.isInPage }) { goOn(carets, pages + [CACurrentMediaTime() - ended]) }
+            }
+        }
+    }
+
+    private func hold(_ image: EditorObject?) {
+        let lines = workspace.canvas.objects().filter { !$0.isAdded && canvas.bounds.contains($0.place.cgRect) && $0.id != image?.id }
+        guard let line = lines.first(where: { line in
+            workspace.edit { _ = $0.focus(id: line.id) }
+            return workspace.canvas.can(command: .nudge(x: 1, y: 0))
+        }) else { return end() }
+        hold("drag-line", line) {
+            guard let image else { return self.end() }
+            self.hold("drag-picture", image) { self.end() }
+        }
+    }
+
+    private func hold(_ name: String, _ piece: EditorObject, then: @escaping () -> Void) {
+        let from = EditorPoint(x: piece.place.cgRect.midX, y: piece.place.cgRect.midY)
+        // With ⌘, which keeps it from being aligned, only what is selected already is taken.
+        workspace.edit { _ = $0.focus(id: piece.id) }
+        workspace.edit { $0.press(at: from, held: free, clicks: 1) }
+        var last = from
+        frames(name, 240) { step in
+            last = EditorPoint(x: from.x + 90 * sin(Double(step) / 20), y: from.y + 60 * (1 - cos(Double(step) / 26)))
+            self.workspace.edit { $0.moved(at: last, held: self.free) }
+        } then: {
+            let released = CACurrentMediaTime()
+            self.workspace.edit { $0.release(at: last, held: self.free) }
+            self.wait({ self.isInPage }) {
+                print(String(format: "\(name)-to-page-ms %.1f", (CACurrentMediaTime() - released) * 1000))
+                then()
+            }
         }
     }
 

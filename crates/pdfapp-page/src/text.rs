@@ -323,6 +323,11 @@ fn is_right_to_left(c: char) -> bool {
         | '\u{1e800}'..='\u{1efff}')
 }
 
+/// It cannot be written here: see [`is_right_to_left`]. The marks that are not seen change nothing.
+pub(crate) fn goes_left(c: char) -> bool {
+    is_right_to_left(c) && !is_ignorable(c)
+}
+
 /// Characters that are never seen by themselves, such as those that join an emoji.
 fn is_ignorable(c: char) -> bool {
     matches!(c,
@@ -367,7 +372,7 @@ fn shape_paragraph(
     for (at, c) in text[paragraph.clone()].char_indices() {
         let at = paragraph.start + at;
         let after = at + c.len_utf8();
-        let is_refused = is_right_to_left(c) && !is_ignorable(c);
+        let is_refused = goes_left(c);
         // The accent of a letter that is not written is not written either.
         if refused_until == at && (is_combining_mark(c) || is_ignorable(c)) {
             if let Some(letter) = shaped.clusters.last_mut() {

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use crate::edits::decimal;
 use crate::edits::ending::{is_delimiter, is_space};
 
 /// Deeper values are left out: no operator has them.
@@ -22,6 +23,38 @@ pub enum Operand<'a> {
     Dictionary(Vec<Operand<'a>>),
     /// `true`, `null` and what is not a value.
     Other(&'a [u8]),
+}
+
+impl Operand<'_> {
+    /// In the way of a content.
+    pub fn written(&self) -> Vec<u8> {
+        let list = |all: &[Operand]| {
+            let all: Vec<Vec<u8>> = all.iter().map(Operand::written).collect();
+            all.join(&b' ')
+        };
+        match self {
+            Operand::Number(number) => decimal(*number, 6).into_bytes(),
+            Operand::Name(name) => {
+                let mut written = vec![b'/'];
+                for &byte in &**name {
+                    let is_plain = (33..127).contains(&byte) && byte != b'#' && !is_delimiter(byte);
+                    if is_plain {
+                        written.push(byte);
+                    } else {
+                        written.extend(format!("#{byte:02X}").into_bytes());
+                    }
+                }
+                written
+            }
+            Operand::Text(text) => {
+                let digits: String = text.iter().map(|byte| format!("{byte:02X}")).collect();
+                format!("<{digits}>").into_bytes()
+            }
+            Operand::Array(all) => [b"[", &list(all)[..], b"]"].concat(),
+            Operand::Dictionary(all) => [b"<<", &list(all)[..], b">>"].concat(),
+            Operand::Other(word) => word.to_vec(),
+        }
+    }
 }
 
 /// The operands of one operator. They are asked for from the last, as PDFium does: what is too
@@ -314,6 +347,15 @@ mod tests {
         assert_eq!(read.all(), expected);
         assert_eq!(read.number(1), -7.0);
         assert_eq!((read.number(3), read.number(99)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn what_is_written_is_read_the_same() {
+        let bytes = b"/A#20b#23/ [(a\\)\\001) -1.5 [/x]] <</K true/L(\\377)>> .000001 null";
+        let read = Operands::read_all(bytes);
+        let written: Vec<Vec<u8>> = read.all().iter().map(Operand::written).collect();
+        let written = written.join(&b' ');
+        assert_eq!(Operands::read_all(&written).all(), read.all());
     }
 
     #[test]

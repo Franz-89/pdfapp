@@ -226,6 +226,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .tell(let words): editor.tell(words)
         case .chooseImages: editor.canvas.chooseImages()
         case .makeSignature: askSignature()
+        case .answer(let answer): editor.canvas.answerLate(answer)
         }
     }
 
