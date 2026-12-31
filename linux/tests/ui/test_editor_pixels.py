@@ -8,7 +8,7 @@ painted by the app.
 import subprocess
 import unittest
 
-from uitest import PAPERS, SHOTS, Case, pointer, wait
+from uitest import PAPERS, SHOTS, Case, Keeper, picture, pointer, role, wait
 
 A4 = (595, 842)
 # The engine is told only how long the longest side is: at these the other one has as many pixels in both.
@@ -155,9 +155,60 @@ class Pixels(Case):
 
         self.compare("noted", draw)
 
+    def write(self, app, text, at, size=A4):
+        app.tool("text")
+        app.click_at(*at, size=size)
+        wait("the text", lambda: app.focused() is not None and role(app.focused()) == "text")
+        subprocess.run(["xdotool", "type", "--delay", "15", text], check=True)
+        app.key("Escape")
+
+    def texts(self, app, size=A4):
+        """Of each family, thin and thick, small and large, on more lines, and see-through."""
+        self.write(app, "Mario Rossi, 31/12/2026: fi ffi AV To", (60, 60), size)
+        self.write(app, "Perche' no? 1.250,00 EUR", (60, 100), size)
+        app.set_number("app.editor.property.size", "31")
+        self.write(app, "The quick brown fox jumps over the lazy dog, and goes on", (60, 180), size)
+        app.press(app.find("toggle button", app.text("app.editor.property.bold")))
+        app.press(app.find("toggle button", app.text("app.editor.align.right")))
+        app.set_color("app.editor.property.color", "app.editor.color.purple")
+        app.set_number("app.editor.property.opacity", "60")
+
+    def test_texts(self):
+        self.compare("lease", self.texts)
+
+    def test_texts_on_a_turned_page(self):
+        self.compare("turned", lambda app: self.texts(app, TURNED), size=TURNED)
+
+    def test_texts_turned_and_moved(self):
+        def draw(app):
+            self.texts(app)
+            app.key("ctrl+a", *["alt+Right"] * 7, "Right", "Down", "Down")
+
+        self.compare("lease", draw)
+
+    def test_images(self):
+        """Smaller than it is, larger, turned and see-through."""
+        photo = picture(self.folder / "photo.png", 900, 600)
+
+        def draw(app):
+            with Keeper() as keeper:
+                keeper.give("image/png", photo)
+                app.key("ctrl+v")
+                wait("the image", lambda: len(app.added()) == 1)
+            app.key(*["ctrl+shift+Left"] * 8)
+            app.key("ctrl+d", *["alt+Right"] * 12, *["shift+Down"] * 14)
+            app.set_number("app.editor.property.opacity", "50")
+
+        self.compare("lease", draw)
+
     def test_on_a_fine_screen(self):
         # The page is narrower than the window, so where it starts is seen to the pixel.
-        self.compare("lease", self.shapes, zooms=(75,), scale=2)
+        def draw(app):
+            self.texts(app)
+            app.draw("ellipse", (120, 300), (260, 370))
+            app.draw("arrow", (280, 300), (420, 370))
+
+        self.compare("lease", draw, zooms=(75,), scale=2)
 
     def test_faults_are_noticed(self):
         """What this comparison is worth: small faults, made in the picture of what was saved."""

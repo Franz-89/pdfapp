@@ -148,6 +148,29 @@ class Text(Case):
         self.holds(app, field, "uno dueuno")
         self.assertQuiet(app)
 
+    def test_a_text_begun_with_the_keyboard(self):
+        """The first letters go in it, also when they are spaces or the end of a line."""
+        app = self.edit()
+        app.tool("text")
+        insert = app.button("app.editor.command.insert")
+        app.key("ctrl+Tab")
+        app.reach(insert, steps=60)
+        # The button too is pressed with one of these keys.
+        app.key("space")
+        field = self.field(app)
+        self.type("  a")
+        app.key("Return", "Return", "space")
+        self.type("b")
+        self.holds(app, field, "  a\n\n b")
+        app.key("Escape")
+        # Enter goes in a text, and is not in it.
+        app.key("Return")
+        field = self.field(app)
+        self.holds(app, field, "  a\n\n b")
+        self.type(" c")
+        self.holds(app, field, "  a\n\n b c")
+        self.assertQuiet(app)
+
     def test_a_text_pasted_on_the_page(self):
         app = self.edit()
         with Keeper() as keeper:

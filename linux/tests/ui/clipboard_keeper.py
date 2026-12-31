@@ -1,6 +1,6 @@
 """A program that has the clipboard, for the tests of what is copied and pasted.
 
-It does what it reads: `take` what is there and be the one that has it, `give FORM PATH`, or say the `text`.
+It does what it reads: `take` what is there and be the one that has it, `give FORM PATH ...`, or say the `text`.
 """
 
 import json
@@ -60,9 +60,12 @@ def main():
             clipboard.set_content(Gdk.ContentProvider.new_union(kept))
             print(" ".join(there), flush=True)
         elif words[0] == "give":
-            with open(words[2], "rb") as file:
-                content = GLib.Bytes.new(file.read())
-            clipboard.set_content(Gdk.ContentProvider.new_for_bytes(words[1], content))
+            given = []
+            for form, path in zip(words[1::2], words[2::2]):
+                with open(path, "rb") as file:
+                    content = GLib.Bytes.new(file.read())
+                given.append(Gdk.ContentProvider.new_for_bytes(form, content))
+            clipboard.set_content(Gdk.ContentProvider.new_union(given))
             print("given", flush=True)
         else:
             print(json.dumps(read(clipboard, FORMS[1]).get_data().decode()), flush=True)

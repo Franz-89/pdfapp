@@ -1,7 +1,7 @@
 //! What is copied from the pages: in the form of the app, whole, and as text for the other programs.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -16,6 +16,8 @@ use super::images::{READ, is_image};
 
 /// How many times a clipboard that somebody else is using is tried again: for half a second.
 const TRIES: usize = 5;
+/// Files, as the file managers give them.
+const FILES: &str = "text/uri-list";
 const BETWEEN_TRIES: Duration = Duration::from_millis(100);
 
 glib::wrapper! {
@@ -140,7 +142,9 @@ impl EditorView {
             .read(|desk| desk.editor().is_some_and(Editor::is_writing))
     }
 
-    /// Our own things first, then images, then a text. In a text that is being written only a text goes.
+    /// Our own things first, then files copied in the file manager, a text and a picture. The text goes before
+    /// the picture because who copies the cells of a spreadsheet gets both, and means the words; a picture
+    /// copied as such has no words. In a text that is being written only a text goes.
     pub(super) fn paste(self: &Rc<Self>, at: Option<Point>) {
         let clipboard = self.canvas.clipboard();
         if self.is_writing() {
@@ -152,61 +156,63 @@ impl EditorView {
             return self.edit(|editor| editor.paste(&clip, at));
         }
         let formats = clipboard.formats();
-        let known = [Clip::TYPE, READ[0], READ[1]];
-        let form = known
-            .into_iter()
-            .find(|form| formats.contain_mime_type(form));
-        let Some(form) = form else {
-            return self.paste_something_else(&clipboard, at);
-        };
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let bytes = read(&clipboard, &[form]).await;
-            let (Some(view), Some(bytes)) = (this.upgrade(), bytes) else {
-                return;
-            };
-            view.edit(|editor| match form == Clip::TYPE {
-                true => editor.paste_bytes(bytes, at),
-                false => editor.add_image_bytes(bytes, at),
-            });
-        });
-    }
-
-    /// Files copied in the file manager, images in a form of their own, or a text.
-    fn paste_something_else(self: &Rc<Self>, clipboard: &gdk::Clipboard, at: Option<Point>) {
         // With all that GTK can make of what there is.
-        let kinds = clipboard.formats().union_deserialize_types();
-        let has_files = kinds.contains_type(gdk::FileList::static_type());
-        let has_picture = kinds.contains_type(gdk::Texture::static_type());
-        if !has_files && !has_picture {
-            return self.paste_text(clipboard);
-        }
-        let (this, clipboard) = (Rc::downgrade(self), clipboard.clone());
-        glib::spawn_future_local(async move {
-            if has_files {
+        let kinds = formats.clone().union_deserialize_types();
+        let has = |kind: glib::Type| kinds.contains_type(kind);
+        if formats.contain_mime_type(Clip::TYPE) {
+            self.paste_with(at, async move |view, at| {
+                let bytes = read(&clipboard, &[Clip::TYPE]).await?;
+                view.upgrade()?.edit(|editor| editor.paste_bytes(bytes, at));
+                Some(())
+            });
+        } else if formats.contain_mime_type(FILES) {
+            self.paste_with(at, async move |view, at| {
                 let kind = gdk::FileList::static_type();
                 let files = clipboard
                     .read_value_future(kind, glib::Priority::DEFAULT)
                     .await;
-                let files = files
-                    .ok()
-                    .and_then(|value| value.get::<gdk::FileList>().ok());
-                let files = files.map(|files| files.files()).unwrap_or_default();
+                let files = files.ok()?.get::<gdk::FileList>().ok()?.files();
                 let paths = files.iter().filter_map(|file| file.path());
                 let images: Vec<_> = paths.filter(|path| is_image(path)).collect();
-                if let Some(view) = this.upgrade().filter(|_| !images.is_empty()) {
-                    return view.add_files(images, at);
+                let view = view.upgrade()?;
+                match images.is_empty() {
+                    // The addresses of the files, or whatever text there is with them.
+                    true => view.paste_text(&clipboard),
+                    false => view.add_files(images, at),
                 }
-            }
-            let picture = match has_picture {
-                true => clipboard.read_texture_future().await.ok().flatten(),
-                false => None,
-            };
-            let Some(view) = this.upgrade() else { return };
-            match picture {
-                Some(picture) => view.add_texture(&picture, at),
-                None => view.paste_text(&clipboard),
-            }
+                Some(())
+            });
+        } else if has(glib::Type::STRING) {
+            self.paste_text(&clipboard);
+        } else if let Some(form) = READ
+            .into_iter()
+            .find(|form| formats.contain_mime_type(form))
+        {
+            self.paste_with(at, async move |view, at| {
+                let bytes = read(&clipboard, &[form]).await?;
+                view.upgrade()?
+                    .edit(|editor| editor.add_image_bytes(bytes, at));
+                Some(())
+            });
+        } else if has(gdk::Texture::static_type()) {
+            self.paste_with(at, async move |view, at| {
+                let picture = clipboard.read_texture_future().await.ok()??;
+                view.upgrade()?.add_texture(&picture, at);
+                Some(())
+            });
+        }
+    }
+
+    /// Reads what another program has, which can take a while: the document may be closed when it comes.
+    fn paste_with(
+        &self,
+        at: Option<Point>,
+        read: impl AsyncFnOnce(Weak<EditorView>, Option<Point>) -> Option<()> + 'static,
+    ) {
+        let view = self.this.clone();
+        glib::spawn_future_local(async move {
+            // Nothing: it has changed its mind, or it has gone.
+            let _ = read(view, at).await;
         });
     }
 

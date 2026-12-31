@@ -134,9 +134,10 @@ class Keeper:
         """Gives the forms of what it took."""
         return self._ask("take").split()
 
-    def give(self, form, path):
-        """Puts the content of a file in the clipboard, in one form."""
-        assert self._ask(f"give {form} {path}") == "given"
+    def give(self, *forms_and_files):
+        """Puts the content of some files in the clipboard, each in its form: `give(form, path, ...)`."""
+        order = " ".join(str(word).replace(" ", "%20") for word in forms_and_files)
+        assert self._ask(f"give {order}") == "given"
 
     def text(self):
         """The text in the clipboard now."""

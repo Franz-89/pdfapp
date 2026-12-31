@@ -57,6 +57,10 @@ class Editing:
             chosen = self.find("toggle button", name)
             wait(f"the tool {tool}", lambda: has_state(chosen, pyatspi.STATE_PRESSED))
 
+    def tool_now(self, tool):
+        """Presses the button of a tool that does something at once, and is not chosen after it."""
+        self.press(self.find("toggle button", self.text(f"app.editor.tool.{tool}")))
+
     def draw(self, tool, start, end, page=1, size=(595, 842), held=()):
         """Chooses a tool and drags with it from a point of a page to another."""
         before = len(self.added())
