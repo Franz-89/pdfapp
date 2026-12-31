@@ -146,6 +146,26 @@ final class SpokenPages {
         return pages().first { $0.accessibilityFrame().contains(point) }
     }
 
+    /// The images, one after the other, for who does not want to go through every line.
+    func rotors() -> [NSAccessibilityCustomRotor] {
+        rotor = rotor ?? NSAccessibilityCustomRotor(rotorType: .image, itemSearchDelegate: images)
+        return [rotor!]
+    }
+
+    private var rotor: NSAccessibilityCustomRotor?
+    private lazy var images = SpokenImages(self)
+
+    /// The next one after an element, or before it. From the start, or from the end, when it is nobody's.
+    fileprivate func image(after current: Any?, isForward: Bool, called words: String) -> SpokenObject? {
+        let all = found().objects
+        let here = (current as? SpokenObject).flatMap { found().places[$0.object.id] }
+        let isIt = { (object: EditorObject) in
+            object.role == .image && (words.isEmpty || object.name.localizedCaseInsensitiveContains(words))
+        }
+        let next = isForward ? all[(here.map { $0 + 1 } ?? 0)...].first(where: isIt) : all[..<(here ?? all.count)].last(where: isIt)
+        return next.map(element)
+    }
+
     private func tellGone() {
         // While a text is written nothing goes away, and the list is long.
         guard !objects.isEmpty, !canvas.isWriting() else { return }
@@ -177,9 +197,32 @@ final class SpokenPages {
     private var wasText = false
 }
 
+private final class SpokenImages: NSObject, @preconcurrency NSAccessibilityCustomRotorItemSearchDelegate {
+    private unowned let pages: SpokenPages
+
+    init(_ pages: SpokenPages) { self.pages = pages }
+
+    @MainActor
+    func rotor(
+        _ rotor: NSAccessibilityCustomRotor, resultFor search: NSAccessibilityCustomRotor.SearchParameters
+    ) -> NSAccessibilityCustomRotor.ItemResult? {
+        let found = pages.image(
+            after: search.currentItem?.targetElement, isForward: search.searchDirection == .next, called: search.filterString)
+        return found.map { NSAccessibilityCustomRotor.ItemResult(targetElement: $0) }
+    }
+}
+
 extension EditorObject {
-    /// What was already in the document has its numbers in the upper half.
-    var isAdded: Bool { id >> 63 == 0 }
+    /// And not something that was already in the document.
+    var isAdded: Bool { ![.line, .picture, .pagePicture].contains(kind) }
+
+    var role: NSAccessibility.Role {
+        switch kind {
+        case .image, .picture, .pagePicture, .signature: .image
+        case .line: .staticText
+        case .text, .shape, .drawing, .highlight: .layoutItem
+        }
+    }
 }
 
 extension NSView {
@@ -209,23 +252,24 @@ final class SpokenSheet: NSAccessibilityElement {
 
 /// Something on a page: added to it, or a line or an image of the document.
 @MainActor
-class SpokenObject: NSAccessibilityElement {
+class SpokenObject: NSAccessibilityElement, @preconcurrency NSAccessibilityElementProtocol {
     unowned let view: CanvasView
     private(set) var object = EditorObject(
-        id: 0, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
+        id: 0, kind: .text, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
         isCovered: false)
 
     init(_ view: CanvasView) {
         self.view = view
         super.init()
-        setAccessibilityRole(.layoutItem)
     }
 
     func show(_ object: EditorObject, in sheet: NSAccessibilityElement) {
+        if self.object.id == 0 { setAccessibilityRole(object.role) }
         self.object = object
         setAccessibilityParent(sheet)
     }
 
+    override func accessibilityIdentifier() -> String { "\(object.id)" }
     override func accessibilityLabel() -> String? { (now ?? object).name }
     override func accessibilityHelp() -> String? { now?.isCovered == true ? text("app.editor.covered") : nil }
 
@@ -256,23 +300,24 @@ class SpokenObject: NSAccessibilityElement {
     /// The commands of its menu, without opening it.
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         let canvas = view.workspace.canvas!
-        // What was in the document has a place of its own in the page, and only the engine knows what may be done with it.
-        let commands: [EditorCommand] = object.isAdded
-            ? [
+        // What was in the document stays at its height among the others. What cannot be done with it is told.
+        let commands: [EditorCommand] =
+            switch object.kind {
+            case .line: [.copy, .delete]
+            case .picture, .pagePicture: [.replaceImage, .copy, .delete, .turn(degrees: -90), .turn(degrees: 90)]
+            default: [
                 .delete, .duplicate, .arrange(order: .front), .arrange(order: .forward), .arrange(order: .backward),
                 .arrange(order: .back), .turn(degrees: -90), .turn(degrees: 90),
             ]
-            : [.delete, .replaceImage, .turn(degrees: -90), .turn(degrees: 90)].filter { command in
-                command == .delete || now?.isSelected == true && canvas.can(command: command)
             }
         return commands.compactMap { command in
             guard let item = canvas.item(command: command) else { return nil }
             return NSAccessibilityCustomAction(name: item.label) { [weak self] in
                 guard let self else { return false }
                 self.focus()
-                guard self.view.workspace.canvas.can(command: command) else { return false }
+                let isPossible = self.view.workspace.canvas.can(command: command)
                 self.view.run(command)
-                return true
+                return isPossible
             }
         }
     }
@@ -283,7 +328,11 @@ class SpokenObject: NSAccessibilityElement {
 final class SpokenText: SpokenObject {
     override init(_ view: CanvasView) {
         super.init(view)
-        setAccessibilityRole(.textArea)
+    }
+
+    override func show(_ object: EditorObject, in sheet: NSAccessibilityElement) {
+        super.show(object, in: sheet)
+        setAccessibilityRole(object.kind == .line ? .textField : .textArea)
     }
 
     private var canvas: Canvas { view.workspace.canvas }

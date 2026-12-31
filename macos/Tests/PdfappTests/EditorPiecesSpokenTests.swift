@@ -27,12 +27,37 @@ final class EditorPiecesSpokenTests: DocumentCase {
             let middle = NSPoint(x: element.accessibilityFrame().midX, y: element.accessibilityFrame().midY)
             XCTAssertTrue(canvas.accessibilityHitTest(middle) as AnyObject === element)
         }
+        XCTAssertEqual(said.map { $0.accessibilityRole() }, there.map { $0.kind == .line ? .staticText : .image })
         // It follows the pages, and is the same element.
         workspace.edit { $0.scrollBy(x: 0, y: 80) }
         assertEqual(said[1].accessibilityFrame(), onScreen(try line("euro")))
         canvas.run(.zoom(zoom: 0.5))
         assertEqual(said[1].accessibilityFrame(), onScreen(try line("euro")))
         XCTAssertTrue(try self.said()[1] === said[1])
+    }
+
+    /// From an image to the next, without going through the lines.
+    func testTheImagesOneAfterTheOther() throws {
+        try openDocument(try letter())
+        try make(.rectangle, from: CGPoint(x: 400, y: 300), to: CGPoint(x: 450, y: 340))
+        canvas.addImages([try otherPicture()], at: nil)
+        settle { self.objects.count == 2 }
+        let rotor = try XCTUnwrap(canvas.accessibilityCustomRotors().first)
+        XCTAssertEqual(rotor.type, .image)
+        func found(from: Any?, _ way: NSAccessibilityCustomRotor.SearchDirection, _ words: String = "") -> SpokenObject? {
+            let search = NSAccessibilityCustomRotor.SearchParameters()
+            search.currentItem = (from as? SpokenObject).map { NSAccessibilityCustomRotor.ItemResult(targetElement: $0) }
+            (search.searchDirection, search.filterString) = (way, words)
+            return rotor.itemSearchDelegate?.rotor(rotor, resultFor: search)?.targetElement as? SpokenObject
+        }
+        let first = try XCTUnwrap(found(from: nil, .next))
+        XCTAssertEqual(first.object.kind, .image)
+        let second = try XCTUnwrap(found(from: first, .next))
+        XCTAssertEqual(second.object.kind, .picture)
+        XCTAssertNil(found(from: second, .next))
+        XCTAssertTrue(found(from: second, .previous) === first)
+        XCTAssertTrue(found(from: nil, .previous) === second)
+        XCTAssertNil(found(from: nil, .next, "nothing like this"))
     }
 
     func testWritingInALineIsAField() throws {
@@ -42,6 +67,7 @@ final class EditorPiecesSpokenTests: DocumentCase {
         settle { self.editor.typing() != nil }
         let field = try XCTUnwrap(canvas.accessibilityFocusedUIElement as? SpokenText)
         XCTAssertEqual(field.accessibilityValue() as? String, Self.words[1])
+        XCTAssertEqual(field.accessibilityRole(), .textField)
         field.setAccessibilitySelectedTextRange(NSRange(location: 0, length: 5))
         // As who dictates from another program does.
         field.setAccessibilitySelectedText("Sum")

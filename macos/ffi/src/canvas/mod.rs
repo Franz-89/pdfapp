@@ -140,6 +140,7 @@ records::same! { LeaveAnswer = pdfapp_desk::LeaveAnswer { Save, Discard, Stay } 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct EditorObject {
     pub id: u64,
+    pub kind: EditorObjectKind,
     pub page: u32,
     pub name: String,
     /// In the window, also when it is out of sight.
@@ -457,6 +458,7 @@ impl Canvas {
         let objects = self.read(Editor::objects).unwrap_or_default();
         let objects = objects.into_iter().map(|object| EditorObject {
             id: object.id.0,
+            kind: object.kind.into(),
             page: object.page.0,
             name: object.name,
             place: object.place.into(),
@@ -488,6 +490,12 @@ impl Clip {
     /// For the other programs.
     pub fn text(&self) -> String {
         self.0.text()
+    }
+
+    /// When it is only an image: for a program that takes only a picture.
+    pub fn picture(&self) -> Option<Arc<Picture>> {
+        let picture = self.0.picture()?.clone();
+        Some(Arc::new(Picture::Tile(picture)))
     }
 
     /// For another window, or another time. Slow with images, whose files it reads. `None` when they

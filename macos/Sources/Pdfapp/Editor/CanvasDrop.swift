@@ -44,26 +44,48 @@ extension CanvasView {
         return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
     }
 
-    /// Pictures of any kind that the Mac reads.
-    func addImages(_ files: [URL], at: EditorPoint?) {
+    /// Pictures of any kind that the Mac reads. Those let go on a page have a point, and one can take the place of
+    /// another.
+    func addImages(_ files: [URL], at: EditorPoint?, isDropped: Bool = false) {
         let others = files.filter(Self.isOtherImage)
         let usual = files.filter { !others.contains($0) }
-        if !usual.isEmpty { workspace.edit { $0.addImages(paths: usual.map(\.path), at: at) } }
+        // More than one that come separately must not each take the place of the same image.
+        let arrival = at.map { isDropped && files.count == 1 ? Arrival.dropped($0) : .added($0) } ?? .added(nil)
+        if !usual.isEmpty { bring(usual, arrival) }
         for file in others {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let bytes = Self.converted(file)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.workspace.edit { canvas in
-                            // One that cannot be read is told as every other: by its name.
-                            if let bytes {
-                                canvas.addImageBytes(bytes: bytes, at: at)
-                            } else {
-                                canvas.addImages(paths: [file.path], at: at)
-                            }
-                        }
+                        // One that cannot be read is told as every other: by its name.
+                        if let bytes { self?.bring(bytes, arrival) } else { self?.bring([file], arrival) }
                     }
                 }
+            }
+        }
+    }
+
+    enum Arrival {
+        /// Chosen or pasted.
+        case added(EditorPoint?)
+        case dropped(EditorPoint)
+    }
+
+    private func bring(_ files: [URL], _ at: Arrival) {
+        let paths = files.map(\.path)
+        workspace.edit {
+            switch at {
+            case .added(let at): $0.addImages(paths: paths, at: at)
+            case .dropped(let at): $0.dropImages(paths: paths, at: at)
+            }
+        }
+    }
+
+    private func bring(_ bytes: Data, _ at: Arrival) {
+        workspace.edit {
+            switch at {
+            case .added(let at): $0.addImageBytes(bytes: bytes, at: at)
+            case .dropped(let at): $0.dropImageBytes(bytes: bytes, at: at)
             }
         }
     }
@@ -74,8 +96,24 @@ extension CanvasView {
         board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
-    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation { operation(info) }
-    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { operation(info) }
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation { held(info) }
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { held(info) }
+    override func draggingExited(_ info: NSDraggingInfo?) { over.isTaken = false }
+    override func draggingEnded(_ info: NSDraggingInfo) { over.isTaken = false }
+
+    /// Marks what one picture let go here would take the place of.
+    private func held(_ info: NSDraggingInfo) -> NSDragOperation {
+        let operation = operation(info)
+        let at = EditorPoint(convert(info.draggingLocation, from: nil))
+        over.isTaken = operation != [] && workspace.canvas.dropTarget(at: at) != nil && isOnePicture(info.draggingPasteboard)
+        return operation
+    }
+
+    private func isOnePicture(_ board: NSPasteboard) -> Bool {
+        let files = files(board)
+        if !files.isEmpty { return files.count == 1 && Self.isImage(files[0]) }
+        return (board.pasteboardItems?.count ?? 1) == 1
+    }
 
     private func operation(_ info: NSDraggingInfo) -> NSDragOperation {
         guard workspace.desk.canAddFiles() else { return [] }
@@ -88,32 +126,33 @@ extension CanvasView {
     }
 
     override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+        over.isTaken = false
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(self)
         return drop(info.draggingPasteboard, at: EditorPoint(convert(info.draggingLocation, from: nil)))
     }
 
     /// Pictures go where they are let go; the desk says what to do with everything else.
-    func drop(_ board: NSPasteboard, at: EditorPoint?) -> Bool {
+    func drop(_ board: NSPasteboard, at: EditorPoint) -> Bool {
         let files = files(board)
         if !files.isEmpty {
             let images = files.filter(Self.isImage)
             let others = files.filter { !Self.isImage($0) }
-            if !images.isEmpty { addImages(images, at: at) }
+            if !images.isEmpty { addImages(images, at: at, isDropped: true) }
             if !others.isEmpty { workspace.add(others) }
             return true
         }
         if let bytes = Self.picture(board) {
-            workspace.edit { $0.addImageBytes(bytes: bytes, at: at) }
+            bring(bytes, .dropped(at))
             return true
         }
         let promises = board.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? []
-        promises.forEach { receive($0, at: at) }
+        promises.forEach { receive($0, promises.count == 1 ? .dropped(at) : .added(at)) }
         return !promises.isEmpty
     }
 
     /// A program such as Photos makes the file only now. It is read at once, and not kept.
-    private func receive(_ promise: NSFilePromiseReceiver, at: EditorPoint?) {
+    private func receive(_ promise: NSFilePromiseReceiver, _ at: Arrival) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return }
         let queue = OperationQueue()
@@ -122,7 +161,7 @@ extension CanvasView {
             try? FileManager.default.removeItem(at: folder)
             guard let bytes else { return }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.workspace.edit { $0.addImageBytes(bytes: bytes, at: at) } }
+                MainActor.assumeIsolated { self?.bring(bytes, at) }
             }
         }
     }

@@ -11,6 +11,10 @@ final class OverLayers {
     private let handles = CAShapeLayer()
     private let turning = CAShapeLayer()
     private var shown: [EditorOver] = []
+    /// Something held over the pages would take the place of what is selected.
+    var isTaken = false {
+        didSet { if isTaken != oldValue { showTaken() } }
+    }
 
     init() {
         layer.anchorPoint = .zero
@@ -33,7 +37,19 @@ final class OverLayers {
         sweep.fillColor = accent.copy(alpha: 0.15)
         handles.fillColor = .white
         turning.fillColor = accent
+        self.accent = accent
+        showTaken()
         guides.lineWidth = 1 / pixels
+        CATransaction.commit()
+    }
+
+    private var accent: CGColor?
+
+    private func showTaken() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outlines.lineWidth = isTaken ? 4 : 1
+        outlines.fillColor = isTaken ? accent?.copy(alpha: 0.25) : nil
         CATransaction.commit()
     }
 

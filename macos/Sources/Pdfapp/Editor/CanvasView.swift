@@ -363,7 +363,8 @@ final class CanvasView: NSView {
     }
 
     /// The clipboard is of the app: see "The clipboard" in the guide of the editor.
-    private func answer(_ answer: EditorAnswer, at: EditorPoint? = nil) -> Bool {
+    @discardableResult
+    func answer(_ answer: EditorAnswer, at: EditorPoint? = nil) -> Bool {
         switch answer {
         case .ignored: return false
         case .done: break
@@ -428,6 +429,7 @@ final class CanvasView: NSView {
     private(set) lazy var spoken = SpokenPages(self)
 
     override func accessibilityChildren() -> [Any]? { spoken.pages() }
+    override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] { spoken.rotors() }
     override var accessibilityFocusedUIElement: Any? { spoken.focused() ?? self }
     override func accessibilityHitTest(_ point: NSPoint) -> Any? { spoken.element(at: point) ?? self }
 
@@ -491,16 +493,23 @@ enum ObjectClipboard {
 
     static func copy(_ clip: Clip?) -> Bool {
         guard let clip else { return true }
-        board.declareTypes([type, .string], owner: nil)
-        guard board.setString(clip.text(), forType: .string) else { return false }
+        // A picture alone is for every program that takes pictures.
+        let picture = clip.picture()
+        board.declareTypes(picture == nil ? [type, .string] : [type, .png], owner: nil)
+        if picture == nil { guard board.setString(clip.text(), forType: .string) else { return false } }
         last = (board.changeCount, clip)
         // Its images are read from the disk.
         let change = board.changeCount
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let bytes = clip.toBytes() else { return }
+            let made = picture?.image(isOpaque: false).flatMap {
+                NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
+            }
+            let bytes = clip.toBytes()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if board.changeCount == change { board.setData(bytes, forType: type) }
+                    guard board.changeCount == change else { return }
+                    if let made { board.setData(made, forType: .png) }
+                    if let bytes { board.setData(bytes, forType: type) }
                 }
             }
         }

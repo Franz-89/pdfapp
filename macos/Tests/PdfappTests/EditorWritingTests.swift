@@ -468,7 +468,7 @@ final class EditorWritingTests: EditorTestCase {
 
 /// Something dragged over the window.
 @MainActor
-private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
+final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingDestinationWindow: NSWindow?
     var draggingLocation = NSPoint.zero

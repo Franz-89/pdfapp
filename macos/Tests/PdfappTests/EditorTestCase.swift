@@ -377,6 +377,6 @@ class EditorTestCase: DeskTestCase {
 }
 
 extension [EditorObject] {
-    /// Without what was already in the document, whose numbers are in the upper half.
+    /// Without what was already in the document.
     var added: [EditorObject] { filter(\.isAdded) }
 }

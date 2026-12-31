@@ -97,6 +97,101 @@ final class EditorPiecesTests: DocumentCase {
         XCTAssertEqual(objects.count, 0, "nothing was added")
     }
 
+    /// The editor gets it as pixels, because a PDF holds no TIFF.
+    func testReplacingAnImageWithATiff() throws {
+        try openDocument(try letter())
+        try click(0, try middle(try picture()))
+        workspace.edit { _ = $0.run(command: .replaceImage) }
+        controller.window?.attachedSheet.map { controller.window?.endSheet($0, returnCode: .cancel) }
+        canvas.addImages([try otherPicture("other.tiff", .tiff)], at: nil)
+        settle { self.undo.canUndo }
+        XCTAssertEqual(objects.count, 0, "nothing was added")
+        XCTAssertEqual(undo.undoActionName, text("app.editor.did.replace"))
+    }
+
+    /// Let go on the image that is selected it takes its place; anywhere else it is something more.
+    func testAFileLetGoOnAnImage() throws {
+        try openDocument(try letter())
+        let drag = Drag(controller.window!, name: "pdfapp-drag-\(getpid())")
+        for (name, type) in [("other.png", .png), ("other.tiff", .tiff)] as [(String, NSBitmapImageRep.FileType)] {
+            drag.draggingPasteboard.clearContents()
+            drag.draggingPasteboard.writeObjects([try otherPicture(name, type) as NSURL])
+            let middle = try middle(try picture())
+            drag.draggingLocation = try place(0, middle.x, middle.y)
+            canvas.run(.escape)
+            XCTAssertEqual(canvas.draggingEntered(drag), .copy)
+            XCTAssertFalse(canvas.over.isTaken, "it is not selected")
+            try click(0, middle)
+            XCTAssertEqual(canvas.draggingUpdated(drag), .copy)
+            XCTAssertTrue(canvas.over.isTaken)
+            XCTAssertTrue(canvas.performDragOperation(drag))
+            XCTAssertFalse(canvas.over.isTaken)
+            settle { self.undo.canUndo }
+            XCTAssertEqual(objects.count, 0)
+            XCTAssertEqual(undo.undoActionName, text("app.editor.did.replace"))
+            undo.undo()
+        }
+        // Beside it.
+        drag.draggingLocation = try place(0, 480, 560)
+        XCTAssertEqual(canvas.draggingUpdated(drag), .copy)
+        XCTAssertFalse(canvas.over.isTaken)
+        XCTAssertTrue(canvas.performDragOperation(drag))
+        settle { self.objects.count == 1 }
+        // Two are always added.
+        undo.undo()
+        try click(0, try middle(try picture()))
+        drag.draggingPasteboard.clearContents()
+        drag.draggingPasteboard.writeObjects([try otherPicture() as NSURL, try otherPicture("third.tiff", .tiff) as NSURL])
+        let there = try middle(try picture())
+        drag.draggingLocation = try place(0, there.x, there.y)
+        XCTAssertEqual(canvas.draggingUpdated(drag), .copy)
+        XCTAssertFalse(canvas.over.isTaken)
+        XCTAssertTrue(canvas.performDragOperation(drag))
+        settle { self.objects.count == 2 }
+        // Gone away without letting go.
+        canvas.draggingExited(drag)
+        XCTAssertFalse(canvas.over.isTaken)
+    }
+
+    func testCopyingAndCuttingALine() throws {
+        try openDocument(try letter())
+        try writeIn("euro")
+        canvas.run(.escape)
+        XCTAssertTrue(menuBar(#selector(CanvasView.copy(_:))))
+        XCTAssertEqual(ObjectClipboard.board.string(forType: .string), Self.words[1])
+        XCTAssertTrue(menuBar(#selector(CanvasView.paste(_:))))
+        XCTAssertEqual(objects.count, 1, "a text like it")
+        undo.undo()
+        try writeIn("euro")
+        canvas.run(.escape)
+        XCTAssertTrue(menuBar(#selector(CanvasView.cut(_:))))
+        XCTAssertEqual(pieces.count, 4)
+        // In the line of another, as words.
+        try writeIn("Mario")
+        try press(.end)
+        canvas.paste(nil)
+        XCTAssertEqual(written, Self.words[0] + Self.words[1])
+    }
+
+    func testCopyingAnImage() throws {
+        try openDocument(try letter())
+        try click(0, try middle(try picture()))
+        ObjectClipboard.board.clearContents()
+        canvas.copy(nil)
+        settle { ObjectClipboard.board.data(forType: .png) != nil }
+        let copied = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ObjectClipboard.board.data(forType: .png))))
+        XCTAssertEqual(Double(copied.pixelsWide) / Double(copied.pixelsHigh), 1.5, accuracy: 0.02)
+        let corner = try XCTUnwrap(copied.colorAt(x: copied.pixelsWide / 4, y: copied.pixelsHigh / 4)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(corner.blueComponent, 0.7, "blue is above on the left, as on the page: \(corner)")
+        canvas.paste(nil)
+        settle { self.objects.count == 1 }
+        XCTAssertEqual(objects[0].kind, .image)
+        XCTAssertEqual(pieces.count, 5)
+        try click(0, CGPoint(x: Self.image.minX + 3, y: Self.image.minY + 3))
+        canvas.cut(nil)
+        settle { self.pieces.count == 4 || self.objects.isEmpty }
+    }
+
     /// A photo that somebody copied is something more: the image that happens to be selected is not lost.
     func testPastingAlwaysAdds() throws {
         try openDocument(try letter())

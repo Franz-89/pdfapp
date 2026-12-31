@@ -53,6 +53,9 @@ pub(crate) enum Work {
         taken: usize,
         then: Arrival,
     },
+    /// The picture of a piece for the clipboard, with so many pixels in a point. The pictures already here take
+    /// so many bytes.
+    Copy(PieceId, f64, usize, Query),
     /// Keep this signature for the next times, or delete the one kept.
     Remember(Option<Clip>),
 }
@@ -363,6 +366,7 @@ impl Editor {
             self.stop_waiting_for_letters();
         }
         self.write_what_was_left();
+        self.tell_what_is_copied();
         let work = self.next_thing();
         if matches!(
             work,
