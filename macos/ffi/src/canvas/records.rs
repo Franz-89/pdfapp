@@ -247,6 +247,8 @@ macro_rules! keys {
                 match key {
                     $(ed::Key::$plain => EditorKey::$plain,)*
                     ed::Key::Character(typed) => EditorKey::Character { typed: typed.to_string() },
+                    // Only given to the editor: no shortcut is written with it.
+                    ed::Key::Digit(digit) => EditorKey::Character { typed: digit.to_string() },
                 }
             }
         }

@@ -1,12 +1,13 @@
 //! What the apps show around the pages: tools, menus, the panel. The same on every system.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use pdfapp_core::{Lang, ToolId, texts};
 use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
 use pdfapp_page::{
-    Color, Content, Family, ObjectId, PageKey, Point, Quad, Rect, draw, drawn_bounds,
+    Color, Content, Draw, Family, ObjectId, PageKey, Point, Quad, Rect, draw, drawn_bounds,
 };
 
 use crate::bench::*;
@@ -331,6 +332,31 @@ fn the_zoom_stops_at_the_usual_ones() {
     }
 }
 
+/// The characters of the row of the digits without Shift: é is where 2 is on a French keyboard, and + is
+/// where 1 is on a Czech one.
+#[test]
+fn the_place_of_a_key_counts_only_when_its_character_says_nothing() {
+    let mut bench = open(2);
+    let zoom = |bench: &Bench| bench.editor().view().zoom();
+    let press = |bench: &mut Bench, character, digit| {
+        bench.edit(|editor| editor.key_at(character, digit, PRIMARY))
+    };
+    bench.edit(|editor| editor.zoom_to(1.0, Point::new(10.0, 10.0)));
+    assert_eq!(press(&mut bench, '-', 6), Answer::Done);
+    assert!(zoom(&bench) < 1.0);
+    assert_eq!(press(&mut bench, '\u{e0}', 0), Answer::Done);
+    assert_eq!(zoom(&bench), 1.0);
+    assert_eq!(press(&mut bench, '+', 1), Answer::Done);
+    let larger = zoom(&bench);
+    assert!(larger > 1.0);
+    // No larger than this: it is still not a 1, which would fit the page.
+    bench.edit(|editor| editor.zoom_to(8.0, Point::new(10.0, 10.0)));
+    let largest = zoom(&bench);
+    press(&mut bench, '+', 1);
+    assert_eq!(zoom(&bench), largest);
+    assert_eq!(press(&mut bench, '\u{e9}', 7), Answer::Ignored);
+}
+
 #[test]
 fn with_nothing_selected_the_keys_and_the_wheel_scroll() {
     let mut bench = open(5);
@@ -642,7 +668,21 @@ fn from_the_pages_alt_and_an_arrow_never_leave() {
 
 #[test]
 fn the_list_of_the_keys_needs_no_document() {
-    let bench = Bench::new();
+    let mut bench = Bench::new();
+    // Nor does it speak of a tool that the app does not have.
+    assert!(bench.desk.editor_shortcuts().is_empty());
+    bench.desk.offer_editor();
+    let some = bench
+        .desk
+        .editor_shortcuts_of(&[Tool::Rectangle, Tool::Ink]);
+    let titles: Vec<&str> = some.iter().map(|group| &*group.title).collect();
+    assert_eq!(titles, ["Edit", "Objects", "View"]);
+    let of_text = text("app.editor.command.edit-text", &[]);
+    assert!(
+        some.iter()
+            .flat_map(|group| &group.rows)
+            .all(|row| row.label != of_text)
+    );
     let groups = bench.desk.editor_shortcuts();
     let titles: Vec<&str> = groups.iter().map(|group| &*group.title).collect();
     assert_eq!(titles, ["Edit", "Objects", "Text", "View"]);
@@ -804,5 +844,148 @@ fn whatever_adds_an_event_says_that_there_is_something_new() {
             with_events.iter().any(|what| what == expected),
             "{expected}"
         );
+    }
+}
+
+/// The widths of the strokes of all that is on the first page.
+fn widths(marks: &[Mark]) -> Vec<f64> {
+    fn of(draws: &[Draw]) -> Vec<f64> {
+        let widths = draws.iter().flat_map(|draw| match draw {
+            Draw::Stroke { width, .. } => vec![*width],
+            Draw::Group { draws, .. } => of(draws),
+            _ => Vec::new(),
+        });
+        widths.collect()
+    }
+    let looks = marks.iter().filter_map(|mark| match mark {
+        Mark::Object { look, .. } => Some(look),
+        _ => None,
+    });
+    looks.flat_map(|look| of(&look.draws)).collect()
+}
+
+/// In a saved file every program paints a line at least one pixel wide.
+#[test]
+fn no_line_is_thinner_than_a_pixel() {
+    let mut bench = open(1);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.edit(|editor| editor.change(Change::Width(0.1)));
+    bench.run(Command::Escape);
+    bench.rectangle((100.0, 200.0), (200.0, 250.0));
+    bench.edit(|editor| editor.change(Change::Width(3.0)));
+    bench.run(Command::Escape);
+    let seen = |bench: &Bench| widths(&bench.editor().frame().pages[0].marks);
+    let id = |bench: &Bench| match bench.editor().frame().pages[0].marks.last() {
+        Some(Mark::Object { look, .. }) => look.id,
+        mark => panic!("{mark:?}"),
+    };
+    let thick = id(&bench);
+    for zoom in [0.25, 0.5, 1.0, 2.0, 8.0] {
+        bench.edit(|editor| editor.run(Command::Zoom(zoom)));
+        // The screen has two pixels for each unit.
+        let pixel = 1.0 / (zoom * 2.0);
+        let expected = [0.1_f64.max(pixel), 3.0];
+        let found = seen(&bench);
+        assert!(
+            found
+                .iter()
+                .zip(expected)
+                .all(|(one, other)| (one - other).abs() < 1e-9),
+            "{zoom}: {found:?}"
+        );
+        assert_eq!(id(&bench), thick, "the others keep their look");
+        let again = bench.editor().frame();
+        assert_eq!(bench.editor().frame().changes_from(&again), Damage::Nothing);
+    }
+    // In a small picture of the page a point is much less than a pixel.
+    let small = bench.editor().marks_on_at(PageKey(0), 0.2);
+    assert_eq!(widths(&small), [5.0, 5.0]);
+    assert_eq!(widths(&bench.editor().marks_on(PageKey(0))), [0.1, 3.0]);
+    // Also while it is being drawn, and a little pen leaves what was seen.
+    let mut pen = open(1);
+    pen.tool(Tool::Ink);
+    pen.edit(|editor| editor.change(Change::Width(0.1)));
+    let (start, end) = (
+        pen.pointer(100.0, 100.0, NONE, 1),
+        pen.pointer(300.0, 200.0, NONE, 1),
+    );
+    pen.edit(|editor| editor.press(start));
+    pen.edit(|editor| editor.moved(end));
+    assert_eq!(seen(&pen), [0.5]);
+    pen.edit(|editor| editor.release(end));
+    assert_eq!(seen(&pen), [0.5]);
+    // What is saved has the width that was asked for.
+    bench.start();
+    let saved = bench.saved();
+    let Content::Shape(shape) = &saved.objects[0].content else {
+        panic!()
+    };
+    assert_eq!(shape.stroke.unwrap().width, 0.1);
+}
+
+/// A letter in a text of many pages changes one or two lines, and the others keep their look.
+#[test]
+fn a_letter_in_a_long_text_makes_only_its_lines_again() {
+    for opacity in [1.0, 0.5] {
+        let mut bench = open(1);
+        bench.edit(|editor| editor.run(Command::Zoom(0.5)));
+        let sentence = "Una riga di testo che va a capo da sola quando arriva in fondo. ";
+        let words = (sentence.repeat(6) + "\n").repeat(50);
+        bench.write(100.0, 100.0, "");
+        bench.edit(|editor| editor.change(Change::Opacity(opacity)));
+        bench.edit(|editor| editor.paste_text(&words));
+        let looks = |bench: &Bench| {
+            let marks = bench.editor().marks_on(PageKey(0)).into_iter();
+            let looks = marks.filter_map(|mark| match mark {
+                Mark::Object { look, by, .. } => Some((look.id, by, look.bounds)),
+                _ => None,
+            });
+            looks.collect::<Vec<_>>()
+        };
+        let mut known: HashSet<u64> = looks(&bench).iter().map(|look| look.0).collect();
+        assert!(known.len() > 200, "{}", known.len());
+        // At the end, in the middle, and an end of line at the start, which moves all the rest.
+        for (at, letter, most) in [
+            (words.len(), "a", 2),
+            (words.len() / 2, "b", 12),
+            (0, "\n", 2),
+            (0, "c", 2),
+        ] {
+            bench.edit(|editor| editor.select_text(at, at));
+            bench.edit(|editor| editor.type_text(letter));
+            let now = looks(&bench);
+            let new = now.iter().filter(|look| known.insert(look.0)).count();
+            assert!(new <= most, "{letter:?}: {new}");
+            // In the frame there are only those in the window.
+            let marks = bench.editor().frame().pages.remove(0).marks.into_iter();
+            let seen = marks
+                .filter(|mark| matches!(mark, Mark::Object { .. }))
+                .count();
+            assert!(seen > 5 && seen < 150, "{seen} of {}", now.len());
+        }
+        // They are where they are when the text is on the page.
+        let bounds = |looks: Vec<(u64, Point, Option<Rect>)>| {
+            let places = looks
+                .into_iter()
+                .filter_map(|(_, by, bounds)| Some(bounds?.moved(by)));
+            places.reduce(Rect::and).unwrap()
+        };
+        let before = bounds(looks(&bench));
+        bench.run(Command::Escape);
+        let after = looks(&bench);
+        assert_eq!(after.len(), 1);
+        let after = bounds(after);
+        let apart = [
+            before.left - after.left,
+            before.top - after.top,
+            before.right - after.right,
+            before.bottom - after.bottom,
+        ];
+        assert!(
+            apart.iter().all(|by| by.abs() < 1e-6),
+            "{before:?}, {after:?}"
+        );
+        // Its name is only the start.
+        assert!(bench.added()[0].len() < 100);
     }
 }

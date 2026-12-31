@@ -8,7 +8,7 @@ use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
-use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Work, key_groups};
+use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Work, key_groups};
 use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
@@ -72,8 +72,17 @@ impl Desk {
 
     /// All the keys of the editor of the pages, in groups with a title, as people write them on this
     /// system: for the window that lists the shortcuts of the app, also without a document.
+    /// Nothing when the editor [was not offered](Self::offer_editor).
     pub fn editor_shortcuts(&self) -> Vec<KeyGroup> {
-        key_groups(self.lang, System::of_this_program())
+        self.editor_shortcuts_of(&Tool::ALL)
+    }
+
+    /// The same for an app that has only some of the tools yet.
+    pub fn editor_shortcuts_of(&self, tools: &[Tool]) -> Vec<KeyGroup> {
+        if !self.offers_editor {
+            return Vec::new();
+        }
+        key_groups(self.lang, System::of_this_program(), tools)
     }
 
     pub(super) fn is_editing(&self) -> bool {

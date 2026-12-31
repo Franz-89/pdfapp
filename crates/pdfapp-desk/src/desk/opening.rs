@@ -259,8 +259,18 @@ impl Desk {
         untold
             .files
             .retain(|id| self.files.contains(id) || (takes_pages && self.is_here(*id)));
+        if self.is_editing()
+            && let Some(editor) = &self.editor
+            && !editor.has_nothing()
+        {
+            // It says it by itself, beside the pages, for as long as it is so.
+            return;
+        }
         let what = match untold.files.as_slice() {
             [] => return,
+            [file] if self.is_editing() => {
+                self.text("app.changed.edit", &[&self.items[file].name()])
+            }
             [file] => self.text("app.changed.one", &[&self.items[file].name()]),
             many => self.text("app.changed.many", &[&number(self.lang, many.len())]),
         };

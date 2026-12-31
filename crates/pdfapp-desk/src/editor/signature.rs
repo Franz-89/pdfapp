@@ -8,6 +8,7 @@ use pdfapp_page::{Color, Object, PageKey, Point, Rect, Size, Stroke, bounds_of};
 
 use super::acting::UNBORN;
 use super::adding::SIGNATURE;
+use super::drawing::{Drawing, MOST_POINTS};
 use super::images::{Clip, Source};
 use super::looks::Look;
 use super::work::{Load, Use, Work};
@@ -17,7 +18,7 @@ use super::{Editor, Tool, fonts};
 /// the pointer, in units of its own from the top left corner.
 #[derive(Clone, Debug, Default)]
 pub struct Signing {
-    lines: Vec<Vec<Point>>,
+    lines: Vec<Drawing>,
     is_drawing: bool,
 }
 
@@ -26,31 +27,32 @@ const PEN: Stroke = Stroke {
     color: Color::BLACK,
     width: 2.5,
 };
-const MOST_POINTS: usize = 20_000;
+/// The sheet is a few hundred units wide, and is seen larger on many screens.
+const TOLERANCE: f64 = 0.75;
 
 impl Signing {
     pub fn press(&mut self, x: f64, y: f64) {
+        let at = Point::new(x, y);
+        let drawing = Drawing::new(PageKey::default(), at, PEN, 1.0, TOLERANCE);
+        self.lines.push(drawing);
         self.is_drawing = true;
-        self.lines.push(Vec::new());
-        self.moved(x, y);
     }
 
     pub fn moved(&mut self, x: f64, y: f64) {
-        let at = Point::new(x, y);
-        let has_room = self.lines.iter().map(Vec::len).sum::<usize>() < MOST_POINTS;
+        let settled = self.lines.iter().map(|line| line.line().settled().len());
+        let has_room = settled.sum::<usize>() < MOST_POINTS;
         if let Some(line) = self.lines.last_mut()
             && self.is_drawing
             && has_room
-            && at.is_finite()
-            && line.last() != Some(&at)
         {
-            line.push(at);
+            line.push(Point::new(x, y));
+            line.update();
         }
     }
 
     pub fn release(&mut self) {
         self.is_drawing = false;
-        self.lines.retain(|line| !line.is_empty());
+        self.lines.retain(|line| !line.line().is_empty());
     }
 
     /// Takes away the last line.
@@ -64,10 +66,16 @@ impl Signing {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.iter().all(Vec::is_empty)
+        self.lines.iter().all(|line| line.line().is_empty())
     }
 
-    /// What to paint on the sheet, in its units.
+    /// What to paint on the sheet, in its units: one after the other. At a movement only the last ones are
+    /// new, however much was drawn: what is kept of the others, by [`Look::id`], is still good.
+    pub fn looks(&self) -> Vec<Arc<Look>> {
+        self.lines.iter().flat_map(Drawing::looks).collect()
+    }
+
+    /// The same all in one, made again every time: for a picture of it, and not while it is drawn.
     pub fn look(&self) -> Arc<Look> {
         let made = self.object();
         let draws = made.map_or_else(Vec::new, |made| pdfapp_page::draw(&made, fonts()));
@@ -75,7 +83,8 @@ impl Signing {
     }
 
     fn object(&self) -> Option<Object> {
-        Object::signature(UNBORN, PageKey::default(), &self.lines, PEN, 0.75).ok()
+        let lines = self.lines.iter().map(Drawing::line);
+        Object::hand_signature(UNBORN, PageKey::default(), lines, PEN).ok()
     }
 }
 

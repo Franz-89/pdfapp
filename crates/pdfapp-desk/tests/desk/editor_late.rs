@@ -1205,6 +1205,25 @@ fn what_was_on_a_page_that_is_gone_is_told_and_can_be_brought_back() {
     assert!(bench.editor().lost_text().is_some());
 }
 
+/// There is nothing to start in the editor.
+#[test]
+fn a_changed_document_is_told_in_the_words_of_the_editor() {
+    let (mut bench, path) = real(2);
+    write_again(&mut bench, &path, 3);
+    bench.desk.look_again();
+    bench.settle();
+    let told = text("app.changed.edit", &["a.pdf"]);
+    assert_eq!(bench.failure(), Some(told), "nothing had been added");
+    assert!(!bench.editor().is_outdated());
+    // With something added there are the words beside the pages, and only them.
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    write_again(&mut bench, &path, 2);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(bench.editor().is_outdated());
+    assert!(!bench.failure().is_some_and(|words| words.contains("start")));
+}
+
 /// The answer to a question about the document of before comes when the person already goes on with
 /// the new one.
 #[test]

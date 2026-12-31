@@ -232,7 +232,7 @@ impl Editor {
         selects: bool,
     ) {
         let count = objects.len();
-        if !self.put_as(name, page, objects, selects) {
+        if !self.put_as(name, page, objects, selects, true) {
             return;
         }
         if selects {
