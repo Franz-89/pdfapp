@@ -18,6 +18,8 @@ final class EditorWritingTests: EditorTestCase {
         XCTAssertTrue(editor.isWriting())
     }
 
+    private func select(_ range: NSRange) { workspace.edit { $0.selectText(span: EditorSpan(range)!) } }
+
     private func type(_ text: String) throws {
         for letter in text { try press(String(letter)) }
     }
@@ -338,6 +340,39 @@ final class EditorWritingTests: EditorTestCase {
         let toast = try XCTUnwrap(descendants(controller.editor.view, of: ToastView.self).first)
         settle { !toast.isHidden }
         XCTAssertEqual(objects.count, 2)
+    }
+
+    /// ⌃T, ⌃K and ⌃Y.
+    func testTheKeysOfTheOldTerminals() throws {
+        try open(try contract())
+        try startWriting()
+        func does(_ name: String) { canvas.doCommand(by: Selector((name))) }
+        canvas.insertText("teh", replacementRange: nowhere)
+        does("transpose:")
+        XCTAssertEqual(written, "the", "at the end, the two before")
+        select(NSRange(location: 1, length: 0))
+        does("transpose:")
+        XCTAssertEqual(written, "hte")
+        XCTAssertEqual(canvas.selectedRange(), NSRange(location: 2, length: 0), "after both")
+        select(NSRange(location: 0, length: 0))
+        does("transpose:")
+        XCTAssertEqual(written, "hte", "there is nothing before")
+        canvas.selectAll(nil)
+        canvas.insertText("ae\u{301}", replacementRange: nowhere)
+        does("transpose:")
+        XCTAssertEqual(written, "e\u{301}a", "a letter of two parts is one")
+
+        canvas.selectAll(nil)
+        canvas.insertText("one two\nthree", replacementRange: nowhere)
+        select(NSRange(location: 3, length: 0))
+        does("deleteToEndOfParagraph:")
+        XCTAssertEqual(written, "one\nthree")
+        does("moveToEndOfDocument:")
+        does("yank:")
+        XCTAssertEqual(written, "one\nthree two")
+        does("deleteWordBackward:")
+        does("yank:")
+        XCTAssertEqual(written, "one\nthree  two", "one word is not kept")
     }
 
     func testNothingIsCutWithoutTheClipboard() throws {

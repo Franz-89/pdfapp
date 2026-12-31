@@ -131,7 +131,13 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         } else if name.hasSuffix(extending), let motion = Self.motions[name.dropLast(extending.count) + ":"] {
             workspace.edit { $0.go(motion: motion, extend: true) }
         } else if let motion = Self.deletions[name] {
+            let before = canvas.typing()?.text as NSString?
             workspace.edit { $0.deleteTo(motion: motion) }
+            if name.hasPrefix("deleteTo") { keep(from: before) }
+        } else if name == "yank:" {
+            if let taken = Self.taken { workspace.edit { $0.replaceText(new: taken, range: nil) } }
+        } else if name == "transpose:" {
+            transpose()
         } else if let text = Self.writings[name] {
             workspace.edit { $0.replaceText(new: text, range: nil) }
         } else if name == "cancelOperation:" || name == "cancel:" {
@@ -141,7 +147,35 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         } else if let key = Self.pages[name] {
             _ = pressed(key, EditorHeld(shift: name.hasSuffix(extending), primary: false, alt: false))
         }
-        // The others, such as the one that changes the place of two letters, do nothing and make no noise.
+        // The others do nothing and make no noise.
+    }
+
+    /// What ⌃K took away last, in any window: ⌃Y puts it back somewhere else. It is not the clipboard.
+    private static var taken: String?
+
+    private func keep(from before: NSString?) {
+        guard let before, let now = canvas.typing() else { return }
+        let gone = before.length - now.text.utf16.count
+        let start = Int(now.selection.start)
+        if gone > 0, start + gone <= before.length { Self.taken = before.substring(with: NSRange(location: start, length: gone)) }
+    }
+
+    /// The letters on the two sides of the caret change places, and the caret goes after them. At the end of a line, the
+    /// two before it.
+    private func transpose() {
+        guard let typing = canvas.typing(), typing.marked == nil, typing.selection.start == typing.selection.end else { return }
+        let text = typing.text as NSString
+        let caret = Int(typing.selection.start)
+        let isAtEnd = caret == text.length || text.substring(with: NSRange(location: caret, length: 1)) == "\n"
+        let end = isAtEnd ? caret : NSMaxRange(text.rangeOfComposedCharacterSequence(at: caret))
+        guard end > 0 else { return }
+        let second = text.rangeOfComposedCharacterSequence(at: end - 1)
+        guard second.location > 0 else { return }
+        let first = text.rangeOfComposedCharacterSequence(at: second.location - 1)
+        let (one, other) = (text.substring(with: first), text.substring(with: second))
+        guard one != "\n", other != "\n" else { return }
+        let both = NSUnionRange(first, second)
+        workspace.edit { $0.replaceText(new: other + one, range: EditorSpan(both)) }
     }
 
     private static let pages: [String: EditorKey] = [

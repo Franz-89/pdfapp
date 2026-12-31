@@ -63,6 +63,9 @@ class DeskTestCase: XCTestCase {
         return workspace
     }
 
+    /// One that the app made, for `settle` to know it.
+    func follow(_ workspace: Workspace) { opened.append(Weak(workspace: workspace)) }
+
     func makeWindow() -> MainWindowController {
         let controller = MainWindowController(workspace: makeWorkspace())
         controller.window?.layoutIfNeeded()

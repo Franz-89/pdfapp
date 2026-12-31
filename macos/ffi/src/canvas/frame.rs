@@ -100,6 +100,11 @@ fn line(from: page::Point, to: page::Point) -> EditorLine {
 /// All that is seen at a moment: see `pdfapp_desk::editor::Frame`.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct EditorFrame {
+    /// One more than that of the frame asked for before this one.
+    pub number: u64,
+    /// The places of the window where something is different from the frame before, a little larger than
+    /// needed. `None` when everything can be.
+    pub changes: Option<Vec<EditorRect>>,
     pub pages: Vec<EditorPage>,
     pub over: Vec<EditorOver>,
     /// 1 for 100%.
@@ -230,7 +235,17 @@ impl From<&ed::Over> for EditorOver {
     }
 }
 
-pub(super) fn frame(editor: &ed::Editor, frame: &ed::Frame) -> EditorFrame {
+pub(super) fn frame(
+    editor: &ed::Editor,
+    frame: &ed::Frame,
+    before: Option<&ed::Frame>,
+    number: u64,
+) -> EditorFrame {
+    let changes = match before.map(|before| frame.changes_from(before)) {
+        None | Some(ed::Damage::Everything) => None,
+        Some(ed::Damage::Nothing) => Some(Vec::new()),
+        Some(ed::Damage::Parts(parts)) => Some(parts.into_iter().map(Into::into).collect()),
+    };
     let view = editor.view();
     let content = view.content();
     let pages = frame.pages.iter().map(|page| EditorPage {
@@ -241,6 +256,8 @@ pub(super) fn frame(editor: &ed::Editor, frame: &ed::Frame) -> EditorFrame {
         marks: page.marks.iter().map(Into::into).collect(),
     });
     EditorFrame {
+        number,
+        changes,
         pages: pages.collect(),
         over: frame.over.iter().map(Into::into).collect(),
         zoom: view.zoom(),
@@ -267,6 +284,33 @@ pub struct EditorLook {
     pub draws: Vec<EditorDraw>,
     /// `None` when nothing is painted.
     pub bounds: Option<EditorRect>,
+}
+
+/// A transparent line that is being drawn is one group, longer at each movement. This is what is new in it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EditorLongerLook {
+    /// So many draws, from the first of the group, are those of the look before.
+    pub kept: u32,
+    /// The others of the group.
+    pub draws: Vec<EditorDraw>,
+    pub opacity: f32,
+    pub bounds: Option<EditorRect>,
+}
+
+pub(super) fn longer(look: &ed::Look, before: &ed::Look) -> Option<EditorLongerLook> {
+    let ([page::Draw::Group { draws, opacity }], [page::Draw::Group { draws: old, .. }]) =
+        (&look.draws[..], &before.draws[..])
+    else {
+        return None;
+    };
+    let same = draws.iter().zip(old).take_while(|(new, old)| new == old);
+    let kept = same.count();
+    Some(EditorLongerLook {
+        kept: u32::try_from(kept).ok()?,
+        draws: draws[kept..].iter().map(Into::into).collect(),
+        opacity: *opacity,
+        bounds: look.bounds.map(Into::into),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]

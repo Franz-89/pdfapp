@@ -258,7 +258,7 @@ final class CanvasView: NSView {
         let points = canvas.isDrawing() ? event.missedPoints(in: window) : [event]
         let at = place(points[points.count - 1])
         last = at
-        workspace.edit { canvas in points.forEach { canvas.moved(at: place($0), held: $0.held) } }
+        workspace.edit { $0.movedThrough(places: points.map(place), held: event.held) }
         showCursor(at)
     }
 

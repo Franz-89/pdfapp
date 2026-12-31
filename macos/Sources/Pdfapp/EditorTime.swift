@@ -4,7 +4,8 @@ import PdfappCore
 /// Measures the editor of the pages. With `PDFAPP_MEASURE_EDITOR=file.pdf` in the environment it opens the file as
 /// people do, waits for the first page, drags a large transparent rectangle over it for some seconds, scrolls, zooms,
 /// writes in a text, prints the times, and quits. With `PDFAPP_MEASURE_IMAGE=photo.jpg` it drags that too.
-/// `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window.
+/// `PDFAPP_MEASURE_SIZE=2560x1400` is the size of the window. With `PDFAPP_MEASURE_LINES=1` it only draws by hand: a
+/// movement at the end of lines of many points, solid and transparent, and on the paper of the signature.
 @MainActor
 final class EditorTime {
     static func reportIfAsked(_ controller: MainWindowController) {
@@ -56,7 +57,10 @@ final class EditorTime {
             print("page-visible-ms \(self.passed())")
             self.wait({ self.isSharp }) {
                 print("page-sharp-ms \(self.passed())")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.drag() }
+                let isOfLines = ProcessInfo.processInfo.environment["PDFAPP_MEASURE_LINES"] == "1"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if isOfLines { self.controller.editorBar.choose(.ink); self.line(0) } else { self.drag() }
+                }
             }
         }
     }
@@ -139,6 +143,63 @@ final class EditorTime {
         }
     }
 
+    private static let lines: [(points: Int, opacity: Float)] = [1, 0.5].flatMap { opacity in
+        [100, 6_000, 20_000].map { ($0, opacity) }
+    }
+
+    /// Over and over the same part of the page, so that a square has much of the line in it.
+    private static func scribble(_ step: Int, in room: CGRect) -> CGPoint {
+        let turn = Double(step) * 0.012
+        return CGPoint(
+            x: room.midX + room.width / 2 * sin(turn) * cos(turn * 0.031), y: room.midY + room.height / 2 * sin(turn * 1.37))
+    }
+
+    /// The line is there already: what is measured is one more movement of the pen, painted.
+    private func line(_ number: Int) {
+        guard number < Self.lines.count else { return paper() }
+        let (points, opacity) = Self.lines[number]
+        let held = EditorHeld(shift: false, primary: false, alt: false)
+        func place(_ step: Int) -> EditorPoint {
+            let at = Self.scribble(step, in: CGRect(x: 60, y: 120, width: 460, height: 400))
+            return point(at.x, at.y)
+        }
+        workspace.edit { $0.change(change: .opacity(part: opacity)) }
+        workspace.edit { $0.press(at: place(0), held: held, clicks: 1) }
+        workspace.edit { $0.movedThrough(places: (1...points).map(place), held: held) }
+        frames("line-\(points)-\(opacity == 1 ? "solid" : "transparent")", 120) { step in
+            self.workspace.edit { $0.movedThrough(places: [place(points + 1 + step)], held: held) }
+        } then: {
+            self.workspace.edit { $0.release(at: place(points + 121), held: held) }
+            self.canvas.undoManager?.undo()
+            self.line(number + 1)
+        }
+    }
+
+    private func paper(_ number: Int = 0) {
+        let sizes = [100, 6_000, 15_000]
+        guard number < sizes.count, let window = controller.window,
+            let sheet = SigningSheet.show(workspace, over: window, onEnd: {}), let paper = sheet.view.window
+        else { return end() }
+        let (points, room) = (sizes[number], CGRect(x: 20, y: 15, width: 440, height: 150))
+        sheet.pad.signing.press(at: EditorPoint(Self.scribble(0, in: room)))
+        for step in 1...points { sheet.pad.signing.moved(at: EditorPoint(Self.scribble(step, in: room))) }
+        sheet.pad.changed()
+        frames("paper-\(points)", 120) { step in
+            sheet.pad.signing.moved(at: EditorPoint(Self.scribble(points + 1 + step, in: room)))
+            sheet.pad.changed()
+            paper.displayIfNeeded()
+        } then: {
+            sheet.close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.paper(number + 1) }
+        }
+    }
+
+    private func end() {
+        print("ready \(getpid())\(Unseen.remark)")
+        fflush(stdout)
+        exit(0)
+    }
+
     private func scroll() {
         frames("scroll", 240) { step in
             self.workspace.edit { $0.scrollBy(x: 0, y: step < 200 ? 60 : -60) }
@@ -162,9 +223,7 @@ final class EditorTime {
         canvas.run(.zoom(zoom: 3))
         wait({ self.isSharp }) {
             print("zoom-sharp-ms \(self.passed())")
-            print("ready \(getpid())\(Unseen.remark)")
-            fflush(stdout)
-            exit(0)
+            self.end()
         }
     }
 

@@ -27,6 +27,8 @@ use crate::stay::Stay;
 #[derive(Default)]
 struct Told {
     frame: Option<ed::Frame>,
+    before: Option<ed::Frame>,
+    number: u64,
     /// Over the small pictures of the pages.
     beside: HashMap<u32, Vec<ed::Mark>>,
 }
@@ -188,13 +190,18 @@ impl Canvas {
     /// All that is to be painted now. The numbers in it are answered by `look` and `picture` until
     /// the next.
     pub fn frame(&self) -> Option<EditorFrame> {
-        let both = self.read(|editor| {
-            let new = editor.frame();
-            (frame::frame(editor, &new), new)
-        });
-        let (told, new) = both.unzip();
-        self.told.with(|before| before.frame = new);
-        told
+        self.told.with(|told| {
+            told.number += 1;
+            told.before = told.frame.take();
+            let both = self.read(|editor| {
+                let new = editor.frame();
+                let before = told.before.as_ref();
+                (frame::frame(editor, &new, before, told.number), new)
+            });
+            let (frame, new) = both.unzip();
+            told.frame = new;
+            frame
+        })
     }
 
     /// The pixels of a piece of the last frame, shared and not copied.
@@ -218,6 +225,15 @@ impl Canvas {
                 })
             };
             on_pages.or_else(beside).map(|look| (&**look).into())
+        })
+    }
+
+    /// What a look of the last frame has more than one of the frame before, when both are of a transparent
+    /// line that is being drawn. Otherwise there is only the whole look.
+    pub fn longer_look(&self, id: u64, before: u64) -> Option<EditorLongerLook> {
+        self.told.with(|told| {
+            let look = told.frame.as_ref()?.look(id)?;
+            frame::longer(look, told.before.as_ref()?.look(before)?)
         })
     }
 
@@ -326,6 +342,12 @@ impl Canvas {
 
     pub fn moved(&self, at: EditorPoint, held: EditorHeld) {
         self.edit(|editor| editor.moved(pointer(at, held, 1)));
+    }
+
+    /// All the places since the last time, in order: see `Editor::moved_through`.
+    pub fn moved_through(&self, places: Vec<EditorPoint>, held: EditorHeld) {
+        let pointers: Vec<_> = places.into_iter().map(|at| pointer(at, held, 1)).collect();
+        self.edit(|editor| editor.moved_through(&pointers));
     }
 
     pub fn release(&self, at: EditorPoint, held: EditorHeld) {

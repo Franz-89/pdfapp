@@ -199,6 +199,24 @@ final class EditorInkTests: EditorTestCase {
         XCTAssertNil(controller.signing)
     }
 
+    /// ⌘Q. The key itself is pressed only where a window is in front.
+    func testQuittingWithTheSheetOpen() throws {
+        let delegate = AppDelegate(app)
+        try open(try contract(), in: delegate.openWindow())
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+        choose(.signature)
+        let sheet = try sheet()
+        try sign(on: sheet.pad)
+        let window = controller.window!
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateLater)
+        settle { window.attachedSheet != nil && !sheet.isOn(window) }
+        try button(text("app.action.cancel"), in: try XCTUnwrap(window.attachedSheet?.contentView)).performClick(nil)
+        settle { sheet.isOn(window) }
+        XCTAssertFalse(sheet.pad.signing.isEmpty())
+        XCTAssertEqual(delegate.windows.count, 1)
+        sheet.close()
+    }
+
     func testADamagedPictureLeavesTheSheet() throws {
         try open(try contract())
         choose(.signature)
