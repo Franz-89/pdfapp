@@ -184,7 +184,7 @@ run the one of every app you touched, and look at the pictures.
 |---|---|---|
 | The shapes alone, without an app | `PDFAPP_PAGE_PICTURES=<folder> cargo test -p pdfapp-page` | in that folder |
 | Mac | `swift test --filter EditorPixelTests`, as [below](#the-mac-app) | with `PDFAPP_EDITOR_PICTURES=<folder>` |
-| Linux | `linux/tools/container.sh ui.sh test_editor_pixels.py`; again with `PDFAPP_RENDERER=gl` before it, which is how a graphics card paints | `linux/shots` |
+| Linux | `linux/tools/container.sh ui.sh part pixels`; again with `PDFAPP_RENDERER=gl` before it, which is how a graphics card paints | `linux/shots` |
 | Windows | in CI, with the other tests of the desktop | the artifacts `windows-app-*` |
 
 Without an app at all: `cargo run -p pdfapp-desk --example editor` plays a session with the real worker and
@@ -260,6 +260,8 @@ look at them.
 - The canvas is in `src/editor.rs` and `src/editor`. Its pages are nodes of GSK, in pixels of the screen, kept
   for as long as they do not change: `painting.rs` says why. A texture never has a filter of its own there:
   without a graphics card GTK would blur it on a screen at 200%.
+- What is on the pages is told to a screen reader by `src/editor/elements.rs`. A page can have thousands of lines, and
+  an element costs GTK up to half a millisecond: only those in sight have one, made a few at a time when the pages rest.
 - The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and drive it
   through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press, read, wait with a
   deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita fails them.

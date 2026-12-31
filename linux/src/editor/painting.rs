@@ -704,6 +704,16 @@ fn paint_over(snapshot: &gtk::Snapshot, over: &Over, ink: &Ink) {
     }
 }
 
+/// Where what is held would go if it were let go.
+pub fn paint_target(snapshot: &gtk::Snapshot, place: Rect, accent: &gdk::RGBA) {
+    let place = rect(place);
+    let mut inside = *accent;
+    inside.set_alpha(0.3);
+    snapshot.append_color(&inside, &place);
+    let outline = gsk::RoundedRect::from_rect(place, 0.0);
+    snapshot.append_border(&outline, &[3.0; 4], &[*accent; 4]);
+}
+
 fn around(quad: Quad) -> gsk::Path {
     path_of([(&Path::polygon(quad.0), Matrix::IDENTITY)])
 }

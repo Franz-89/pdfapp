@@ -173,7 +173,7 @@ impl EditorView {
     }
 
     /// Pixels that another program lets go on the pages, in whatever form it has them.
-    pub(super) fn add_texture(self: &Rc<Self>, picture: &gdk::Texture, at: Point) {
+    pub(super) fn drop_texture(self: &Rc<Self>, picture: &gdk::Texture, at: Point) {
         let Some(asked) = self.ask(Some(at)) else {
             return;
         };
@@ -181,7 +181,10 @@ impl EditorView {
         glib::spawn_future_local(async move {
             let bytes = bytes_of(picture).await;
             this.arrived(&asked, bytes, |view, bytes, at| {
-                view.edit(|editor| editor.add_image_bytes(bytes, at));
+                view.edit(|editor| match at {
+                    Some(at) => editor.drop_image_bytes(bytes, at),
+                    None => editor.add_image_bytes(bytes, None),
+                });
             });
         });
     }
@@ -282,7 +285,7 @@ impl EditorView {
 }
 
 /// In a form that the engine reads. A large one takes a while.
-async fn bytes_of(picture: gdk::Texture) -> Option<Vec<u8>> {
+pub(super) async fn bytes_of(picture: gdk::Texture) -> Option<Vec<u8>> {
     let bytes = gio::spawn_blocking(move || picture.save_to_png_bytes().to_vec());
     bytes.await.ok()
 }

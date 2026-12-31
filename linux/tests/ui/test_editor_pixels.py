@@ -52,7 +52,7 @@ def differences(seen, saved, name):
     ]
 
 
-class Pixels(Case):
+class Comparing(Case):
     # The whole page is in sight at 75%.
     size = (1600, 1300)
 
@@ -65,16 +65,16 @@ class Pixels(Case):
         app.zoom_to(zoom)
         return app
 
-    def compare(self, kind, draw, zooms=ZOOMS, size=A4, finer=1, **looks):
+    def compare(self, kind, draw, zooms=ZOOMS, size=A4, finer=1, edges_to=EDGES, leaves=True, **looks):
         """Draws on a document, saves it, and compares what is seen with the new file. The engine can draw it
-        so many times larger, and then its pixels are averaged: see `FINER`."""
+        so many times larger, and then its pixels are averaged: see `FINER`. With `leaves` something is still
+        selected at the end."""
         file = self.make(kind, "a.pdf", 1)
         app = self.edit(file, zooms[0], **looks)
         draw(app)
-        app.key("Escape")
-        # A passing message is over the pages.
-        covered = app.text("app.editor.covered")
-        wait("no message", lambda: not app.is_shown("label", covered))
+        if leaves:
+            app.key("Escape")
+        wait("no message", lambda: not self.is_told(app))
         wait("nothing selected", lambda: app.chosen() == [])
         seen = {zoom: self.look(app, zoom, size) for zoom in zooms}
         app.click("app.editor.unsaved.save")
@@ -82,6 +82,7 @@ class Pixels(Case):
         wait("the new file", new.exists)
         app.find("button", app.text("app.action.continue"))
         self.assertQuiet(app)
+        app.stop()
         for zoom in zooms:
             picture, place = seen[zoom]
             name = f"{self.id().rsplit('.', 1)[-1]}-{zoom}"
@@ -92,9 +93,15 @@ class Pixels(Case):
             edges, areas = differences(picture, saved, name)
             print(f"{name}%: edges {edges:.1f}, areas {areas:.1f} of 255")
             with self.subTest(zoom=zoom):
-                self.assertLess(edges, EDGES)
+                self.assertLess(edges, edges_to)
                 self.assertLess(areas, AREAS)
         return seen, new
+
+    def is_told(self, app):
+        """A passing message is over the pages."""
+        kinds = ("over-neighbor", "on-top", "off-page", "cut")
+        messages = [app.text("app.editor.covered"), *(app.text(f"app.editor.foreseen.{kind}") for kind in kinds)]
+        return any(message in label.name for label in app.all("label") for message in messages)
 
     def look(self, app, zoom, size):
         """A picture of what is in sight of the page, and which part of the whole page it is: how large that
@@ -119,6 +126,8 @@ class Pixels(Case):
         subprocess.run(["magick", str(whole), *smaller, "-crop", crop, "+repage", str(path)], check=True)
         return path
 
+
+class Pixels(Comparing):
     def test_after_the_first_page(self):
         """The one below is painted too, and what is on it."""
         app = self.edit(self.make("lease", "a.pdf", 2), 75)

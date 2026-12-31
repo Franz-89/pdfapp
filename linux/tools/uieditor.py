@@ -3,6 +3,7 @@
 What is done with the pointer is said in points of the page, as the page is seen, from its top left corner.
 """
 
+import re
 import subprocess
 import time
 
@@ -107,8 +108,30 @@ class Editing:
         self.give_keyboard()
         pointer("mousemove", left + width // 2 + padding, top + height // 2 + below, "click", 1)
 
+    def is_piece(self, name):
+        """By the name of an element, whether it is a line or an image of the document."""
+        line, picture = (self.text(f"app.editor.piece.{kind}") for kind in ("line", "picture"))
+        line = re.escape(line.replace("{0}", "")).replace(r"\ ", " ").rstrip()
+        # Among others that say the same it has a number: "Line 2: Total".
+        return re.match(line.replace(":", r"( \d+)?:"), name) is not None or name.startswith(picture)
+
     def added(self):
         """The elements of what was added, in the order in which they are read."""
+        return [node for node in self.elements() if not self.is_piece(node.name)]
+
+    def pieces(self):
+        """The elements of the lines and images of the document."""
+        return [node for node in self.elements() if self.is_piece(node.name)]
+
+    def piece(self, words):
+        """The element of the line, or of the image, with these words in its name."""
+
+        def probe():
+            return next((n for n in self.pieces() if words in n.name), None)
+
+        return wait(f"the piece {words!r}", probe)
+
+    def elements(self):
         found = []
         for page in self.all("list"):
             # The list of the small pictures has no number in its name.
@@ -121,7 +144,7 @@ class Editing:
         return [node.name for node in self.added()]
 
     def chosen(self):
-        return [n.name for n in self.added() if has_state(n, pyatspi.STATE_SELECTED)]
+        return [n.name for n in self.elements() if has_state(n, pyatspi.STATE_SELECTED)]
 
     def bounds(self, node):
         """The box of an element on the screen: left, top, width, height."""

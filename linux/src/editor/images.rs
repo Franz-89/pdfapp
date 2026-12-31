@@ -1,4 +1,4 @@
-//! Images for the pages: chosen, dropped on them, or pasted.
+//! Images for the pages: chosen, or dropped on them.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,6 +16,15 @@ pub const READ: [&str; 2] = ["image/png", "image/jpeg"];
 /// Whether a file is an image, by its name.
 pub fn is_image(path: &std::path::Path) -> bool {
     ToolId::ImagesToPdf.spec().accepts.path(path)
+}
+
+fn is_one_image(held: &glib::Value) -> bool {
+    match held.get::<gdk::FileList>() {
+        Ok(files) => {
+            matches!(&files.files()[..], [only] if only.path().is_some_and(|path| is_image(&path)))
+        }
+        Err(_) => held.get::<gdk::Texture>().is_ok(),
+    }
 }
 
 impl EditorView {
@@ -57,6 +66,22 @@ impl EditorView {
     pub(super) fn take_drops(self: &Rc<Self>) {
         let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         target.set_types(&[gdk::FileList::static_type(), gdk::Texture::static_type()]);
+        // What is held is asked for at once, to know whether it is one image.
+        target.set_preload(true);
+        let this = Rc::downgrade(self);
+        target.connect_motion(move |target, x, y| {
+            if let Some(view) = this.upgrade() {
+                let is_one = target.value().is_some_and(|value| is_one_image(&value));
+                view.mark_the_target(is_one.then(|| view.canvas.to_editor(x, y)));
+            }
+            gdk::DragAction::COPY
+        });
+        let this = Rc::downgrade(self);
+        target.connect_leave(move |_| {
+            if let Some(view) = this.upgrade() {
+                view.mark_the_target(None);
+            }
+        });
         let this = Rc::downgrade(self);
         target.connect_drop(move |_, value, x, y| {
             let Some(view) = this.upgrade() else {
@@ -64,9 +89,10 @@ impl EditorView {
             };
             // The frame around the pages is of the desk, which does not hear of what was let go here.
             view.on_drop.borrow().iter().for_each(|run| run());
+            view.mark_the_target(None);
             let at = view.canvas.to_editor(x, y);
             if let Ok(picture) = value.get::<gdk::Texture>() {
-                view.add_texture(&picture, at);
+                view.drop_texture(&picture, at);
                 return true;
             }
             let Ok(files) = value.get::<gdk::FileList>() else {
@@ -77,12 +103,28 @@ impl EditorView {
                 .iter()
                 .filter_map(|file| file.path())
                 .collect();
-            let (images, others) = paths.into_iter().partition(|path| is_image(path));
-            view.add_files(images, Some(at));
+            let (images, others): (Vec<_>, Vec<_>) =
+                paths.into_iter().partition(|path| is_image(path));
+            if !images.is_empty() {
+                view.edit(|editor| editor.drop_images(images, at));
+            }
             view.session.add(others, None);
             true
         });
         self.canvas.add_controller(target);
+    }
+
+    /// The image of the document that what is held would replace, if it were let go here.
+    fn mark_the_target(&self, at: Option<Point>) {
+        let place = at.and_then(|at| {
+            self.session.read(|desk| {
+                let editor = desk.editor()?;
+                let target = editor.drop_target(at)?;
+                let mut objects = editor.objects().into_iter();
+                Some(objects.find(|one| one.id == target)?.place)
+            })
+        });
+        self.canvas.mark(place);
     }
 
     pub(super) fn add_files(&self, images: Vec<PathBuf>, at: Option<Point>) {
