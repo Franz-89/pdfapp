@@ -129,6 +129,7 @@ final class RealInputTests: EditorTestCase {
                 }
             }
         }
+        defer { answering.invalidate() }
         for mode in [RunLoop.Mode.common, .modalPanel] { RunLoop.main.add(answering, forMode: mode) }
         let key = try XCTUnwrap(
             NSEvent.keyEvent(

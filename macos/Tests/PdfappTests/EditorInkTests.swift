@@ -255,7 +255,13 @@ final class EditorInkTests: EditorTestCase {
         let sheet = try sheet()
         try sign(on: sheet.pad)
         let window = controller.window!
+        // The system asks only then.
+        XCTAssertEqual(window.attachedSheet?.preventsApplicationTerminationWhenModal, false)
+        // As when the picture is being chosen.
+        let picker = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .titled, backing: .buffered, defer: true)
+        window.attachedSheet?.beginSheet(picker)
         XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateLater)
+        XCTAssertNil(picker.sheetParent)
         settle { window.attachedSheet != nil && !sheet.isOn(window) }
         try button(text("app.action.cancel"), in: try XCTUnwrap(window.attachedSheet?.contentView)).performClick(nil)
         settle { sheet.isOn(window) }

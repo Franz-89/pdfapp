@@ -90,6 +90,8 @@ class DeskTestCase: XCTestCase {
 
     /// Does all that waits in the background.
     func settle() {
+        // A test that has failed can leave something behind that comes here later.
+        guard let app else { return }
         repeat { opened.forEach { $0.workspace?.takeIn() } } while app.work(milliseconds: 30)
         opened.forEach { $0.workspace?.takeIn() }
     }

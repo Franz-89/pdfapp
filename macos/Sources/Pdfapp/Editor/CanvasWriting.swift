@@ -36,6 +36,7 @@ extension CanvasView: @preconcurrency NSTextInputClient {
 
     func insertText(_ string: Any, replacementRange: NSRange) {
         guard let text = Self.plain(string) else { return }
+        isTaking = false
         write { $0.replaceText(new: text, range: EditorSpan(replacementRange)) }
     }
 
@@ -135,6 +136,8 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         guard canvas.isWriting() else { return super.doCommand(by: selector) }
         let name = NSStringFromSelector(selector)
         let extending = "AndModifySelection:"
+        let goesOn = isTaking
+        isTaking = false
         if let motion = Self.motions[name] {
             write(.caret) { $0.go(motion: motion, extend: false) }
         } else if name.hasSuffix(extending), let motion = Self.motions[name.dropLast(extending.count) + ":"] {
@@ -142,7 +145,7 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         } else if let motion = Self.deletions[name] {
             let before = canvas.typing()?.text as NSString?
             write { $0.deleteTo(motion: motion) }
-            if name.hasPrefix("deleteTo") { keep(from: before) }
+            if name.hasPrefix("deleteTo") { keep(from: before, goesOn: goesOn, isBefore: name.contains("Beginning")) }
         } else if name == "yank:" {
             if let taken = Self.taken { write { $0.replaceText(new: taken, range: nil) } }
         } else if name == "transpose:" {
@@ -159,14 +162,19 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         // The others do nothing and make no noise.
     }
 
-    /// What ⌃K took away last, in any window: ⌃Y puts it back somewhere else. It is not the clipboard.
+    /// What ⌃K took away last, in any window: ⌃Y puts it back somewhere else. It is not the clipboard. Pressed several
+    /// times with nothing else in between, it is all of it.
     private static var taken: String?
 
-    private func keep(from before: NSString?) {
+    private func keep(from before: NSString?, goesOn: Bool, isBefore: Bool) {
+        isTaking = true
         guard let before, let now = canvas.typing() else { return }
         let gone = before.length - now.text.utf16.count
         let start = Int(now.selection.start)
-        if gone > 0, start + gone <= before.length { Self.taken = before.substring(with: NSRange(location: start, length: gone)) }
+        guard gone > 0, start + gone <= before.length else { return }
+        let piece = before.substring(with: NSRange(location: start, length: gone))
+        let old = goesOn ? Self.taken ?? "" : ""
+        Self.taken = isBefore ? piece + old : old + piece
     }
 
     /// The letters on the two sides of the caret change places, and the caret goes after them. At the end of a line, the

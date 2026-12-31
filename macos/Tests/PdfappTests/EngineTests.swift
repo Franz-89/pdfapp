@@ -324,12 +324,15 @@ final class ManyFilesTests: DeskTestCase {
         }
         /// The longest work in one turn, when the window does not answer.
         var longest = 0.0
+        /// By the clock: it can also wait without working.
+        var slowest = 0.0
         func turn(until isDone: () -> Bool) {
             let limit = Date().addingTimeInterval(60)
             while !isDone(), Date() < limit {
-                let start = Self.worked()
+                let (start, clock) = (Self.worked(), Date())
                 RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
                 longest = max(longest, Self.worked() - start)
+                slowest = max(slowest, Date().timeIntervalSince(clock))
             }
             XCTAssertTrue(isDone())
         }
@@ -347,5 +350,7 @@ final class ManyFilesTests: DeskTestCase {
         print("3000 files: \(seconds) s, longest turn \(longest * 1000) ms of work, \(longest / unit) times the yardstick")
         // Here it is less than two.
         XCTAssertLessThan(longest / unit, 12)
+        // Far more than on a busy computer.
+        XCTAssertLessThan(slowest, 10)
     }
 }

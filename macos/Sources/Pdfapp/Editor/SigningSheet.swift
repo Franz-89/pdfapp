@@ -36,6 +36,8 @@ final class SigningSheet: NSViewController {
         sheet.title = words.title
         sheet.isReleasedWhenClosed = false
         sheet.initialFirstResponder = controller.pad
+        // Otherwise the system refuses ⌘Q with a beep. What would be lost is asked about.
+        sheet.preventsApplicationTerminationWhenModal = false
         controller.sheet = sheet
         window.beginSheet(sheet)
         return controller
@@ -45,6 +47,8 @@ final class SigningSheet: NSViewController {
     func step(aside: Bool, over window: NSWindow) {
         guard let sheet else { return }
         if aside {
+            // The picture was being chosen.
+            if let picker = sheet.attachedSheet { sheet.endSheet(picker, returnCode: .cancel) }
             window.endSheet(sheet)
         } else if sheet.sheetParent == nil {
             // After another one, if there is one: the system keeps the order.

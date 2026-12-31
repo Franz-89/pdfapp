@@ -229,6 +229,8 @@ final class CanvasView: NSView {
 
     /// What is being done to the text being written, until it has been shown.
     var writtenNow: Written?
+    /// The last thing done was ⌃K.
+    var isTaking = false
     private var dragging: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
     private var last: EditorPoint?
@@ -238,6 +240,7 @@ final class CanvasView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        isTaking = false
         // A click in the letters being composed is of the input method.
         if isInMarkedText(place(event)), inputContext?.handleEvent(event) == true { return }
         let at = place(event)

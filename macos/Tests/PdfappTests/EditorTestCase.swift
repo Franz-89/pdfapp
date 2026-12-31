@@ -18,6 +18,9 @@ class EditorTestCase: DeskTestCase {
     }
 
     override func tearDown() async throws {
+        // Also those that a test that has failed left open.
+        controller?.signing?.close()
+        if let window = controller?.window, let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
         controller?.window?.orderOut(nil)
         controller = nil
         // A key must not stay as the event going on: other tests, and AppKit, would believe that one is pressed.

@@ -398,6 +398,21 @@ final class EditorWritingTests: EditorTestCase {
         does("deleteWordBackward:")
         does("yank:")
         XCTAssertEqual(written, "one\nthree  two", "one word is not kept")
+
+        // Twice one after the other, and then after something else.
+        canvas.selectAll(nil)
+        canvas.insertText("one\ntwo\nthree", replacementRange: nowhere)
+        does("moveToBeginningOfDocument:")
+        for _ in 0..<2 { does("deleteToEndOfParagraph:") }
+        XCTAssertEqual(written, "\nthree")
+        does("yank:")
+        XCTAssertEqual(written, "one\ntwo\nthree", "all the pieces")
+        does("moveToBeginningOfDocument:")
+        does("deleteToEndOfParagraph:")
+        does("moveToEndOfDocument:")
+        does("deleteToBeginningOfParagraph:")
+        does("yank:")
+        XCTAssertEqual(written, "\ntwo\nthree", "only the last")
     }
 
     func testNothingIsCutWithoutTheClipboard() throws {

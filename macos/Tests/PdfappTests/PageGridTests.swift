@@ -682,7 +682,7 @@ final class PageGridTests: DeskTestCase {
         let scroll = try XCTUnwrap(grid.enclosingScrollView)
         var wanted: Set<PreviewRequest> = []
         var slowest = 0.0
-        let start = Self.worked()
+        let (start, clock) = (Self.worked(), Date())
         for step in 0..<200 {
             let before = Self.worked()
             grid.scroll(NSPoint(x: 0, y: CGFloat(step) * 1200))
@@ -695,11 +695,14 @@ final class PageGridTests: DeskTestCase {
         let before = Self.worked()
         move([4000, 4001], to: 10)
         controller.window?.layoutIfNeeded()
+        let seconds = Date().timeIntervalSince(clock)
         let (change, unit) = (Self.worked() - before, try Self.yardstick())
         print("scrolling 5000 pages: \(each * 1000) ms, slowest \(slowest * 1000) ms; moving two: \(change * 1000) ms; yardstick \(unit * 1000) ms")
         // Here they are a twentieth and a half.
         XCTAssertLessThan(each / unit, 0.6)
         XCTAssertLessThan(change / unit, 5)
+        // By the clock too, because it can also wait without working: far more than on a busy computer.
+        XCTAssertLessThan(seconds, 30)
         XCTAssertGreaterThan(wanted.count, 1000)
         // Nothing is kept of what went by: only what is in sight at the end is drawn.
         var drawn: Set<Workspace.PageOfFile> = []
