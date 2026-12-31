@@ -19,7 +19,7 @@ const VARIABLE: &str = "PDFAPP_MEASURE_EDITOR";
 const FRAMES: usize = 240;
 const LETTERS: usize = 60;
 /// How many frames a line is drawn by hand for.
-const STROKE: usize = 600;
+const STROKE: usize = 200;
 /// How many things are on the page while one of them is dragged.
 const THINGS: usize = 20;
 /// Longer than anything here takes.
@@ -117,40 +117,42 @@ async fn measure(view: &Rc<EditorView>) {
     tell("scrolling", &painted);
 
     view.edit(|editor| editor.go_to(PageKey(0)));
-    for opacity in [1.0, 0.5] {
+    for (points, opacity) in [(6_000, 1.0), (6_000, 0.5), (20_000, 1.0), (20_000, 0.5)] {
         glib::timeout_future(Duration::from_secs(1)).await;
         view.edit(|editor| editor.choose_tool(Tool::Ink));
         view.edit(|editor| editor.change(Change::Opacity(opacity)));
-        // As somebody who writes a page without lifting the pen, with what a pen says between two frames.
+        // As somebody who covers a page without lifting the pen.
         let place = |step: usize| {
             let turn = step as f64 / 12.0;
-            let (line, along) = (step / 1_200, (step % 1_200) as f64 / 1_200.0);
-            at(
-                60.0 + along * 450.0 + turn.sin() * 8.0,
-                90.0 + line as f64 * 40.0 + turn.cos() * 12.0,
-            )
+            let (line, along) = (step / 1_000, (step % 1_000) as f64 / 1_000.0);
+            let (x, y) = (60.0 + along * 450.0, 90.0 + line as f64 * 22.0);
+            pointer(at(x + turn.sin() * 8.0, y + turn.cos() * 9.0))
         };
-        let from = pointer(place(0));
+        let from = place(0);
         view.edit(|editor| editor.press(from));
+        let drawn: Vec<Pointer> = (1..points).map(place).collect();
+        view.edit(|editor| editor.moved_through(&drawn));
+        glib::timeout_future(Duration::from_secs(1)).await;
         painted.borrow_mut().clear();
-        let worked = work();
-        for frame in 0..STROKE {
-            let moved: Vec<Pointer> = (1..=8)
-                .map(|step| pointer(place(frame * 8 + step)))
-                .collect();
-            view.edit(|editor| editor.moved_through(&moved));
+        let mut times = Vec::new();
+        for step in points..points + STROKE {
+            let to = place(step);
+            let start = work();
+            view.edit(|editor| editor.moved(to));
             next(&painted).await;
+            times.push(work() - start);
         }
-        let worked = (work() - worked) / STROKE as f64;
-        tell(
-            &format!(
-                "drawing by hand at {:.0}%, of work {worked:.1} ms",
-                opacity * 100.0
-            ),
-            &painted,
+        times.sort_by(f64::total_cmp);
+        let what = format!(
+            "drawing by hand after {points} points at {:.0}%, of work {:.1} ms, longest {:.1} ms",
+            opacity * 100.0,
+            times[STROKE / 2],
+            times[STROKE - 1]
         );
-        let to = pointer(place(STROKE * 8));
+        tell(&what, &painted);
+        let to = place(points + STROKE);
         view.edit(|editor| editor.release(to));
+        view.run(Command::Undo);
     }
 
     for letters in [1_000, 100_000] {
