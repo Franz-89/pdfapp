@@ -16,6 +16,7 @@ use qpdf::{
 };
 
 use crate::damage::{self, Harm};
+use crate::page_tree::{Budget, INHERITED, Id, Inherited};
 use crate::run::{Produced, RunCx, Tool};
 use crate::{document, images, open, save};
 
@@ -83,12 +84,6 @@ impl Tool for Repair {
             }
             cx.notice(Notice::PagesRecovered(recovered));
         }
-        // qpdf writes the number of objects only when the original had it, and a result
-        // without it is reported as damaged.
-        if let Some(trailer) = pdf.get_trailer() {
-            trailer.set("/Size", pdf.new_integer(1));
-        }
-
         let temp = cx.temp_out("pdf");
         save::save(&pdf, &temp)?;
         Ok(vec![Produced {
@@ -262,9 +257,7 @@ fn salvage(cx: &RunCx, bytes: Vec<u8>) -> Result<(QPdf, u32), PdfError> {
     if found.is_empty() {
         return Err(nothing());
     }
-    for page in &found {
-        keep_inherited(page);
-    }
+    keep_inherited(&found);
     boxes::restore(&pdf, &found);
     let mut count = 0;
     for page in found {
@@ -419,12 +412,28 @@ pub(crate) struct Scan {
 
 impl Scan {
     /// Numbers that no object of the file has, for the new page tree and its page.
-    pub(crate) fn tree(&self) -> u32 {
+    fn tree(&self) -> u32 {
         self.last_object + 2
     }
 
-    pub(crate) fn stub(&self) -> u32 {
+    fn stub(&self) -> u32 {
         self.last_object + 3
+    }
+
+    /// Two numbers in a row that no object has and that qpdf takes: it does not believe those that
+    /// are too high for the size of the file. `None` when the file has such a number and packed
+    /// objects, whose numbers are not known.
+    pub(crate) fn free(&self, bytes: &[u8]) -> Option<(u32, u32)> {
+        let most = u32::try_from(bytes.len() / 3).unwrap_or(u32::MAX);
+        if self.stub() <= most {
+            return Some((self.tree(), self.stub()));
+        }
+        if find(bytes, b"/ObjStm").is_some() {
+            return None;
+        }
+        let believed = self.objects.iter().map(|&(number, _)| number);
+        let last = believed.filter(|&number| number <= most).max()?;
+        (last + 2 <= most).then_some((last + 1, last + 2))
     }
 
     pub(crate) fn of(bytes: &[u8]) -> Scan {
@@ -535,10 +544,10 @@ fn find_pages(pdf: &QPdf, scan: &Scan, ignored: &[u32]) -> Vec<QPdfObject> {
             .and_then(document::dict)
             .is_some_and(|parent| kind(&parent).as_deref() == Some("/Pages"))
     };
-    let mut walk = Walk::new(&pages, MOST_REPEATED);
+    let mut walk = Walk::new(&pages, true);
     walk.trees(&trees, has_parent);
-    if walk.repeated > MOST_REPEATED {
-        walk = Walk::new(&pages, 0);
+    if walk.budget.is_over() {
+        walk = Walk::new(&pages, false);
         walk.trees(&trees, has_parent);
     }
     let Walk {
@@ -555,23 +564,15 @@ fn find_pages(pdf: &QPdf, scan: &Scan, ignored: &[u32]) -> Vec<QPdfObject> {
     ordered
 }
 
-/// With more repeated pages and nodes, each one is taken once: nodes that list each other twice have
-/// no end.
-const MOST_REPEATED: u32 = 100_000;
-
-/// Reads the pages under the nodes of what is left of the tree.
+/// Reads the pages under the nodes of what is left of the tree. A page, or a node, is there every
+/// time it is listed. If that is too much, for nodes that list each other twice, once.
 struct Walk<'a> {
     pages: &'a BTreeMap<Id, QPdfObject>,
-    /// How many times a page or a node may be there again.
-    most: u32,
-    repeated: u32,
+    repeats: bool,
+    budget: Budget,
     seen: BTreeSet<Id>,
-    /// The nodes above, for a tree that contains itself.
-    above: Vec<Id>,
     ordered: Vec<QPdfObject>,
 }
-
-type Id = (u32, u32);
 
 fn id(object: &QPdfObject) -> Id {
     (object.get_id(), object.get_generation())
@@ -585,13 +586,12 @@ fn kids(node: &QPdfObject) -> Vec<QPdfObject> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(pages: &'a BTreeMap<Id, QPdfObject>, most: u32) -> Self {
+    fn new(pages: &'a BTreeMap<Id, QPdfObject>, repeats: bool) -> Self {
         Walk {
             pages,
-            most,
-            repeated: 0,
+            repeats,
+            budget: Budget::default(),
             seen: BTreeSet::new(),
-            above: Vec::new(),
             ordered: Vec::new(),
         }
     }
@@ -601,47 +601,82 @@ impl<'a> Walk<'a> {
         let listed: BTreeSet<Id> = trees.iter().flat_map(kids).map(|kid| id(&kid)).collect();
         let orphans = || trees.iter().filter(|tree| !has_parent(tree));
         for tree in orphans().filter(|tree| !listed.contains(&id(tree))) {
-            self.node(tree);
+            self.tree(tree);
         }
         for tree in orphans() {
             if !self.seen.contains(&id(tree)) {
-                self.node(tree);
+                self.tree(tree);
             }
         }
     }
 
-    fn node(&mut self, node: &QPdfObject) {
-        const DEEPEST: usize = 100;
-        let own = id(node);
-        if self.above.contains(&own) || self.above.len() == DEEPEST {
-            return;
-        }
-        if !self.seen.insert(own) {
-            self.repeated = self.repeated.saturating_add(1);
-            if self.repeated > self.most {
-                return;
+    /// Without calling itself: a tree can be deeper than the stack.
+    fn tree(&mut self, root: &QPdfObject) {
+        // The nodes from the root to the one being read, with the kids left.
+        let mut above: Vec<(Id, std::vec::IntoIter<QPdfObject>)> = Vec::new();
+        // The same: a node that is there again contains itself.
+        let mut open = BTreeSet::new();
+        let mut next = Some(root.clone());
+        while let Some(node) = next {
+            let own = id(&node);
+            // What is written directly in a list is there only once.
+            let is_direct = own.0 == 0;
+            let is_new = is_direct || (!open.contains(&own) && self.seen.insert(own));
+            let is_read =
+                is_new || (self.repeats && !open.contains(&own) && self.budget.copy(&node));
+            if is_read && !self.add_page(&node) {
+                open.insert(own);
+                above.push((own, kids(&node).into_iter()));
+            }
+            next = loop {
+                let Some((own, kids)) = above.last_mut() else {
+                    break None;
+                };
+                if let Some(kid) = kids.next() {
+                    break Some(kid);
+                }
+                open.remove(own);
+                above.pop();
+            };
+            if self.budget.is_over() {
+                break;
             }
         }
-        if let Some(page) = self.pages.get(&own) {
-            self.ordered.push(page.clone());
-            return;
+    }
+
+    /// False for what is not a page.
+    fn add_page(&mut self, node: &QPdfObject) -> bool {
+        if self.pages.contains_key(&id(node)) {
+            self.ordered.push(node.clone());
+            return true;
         }
-        self.above.push(own);
-        for kid in kids(node) {
-            self.node(&kid);
-        }
-        self.above.pop();
+        // The tree says that it is a page and it looks like one, whatever it says itself.
+        let looks = |node: &QPdfDictionary| {
+            let some = ["/Contents", "/MediaBox", "/Resources"];
+            !node.has("/Kids") && some.iter().any(|key| node.has(key))
+        };
+        let Some(page) = document::dict(node.clone()).filter(looks) else {
+            return false;
+        };
+        page.set("/Type", page.owner().new_name("/Page"));
+        self.ordered.push(if node.is_indirect() {
+            node.clone()
+        } else {
+            node.clone().into_indirect()
+        });
+        true
     }
 }
 
-/// Copies into the page what it took from its parents, before it gets new ones.
-fn keep_inherited(page: &QPdfObject) {
-    let page: QPdfDictionary = page.clone().into();
-    for key in ["/Resources", "/MediaBox", "/CropBox", "/Rotate"] {
-        if page.get(key).is_none()
-            && let Some(value) = document::inherited(&page, key)
-        {
-            page.set(key, value);
+/// Copies into the pages what they took from their parents, before they get new ones.
+fn keep_inherited(pages: &[QPdfObject]) {
+    let mut inherited = Inherited::default();
+    for page in pages {
+        let page = QPdfDictionary::from(page.clone());
+        for (key, value) in INHERITED.into_iter().zip(inherited.of(&page)) {
+            if let Some(value) = value.filter(|_| page.get(key).is_none()) {
+                page.set(key, value);
+            }
         }
     }
 }

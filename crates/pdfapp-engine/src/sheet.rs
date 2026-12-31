@@ -12,7 +12,6 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_uchar, c_ulong, c_void};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::RangeInclusive;
 use std::ptr;
@@ -24,7 +23,8 @@ use pdfapp_core::{
 use pdfium_render::prelude::*;
 
 use crate::cells::{CELL, Cell, CellKey, Cells};
-use crate::render::{Listed, library, to_memory};
+use crate::pdf_file::PdfFile;
+use crate::render::{Listed, Reading, library, to_memory};
 use crate::{images, open, text};
 
 // Values of PDFium's headers.
@@ -39,6 +39,7 @@ const GRAY: u32 = 0xff80_8080;
 /// A colour with three different shades, which shows a mode that mixes the channels. PDFium
 /// fills the pictures, which are RGBA, as if they were BGRA: this is (40, 150, 220).
 const MIXED: u32 = 0xffdc_9628;
+const FORMAT_ERROR: c_ulong = 3;
 const PASSWORD_ERROR: c_ulong = 4;
 const SECURITY_ERROR: c_ulong = 5;
 
@@ -385,7 +386,7 @@ impl Sheets {
     fn load(input: &InputFile, stamp: Option<Stamp>, serial: u64) -> Result<Self, PdfError> {
         let library = library()?;
         let listed = Listed::read(input);
-        let (document, source) = open_document(library, input, listed.copy)?;
+        let (document, source) = open_document(library, input, listed.reading)?;
         // SAFETY: all fields are numbers, pointers and optional functions, for which zero is
         // "none". Nothing is interactive here.
         let mut form_info: Box<FPDF_FORMFILLINFO> = Box::new(unsafe { std::mem::zeroed() });
@@ -830,12 +831,35 @@ pub(crate) fn refused(detail: impl Into<String>) -> PdfError {
     PdfError::new(ErrorCode::RenderFailed, detail)
 }
 
-/// Opens a document as for whole pages: from the file, or from a copy in memory: the one of
-/// [`Listed`], and for an image and for protections that PDFium refuses.
+/// Opens a document as for whole pages: as [`Listed`] says, and from a copy in memory also for an
+/// image and for protections that PDFium refuses.
 fn open_document(
     library: &'static Pdfium,
     input: &InputFile,
-    copy: Option<Vec<u8>>,
+    reading: Reading,
+) -> Result<(FPDF_DOCUMENT, Source), PdfError> {
+    let Reading::Counting { pages, .. } = reading else {
+        return open_once(library, input, reading);
+    };
+    if let Ok((document, source)) = open_once(library, input, reading) {
+        let bindings = library.bindings();
+        // SAFETY: the document is open, and nobody has it after it is closed.
+        unsafe {
+            if bindings.FPDF_GetPageCount(document) as u32 == pages {
+                return Ok((document, source));
+            }
+            bindings.FPDF_CloseDocument(document);
+        }
+    }
+    // The number may be in a compressed tree, where it cannot be hidden.
+    let copy = Listed::in_order(input).map_or(Reading::AsItIs, |listed| listed.reading);
+    open_once(library, input, copy)
+}
+
+fn open_once(
+    library: &'static Pdfium,
+    input: &InputFile,
+    reading: Reading,
 ) -> Result<(FPDF_DOCUMENT, Source), PdfError> {
     // PDFium keeps the reason of a failure in a global variable.
     static LOADING: Mutex<()> = Mutex::new(());
@@ -847,16 +871,26 @@ fn open_document(
         let document = unsafe { bindings.FPDF_LoadMemDocument64(&bytes, password) };
         (!document.is_null()).then(|| (document, Box::new(bytes) as Source))
     };
-    if let Some(opened) = copy.and_then(|copy| from_memory(copy, None)) {
-        return Ok(opened);
-    }
     if images::is_image(input) {
         let bytes =
             to_memory(&images::as_document(input)?).map_err(|error| open::qpdf_error(&error))?;
         return from_memory(bytes, None).ok_or_else(|| refused("PDFium does not load the image"));
     }
 
-    let mut file = Box::new(open::file(input)?);
+    let hides_count = matches!(
+        reading,
+        Reading::Counting {
+            hides_count: true,
+            ..
+        }
+    );
+    if let Reading::Copy(copy) = reading
+        && let Some(opened) = from_memory(copy, None)
+    {
+        return Ok(opened);
+    }
+
+    let mut file = Box::new(PdfFile::new(open::file(input)?, hides_count));
     let length = file
         .seek(SeekFrom::End(0))
         .map_err(|error| PdfError::reading(&error))?;
@@ -864,7 +898,7 @@ fn open_document(
     let mut access = Box::new(FPDF_FILEACCESS {
         m_FileLen: length,
         m_GetBlock: Some(read_block),
-        m_Param: ptr::from_mut::<File>(&mut file).cast(),
+        m_Param: ptr::from_mut::<PdfFile>(&mut file).cast(),
     });
     let attempt = |password: Option<&str>| {
         // SAFETY: the reader and the file it reads go with the document and do not move.
@@ -881,7 +915,7 @@ fn open_document(
         Ok(document) => return Ok((document, Box::new((access, file)))),
         Err(reason) => reason,
     };
-    if reason == PASSWORD_ERROR
+    if matches!(reason, PASSWORD_ERROR | FORMAT_ERROR)
         && let Ok(pdf) = open::pdf(input)
         && let Ok(bytes) = to_memory(&pdf)
         && let Some(opened) = from_memory(bytes, None)
@@ -908,7 +942,7 @@ unsafe extern "C" fn read_block(
     // SAFETY: `file` is the one given with this function, and `buffer` has room for `size`.
     let (file, buffer) = unsafe {
         (
-            &mut *file.cast::<File>(),
+            &mut *file.cast::<PdfFile>(),
             std::slice::from_raw_parts_mut(buffer, size as usize),
         )
     };

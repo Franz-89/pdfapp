@@ -5,11 +5,12 @@ mod common;
 
 use std::collections::HashMap;
 
+use common::read::{dict, entry};
 use common::{Bench, draw};
-use pdfapp_core::{ErrorCode, InputFile, Notice, Options, PageRef, Secret, ToolId};
+use pdfapp_core::{Area, ErrorCode, InputFile, Layer, Notice, Options, PageRef, Secret, ToolId};
 use pdfapp_engine::{Renderer, inspect};
 use pdfapp_page::*;
-use pdfapp_testkit::{Permissions, RawPdf, check, encrypt, labels, rotations};
+use pdfapp_testkit::{Permissions, RawPdf, check, encrypt, labels, open, rotations};
 use qpdf::{ObjectStreamMode, QPdf};
 
 /// What a node of the tree lists.
@@ -205,15 +206,21 @@ fn documents() -> Vec<(String, Vec<u8>, Vec<String>)> {
     all
 }
 
-/// The numbers on the pages, as PDFium shows them.
+/// The numbers on the pages, as PDFium shows them, in the small pictures and in the editor.
 fn shown(file: &InputFile) -> Vec<String> {
+    let count = Renderer::new().page_count(file).unwrap();
+    let small = named(file, count, draw);
+    assert_eq!(named(file, count, draw_in_editor), small, "in the editor");
+    small
+}
+
+fn named(file: &InputFile, count: u32, draw: fn(&InputFile, u32) -> Vec<u8>) -> Vec<String> {
     let reference = tempfile::tempdir().unwrap();
     let path = reference.path().join("reference.pdf");
     let kids: Vec<Kid> = (1..=5).map(Page).collect();
     std::fs::write(&path, Tree::new().build(&kids, Count::Right)).unwrap();
     let reference = InputFile::new(path);
     let known: Vec<Vec<u8>> = (0..5).map(|page| draw(&reference, page)).collect();
-    let count = Renderer::new().page_count(file).unwrap();
     (0..count)
         .map(|page| {
             let drawn = draw(file, page);
@@ -221,6 +228,19 @@ fn shown(file: &InputFile) -> Vec<String> {
             found.map_or("?".into(), |index| (index + 1).to_string())
         })
         .collect()
+}
+
+fn draw_in_editor(file: &InputFile, page: u32) -> Vec<u8> {
+    let area = Area {
+        page,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 200,
+        layer: Layer::Page,
+    };
+    Renderer::new().render_area(file, area).unwrap().rgba
 }
 
 fn text(page: u32) -> Options {
@@ -248,7 +268,6 @@ fn the_apps_show_every_page() {
 fn every_tool_keeps_every_page_in_order() {
     let bench = Bench::new();
     let every = |options: Options| options.with("mode", "every").with("every", 2);
-    let secret = || Options::new().with("new-password", Secret::new("pw"));
     for (name, pdf, pages) in documents() {
         let input = bench.file("a.pdf", pdf);
         let reversed: Vec<PageRef> = (0..pages.len() as u32)
@@ -534,19 +553,390 @@ fn a_tree_without_end_is_refused() {
                 "<< /Type /Pages /Kids [{next} 0 R {next} 0 R] /Count 2 >>"
             ));
         }
+        // Something to see: Repair does not count a blank page.
+        raw.add_stream("", b"0 0 90 90 re f");
         let catalog = raw.add("<< /Type /Catalog /Pages 91 0 R >>");
         raw.finish(catalog)
     };
-    let pages = endless("<< /Type /Page /MediaBox [0 0 200 200] >>");
+    let pages = endless("<< /Type /Page /MediaBox [0 0 200 200] /Contents 92 0 R >>");
     let nodes = endless("<< /Type /Pages /Kids [] /Count 0 >>");
+    let mut repaired = 0;
     for pdf in [circle, pages.clone(), without_table(pages), nodes] {
         let input = bench.file("a.pdf", pdf);
         let run = |tool| bench.run(tool, std::slice::from_ref(&input), Options::new());
         assert_eq!(inspect(&input).unwrap_err().code, ErrorCode::DamagedPdf);
         assert_eq!(run(ToolId::Rotate).unwrap_err().code, ErrorCode::DamagedPdf);
         match run(ToolId::Repair) {
-            Ok(ran) => assert!(ran.notices.contains(&Notice::OriginalDamaged)),
+            Ok(ran) => {
+                assert!(ran.notices.contains(&Notice::OriginalDamaged));
+                // Each page once, or as the circle lists it.
+                assert!(labels(ran.only(), None).len() <= 2);
+                repaired += 1;
+            }
             Err(error) => assert_eq!(error.code, ErrorCode::NothingToRecover),
         }
     }
+    assert_eq!(repaired, 2);
+}
+
+/// Pages 1 and 2, then nodes one inside the other, with page 3 in the last one. Only the root says
+/// how large the pages are, how they are turned and what their font is.
+fn deep(nodes: usize) -> Vec<u8> {
+    let mut raw = RawPdf::new();
+    let font = raw.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let root = raw.reserve();
+    let page = |raw: &mut RawPdf, number: u32, parent: usize| {
+        let text = format!("BT /F1 90 Tf 40 60 Td ({number}) Tj ET");
+        let content = raw.add_stream("", text.as_bytes());
+        raw.add(format!(
+            "<< /Type /Page /Parent {parent} 0 R /Contents {content} 0 R >>"
+        ))
+    };
+    let (one, two) = (page(&mut raw, 1, root), page(&mut raw, 2, root));
+    let first = raw.reserve();
+    let (mut node, mut parent) = (first, root);
+    for depth in 1..=nodes {
+        let kid = if depth == nodes {
+            page(&mut raw, 3, node)
+        } else {
+            raw.reserve()
+        };
+        raw.set(
+            node,
+            format!("<< /Type /Pages /Parent {parent} 0 R /Kids [{kid} 0 R] /Count 1 >>"),
+        );
+        (node, parent) = (kid, node);
+    }
+    raw.set(
+        root,
+        format!(
+            "<< /Type /Pages /Kids [{one} 0 R {two} 0 R {first} 0 R] /Count 3 /Rotate 90 \
+             /MediaBox [0 0 200 200] /Resources << /Font << /F1 {font} 0 R >> >> >>"
+        ),
+    );
+    let catalog = raw.add(format!("<< /Type /Catalog /Pages {root} 0 R >>"));
+    raw.finish(catalog)
+}
+
+/// The tools want at most 100 nodes. Repair has no limit.
+#[test]
+fn a_page_deep_in_the_tree_is_kept() {
+    let bench = Bench::new();
+    let shallow = bench.file("shallow.pdf", deep(1));
+    let expected: Vec<_> = (0..3).map(|page| draw(&shallow, page)).collect();
+    for nodes in [1, 99, 100, 101, 150, 5000] {
+        for pdf in [deep(nodes), without_table(deep(nodes))] {
+            let input = bench.file("a.pdf", pdf);
+            let run = |tool, pages: &str| {
+                let options = match tool {
+                    ToolId::Repair => Options::new(),
+                    _ => Options::new().with("pages", pages),
+                };
+                bench.run(tool, std::slice::from_ref(&input), options)
+            };
+            let extracted = run(ToolId::Extract, "1-");
+            if nodes <= 99 {
+                let result = InputFile::new(extracted.unwrap().only());
+                let drawn: Vec<_> = (0..3).map(|page| draw(&result, page)).collect();
+                assert!(drawn == expected, "{nodes}");
+            } else {
+                assert_eq!(extracted.unwrap_err().code, ErrorCode::DamagedPdf);
+            }
+            let ran = run(ToolId::Repair, "").unwrap();
+            assert_eq!(labels(ran.only(), None), ["1", "2", "3"], "{nodes}");
+            assert_eq!(rotations(ran.only(), None), [90; 3], "{nodes}");
+            let result = InputFile::new(ran.only());
+            let drawn: Vec<_> = (0..3).map(|page| draw(&result, page)).collect();
+            assert!(drawn == expected, "{nodes}");
+        }
+    }
+}
+
+/// What a page takes from the node that it says is its parent, when another node lists it too.
+#[test]
+fn a_copy_has_the_font_and_the_direction_of_its_parent() {
+    let bench = Bench::new();
+    for (of_a, of_b) in [("", "/Rotate 90"), ("/Rotate 270", "")] {
+        let mut raw = RawPdf::new();
+        let content = raw.add_stream("", b"BT /F2 90 Tf 40 60 Td (1) Tj ET");
+        let (root, a, b) = (raw.reserve(), raw.reserve(), raw.reserve());
+        let page = raw.add(format!(
+            "<< /Type /Page /Parent {a} 0 R /Contents {content} 0 R >>"
+        ));
+        let node = |entries: &str, font: &str| {
+            format!(
+                "<< /Type /Pages /Parent {root} 0 R /Kids [{page} 0 R] /Count 1 {entries} \
+                 /MediaBox [0 0 200 200] /Resources << /Font << /F2 << /Type /Font \
+                 /Subtype /Type1 /BaseFont /{font} >> >> >> >>"
+            )
+        };
+        raw.set(a, node(of_a, "Courier-Bold"));
+        raw.set(b, node(of_b, "Times-Roman"));
+        let kids = format!("<< /Type /Pages /Kids [{a} 0 R {b} 0 R] /Count 2 >>");
+        raw.set(root, kids);
+        let catalog = raw.add(format!("<< /Type /Catalog /Pages {root} 0 R >>"));
+        let pdf = raw.finish(catalog);
+        for pdf in [pdf.clone(), without_table(pdf)] {
+            let input = bench.file("a.pdf", pdf);
+            let ran = bench.run(ToolId::Protect, std::slice::from_ref(&input), secret());
+            let result = InputFile::new(ran.unwrap().only()).with_password("pw");
+            let one = draw(&input, 0);
+            for (file, page) in [(&input, 1), (&result, 0), (&result, 1)] {
+                assert!(draw(file, page) == one, "{of_a} {of_b} {page}");
+            }
+        }
+    }
+}
+
+fn secret() -> Options {
+    Options::new().with("new-password", Secret::new("pw"))
+}
+
+/// In some files the catalog does not lead to the root of the pages.
+#[test]
+fn the_page_that_is_seen_is_the_one_that_changes_whatever_the_catalog_says() {
+    let bench = Bench::new();
+    let build = |to: &str| {
+        let kids = [
+            Node("a", vec![Page(1), Page(2)]),
+            Node("b", vec![Page(3), Page(4)]),
+        ];
+        let mut tree = Tree::new();
+        let root = tree.raw.reserve();
+        tree.node(root, None, &kids, Count::Right, "");
+        let to = tree.known[to];
+        let catalog = tree
+            .raw
+            .add(format!("<< /Type /Catalog /Pages {to} 0 R >>"));
+        tree.raw.finish(catalog)
+    };
+    for to in ["1", "a", "b"] {
+        for pdf in [build(to), without_table(build(to))] {
+            let input = bench.file("a.pdf", pdf);
+            assert_eq!(shown(&input), ["1", "2", "3", "4"], "{to}");
+            let ran = bench.run(ToolId::Edit, std::slice::from_ref(&input), text(2));
+            let result = InputFile::new(ran.unwrap().only());
+            assert_eq!(shown(&result), ["1", "2", "?", "4"], "{to}");
+        }
+    }
+}
+
+#[test]
+fn a_root_that_is_its_own_parent_is_corrected() {
+    let bench = Bench::new();
+    let mut raw = RawPdf::new();
+    raw.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>");
+    raw.add("<< /Type /Pages /Parent 2 0 R /Kids [1 0 R] /Count 1 >>");
+    let catalog = raw.add("<< /Type /Catalog /Pages 2 0 R >>");
+    let input = bench.file("a.pdf", raw.finish(catalog));
+    let ran = bench.run(ToolId::Rotate, &[input], Options::new());
+    let ran = ran.unwrap();
+    check(ran.only(), None);
+    let result = open(ran.only(), None);
+    let root = entry(&result, "/Pages").and_then(dict).unwrap();
+    assert!(!root.has("/Parent"));
+}
+
+/// The root of a file whose table is made again is put aside and back.
+#[test]
+fn what_the_root_says_of_the_pages_is_kept() {
+    let bench = Bench::new();
+    let mut raw = RawPdf::new();
+    let content = raw.add_stream("", b"BT /F2 90 Tf 40 60 Td (1) Tj ET");
+    let root = raw.reserve();
+    let page = raw.add(format!(
+        "<< /Type /Page /Parent {root} 0 R /Contents {content} 0 R >>"
+    ));
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>";
+    let tree = format!(
+        "<< /Type /Pages /Kids [{page} 0 R {page} 0 R] /Count 2 /Rotate 90 \
+         /MediaBox [0 0 200 100] /Resources << /Font << /F2 {font} >> >> >>"
+    );
+    raw.set(root, tree);
+    let catalog = raw.add(format!("<< /Type /Catalog /Pages {root} 0 R >>"));
+    let good = bench.file("good.pdf", raw.finish(catalog));
+    let broken = bench.file("broken.pdf", without_table(raw.finish(catalog)));
+    let turn = Options::new().with("pages", "2");
+    let ran = bench.run(ToolId::Rotate, std::slice::from_ref(&broken), turn);
+    let ran = ran.unwrap();
+    assert_eq!(rotations(ran.only(), None), [90, 180]);
+    let one = draw(&good, 0);
+    for (file, page) in [(&broken, 0), (&broken, 1), (&InputFile::new(ran.only()), 0)] {
+        assert!(draw(file, page) == one, "{page}");
+    }
+}
+
+/// Without anything repeated: the list has something else in it, or a page says that it is not one.
+#[test]
+fn odd_lists_are_shown_as_they_are_changed() {
+    let bench = Bench::new();
+    for (name, kids, odd, count) in [
+        (
+            "missing",
+            vec![Page(1), Nothing, Page(2)],
+            "",
+            Count::Plus(1),
+        ),
+        (
+            "missing, no count",
+            vec![Page(1), Nothing, Page(2)],
+            "",
+            Count::None,
+        ),
+        ("type", vec![Page(1), Page(2)], "/Type /Foo", Count::Right),
+        (
+            "node type",
+            vec![Page(1), Page(2)],
+            "/Type /Pages",
+            Count::Right,
+        ),
+    ] {
+        let mut tree = Tree::new();
+        let entries = format!("/MediaBox [0 0 200 200] {odd}");
+        tree.entries.insert(2, entries.leak());
+        let pdf = tree.build(&kids, count);
+        for pdf in [pdf.clone(), without_table(pdf)] {
+            let input = bench.file("a.pdf", pdf);
+            assert_eq!(shown(&input), ["1", "2"], "{name}");
+            assert_eq!(inspect(&input).unwrap().pages.len(), 2, "{name}");
+            let ran = bench.run(ToolId::Edit, std::slice::from_ref(&input), text(1));
+            let result = InputFile::new(ran.unwrap().only());
+            assert_eq!(shown(&result), ["1", "?"], "{name}");
+        }
+    }
+}
+
+/// The number is hidden from PDFium in the file, or, where it is compressed, a copy is drawn.
+#[test]
+fn a_wrong_count_hides_no_page() {
+    let bench = Bench::new();
+    for more in [-2, 3, -100] {
+        let kids = [Page(1), Node("a", vec![Page(2), Page(3)]), Page(4)];
+        let plain = Tree::new().build(&kids, Count::Plus(more));
+        let mut writer = QPdf::read_from_memory(&plain).unwrap().writer();
+        writer.object_stream_mode(ObjectStreamMode::Generate);
+        for pdf in [plain.clone(), writer.write_to_memory().unwrap()] {
+            let input = bench.file("a.pdf", pdf);
+            assert_eq!(shown(&input), ["1", "2", "3", "4"], "{more}");
+        }
+    }
+}
+
+#[test]
+fn a_page_can_be_repeated_thousands_of_times() {
+    let bench = Bench::new();
+    let mut kids = vec![Page(1)];
+    kids.resize(5000, Page(2));
+    let pdf = Tree::new().build(&kids, Count::Right);
+    for pdf in [pdf.clone(), without_table(pdf)] {
+        let input = bench.file("a.pdf", pdf);
+        let ran = bench.run(ToolId::Rotate, std::slice::from_ref(&input), Options::new());
+        let result = InputFile::new(ran.unwrap().only());
+        assert_eq!(inspect(&result).unwrap().pages.len(), 5000);
+    }
+}
+
+/// qpdf writes the number of the objects only if the original has it.
+#[test]
+fn a_file_without_the_number_of_its_objects_is_changed() {
+    let bench = Bench::new();
+    let kids: Vec<Kid> = (1..=5).map(Page).collect();
+    let mut tree = Tree::new();
+    let blank = " ".repeat(20_000);
+    tree.raw.add_stream("", blank.as_bytes());
+    let pdf = tree.build(&kids, Count::Right);
+    let at = pdf.windows(7).rposition(|text| text == b"trailer").unwrap();
+    let trailer = String::from_utf8(pdf[at..].to_vec()).unwrap();
+    // A name that means nothing.
+    let trailer = trailer.replace("/Size", "/Sise");
+    let no_size = [&pdf[..at], trailer.as_bytes()].concat();
+    for pdf in [no_size, pdf[..at].to_vec()] {
+        let input = bench.file("a.pdf", pdf);
+        for tool in [
+            ToolId::Compress,
+            ToolId::Rotate,
+            ToolId::Repair,
+            ToolId::Edit,
+        ] {
+            let options = match tool {
+                ToolId::Edit => text(0),
+                _ => Options::new(),
+            };
+            let ran = bench.run(tool, std::slice::from_ref(&input), options);
+            let ran = ran.unwrap_or_else(|error| panic!("{tool:?}: {error}"));
+            check(ran.only(), None);
+            assert_eq!(labels(ran.only(), None).len(), 5, "{tool:?}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_ends_with_a_page_keeps_it() {
+    let bench = Bench::new();
+    let mut raw = RawPdf::new();
+    raw.add("<< /Type /Catalog /Pages 2 0 R >>");
+    raw.add("<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>");
+    raw.add_stream("", b"0 0 90 90 re f % (1)");
+    for _ in 0..2 {
+        raw.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 3 0 R >>");
+    }
+    let pdf = raw.finish(1);
+    let end = pdf.windows(6).rposition(|text| text == b"endobj").unwrap() + 6;
+    for end in [end, end + 1] {
+        let input = bench.file("a.pdf", &pdf[..end]);
+        let info = inspect(&input).unwrap();
+        assert!(info.damaged);
+        assert_eq!(info.pages.len(), 2);
+        assert_eq!(Renderer::new().page_count(&input).unwrap(), 2);
+        for tool in [ToolId::Rotate, ToolId::Repair] {
+            let ran = bench.run(tool, std::slice::from_ref(&input), Options::new());
+            let ran = ran.unwrap();
+            assert_eq!(labels(ran.only(), None), ["1", "1"], "{tool:?}");
+            assert!(ran.notices.contains(&Notice::OriginalDamaged));
+        }
+    }
+}
+
+/// What qpdf says of a file has the name of the file in it.
+#[test]
+fn the_name_of_a_file_is_no_damage() {
+    let bench = Bench::new();
+    let mut tree = Tree::new();
+    tree.entries.insert(2, "/MediaBox [0 0 200 200] /Type /Foo");
+    let pdf = tree.build(&[Page(1), Page(2)], Count::Right);
+    let name = "ignoring page, error reading object.pdf";
+    let input = bench.file(name, pdf);
+    assert!(!inspect(&input).unwrap().damaged);
+}
+
+/// qpdf does not believe a number that is too high for the size of the file.
+#[test]
+fn an_object_with_an_absurd_number_loses_no_page() {
+    let bench = Bench::new();
+    for number in ["8388607", "4294967295"] {
+        let kids = [Page(1), Page(2), Page(3), Page(2)];
+        let mut pdf = without_table(Tree::new().build(&kids, Count::Right));
+        let absurd = format!("\n{number} 0 obj\n<< /A 1 >>\nendobj\nstartxref\n7\n%%EOF\n");
+        pdf.extend(absurd.as_bytes());
+        let input = bench.file("a.pdf", pdf);
+        for tool in [ToolId::Rotate, ToolId::Repair] {
+            let ran = bench.run(tool, std::slice::from_ref(&input), Options::new());
+            assert_eq!(labels(ran.unwrap().only(), None), ["1", "2", "3", "2"]);
+        }
+    }
+}
+
+/// One page without the brackets of a list.
+#[test]
+fn a_page_in_place_of_the_list_is_seen() {
+    let bench = Bench::new();
+    let pdf = Tree::new().build(&[Page(1)], Count::Right);
+    let start = pdf.windows(7).position(|text| text == b"/Kids [").unwrap() + 6;
+    let end = start + pdf[start..].iter().position(|&b| b == b']').unwrap();
+    let mut pdf = pdf;
+    (pdf[start], pdf[end]) = (b' ', b' ');
+    let input = bench.file("a.pdf", pdf);
+    assert_eq!(shown(&input), ["1"]);
+    let ran = bench.run(ToolId::Rotate, &[input], Options::new());
+    assert_eq!(labels(ran.unwrap().only(), None), ["1"]);
 }

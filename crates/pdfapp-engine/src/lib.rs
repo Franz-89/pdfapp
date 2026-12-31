@@ -17,6 +17,7 @@ pub mod inspect;
 pub mod open;
 mod page_tree;
 mod paths;
+mod pdf_file;
 mod rebuilt;
 pub mod render;
 pub mod run;

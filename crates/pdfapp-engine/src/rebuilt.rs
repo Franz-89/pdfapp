@@ -27,8 +27,7 @@ pub(crate) fn with_its_tree(
     place: Place,
 ) -> Result<QPdf, PdfError> {
     let lost = || PdfError::new(ErrorCode::DamagedPdf, "the page tree cannot be read whole");
-    let scan = Scan::of(bytes);
-    let (other, stub) = (scan.tree(), scan.stub());
+    let (other, stub) = Scan::of(bytes).free(bytes).ok_or_else(lost)?;
     let node = |pdf: &QPdf| -> Option<QPdfDictionary> {
         dict(pdf.get_object_by_id(place.tree.0, place.tree.1)?)
     };

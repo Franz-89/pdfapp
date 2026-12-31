@@ -12,6 +12,7 @@ use pdfium_render::prelude::{
 };
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
+use crate::damage::{self, Report};
 use crate::open::{self, qpdf_error};
 use crate::sheet::Views;
 use crate::{document, images};
@@ -244,7 +245,7 @@ impl Renderer {
             self.open = None;
             let listed = Listed::read(input);
             self.open = Some(OpenDocument {
-                document: load(input, listed.copy)?,
+                document: load(input, listed.reading)?,
                 input: input.clone(),
                 stamp,
                 units: listed.units,
@@ -262,6 +263,7 @@ impl Renderer {
     pub fn close(&mut self) {
         self.open = None;
         self.views.clear();
+        damage::forget();
     }
 }
 
@@ -276,59 +278,98 @@ fn in_memory(pdf: &QPdf) -> Result<PdfDocument<'static>, PdfError> {
         .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")))
 }
 
-/// What qpdf knows of the pages of a document that PDFium draws. Nothing for an image, or when qpdf
-/// cannot read it: PDFium does by itself then.
-#[derive(Default)]
+/// How PDFium has to read a document, to show the pages that the tools change.
+pub(crate) enum Reading {
+    AsItIs,
+    /// It has as many pages as these, and PDFium must find them: it counts them by itself when the
+    /// file says another number.
+    Counting {
+        pages: u32,
+        hides_count: bool,
+    },
+    /// From a copy with its pages in order: PDFium would not show them all, or show them at other
+    /// places.
+    Copy(Vec<u8>),
+}
+
+/// What qpdf knows of the pages of a document. Nothing for an image, or when it cannot read it:
+/// PDFium does by itself then.
 pub(crate) struct Listed {
-    /// How many points one unit of each page is.
+    /// How many points one unit of each page is, which PDFium does not tell.
     pub units: Vec<f64>,
-    /// The document without protection and with its pages in order, for PDFium to read in place of
-    /// a file whose pages it would count or number differently: the page that a person sees must
-    /// be the one that a tool changes.
-    pub copy: Option<Vec<u8>>,
+    pub reading: Reading,
 }
 
 impl Listed {
     pub fn read(input: &InputFile) -> Listed {
+        let unknown = Listed {
+            units: Vec::new(),
+            reading: Reading::AsItIs,
+        };
         if images::is_image(input) {
-            return Listed::default();
+            return unknown;
         }
-        let Ok(opened) = open::whole(input) else {
-            return Listed::default();
-        };
-        let Ok(pages) = document::pages(&opened.pdf) else {
-            return Listed::default();
-        };
-        Listed {
-            units: pages.iter().map(document::user_unit).collect(),
-            copy: opened
-                .reordered
-                .then(|| to_memory(&opened.pdf).ok())
-                .flatten(),
+        let report = Report::of(input, None);
+        if report.is_shown_differently() {
+            return Listed::in_order(input).unwrap_or(unknown);
         }
+        let Some(units) = report.units.clone() else {
+            return unknown;
+        };
+        let reading = Reading::Counting {
+            pages: units.len() as u32,
+            hides_count: !report.count_is_right,
+        };
+        Listed { units, reading }
+    }
+
+    /// With a copy. `None` when the document cannot be read.
+    pub fn in_order(input: &InputFile) -> Option<Listed> {
+        let pdf = open::pdf(input).ok()?;
+        let units = document::pages(&pdf).ok()?;
+        Some(Listed {
+            units: units.iter().map(document::user_unit).collect(),
+            reading: Reading::Copy(to_memory(&pdf).ok()?),
+        })
     }
 }
 
-/// Opens a document for drawing, or its `copy`: see [`Listed`]. PDFium refuses some protections that
-/// are valid, such as one that encrypts the pictures but not the texts, and says that the password
-/// is wrong, or needed. qpdf then decides: when it opens the document, PDFium gets it without
-/// protection, in memory.
-pub(crate) fn load(
-    input: &InputFile,
-    copy: Option<Vec<u8>>,
-) -> Result<PdfDocument<'static>, PdfError> {
+/// Opens a document for drawing. PDFium refuses some protections that are valid, such as one that
+/// encrypts the pictures but not the texts, and says that the password is wrong, or needed, and
+/// some files that are cut. qpdf then decides: when it opens the document, PDFium gets it whole and
+/// without protection, in memory.
+pub(crate) fn load(input: &InputFile, reading: Reading) -> Result<PdfDocument<'static>, PdfError> {
     let library = library()?;
-    if let Some(document) = copy.and_then(|copy| library.load_pdf_from_byte_vec(copy, None).ok()) {
-        return Ok(document);
-    }
     if images::is_image(input) {
         return load_image(input);
+    }
+    let from_copy = |copy| library.load_pdf_from_byte_vec(copy, None);
+    match reading {
+        Reading::AsItIs => {}
+        Reading::Counting { pages, hides_count } => {
+            if let Ok(document) = open::pdfium_reading(library, input, hides_count)
+                && document.pages().len() as u32 == pages
+            {
+                return Ok(document);
+            }
+            // The number may be in a compressed tree, where it cannot be hidden.
+            if let Some(Reading::Copy(copy)) = Listed::in_order(input).map(|listed| listed.reading)
+                && let Ok(document) = from_copy(copy)
+            {
+                return Ok(document);
+            }
+        }
+        Reading::Copy(copy) => {
+            if let Ok(document) = from_copy(copy) {
+                return Ok(document);
+            }
+        }
     }
     let refused = match open::pdfium(library, input) {
         Err(error)
             if matches!(
                 error.code,
-                ErrorCode::WrongPassword | ErrorCode::PasswordRequired
+                ErrorCode::WrongPassword | ErrorCode::PasswordRequired | ErrorCode::DamagedPdf
             ) =>
         {
             error
@@ -409,4 +450,37 @@ fn library_folders() -> Vec<PathBuf> {
         folders.push(repository.join("vendor/pdfium"));
     }
     folders
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A copy of the whole document stays in memory while it is open: only when it is needed.
+    #[test]
+    fn a_copy_is_drawn_only_when_the_file_would_show_something_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = InputFile::new(folder.path().join("a.pdf"));
+        let good = String::from_utf8_lossy(&pdfapp_testkit::numbered(3)).into_owned();
+        for (text, pages, is_wrong) in [
+            (good.clone(), 3, false),
+            (good.replace("/Count 3", "/Count 2"), 3, true),
+            (good.replace("/Count 3", "/Count 8"), 3, true),
+        ] {
+            std::fs::write(&input.path, text).unwrap();
+            let Reading::Counting {
+                pages: found,
+                hides_count,
+            } = Listed::read(&input).reading
+            else {
+                panic!("a copy");
+            };
+            assert_eq!((found, hides_count), (pages, is_wrong));
+            let document = open::pdfium_reading(library().unwrap(), &input, hides_count);
+            assert_eq!(document.unwrap().pages().len() as u32, pages);
+        }
+        let missing = good.replace("/Kids [", "/Kids [null ");
+        std::fs::write(&input.path, missing).unwrap();
+        assert!(matches!(Listed::read(&input).reading, Reading::Copy(_)));
+    }
 }
