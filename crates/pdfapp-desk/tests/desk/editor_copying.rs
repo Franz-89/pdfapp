@@ -125,13 +125,14 @@ fn a_line_is_copied_as_it_is_now_and_cut_in_one_step() {
 fn an_image_is_copied_with_its_own_pixels_when_the_engine_has_drawn_it() {
     let mut bench = open_on(pieces());
     bench.click(IMAGE.0, IMAGE.1);
-    bench.service.says().alone.clear();
     let clip = bench.copies_later();
     // 300 pixels in 100 points, and 200 in 60.
-    let scale = bench.service.says().alone[0].1;
+    let scale = bench.service.says().copied[0].1;
     assert!((scale - 200.0 / 60.0).abs() < 1e-9, "{scale}");
     assert_eq!(clip.text(), "");
     assert!(clip.picture().is_some());
+    let bytes = std::fs::read(clip.png().expect("a file")).unwrap();
+    assert!(bytes.starts_with(b"\x89PNG"));
     assert!(!bench.editor().is_unsaved(), "nothing has changed");
     bench.edit(|editor| editor.paste(&clip, None));
     let [object] = &bench.added_objects()[..] else {
@@ -197,8 +198,9 @@ fn the_last_copy_wins() {
     assert!(!bench.said().contains(&COPY));
 }
 
+/// The clipboard is for the text then, and later it would change under the person.
 #[test]
-fn a_picture_that_comes_while_a_text_is_written_waits() {
+fn a_picture_that_comes_while_a_text_is_written_is_not_copied() {
     let mut bench = open_on(pieces());
     bench.click(IMAGE.0, IMAGE.1);
     bench.said();
@@ -209,10 +211,66 @@ fn a_picture_that_comes_while_a_text_is_written_waits() {
     bench.desk.edit(|editor| editor.release(line));
     bench.settle();
     assert!(bench.editor().is_writing());
-    assert!(!bench.said().contains(&COPY));
     bench.run(Command::Escape);
-    assert!(bench.said().contains(&COPY));
-    assert!(bench.edit(Editor::copy).unwrap().picture().is_some());
+    bench.rest();
+    let said = bench.said();
+    let told = Event::Tell(text("app.editor.image-not-copied", &[]));
+    assert!(said.contains(&told) && !said.contains(&COPY));
+}
+
+/// The app has not looked at the answer yet when something else is copied: it must not cut that.
+#[test]
+fn an_answer_that_nobody_took_goes_with_its_copy() {
+    let mut bench = open_on(pieces());
+    bench.click(IMAGE.0, IMAGE.1);
+    bench.said();
+    bench.desk.edit(|editor| editor.run(Command::Cut));
+    bench.desk.edit(Editor::begin_cut);
+    bench.settle();
+    bench.desk.edit(|editor| editor.focus(ObjectId(1 << 63)));
+    bench.desk.edit(|editor| editor.run(Command::Copy));
+    assert!(!bench.said().contains(&CUT));
+}
+
+/// A photograph of 100 megapixels. It can be copied, with fewer, and that is told.
+#[test]
+fn a_very_large_image_is_copied_smaller_and_not_cut() {
+    let sized = |wide: u32, high: u32| {
+        let mut all = pieces();
+        let PieceKind::Picture(picture) = &mut all[1].kind else {
+            panic!()
+        };
+        picture.pixels = (wide, high);
+        let mut bench = open_on(all);
+        bench.click(IMAGE.0, IMAGE.1);
+        bench.said();
+        bench
+    };
+    let smaller = Event::Tell(text("app.editor.copy-is-smaller", &[]));
+    let mut bench = sized(12_000, 7_200);
+    assert!(bench.editor().can(Command::Copy) && !bench.editor().can(Command::Cut));
+    assert_eq!(bench.run_for(Command::Cut), Answer::Ignored);
+    let why = Event::Tell(text("app.editor.cannot-cut-large", &[]));
+    assert_eq!(bench.said(), [why]);
+    assert!(bench.edit(Editor::begin_cut).is_none());
+    bench.desk.edit(|editor| editor.run(Command::Copy));
+    bench.edit(Editor::copy);
+    let said = bench.said();
+    assert!(said.contains(&COPY) && said.contains(&smaller));
+    // Just within the limit.
+    let mut bench = sized(10_000, 6_000);
+    assert!(bench.editor().can(Command::Cut));
+    bench.desk.edit(|editor| editor.run(Command::Copy));
+    bench.edit(Editor::copy);
+    let said = bench.said();
+    assert!(said.contains(&COPY) && !said.contains(&smaller));
+    // One that was put in its place is here with its file.
+    let mut bench = sized(12_000, 7_200);
+    let new = bench.new_image("new.png");
+    bench.run(Command::ReplaceImage);
+    bench.edit(|editor| editor.add_images(vec![new], None));
+    bench.rest();
+    assert!(bench.editor().can(Command::Cut));
 }
 
 #[test]
@@ -224,7 +282,8 @@ fn a_new_image_is_copied_at_once() {
     bench.edit(|editor| editor.add_images(vec![new], None));
     bench.rest();
     let clip = bench.edit(Editor::copy).expect("it is here already");
-    assert!(clip.picture().is_some());
+    // Its own file is for nobody else: it can say more than what is seen.
+    assert!(clip.picture().is_some() && clip.png().is_none());
 }
 
 #[test]
@@ -235,7 +294,7 @@ fn what_cannot_be_copied_or_cut_is_told() {
     bench.said();
     bench.desk.edit(|editor| editor.run(Command::Copy));
     bench.edit(Editor::copy);
-    let told = Event::Tell(text("app.editor.cannot-copy", &[]));
+    let told = Event::Tell(text("app.editor.image-not-copied", &[]));
     let said = bench.said();
     assert!(said.contains(&told) && !said.contains(&COPY));
 

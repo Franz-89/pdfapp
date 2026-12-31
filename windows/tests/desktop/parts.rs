@@ -35,14 +35,16 @@ const EDGES: Limits = Limits {
 };
 /// A few of all the edges in the window.
 const SOFT: usize = 6;
-/// The same for a line of many pieces that goes over itself. While it is drawn the editor joins its small
+/// A line of many pieces that goes over itself is another matter. While it is drawn the editor joins its small
 /// pieces into large ones, and says that nothing is different: the shape is the same. But where two stretches
-/// nearly touch, their soft edges are most likely not the same when they are drawn one after the other and
-/// when they are drawn as one. On the screen is what the small pieces gave, and the whole window is drawn with
-/// the large one. The small ones are no longer there to draw it with, and to draw it before the first picture
-/// would hide what is looked for. Up to 9 such pixels were seen, all at soft edges. Parts that are too narrow
-/// gave 113 in a line much shorter than this.
-const SOFT_OF_MANY_PIECES: usize = 30;
+/// nearly touch, their soft edges are not the same when they are drawn one after the other and when they are
+/// drawn as one. On the screen is what the small pieces gave, and the whole window is drawn with the large one.
+/// The small ones are no longer there to draw it with, and to draw it before the first picture would hide what
+/// is looked for. How many such pixels there are depends on where the pieces met: up to 35 were seen beyond the
+/// limits. But each was at most 71 levels away, and a stretch that is missing, or was not taken away, is as far
+/// as the line is from the paper: this many levels for one that lets nothing through. So there only what is
+/// further away than half of it counts.
+const LINE_FROM_PAPER: i32 = 229;
 /// Of what is drawn over the pages, in the light theme.
 const GREEN: [u8; 3] = [0x1F, 0x6F, 0x5C];
 /// By their numbers in the app.
@@ -163,11 +165,11 @@ impl<'a> Watch<'a> {
     }
 
     fn look(&mut self, what: &str) {
-        self.look_with(what, SOFT);
+        self.look_beyond(what, 0);
     }
 
-    /// `soft` is how many pixels of soft edges can be further away than between two programs.
-    fn look_with(&mut self, what: &str, soft: usize) {
+    /// Without the pixels that are at most `levels` away.
+    fn look_beyond(&mut self, what: &str, levels: i32) {
         let parts = self.still();
         // All of it, without the mistake.
         self.tell(7, RIGHT);
@@ -209,8 +211,10 @@ impl<'a> Watch<'a> {
                     bottom: (bottom + 3).min(all.height),
                 };
                 let (parts, all) = (parts.part(place), all.part(place));
-                match parts.different_from(&all, EDGES).len() {
-                    count if (1..=soft).contains(&count) => {
+                let different = parts.different_from(&all, EDGES);
+                let is_beyond = |&&at: &&(i32, i32)| parts.how_far(&all, at) > levels;
+                match different.iter().filter(is_beyond).count() {
+                    count if (1..=SOFT).contains(&count) => {
                         println!("{}, after {what}: {count} pixels of soft edges", self.name);
                         0
                     }
@@ -454,9 +458,14 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
             (board.left + board.right) / 2,
             (board.top + board.bottom) / 2,
         );
-        for (strength, width) in [("40", "9"), ("100", "2")] {
+        for (strength, width) in [(40, "9"), (100, "2")] {
+            let half = LINE_FROM_PAPER * strength / 100 / 2;
             app.use_it("editor.tool.ink");
-            for (id, value) in [("property.opacity", strength), ("property.width", width)] {
+            let strength = strength.to_string();
+            for (id, value) in [
+                ("property.opacity", strength.as_str()),
+                ("property.width", width),
+            ] {
                 app.by_id(id).set_value(value);
                 app.press_enter_in(id);
             }
@@ -478,7 +487,7 @@ fn in_long_texts_and_long_lines_nothing_stays_old() {
                         pause(1);
                     }
                     if step % 250 == 0 {
-                        watch.look_with("a long line", SOFT_OF_MANY_PIECES);
+                        watch.look_beyond("a long line", half);
                     }
                 }
             }

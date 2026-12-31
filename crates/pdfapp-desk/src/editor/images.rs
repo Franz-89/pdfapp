@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfapp_core::{ErrorCode, InputFile, PdfError, ToolId};
+use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError, ToolId};
 use pdfapp_page::{EditList, ImageRef, MAX_JSON, Object, Size};
 
 use super::tiles::Picture;
@@ -26,6 +26,18 @@ pub struct Image {
     /// On paper, in points.
     pub(crate) size: Size,
     pub(crate) shown: Arc<Picture>,
+}
+
+impl Image {
+    /// One whose file is made here.
+    pub(super) fn made(path: PathBuf, folder: PrivateFolder, size: Size, shown: Bitmap) -> Image {
+        Image {
+            path,
+            _folder: folder,
+            size,
+            shown: Picture::new(shown),
+        }
+    }
 }
 
 impl fmt::Debug for Image {
@@ -151,6 +163,8 @@ struct Contents {
     objects: Vec<Object>,
     /// Those that the objects speak of.
     images: Vec<Arc<Image>>,
+    /// The only image was drawn by the engine: see [`Clip::png`].
+    is_copied: bool,
 }
 
 const START: &[u8] = b"pdfapp objects 1\n";
@@ -168,7 +182,20 @@ impl Clip {
         image: impl Fn(ImageRef) -> Option<Arc<Image>>,
     ) -> Clip {
         let (objects, images) = with_only_used(objects, image);
-        Clip(Arc::new(Contents { objects, images }))
+        Clip(Arc::new(Contents {
+            objects,
+            images,
+            is_copied: false,
+        }))
+    }
+
+    /// An image of a document, in the picture that the engine has made of it.
+    pub(crate) fn copied(object: Object, image: Arc<Image>) -> Clip {
+        Clip(Arc::new(Contents {
+            objects: vec![object],
+            images: vec![image],
+            is_copied: true,
+        }))
     }
 
     pub(crate) fn objects(&self) -> &[Object] {
@@ -190,7 +217,17 @@ impl Clip {
         texts.collect::<Vec<_>>().join("\n")
     }
 
-    /// When it is only an image: for a program that takes only a picture, with what is transparent in it.
+    /// An image copied from the document, with all its pixels, in a PNG that is there as long as the clip: for a
+    /// program that takes only a picture. `None` for an image that the person has added, because its file can
+    /// have more than what they see, such as the place where a photograph was taken: then there is
+    /// [`Clip::picture`].
+    pub fn png(&self) -> Option<&Path> {
+        let only = self.images().first().filter(|_| self.0.is_copied);
+        only.map(|image| &*image.path)
+    }
+
+    /// When it is only an image: for a program that takes only a picture, with what is transparent in it. A large
+    /// one has fewer pixels here than in its file: see [`Clip::png`].
     pub fn picture(&self) -> Option<&Arc<Picture>> {
         let [only] = self.objects() else { return None };
         let ImageRef(place) = only.content.image()?;
@@ -244,6 +281,7 @@ impl Clip {
         Some(Clip(Arc::new(Contents {
             objects: list.objects,
             images,
+            is_copied: false,
         })))
     }
 }

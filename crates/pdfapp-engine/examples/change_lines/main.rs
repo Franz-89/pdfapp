@@ -12,6 +12,7 @@
 mod faults;
 mod judge;
 mod poppler;
+mod read;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -164,6 +165,19 @@ fn other_texts(text: &str) -> Vec<(&'static str, String)> {
     let turned: String = words[place].chars().rev().collect();
     let mut shorter = words.clone();
     shorter.remove(place);
+    // One sign for another, the most frequent correction.
+    let signs: Vec<char> = text.chars().collect();
+    let digit = signs.iter().rposition(char::is_ascii_digit);
+    let sign = digit.or_else(|| signs.iter().rposition(char::is_ascii_lowercase));
+    let corrected = sign.map(|at| {
+        let mut signs = signs.clone();
+        signs[at] = match signs[at].to_digit(10) {
+            Some(digit) => char::from_digit((digit + 3) % 10, 10).unwrap_or('0'),
+            None if signs[at] == 'e' => 'a',
+            None => 'e',
+        };
+        signs.into_iter().collect::<String>()
+    });
     let mut texts = vec![
         ("retype, letters turned", with(&turned)),
         (
@@ -176,6 +190,7 @@ fn other_texts(text: &str) -> Vec<(&'static str, String)> {
     if !shorter.trim().is_empty() {
         texts.push(("retype, one word shorter", shorter));
     }
+    texts.extend(corrected.map(|text| ("retype, one sign", text)));
     texts.retain(|(_, new)| new != text);
     texts
 }
@@ -335,14 +350,14 @@ impl Trial<'_> {
     fn judged(
         &self,
         to: &To,
-        after: &Shown,
+        shown: &Shown,
         path: &Path,
         without: &Shown,
         others: Option<&[poppler::Page; 2]>,
     ) -> Result<(), Wrong> {
-        let areas = self.wrong(to, after, without)?;
+        let areas = self.wrong(to, shown, without)?;
         if env::var_os("FAULTS").is_some() {
-            for (name, page) in faults::of(self, to, after, &areas) {
+            for (name, page) in faults::of(self, to, [shown, without], &areas) {
                 let is_noticed = self.wrong(to, &page, without).is_err();
                 let said = if is_noticed { "noticed" } else { "NOT NOTICED" };
                 println!("+ fault, {name}: {said}");
@@ -351,15 +366,49 @@ impl Trial<'_> {
                 }
             }
         }
+        let told = pdfapp_engine::changes::foresee(
+            &open::pdf(self.input).map_err(|_| ("not opened", String::new()))?,
+            self.piece.id.page.0,
+            &[Change::new(self.piece, to.clone())],
+        );
+        let told = told.map_err(|error| ("not foreseen", error.detail))?;
+        let told: Vec<_> = told.into_iter().map(|one| one.what).collect();
+        if matches!(to, To::Line(_)) {
+            for said in self.foreseen(to, &told, shown, without) {
+                println!("+ {said}");
+                if said.ends_with("NOT TOLD") {
+                    println!("- {said}: {} {to:?}", self.name());
+                }
+            }
+        }
         if is_sound(self.input) && !is_sound(&self.input_at(path)) {
             return Err(("qpdf finds faults in the file", String::new()));
         }
+        let is_mixed = matches!(to, To::Line(_)) && self.is_mixed(shown);
+        if matches!(to, To::Line(_)) {
+            if self.have_ink(shown, without).is_none() {
+                println!("+ not judged: the ink of each letter");
+            }
+            let line = &self.piece.line().expect("only lines are tried").text;
+            let read = read::compare(&self.before.text, &shown.text, line, to);
+            if is_mixed || read == read::Reading::Unknown {
+                println!("+ not judged: the order in which PDFium reads");
+            }
+        }
+        let (old, new) = (self.boxes(self.before), self.boxes(shown));
         if let Some([before, without]) = others {
             let page = self.piece.id.page.0;
             let after = poppler::page(path, self.input.password.as_ref(), page);
             let after = after.ok_or(("Poppler: nothing", String::new()))?;
             let text = &self.piece.line().expect("only lines are tried").text;
-            poppler::wrong(to, text, [before, without, &after], &areas)?;
+            poppler::wrong(
+                to,
+                text,
+                [before, without, &after],
+                &areas,
+                is_mixed,
+                [&old, &new],
+            )?;
         }
         Ok(())
     }

@@ -150,6 +150,8 @@ impl Lost {
             ErrorCode::TimedOut => Lost::Time,
             ErrorCode::InvalidOption
             | ErrorCode::MissingCharacters
+            | ErrorCode::CannotWriteInLine
+            | ErrorCode::ChangeNotPossible
             | ErrorCode::ObjectPageOutOfRange
             | ErrorCode::PageNotEditable => Lost::Refused,
             _ => Lost::Page,
@@ -366,7 +368,6 @@ impl Editor {
             self.stop_waiting_for_letters();
         }
         self.write_what_was_left();
-        self.tell_what_is_copied();
         let work = self.next_thing();
         if matches!(
             work,
