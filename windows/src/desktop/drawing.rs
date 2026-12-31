@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 use super::painter::{Scene, Times};
 use super::{Brushes, Shell, TIMER_PAINT_AGAIN, system, text_size};
+use crate::ui::parts::joined;
 use crate::ui::{Rect, Room, rect};
 
 impl Shell {
@@ -61,9 +62,9 @@ impl Shell {
     }
 
     /// What must be drawn, in the units of the window: what we have asked for, and what Windows needs
-    /// again. Empty when it is all of it, or so many pieces that it is quicker to draw all.
+    /// again. Empty when it is all of it.
     fn parts_to_draw(&self) -> Vec<Rect> {
-        const MANY: usize = 8;
+        const MOST: usize = 8;
         // Also what is out of the screen now, which Windows leaves out.
         let mut ours = self.parts_wanted.take();
         if self.wants_all.replace(false) {
@@ -71,11 +72,9 @@ impl Shell {
             self.read_update_region();
             return ours;
         }
+        // Windows tells most of them once more, and cut in other ways.
         ours.extend(self.read_update_region());
-        if ours.len() > MANY {
-            ours.clear();
-        }
-        ours
+        joined(ours, MOST)
     }
 
     fn read_update_region(&self) -> Vec<Rect> {
