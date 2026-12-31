@@ -28,8 +28,8 @@ use crate::edits::matrix;
 use crate::edits::place::{compose, reverse};
 use crate::images::Embedded;
 
-pub use self::foresee::foresee;
-pub use self::words::{forget_tags, is_only_about};
+pub use self::foresee::{foresee, staying};
+pub use self::words::{forget_tags, is_only_about, shares_words, still_said};
 
 /// How far something can go out of a crop without a person seeing that it is cut, in points.
 const UNSEEN: f64 = 0.05;

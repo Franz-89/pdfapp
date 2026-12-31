@@ -56,6 +56,8 @@ pub(crate) struct Made {
     pub page: u32,
     /// The points in one unit of the page.
     pub unit: f64,
+    /// How long the content that changed is, unpacked.
+    pub read: usize,
 }
 
 impl Originals {
@@ -172,13 +174,13 @@ impl Originals {
             list.validate().map_err(|error| {
                 PdfError::new(ErrorCode::InvalidOption, error.to_string()).arg("edits")
             })?;
-            edits::write(pdf, &list, &fonts, &files, &mut |_, _| {}).map(drop)
+            edits::write(pdf, &list, &fonts, &files, &mut |_, _| {}).map(|written| written.read)
         })
     }
 
     /// One piece alone: the page is as large as what it paints.
     pub fn alone(&mut self, input: &InputFile, piece: PieceId) -> Result<Made, PdfError> {
-        let make = |pdf: &QPdf, page| changes::alone(pdf, page, piece.index);
+        let make = |pdf: &QPdf, page| changes::alone(pdf, page, piece.index).map(|()| 0);
         self.page(input, piece.page.0)?.make(make)
     }
 }
@@ -237,15 +239,16 @@ impl Open {
     /// `change` works on the last page, in a document that is written after, and not kept.
     fn make(
         &mut self,
-        change: impl FnOnce(&QPdf, u32) -> Result<(), PdfError>,
+        change: impl FnOnce(&QPdf, u32) -> Result<usize, PdfError>,
     ) -> Result<Made, PdfError> {
         let (pdf, page) = self.document()?;
-        change(&pdf, page)?;
+        let read = change(&pdf, page)?;
         let pages = document::pages(&pdf)?;
         Ok(Made {
             bytes: to_memory(&pdf).map_err(|error| qpdf_error(&error))?,
             page,
             unit: document::user_unit(&pages[page as usize]),
+            read,
         })
     }
 }
