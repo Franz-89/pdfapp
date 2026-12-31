@@ -12,8 +12,6 @@ use crate::ui::{Change, Element, News, Point, Role, Typed};
 const LINE: &str = "editor.object.9223372036854775808";
 const FIXED: &str = "editor.object.9223372036854775809";
 const PICTURE: &str = "editor.object.9223372036854775810";
-/// As these tests hear it, on any system.
-const REPLACE: &str = "Replace Image…";
 
 fn editing_with(pieces: Vec<Piece>) -> Window {
     let engine = Engine::default();
@@ -234,12 +232,14 @@ fn an_image_is_moved_and_its_place_is_told() {
 
 #[test]
 fn the_menu_of_a_piece_and_the_button_that_replaces_an_image() {
+    // Each system writes it in its own way.
+    let replace = text("app.editor.command.replace-image");
     let mut window = some();
     let at = window.at(350.0, 230.0);
     window.view.menu_at(at);
     window.settle();
     let menu = window.enabled_in_menu();
-    for wanted in [text("app.menu.remove"), REPLACE] {
+    for wanted in [text("app.menu.remove"), replace] {
         assert!(menu.iter().any(|name| name == wanted), "{wanted}: {menu:?}");
     }
     assert_eq!(window.told(), PICTURE);
@@ -247,7 +247,7 @@ fn the_menu_of_a_piece_and_the_button_that_replaces_an_image() {
     window.view.menu_at(at);
     window.settle();
     let menu = window.enabled_in_menu();
-    assert!(!menu.iter().any(|name| name == REPLACE), "{menu:?}");
+    assert!(!menu.iter().any(|name| name == replace), "{menu:?}");
 
     window.click_page_at(350.0, 230.0);
     window.tasks.clear();
