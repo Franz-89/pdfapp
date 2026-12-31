@@ -6,10 +6,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{Family, FontId, Fonts};
-use qpdf::{QPdf, QPdfDictionary, QPdfObjectLike};
+use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
 use subsetter::GlyphRemapper;
 
-use crate::assemble::object::new_indirect;
+use crate::assemble::object::{Id, id, new_indirect};
 use crate::images::{deflate, object, stream};
 
 /// A font of a document. Its letters are collected while the pages are written, and then
@@ -31,6 +31,10 @@ struct Letter {
 }
 
 impl UsedFont {
+    pub fn entry(&self) -> QPdfObject {
+        self.entry.as_object().clone()
+    }
+
     pub fn new(pdf: &QPdf, id: FontId) -> UsedFont {
         UsedFont {
             id,
@@ -74,21 +78,41 @@ impl UsedFont {
         descriptor.set("/FontFile2", &file);
 
         let mut glyphs = vec![0, 0];
-        let mut widths = String::new();
         for letter in &self.letters {
             glyphs.extend(letter.glyph.to_be_bytes());
-            let _ = write!(widths, " {}", letter.width);
         }
         let glyphs = stream(pdf, "/Filter /FlateDecode", &deflate(&glyphs)?)?;
+        let texts = deflate(self.texts().as_bytes())?;
+        let texts = stream(pdf, "/Filter /FlateDecode", &texts)?;
+        let inner = self.write(pdf, &name, &texts)?;
+        inner.set("/FontDescriptor", &descriptor);
+        inner.set("/CIDToGIDMap", &glyphs);
+        Ok(())
+    }
+
+    /// What a reader must know of the letters used until now, for who reads a page before the font is
+    /// finished.
+    pub fn describe(&self, pdf: &QPdf) -> Result<Id, PdfError> {
+        let texts = stream(pdf, "", self.texts().as_bytes())?;
+        self.write(pdf, self.id.postscript_name(), &texts)?;
+        id(&self.entry).ok_or_else(|| PdfError::internal("a font that is no object"))
+    }
+
+    fn write(
+        &self,
+        pdf: &QPdf,
+        name: &str,
+        texts: &QPdfStream,
+    ) -> Result<QPdfDictionary, PdfError> {
+        let mut widths = String::new();
+        for letter in &self.letters {
+            let _ = write!(widths, " {}", letter.width);
+        }
         let inner = format!(
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo \
              << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [1 [{widths} ]] >>"
         );
         let inner = QPdfDictionary::from(object(pdf, &inner)?.into_indirect());
-        inner.set("/FontDescriptor", &descriptor);
-        inner.set("/CIDToGIDMap", &glyphs);
-
-        let texts = deflate(self.texts().as_bytes())?;
         let inners = pdf.new_array();
         inners.push(&inner);
         for (key, value) in [
@@ -100,9 +124,8 @@ impl UsedFont {
             self.entry.set(key, object(pdf, value)?);
         }
         self.entry.set("/DescendantFonts", &inners);
-        let texts = stream(pdf, "/Filter /FlateDecode", &texts)?;
-        self.entry.set("/ToUnicode", &texts);
-        Ok(())
+        self.entry.set("/ToUnicode", texts);
+        Ok(inner)
     }
 
     /// Six letters that say that the font is not whole, different when its letters are.

@@ -50,6 +50,9 @@ pub enum Notice {
     ObjectsOffPage(u32),
     /// This many of the texts added go out of their page.
     TextsCut(u32),
+    /// This many of the pictures deleted or replaced are still in the file: something else uses
+    /// them, or it cannot be proved that nothing does.
+    PicturesStay(u32),
     /// On this many pages a reader does not find what was added exactly where it was put. It may be
     /// the reader that measures it in its own way.
     AddedUncertain(u32),
@@ -78,6 +81,7 @@ impl Notice {
         Notice::ObjectsCovered(2),
         Notice::ObjectsOffPage(2),
         Notice::TextsCut(2),
+        Notice::PicturesStay(2),
         Notice::AddedUncertain(2),
     ];
 
@@ -104,6 +108,7 @@ impl Notice {
             Notice::ObjectsCovered(_) => "objects-covered",
             Notice::ObjectsOffPage(_) => "objects-off-page",
             Notice::TextsCut(_) => "texts-cut",
+            Notice::PicturesStay(_) => "pictures-stay",
             Notice::AddedUncertain(_) => "added-uncertain",
         }
     }
@@ -120,6 +125,7 @@ impl Notice {
             | Notice::ObjectsCovered(n)
             | Notice::ObjectsOffPage(n)
             | Notice::TextsCut(n)
+            | Notice::PicturesStay(n)
             | Notice::AddedUncertain(n) => Some(*n),
             _ => None,
         }
@@ -143,6 +149,7 @@ impl Notice {
             | (Notice::ObjectsCovered(sum), Notice::ObjectsCovered(n))
             | (Notice::ObjectsOffPage(sum), Notice::ObjectsOffPage(n))
             | (Notice::TextsCut(sum), Notice::TextsCut(n))
+            | (Notice::PicturesStay(sum), Notice::PicturesStay(n))
             | (Notice::AddedUncertain(sum), Notice::AddedUncertain(n)) => {
                 *sum = sum.saturating_add(n);
             }

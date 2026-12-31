@@ -351,12 +351,17 @@ impl Editor {
     /// Asks for what is needed to draw what is in hand, and gives up what is not needed any more.
     fn ask_figures(&mut self) {
         let hands: Vec<PieceId> = self.hands.iter().map(|hand| hand.piece).collect();
-        self.figures.keep(|piece| hands.contains(&piece));
+        let left: Vec<PieceId> = self.lines_left_early().collect();
+        self.figures
+            .keep(|piece| hands.contains(&piece) || left.contains(&piece));
         let mut looks = self.last_looks.0.borrow_mut();
         looks.retain(|piece, _| hands.contains(piece));
         drop(looks);
-        for id in hands {
-            let Some(wish) = self.wish_for(id) else {
+        let of_left = left.into_iter().map(|id| (id, Some(Wish::Letters)));
+        let of_hands = hands.into_iter().map(|id| (id, self.wish_for(id)));
+        let wishes: Vec<(PieceId, Option<Wish>)> = of_hands.chain(of_left).collect();
+        for (id, wish) in wishes {
+            let Some(wish) = wish else {
                 continue;
             };
             if let Some(query) = self.figures.ask(id, wish) {
@@ -367,11 +372,14 @@ impl Editor {
 
     pub(crate) fn letters_found(&mut self, id: PieceId, letters: Option<Result<Letters, Lost>>) {
         let outcome = Outcome::of(&letters);
-        if self.figures.is_answered(id, Wish::Letters, outcome)
-            && let Some(Ok(letters)) = letters
-            && self.is_of(id, &letters)
-        {
-            self.figures.put_letters(id, letters);
+        if self.figures.is_answered(id, Wish::Letters, outcome) {
+            if let Some(Ok(letters)) = letters
+                && self.is_of(id, &letters)
+            {
+                self.figures.put_letters(id, letters);
+            } else if outcome == Outcome::Died && self.tries_again_for_text(id) {
+                self.figures.taken_again(id);
+            }
         }
         self.figure_has_come();
         self.write_if_waiting(id);

@@ -119,6 +119,8 @@ impl Editor {
             }
             Command::Turn(_) if selects_piece => self.may(Action::Turn),
             Command::ReplaceImage => selects_piece && self.may(Action::Replace),
+            Command::Cut if selects_piece => self.may_cut_piece(),
+            Command::Copy if selects_piece => true,
             Command::Cut | Command::Copy | Command::Delete => match &self.writing {
                 Some(writing) => !writing.typing.selection().is_empty(),
                 None => selects,
@@ -155,8 +157,14 @@ impl Editor {
             Command::Cut | Command::Copy | Command::Paste => {
                 self.give_up_action();
                 self.confirm();
+                if command != Command::Paste {
+                    self.forget_copy();
+                }
                 match command {
-                    _ if !self.can(command) => Answer::Ignored,
+                    _ if !self.can(command) => {
+                        self.tell_refused_command(command);
+                        Answer::Ignored
+                    }
                     Command::Cut => Answer::Cut,
                     Command::Copy => Answer::Copy,
                     _ => Answer::Paste,

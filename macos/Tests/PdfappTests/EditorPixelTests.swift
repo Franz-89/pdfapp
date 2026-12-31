@@ -322,7 +322,7 @@ final class EditorPixelTests: EditorTestCase {
             let seen = try seen(0)
             return !seen.difference(from: try real.asOnTheScreen(seen.screen), exactness: Painted.ofAScreen).isNothing
         }
-        func select() { workspace.edit { _ = $0.focus(id: $0.objects().last!.id) } }
+        func select() { workspace.edit { _ = $0.focus(id: $0.objects().added.last!.id) } }
         let undo = try XCTUnwrap(controller.window?.undoManager)
         let before = try look()
         XCTAssertTrue(before.isNothing, "\(before)")
@@ -464,7 +464,7 @@ final class EditorPixelTests: EditorTestCase {
             (1, "a little transparent", { self.change(.opacity(part: 0.95)) }),
             (1, "missing", { self.canvas.run(.delete) }),
         ] as [(Int, String, () -> Void)] {
-            let objects = editor.objects()
+            let objects = editor.objects().added
             let id = try XCTUnwrap(index == 0 ? objects.first : objects.last).id
             workspace.edit { _ = $0.focus(id: id) }
             fault()
@@ -552,7 +552,7 @@ final class EditorPixelTests: EditorTestCase {
         canvas.run(.turn(degrees: 15))
         try isAsWhole("turned")
         try write("Però, €", page: 0, at: CGPoint(x: 90, y: 120), width: 200)
-        workspace.edit { $0.focus(id: $0.objects().last!.id) }
+        workspace.edit { $0.focus(id: $0.objects().added.last!.id) }
         try press(.carriageReturn)
         XCTAssertTrue(editor.isWriting())
         for letter in "abc" { try press(String(letter)); try isAsWhole("writing \(letter)") }
@@ -619,7 +619,7 @@ final class EditorPixelTests: EditorTestCase {
         }
         let before = try look()
         XCTAssertTrue(before.isNothing, "\(before)")
-        workspace.edit { _ = $0.focus(id: $0.objects()[0].id) }
+        workspace.edit { _ = $0.focus(id: $0.objects().added[0].id) }
         canvas.run(.nudge(x: 2 * 72.0 / 150, y: 0))
         XCTAssertFalse(try look().isNothing, "nobody would notice two pixels aside")
         controller.window?.undoManager?.undo()

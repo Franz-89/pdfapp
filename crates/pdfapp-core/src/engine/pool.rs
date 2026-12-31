@@ -317,9 +317,13 @@ impl Lease {
         let worker = self.worker.as_mut().expect("a lease has a worker");
         match request {
             Request::Render { input, .. } => worker.hold(&input.path, None),
-            Request::RenderArea { input, area } => worker.hold(&input.path, Some(area.page)),
-            Request::PageLayers { input, page } | Request::TextLines { input, page } => {
-                worker.hold(&input.path, Some(*page));
+            Request::RenderArea { input, area, .. } => worker.hold(&input.path, Some(area.page)),
+            Request::PageLayers { input, page }
+            | Request::TextLines { input, page }
+            | Request::Pieces { input, page }
+            | Request::Foresee { input, page, .. } => worker.hold(&input.path, Some(*page)),
+            Request::Letters { input, piece } | Request::PictureOf { input, piece, .. } => {
+                worker.hold(&input.path, Some(piece.page.0));
             }
             Request::Run(_) => worker.hold_nothing(),
             // Do not change what is open for drawing.

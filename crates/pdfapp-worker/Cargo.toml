@@ -16,6 +16,7 @@ pdfapp-engine.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+pdfapp-page.workspace = true
 pdfapp-testkit.workspace = true
 tempfile.workspace = true
 

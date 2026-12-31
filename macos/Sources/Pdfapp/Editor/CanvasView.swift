@@ -363,7 +363,8 @@ final class CanvasView: NSView {
     }
 
     /// The clipboard is of the app: see "The clipboard" in the guide of the editor.
-    private func answer(_ answer: EditorAnswer, at: EditorPoint? = nil) -> Bool {
+    @discardableResult
+    func answer(_ answer: EditorAnswer, at: EditorPoint? = nil) -> Bool {
         switch answer {
         case .ignored: return false
         case .done: break

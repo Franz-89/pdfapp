@@ -37,6 +37,11 @@ pub struct Line {
     /// On the page as it is seen, in points: from the top left corner of its first letter as who
     /// reads it holds the page, clockwise.
     pub quad: Quad,
+    /// Where it starts on the base line of its largest letters, on the page as it is written: its
+    /// left end, also when it is read from the right.
+    pub start: Point,
+    /// Where it goes from there, one unit long.
+    pub direction: Point,
     /// As it is read. Spaces are added where the letters are apart.
     pub text: String,
     /// In the order in which they are seen, from the start of the line.
@@ -60,6 +65,14 @@ pub struct Line {
     pub obstacles: Vec<Obstacle>,
 }
 
+impl Line {
+    /// With the copies, and with those that nobody sees.
+    pub fn all_letters(&self) -> impl Iterator<Item = u32> {
+        let letters = self.letters.iter().map(|one| one.letter);
+        letters.chain(self.unseen.iter().copied())
+    }
+}
+
 /// A letter in a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InLine {
@@ -78,6 +91,8 @@ struct Placed {
     index: u32,
     start: f64,
     end: f64,
+    /// Of another line that says the same, under this one.
+    is_shadow: bool,
 }
 
 /// Letters one after the other. First some of one operator, then more and more.
@@ -197,10 +212,9 @@ pub fn of(page: &PageContent) -> Vec<Line> {
     }
     lines.sort_by_cached_key(|line| seen_place(page, line));
     let mut said = reading::Said::default();
-    let shadows = shadows(page, &lines);
-    let lines = lines.into_iter().zip(0..).zip(shadows);
+    let lines = with_shadows(page, lines).into_iter().zip(0..);
     lines
-        .map(|((piece, id), has_shadow)| line(page, piece, id, has_shadow, &mut said))
+        .map(|(piece, id)| line(page, piece, id, &mut said))
         .collect()
 }
 
@@ -329,6 +343,7 @@ fn pieces(page: &PageContent) -> Vec<Piece> {
                 index,
                 start: letter.start.dot(direction),
                 end: letter.end.dot(direction),
+                is_shadow: false,
             };
             if let Some(piece) = &mut current {
                 let gap = (placed.start - piece.end) / size;
@@ -570,51 +585,60 @@ fn with_unseen(lines: &mut [Piece], mut unseen: Vec<Piece>, left: &mut usize) {
     }
 }
 
-/// For each line, whether another says the same almost in the same place.
-fn shadows(page: &PageContent, lines: &[Piece]) -> Vec<bool> {
+/// Puts each shadow in the line that it is under: another line that says the same almost in the
+/// same place. Whatever happens to one happens to both.
+fn with_shadows(page: &PageContent, mut lines: Vec<Piece>) -> Vec<Piece> {
     /// A shadow is one of the next lines.
     const NEAR: usize = 8;
-    let says_the_same = |a: &Piece, b: &Piece| {
-        let characters = |piece: &Piece| {
-            let mut letters = piece.letters.clone();
-            letters.sort_by(|a, b| a.start.total_cmp(&b.start));
-            letters
-                .into_iter()
-                .map(|one| page.letters[one.index as usize].characters.clone())
-                .collect::<Vec<_>>()
-        };
-        a.letters.len() == b.letters.len() && characters(a) == characters(b)
+    let characters = |piece: &Piece| {
+        let mut letters = piece.letters.clone();
+        letters.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let letters = letters.iter();
+        let characters = letters.map(|one| page.letters[one.index as usize].characters.clone());
+        characters.collect::<Vec<_>>()
     };
-    let mut found = vec![false; lines.len()];
-    for (index, line) in lines.iter().enumerate() {
-        for (other, next) in lines.iter().enumerate().skip(index + 1).take(NEAR) {
-            let near = 0.35 * line.size;
-            if next.angle == line.angle
+    let mut index = 0;
+    while index < lines.len() {
+        let line = &lines[index];
+        let near = 0.35 * line.size;
+        let is_same = |next: &Piece| {
+            next.angle == line.angle
                 && (next.base - line.base).abs() < near
                 && (next.start - line.start).abs() < near
-                && says_the_same(line, next)
-            {
-                found[index] = true;
-                found[other] = true;
-            }
+                && next.letters.len() == line.letters.len()
+                && characters(next) == characters(line)
+        };
+        let next = lines[index + 1..].iter().take(NEAR).position(is_same);
+        let Some(next) = next else {
+            index += 1;
+            continue;
+        };
+        let mut under = lines.remove(index + 1 + next);
+        // What is painted last is seen whole, unless nobody sees it, as the words that a program recognised.
+        let last = |piece: &Piece| {
+            let index = piece.letters.iter().map(|one| one.index).max();
+            (!piece.is_invisible, index)
+        };
+        if last(&under) > last(&lines[index]) {
+            std::mem::swap(&mut under, &mut lines[index]);
         }
+        for letter in &mut under.letters {
+            letter.is_shadow = true;
+        }
+        lines[index].letters.extend(under.letters);
+        lines[index].unseen.extend(under.unseen);
     }
-    found
+    lines
 }
 
-fn line(
-    page: &PageContent,
-    mut piece: Piece,
-    id: u32,
-    has_shadow: bool,
-    said: &mut reading::Said,
-) -> Line {
+fn line(page: &PageContent, mut piece: Piece, id: u32, said: &mut reading::Said) -> Line {
     piece.letters.sort_by(|a, b| a.start.total_cmp(&b.start));
     let (text, letters) = reading::text(page, &seen(page, &piece.letters), said);
-    let has_copies = has_shadow || letters.iter().any(|one| one.is_copy);
+    let has_copies = letters.iter().any(|one| one.is_copy);
     let shows: BTreeSet<u32> = piece
         .letters
         .iter()
+        .filter(|one| !one.is_shadow)
         .map(|one| &page.letters[one.index as usize])
         .filter(|letter| !is_blank(letter))
         .map(|letter| letter.show)
@@ -629,9 +653,17 @@ fn line(
         .all(|show| page.is_same_paint(paint, show.paint()));
     let is_as_large = |show: &&Show| (show.size() - piece.size).abs() < 0.01 * piece.size;
     let scale = page.to_view.a.hypot(page.to_view.b);
+    let across = Point::new(-piece.direction.y, piece.direction.x);
+    let largest = shows
+        .iter()
+        .find(|show| is_as_large(show))
+        .unwrap_or(&shows[0]);
+    let base = page.letters(largest)[0].start.dot(across);
     Line {
         id,
         quad: quad(page, &piece),
+        start: piece.direction * piece.start + across * base,
+        direction: piece.direction,
         obstacles: obstacles(page, &text, &letters, has_copies),
         text,
         letters,
@@ -647,6 +679,8 @@ fn line(
 
 /// What the place of each letter says. They come from the start of the line.
 fn seen(page: &PageContent, letters: &[Placed]) -> Vec<Seen> {
+    let (shadows, letters): (Vec<Placed>, Vec<Placed>) =
+        letters.iter().partition(|one| one.is_shadow);
     /// As many as the times that a letter is drawn to make it bold.
     const COPIES: usize = 4;
     let mut last_end: Option<f64> = None;
@@ -685,6 +719,11 @@ fn seen(page: &PageContent, letters: &[Placed]) -> Vec<Seen> {
             .get(&show(one))
             .is_some_and(|(copies, all)| copies * 2 > *all);
     }
+    seen.extend(shadows.iter().map(|one| Seen {
+        letter: one.index,
+        is_apart: false,
+        is_copy: true,
+    }));
     seen
 }
 

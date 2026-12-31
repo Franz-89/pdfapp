@@ -11,7 +11,7 @@ mod labels;
 mod layers;
 pub(crate) mod object;
 mod outline;
-mod resources;
+pub(crate) mod resources;
 mod source;
 mod wiring;
 mod xmp;

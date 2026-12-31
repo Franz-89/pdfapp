@@ -5,13 +5,16 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use pdfapp_core::{
-    Area, Bitmap, ErrorCode, InputFile, PageLayers, PageText, PdfError, Stamp, pages,
+    Area, Bitmap, ErrorCode, InputFile, MOST_COPIED, PageChanges, PageLayers, PageText, PdfError,
+    Stamp, pages,
 };
+use pdfapp_page::{Change, Letters, PieceId, Pieces, Warning};
 use pdfium_render::prelude::{
-    PdfBitmapFormat, PdfColor, PdfDocument, PdfRect, PdfRenderConfig, Pdfium,
+    PdfBitmapFormat, PdfColor, PdfDocument, PdfPage, PdfRect, PdfRenderConfig, Pdfium,
 };
 use qpdf::{ObjectStreamMode, QPdf, QPdfError, StreamDataMode};
 
+use crate::changed::Originals;
 use crate::damage::{self, Report};
 use crate::open::{self, qpdf_error};
 use crate::sheet::Views;
@@ -29,6 +32,8 @@ pub struct Renderer {
     open: Option<OpenDocument>,
     /// For areas and lines of text.
     views: Views,
+    /// For what a person changes.
+    originals: Originals,
 }
 
 struct OpenDocument {
@@ -54,6 +59,24 @@ impl Renderer {
         max_px: u32,
     ) -> Result<Bitmap, PdfError> {
         self.draw(input, page, 1.0, |width, height| {
+            f64::from(max_px) / width.max(height)
+        })
+    }
+
+    /// Like [`Renderer::render`], with some of the pieces of the page changed.
+    pub fn render_with(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &PageChanges,
+    ) -> Result<Bitmap, PdfError> {
+        if changes.list.is_empty() {
+            return self.render(input, page, max_px);
+        }
+        let (at, page) = self.changed(input, page, changes)?;
+        let bytes = self.views.bytes_of(at).to_vec();
+        draw_page(&from_bytes(bytes)?, page, 1.0, |width, height| {
             f64::from(max_px) / width.max(height)
         })
     }
@@ -110,56 +133,7 @@ impl Renderer {
         unit: f64,
         scale: impl FnOnce(f64, f64) -> f64,
     ) -> Result<Bitmap, PdfError> {
-        let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
-
-        let document = self.document(input)?;
-        let count = document.pages().len() as u32;
-        if page >= count {
-            return Err(pages::out_of_range(page + 1, count));
-        }
-        let index = page as _;
-        let mut page = document.pages().get(index).map_err(failed)?;
-        // A crop box outside the page leaves nothing to show for PDFium. Like the other
-        // readers, and as the size of the page is told, show the whole page then.
-        if page.width().value <= 0.0 || page.height().value <= 0.0 {
-            let everything = PdfRect::new_from_values(-1e6, -1e6, 1e6, 1e6);
-            page.boundaries_mut().set_crop(everything).map_err(failed)?;
-            drop(page);
-            page = document.pages().get(index).map_err(failed)?;
-        }
-
-        // The size after the rotation of the page.
-        let points = |units: f32| f64::from(units) * unit;
-        let (width, height) = (points(page.width().value), points(page.height().value));
-        let scale = scale(width, height);
-        let side = |points: f64| (points * scale).round().max(1.0);
-        let (width, height) = (side(width), side(height));
-        if !(width <= f64::from(MAX_SIDE) && height <= f64::from(MAX_SIDE)) {
-            return Err(PdfError::new(
-                ErrorCode::RenderFailed,
-                format!("{width} x {height} pixels are too many"),
-            ));
-        }
-        let config = PdfRenderConfig::new().set_fixed_size(width as _, height as _);
-        let bitmap = page.render_with_config(&config).map_err(failed)?;
-        let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
-        let mut rgba = bitmap.as_rgba_bytes();
-        if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
-            return Err(PdfError::new(
-                ErrorCode::RenderFailed,
-                "an unexpected pixel format",
-            ));
-        }
-        // The page is on white, so nothing is transparent. PDFium leaves the fourth byte at 0
-        // in some formats.
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
-        }
-        Ok(Bitmap {
-            width,
-            height,
-            rgba,
-        })
+        draw_page(self.document(input)?, page, unit, scale)
     }
 
     /// Draws an image file upright by itself, with straight alpha where it is transparent. Its
@@ -169,27 +143,12 @@ impl Renderer {
         let (wide, high) = images::pixels(input)?;
         let longest = wide.max(high);
         let scale = f64::from(max_px.clamp(1, MAX_SIDE).min(longest)) / f64::from(longest);
-        let side = |pixels: u32| (f64::from(pixels) * scale).round().max(1.0) as _;
+        let side = |pixels: u32| (f64::from(pixels) * scale).round().max(1.0) as u32;
         // Not kept: it is drawn once, and takes the place of the document in sight.
         let drawn = (longest as f64 * scale).ceil() as u32;
         let document = in_memory(&images::as_small_document(input, drawn)?)?;
         let page = document.pages().get(0).map_err(failed)?;
-        let config = PdfRenderConfig::new()
-            .set_fixed_size(side(wide), side(high))
-            .set_format(PdfBitmapFormat::BGRA)
-            .set_clear_color(PdfColor::new(0, 0, 0, 0));
-        let bitmap = page.render_with_config(&config).map_err(failed)?;
-        let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
-        let rgba = bitmap.as_rgba_bytes();
-        if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
-            let detail = "an unexpected pixel format";
-            return Err(PdfError::new(ErrorCode::RenderFailed, detail));
-        }
-        Ok(Bitmap {
-            width,
-            height,
-            rgba,
-        })
+        draw_on_nothing(&page, side(wide), side(high))
     }
 
     /// Which layers of a page have something, 0-based.
@@ -219,6 +178,108 @@ impl Renderer {
         dropped: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Bitmap>, PdfError> {
         self.views.render(input, area, dropped)
+    }
+
+    /// Like [`Renderer::render_area_while`], with some of the pieces of the page changed.
+    pub fn render_changed(
+        &mut self,
+        input: &InputFile,
+        area: Area,
+        changes: &PageChanges,
+        dropped: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if changes.list.is_empty() {
+            return self.views.render(input, area, dropped);
+        }
+        area.check()?;
+        let (at, page) = self.changed(input, area.page, changes)?;
+        if dropped() {
+            return Ok(None);
+        }
+        self.views.render_of(at, Area { page, ..area }, dropped)
+    }
+
+    fn changed(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        changes: &PageChanges,
+    ) -> Result<(usize, u32), PdfError> {
+        let originals = &mut self.originals;
+        let make = || originals.changed(input, page, changes);
+        self.views.changed(input, page, changes, make)
+    }
+
+    /// Opens the document for what a person changes, as [`Renderer::open_for_areas`].
+    pub fn open_original(&mut self, input: &InputFile, page: u32) -> Result<(), PdfError> {
+        if images::is_image(input) {
+            return Ok(());
+        }
+        self.originals.open(input, page)
+    }
+
+    /// The lines of text and the images of a page, 0-based, that a person can change.
+    pub fn pieces(&mut self, input: &InputFile, page: u32) -> Result<Pieces, PdfError> {
+        self.originals.pieces(input, page)
+    }
+
+    /// How a line of a page is written, and what can be written in it.
+    pub fn letters(&mut self, input: &InputFile, piece: PieceId) -> Result<Letters, PdfError> {
+        self.originals.letters(input, piece)
+    }
+
+    /// What will not come out as expected of the changes of a page, 0-based.
+    pub fn foresee(
+        &mut self,
+        input: &InputFile,
+        page: u32,
+        changes: &[Change],
+    ) -> Result<Vec<Warning>, PdfError> {
+        self.originals.foresee(input, page, changes)
+    }
+
+    /// One piece of a page alone, with straight alpha: see [`pdfapp_page::Piece::drawn_place`]. It has
+    /// `scale` pixels in a point, or fewer for a large one.
+    pub fn picture_of(
+        &mut self,
+        input: &InputFile,
+        piece: PieceId,
+        scale: f64,
+    ) -> Result<Bitmap, PdfError> {
+        const LONGEST: f64 = 2048.0;
+        self.piece_alone(input, piece, |width, height| {
+            scale.min(LONGEST / width.max(height))
+        })
+    }
+
+    /// The same to keep it, with up to [`MOST_COPIED`] pixels.
+    pub fn copy_of(
+        &mut self,
+        input: &InputFile,
+        piece: PieceId,
+        scale: f64,
+    ) -> Result<Bitmap, PdfError> {
+        self.piece_alone(input, piece, |width, height| {
+            scale.min((f64::from(MOST_COPIED) / (width * height)).sqrt())
+        })
+    }
+
+    /// `scale` gives the pixels in a point for its size in points.
+    fn piece_alone(
+        &mut self,
+        input: &InputFile,
+        piece: PieceId,
+        scale: impl FnOnce(f64, f64) -> f64,
+    ) -> Result<Bitmap, PdfError> {
+        let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
+        let made = self.originals.alone(input, piece)?;
+        let document = from_bytes(made.bytes)?;
+        let page = document.pages().get(made.page as _).map_err(failed)?;
+        let points = |units: f32| f64::from(units) * made.unit;
+        let (width, height) = (points(page.width().value), points(page.height().value));
+        let scale = scale(width, height);
+        let side = |points: f64| (points * scale).round().max(1.0) as u32;
+        draw_on_nothing(&page, side(width), side(height))
     }
 
     /// Where the lines of text of a page are, 0-based.
@@ -256,15 +317,101 @@ impl Renderer {
 
     /// Whether a document is kept open.
     pub fn is_open(&self) -> bool {
-        self.open.is_some() || !self.views.is_empty()
+        self.open.is_some() || !self.views.is_empty() || self.originals.is_open()
     }
 
     /// Closes the document, to free the memory and the file.
     pub fn close(&mut self) {
         self.open = None;
         self.views.clear();
+        self.originals.close();
         damage::forget();
     }
+}
+
+/// See [`Renderer::draw`].
+fn draw_page(
+    document: &PdfDocument,
+    page: u32,
+    unit: f64,
+    scale: impl FnOnce(f64, f64) -> f64,
+) -> Result<Bitmap, PdfError> {
+    let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
+
+    let count = document.pages().len() as u32;
+    if page >= count {
+        return Err(pages::out_of_range(page + 1, count));
+    }
+    let index = page as _;
+    let mut page = document.pages().get(index).map_err(failed)?;
+    // A crop box outside the page leaves nothing to show for PDFium. Like the other
+    // readers, and as the size of the page is told, show the whole page then.
+    if page.width().value <= 0.0 || page.height().value <= 0.0 {
+        let everything = PdfRect::new_from_values(-1e6, -1e6, 1e6, 1e6);
+        page.boundaries_mut().set_crop(everything).map_err(failed)?;
+        drop(page);
+        page = document.pages().get(index).map_err(failed)?;
+    }
+
+    // The size after the rotation of the page.
+    let points = |units: f32| f64::from(units) * unit;
+    let (width, height) = (points(page.width().value), points(page.height().value));
+    let scale = scale(width, height);
+    let side = |points: f64| (points * scale).round().max(1.0);
+    let (width, height) = (side(width), side(height));
+    if !(width <= f64::from(MAX_SIDE) && height <= f64::from(MAX_SIDE)) {
+        return Err(PdfError::new(
+            ErrorCode::RenderFailed,
+            format!("{width} x {height} pixels are too many"),
+        ));
+    }
+    let config = PdfRenderConfig::new().set_fixed_size(width as _, height as _);
+    let bitmap = page.render_with_config(&config).map_err(failed)?;
+    let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
+    let mut rgba = bitmap.as_rgba_bytes();
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(PdfError::new(
+            ErrorCode::RenderFailed,
+            "an unexpected pixel format",
+        ));
+    }
+    // The page is on white, so nothing is transparent. PDFium leaves the fourth byte at 0
+    // in some formats.
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// Draws a whole page, with straight alpha where nothing is. What is hidden there keeps no color: a picture
+/// can go to other programs, and a mask can hide something that nobody is to see.
+fn draw_on_nothing(page: &PdfPage, width: u32, height: u32) -> Result<Bitmap, PdfError> {
+    let failed = |error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}"));
+    let config = PdfRenderConfig::new()
+        .set_fixed_size(width as _, height as _)
+        .set_format(PdfBitmapFormat::BGRA)
+        .set_clear_color(PdfColor::new(0, 0, 0, 0));
+    let bitmap = page.render_with_config(&config).map_err(failed)?;
+    let (width, height) = (bitmap.width() as u32, bitmap.height() as u32);
+    let mut rgba = bitmap.as_rgba_bytes();
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        let detail = "an unexpected pixel format";
+        return Err(PdfError::new(ErrorCode::RenderFailed, detail));
+    }
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        if pixel[3] == 0 {
+            *pixel = [0; 4];
+        }
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        rgba,
+    })
 }
 
 fn load_image(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
@@ -272,7 +419,10 @@ fn load_image(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
 }
 
 fn in_memory(pdf: &QPdf) -> Result<PdfDocument<'static>, PdfError> {
-    let bytes = to_memory(pdf).map_err(|error| qpdf_error(&error))?;
+    from_bytes(to_memory(pdf).map_err(|error| qpdf_error(&error))?)
+}
+
+fn from_bytes(bytes: Vec<u8>) -> Result<PdfDocument<'static>, PdfError> {
     library()?
         .load_pdf_from_byte_vec(bytes, None)
         .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")))
@@ -400,8 +550,9 @@ pub(crate) fn to_memory(pdf: &QPdf) -> Result<Vec<u8>, QPdfError> {
     writer.write_to_memory()
 }
 
-/// The library, loaded the first time it is needed: most tools do without it.
-pub(crate) fn library() -> Result<&'static Pdfium, PdfError> {
+/// The library, loaded the first time it is needed: most tools do without it. A process can load it only
+/// once, so who draws beside the engine takes it from here.
+pub fn library() -> Result<&'static Pdfium, PdfError> {
     static LIBRARY: OnceLock<Pdfium> = OnceLock::new();
     // The library can be bound only once, and the tests draw from several threads.
     static BINDING: Mutex<()> = Mutex::new(());

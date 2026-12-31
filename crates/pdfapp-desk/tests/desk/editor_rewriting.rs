@@ -1,11 +1,15 @@
 //! Writing in a line that was already on a page.
 
+use pdfapp_core::ToolId;
+use pdfapp_desk::Changes;
 use pdfapp_desk::editor::*;
-use pdfapp_page::{Color, LineChange, Motion, Point, Rect, Refusal, To, WhyNot};
+use pdfapp_page::{Color, LineChange, Motion, ObjectId, Point, Rect, Refusal, To, WhyNot};
 
 use crate::bench::*;
 use crate::editor::NONE;
 use crate::editor_existing::{PLAIN, line, open_on, pieces};
+
+const IMAGE: (f64, f64) = (350.0, 230.0);
 
 /// In "Total 100", between "Total" and the space: each letter is 8 points wide.
 const AFTER_TOTAL: (f64, f64) = (141.0, 107.0);
@@ -412,7 +416,10 @@ fn all_that_changes_with_a_line_is_drawn_ahead() {
         .iter()
         .map(|(area, _)| format!("{:?}", area.layer))
         .collect();
-    assert_eq!(layers, ["Page", "Above"].map(str::to_owned).into());
+    assert_eq!(
+        layers,
+        ["Page", "Multiply", "Above"].map(str::to_owned).into()
+    );
 }
 
 #[test]
@@ -479,18 +486,310 @@ fn the_last_of_the_lines_clicked_is_written_in() {
     }
 }
 
+/// The person goes on with something else before the letters come: what was typed is written then, as a step of
+/// its own, and nothing else changes for them.
 #[test]
-fn what_was_typed_for_a_line_that_was_left_is_told() {
-    let told = Event::Tell(text("app.editor.typed-too-early", &[]));
-    for (typed, is_told) in [("a", true), ("", false)] {
+fn what_was_typed_for_a_line_that_was_left_is_written_later() {
+    type Elsewhere = fn(&mut Bench);
+    let elsewhere: [Elsewhere; 5] = [
+        |bench| click_early(bench, (500.0, 500.0), 1),
+        // The image, which stays selected.
+        |bench| click_early(bench, (350.0, 230.0), 1),
+        |bench| {
+            bench.desk.edit(|editor| editor.choose_tool(Tool::Ink));
+        },
+        |bench| {
+            bench
+                .desk
+                .edit(|editor| editor.go_to(pdfapp_page::PageKey(2)));
+            click_early(bench, (300.0, 1900.0), 1);
+        },
+        // In the middle of a drag.
+        |bench| {
+            let from = bench.pointer(350.0, 230.0, NONE, 1);
+            let to = bench.pointer(350.0, 330.0, NONE, 1);
+            bench.desk.edit(|editor| editor.press(from));
+            bench.desk.edit(|editor| editor.moved(to));
+        },
+    ];
+    for (number, go) in elsewhere.into_iter().enumerate() {
         let mut bench = open_on(pieces());
         click_early(&mut bench, AFTER_TOTAL, 1);
-        bench.desk.edit(|editor| editor.type_text(typed));
-        click_early(&mut bench, (500.0, 500.0), 1);
+        bench.desk.edit(|editor| editor.type_text("a"));
+        bench.desk.edit(|editor| editor.type_text("b"));
+        go(&mut bench);
+        let selected = bench.editor().selected().to_vec();
+        let (scroll, tool) = (bench.editor().view().scroll(), bench.editor().tool());
+        assert!(
+            bench.editor().is_unsaved() && bench.editor().is_loading(),
+            "{number}"
+        );
         bench.settle();
-        assert_eq!(bench.said().contains(&told), is_told);
-        assert!(!bench.editor().is_unsaved());
+        if number == 4 {
+            // Not under the hand.
+            assert!(bench.editor().is_dragging() && bench.editor().is_loading());
+            let to = bench.pointer(350.0, 330.0, NONE, 1);
+            bench.desk.edit(|editor| editor.release(to));
+            bench.settle();
+        }
+        bench.rest();
+        assert_eq!(bench.editor().selected(), selected, "{number}");
+        assert_eq!(
+            (bench.editor().view().scroll(), bench.editor().tool()),
+            (scroll, tool)
+        );
+        assert!(!bench.editor().is_writing() && !bench.editor().is_loading());
+        bench.save();
+        let first = &bench.saved().changes[0];
+        let To::Line(change) = &first.to else {
+            panic!()
+        };
+        assert_eq!(change.text.as_deref(), Some("Totalab 100"), "{number}");
+        // One step.
+        assert_eq!(
+            bench.editor().undo_name(),
+            Some(text("app.editor.did.write", &[]))
+        );
+        bench.run(Command::Undo);
+        assert_eq!(bench.editor().is_empty(), number != 4);
     }
+}
+
+/// Another line is written in meanwhile: it goes on as if nothing had happened.
+#[test]
+fn two_lines_can_be_written_before_the_letters_come() {
+    let mut bench = open_on(vec![
+        line(0, "Total 100", 100.0, 100.0),
+        line(1, "Total 100", 100.0, 200.0),
+        line(2, "Total 100", 100.0, 300.0),
+    ]);
+    for i in 0..3 {
+        click_early(&mut bench, (141.0, 107.0 + 100.0 * f64::from(i)), 1);
+        let letter = ["a", "b", "c"][i as usize];
+        bench.desk.edit(|editor| editor.type_text(letter));
+        if i == 2 {
+            // The last is being composed when the others are written.
+            bench.desk.edit(|editor| editor.compose("e", 1..1, None));
+        }
+    }
+    while bench.editor().typing().is_none() {
+        assert!(bench.step());
+    }
+    bench.settle();
+    let typing = bench.editor().typing().unwrap();
+    assert_eq!(
+        (typing.text(), typing.marked()),
+        ("Totalce 100", Some(6..7))
+    );
+    bench.edit(|editor| editor.type_text("d"));
+    bench.run(Command::Escape);
+    bench.rest();
+    bench.save();
+    let texts: Vec<Option<String>> = bench
+        .saved()
+        .changes
+        .into_iter()
+        .map(|change| match change.to {
+            To::Line(change) => change.text,
+            _ => None,
+        })
+        .collect();
+    let wanted = ["Totala 100", "Totalb 100", "Totalcd 100"];
+    assert_eq!(texts, wanted.map(|one| Some(one.to_owned())));
+}
+
+/// The person comes back to the line: they go on from what they had typed.
+#[test]
+fn a_line_that_is_taken_again_goes_on() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    click_early(&mut bench, (500.0, 500.0), 1);
+    click_early(&mut bench, (173.0, 107.0), 1);
+    bench.desk.edit(|editor| editor.type_text("b"));
+    bench.settle();
+    assert!(bench.editor().is_writing());
+    // The second click was on the last letter as it was seen then, before the first one had come.
+    bench.run(Command::Escape);
+    let text = bench.line_change().text.unwrap();
+    assert_eq!(
+        (text.len(), text.contains('a'), text.contains('b')),
+        (11, true, true)
+    );
+}
+
+/// What was typed and cannot be written is told: the engine does not know the letters, or the line is gone.
+#[test]
+fn what_was_typed_and_is_not_written_is_told() {
+    let told = Event::Tell(text("app.editor.typed-too-early", &[]));
+    for is_deleted in [false, true] {
+        let mut bench = open_on(pieces());
+        bench.service.says().loses_alone = !is_deleted;
+        click_early(&mut bench, AFTER_TOTAL, 1);
+        bench.desk.edit(|editor| editor.type_text("a"));
+        click_early(&mut bench, (500.0, 500.0), 1);
+        if is_deleted {
+            let at = bench.at(AFTER_TOTAL.0, AFTER_TOTAL.1);
+            bench.desk.edit(|editor| editor.open_menu(Some(at)));
+            bench.desk.edit(|editor| editor.run(Command::Delete));
+        }
+        bench.settle();
+        bench.rest();
+        assert!(bench.said().contains(&told), "{is_deleted}");
+        assert!(!bench.editor().is_loading());
+        assert_eq!(bench.editor().is_empty(), !is_deleted);
+    }
+}
+
+/// All of the line is taken away, and what is selected meanwhile stays so.
+#[test]
+fn a_line_left_with_nothing_in_it_goes() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.edit(|editor| editor.run(Command::SelectAll));
+    bench.desk.edit(|editor| editor.run(Command::Delete));
+    click_early(&mut bench, (350.0, 230.0), 1);
+    let selected = bench.editor().selected().to_vec();
+    bench.settle();
+    bench.rest();
+    assert_eq!(
+        (bench.editor().selected(), selected.len()),
+        (&selected[..], 1)
+    );
+    bench.save();
+    assert_eq!(bench.saved().changes[0].to, To::Gone);
+}
+
+/// The document is another one before the letters come. It is told once, whichever is known first.
+#[test]
+fn what_was_typed_for_another_document_is_told() {
+    let told = Event::Tell(text("app.editor.typed-too-early", &[]));
+    for is_last_first in [false, true] {
+        let mut bench = open_on(pieces());
+        bench.said();
+        bench.service.says().is_changed = true;
+        click_early(&mut bench, AFTER_TOTAL, 1);
+        bench.desk.edit(|editor| editor.type_text("a"));
+        click_early(&mut bench, (500.0, 500.0), 1);
+        bench
+            .desk
+            .edit(|editor| editor.zoom_to(3.0, Point::new(0.0, 0.0)));
+        let mut steps = 0;
+        while !bench.editor().is_outdated() {
+            let last = bench.background.waiting().saturating_sub(1);
+            bench.step_at(if is_last_first { last } else { 0 });
+            bench
+                .background
+                .advance(std::time::Duration::from_millis(30));
+            steps += 1;
+            assert!(steps < 200);
+        }
+        bench.service.says().is_changed = false;
+        bench.desk.accept_new_document();
+        for _ in 0..20 {
+            // The letters stay for last.
+            let last = bench.background.waiting().saturating_sub(1);
+            bench.step_at(if is_last_first { last.max(1) } else { 0 });
+        }
+        bench.settle();
+        bench.rest();
+        let said = bench.said();
+        assert_eq!(said.iter().filter(|event| **event == told).count(), 1);
+        assert!(!bench.editor().is_unsaved() && !bench.editor().is_loading());
+    }
+}
+
+/// An input method that was composing in the line that is left is told to finish, as always.
+#[test]
+fn what_was_being_composed_is_written_and_the_input_method_ends() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.compose("ab", 2..2, None));
+    assert!(!bench.editor().must_finish_input_method());
+    click_early(&mut bench, (500.0, 500.0), 1);
+    assert!(bench.editor().must_finish_input_method());
+    bench.desk.edit(Editor::input_method_finished);
+    bench.settle();
+    assert!(!bench.editor().must_finish_input_method());
+    assert_eq!(bench.line_change().text.as_deref(), Some("Totalab 100"));
+}
+
+/// The worker dies with the letters of a line in which something was typed. They are asked for once more.
+#[test]
+fn a_dead_worker_does_not_lose_what_was_typed() {
+    let told = |which: &str| Event::Tell(text(which, &[]));
+    for is_left in [false, true] {
+        for (deaths, is_written) in [(1, true), (2, false)] {
+            let mut bench = open_on(pieces());
+            bench.said();
+            click_early(&mut bench, AFTER_TOTAL, 1);
+            bench.desk.edit(|editor| editor.type_text("a"));
+            if is_left {
+                bench.desk.edit(|editor| editor.choose_tool(Tool::Ink));
+            }
+            bench.service.says().loses = deaths;
+            bench.settle();
+            bench.rest();
+            assert_eq!(bench.service.says().letters_begun, 2);
+            assert!(!bench.editor().is_loading());
+            let said = bench.said();
+            assert!(!said.contains(&told("app.editor.cannot-write-here")));
+            assert_eq!(
+                !said.contains(&told("app.editor.typed-too-early")),
+                is_written
+            );
+            if is_written {
+                bench.run(Command::Escape);
+                let text = bench.line_change().text;
+                assert_eq!(text.as_deref(), Some("Totala 100"));
+            } else {
+                assert!(!bench.editor().is_unsaved());
+            }
+        }
+    }
+    // Who has only clicked clicks again.
+    let mut bench = open_on(pieces());
+    bench.said();
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.service.says().loses = 1;
+    bench.settle();
+    bench.rest();
+    assert_eq!(bench.service.says().letters_begun, 1);
+    assert!(bench.said().contains(&told("app.editor.cannot-write-here")));
+}
+
+/// The letters come between the key to paste and the image.
+#[test]
+fn an_image_pasted_beside_a_line_that_was_left_is_selected() {
+    let mut bench = open_on(pieces());
+    let new = bench.folder.path().join("new.png");
+    std::fs::write(&new, "an image").unwrap();
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    click_early(&mut bench, (500.0, 700.0), 1);
+    let answer = bench.desk.edit(|editor| editor.run(Command::Paste));
+    assert_eq!(answer, Some(Answer::Paste));
+    bench.settle();
+    assert!(bench.editor().is_unsaved() && !bench.editor().is_loading());
+    bench.edit(|editor| editor.add_images(vec![new], None));
+    let [selected] = bench.editor().selected() else {
+        panic!("the image is selected")
+    };
+    assert!(bench.editor().object(*selected).is_some());
+}
+
+#[test]
+fn nothing_typed_leaves_nothing_behind() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench
+        .desk
+        .edit(|editor| editor.go(Motion::TextStart, false));
+    click_early(&mut bench, (500.0, 500.0), 1);
+    assert!(!bench.editor().is_unsaved() && !bench.editor().is_loading());
+    bench.settle();
+    assert!(!bench.editor().is_unsaved() && !bench.editor().can(Command::Undo));
 }
 
 /// Who closes the window at once is asked, and a save has what was typed.
@@ -503,8 +802,8 @@ fn what_is_typed_before_the_letters_come_is_not_saved_yet() {
     assert!(bench.editor().is_unsaved() && bench.desk.has_unsaved_edits());
     bench.desk.close();
     assert!(bench.desk.leave_question().is_some());
-    // Not without it.
-    assert!(!bench.desk.can_run());
+    // A save can be asked for, and is done after it.
+    assert!(bench.desk.can_run());
     bench.desk.answer_leaving(pdfapp_desk::LeaveAnswer::Save);
     bench.settle();
     let To::Line(change) = &bench.saved().changes[0].to else {
@@ -566,6 +865,24 @@ fn a_character_is_judged_where_it_is_typed() {
     // An accent that nothing can put on that letter is judged with it.
     bench.edit(|editor| editor.type_text("\u{301}"));
     assert!(bench.editor().typing().unwrap().missing(fonts()).is_empty());
+}
+
+/// A line that goes from left to right does not take letters that go the other way, also when its document has
+/// them; and a tab that is pasted becomes a space.
+#[test]
+fn a_line_does_not_take_what_the_engine_would_refuse() {
+    let own = "Total 100\u{5d0}";
+    let mut bench = open_on(vec![line(0, own, 100.0, 100.0)]);
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    bench.types("\u{5d0}");
+    assert_eq!(bench.text(), own);
+    let missing = text("app.editor.missing", &["\u{5d0}"]);
+    assert_eq!(bench.editor().warning(), Some(&missing[..]));
+    let mut bench = open_on(pieces());
+    bench.click(AFTER_TOTAL.0, AFTER_TOTAL.1);
+    bench.edit(|editor| editor.paste_text("1\t2"));
+    bench.run(Command::Escape);
+    assert_eq!(bench.line_change().text.as_deref(), Some("Total1 2 100"));
 }
 
 #[test]
@@ -841,4 +1158,123 @@ fn new_words_in_a_font_without_outlines_are_seen_until_the_page_has_them() {
         assert!(bench.step());
     }
     assert!(bench.letters().is_empty());
+}
+
+/// A save asked for right after a key is not lost: it is done once, when the text is there.
+#[test]
+fn a_save_waits_for_what_was_just_typed() {
+    for is_left in [false, true] {
+        let mut bench = open_on(pieces());
+        click_early(&mut bench, AFTER_TOTAL, 1);
+        bench.desk.edit(|editor| editor.type_text("a"));
+        if is_left {
+            click_early(&mut bench, (500.0, 500.0), 1);
+        }
+        assert!(bench.desk.can_run(), "{is_left}");
+        bench.desk.start();
+        assert_eq!(bench.service.says().jobs, 0);
+        let words = text("app.editor.adding-text", &[]);
+        assert!(!bench.desk.can_run());
+        assert_eq!(bench.desk.needs().as_deref(), Some(&words[..]));
+        bench.settle();
+        assert_eq!(bench.service.says().jobs, 1, "{is_left}");
+        let change = bench.saved().changes[0].to.clone();
+        let To::Line(change) = change else { panic!() };
+        assert_eq!(change.text.as_deref(), Some("Totala 100"));
+    }
+}
+
+/// An app asks again what can be done only when it is told that something changed.
+#[test]
+fn what_is_typed_before_the_letters_come_is_told_to_the_app() {
+    let both = Changes::EDITOR | Changes::OPTIONS;
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.take_changes();
+    assert!(!bench.desk.can_run());
+    bench.desk.edit(|editor| editor.type_text("a"));
+    assert!(bench.desk.take_changes().contains(both));
+    assert!(bench.desk.can_run());
+    bench.desk.edit(|editor| editor.type_text("b"));
+    assert!(bench.desk.take_changes().contains(Changes::EDITOR));
+    bench.desk.start();
+    assert!(bench.desk.take_changes().contains(Changes::OPTIONS));
+    assert!(!bench.desk.can_run());
+
+    // Also when an input method composes it.
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.take_changes();
+    bench.desk.edit(|editor| editor.compose("a", 1..1, None));
+    assert!(bench.desk.take_changes().contains(both));
+}
+
+/// An image comes in the meantime: it is waited for too.
+#[test]
+fn a_save_that_waits_has_the_image_that_was_added_after() {
+    let mut bench = open_on(pieces());
+    let new = bench.new_image("new.png");
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.start();
+    bench.desk.edit(|editor| editor.add_images(vec![new], None));
+    bench.settle();
+    assert_eq!(bench.service.says().jobs, 1);
+    let saved = bench.saved();
+    assert_eq!((saved.changes.len(), saved.objects.len()), (1, 1));
+}
+
+#[test]
+fn a_save_that_waits_is_given_up_when_the_text_is_lost() {
+    let told = Event::Tell(text("app.editor.typed-too-early", &[]));
+    let mut bench = open_on(pieces());
+    bench.drag(IMAGE, (350.0, 330.0));
+    bench.rest();
+    bench.said();
+    bench.service.says().loses_alone = true;
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.start();
+    bench.settle();
+    assert!(bench.said().contains(&told));
+    assert_eq!(bench.service.says().jobs, 0);
+    // What else was changed can be saved.
+    assert!(bench.desk.can_run());
+}
+
+/// The person has gone to another tool: nothing starts behind them.
+#[test]
+fn a_save_that_waits_is_forgotten_elsewhere() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.start();
+    bench.desk.choose(ToolId::Compress);
+    bench.settle();
+    bench.desk.choose(ToolId::Edit);
+    bench.settle();
+    assert_eq!(bench.service.says().jobs, 0);
+    assert!(bench.editor().is_unsaved());
+}
+
+/// Its name for a screen reader is short, and has more than the words.
+#[test]
+fn the_words_of_a_line_are_all_there_as_they_are_now() {
+    let long = "word ".repeat(30);
+    let mut bench = open_on(vec![line(0, &long, 100.0, 100.0), pieces()[1].clone()]);
+    let first = ObjectId(1 << 63);
+    assert_eq!(bench.editor().words_of(first), Some(long.clone()));
+    assert_eq!(bench.editor().words_of(ObjectId(1 << 63 | 1)), None);
+    bench.desk.edit(|editor| editor.focus(first));
+    bench.run(Command::EditText);
+    bench.settle();
+    bench.edit(|editor| editor.go(Motion::TextEnd, false));
+    bench.edit(|editor| editor.type_text("end"));
+    let new = Some(format!("{long}end"));
+    assert_eq!(bench.editor().words_of(first), new);
+    bench.run(Command::Escape);
+    assert_eq!(bench.editor().words_of(first), new);
+    bench.desk.edit(|editor| editor.focus(first));
+    bench.run(Command::Delete);
+    assert_eq!(bench.editor().words_of(first), None);
 }

@@ -175,7 +175,8 @@ class EditorTestCase: DeskTestCase {
         try drag(page, from: from, to: to)
     }
 
-    var objects: [EditorObject] { editor.objects() }
+    /// What was added. The lines and the images of the document come after.
+    var objects: [EditorObject] { editor.objects().added }
 
     /// The box of an object on its page.
     func box(_ object: EditorObject) throws -> CGRect {
@@ -349,4 +350,9 @@ class EditorTestCase: DeskTestCase {
         XCTAssertEqual(summary.problems.map(\.message), [])
         return URL(fileURLWithPath: try XCTUnwrap(summary.created.first))
     }
+}
+
+extension [EditorObject] {
+    /// Without what was already in the document.
+    var added: [EditorObject] { filter { ![.line, .picture, .pagePicture].contains($0.kind) } }
 }

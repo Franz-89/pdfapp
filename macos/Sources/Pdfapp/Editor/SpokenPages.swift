@@ -150,7 +150,7 @@ final class SpokenSheet: NSAccessibilityElement {
 class SpokenObject: NSAccessibilityElement {
     unowned let view: CanvasView
     private(set) var object = EditorObject(
-        id: 0, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
+        id: 0, kind: .text, page: 0, name: "", place: EditorRect(left: 0, top: 0, right: 0, bottom: 0), isSelected: false, isWriting: false,
         isCovered: false)
 
     init(_ view: CanvasView) {

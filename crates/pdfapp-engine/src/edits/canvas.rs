@@ -48,6 +48,11 @@ impl<'a> Shared<'a> {
         }
     }
 
+    /// For a page that is only to be drawn, and shares nothing with those that are saved.
+    pub fn fresh(&self) -> Shared<'a> {
+        Shared::new(self.pdf, self.fonts, self.files)
+    }
+
     /// Puts the fonts in the document, once all the pages are written.
     pub fn finish(&mut self) -> Result<(), PdfError> {
         let mut fonts: Vec<_> = self.used_fonts.drain().collect();
@@ -58,18 +63,24 @@ impl<'a> Shared<'a> {
             .try_for_each(|(_, font)| font.finish(self.pdf))
     }
 
+    /// Writes what is known of the included fonts, for who reads a page before the end, and gives them.
+    pub fn describe_fonts(&self) -> Result<Vec<Id>, PdfError> {
+        let fonts = self.used_fonts.values();
+        fonts.map(|font| font.describe(self.pdf)).collect()
+    }
+
     fn needs(&mut self, version: &'static str) {
         self.version = self.version.max(version);
     }
 
-    fn font(&mut self, id: FontId) -> &mut UsedFont {
+    pub fn font(&mut self, id: FontId) -> &mut UsedFont {
         let pdf = self.pdf;
         self.used_fonts
             .entry(id)
             .or_insert_with(|| UsedFont::new(pdf, id))
     }
 
-    fn image(&mut self, image: ImageRef) -> Result<Embedded, PdfError> {
+    pub(crate) fn image(&mut self, image: ImageRef) -> Result<Embedded, PdfError> {
         if let Some(known) = self.images.get(&image) {
             return Ok(known.clone());
         }
@@ -88,7 +99,7 @@ impl<'a> Shared<'a> {
     }
 
     /// The state that makes what follows transparent, or multiplied by what is below.
-    fn look(&mut self, opacity: f32, blend: Blend) -> Result<QPdfObject, PdfError> {
+    pub fn look(&mut self, opacity: f32, blend: Blend) -> Result<QPdfObject, PdfError> {
         self.needs("1.4");
         let opacity = decimal(opacity.into(), 4);
         let key = (opacity, blend);
@@ -134,7 +145,7 @@ impl Resources {
     }
 
     /// The name of an object, which is given one if needed.
-    fn name(&mut self, part: &'static str, object: &QPdfObject) -> String {
+    pub fn name(&mut self, part: &'static str, object: &QPdfObject) -> String {
         let known = id(object).and_then(|id| self.names.get(&id));
         if let Some(name) = known {
             return name.clone();
@@ -166,7 +177,7 @@ impl Resources {
 
 /// A copy that can be changed. A dictionary with names that cannot be read as they are is not
 /// copied, as they would be lost: one more name in it changes nothing for the others that use it.
-fn own(dictionary: &QPdfDictionary) -> QPdfDictionary {
+pub fn own(dictionary: &QPdfDictionary) -> QPdfDictionary {
     if dictionary.keys().iter().all(|key| is_exact(key)) {
         shallow_copy(dictionary)
     } else {
@@ -428,7 +439,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
         let (accents, letters): (Vec<_>, Vec<_>) =
             glyphs.iter().partition(|glyph| glyph.text.is_empty());
         if let Some(first) = letters.first() {
-            let entry = self.shared.font(font).entry.as_object().clone();
+            let entry = self.shared.font(font).entry();
             let name = self.resources.name("/Font", &entry);
             // The letters of a font go up.
             let start = matrix(to_page.after(1.0, -1.0, first.at));
@@ -489,7 +500,7 @@ fn thickest(draws: &[Draw]) -> f64 {
 }
 
 /// A number as written in a PDF, which has no exponents.
-fn decimal(value: f64, digits: usize) -> String {
+pub fn decimal(value: f64, digits: usize) -> String {
     let mut text = format!("{value:.digits$}");
     if text.contains('.') {
         text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());

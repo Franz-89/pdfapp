@@ -1,12 +1,14 @@
 //! What the names in a content stand for.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use pdfapp_page::Matrix;
 use qpdf::{QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
 use super::budget::Budget;
+use super::font::on_one_line;
 use super::layers::Layers;
 use super::walk::text_string;
 use crate::assemble::object::{Id, id, is_name, name, string};
@@ -35,6 +37,10 @@ pub struct Picture {
     /// Columns and rows.
     pub pixels: (u32, u32),
     pub is_stencil: bool,
+    /// Parts of it are not seen, as it says itself.
+    pub has_mask: bool,
+    /// The same for images whose colors are written in the same way.
+    pub colors: u64,
     pub is_hidden: bool,
 }
 
@@ -54,6 +60,7 @@ pub struct Look {
     pub font: Option<(QPdfDictionary, f64)>,
     pub fill_alpha: Option<f64>,
     pub stroke_alpha: Option<f64>,
+    pub line_width: Option<f64>,
     /// Mixes its color with what is below in a way of its own.
     pub is_blended: Option<bool>,
     /// A drawing says how much each point is seen.
@@ -137,7 +144,7 @@ impl Resources {
                 actual_text: text
                     .and_then(|text| string(&text))
                     .filter(|text| budget.keep(text.len()))
-                    .map(|text| text_string(&text).into()),
+                    .map(|text| on_one_line(&text_string(&text)).into()),
                 is_hidden,
             })
         });
@@ -211,6 +218,8 @@ impl Drawing {
                 object: object_id,
                 pixels: (side("/Width"), side("/Height")),
                 is_stencil: entries.get("/ImageMask").is_some_and(is_true),
+                has_mask: entries.has("/SMask") || entries.has("/Mask"),
+                colors: colors(&entries),
                 is_hidden,
             }));
         }
@@ -229,6 +238,21 @@ impl Drawing {
     }
 }
 
+fn colors(image: &QPdfDictionary) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for key in ["/ColorSpace", "/BitsPerComponent", "/Filter", "/Decode"] {
+        if let Some(value) = image.get(key) {
+            // Two profiles can be the same: then two strips are two pictures, as when in doubt.
+            match id(&value) {
+                Some(id) => id.hash(&mut hasher),
+                None => value.to_binary().hash(&mut hasher),
+            }
+        }
+        key.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 impl Look {
     fn of(state: &QPdfDictionary) -> Look {
         let alpha = |key| state.get(key).and_then(number);
@@ -240,6 +264,7 @@ impl Look {
             font: font(),
             fill_alpha: alpha("/ca"),
             stroke_alpha: alpha("/CA"),
+            line_width: alpha("/LW"),
             is_blended: state.get("/BM").map(|mode| {
                 let first = array(mode.clone()).and_then(|modes| modes.get(0));
                 let mode = name(&first.unwrap_or(mode));

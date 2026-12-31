@@ -10,6 +10,7 @@
 mod blocks;
 pub mod budget;
 pub mod bytes;
+pub mod crops;
 pub mod font;
 mod layers;
 #[cfg(test)]
@@ -18,11 +19,16 @@ pub mod lines;
 pub mod obstacles;
 mod operands;
 mod operations;
-mod reading;
-mod resources;
+#[cfg(test)]
+mod picture_tests;
+pub mod pictures;
+pub mod pieces;
+pub mod reading;
+pub(crate) mod resources;
+pub mod shape;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod walk;
 
 use std::collections::HashMap;
@@ -30,7 +36,7 @@ use std::rc::Rc;
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{Matrix, Point, Quad, Rect};
-use qpdf::{QPdf, QPdfDictionary, QPdfObjectLike, QPdfObjectType};
+use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
 
 pub use self::blocks::Blocks;
 use self::budget::Budget;
@@ -38,9 +44,10 @@ use self::font::{Code, Font};
 use self::layers::Layers;
 pub use self::operands::{Operand, Operands};
 pub use self::operations::{Operation, Part, Stream};
+use self::resources::Resources;
 pub use self::resources::Space;
 pub use self::state::{Color, Paint, State};
-use crate::assemble::object::{Id, id};
+use crate::assemble::object::{Id, id, is_exact};
 use crate::document::{self, array, dict};
 use crate::edits::{not_editable, place};
 
@@ -48,26 +55,49 @@ use crate::edits::{not_editable, place};
 pub struct ContentReader {
     pages: Vec<QPdfDictionary>,
     layers: Layers,
-    fonts: HashMap<Id, Rc<Font>>,
+    fonts: HashMap<Id, KnownFont>,
     /// For the page that is being read.
     budget: Budget,
+    /// How many were read, with it.
+    count: usize,
 }
+
+/// A font of the pages read, for the next ones.
+struct KnownFont {
+    font: Rc<Font>,
+    /// In bytes, about.
+    size: usize,
+    /// The last page that used it, counting those read.
+    used: usize,
+}
+
+/// The bytes of the fonts that are kept from one page to the next.
+const MOST_FONTS: usize = 64 << 20;
 
 /// What is painted on a page. The numbers in it are indexes in its lists, and are the same each
 /// time the same page is read.
 pub struct PageContent {
+    /// Of the page, from 0.
+    pub index: u32,
     /// The first is the content of the page, the others are the forms that it draws.
     pub streams: Vec<Rc<Stream>>,
     /// Each time a content is drawn: a form can be drawn more than once. The first is the page.
     pub runs: Vec<Run>,
+    /// What the names in the contents stand for. The first are those of the page.
+    pub resources: Vec<Option<QPdfObject>>,
+    /// Those of the page are written where other pages can find them too.
+    pub inherits_resources: bool,
     pub fonts: Vec<Rc<Font>>,
     pub marks: Vec<Mark>,
     pub shows: Vec<Show>,
     /// Those of a show are one after the other.
     pub letters: Vec<Letter>,
     pub images: Vec<Image>,
+    pub crops: Vec<crops::Crop>,
     /// From the bottom to the top.
     pub painted: Vec<Painted>,
+    /// The plain shapes that hide what is under them, in the order in which they are painted.
+    pub fills: Vec<Fill>,
     /// From the page as it is written to the page as it is seen, in points.
     pub to_view: Matrix,
     /// What is shown of the page as it is written.
@@ -85,12 +115,18 @@ pub struct At {
     pub operation: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
     /// In [`PageContent::streams`].
     pub stream: u32,
     /// The operation that draws the form. `None` for the page.
     pub drawn_by: Option<At>,
+    /// In [`PageContent::resources`]: those of the form, or else those around it.
+    pub resources: u32,
+    /// From the units of the content to the page as it is written.
+    pub to_page: Matrix,
+    /// Of a form, in its units: nothing of it is seen outside.
+    pub sides: Option<Rect>,
 }
 
 /// A piece of the content with a name or a meaning, from `BDC` to `EMC`.
@@ -158,6 +194,10 @@ pub struct Image {
     pub pixels: (u32, u32),
     /// It has no colors: it is filled with that of the state.
     pub is_stencil: bool,
+    /// Parts of it are not seen, as the image says.
+    pub has_mask: bool,
+    /// The same for images whose colors are written in the same way.
+    pub colors: u64,
     /// Takes the square from 0 to 1, where every image is, to the page as it is written.
     pub to_page: Matrix,
     pub state: State,
@@ -165,6 +205,15 @@ pub struct Image {
     pub is_hidden: bool,
     /// Its place in [`PageContent::painted`].
     pub painted: u32,
+}
+
+/// A shape of a few lines filled with a color, such as the ground of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fill {
+    /// The box around what is seen of it, on the page as it is written.
+    pub around: Rect,
+    /// How many of [`PageContent::painted`] are under it.
+    pub over: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +229,7 @@ impl ContentReader {
             layers: Layers::of(pdf),
             fonts: HashMap::new(),
             budget: Budget::default(),
+            count: 0,
         })
     }
 
@@ -188,12 +238,67 @@ impl ContentReader {
         let page = self.pages.get(index as usize);
         let page = page.ok_or_else(|| not_editable(index, "there is no such page"))?;
         self.budget = Budget::default();
+        self.count += 1;
         let content = content_of(page, &self.budget).map_err(|why| not_editable(index, why))?;
-        let resources = document::inherited(page, "/Resources").and_then(dict);
+        let resources = document::inherited(page, "/Resources");
+        let inherits_resources = resources.is_some() && !page.has("/Resources");
         let to_view = place::reverse(place::to_page(page));
         let [left, bottom, right, top] = document::visible_box(page);
         let sides = Rect::new(left, bottom, right, top);
-        Ok(walk::page(self, content, resources, to_view, sides))
+        let start = PageContent {
+            index,
+            streams: vec![Rc::new(content)],
+            runs: vec![Run {
+                stream: 0,
+                drawn_by: None,
+                resources: 0,
+                to_page: Matrix::IDENTITY,
+                sides: None,
+            }],
+            resources: vec![resources],
+            inherits_resources,
+            fonts: Vec::new(),
+            marks: Vec::new(),
+            shows: Vec::new(),
+            letters: Vec::new(),
+            images: Vec::new(),
+            crops: Vec::new(),
+            painted: Vec::new(),
+            fills: Vec::new(),
+            to_view,
+            sides,
+            is_complete: true,
+        };
+        let page = walk::page(self, start);
+        self.forget_fonts();
+        Ok(page)
+    }
+
+    /// A font that has changed since it was read.
+    pub fn forget_font(&mut self, font: Id) {
+        self.fonts.remove(&font);
+    }
+
+    /// Leaves the fonts that were used longest ago, when all are too much.
+    fn forget_fonts(&mut self) {
+        let mut size: usize = self.fonts.values().map(|known| known.size).sum();
+        if size <= MOST_FONTS {
+            return;
+        }
+        let mut known: Vec<_> = self.fonts.iter().collect();
+        // Those of a page in the same order each time.
+        known.sort_by_key(|(id, known)| (known.used, **id));
+        let mut old = Vec::new();
+        for (id, known) in known {
+            if size <= MOST_FONTS {
+                break;
+            }
+            size -= known.size;
+            old.push(*id);
+        }
+        for id in old {
+            self.fonts.remove(&id);
+        }
     }
 
     /// The font, read once when others can refer to it.
@@ -201,13 +306,20 @@ impl ContentReader {
         let Some(id) = id(font) else {
             return Rc::new(Font::read(font, &self.budget));
         };
-        if let Some(known) = self.fonts.get(&id) {
-            return known.clone();
+        if let Some(known) = self.fonts.get_mut(&id) {
+            known.used = self.count;
+            return known.font.clone();
         }
+        let before = self.budget.kept();
         let font = Rc::new(Font::read(font, &self.budget));
         // One that was given up is not for the next pages.
         if !self.budget.is_spent() {
-            self.fonts.insert(id, font.clone());
+            let known = KnownFont {
+                font: font.clone(),
+                size: self.budget.kept() - before,
+                used: self.count,
+            };
+            self.fonts.insert(id, known);
         }
         font
     }
@@ -251,7 +363,35 @@ impl PageContent {
     }
 
     pub fn stream(&self, at: At) -> &Stream {
-        &self.streams[self.runs[at.run as usize].stream as usize]
+        self.stream_of(at.run)
+    }
+
+    pub fn stream_of(&self, run: u32) -> &Stream {
+        &self.streams[self.runs[run as usize].stream as usize]
+    }
+
+    pub fn resources_of(&self, run: u32) -> Option<&QPdfObject> {
+        self.resources[self.runs[run as usize].resources as usize].as_ref()
+    }
+
+    /// What a name, without its slash, stands for in a run. PDFium looks in the page too.
+    pub fn find(&self, run: u32, part: &str, name: &[u8]) -> Option<QPdfObject> {
+        let in_run =
+            |run| Resources::new(self.resources_of(run).cloned().and_then(dict)).find(part, name);
+        in_run(run).or_else(|| in_run(0))
+    }
+
+    /// The name, with its slash, that a run has for an object.
+    pub fn name_of(&self, run: u32, part: &str, object: &QPdfObject) -> Option<String> {
+        let wanted = id(object)?;
+        let names = self
+            .resources_of(run)
+            .cloned()
+            .and_then(dict)?
+            .get(part)
+            .and_then(dict)?;
+        let mut keys = names.keys().into_iter();
+        keys.find(|key| is_exact(key) && names.get(key).and_then(|one| id(&one)) == Some(wanted))
     }
 
     pub fn operation(&self, at: At) -> Operation {
@@ -282,6 +422,24 @@ impl PageContent {
     /// The font of a show, which always has one.
     pub fn font(&self, show: &Show) -> &Font {
         &self.fonts[show.state.font.unwrap_or(0) as usize]
+    }
+
+    /// The boxes of what hides what is under it: shapes and images. Each with how many of
+    /// [`PageContent::painted`] are under it.
+    pub fn covers(&self) -> Vec<(Rect, u32)> {
+        let fills = self.fills.iter().map(|fill| (fill.around, fill.over));
+        let images = self.images.iter().filter(|image| {
+            let state = &image.state;
+            let is_plain = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+            is_plain && !image.is_hidden && !image.is_stencil
+        });
+        let images = images.filter_map(|image| {
+            let whole = image.around()?;
+            let clip = image.state.clip;
+            let seen = clip.map_or(Some(whole), |clip| shared(whole, clip))?;
+            Some((seen, image.painted))
+        });
+        fills.chain(images).collect()
     }
 
     /// How many times a content is drawn on this page. Other pages can draw it too.
@@ -339,11 +497,16 @@ impl Image {
     ///
     /// When it is slanted, or its crop is not a box, less than this can be seen.
     pub fn seen(&self, page: &PageContent) -> Option<Rect> {
-        let whole = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
-        let whole = Rect::around(whole.map(|corner| self.to_page.apply(corner)))?;
+        let whole = self.around()?;
         let clip = self.state.clip.unwrap_or(whole);
         let seen = shared(shared(whole, clip)?, page.sides)?;
         place::around(page.to_view, seen)
+    }
+
+    /// Around all of it, on the page as it is written.
+    pub fn around(&self) -> Option<Rect> {
+        let corners = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
+        Rect::around(corners.map(|corner| self.to_page.apply(corner)))
     }
 
     /// The part of the page that it covers, from 0 to 1. A scan covers almost all of it.
@@ -361,7 +524,7 @@ impl Image {
 }
 
 /// What is in both, if anything.
-fn shared(a: Rect, b: Rect) -> Option<Rect> {
+pub(crate) fn shared(a: Rect, b: Rect) -> Option<Rect> {
     let (left, top) = (a.left.max(b.left), a.top.max(b.top));
     let (right, bottom) = (a.right.min(b.right), a.bottom.min(b.bottom));
     (left < right && top < bottom).then(|| Rect::new(left, top, right, bottom))

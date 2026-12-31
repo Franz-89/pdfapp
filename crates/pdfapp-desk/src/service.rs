@@ -6,7 +6,7 @@ use std::thread;
 
 use pdfapp_core::{
     Area, Bitmap, DocInfo, Engine, EngineConfig, FileOutcome, InputFile, JobEvent, JobHandle,
-    JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
+    JobSpec, Lang, Options, PageBoxes, PageChanges, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
 use pdfapp_page::{Change, FontId, Letters, PieceId, Pieces, Warning};
@@ -95,6 +95,17 @@ pub trait Service: Send + Sync + 'static {
         Err(no_editor())
     }
 
+    /// The same to keep it, as when it is copied: with up to [`pdfapp_core::MOST_COPIED`] pixels.
+    fn copy_of(
+        &self,
+        _file: &InputFile,
+        _piece: PieceId,
+        _scale: f64,
+        _query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        Err(no_editor())
+    }
+
     /// Like [`render`](Self::render), with some of the pieces of the page changed: for the small pictures
     /// beside the editor.
     fn render_with(
@@ -102,9 +113,9 @@ pub trait Service: Send + Sync + 'static {
         file: &InputFile,
         page: u32,
         max_px: u32,
-        changes: &[Change],
+        changes: &PageChanges,
     ) -> Result<Bitmap, PdfError> {
-        if changes.is_empty() {
+        if changes.list.is_empty() {
             return self.render(file, page, max_px);
         }
         Err(no_editor())
@@ -122,16 +133,15 @@ pub trait Service: Send + Sync + 'static {
     }
 
     /// Like [`render_area`](Self::render_area), with some of the pieces of the page changed, by the same
-    /// code that saves them. Asked for the content of the page, and for what is over it: a link goes with
-    /// its line.
+    /// code that saves them. Also for the layers over the page: a link or a highlight goes with its line.
     fn render_changed(
         &self,
         file: &InputFile,
         area: Area,
-        changes: &[Change],
+        changes: &PageChanges,
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
-        if changes.is_empty() {
+        if changes.list.is_empty() {
             return self.render_area(file, area, query);
         }
         Err(no_editor())
@@ -328,6 +338,79 @@ impl Service for EngineService {
         query: &Query,
     ) -> Result<Option<PageText>, PdfError> {
         self.engine()?.text_lines_for(file, page, query)
+    }
+
+    fn pieces(&self, file: &InputFile, page: u32) -> Result<Pieces, PdfError> {
+        let pieces = self.pieces_for(file, page, &Query::new())?;
+        pieces.ok_or_else(|| PdfError::internal("nobody gave it up"))
+    }
+
+    fn pieces_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<Pieces>, PdfError> {
+        self.engine()?.pieces_for(file, page, query)
+    }
+
+    fn letters(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        query: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        self.engine()?.letters_for(file, piece, query)
+    }
+
+    fn picture_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.engine()?.picture_of(file, piece, scale, query)
+    }
+
+    fn copy_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.engine()?.copy_of(file, piece, scale, query)
+    }
+
+    fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &PageChanges,
+    ) -> Result<Bitmap, PdfError> {
+        self.engine()?.render_with(file, page, max_px, changes)
+    }
+
+    fn foresee(
+        &self,
+        file: &InputFile,
+        page: u32,
+        changes: &[Change],
+        query: &Query,
+    ) -> Result<Option<Vec<Warning>>, PdfError> {
+        self.engine()?.foresee(file, page, changes, query)
+    }
+
+    fn render_changed(
+        &self,
+        file: &InputFile,
+        area: Area,
+        changes: &PageChanges,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.engine()?.render_changed(file, area, changes, query)
     }
 
     fn boxes_above(&self, file: &InputFile) -> Result<Vec<PageBoxes>, PdfError> {

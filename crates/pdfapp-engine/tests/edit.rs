@@ -1370,7 +1370,7 @@ fn whatever_is_added_can_be_saved() {
 }
 
 #[test]
-fn a_list_that_changes_the_original_is_refused_and_not_half_done() {
+fn a_change_of_another_document_is_refused_and_not_half_done() {
     let bench = Bench::new();
     let change = Change {
         piece: PieceId::default(),
@@ -1381,6 +1381,6 @@ fn a_list_that_changes_the_original_is_refused_and_not_half_done() {
     let input = bench.file("a.pdf", numbered(1));
     let options = Options::new().with("edits", list);
     let error = bench.run(ToolId::Edit, &[input], options).unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidOption);
+    assert_eq!(error.code, ErrorCode::FileChanged);
     assert!(!format!("{error:?}").contains("Mario"));
 }

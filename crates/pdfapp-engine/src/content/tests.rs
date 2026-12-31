@@ -773,6 +773,47 @@ fn a_code_never_stands_for_a_page_of_text() {
     assert_eq!(said(200), "A");
 }
 
+#[test]
+fn the_fonts_of_many_pages_have_one_limit() {
+    let mut raw = RawPdf::new();
+    let zeros = raw.add_stream("", &vec![0; 1 << 17]);
+    let tree = raw.reserve();
+    let mut kids = String::new();
+    for _ in 0..4 {
+        let (mut fonts, mut content) = (String::new(), String::from("BT "));
+        for number in 0..200 {
+            let font = raw.add(format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+                 /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X \
+                 /CIDToGIDMap {zeros} 0 R >>] >>"
+            ));
+            fonts += &format!("/C{number} {font} 0 R ");
+            content += &format!("/C{number} 9 Tf <0001> Tj ");
+        }
+        let content = raw.add_stream("", content.as_bytes());
+        let page = raw.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 9 9] /Contents {content} 0 R \
+             /Resources << /Font << {fonts} >> >> >>"
+        ));
+        kids += &format!("{page} 0 R ");
+    }
+    raw.set(tree, format!("<< /Type /Pages /Count 4 /Kids [{kids}] >>"));
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let pdf = QPdf::read_from_memory(raw.finish(root)).unwrap();
+    let mut reader = ContentReader::new(&pdf).unwrap();
+    for index in 0..4 {
+        assert!(reader.page(index).unwrap().is_complete);
+        let size: usize = reader.fonts.values().map(|known| known.size).sum();
+        assert!(size <= MOST_FONTS, "{size}");
+        // The last page is there whole, as it is asked for again and again.
+        let last = reader
+            .fonts
+            .values()
+            .filter(|known| known.used == reader.count);
+        assert_eq!(last.count(), 200);
+    }
+}
+
 /// A page that is too much does not take the fonts away from the next one.
 #[test]
 fn a_font_given_up_on_a_page_is_read_on_the_next() {

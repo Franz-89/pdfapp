@@ -668,7 +668,7 @@ fn a_paste_of_nothing_leaves_no_mark() {
         bench.run(Command::Escape);
         let (path, at) = (image(&bench, "logo.png"), bench.at(300.0, 300.0));
         match way {
-            0 => bench.edit(|editor| editor.add_images(vec![path], Some(at))),
+            0 => bench.edit(|editor| editor.drop_images(vec![path], at)),
             1 => bench.desk.add(vec![path], None),
             _ => {
                 bench.tool(Tool::Image);

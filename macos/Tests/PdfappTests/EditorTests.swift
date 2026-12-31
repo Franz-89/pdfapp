@@ -252,7 +252,7 @@ final class EditorTests: EditorTestCase {
         assertEqual(try box(objects[0]), CGRect(x: 100, y: 100, width: 100, height: 60))
         canvas.cut(nil)
         XCTAssertEqual(objects.count, 0)
-        XCTAssertEqual(first.workspace.canvas.objects().count, 1)
+        XCTAssertEqual(first.workspace.canvas.objects().added.count, 1)
         first.window?.orderOut(nil)
     }
 

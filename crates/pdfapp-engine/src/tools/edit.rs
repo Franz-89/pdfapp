@@ -19,11 +19,6 @@ impl Tool for Edit {
             .map_err(|error| {
                 PdfError::new(ErrorCode::InvalidOption, error.to_string()).arg("edits")
             })?;
-        if !list.changes.is_empty() {
-            // Better than a file without them, which would look saved.
-            let detail = "changes to what is already on a page cannot be written yet";
-            return Err(PdfError::new(ErrorCode::InvalidOption, detail).arg("edits"));
-        }
         let fonts = Fonts::new();
         edits::check_characters(list, &fonts)?;
 
@@ -32,11 +27,12 @@ impl Tool for Edit {
         assemble::check_real_pages(&pdf)?;
         let traits = document::traits(&pdf);
         let mut files = BTreeMap::new();
-        for image in list
+        let added = list
             .objects
             .iter()
-            .filter_map(|object| object.content.image())
-        {
+            .filter_map(|object| object.content.image());
+        let new = list.changes.iter().filter_map(|change| change.image());
+        for image in added.chain(new) {
             if let Entry::Vacant(empty) = files.entry(image) {
                 let index = image.0 as usize + 1;
                 let bytes = images::read(cx.file(index)?);
@@ -48,18 +44,18 @@ impl Tool for Edit {
         })?;
 
         cx.notice_changed(&pdf);
-        if !written.pages.is_empty() {
-            if traits.pdfa {
-                cx.notice(Notice::PdfaLost);
-            }
-            if traits.tagged {
-                cx.notice(Notice::AddedNotDescribed);
-            }
+        let has_added = !written.pages.is_empty();
+        if traits.pdfa && (has_added || !written.changed.is_empty()) {
+            cx.notice(Notice::PdfaLost);
+        }
+        if traits.tagged && has_added {
+            cx.notice(Notice::AddedNotDescribed);
         }
         for (count, notice) in [
             (written.covered, Notice::ObjectsCovered as fn(u32) -> Notice),
             (written.off_page, Notice::ObjectsOffPage),
             (written.cut_texts, Notice::TextsCut),
+            (written.staying, Notice::PicturesStay),
         ] {
             if count > 0 {
                 cx.notice(notice(count));
