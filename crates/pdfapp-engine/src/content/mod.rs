@@ -293,6 +293,25 @@ impl Show {
         }
     }
 
+    /// Nothing is seen of its letters, whatever is behind them: they have no ink, or are wholly
+    /// transparent.
+    pub fn is_invisible(&self) -> bool {
+        let state = &self.state;
+        let is_nothing = |paint: &Paint, alpha: f64| {
+            alpha == 0.0 || matches!(paint.space, Some((_, Space::Nothing)))
+        };
+        let fill = is_nothing(&state.fill, state.fill_alpha);
+        let stroke = is_nothing(&state.stroke, state.stroke_alpha);
+        match state.mode {
+            0 | 4 => fill,
+            1 | 5 => stroke,
+            2 | 6 => fill && stroke,
+            3 => true,
+            // Only a clip, for what comes after.
+            _ => false,
+        }
+    }
+
     /// From the units of the text to the page as it is written.
     pub fn to_page(&self) -> Matrix {
         place::compose(self.state.to_page, self.state.text)

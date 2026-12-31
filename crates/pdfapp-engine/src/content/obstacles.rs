@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::font::Font;
 use super::lines::{InLine, Line};
 use super::reading::is_right_to_left;
-use super::{PageContent, Show, Space};
+use super::{PageContent, Show};
 
 /// Something a person does to a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Obstacle {
     /// Its letters are not seen, as the words that a program recognised in a scan: what is seen is
-    /// a picture. Or they are painted with no ink.
+    /// a picture. Or they have no ink, or are transparent.
     Invisible,
     /// The letters cut what is painted after them.
     Cuts,
@@ -93,9 +93,8 @@ pub fn obstacles(
 }
 
 fn of_show(show: &Show, font: &Font) -> impl Iterator<Item = Obstacle> {
-    let has_no_ink = matches!(show.paint().space, Some((_, Space::Nothing)));
     let obstacles = [
-        (show.state.mode == 3 || has_no_ink, Obstacle::Invisible),
+        (show.is_invisible(), Obstacle::Invisible),
         (show.state.mode > 3, Obstacle::Cuts),
         (!font.is_known, Obstacle::UnknownFont),
         (font.is_vertical, Obstacle::Vertical),
