@@ -87,8 +87,12 @@ impl Shell {
                 few.len(),
                 100.0 * area / whole
             ));
-            if std::env::var_os("PDFAPP_R69_FAULT").is_some() && few.len() > 1 {
-                few.pop();
+            if std::env::var_os("PDFAPP_R69_FAULT").is_some()
+                && let Some(last) = few.last_mut()
+                && last.width * last.height < 0.5 * whole
+            {
+                // The last twelve units of one of them are not drawn.
+                last.width = (last.width - 12.0).max(1.0);
             }
         }
         few

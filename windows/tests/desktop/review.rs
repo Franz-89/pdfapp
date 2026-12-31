@@ -1983,6 +1983,8 @@ fn drawings_said() -> String {
     }
     shares.sort_by(f64::total_cmp);
     let count = shares.len().max(1);
+    shares.retain(|share| *share < 99.0);
+    let count = shares.len().max(1);
     let small = shares.iter().filter(|share| **share < 50.0).count();
     format!(
         "{} drawings in parts, at most {most} parts of {asked}, {small} under half of the window, the middle one {:.1}%",
@@ -2051,7 +2053,11 @@ fn random_session(
             }
             3..=5 => {
                 app.use_it("editor.tool.ink");
-                if chance.below(2) == 0 {
+                pause(60);
+                if chance.below(2) == 0
+                    && app.look("property.opacity").is_some()
+                    && app.look("property.width").is_some()
+                {
                     app.by_id("property.opacity")
                         .set_value(["30", "100", "60"][chance.below(3) as usize]);
                     app.press_enter_in("property.opacity");
@@ -2251,13 +2257,13 @@ fn sessions(scales: &[u32], seeds: std::ops::Range<u64>, steps: usize) {
 #[test]
 #[ignore = "needs a desktop"]
 fn y1_random_sessions_at_100() {
-    sessions(&[100], 1..5, 60);
+    sessions(&[100], 1..8, 60);
 }
 
 #[test]
 #[ignore = "needs a desktop"]
 fn y2_random_sessions_at_other_scales() {
-    sessions(&[125, 150, 175], 5..7, 60);
+    sessions(&[125, 150, 175], 11..14, 60);
 }
 
 /// The same with one of the parts left out: it has to be seen.

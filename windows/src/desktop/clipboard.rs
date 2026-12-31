@@ -931,4 +931,16 @@ mod tests {
         }
         println!("{whole} whole, {refused} refused by Windows");
     }
+
+    /// The same with a reading of ours: this one has to end the program.
+    #[test]
+    #[ignore = "it ends the program"]
+    fn review_a_reading_of_ours() {
+        let mut guarded = Guarded::new();
+        let held = guarded.holds(&[1, 2, 3, 4]);
+        println!("the last byte is {}", held[3]);
+        // SAFETY: none: this is what is tried.
+        let beyond = unsafe { std::ptr::read_volatile(held.as_ptr().add(4)) };
+        println!("one more was read: {beyond}");
+    }
 }

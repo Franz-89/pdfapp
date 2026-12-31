@@ -515,3 +515,38 @@ fn x2_together_and_apart_are_the_same_line() {
         println!("x2 {many} together: the same {}", line(many) == one);
     }
 }
+
+/// Nothing on the pages, and a signature begun: the button that closes the window, again and again.
+#[test]
+fn x3_closing_with_only_a_signature_begun() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    window.sign_on_pad();
+    for time in 1..=3 {
+        window.tasks.clear();
+        App::close(&mut window.home);
+        window.settle();
+        let said: Vec<String> = window
+            .tasks
+            .iter()
+            .filter_map(|task| match task {
+                Task::Say(words) | Task::Mention(words) => Some(words.clone()),
+                _ => None,
+            })
+            .collect();
+        println!(
+            "x3 time {time}: leaves {} dialog {:?} pad {} focus {:?} toast {:?} said {said:?}",
+            window.tasks.contains(&Task::Leave),
+            window.element("dialog").map(|one| one.name().to_owned()),
+            window.has("dialog.pad"),
+            window.view.focus(),
+            window.home.toast
+        );
+    }
+    window.press("dialog.cancel");
+    println!(
+        "x3 after Cancel: dialog {} leaves {}",
+        window.has("dialog"),
+        window.tasks.contains(&Task::Leave)
+    );
+}

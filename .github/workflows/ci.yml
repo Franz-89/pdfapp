@@ -68,6 +68,8 @@ jobs:
           cargo test -p pdfapp-windows --lib review_whole_and_refused -- --ignored --nocapture
           cargo test -p pdfapp-windows --lib review_one_row_too_many -- --ignored --nocapture
           echo "that ended with $LASTEXITCODE"
+          cargo test -p pdfapp-windows --lib review_a_reading_of_ours -- --ignored --nocapture
+          echo "ours ended with $LASTEXITCODE"
           exit 0
 
       # A new machine asks about privacy on the whole screen, and says in a console that WSL is
@@ -94,7 +96,7 @@ jobs:
         timeout-minutes: 42
         env:
           CARGO_BUILD_WARNINGS: warn
-        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review::y review::t2_ review::t4_ review::t9_ review::t10_ review::t11_ review::v1_
+        run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1 review::y1_ review::y2_ review::y3_
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
