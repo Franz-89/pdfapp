@@ -238,4 +238,61 @@ final class EditorPiecesTests: DocumentCase {
         settleInPage()
         XCTAssertTrue(try textOfSaved().contains("euros"))
     }
+
+    /// Where the input method puts its window: on the letters, at every size and also when they go down the page.
+    func testWhereTheLettersOfALineAre() throws {
+        try openDocument(try letter())
+        for (page, zoom) in [(0, 0.6), (0, 1.7), (1, 0.6), (1, 1.7)] as [(UInt32, Double)] {
+            canvas.run(.zoom(zoom: zoom))
+            workspace.edit { $0.goTo(page: page) }
+            settle { self.pieces.contains { $0.page == page } }
+            let piece = try XCTUnwrap(pieces.first { $0.page == page && $0.name.contains("fox") })
+            workspace.edit { _ = $0.focus(id: piece.id) }
+            canvas.run(.editText)
+            settle { self.editor.typing() != nil }
+            let there = try XCTUnwrap(pieces.first { $0.id == piece.id }).place.cgRect
+            let whole = controller.window!.convertToScreen(canvas.convert(there, to: nil))
+            let all = canvas.firstRect(forCharacterRange: NSRange(location: 0, length: Self.words[2].count), actualRange: nil)
+            assertEqual(all, whole, 2)
+            canvas.setMarkedText("xy", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 0, length: 3))
+            let marked = canvas.firstRect(forCharacterRange: canvas.markedRange(), actualRange: nil)
+            XCTAssertTrue(whole.insetBy(dx: -2, dy: -2).contains(marked), "\(marked) in \(whole)")
+            // The words begin on the left, or above on the page that is turned.
+            if page == 0 { XCTAssertEqual(marked.minX, whole.minX, accuracy: 3) } else { XCTAssertEqual(marked.maxY, whole.maxY, accuracy: 3) }
+            XCTAssertEqual(canvas.characterIndex(for: NSPoint(x: whole.midX, y: page == 0 ? whole.midY : whole.minY + 1)) > 10, true)
+            canvas.unmarkText()
+            canvas.run(.escape)
+            while undo.canUndo { undo.undo() }
+        }
+    }
+
+    func testTheMenuOfALineAndOfAnImage() throws {
+        try openDocument(try letter())
+        func titles(_ piece: EditorObject) throws -> [String] {
+            let at = try middle(piece)
+            let event = try mouse(.rightMouseDown, try place(0, at.x, at.y))
+            let menu = try XCTUnwrap(canvas.menu(for: event))
+            return menu.items.filter(\.isEnabled).map(\.title)
+        }
+        func label(_ command: EditorCommand) throws -> String { try XCTUnwrap(editor.item(command: command)?.label) }
+        let ofLine = try titles(try line("euro"))
+        XCTAssertTrue(try line("euro").isSelected)
+        for command in [.cut, .copy, .delete] as [EditorCommand] { XCTAssertTrue(ofLine.contains(try label(command)), "\(ofLine)") }
+        XCTAssertFalse(ofLine.contains(try label(.replaceImage)))
+        let ofImage = try titles(try picture())
+        for command in [.replaceImage, .copy, .delete, .turn(degrees: 90)] as [EditorCommand] {
+            XCTAssertTrue(ofImage.contains(try label(command)), "\(ofImage)")
+        }
+    }
+
+    /// The pictures of what was in the hand are not kept.
+    func testTheMemoryComesBack() throws {
+        try openDocument(try letter())
+        settleSharp()
+        for step in 0..<6 { try pull(try picture(), by: CGPoint(x: step % 2 == 0 ? 20 : -20, y: 0)) }
+        settleInPage()
+        let limit = Date().addingTimeInterval(8)
+        while canvas.painter.keptImages > 0, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        XCTAssertEqual(canvas.painter.keptImages, 0)
+    }
 }

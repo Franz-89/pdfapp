@@ -9,7 +9,7 @@ import XCTest
 /// The window comes on the screen and takes the keyboard, so these run only on a machine of GitHub, where nobody is
 /// working. Everywhere else they are left out, whatever the environment says.
 @MainActor
-final class RealInputTests: EditorTestCase {
+final class RealInputTests: DocumentCase {
     nonisolated static func isAllowed(
         _ environment: [String: String] = ProcessInfo.processInfo.environment, home: String = NSHomeDirectory(),
         user: String = NSUserName()
@@ -26,9 +26,14 @@ final class RealInputTests: EditorTestCase {
 
     /// Opens a document in a window that is really in front.
     private func openInFront(_ window: MainWindowController? = nil) throws {
+        try openInFront(try contract(pages: 6), window)
+        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
+    }
+
+    private func openInFront(_ document: URL, _ window: MainWindowController? = nil) throws {
         NSApp.setActivationPolicy(.regular)
         NSApp.finishLaunching()
-        try open(try contract(pages: 6), in: window)
+        try open(document, in: window)
         controller.window?.setFrameOrigin(NSPoint(x: 0, y: 0))
         NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
@@ -36,7 +41,6 @@ final class RealInputTests: EditorTestCase {
         let end = Date().addingTimeInterval(10)
         while !(NSApp.isActive && controller.window?.isKeyWindow == true), Date() < end { pump(0.1) }
         try XCTSkipUnless(NSApp.isActive && controller.window?.isKeyWindow == true, "this machine does not let a window come in front")
-        try make(.rectangle, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 160))
     }
 
     private func pump(_ seconds: TimeInterval) {
@@ -72,6 +76,32 @@ final class RealInputTests: EditorTestCase {
         XCTAssertGreaterThan(objects[0].place.left, before)
         try press("\u{7f}", code: 51)
         XCTAssertEqual(objects.count, 0)
+    }
+
+    /// The keys go through the input method of the system, which gives the letters back.
+    func testWritingInALineOfTheDocument() throws {
+        try openInFront(try letter())
+        pump { self.pieces.contains { $0.kind == .line } }
+        let at = canvas.convert(try line("euro").place.cgRect, to: nil)
+        NSApp.postEvent(try mouse(.mouseMoved, NSPoint(x: at.midX, y: at.midY)), atStart: false)
+        pump(0.3)
+        XCTAssertEqual(editor.cursor(at: EditorPoint(canvas.convert(NSPoint(x: at.midX, y: at.midY), from: nil))), .text)
+        try click(canvas, canvas.convert(NSPoint(x: at.midX, y: at.midY), from: nil))
+        pump { self.editor.typing() != nil }
+        XCTAssertTrue(NSTextInputContext.current?.client === canvas, "the input methods write here")
+        for (letter, code) in [("\u{F72B}", 119), ("s", 1), ("!", 18)] as [(String, UInt16)] {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let key = try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: letter == "\u{F72B}" ? .function : letter == "!" ? .shift : [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: controller.window!.windowNumber, context: nil,
+                        characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code))
+                NSApp.postEvent(key, atStart: false)
+            }
+        }
+        pump { self.written == Self.words[1] + "s!" }
+        // And the picture of the caret is there, blinking.
+        XCTAssertFalse(canvas.caret.layer.isHidden)
     }
 
     func testAButtonThatGoesWithTheSpaceBar() throws {

@@ -43,7 +43,9 @@ A document of 100 pages of text. Release builds.
 - **Mac:** the figures are the work of the app for a frame, not what the screen shows, and the computer had other
   builds going on. That evening, short of memory, single frames took up to 368 ms: the system had taken the
   memory away and brought it back. In a window of 2,560 × 1,350 the page is seen in 57 ms, the longest frame of a
-  drag is 16.1 ms and the zoom is sharp after 140 ms.
+  drag is 16.1 ms and the zoom is sharp after 140 ms. What was already in the document, on 2026-12-31, on four documents,
+  one of them with 2,000 lines on a page: from the click to the caret in a line at most 34 ms, a letter at most 15 ms, a
+  movement of a line or an image at most 5.1 ms. The page has the change 8 to 17 ms after the end, once 158 ms.
 - **Windows:** one run each, and more for the images; the longest frame of a drag was 13.7 to 29.1 ms in the runs of
   those days. In a text of about 100,000 letters without paragraphs, a letter that makes the lines wrap again does
   **not** meet the target: on x64 4 of 20 took more than 33 ms, the longest 78 ms, and 93 in the round before. The
@@ -192,6 +194,7 @@ output; on Windows the same name with `_FILE` at the end names a file to write i
 - **Mac:** add `PDFAPP_SEEN=1` for the start and for figures of what the screen shows, when nobody is using the
   computer: see the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#rules). `PDFAPP_MEASURE_IMAGE=photo.jpg` drags that
   too, and `PDFAPP_MEASURE_LINES=1` measures only long lines, long texts and the paper of the signature.
+  `PDFAPP_MEASURE_PIECES=1` measures only the lines and the first image that are in the document.
 - **Linux:** `linux/tools/container.sh check.sh release` prints the start, the first page and the memory;
   `check.sh release scroll` the scrolling; `ui.sh editor WIDTH HEIGHT SCALE`, with the app built in release, the editor.
 - **Windows:** CI does it after every release build.

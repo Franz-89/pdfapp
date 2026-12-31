@@ -62,6 +62,8 @@ final class Painter {
     /// How many pictures and shapes are kept.
     var kept: Int { pictures.count + looks.count + images.count }
 
+    var keptImages: Int { images.count }
+
     func clear() {
         pictures = [:]
         looks = [:]
