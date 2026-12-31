@@ -249,6 +249,16 @@ impl Service for Engine {
         }))
     }
 
+    fn copy_of(
+        &self,
+        file: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        self.picture_of(file, piece, scale, query)
+    }
+
     fn page_layers(&self, _: &InputFile, _: u32) -> Result<PageLayers, PdfError> {
         Ok(PageLayers {
             multiply: false,

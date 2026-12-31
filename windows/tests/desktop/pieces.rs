@@ -10,7 +10,7 @@ use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterC
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -30,7 +30,7 @@ use crate::image::Image;
 use crate::input::move_to;
 use crate::narrator::Narrator;
 use crate::outside::drop_files;
-use crate::samples::{Folder, LINES, photo, scan, with_pieces};
+use crate::samples::{Folder, LINES, WIDE, photo, scan, with_large_image, with_pieces};
 use crate::screen::{Screen, Theme};
 use crate::writing::{Clipboard, wait_written, written};
 
@@ -435,6 +435,33 @@ fn an_image_is_replaced_by_one_that_is_left_on_it_and_copied() {
         (pieces(&app).len() == count - 1).then_some(())
     });
     app.close_without_saving();
+}
+
+/// The other programs get all the pixels of an image, and not only as many as the window shows.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_large_image_is_copied_whole() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("large.pdf", &with_large_image());
+    let app = editing(&desktop, &file);
+    let image = piece(&app, texts::get(Lang::En, "app.editor.piece.picture"));
+    click_at(&app, center(image.place()));
+    app.press_with(&CTRL, VK_C);
+    let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    wait("the image for the others", || {
+        unsafe { IsClipboardFormatAvailable(png) }.ok()
+    });
+    let clipboard = Clipboard::open();
+    let file = clipboard.bytes(png);
+    assert_eq!(file[16..20], WIDE.to_be_bytes(), "the width of the PNG");
+    let old = clipboard.bytes(CF_DIB.0 as u32);
+    assert_eq!(old[4..8], WIDE.to_le_bytes(), "the width of the old form");
+    // From below, blue, green, red and nothing: black on the left, white on the right.
+    let row = &old[40..][..WIDE as usize * 4];
+    assert!(row[0] < 6 && row[row.len() - 4] > 249, "{:?}", &row[..8]);
+    drop(clipboard);
+    app.close();
 }
 
 #[link(name = "ntdll", kind = "raw-dylib")]

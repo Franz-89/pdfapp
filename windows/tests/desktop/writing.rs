@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::*;
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -341,6 +343,16 @@ impl Clipboard {
                 .unwrap();
             let _ = GlobalUnlock(memory);
             text
+        }
+    }
+
+    pub fn bytes(&self, format: u32) -> Vec<u8> {
+        unsafe {
+            let memory = HGLOBAL(GetClipboardData(format).unwrap().0);
+            let start = GlobalLock(memory) as *const u8;
+            let bytes = std::slice::from_raw_parts(start, GlobalSize(memory)).to_vec();
+            let _ = GlobalUnlock(memory);
+            bytes
         }
     }
 

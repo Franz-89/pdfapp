@@ -226,6 +226,27 @@ pub fn with_pieces(rotation: i32) -> Vec<u8> {
     pdf.page(page).build()
 }
 
+/// How many pixels are in a row of [`with_large_image`]: more than the window ever shows.
+pub const WIDE: u32 = 3000;
+
+/// A page with one image, which goes from black to white.
+pub fn with_large_image() -> Vec<u8> {
+    let mut pdf = PdfBuilder::new();
+    let row = (0..WIDE).map(|x| (x * 255 / (WIDE - 1)) as u8);
+    let pixels: Vec<u8> = row.collect::<Vec<u8>>().repeat(400);
+    let image = pdf.stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {WIDE} /Height 400 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8"
+        ),
+        &pixels,
+    );
+    let page = Page::new("1")
+        .entry(&format!("/Resources << /XObject << /Im {image} 0 R >> >>"))
+        .draw("q 450 0 0 60 72 600 cm /Im Do Q");
+    pdf.page(page).build()
+}
+
 /// Very many short lines on one page, as in a large table.
 pub fn crowded(lines: u32) -> Vec<u8> {
     let mut page = Page::new("1").draw(WHITE_PAGE);

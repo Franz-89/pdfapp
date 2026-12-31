@@ -5,10 +5,11 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pdfapp_desk::editor::{Clip, Picture};
+use pdfapp_core::Bitmap;
+use pdfapp_desk::editor::Clip;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Gdi::{
     BI_BITFIELDS, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
@@ -172,10 +173,14 @@ impl Shell {
         let Some(copied) = &*copied else {
             return;
         };
+        // What is shown of a large image has fewer pixels than its file.
+        let whole = copied.clip.as_ref().and_then(Clip::png);
         let bytes = if format == objects() {
             copied.clip.as_ref().and_then(|clip| clip.to_bytes().ok())
         } else if format == png() {
-            copied.picture.as_ref().and_then(|picture| {
+            let whole = whole.and_then(|file| std::fs::read(file).ok());
+            let shown = || {
+                let picture = copied.picture.as_ref()?;
                 let bitmap = &picture.bitmap;
                 written(
                     bitmap.width,
@@ -183,9 +188,14 @@ impl Shell {
                     &bitmap.rgba,
                     png::ColorType::Rgba,
                 )
-            })
+            };
+            whole.or_else(shown)
         } else if format == IMAGE {
-            copied.picture.as_ref().map(|picture| dib_of(picture))
+            let shown = || Some(copied.picture.as_ref()?.bitmap.clone());
+            whole
+                .and_then(pixels_of)
+                .or_else(shown)
+                .map(|all| dib_of(&all))
         } else {
             None
         };
@@ -309,9 +319,44 @@ fn header(width: i32, height: i32) -> BITMAPINFOHEADER {
     }
 }
 
+/// All those of a PNG.
+fn pixels_of(file: &Path) -> Option<Bitmap> {
+    let file = std::io::BufReader::new(std::fs::File::open(file).ok()?);
+    let mut decoder = png::Decoder::new(file);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    pixels.truncate(frame.buffer_size());
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => pixels,
+        png::ColorType::Rgb => {
+            let pixels = pixels.as_chunks::<3>().0.iter();
+            pixels
+                .flat_map(|&[red, green, blue]| [red, green, blue, 255])
+                .collect()
+        }
+        png::ColorType::Grayscale => pixels
+            .iter()
+            .flat_map(|&gray| [gray, gray, gray, 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => {
+            let pixels = pixels.as_chunks::<2>().0.iter();
+            pixels
+                .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
+                .collect()
+        }
+        png::ColorType::Indexed => return None,
+    };
+    Some(Bitmap {
+        width: frame.width,
+        height: frame.height,
+        rgba,
+    })
+}
+
 /// As the oldest programs want it: from below, and on white where it can be seen through.
-fn dib_of(picture: &Picture) -> Vec<u8> {
-    let bitmap = &picture.bitmap;
+fn dib_of(bitmap: &Bitmap) -> Vec<u8> {
     let header = header(bitmap.width as i32, bitmap.height as i32);
     // SAFETY: a structure of numbers, without room between them.
     let start = unsafe {
