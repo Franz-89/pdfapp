@@ -239,8 +239,8 @@ class Desktop(Case):
                 (self.folder / "a-edited.pdf").unlink()
 
     def test_signals_that_arrive_together(self):
-        """Each one interrupts the one before. On the small stack that Rust has for them there is no room for many,
-        on some processors not even for two, and the app would fall before saving anything."""
+        """Each one interrupted the one before, on the small stack that Rust has for them. On some processors there
+        was no room for three, and the app fell before saving anything. Here there is room for one."""
         small = self.preloaded("small_signal_stack.c")
         end, closed, stop = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
         # The first two are what the system sends at the end of a session.

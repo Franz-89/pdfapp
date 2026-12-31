@@ -2,8 +2,8 @@
 //!
 //! GLib hears them, and its handler does very little. But it runs on the small stack that Rust gives to each
 //! thread for when the usual one is full, and one signal can interrupt another there. What the system writes for
-//! each depends on the processor: where the registers are large there is no room for three, or not even for two,
-//! and then it kills the app. The system can send two at once at the end of a session, and nothing would be saved.
+//! each depends on the processor: with AVX-512 it is 3 kB, and the stack can have 8. When three different ones
+//! arrived together there was no room, the system killed the app, and nothing was saved.
 
 use std::mem::MaybeUninit;
 use std::ptr::null;

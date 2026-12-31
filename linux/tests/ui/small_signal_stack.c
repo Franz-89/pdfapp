@@ -1,5 +1,5 @@
-// Loaded before the C library: the stack that Rust gives to the signals has room for one of them, as on a
-// processor with very large registers.
+// Loaded before the C library: the stack that Rust gives to the signals has room for one of them, whatever the
+// processor is.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <signal.h>
