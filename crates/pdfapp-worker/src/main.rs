@@ -147,15 +147,31 @@ fn answer(
 ) -> Result<(Response, Vec<u8>), PdfError> {
     let mut dropped = || dropped.load(Ordering::Relaxed);
     let cancelled = (Response::Cancelled, Vec::new());
-    if let Request::RenderArea { input, .. }
-    | Request::PageLayers { input, .. }
-    | Request::TextLines { input, .. } = request
-    {
+    let of_a_page = match request {
+        Request::RenderArea { input, changes, .. } => Some((input, !changes.list.is_empty())),
+        Request::PageLayers { input, .. } | Request::TextLines { input, .. } => {
+            Some((input, false))
+        }
+        Request::Letters { input, .. }
+        | Request::PictureOf { input, .. }
+        | Request::Foresee { input, .. } => Some((input, true)),
+        // An image has none, and is not opened for them.
+        Request::Pieces { input, .. } => Some((input, true)),
+        _ => None,
+    };
+    if let Some((input, is_original)) = of_a_page {
         if dropped() {
             return Ok(cancelled);
         }
-        renderer.open_for_areas(input)?;
+        if is_original {
+            renderer.open_original(input)?;
+        } else {
+            renderer.open_for_areas(input)?;
+        }
         let _ = send(&Response::Opened, &[]);
+        if dropped() {
+            return Ok(cancelled);
+        }
     }
     match request {
         Request::Run(run) => {
@@ -176,16 +192,21 @@ fn answer(
             input,
             page,
             max_px,
+            changes,
         } => {
             let Bitmap {
                 width,
                 height,
                 rgba,
-            } = renderer.render(input, *page, *max_px)?;
+            } = renderer.render_with(input, *page, *max_px, changes)?;
             Ok((Response::Bitmap { width, height }, rgba))
         }
-        Request::RenderArea { input, area } => {
-            let drawn = renderer.render_area_while(input, *area, &mut dropped)?;
+        Request::RenderArea {
+            input,
+            area,
+            changes,
+        } => {
+            let drawn = renderer.render_changed(input, *area, changes, &mut dropped)?;
             let Some(Bitmap {
                 width,
                 height,
@@ -196,12 +217,40 @@ fn answer(
             };
             Ok((Response::Bitmap { width, height }, rgba))
         }
-        Request::PageLayers { .. } | Request::TextLines { .. } if dropped() => Ok(cancelled),
+
         // Taken by the thread that reads.
         Request::Cancel => Ok(cancelled),
         Request::PageLayers { input, page } => {
             let layers = renderer.page_layers(input, *page)?;
             Ok((Response::Layers(layers), Vec::new()))
+        }
+        Request::Pieces { input, page } => {
+            let pieces = renderer.pieces(input, *page)?;
+            Ok((Response::Pieces(pieces), Vec::new()))
+        }
+        Request::Letters { input, piece } => {
+            let letters = renderer.letters(input, *piece)?;
+            Ok((Response::Letters(letters), Vec::new()))
+        }
+        Request::PictureOf {
+            input,
+            piece,
+            scale,
+        } => {
+            let Bitmap {
+                width,
+                height,
+                rgba,
+            } = renderer.picture_of(input, *piece, *scale)?;
+            Ok((Response::Bitmap { width, height }, rgba))
+        }
+        Request::Foresee {
+            input,
+            page,
+            changes,
+        } => {
+            let warnings = renderer.foresee(input, *page, changes)?;
+            Ok((Response::Warnings(warnings), Vec::new()))
         }
         Request::BoxesAbove { input } => {
             let boxes = pdfapp_engine::boxes_above(input)?;

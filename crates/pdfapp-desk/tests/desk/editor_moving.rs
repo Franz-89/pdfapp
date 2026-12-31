@@ -906,6 +906,12 @@ fn each_image_is_saved_with_its_own_number() {
     assert_eq!(file(*added), "three.png");
     let new = changes.iter().map(|change| file(change.image().unwrap()));
     assert_eq!(new.collect::<Vec<_>>(), ["two.png", "four.png"]);
+    // And the pages were drawn with these files.
+    let drawn = says.new_images.iter().map(String::as_str);
+    assert_eq!(
+        drawn.collect::<Vec<_>>(),
+        ["four.png", "one.png", "two.png"]
+    );
 }
 
 /// An app keeps what it made of a picture by its number.

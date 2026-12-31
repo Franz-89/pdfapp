@@ -1172,6 +1172,32 @@
  {
   "type": "archive",
   "archive-type": "tar-gzip",
+  "url": "https://static.crates.io/crates/hayro-cmap/hayro-cmap-0.1.2.crate",
+  "sha256": "06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3",
+  "dest": "cargo/vendor/hayro-cmap-0.1.2"
+ },
+ {
+  "type": "inline",
+  "contents": "{\"package\": \"06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3\", \"files\": {}}",
+  "dest": "cargo/vendor/hayro-cmap-0.1.2",
+  "dest-filename": ".cargo-checksum.json"
+ },
+ {
+  "type": "archive",
+  "archive-type": "tar-gzip",
+  "url": "https://static.crates.io/crates/hayro-postscript/hayro-postscript-0.2.0.crate",
+  "sha256": "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f",
+  "dest": "cargo/vendor/hayro-postscript-0.2.0"
+ },
+ {
+  "type": "inline",
+  "contents": "{\"package\": \"bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f\", \"files\": {}}",
+  "dest": "cargo/vendor/hayro-postscript-0.2.0",
+  "dest-filename": ".cargo-checksum.json"
+ },
+ {
+  "type": "archive",
+  "archive-type": "tar-gzip",
   "url": "https://static.crates.io/crates/heck/heck-0.5.0.crate",
   "sha256": "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea",
   "dest": "cargo/vendor/heck-0.5.0"

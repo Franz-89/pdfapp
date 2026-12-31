@@ -447,35 +447,13 @@ fn pieces_are_asked_for_only_of_the_pages_in_sight_and_to_choose_them() {
     );
 }
 
-#[test]
-fn fields_and_annotations_stay_over_a_changed_page() {
-    let service = FakeService::with(&[("a.pdf", document(1))]);
-    service.says().pieces.insert(0, pieces());
-    let layers = pdfapp_core::PageLayers {
-        multiply: true,
-        above: true,
-        exact: true,
-    };
-    service.says().layers.insert(0, layers);
-    let mut bench = open_with(service);
-    bench.service.says().areas.clear();
-    bench.click(350.0, 230.0);
-    bench.run(Command::Delete);
-    // What the annotations tint is not drawn again. What is over the page is: a link goes with its line.
-    let says = bench.service.says();
-    assert!(says.areas.iter().all(|area| area.layer != Layer::Multiply));
-    let above =
-        |(area, _): &&(pdfapp_core::Area, Vec<pdfapp_page::Change>)| area.layer == Layer::Above;
-    assert!(says.changed_areas.iter().any(|one| above(&one)));
-}
-
-/// What is over the page changes in the same frame as the page.
+/// A link or a highlight goes with its line, in the same frame as the page.
 #[test]
 fn what_is_over_the_page_changes_with_it() {
     let service = FakeService::with(&[("a.pdf", document(1))]);
     service.says().pieces.insert(0, pieces());
     let layers = pdfapp_core::PageLayers {
-        multiply: false,
+        multiply: true,
         above: true,
         exact: true,
     };
@@ -492,7 +470,8 @@ fn what_is_over_the_page_changes_with_it() {
         let mut areas = says.changed_areas.iter();
         areas.any(|(area, _)| area.layer == layer)
     };
-    assert!(drawn(Layer::Page) && drawn(Layer::Above));
+    let all = [Layer::Page, Layer::Multiply, Layer::Above];
+    assert!(all.into_iter().all(drawn));
 }
 
 #[test]

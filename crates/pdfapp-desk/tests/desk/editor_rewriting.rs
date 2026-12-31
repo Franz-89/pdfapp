@@ -412,7 +412,10 @@ fn all_that_changes_with_a_line_is_drawn_ahead() {
         .iter()
         .map(|(area, _)| format!("{:?}", area.layer))
         .collect();
-    assert_eq!(layers, ["Page", "Above"].map(str::to_owned).into());
+    assert_eq!(
+        layers,
+        ["Page", "Multiply", "Above"].map(str::to_owned).into()
+    );
 }
 
 #[test]

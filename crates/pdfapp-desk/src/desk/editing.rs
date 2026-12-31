@@ -383,9 +383,7 @@ impl Desk {
                 };
                 self.outbox.send_after(time, Box::new(later));
             }
-            Work::Small(page, pixels, edits) => {
-                let changes = edits.values().map(|edited| edited.change.clone());
-                let changes: Vec<_> = changes.collect();
+            Work::Small(page, pixels, changes, edits) => {
                 self.ask_of_document(
                     Query::new(),
                     move |service, input, _| {

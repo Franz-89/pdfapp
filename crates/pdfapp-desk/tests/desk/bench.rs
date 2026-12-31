@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use pdfapp_core::{
     Area, Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, Lang, Layer,
-    PageBoxes, PageLayers, PageSize, PageText, PdfError, Query, Secret, ToolId, texts,
+    PageBoxes, PageChanges, PageLayers, PageSize, PageText, PdfError, Query, Secret, ToolId, texts,
 };
 use pdfapp_desk::{
     AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
@@ -60,6 +60,8 @@ pub struct Says {
     pub pieces_asked: Vec<u32>,
     /// The tiles drawn with some changes.
     pub changed_areas: Vec<(Area, Vec<Change>)>,
+    /// The files of the new images with which pages were drawn.
+    pub new_images: std::collections::BTreeSet<String>,
     /// Pieces drawn alone, and how sharp.
     pub alone: Vec<(PieceId, f64)>,
     pub letters_asked: Vec<PieceId>,
@@ -392,8 +394,9 @@ impl Service for FakeService {
         file: &InputFile,
         page: u32,
         max_px: u32,
-        changes: &[Change],
+        changes: &PageChanges,
     ) -> Result<Bitmap, PdfError> {
+        let changes = &changes.list;
         if changes.is_empty() {
             return self.render(file, page, max_px);
         }
@@ -438,7 +441,7 @@ impl Service for FakeService {
         area: Area,
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
-        self.render_changed(file, area, &[], query)
+        self.render_changed(file, area, &PageChanges::default(), query)
     }
 
     /// Each layer has its colour, and no tile is plain.
@@ -446,10 +449,15 @@ impl Service for FakeService {
         &self,
         _: &InputFile,
         area: Area,
-        changes: &[Change],
+        changes: &PageChanges,
         query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
         area.check()?;
+        for image in changes.list.iter().filter_map(Change::image) {
+            let file = &changes.images[image.0 as usize];
+            self.says().new_images.insert(name(&file.path));
+        }
+        let changes = &changes.list[..];
         let waits = self.says().waits.take();
         if let Some((begun, go_on)) = waits {
             begun.send(()).unwrap();
@@ -480,7 +488,6 @@ impl Service for FakeService {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
         }
         if !changes.is_empty() {
-            assert_ne!(area.layer, Layer::Multiply, "it never changes");
             says.changed_begun += 1;
             if let Some(code) = says.refuses_changes {
                 return Err(PdfError::new(code, ""));

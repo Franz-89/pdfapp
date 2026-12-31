@@ -8,6 +8,9 @@
 
 pub mod assemble;
 mod cells;
+mod changed;
+pub mod changes;
+pub mod content;
 pub mod damage;
 pub mod document;
 pub mod edits;

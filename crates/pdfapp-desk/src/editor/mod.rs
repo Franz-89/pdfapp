@@ -907,15 +907,20 @@ impl Editor {
             changes.extend(edits.values().map(|edited| edited.change.clone()));
         }
         for change in &mut changes {
-            if let To::Picture(PictureChange {
-                image: Some(image), ..
-            }) = &mut change.to
-                && let Some(found) = self.image(*image)
-            {
-                *image = numbered(&mut images, found);
-            }
+            self.number_image(change, &mut images);
         }
         (EditList::new(objects).with_changes(changes), images)
+    }
+
+    /// The new image of a change is one of these, and is added to them when it is not there.
+    fn number_image(&self, change: &mut pdfapp_page::Change, images: &mut Vec<Arc<Image>>) {
+        if let To::Picture(PictureChange {
+            image: Some(image), ..
+        }) = &mut change.to
+            && let Some(found) = self.image(*image)
+        {
+            *image = numbered(images, found);
+        }
     }
 
     pub(crate) fn revision(&self) -> u64 {

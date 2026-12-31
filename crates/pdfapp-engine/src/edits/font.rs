@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{Family, FontId, Fonts};
-use qpdf::{QPdf, QPdfDictionary, QPdfObjectLike};
+use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike};
 use subsetter::GlyphRemapper;
 
 use crate::assemble::object::new_indirect;
@@ -31,6 +31,10 @@ struct Letter {
 }
 
 impl UsedFont {
+    pub fn entry(&self) -> QPdfObject {
+        self.entry.as_object().clone()
+    }
+
     pub fn new(pdf: &QPdf, id: FontId) -> UsedFont {
         UsedFont {
             id,

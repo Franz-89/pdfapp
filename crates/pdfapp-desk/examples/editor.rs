@@ -30,7 +30,7 @@ fn main() {
 
 /// Beside this program, or beside the folder of the examples.
 #[allow(dead_code)]
-fn worker() -> PathBuf {
+pub fn worker() -> PathBuf {
     let name = format!("pdfapp-worker{}", std::env::consts::EXE_SUFFIX);
     let program = std::env::current_exe().expect("this program has a path");
     let mut folders = program.ancestors();
@@ -40,16 +40,16 @@ fn worker() -> PathBuf {
 }
 
 /// A window without a window.
-struct App {
-    desk: Desk,
+pub struct App {
+    pub desk: Desk,
     woken: mpsc::Receiver<()>,
     /// The last one painted.
-    frame: Option<Frame>,
-    told: Vec<Event>,
+    pub frame: Option<Frame>,
+    pub told: Vec<Event>,
 }
 
 impl App {
-    fn new(service: Arc<EngineService>, settings: PathBuf) -> App {
+    pub fn new(service: Arc<EngineService>, settings: PathBuf) -> App {
         let (wake, woken) = mpsc::channel();
         let wake = Arc::new(move || {
             let _ = wake.send(());
@@ -66,7 +66,7 @@ impl App {
     }
 
     /// After every command and every time it is woken.
-    fn look(&mut self) {
+    pub fn look(&mut self) {
         if self.desk.take_changes().contains(Changes::EDITOR)
             && let Some(editor) = self.desk.editor()
         {
@@ -83,13 +83,13 @@ impl App {
         }
     }
 
-    fn edit<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> T {
+    pub fn edit<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> T {
         let answer = self.desk.edit(work).expect("a document in the editor");
         self.look();
         answer
     }
 
-    fn wait(&mut self, what: &str, is_done: impl Fn(&App) -> bool) {
+    pub fn wait(&mut self, what: &str, is_done: impl Fn(&App) -> bool) {
         let limit = Instant::now() + Duration::from_secs(60);
         while !is_done(self) {
             let left = limit.saturating_duration_since(Instant::now());
@@ -102,8 +102,16 @@ impl App {
         }
     }
 
+    /// Until something comes, or for a hundredth of a second.
+    #[allow(dead_code)]
+    pub fn wait_a_moment(&mut self) {
+        let _ = self.woken.recv_timeout(Duration::from_millis(10));
+        self.desk.pump();
+        self.look();
+    }
+
     /// Until nothing comes any more.
-    fn wait_for_quiet(&mut self) {
+    pub fn wait_for_quiet(&mut self) {
         while self.woken.recv_timeout(Duration::from_millis(500)).is_ok() {
             self.desk.pump();
             self.look();
@@ -127,7 +135,7 @@ impl App {
 }
 
 /// 60 by 40, all green.
-fn logo() -> Vec<u8> {
+pub fn logo() -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, 60, 40);
     encoder.set_color(png::ColorType::Rgb);

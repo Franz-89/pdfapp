@@ -529,6 +529,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hayro-cmap"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3"
+dependencies = [
+ "hayro-postscript",
+]
+
+[[package]]
+name = "hayro-postscript"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -843,7 +858,9 @@ version = "0.1.0"
 dependencies = [
  "fast_image_resize",
  "flate2",
+ "hayro-cmap",
  "jpeg-encoder",
+ "libc",
  "mozjpeg-rs",
  "pdfapp-core",
  "pdfapp-page",
@@ -853,6 +870,8 @@ dependencies = [
  "qpdf",
  "qpdf-sys",
  "rayon",
+ "read-fonts",
+ "serde_json",
  "stringprep",
  "subsetter",
  "tempfile",
@@ -906,6 +925,7 @@ dependencies = [
  "libc",
  "pdfapp-core",
  "pdfapp-engine",
+ "pdfapp-page",
  "pdfapp-testkit",
  "tempfile",
 ]
