@@ -6,7 +6,7 @@ use std::path::Path;
 use pdfapp_core::Secret;
 use pdfapp_page::{Color, LineChange, To};
 
-use crate::judge::{Area, SCALE, Wrong};
+use crate::judge::{Area, SCALE, Wrong, letters_without_ink};
 use crate::read::{self, Reading};
 
 /// A page as Poppler shows it.
@@ -104,6 +104,7 @@ pub fn wrong(
     pages: [&Page; 3],
     areas: &[Area],
     is_mixed: bool,
+    [old, new]: [&[Area]; 2],
 ) -> Result<(), Wrong> {
     let [before, without, after] = pages;
     if (before.width, before.height) != (after.width, after.height) {
@@ -169,6 +170,11 @@ pub fn wrong(
         return Ok(());
     }
     let inked = after.changes(without);
+    let size = (after.width, after.height);
+    let had_ink = letters_without_ink(old, &ink, size) == 0;
+    if had_ink && !is_mixed && letters_without_ink(new, &inked, size) > 0 {
+        return Err(("Poppler: a letter has no ink", String::new()));
+    }
     let least = 0.85 * ink.len() as f64 * change.scale * change.scale - 20.0;
     if change.text.is_none() && (inked.len() as f64) < least {
         let what = format!("{} of {}", inked.len(), ink.len());

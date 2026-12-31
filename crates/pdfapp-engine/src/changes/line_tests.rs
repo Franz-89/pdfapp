@@ -892,6 +892,14 @@ fn what_follows_a_vertical_text_stays_where_it_was() {
         let far = (start(&page, text) - start(&after.page, text)).length();
         assert!(far < 0.01, "{text} is {far} away");
     }
+    // PDFium draws our pages, and reads some operators in its own way.
+    for one in after.before.iter().filter(|one| !"ABC".contains(one.c)) {
+        assert!(after.after.contains(one), "{one:?} {:?}", after.after);
+    }
+    let gone = try_change(&pdf, &[("ABC", To::Gone)]).unwrap();
+    for one in gone.before.iter().filter(|one| !"ABC".contains(one.c)) {
+        assert!(gone.after.contains(one), "{one:?} {:?}", gone.after);
+    }
     let far = (start(&page, "ABC") - start(&after.page, "ABC")).length();
     assert!((far - 40.0_f64.hypot(10.0)).abs() < 0.01);
 }
@@ -925,8 +933,17 @@ fn mixed_line(random: &mut impl FnMut(u32) -> u32, y: u32) -> String {
         let show = format!("{color} {state} /F1 {size} Tf 1 0 0 1 {x} {y} Tm [({word}) {far}] TJ");
         content += &if is_one {
             format!("{show} ")
-        } else {
+        } else if random(2) == 0 {
             format!("BT {show} ET ")
+        } else {
+            // In units of its own.
+            let (x, y) = (x / 2.0 - 10.0, f64::from(y) / 2.0);
+            let size = size.parse::<f64>().unwrap() / 2.0;
+            let state = state.replace(".2", ".1").replace(".5", ".25");
+            format!(
+                "q 2 0 0 2 20 0 cm BT {color} {state} /F1 {size} Tf 1 0 0 1 {x} {y} Tm \
+                 [({word}) {far}] TJ ET Q "
+            )
         };
     }
     content + if is_one { "ET\n" } else { "\n" }
@@ -1012,7 +1029,7 @@ fn a_text_that_would_come_out_wrong_is_refused() {
     let content = "BT /F1 9 Tf 50 200 Td (One) Tj 0 -40 Td (abc) Tj ET";
     assert_eq!(
         code(hebrew, content, "One \u{5d0}\u{5d1}"),
-        Some(ErrorCode::MissingCharacters)
+        Some(ErrorCode::CannotWriteInLine)
     );
     assert_eq!(code(hebrew, content, "One more"), None);
 }
@@ -1084,4 +1101,28 @@ fn a_line_with_a_tab_can_be_written_again() {
         .take(5)
         .map(|one| one.code.value as u8);
     assert_eq!(codes.collect::<Vec<u8>>(), b"c abc");
+}
+
+/// What multiplies what is under it does it only in its own operator.
+#[test]
+fn a_part_that_is_blended_is_not_written_by_the_others() {
+    let others = "/ExtGState << /M << /BM /Multiply >> >>";
+    let content =
+        b"q /M gs BT /F1 12 Tf 90 200 Td (1234) Tj ET Q BT /F1 12 Tf 50 200 Td (Total) Tj ET";
+    let pdf = document(RawPdf::new(), HELVETICA, others, content);
+    let after = try_change(&pdf, &[("Total 1234", retyped("Fotal 1294"))]).unwrap();
+    assert_eq!(after.lines(), ["Fotal 1294"]);
+    let blended = after.page.letters.iter().map(|one| {
+        let is_digit = one
+            .characters
+            .as_deref()
+            .unwrap()
+            .contains(|c: char| c.is_ascii_digit());
+        (is_digit, after.page.show(one).state.is_blended)
+    });
+    assert!(
+        blended
+            .into_iter()
+            .all(|(is_digit, is_blended)| is_digit == is_blended)
+    );
 }
