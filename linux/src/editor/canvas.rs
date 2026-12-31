@@ -15,7 +15,7 @@ use pdfapp_linux::style;
 use pdfapp_page::{Color, ImageRef, ObjectId, PageKey, Point, Rect};
 
 use super::elements::{Element, Pace, PageElement};
-use super::painting::{Ink, Painter, With, solid};
+use super::painting::{Ink, Painter, With, paint_target, solid};
 use super::text_element::TextElement;
 use crate::session::Session;
 
@@ -209,6 +209,13 @@ impl Canvas {
         }
     }
 
+    /// The place of what an image that is held over the pages would replace.
+    pub fn mark(&self, place: Option<Rect>) {
+        if self.imp().marked.replace(place) != place {
+            self.queue_draw();
+        }
+    }
+
     /// What is written on the pages that cannot be drawn, one for each.
     pub fn set_fallen(&self, words: Vec<(PageKey, gtk::Widget)>) {
         let mut fallen = self.imp().fallen.borrow_mut();
@@ -314,6 +321,7 @@ mod imp {
         pub warning: gtk::Label,
         /// What the warning is about.
         pub warned: Cell<Rect>,
+        pub marked: Cell<Option<Rect>>,
         /// The bars follow the editor, and not the person.
         is_following: Cell<bool>,
         bars: RefCell<[Option<(gtk::Adjustment, glib::SignalHandlerId)>; 2]>,
@@ -655,6 +663,9 @@ mod imp {
                     accent: ink.accent,
                 };
                 self.painter.paint(snapshot, frame, &ink, with);
+                if let Some(place) = self.marked.get() {
+                    paint_target(snapshot, place, &ink.accent);
+                }
                 snapshot.restore();
             }
             for (_, words) in &*self.fallen.borrow() {

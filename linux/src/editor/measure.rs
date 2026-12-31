@@ -202,9 +202,8 @@ async fn measure_pieces(view: &Rc<EditorView>, painted: &Painted) {
     let start = Instant::now();
     let pieces = || {
         view.session.read(|desk| {
-            let editor = desk.editor()?;
-            let mut objects = editor.objects();
-            objects.retain(|one| super::is_piece(editor, one));
+            let mut objects = desk.editor()?.objects();
+            objects.retain(|one| one.kind.is_of_document());
             Some(objects)
         })
     };

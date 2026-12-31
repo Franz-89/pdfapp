@@ -5,6 +5,7 @@ difference than with what the app paints: see `test_editor_pixels.py`.
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pyatspi
 
-from test_editor_pixels import AREAS, TURNED, Comparing, differences
+from test_editor_pixels import A4, AREAS, TURNED, Comparing, differences
 from uitest import SHOTS, has_state, picture, role, wait
 
 HERE = Path(__file__).parent
@@ -23,7 +24,7 @@ EDGES = 3
 class Pieces(Comparing):
     def write(self, app, at, keys, text, **where):
         app.click_at(*at, **where)
-        wait("the line", lambda: app.focused() is not None and role(app.focused()) == "text")
+        wait("the line", lambda: (now := app.focused()) is not None and role(now) == "text")
         app.key(*keys)
         subprocess.run(["xdotool", "type", "--delay", "15", text], check=True)
         app.key("Escape")
@@ -42,7 +43,7 @@ class Pieces(Comparing):
         wait("one less", lambda: not any("parties" in node.name for node in app.pieces()))
 
     def test_lines(self):
-        self.compare("letter", self.lines, edges_to=EDGES)
+        self.compare("letter", self.lines, edges_to=EDGES, leaves=False)
 
     def test_lines_on_a_turned_page(self):
         def change(app):
@@ -53,14 +54,25 @@ class Pieces(Comparing):
         self.compare("letter-turned", change, size=TURNED, edges_to=EDGES)
 
     def test_lines_on_a_fine_screen(self):
-        self.compare("letter", self.lines, zooms=(75,), scale=2, edges_to=EDGES)
+        self.compare("letter", self.lines, zooms=(75,), scale=2, edges_to=EDGES, leaves=False)
 
     def test_an_image_moved_and_turned(self):
         def change(app):
             app.pull((150, 382), (260, 420))
             app.key(*["ctrl+shift+Left"] * 3, *["alt+Right"] * 4)
 
-        self.compare("letter", change, edges_to=EDGES)
+        self.compare("letter", change, zooms=(75,), edges_to=EDGES)
+
+        def in_the_window(file, place, path, _finer):
+            app = self.edit(file, 150)
+            app.page_in_sight(1, 150, A4, path)
+            app.stop()
+            return path
+
+        # From near there is more than one tile, and the engine rounds the sides of a turned image by where the
+        # tile starts: so the new file is seen in the same window, with the same tiles.
+        self.drawn = in_the_window
+        self.compare("letter", change, zooms=(150,), edges_to=EDGES)
 
     def test_an_image_replaced(self):
         photo = picture(self.folder / "photo.png", 400, 200)
@@ -85,13 +97,14 @@ class Pieces(Comparing):
             wait("the image", lambda: has_state(self.image(app), pyatspi.STATE_SELECTED))
             app.key("Delete")
 
-        self.compare("letter", change, edges_to=EDGES)
+        self.compare("letter", change, edges_to=EDGES, leaves=False)
 
     def test_faults_are_noticed(self):
         """What this comparison is worth: the picture of what is seen against files that are a little different."""
         seen, new = self.compare("letter", lambda app: self.write(app, (120, 146), ["End"], "0"), zooms=(75,))
         seen, place = seen[75]
         name = "piece-fault"
+        seen = shutil.copy(seen, SHOTS / f"{name}-seen.png")
         # One letter, one point to the side, and a color.
         faults = {
             "a letter": lambda app: self.write(app, (120, 146), ["End"], "8"),

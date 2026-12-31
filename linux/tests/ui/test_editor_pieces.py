@@ -1,5 +1,6 @@
 """The lines of text and the images that are already in a document: written in, moved, replaced, deleted."""
 
+import ctypes
 import json
 import subprocess
 import sys
@@ -13,8 +14,10 @@ from uitest import (
     BINARY,
     Case,
     Keeper,
+    OtherProgram,
     has_state,
     picture,
+    pointer,
     read,
     role,
     wait,
@@ -27,6 +30,31 @@ PARTIES = ((120, 96), "The parties agree")
 PRICE = ((120, 146), "on the price of 100")
 MAY = ((150, 194), "before the end of May")
 IMAGE = (150, 382)
+
+
+def pointer_name():
+    """What the pointer on the screen is called."""
+
+    class Image(ctypes.Structure):
+        _fields_ = [
+            *((name, ctypes.c_short) for name in ("x", "y")),
+            *((name, ctypes.c_ushort) for name in ("width", "height", "across", "down")),
+            ("serial", ctypes.c_ulong),
+            ("pixels", ctypes.c_void_p),
+            ("atom", ctypes.c_ulong),
+            ("name", ctypes.c_char_p),
+        ]
+
+    x11, xfixes = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXfixes.so.3")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    xfixes.XFixesGetCursorImage.argtypes = [ctypes.c_void_p]
+    xfixes.XFixesGetCursorImage.restype = ctypes.POINTER(Image)
+    screen = x11.XOpenDisplay(None)
+    events = ctypes.byref(ctypes.c_int()), ctypes.byref(ctypes.c_int())
+    xfixes.XFixesQueryExtension(ctypes.c_void_p(screen), *events)
+    name = xfixes.XFixesGetCursorImage(screen).contents.name.decode()
+    x11.XCloseDisplay(ctypes.c_void_p(screen))
+    return name
 
 
 class Pieces(Case):
@@ -214,9 +242,10 @@ class Lines(Pieces):
         app = self.edit(self.folder / "a-edited.pdf")
         app.click_at(95, 128)
         field = self.field(app)
-        self.holds(field, "Total 100")
+        # What the app writes ends with a space, for who copies more lines in a reader.
+        self.holds(field, "Total 100 ")
         app.key("End")
-        self.type(" kg")
+        self.type("kg")
         self.holds(field, "Total 100 kg")
         app.find("label", app.text("app.editor.similar-letters"))
         app.screenshot("line-similar-letters", is_still=False)
@@ -271,9 +300,16 @@ class Images(Pieces):
         app.key("ctrl+z")
         wait("as large as before", lambda: app.bounds(self.image(app)) == now)
         menu = self.menu(app, (250, 432))
-        self.assertIn(app.text("app.editor.command.turn-right"), menu)
-        app.press(app.find("menu item", app.text("app.editor.command.turn-right")))
+        self.assertIn(app.text("app.pages.rotate-right"), menu)
+        app.press(app.find("menu item", app.text("app.pages.rotate-right")))
         wait("the image turned", lambda: app.bounds(self.image(app))[3] > height * 1.2)
+        # With the keyboard the menu opens beside it.
+        app.key("shift+F10")
+        x, y, _, _ = app.bounds(app.find("menu item", app.text("app.editor.command.replace-image")))
+        left, top, width, height = app.bounds(self.image(app))
+        self.assertTrue(left - 20 < x < left + width + 20 and top - 20 < y < top + height + 40)
+        app.key("Escape")
+        app.wait_for_keyboard(self.image(app))
         app.key("Delete")
         name = app.text("app.editor.piece.picture")
         wait("no image", lambda: not any(n.name.startswith(name) for n in app.pieces()))
@@ -310,9 +346,79 @@ class Images(Pieces):
         self.save(app)
         self.assertQuiet(app)
 
+    def test_dropped_on_the_image_that_is_selected(self):
+        """It takes its place. Anywhere else, and on one that is not selected, it is added."""
+        photo = picture(self.folder / "photo.png", 400, 200)
+        app = self.edit()
+        x, y = app.on_screen(1, *IMAGE)
+        before = self.color(x, y)
+        with OtherProgram(photo) as other:
+            other.hold_over(x, y)
+            pointer("mouseup", 1)
+            wait("the image added", lambda: len(app.added()) == 1)
+        app.give_keyboard()
+        app.key("ctrl+z")
+        wait("no image added", lambda: not app.added())
+        self.take(app)
+        left, top, width, _ = app.bounds(self.image(app))
+        with OtherProgram(photo) as other:
+            edge = (left + width // 4, top + 1)
+            plain = self.color(*edge)
+            other.hold_over(x, y)
+            wait("the mark", lambda: self.color(*edge) != plain)
+            app.screenshot("image-held-over")
+            accent = self.color(*edge)
+            pointer("mousemove", x + 250, y, "mousemove", x + 260, y)
+            wait("the mark gone", lambda: self.color(*edge) != accent)
+            pointer("mousemove", x + 10, y, "mousemove", x, y)
+            wait("the mark again", lambda: self.color(*edge) == accent)
+            pointer("mouseup", 1)
+            wait("the other image", lambda: self.color(x, y) != before)
+        self.assertEqual(app.added(), [])
+        _, _, width, height = app.bounds(self.image(app))
+        self.assertAlmostEqual(width / height, 2, delta=0.05)
+        self.save(app)
+        self.assertQuiet(app)
+
+    def test_copied_for_other_programs(self):
+        app = self.edit()
+        with Keeper() as keeper:
+            self.select(app, PRICE[0])
+            app.key("ctrl+c")
+            wait("the words", lambda: "text/plain;charset=utf-8" in keeper.take())
+            self.assertEqual(keeper.text(), PRICE[1])
+            self.take(app)
+            app.key("ctrl+x")
+            wait("the picture", lambda: "image/png" in keeper.take())
+            name = app.text("app.editor.piece.picture")
+            wait("no image", lambda: not any(n.name.startswith(name) for n in app.pieces()))
+            # It comes back as something added.
+            app.key("ctrl+v")
+            wait("the image added", lambda: len(app.added()) == 1)
+        self.assertQuiet(app)
+
     def color(self, x, y):
         command = ["import", "-window", "root", "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"]
         return tuple(subprocess.run(command, capture_output=True, check=True).stdout[:3])
+
+    def test_the_pointer_says_what_a_press_does(self):
+        app = self.edit()
+        app.give_keyboard()
+
+        def is_seen(at, *names):
+            pointer("mousemove", *app.on_screen(1, *at))
+            try:
+                wait(f"the pointer {names[0]!r}", lambda: pointer_name() in names)
+            except AssertionError as error:
+                raise AssertionError(f"{error}: it is {pointer_name()!r}") from None
+
+        # Or what each is called in the older themes.
+        is_seen(PARTIES[0], "text", "xterm")
+        is_seen(IMAGE, "move", "all-scroll", "fleur")
+        is_seen((450, 300), "default", "left_ptr")
+        self.take(app)
+        is_seen((240, 442), "nwse-resize", "bd_double_arrow", "size_fdiag")
+        self.assertQuiet(app)
 
     def test_a_scan_is_taken_only_on_purpose(self):
         app = self.edit("scan")
@@ -341,6 +447,7 @@ class Reached(Pieces):
         self.assertEqual(len(names), len(wanted))
         for zoom in (50, 200):
             app.zoom_to(zoom)
+            app.key("Home")
             wait("the places", lambda: self.is_around(app, app.piece(PARTIES[1]), *PARTIES[0]))
         pages = [node.name for node in app.all("list") if any(w.isdigit() for w in node.name.split())]
         self.assertEqual(len(pages), len(set(pages)), pages)
@@ -392,7 +499,7 @@ class Reached(Pieces):
 
         start, end = wait("a letter selected", selection)
         self.assertEqual((start, end - start), (2, 1))
-        word = text.getTextAtOffset(8, pyatspi.TEXT_BOUNDARY_WORD_START)
+        word = text.getStringAtOffset(8, pyatspi.TEXT_GRANULARITY_WORD)
         self.assertEqual(word[0].strip(), "price")
         # Each letter has its place, one after the other along the line.
         places = [text.getCharacterExtents(at, pyatspi.WINDOW_COORDS) for at in (0, 5, 10)]
@@ -403,10 +510,12 @@ class Reached(Pieces):
         """Only those in sight are elements."""
         app = self.edit("crowded", pages=2)
         app.zoom_to(200)
+        app.key("Home")
 
         def names():
             return {node.name for node in app.pieces()}
 
+        app.piece("at 0.50")
         few = wait("some lines", lambda: 0 < len(names()) < 500 and names())
         app.key("Page_Down", "Page_Down")
         wait("others", lambda: (now := names()) and not now & few and len(now) < 500)
@@ -414,7 +523,7 @@ class Reached(Pieces):
         wait("the first ones again", lambda: names() == few)
         # The keyboard goes also where nothing has been made yet.
         app.key("ctrl+j")
-        app.wait_for_keyboard(app.piece("item 0 at"))
+        app.wait_for_keyboard(app.piece(app.text("app.editor.piece.line", "1") + ","))
         self.assertQuiet(app)
 
 

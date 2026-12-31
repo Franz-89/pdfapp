@@ -1,4 +1,5 @@
-//! What is copied from the pages: in the form of the app, whole, and as text for the other programs.
+//! What is copied from the pages: in the form of the app, whole, and as a text or a picture for the other
+//! programs.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -36,10 +37,14 @@ impl Copied {
 mod imp {
     use std::pin::Pin;
 
+    use super::super::pasting::bytes_of;
     use super::*;
+    use crate::picture::texture_of;
 
     /// As the programs of Linux name a text.
     const TEXTS: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+
+    const PICTURE: &str = "image/png";
 
     #[derive(Default)]
     pub struct Copied {
@@ -62,6 +67,14 @@ mod imp {
             if self.clip.borrow().as_ref().is_some_and(has_text) {
                 types.extend(TEXTS);
             }
+            if self
+                .clip
+                .borrow()
+                .as_ref()
+                .is_some_and(|clip| clip.picture().is_some())
+            {
+                types.push(PICTURE);
+            }
             gdk::ContentFormats::new(&types)
         }
 
@@ -72,16 +85,20 @@ mod imp {
             priority: glib::Priority,
         ) -> Pin<Box<dyn Future<Output = Result<(), glib::Error>> + 'static>> {
             let (clip, stream) = (self.clip.borrow().clone(), stream.clone());
-            let is_ours = mime == Clip::TYPE;
+            let (is_ours, is_picture) = (mime == Clip::TYPE, mime == PICTURE);
             Box::pin(async move {
                 let failed = || glib::Error::new(gio::IOErrorEnum::Failed, "nothing to give");
                 let clip = clip.ok_or_else(failed)?;
-                let bytes = match is_ours {
-                    true => gio::spawn_blocking(move || clip.to_bytes())
+                let bytes = if is_ours {
+                    gio::spawn_blocking(move || clip.to_bytes())
                         .await
                         .map_err(|_| failed())?
-                        .map_err(|_| failed())?,
-                    false => clip.text().into_bytes(),
+                        .map_err(|_| failed())?
+                } else if is_picture {
+                    let picture = clip.picture().ok_or_else(failed)?.clone();
+                    bytes_of(texture_of(picture)).await.ok_or_else(failed)?
+                } else {
+                    clip.text().into_bytes()
                 };
                 let written = stream.write_all_future(bytes, priority).await;
                 written.map(drop).map_err(|(_, error)| error)

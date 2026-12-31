@@ -595,7 +595,7 @@ impl EditorView {
             let mut pages: Vec<PageView> = view.visible().map(PageKey).map(page).collect();
             let screen = view.screen();
             for object in objects {
-                let is_piece = is_piece(editor, &object);
+                let is_piece = object.kind.is_of_document();
                 let is_in_sight = object.place.right > 0.0
                     && object.place.bottom > 0.0
                     && object.place.left < screen.width
@@ -738,12 +738,6 @@ impl EditorView {
     fn is_running(session: &Session) -> bool {
         session.read(|desk| Some(desk.stage())) == Some(Stage::Running)
     }
-}
-
-/// Whether it was already in the document. A text that has just been begun is no object yet either, and is not
-/// selected.
-pub fn is_piece(editor: &Editor, one: &ObjectView) -> bool {
-    editor.object(one.id).is_none() && (one.is_selected || !one.is_writing)
 }
 
 /// What is beside the pages can go away only where a button brings it back, which is where it is over them. A
