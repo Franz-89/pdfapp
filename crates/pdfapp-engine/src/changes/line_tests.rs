@@ -410,3 +410,62 @@ fn what_a_crop_hides_goes_with_the_line() {
     let after = change(content, &[("A sec", retyped("A b"))]);
     assert_eq!(after.text(), "Ab");
 }
+
+/// Each paragraph in a box of its own, as LibreOffice writes them, and a form as large as its text.
+#[test]
+fn a_line_that_a_crop_would_cut_is_drawn_whole_over_the_rest() {
+    let mut raw = RawPdf::new();
+    raw.add("null");
+    let form = raw.add_stream(
+        &format!(
+            "/Subtype /Form /BBox [0 0 40 12] /Matrix [2 0 0 2 0 0] /Resources << /Font << \
+             /F9 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >>"
+        ),
+        b"BT /F9 9 Tf 80 Tz 2 2 Td (form) Tj ET",
+    );
+    let others = format!("/XObject << /X {form} 0 R >>");
+    let content = b"0 .5 0 rg q 10 295 60 14 re W n BT /F1 10 Tf 1 Tc 12 300 Td (Words) Tj ET Q \
+                    q 1 0 0 1 100 100 cm /X Do Q 1 0 0 rg BT /F1 10 Tf 9 9 Td (last) Tj ET";
+    let pdf = document(raw, HELVETICA, &others, content);
+    // Inside its box it stays in its place in the content.
+    let after = try_change(&pdf, &[("Words", moved(5.0, 0.0))]).unwrap();
+    assert_eq!(after.text(), "Wordsformlast");
+    let far = LineChange {
+        text: Some("Words, ř".into()),
+        moved: Point::new(100.0, 50.0),
+        scale: 2.0,
+        color: None,
+    };
+    let to_blue = To::Line(LineChange {
+        moved: Point::new(0.0, -30.0),
+        color: Some(Color(0, 0, 255)),
+        ..LineChange::default()
+    });
+    let after = try_change(&pdf, &[("Words", To::Line(far)), ("form", to_blue)]).unwrap();
+    assert_eq!(
+        (after.text(), after.same()),
+        ("lastWords,řform".into(), "last".into())
+    );
+    let find = |c: char| after.after.iter().find(|one| one.c == c).unwrap();
+    let words = find('W');
+    assert_eq!((words.x, words.y, words.size), (112.0, 250.0, 20.0));
+    assert_eq!(words.color, Color(0, 128, 0));
+    let form = find('f');
+    assert_eq!((form.x, form.y, form.size), (104.0, 134.0, 18.0));
+    assert_eq!(form.color, Color(0, 0, 255));
+    // As far from each other as they were.
+    let (before, now) = (&after.before[5..9], &after.after[11..15]);
+    for (a, b) in before.iter().zip(now) {
+        assert!(
+            (a.x - before[0].x - b.x + now[0].x).abs() < 0.11,
+            "{a:?} {b:?}"
+        );
+    }
+    // What mixes with the page under it stays where it is.
+    let others = "/ExtGState << /M << /BM /Multiply >> >>";
+    let content = b"/M gs q 10 295 60 14 re W n BT /F1 10 Tf 12 300 Td (Words) Tj ET Q \
+                    BT /F1 9 Tf (last) Tj ET";
+    let pdf = document(RawPdf::new(), HELVETICA, others, content);
+    let after = try_change(&pdf, &[("Words", moved(100.0, 0.0))]).unwrap();
+    assert_eq!(after.text(), "Wordslast");
+}

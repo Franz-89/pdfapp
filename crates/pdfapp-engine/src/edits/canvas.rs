@@ -88,7 +88,7 @@ impl<'a> Shared<'a> {
     }
 
     /// The state that makes what follows transparent, or multiplied by what is below.
-    fn look(&mut self, opacity: f32, blend: Blend) -> Result<QPdfObject, PdfError> {
+    pub fn look(&mut self, opacity: f32, blend: Blend) -> Result<QPdfObject, PdfError> {
         self.needs("1.4");
         let opacity = decimal(opacity.into(), 4);
         let key = (opacity, blend);

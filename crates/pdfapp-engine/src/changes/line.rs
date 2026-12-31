@@ -12,7 +12,7 @@ use pdfapp_page::{Color, FontId, LineChange, Matrix, Point, Source, To};
 
 use super::letters::{self, LineLetters};
 use super::show::{self, ShowChange};
-use super::{Out, marks};
+use super::{Out, ink, marks};
 use crate::content::PageContent;
 use crate::content::font::Code;
 use crate::content::lines::Line;
@@ -65,6 +65,10 @@ pub fn change(
     for (index, change) in &plan.shows {
         show::write(page, &page.shows[*index as usize], change, out)?;
     }
+    for line in &plan.lifted {
+        let line = show::lifted(page, line, out)?;
+        out.draw_after(&line);
+    }
     Ok(())
 }
 
@@ -75,6 +79,9 @@ struct Plan {
     shows: BTreeMap<u32, ShowChange>,
     /// The marks around letters that do not say any more what they said.
     marks: BTreeSet<u32>,
+    /// The lines drawn over all the rest, where nothing cuts them: each letter with the show whose
+    /// state it has.
+    lifted: Vec<Vec<(u32, Added)>>,
 }
 
 impl Plan {
@@ -131,7 +138,8 @@ impl Plan {
         let mut left: BTreeSet<u32> = line.letters.iter().map(|one| one.letter).collect();
         // A new letter is shown by the operator of the last one with its looks.
         let mut hosts: HashMap<u32, u32> = HashMap::new();
-        for new in placed(&letters, change, index, out)? {
+        let mut placed_letters = Vec::new();
+        for new in new_letters(&letters, change, index, out)? {
             let at = from_line.apply(new.at * change.scale + moved);
             let host = match new.glyph {
                 Glyph::Own(letter) => page.letters[letter as usize].show,
@@ -141,24 +149,38 @@ impl Plan {
                 }
             };
             hosts.insert(new.style, host);
-            let host = self.shows.entry(host).or_default();
             let mut color = change.color;
             if let Glyph::Own(letter) = new.glyph {
                 left.remove(&letter);
                 color = color.filter(|_| !shadows.contains(&letter));
-                let before = page.letters[letter as usize].start;
-                if change.scale == 1.0 && (at - before).length() < STILL {
-                    host.colors.extend(color.map(|color| (letter, color)));
-                    continue;
-                }
-                host.gone.insert(letter);
             }
-            host.added.push(Added {
+            let added = Added {
                 glyph: new.glyph,
                 at,
                 scale: change.scale,
                 color,
-            });
+            };
+            placed_letters.push((host, added));
+        }
+        if is_cut(page, line, &placed_letters, out) && can_lift(page, &placed_letters) {
+            for letter in line.letters.iter().map(|one| one.letter) {
+                self.unsay(page, letter);
+                left.insert(letter);
+            }
+            self.lifted.push(placed_letters);
+        } else {
+            for (host, new) in placed_letters {
+                let host = self.shows.entry(host).or_default();
+                if let Glyph::Own(letter) = new.glyph {
+                    let before = page.letters[letter as usize].start;
+                    if change.scale == 1.0 && (new.at - before).length() < STILL {
+                        host.colors.extend(new.color.map(|color| (letter, color)));
+                        continue;
+                    }
+                    host.gone.insert(letter);
+                }
+                host.added.push(new);
+            }
         }
         if change.text.as_ref().is_some_and(|text| *text != line.text) {
             for letter in line.all_letters() {
@@ -179,6 +201,39 @@ fn in_line(page: &PageContent, to_line: Matrix, by: Point) -> Point {
     let from_view = place::reverse(page.to_view);
     let to_line = |point: Point| to_line.apply(from_view.apply(point));
     to_line(by) - to_line(Point::default())
+}
+
+/// Whether a crop, or the box of a form, hides more of a line than it did.
+fn is_cut(page: &PageContent, line: &Line, letters: &[(u32, Added)], out: &Out) -> bool {
+    // Less than this is not seen.
+    const ROOM: f64 = 0.5;
+    let beyond = |show: u32, glyph: &Glyph, place: (Point, f64)| {
+        let show = &page.shows[show as usize];
+        let clip = show.state.clip?;
+        Some(ink::beyond(
+            ink::around(page, show, glyph, place, out)?,
+            clip,
+        ))
+    };
+    let before = line.letters.iter().filter_map(|one| {
+        let letter = &page.letters[one.letter as usize];
+        beyond(letter.show, &Glyph::Own(one.letter), (letter.start, 1.0))
+    });
+    let before = before.fold(0.0, f64::max);
+    letters.iter().any(|(show, new)| {
+        beyond(*show, &new.glyph, (new.at, new.scale)).is_some_and(|now| now > before + ROOM)
+    })
+}
+
+/// Whether a line looks the same over all the rest of the page. What is seen through something, or
+/// mixes with what is under it, does not.
+fn can_lift(page: &PageContent, letters: &[(u32, Added)]) -> bool {
+    letters.iter().all(|(show, _)| {
+        let show = &page.shows[*show as usize];
+        let state = &show.state;
+        let is_opaque = state.fill_alpha == 1.0 && state.stroke_alpha == 1.0;
+        !state.is_masked && !state.is_blended && (is_opaque || show.at.run == 0)
+    })
 }
 
 /// The copies under the letters of a line that have another color: they keep it, or they would vanish
@@ -202,7 +257,7 @@ struct Placed {
     at: Point,
 }
 
-fn placed(
+fn new_letters(
     letters: &LineLetters,
     change: &LineChange,
     index: usize,

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use pdfapp_core::PdfError;
-use pdfapp_page::{Color, FontId, Point};
+use pdfapp_page::{Blend, Color, FontId, Point};
 
 use super::Out;
 use super::line::{Added, Glyph};
@@ -47,11 +47,34 @@ pub fn write(
     Ok(())
 }
 
+/// The operators that show some letters at the end of the page, each with the looks of a show.
+pub fn lifted(
+    page: &PageContent,
+    letters: &[(u32, Added)],
+    out: &mut Out,
+) -> Result<String, PdfError> {
+    let mut text = String::new();
+    for letters in letters.chunk_by(|(a, _), (b, _)| a == b) {
+        let show = &page.shows[letters[0].0 as usize];
+        let mut pen = Pen::new(page, show);
+        pen.run = 0;
+        pen.start(out)?;
+        for (_, letter) in letters {
+            pen.add(letter, out)?;
+        }
+        pen.set(&[], "ET\nQ");
+        text.push_str(&pen.text);
+    }
+    Ok(text)
+}
+
 /// Writes operators, and knows the state in which they leave the text.
 struct Pen<'a> {
     page: &'a PageContent,
     show: &'a Show,
     font: &'a Font,
+    /// The one that is written: that of the show, or the page.
+    run: u32,
     text: String,
     /// The array of the next `TJ`.
     array: String,
@@ -78,6 +101,7 @@ impl<'a> Pen<'a> {
             page,
             show,
             font: page.font(show),
+            run: show.at.run,
             text: String::new(),
             array: String::new(),
             is_in_text: false,
@@ -89,6 +113,38 @@ impl<'a> Pen<'a> {
             color: None,
             is_placed: false,
         }
+    }
+
+    /// Sets all that the show has from the operators before it.
+    fn start(&mut self, out: &mut Out) -> Result<(), PdfError> {
+        let state = &self.show.state;
+        self.set(&[], "q");
+        self.set(&<[f64; 6]>::from(state.to_page), "cm");
+        if state.fill_alpha != 1.0 {
+            let look = out.shared.look(state.fill_alpha as f32, Blend::Normal)?;
+            let name = out.add(self.run, "/ExtGState", &look);
+            self.set(&[], &format!("{name} gs"));
+        }
+        for (paint, is_used, gray) in [
+            (&state.fill, state.fills(), "g"),
+            (&state.stroke, state.strokes(), "G"),
+        ] {
+            if is_used {
+                let paint = replayed_paint(self.page, paint, self.run, gray, out);
+                self.set(&[], &paint);
+            }
+        }
+        self.set(&[state.line_width], "w");
+        self.set(&[], "BT");
+        let name = self.font_name(out);
+        self.set(&[], &format!("{name} {} Tf", decimal(state.size, 6)));
+        self.set(&[state.letter_space], "Tc");
+        self.set(&[state.word_space], "Tw");
+        self.set(&[state.stretch * 100.0], "Tz");
+        self.set(&[state.rise], "Ts");
+        self.set(&[state.mode.into()], "Tr");
+        self.set(&<[f64; 6]>::from(state.text), "Tm");
+        Ok(())
     }
 
     /// Writes an operator, after the letters that are waiting.
@@ -292,7 +348,7 @@ impl<'a> Pen<'a> {
     }
 
     fn font_name(&self, out: &mut Out) -> String {
-        let run = self.show.at.run;
+        let run = self.run;
         if let Some(font) = self.similar {
             let entry = out.shared.font(font).entry();
             return out.add(run, "/Font", &entry);
@@ -327,7 +383,7 @@ impl<'a> Pen<'a> {
                     self.set(&[part(red), part(green), part(blue)], mixed);
                 }
                 None => {
-                    let paint = replayed_paint(self.page, paint, self.show.at.run, gray, out);
+                    let paint = replayed_paint(self.page, paint, self.run, gray, out);
                     self.set(&[], &paint);
                 }
             }

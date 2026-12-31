@@ -8,7 +8,7 @@
 //! Each file is opened by a process of its own, for some minutes at most. `KEEP=<folder>` keeps the
 //! files that are not right, `ONLY=<kind>` tries one kind of change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -16,9 +16,10 @@ use std::{env, fs, io, thread};
 
 use pdfapp_core::{InputFile, Secret};
 use pdfapp_engine::content::ContentReader;
-use pdfapp_engine::content::pieces::Pieces;
+use pdfapp_engine::content::lines::Line;
+use pdfapp_engine::content::pieces::{Original, Pieces};
 use pdfapp_engine::{edits, open, save};
-use pdfapp_page::{Action, Change, Color, EditList, Fonts, LineChange, Piece, Point, To};
+use pdfapp_page::{Change, Color, EditList, Fonts, LineChange, Piece, Point, To};
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
 
 const LIMIT: Duration = Duration::from_secs(400);
@@ -191,8 +192,8 @@ fn around(corners: &[Point], room: f64) -> Area {
 }
 
 impl Shown {
-    /// The pixels that are not as in another picture, with where they are.
-    fn changes<'a>(&'a self, other: &'a Shown) -> impl Iterator<Item = (f64, f64)> + 'a {
+    /// The pixels that are not as in another picture, by their number.
+    fn changes<'a>(&'a self, other: &'a Shown) -> impl Iterator<Item = usize> + 'a {
         let pairs = self
             .pixels
             .as_chunks::<4>()
@@ -202,15 +203,14 @@ impl Shown {
         let changed = pairs
             .enumerate()
             .filter(|(_, (a, b))| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 8));
-        changed.map(|(index, _)| {
-            let (x, y) = (index % self.width, index / self.width);
-            (x as f64 + 0.5, y as f64 + 0.5)
-        })
+        changed.map(|(index, _)| index)
     }
-}
 
-fn is_in(area: &Area, (x, y): (f64, f64)) -> bool {
-    (area[0]..=area[2]).contains(&x) && (area[1]..=area[3]).contains(&y)
+    fn is_in(&self, area: &Area, pixel: usize) -> bool {
+        let (x, y) = (pixel % self.width, pixel / self.width);
+        let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
+        (area[0]..=area[2]).contains(&x) && (area[1]..=area[3]).contains(&y)
+    }
 }
 
 /// One of the longer words is another, or there is one more.
@@ -263,8 +263,10 @@ fn one(file: &Path) -> Result<(), String> {
         let Ok(content) = reader.page(index) else {
             continue;
         };
-        let pieces = Pieces::of(&content).seen.pieces;
-        let lines: Vec<&Piece> = pieces
+        let found = Pieces::of(&content);
+        let lines: Vec<&Piece> = found
+            .seen
+            .pieces
             .iter()
             .filter(|piece| piece.line().is_some())
             .collect();
@@ -275,11 +277,20 @@ fn one(file: &Path) -> Result<(), String> {
         let step = (lines.len() / MOST_LINES).max(1);
         for piece in lines.iter().skip(step / 2).step_by(step).take(MOST_LINES) {
             println!("+ lines");
+            let Original::Line(line) = &found.originals[piece.id.index as usize] else {
+                continue;
+            };
+            let letters = line
+                .letters
+                .iter()
+                .map(|one| &content.letters[one.letter as usize]);
+            let starts = letters.map(|one| content.to_view.apply(one.start));
             let trial = Trial {
                 library: &library,
                 input: &input,
                 piece,
                 before: &before,
+                starts: starts.collect(),
                 to_view: content.to_view,
             };
             trial.all_changes();
@@ -293,6 +304,8 @@ struct Trial<'a> {
     input: &'a InputFile,
     piece: &'a Piece,
     before: &'a Shown,
+    /// Of the letters of the line, on the page as it is seen.
+    starts: Vec<Point>,
     to_view: pdfapp_page::Matrix,
 }
 
@@ -420,22 +433,20 @@ impl Trial<'_> {
         }
         let old = around(&self.piece.quad.0, 6.0);
         // Where the line was in ink, which can go out of its box.
-        let ink: Vec<(f64, f64)> = self.before.changes(without).collect();
+        let ink: HashSet<usize> = self.before.changes(without).collect();
         let stray = |areas: &[Area]| {
             let changes = after.changes(self.before);
-            let outside = changes.filter(|&at| !areas.iter().any(|area| is_in(area, at)));
+            let outside = changes.filter(|&at| !areas.iter().any(|area| after.is_in(area, at)));
             outside.filter(|at| !ink.contains(at)).count()
         };
         let line = self.piece.line()?;
-        let is_of_line = |letter: &&Letter| {
-            let (sin, cos) = line.angle.to_radians().sin_cos();
-            let from = letter.at - line.start;
-            let along = from.x * cos + from.y * sin;
-            let across = from.y * cos - from.x * sin;
-            let width = self.piece.placement().map_or(0.0, |place| place.size.width);
-            (-1.0..width + 0.5).contains(&along) && across.abs() < 0.75 * line.size
-        };
         let far = |a: Point, b: Point| (a - b).length();
+        // PDFium cuts the widths of some fonts, and what is after them drifts.
+        let is_of_line = |letter: &&Letter| {
+            self.starts
+                .iter()
+                .any(|&start| far(start, letter.at) < 0.45)
+        };
         let find = |c: char, at: Point, most: f64| {
             let mut all = after.letters.iter();
             all.find(|one| one.c == c && far(one.at, at) < most)
@@ -455,7 +466,10 @@ impl Trial<'_> {
         let change = match to {
             To::Gone => {
                 let here = |all: &Shown| all.letters.iter().filter(is_of_line).count();
-                let left = here(after);
+                let gone = self.before.letters.iter().filter(is_of_line);
+                let left = gone
+                    .filter(|one| find(one.c, one.at, 0.1).is_some())
+                    .count();
                 return if left > 0 {
                     // Another line can be in the same place.
                     Some((
@@ -498,6 +512,13 @@ impl Trial<'_> {
                 .iter()
                 .find(|one| words(&one.text).contains(&words(text)))
             else {
+                let is_part = |one: &&Line| {
+                    !one.text.is_empty() && words(text).starts_with(&words(&one.text))
+                };
+                if written.iter().any(|one| is_part(&one)) {
+                    println!("+ retyped, but its end is cut or off the page");
+                    return None;
+                }
                 let is_longer = page
                     .lines()
                     .iter()

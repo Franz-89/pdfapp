@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdfapp_core::{ErrorCode, PageSize, PdfError};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, Object, PageKey, Size, covered, draw, off_page,
+    Content, EditList, Fonts, ImageRef, Matrix, Object, PageKey, Size, covered, draw, off_page,
 };
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
@@ -140,7 +140,8 @@ pub fn write(
         let (content, resources, mut shown) = canvas.finish();
         if !content.is_empty() {
             page.set("/Resources", resources.dictionary());
-            add_content(pdf, page, &before, &content).map_err(|why| not_editable(key.0, &why))?;
+            add_content(pdf, page, &before, place::to_page(page), &content)
+                .map_err(|why| not_editable(key.0, &why))?;
             let to_page = place::to_page(page);
             for one in &mut shown {
                 one.place = one.place.and_then(|around| {
@@ -168,11 +169,13 @@ pub fn write(
     Ok(written)
 }
 
-/// Puts a content after the one of a page. `before` is a stream that saves the state.
+/// Puts a content after the one of a page. `before` is a stream that saves the state. `units` are those
+/// of what is added, to the page as it is written.
 pub(crate) fn add_content(
     pdf: &QPdf,
     page: &QPdfDictionary,
     before: &QPdfStream,
+    units: Matrix,
     added: &str,
 ) -> Result<(), String> {
     let original: Vec<QPdfObject> = match page.get("/Contents") {
@@ -226,7 +229,7 @@ pub(crate) fn add_content(
     let mut after = b"\n".to_vec();
     after.extend_from_slice(&ending.closing);
     after.extend_from_slice(b"\nQ\nq ");
-    after.extend_from_slice(matrix(place::to_page(page)).as_bytes());
+    after.extend_from_slice(matrix(units).as_bytes());
     after.extend_from_slice(b" cm\n");
     after.extend_from_slice(added.as_bytes());
     after.extend_from_slice(b"Q\n");
