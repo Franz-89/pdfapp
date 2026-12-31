@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use pdfapp_page::{Object, ObjectId, PageKey, PieceId, Rect, bounds_of};
 
+use super::existing::number_of;
 use super::sets::{Edited, Edits};
 
 /// The objects of a page. The states where they are the same share it.
@@ -21,6 +22,8 @@ pub(crate) struct State {
     pub selected: Vec<ObjectId>,
     /// Of what was already on the page. Never together with objects.
     piece: Option<PieceId>,
+    /// Its number, as for an object.
+    number: Option<ObjectId>,
     pub page: PageKey,
     /// Tells it from every other, to know whether it is the one that was saved.
     pub revision: u64,
@@ -94,6 +97,16 @@ impl State {
     pub fn select_piece(&mut self, piece: PieceId) {
         self.select(piece.page, Vec::new());
         self.piece = Some(piece);
+        self.number = Some(number_of(piece));
+    }
+
+    /// Those of the objects, or that of the piece.
+    pub fn selected_numbers(&self) -> &[ObjectId] {
+        if self.number.is_some() {
+            self.number.as_slice()
+        } else {
+            &self.selected
+        }
     }
 
     pub fn has_selection(&self) -> bool {
@@ -185,6 +198,7 @@ impl State {
         self.page = page;
         self.selected = ids;
         self.piece = None;
+        self.number = None;
     }
 
     /// In front of all the others.

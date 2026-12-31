@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Action, Change, Handle, MAX_SCALE, MIN_SCALE, Matrix, Object, PageHit, PageKey, Piece, PieceId,
-    PieceKind, Pieces, Point, Selected, Size, Spot, To, hit_page, keep_quad_on_page,
+    Action, Change, Handle, MAX_SCALE, MIN_SCALE, Matrix, Object, ObjectId, PageHit, PageKey,
+    Piece, PieceId, Pieces, Point, Selected, Size, Spot, To, hit_page, keep_quad_on_page,
 };
 
 use super::acting::EarlyClick;
@@ -15,7 +15,74 @@ use super::sets::Edited;
 use super::writing::other_color;
 use super::{Editor, Event, KEPT_ON_PAGE, Merge, fonts};
 
+/// The numbers of the objects that a person adds begin from 1. Those of the pieces of the document have this
+/// too, with their page and their place, so that an app needs only one kind of number.
+const OF_A_PIECE: u64 = 1 << 63;
+
+/// The number of a piece, for [`Editor::objects`] and [`Editor::selected`].
+pub(super) fn number_of(piece: PieceId) -> ObjectId {
+    ObjectId(OF_A_PIECE | u64::from(piece.page.0) << 32 | u64::from(piece.index))
+}
+
+pub(super) fn piece_with(number: ObjectId) -> Option<PieceId> {
+    let ObjectId(number) = number;
+    (number & OF_A_PIECE != 0).then_some(PieceId {
+        page: PageKey(((number & !OF_A_PIECE) >> 32) as u32),
+        index: number as u32,
+    })
+}
+
 impl Editor {
+    /// Those of a page that are still there, in the order in which they are painted. One that is being
+    /// written in is there also without a letter.
+    pub(super) fn pieces_to_reach(&self, page: PageKey) -> Vec<&Piece> {
+        let pieces = self.pieces_on(page).into_iter();
+        let pieces = pieces.flat_map(|pieces| &pieces.pieces);
+        let is_there = |piece: &&Piece| {
+            let to = self.to_now(piece);
+            to.is_some_and(|to| to != To::Gone) || self.is_writing_in(piece.id)
+        };
+        pieces.filter(is_there).collect()
+    }
+
+    /// From what was added to what is in the document, or back: where the person was the last time, or else
+    /// the first in sight.
+    fn other_kind(&self) -> Option<ObjectId> {
+        if self.state.piece().is_some() {
+            let last = self.last_object.filter(|id| self.state.find(*id).is_some());
+            return last.or_else(|| self.first_object());
+        }
+        let last = self.last_piece.filter(|id| {
+            let piece = self.piece(*id);
+            let to = piece.and_then(|piece| self.to_now(piece));
+            self.view.visible().contains(&id.page.0) && to.is_some_and(|to| to != To::Gone)
+        });
+        let first = || Some(self.pieces_to_reach(self.view.current_page()).first()?.id);
+        last.or_else(first).map(number_of)
+    }
+
+    /// Of the page in sight or after it, or else the first of all.
+    fn first_object(&self) -> Option<ObjectId> {
+        let order = self.reading_order();
+        let page = self.view.current_page();
+        let is_after = |id: &&ObjectId| {
+            let object = self.state.find(**id);
+            object.is_some_and(|object| object.page >= page)
+        };
+        order.iter().find(is_after).or(order.first()).copied()
+    }
+
+    pub(super) fn has_other_kind(&self) -> bool {
+        self.other_kind().is_some()
+    }
+
+    pub(super) fn go_to_other_kind(&mut self) {
+        if let Some(id) = self.other_kind() {
+            self.focus(id);
+            self.say_selected();
+        }
+    }
+
     pub(super) fn pieces_on(&self, page: PageKey) -> Option<&Arc<Pieces>> {
         self.known.pieces.get(page.0)
     }
@@ -284,17 +351,5 @@ impl Editor {
         {
             self.deselect();
         }
-    }
-
-    pub(super) fn name_of_piece(&self, piece: &Piece) -> String {
-        let name = match &piece.kind {
-            PieceKind::Line(line) => self.text(
-                "app.editor.piece.line",
-                &[&super::words::shortened(&line.text)],
-            ),
-            PieceKind::Picture(_) => self.text("app.editor.piece.picture", &[]),
-        };
-        let page = (u64::from(piece.id.page.0) + 1).to_string();
-        self.text("app.editor.object.on-page", &[&name, &page])
     }
 }

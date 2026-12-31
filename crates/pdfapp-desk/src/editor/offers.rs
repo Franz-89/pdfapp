@@ -266,6 +266,7 @@ pub(super) fn command_name(command: Command) -> &'static str {
         Command::Insert => "app.editor.command.insert",
         Command::BringBack => "app.editor.command.bring-back",
         Command::ReplaceImage => "app.editor.command.replace-image",
+        Command::OtherKind => "app.editor.command.other-kind",
         Command::NewSignature => "app.editor.signature.new",
         Command::ForgetSignature => "app.editor.signature.forget",
         Command::ZoomIn => "app.editor.command.zoom-in",
@@ -338,6 +339,10 @@ impl Editor {
             Command::Undo => with("app.menu.undo", self.undo_name()),
             Command::Redo => with("app.menu.redo", self.redo_name()),
             Command::Zoom(zoom) => percent(zoom),
+            Command::OtherKind if self.state.piece().is_some() => {
+                text("app.editor.command.to-added")
+            }
+            Command::OtherKind => text("app.editor.command.to-document"),
             _ => text(command_name(command)),
         }
     }
@@ -376,6 +381,7 @@ impl Editor {
                     &[Command::Cut, Command::Copy, Command::Paste],
                     &[Command::Duplicate, Command::Delete, Command::SelectAll],
                     &[Command::EditText, Command::Bold, Command::Italic],
+                    &[Command::OtherKind],
                 ],
             ),
             menu(
@@ -418,7 +424,7 @@ impl Editor {
                 &self.offered(&[Command::Delete]),
                 &self.offered(&turns),
             ])
-        } else if self.selected().is_empty() {
+        } else if self.state.selected.is_empty() {
             self.entries(&[
                 &[Command::Paste, Command::SelectAll],
                 &[Command::ActualSize, Command::FitPage, Command::FitWidth],
@@ -623,8 +629,8 @@ impl Editor {
     }
 
     fn colors(&self, property: Property, value: Shared<Option<Color>>) -> Vec<ColorChoice> {
-        let is_marker = self.tool() == Tool::Highlight && self.selected().is_empty()
-            || !self.selected().is_empty()
+        let is_marker = self.tool() == Tool::Highlight && self.state.selected.is_empty()
+            || !self.state.selected.is_empty()
                 && self
                     .state
                     .chosen()
@@ -656,7 +662,7 @@ impl Editor {
         }
         match self.state.only() {
             Some(only) => self.kind(only),
-            None if !self.selected().is_empty() => self.name_of_selected(),
+            None if !self.state.selected.is_empty() => self.name_of_selected(),
             None => self.text(self.tool().name(), &[]),
         }
     }
@@ -666,7 +672,7 @@ impl Editor {
         notes.extend(self.warning().map(str::to_owned));
         notes.extend(self.lost_text());
         let covered = self.covered();
-        if self.selected().iter().any(|id| covered.contains(id)) {
+        if self.state.selected.iter().any(|id| covered.contains(id)) {
             notes.push(self.text("app.editor.covered", &[]));
         }
         if self.is_about_signature() {
@@ -695,7 +701,7 @@ impl Editor {
         }
         if self.is_writing() {
             commands.push(Command::Escape);
-        } else if !self.selected().is_empty() {
+        } else if !self.state.selected.is_empty() {
             commands.extend([Command::Duplicate, Command::Delete]);
         } else if self.state.piece().is_some() {
             commands.extend(self.offered(&[Command::ReplaceImage, Command::Delete]));
