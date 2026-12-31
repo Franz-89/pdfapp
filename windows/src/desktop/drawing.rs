@@ -74,7 +74,24 @@ impl Shell {
         }
         // Windows tells most of them once more, and cut in other ways.
         ours.extend(self.read_update_region());
-        joined(ours, MOST)
+        let count = ours.len();
+        let mut few = joined(ours, MOST);
+        #[cfg(debug_assertions)]
+        {
+            let area: f32 = few.iter().map(|part| part.width * part.height).sum();
+            let whole = self.pixels().map_or(1.0, |all| {
+                all.width * all.height / self.scale() / self.scale()
+            });
+            super::trace::note(&format!(
+                "draws {} parts of {count}, {:.1}% of it",
+                few.len(),
+                100.0 * area / whole
+            ));
+            if std::env::var_os("PDFAPP_R69_FAULT").is_some() && few.len() > 1 {
+                few.pop();
+            }
+        }
+        few
     }
 
     fn read_update_region(&self) -> Vec<Rect> {

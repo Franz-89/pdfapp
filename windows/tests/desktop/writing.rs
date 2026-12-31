@@ -37,7 +37,7 @@ fn text(key: &str) -> &'static str {
 }
 
 /// A new text where there is nothing on the page, and its element.
-fn begin(app: &App) -> Found {
+pub fn begin(app: &App) -> Found {
     app.use_it("editor.tool.text");
     let on = sheet(app, WIDTH);
     click_at(app, on.at(90.0, 60.0));
@@ -49,11 +49,11 @@ fn begin(app: &App) -> Found {
     })
 }
 
-fn pattern(on: &Found) -> IUIAutomationTextPattern2 {
+pub fn pattern(on: &Found) -> IUIAutomationTextPattern2 {
     unsafe { on.0.GetCurrentPatternAs(UIA_TextPattern2Id) }.unwrap()
 }
 
-fn written(on: &Found) -> String {
+pub fn written(on: &Found) -> String {
     let range = unsafe { pattern(on).DocumentRange() }.unwrap();
     unsafe { range.GetText(-1) }.unwrap().to_string()
 }
@@ -89,7 +89,7 @@ fn ask_for_keyboard(app: &App, name: PCWSTR) -> Option<HKL> {
 }
 
 /// The same, and waits until it is in use.
-fn use_keyboard(app: &App, name: PCWSTR) -> bool {
+pub fn use_keyboard(app: &App, name: PCWSTR) -> bool {
     let Some(layout) = ask_for_keyboard(app, name) else {
         return false;
     };
@@ -307,15 +307,15 @@ fn images_are_left_on_the_page_and_drawn_where_they_are() {
 }
 
 /// The clipboard, open for this test.
-struct Clipboard;
+pub struct Clipboard;
 
 impl Clipboard {
-    fn open() -> Clipboard {
+    pub fn open() -> Clipboard {
         wait("the clipboard", || unsafe { OpenClipboard(None) }.ok());
         Clipboard
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         unsafe {
             let memory = GetClipboardData(CF_UNICODETEXT.0 as u32).unwrap();
             let memory = HGLOBAL(memory.0);
@@ -327,11 +327,11 @@ impl Clipboard {
         }
     }
 
-    fn has(&self, format: u32) -> bool {
+    pub fn has(&self, format: u32) -> bool {
         unsafe { GetClipboardData(format) }.is_ok()
     }
 
-    fn put(&self, format: u32, bytes: &[u8]) {
+    pub fn put(&self, format: u32, bytes: &[u8]) {
         unsafe { EmptyClipboard() }.unwrap();
         self.add(format, bytes);
     }
@@ -356,7 +356,7 @@ impl Drop for Clipboard {
 }
 
 /// Forty by thirty, all red.
-fn red_dib() -> Vec<u8> {
+pub fn red_dib() -> Vec<u8> {
     let mut bytes = Vec::new();
     for number in [40_i32, 40, 30] {
         bytes.extend(number.to_le_bytes());

@@ -848,4 +848,87 @@ mod tests {
         other[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
         assert!(png_of(&other).is_none());
     }
+
+    /// Does a reading beyond the end really end the program? One row more than there is, just before
+    /// closed memory.
+    #[test]
+    #[ignore = "it may end the program"]
+    fn review_one_row_too_many() {
+        let mut guarded = Guarded::new();
+        let pixels = vec![120_u8; 24 * 8];
+        let held = guarded.holds(&pixels);
+        for rows in [8, 9, 200] {
+            let mut known = header(8, rows);
+            known.biBitCount = 24;
+            let info = BITMAPINFO {
+                bmiHeader: header(8, -rows),
+                ..Default::default()
+            };
+            let from = BITMAPINFO {
+                bmiHeader: known,
+                ..Default::default()
+            };
+            // SAFETY: none: this is what is tried.
+            unsafe {
+                let context = CreateCompatibleDC(None);
+                let mut place = std::ptr::null_mut();
+                let section =
+                    CreateDIBSection(Some(context), &info, DIB_RGB_COLORS, &mut place, None, 0)
+                        .unwrap();
+                let before = SelectObject(context, section.into());
+                println!("{rows} rows of the 8 that are there: asking");
+                let lines = StretchDIBits(
+                    context,
+                    0,
+                    0,
+                    8,
+                    rows,
+                    0,
+                    0,
+                    8,
+                    rows,
+                    Some(held.as_ptr().cast()),
+                    &from,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                println!("{rows} rows of the 8 that are there: Windows says {lines}");
+                SelectObject(context, before);
+                let _ = DeleteObject(section.into());
+                let _ = DeleteDC(context);
+            }
+        }
+    }
+
+    /// Of those that are whole, how many does Windows refuse?
+    #[test]
+    #[ignore = "only counts"]
+    fn review_whole_and_refused() {
+        let (mut whole, mut refused) = (0, 0);
+        let mut guarded = Guarded::new();
+        for bits in [1_u16, 4, 8, 16, 24, 32] {
+            for width in 1..40_i32 {
+                for height in [-9_i32, -1, 1, 7] {
+                    let mut bytes = with(&[0_u8; 40], 0, 40);
+                    bytes = with(&bytes, 4, width as u32);
+                    bytes = with(&bytes, 8, height as u32);
+                    bytes = with(&bytes, 12, 1 | u32::from(bits) << 16);
+                    let table = if bits <= 8 { 4 << bits } else { 0 };
+                    let row = (width as usize * usize::from(bits)).div_ceil(32) * 4;
+                    bytes.extend(vec![77_u8; table + row * height.unsigned_abs() as usize]);
+                    let held = guarded.holds(&bytes);
+                    if Dib::read(held).is_some() {
+                        whole += 1;
+                        if png_of(held).is_none() {
+                            refused += 1;
+                            if refused < 10 {
+                                println!("refused: {bits} bits {width} x {height}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{whole} whole, {refused} refused by Windows");
+    }
 }

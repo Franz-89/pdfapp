@@ -205,6 +205,36 @@ impl Image {
         .collect()
     }
 
+    pub fn count_different(&self, other: &Image) -> usize {
+        if (self.width, self.height) != (other.width, other.height) {
+            return usize::MAX;
+        }
+        let pairs = self.pixels.chunks(3).zip(other.pixels.chunks(3));
+        pairs.filter(|(one, two)| one != two).count()
+    }
+
+    /// Around the pixels that are not the same.
+    pub fn box_of_different(&self, other: &Image) -> (i32, i32, i32, i32) {
+        let mut found = (i32::MAX, i32::MAX, -1, -1);
+        for (at, (one, two)) in self
+            .pixels
+            .chunks(3)
+            .zip(other.pixels.chunks(3))
+            .enumerate()
+        {
+            if one != two {
+                let (x, y) = (at as i32 % self.width, at as i32 / self.width);
+                found = (
+                    found.0.min(x),
+                    found.1.min(y),
+                    found.2.max(x),
+                    found.3.max(y),
+                );
+            }
+        }
+        found
+    }
+
     pub fn is_plain(&self) -> bool {
         let first = &self.pixels[..3];
         self.pixels.chunks(3).all(|pixel| pixel == first)
