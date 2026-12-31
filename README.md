@@ -24,7 +24,7 @@ take a package made by the automatic checks on GitHub: see [Get it](#get-it).
 | `protect` | Adds a password (AES-256) |
 | `unlock` | Removes the password and the restrictions, if you know the password |
 | `repair` | Recovers what it can from a damaged PDF |
-| `edit` | Adds text, images, highlights, shapes, drawings and a signature to the pages: see [below](#edit-write-draw-and-sign-on-a-page) |
+| `edit` | Adds text, images, highlights, shapes, drawings and a signature to the pages, and changes the lines and pictures already there: see [below](#edit-write-draw-and-sign-on-a-page) |
 
 In the three apps you drop files on the window, choose a tool and set its options. For Organize,
 Extract, Rotate and Split you see the pages one by one, and use the mouse or the keyboard. In
@@ -51,13 +51,35 @@ What you added can be moved, resized, turned, copied, put in front or behind, an
 be done with the keyboard too, except what is drawn by hand; the app has a list of the keys. If you
 close with something that is not saved, the app asks. After saving you can go on, and save another file.
 
+#### Change what is already on the page
+
+The lines of text and the pictures of the document can be changed too.
+
+- **A line of text:** click it and write. Drag it to move it. In the panel you change its size and
+  color, and you can delete it.
+- **A picture:** click it, then move, resize, turn or delete it, or replace it with another. A file
+  dropped on the selected picture takes its place; dropped anywhere else, it is added.
+- **A picture as large as the page**, such as a scan, is taken with a double click, so that you do
+  not take it by mistake.
+- **With the keyboard:** Tab goes from one thing to the next, Enter writes in the selected line, and
+  Ctrl+J (⌘J on a Mac) goes between what you added and what was in the document.
+- **Copy and cut:** a line is copied as text, a picture as a picture. Cutting also takes it away.
+
+The app tells you what will not come out as you expect:
+
+- When something cannot be done with a line or a picture, it says why, and what you can do instead.
+- When the font of a line does not have a letter you write, the letter comes from a similar font.
+- When a line or a picture is cut, goes off the page, goes over something near it or changes its
+  look, and when what you deleted stays inside the file, it is said before you save.
+- A link, a highlight or an underline made by a PDF reader over a line follows that line. A line
+  drawn under the words as part of the page stays where it was.
+
 Good to know before you start:
 
-- **After saving, what you added is part of the page.** If you open the new file, you cannot move or
-  delete it any more. Keep the original.
-- **What is already on the page cannot be changed yet**, neither text nor images. Form fields cannot be
-  filled in: they, and the notes of other programs, stay above what you add, and the app says when they
-  hide something.
+- **After saving, what you added is part of the page.** If you open the new file, it is no longer a
+  separate thing that you can edit as before. Keep the original.
+- **Form fields cannot be filled in:** they, and the notes of other programs, stay above what you add,
+  and the app says when they hide something.
 - **The signature is a drawing.** It does not have the value of a digital signature with a certificate.
 - **Letters:** Latin, Greek and Cyrillic. There is no Arabic, Hebrew, Chinese, Japanese or Korean, and no
   emoji. The app names the characters it leaves out, and never saves an empty box in their place.
@@ -267,7 +289,8 @@ if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
 ### Add text, images and shapes to a page
 
 `edit` writes on the pages what a file in JSON says: text, images, highlights, shapes and lines drawn
-by hand. The original content of the pages stays as it is. In the apps you do the same on the pages
+by hand, and [changes to what is already there](#change-lines-and-pictures-from-a-file). What the file
+does not name stays as it is. In the apps you do the same on the pages
 themselves: see [Edit](#edit-write-draw-and-sign-on-a-page).
 
 ```sh
@@ -352,14 +375,43 @@ object and its field.
 - After writing, the program looks for what it added as a reader would. If a page is broken in a way
   that would hide it, no file is made and the program says which page it is.
 
+#### Change lines and pictures from a file
+
+The same JSON file can have a list of `changes`, one at most for each line or picture:
+
+```json
+{
+  "version": 1,
+  "objects": [],
+  "changes": [
+    { "piece": { "page": 1, "index": 0 }, "was": { "line": "Mario" }, "to": "gone" },
+    {
+      "piece": { "page": 1, "index": 4 },
+      "was": { "line": "Total 100" },
+      "to": { "line": { "text": "Total 120", "moved": { "x": 3, "y": -4 }, "scale": 1.5, "color": "#ff0000" } }
+    }
+  ]
+}
+```
+
+- `piece` says which one: the page, from 1, and `index`, its place among all the lines and pictures of
+  the page in the order in which they are drawn, from 0.
+- `was` is what is there now: `{"line": "its text"}` or `{"picture": [width, height]}` in pixels. When
+  something else is there, nothing is changed.
+- `to` is `"gone"`, or `{"line": …}` with any of `text`, `moved`, `scale` and `color`, or
+  `{"picture": …}` with a `placement` as above and, to replace it, `image`.
+
+**There is no command yet that lists the lines and pictures of a page**, so `index` and `was` are hard
+to write by hand.
+
 ## Known limits
 
 Of the tools:
 
-- **No Office files** (Word, Excel, PowerPoint), no OCR, and no editing of the text or images that
-  are already on a page yet.
-- **Deleting a line is not a way to hide secrets:** its words can still be in the bookmarks, the title, the
-  notes and the attached files of the document.
+- **No Office files** (Word, Excel, PowerPoint) and no OCR.
+- **Deleting is not redaction**, a safe removal of secrets. The words of a deleted line can still be in
+  the bookmarks, the title, the notes and the attached files of the document. A picture that stays in
+  the file is told.
 - **A few PDFs cannot be opened** although other readers manage: one in our test collection has a
   broken index that the underlying library cannot rebuild, and Repair cannot save it either.
 - **A page with a drawing instruction that lacks its values** is shown only up to there by Poppler, the
@@ -382,6 +434,27 @@ Of the tools:
   images. In the PDF it is right.
 - **HEIC photos** are accepted by the Mac app only.
 - **What `edit` adds** is not described for screen readers in the new file; a notice says so.
+
+Of changing what is already on a page:
+
+- **Line by line:** text does not flow from one line to the next, and a paragraph is not rearranged.
+- **Arabic, Hebrew, Chinese, Japanese, Korean and vertical text cannot be rewritten.** Such a line can
+  mostly still be moved, resized, colored and deleted. With some Chinese, Japanese and Korean fonts nothing can
+  be done with it, and the app says so.
+- **The text of a scan** is part of the picture and cannot be changed, also when you can select or
+  search it in other programs.
+- **No bold or italic** for a line that is already there.
+- **Only lines and pictures.** Shapes drawn by the document cannot be taken, and a drawing made of
+  many parts is not offered as one thing.
+- **A line that grows out of the window** while you write is not followed: the page does not scroll
+  by itself.
+- **Screen readers** and Tab go through the lines of a page before its pictures.
+- **Windows:** after writing in a line, highlights that are in the document can be missing on the
+  screen for a moment. The saved file is right.
+- **A color scan of a whole page at 600 dots per inch** takes about 0.3 seconds to be drawn again
+  after a change.
+- **A file made on purpose to be heavy** can take some 4 GB of memory while one of its lines is
+  changed.
 
 Of the apps:
 
@@ -406,6 +479,7 @@ Much is checked by automatic tests, but these things have not been tried by a pe
 
 - The saved files in Adobe Acrobat. They were compared with the page on the screen using other programs.
 - A real pen, a real touch screen, and gestures on a touchpad.
+- A PDF/A file after its lines or pictures were changed.
 - Screen readers by ear (VoiceOver, Narrator, NVDA, JAWS, Orca): the tests read what they are given.
 - Input methods, for languages that make a word from several keys: the tests tried only Japanese, on Linux and
   on Windows for x64. Not Chinese or Korean, nor fcitx on Linux.

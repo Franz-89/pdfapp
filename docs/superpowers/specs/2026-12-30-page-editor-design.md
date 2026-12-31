@@ -281,3 +281,15 @@ Solo ciò che, costruendo, è risultato diverso da quanto scritto sopra.
 - **Linux: alla fine della sessione,** se nessuno risponde, le modifiche si salvano in un file nuovo accanto all'originale. Il resto del recupero automatico resta escluso.
 - **Il confronto dei pixel** nella prima versione confrontava il disegno dell'app con se stesso, o perdonava troppo. Ora la finestra si confronta con il file salvato disegnato dal solo motore, e ogni app è stata guastata apposta per vedere se il confronto se ne accorge.
 - **Due obiettivi non sono raggiunti sempre** (le misure sono in [bench.md](../../bench.md)). In Linux senza scheda grafica, su un 4K al 200% a tutto schermo, dopo uno zoom la pagina è nitida in 0,3–0,4 s invece di 0,2. In Windows e Linux, in un testo di 100.000 lettere, qualche lettera richiede più di 33 ms.
+
+## Com'è andata, seconda parte
+
+- **Ogni modifica è giudicata prima di salvare.** Il progetto si fidava delle regole di scrittura; le revisioni hanno trovato sempre un altro modo di nascondere o perdere una lettera. Ora il motore rilegge la pagina cambiata e ne guarda l'inchiostro con PDFium, e rifiuta ciò che non torna.
+- **La pagina con le modifiche la fa il codice che salva,** presa da sola e tenuta in memoria, con il file chiuso subito (altrimenti su Windows nessuno potrebbe sostituirlo). Così ciò che si vede è ciò che si salva, collegamenti ed evidenziazioni compresi, che seguono la loro riga.
+- **Una riga può cambiare mentre il motore ne dà ancora le lettere:** ciò che si scrive e il salvataggio chiesto in quel momento aspettano, invece di andare persi.
+- **Disegni fatti di pezzetti:** provati, non si offrono come un oggetto solo. Si lasciano fuori le sfumature; le strisce si uniscono solo quando non possono essere altro, e due foto che si toccano restano due.
+- **Eliminare toglie il testo anche dai tag di accessibilità e dalle copie dei moduli;** segnalibri, titolo, note e allegati non si toccano, e l'app non promette una cancellazione sicura.
+- **Un'immagine grande quanto la pagina si prende con due clic.**
+- **Riga di comando:** `pdfapp edit` accetta le modifiche; il comando che elenca i pezzi di una pagina non è stato fatto.
+- **Foto HEIC su Windows:** lasciate cadere.
+

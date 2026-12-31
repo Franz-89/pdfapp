@@ -71,6 +71,36 @@ The lines and images that are already in a document, on Linux, in the same conta
 At 200% one frame of 240 took 38 ms with cairo while scrolling. With GL by the processor zooming there does **not** meet
 the target: 24 frames of 60, up to 80 ms.
 
+The same in the other two apps, 2026-12-31, longest times unless said otherwise:
+
+| | Mac app, M4 Pro, out of sight | Windows app, GitHub x64; ARM64 | Target |
+|---|---|---|---|
+| From the click on a line to its caret | 34 ms | middle 28, longest 43 ms; 32, 42 ms | under 100 ms |
+| A letter | 15 ms of work | middle 1.0, longest 9.4 ms; 1.3, 9.7 ms | under 33 ms |
+| From the end of a change to the page with it | 8 to 17 ms, once 158 ms | middle 28, longest 61 ms; 24, 37 ms | under 200 ms |
+| A movement of what is dragged | 5.1 ms of work | middle 0.5, longest 2.8 ms; 0.8, 3.2 ms | under 33 ms |
+
+The Mac figures are from four documents, one with 2,000 lines on a page, with other programs working: they are the
+work of the app, not what a screen shows. The Windows page has 1,740 lines, and its figures are of an earlier commit
+of the change that added them.
+
+The engine alone, with a real worker in an optimized build on a Mac, on 159 pages, 2026-12-31:
+
+| Question | Median | 95% | Longest | Target |
+|---|---|---|---|---|
+| Pieces of a page, the first time | 0.8 ms | 5 ms | 17 ms | 100 ms |
+| Letters of a line | 0.6 ms | 3 ms | 5 ms | 100 ms |
+| A piece alone | 2 ms | 12 ms | 36 ms | |
+| What will surprise | 1.2 ms | 4 ms | 5 ms | |
+| First tile after a new change | 3 ms | 14 ms | 65 ms | 100 ms |
+| Last of the six tiles of the page | 9 ms | 36 ms | 73 ms | 200 ms |
+| Small picture | 3 ms | 16 ms | 31 ms | |
+
+The table is from before a changed line was judged by its drawing. With that, without a worker, on 182 changes of
+118 files: the first tile takes 2.8 ms in the median, 15 ms in 95% and 44 ms at worst. A page that is one color scan
+at 600 dots per inch takes 263 ms for the first tile after a new change, over the target: PDFium reads the whole
+image again.
+
 ### The work behind it
 
 What is the same in the three apps, without painting and without the engine: the event, the new frame, and what
