@@ -185,6 +185,8 @@ impl Frame {
             Over::Guide { .. } => late != "guides",
             _ => true,
         };
+        // Only of those that have gone: one that is still there would be told as new.
+        let is_told = |over: &&Over| is_told(over) || self.over.contains(over);
         let told: Vec<Over> = before.over.iter().filter(is_told).cloned().collect();
         changed(&self.over, &told, &mut parts, |over| Some(over.bounds()));
         parts.retain(|part| part.left < part.right && part.top < part.bottom);
