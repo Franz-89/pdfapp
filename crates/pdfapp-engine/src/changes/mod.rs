@@ -10,18 +10,21 @@ mod line;
 #[cfg(test)]
 mod line_tests;
 mod marks;
+mod near;
 mod out;
 mod picture;
 mod show;
 #[cfg(test)]
 mod tests;
 mod uses;
+#[cfg(test)]
+mod whole_tests;
 mod write;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use pdfapp_core::{ErrorCode, PdfError};
-use pdfapp_page::{Change, Fonts, PageKey, Piece, Warning};
+use pdfapp_page::{Change, EditList, Fonts, PageKey, Piece, Warning};
 use qpdf::QPdf;
 
 pub use self::out::Out;
@@ -38,6 +41,7 @@ pub fn apply(
     changes: &[Change],
     progress: &mut dyn FnMut(u32),
 ) -> Result<Vec<u32>, PdfError> {
+    check(changes)?;
     let mut by_page: BTreeMap<PageKey, Vec<(usize, &Change)>> = BTreeMap::new();
     for (index, change) in changes.iter().enumerate() {
         let of_page = by_page.entry(change.piece.page).or_default();
@@ -83,19 +87,31 @@ pub fn apply(
     Ok(done)
 }
 
+/// Refuses what means nothing, as a text on more lines. The tool that saves has done it already.
+fn check(changes: &[Change]) -> Result<(), PdfError> {
+    let list = EditList::new(Vec::new()).with_changes(changes.to_vec());
+    list.validate()
+        .map_err(|error| PdfError::new(ErrorCode::InvalidOption, error.to_string()).arg("edits"))
+}
+
 /// What will not come out as a person expects, in the changes of a page.
 pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>, PdfError> {
+    check(changes)?;
     let content = ContentReader::new(pdf)?.page(page)?;
     let pieces = Pieces::of(&content);
     let fonts = Fonts::new();
+    let (mut lines, mut images) = (Vec::new(), HashSet::new());
     let mut warnings = Vec::new();
     for (index, change) in changes.iter().enumerate() {
-        let (piece, original) = found(&pieces, index, change)?;
-        let surprises = match original {
-            Original::Line(line) => line::foresee(&content, line, &change.to, index, &fonts)?,
-            Original::Images(_) => Vec::new(),
-        };
-        let piece = piece.id;
+        let (_, original) = found(&pieces, index, change)?;
+        match original {
+            Original::Line(line) => lines.push((index, &**line, &change.to)),
+            Original::Images(all) => images.extend(all.iter().copied()),
+        }
+    }
+    let foreseen = line::foresee(&content, &lines, &images, &fonts)?;
+    for ((index, ..), surprises) in lines.iter().zip(foreseen) {
+        let piece = changes[*index].piece;
         warnings.extend(surprises.into_iter().map(|what| Warning { piece, what }));
     }
     Ok(warnings)
