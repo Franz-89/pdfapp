@@ -118,6 +118,23 @@ final class EditorTime {
                 step % 7 == 6 ? " " : "è", replacementRange: NSRange(location: NSNotFound, length: 0))
         } then: {
             self.canvas.run(.escape)
+            self.draw()
+        }
+    }
+
+    /// One long line, with eight movements of the pen for a frame.
+    private func draw() {
+        let held = EditorHeld(shift: false, primary: false, alt: false)
+        func place(_ step: Int) -> EditorPoint {
+            point(80 + CGFloat(step) * 0.2, 640 + 90 * sin(CGFloat(step) / 25))
+        }
+        controller.editorBar.choose(.ink)
+        workspace.edit { $0.press(at: place(0), held: held, clicks: 1) }
+        frames("draw", 240) { step in
+            self.workspace.edit { canvas in (0..<8).forEach { canvas.moved(at: place(step * 8 + $0), held: held) } }
+        } then: {
+            self.workspace.edit { $0.release(at: place(1920), held: held) }
+            self.canvas.run(.escape)
             self.scroll()
         }
     }

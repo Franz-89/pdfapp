@@ -242,6 +242,8 @@ final class CanvasView: NSView {
         let at = place(event)
         last = at
         workspace.edit { $0.press(at: at, held: event.held, clicks: UInt32(max(event.clickCount, 1))) }
+        // The system would join the movements between two frames, and a quick curve would have corners.
+        if canvas.isDrawing(), !Unseen.isOn { NSEvent.isMouseCoalescingEnabled = false }
         showCursor(at)
         // Near a side the pages go on scrolling, also when the hand is still.
         dragging?.invalidate()
@@ -252,9 +254,11 @@ final class CanvasView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        let at = place(event)
+        // A line drawn by hand goes through every point; the other drags only need the last.
+        let points = canvas.isDrawing() ? event.missedPoints(in: window) : [event]
+        let at = place(points[points.count - 1])
         last = at
-        workspace.edit { $0.moved(at: at, held: event.held) }
+        workspace.edit { canvas in points.forEach { canvas.moved(at: place($0), held: $0.held) } }
         showCursor(at)
     }
 
@@ -266,6 +270,7 @@ final class CanvasView: NSView {
     }
 
     private func stopDragging() {
+        NSEvent.isMouseCoalescingEnabled = true
         dragging?.invalidate()
         dragging = nil
         last = nil

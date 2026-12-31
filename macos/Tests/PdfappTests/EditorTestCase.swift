@@ -87,6 +87,22 @@ class EditorTestCase: DeskTestCase {
         try send(try mouse(.leftMouseUp, end, held))
     }
 
+    /// A line by hand through these points.
+    func draw(_ page: Int, _ points: [CGPoint]) throws {
+        let places = try points.map { try place(page, $0.x, $0.y) }
+        try send(try mouse(.leftMouseDown, places[0]))
+        for place in places.dropFirst() { try send(try mouse(.leftMouseDragged, place)) }
+        try send(try mouse(.leftMouseUp, places[places.count - 1]))
+    }
+
+    /// A wave, as a hand makes it.
+    static func wave(from: CGPoint, width: CGFloat, height: CGFloat, times: CGFloat = 3) -> [CGPoint] {
+        (0...60).map { step in
+            let part = CGFloat(step) / 60
+            return CGPoint(x: from.x + width * part, y: from.y + height * sin(part * times * 2 * .pi) / 2)
+        }
+    }
+
     func click(_ page: Int, _ at: CGPoint, clicks: Int = 1, _ held: NSEvent.ModifierFlags = []) throws {
         let at = try place(page, at.x, at.y)
         try send(try mouse(.leftMouseDown, at, clicks: clicks, held))

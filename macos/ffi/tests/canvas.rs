@@ -55,7 +55,7 @@ fn a_glyph_is_a_letter_and_its_points() {
             b'z' => 0,
             other => panic!("{other}"),
         });
-        assert_eq!(needed.sum::<usize>(), numbers.len());
+        assert_eq!(needed.sum::<usize>() * 8, numbers.len());
         has_curves |= pieces.contains(&b'c');
     }
     assert!(has_curves);

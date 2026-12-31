@@ -93,9 +93,14 @@ final class Painter {
         return made
     }
 
-    func painted(_ look: EditorLook) -> PaintedLook {
-        PaintedLook(draws: look.draws.compactMap(prepare), bounds: look.bounds?.cgRect ?? .null)
+    /// `picture` is in the place of any image in it, for what is not on a page.
+    func painted(_ look: EditorLook, picture: CGImage? = nil) -> PaintedLook {
+        substitute = picture
+        defer { substitute = nil }
+        return PaintedLook(draws: look.draws.compactMap(prepare), bounds: look.bounds?.cgRect ?? .null)
     }
+
+    private var substitute: CGImage?
 
     private func prepare(_ draw: EditorDraw) -> PaintedLook.Draw? {
         switch draw {
@@ -114,7 +119,7 @@ final class Painter {
             }
             return .fill(line, PaintedLook.Paint(paint))
         case .image(let number, let toPage, let opacity):
-            guard let image = image(number) else { return nil }
+            guard let image = substitute ?? image(number) else { return nil }
             return .image(image, toPage.cgAffine, opacity: CGFloat(opacity))
         case .group(let draws, let opacity):
             return .group(draws.compactMap(prepare), opacity: CGFloat(opacity))
@@ -237,12 +242,12 @@ final class PaintedLook {
             context.saveGState()
             switch draw {
             case .fill(let path, let paint):
-                context.setBlendMode(paint.multiplies ? .multiply : .normal)
+                context.setBlendMode(paint.multiplies && !Painter.isFaulty ? .multiply : .normal)
                 context.setFillColor(paint.color)
                 context.addPath(path)
                 context.fillPath(using: .winding)
             case .stroke(let path, let paint, let width, let cap, let join):
-                context.setBlendMode(paint.multiplies ? .multiply : .normal)
+                context.setBlendMode(paint.multiplies && !Painter.isFaulty ? .multiply : .normal)
                 context.setStrokeColor(paint.color)
                 context.setLineWidth(width)
                 context.setLineCap(cap)
@@ -297,11 +302,17 @@ extension EditorColor {
 
 extension EditorPath {
     var cgPath: CGPath {
+        numbers.withUnsafeBytes { cgPath($0) }
+    }
+
+    private func cgPath(_ numbers: UnsafeRawBufferPointer) -> CGPath {
         let path = CGMutablePath()
         var next = 0
         func point() -> CGPoint {
-            next += 2
-            return CGPoint(x: numbers[next - 2], y: numbers[next - 1])
+            next += 16
+            return CGPoint(
+                x: numbers.loadUnaligned(fromByteOffset: next - 16, as: Double.self),
+                y: numbers.loadUnaligned(fromByteOffset: next - 8, as: Double.self))
         }
         for piece in pieces {
             switch piece {

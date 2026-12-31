@@ -66,7 +66,10 @@ final class Painted {
     }
 
     /// `apart` are places, in pixels, left out here because they are looked at in another way: see `ink`.
-    func difference(from other: Painted, exactness: Int = Painted.exactness, apart: [CGRect] = []) -> Difference {
+    /// `sides` is where the sides of the highlights are.
+    func difference(
+        from other: Painted, exactness: Int = Painted.exactness, apart: [CGRect] = [], sides: CGPath? = nil
+    ) -> Difference {
         guard width == other.width, height == other.height else { return Difference(strangers: .max, colours: .max) }
         var found = Difference()
         for y in 0..<height {
@@ -79,6 +82,7 @@ final class Painted {
                 )
                 if red <= exactness, green <= exactness, blue <= exactness { continue }
                 if apart.contains(where: { $0.contains(CGPoint(x: x, y: y)) }) { continue }
+                if let sides, sides.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)) { continue }
                 let (mine, theirs) = (range(x, y), other.range(x, y))
                 let isPlain = (0..<3).allSatisfy {
                     mine.most[$0] - mine.least[$0] <= exactness && theirs.most[$0] - theirs.least[$0] <= exactness
@@ -193,8 +197,10 @@ final class EditorPixelTests: EditorTestCase {
         try edit()
         while editor.can(command: .escape) { canvas.run(.escape) }
         var (painted, seen): ([Painted], [Painted]) = ([], [])
+        var sides: [CGPath?] = []
         for dpi in Self.sizes {
             show(page, dpi: dpi)
+            sides.append(sidesOfHighlights(page, dpi: dpi))
             painted.append(try self.painted(page))
             seen.append(try self.seen(page))
         }
@@ -216,12 +222,29 @@ final class EditorPixelTests: EditorTestCase {
                     XCTAssertNil(byTheSystem, "\(at), macOS: \(byTheSystem ?? "")", line: line)
                 }
             }
-            let inLayers = painted[index].difference(from: real, apart: places)
+            let inLayers = painted[index].difference(from: real, apart: places, sides: sides[index])
             XCTAssertTrue(inLayers.isNothing, "\(name), page \(page + 1), \(dpi) dpi, layers: \(inLayers)", line: line)
-            let onScreen = seen[index].difference(from: try real.asOnTheScreen(seen[index].screen), exactness: Painted.ofAScreen, apart: places)
+            let onScreen = seen[index].difference(
+                from: try real.asOnTheScreen(seen[index].screen), exactness: Painted.ofAScreen, apart: places,
+                sides: sides[index])
             XCTAssertTrue(onScreen.isNothing, "\(name), page \(page + 1), \(dpi) dpi, window: \(onScreen)", line: line)
         }
         controller.window?.orderOut(nil)
+    }
+
+    /// PDFium takes the sides of an upright rectangle to whole pixels, and Core Graphics softens them. Over a letter the soft
+    /// pixel has a colour that is nowhere near it, so a line one pixel wide on each side is left out.
+    private func sidesOfHighlights(_ page: UInt32, dpi: Int) -> CGPath? {
+        let all = CGMutablePath()
+        for case .object(_, let id, let by) in canvas.frameShown?.pages.first(where: { $0.page == page })?.marks ?? [] {
+            for case .fill(let path, let paint) in canvas.painter.look(id)?.draws ?? [] where paint.multiplies {
+                all.addPath(
+                    path,
+                    transform: CGAffineTransform(translationX: by.x, y: by.y)
+                        .concatenating(CGAffineTransform(scaleX: CGFloat(dpi) / 72, y: CGFloat(dpi) / 72)))
+            }
+        }
+        return all.isEmpty ? nil : all.copy(strokingWithWidth: 2, lineCap: .square, lineJoin: .miter, miterLimit: 10)
     }
 
     /// Over words, over the blue box, under what tints and under what covers, on both pages.
@@ -438,5 +461,83 @@ final class EditorPixelTests: EditorTestCase {
             undo.undo()
             XCTAssertFalse(try isWrong(index), "\(name) is not undone")
         }
+    }
+
+    // MARK: Ink, highlights, signature
+
+    func testDrawingByHand() throws {
+        for page in [0, 1] {
+            try compare("ink", page: UInt32(page)) {
+                let from = Self.empty[page][0].origin
+                choose(.ink)
+                change(.width(points: 6), .opacity(part: 0.5))
+                try draw(page, Self.wave(from: CGPoint(x: from.x + 10, y: from.y + 50), width: 250, height: 80))
+                try draw(page, Self.wave(from: CGPoint(x: from.x + 10, y: from.y + 130), width: 200, height: 20, times: 9))
+                try click(page, CGPoint(x: from.x + 290, y: from.y + 60))
+            }
+        }
+    }
+
+    /// Over the words, which stay black; over the blue box, where the colours are multiplied; and one over the other.
+    private func highlights(_ page: Int) throws {
+        choose(.highlight)
+        // Where the words are is asked now.
+        settle()
+        // Portrait: the words go across. Turned: they go down.
+        let (start, end) = page == 0
+            ? (CGPoint(x: 80, y: 150), CGPoint(x: 200, y: 200)) : (CGPoint(x: 640, y: 80), CGPoint(x: 590, y: 200))
+        try drag(page, from: start, to: end)
+        // No words here: a rectangle.
+        let box = page == 0 ? CGRect(x: 100, y: 430, width: 220, height: 60) : CGRect(x: 380, y: 180, width: 50, height: 150)
+        try drag(page, from: box.origin, to: CGPoint(x: box.maxX, y: box.maxY))
+        try drag(page, from: CGPoint(x: box.minX + 10, y: box.minY + 10), to: CGPoint(x: box.maxX + 30, y: box.maxY + 30))
+        XCTAssertGreaterThanOrEqual(objects.count, 2)
+    }
+
+    func testHighlighting() throws {
+        for page in [0, 1] { try compare("highlight", page: UInt32(page)) { try highlights(page) } }
+    }
+
+    func testASignature() throws {
+        try compare("signature", page: 0) {
+            let signing = Signing()
+            for (index, point) in Self.wave(from: CGPoint(x: 60, y: 90), width: 340, height: 90, times: 5).enumerated() {
+                let at = EditorPoint(point)
+                if index == 0 { signing.press(at: at) } else { signing.moved(at: at) }
+            }
+            signing.release()
+            workspace.edit { $0.signWithDrawing(signing: signing, remember: false) }
+            settle { self.objects.count == 1 }
+            try drag(0, from: CGPoint(x: try box(objects[0]).midX, y: try box(objects[0]).midY), to: CGPoint(x: 240, y: 680))
+        }
+    }
+
+    /// A highlight that covers instead of tinting is the fault that would hide the words of a contract.
+    func testAFaultOfAHighlightIsNoticed() throws {
+        try openLarge("faults-of-highlight")
+        show(0, dpi: 150)
+        choose(.highlight)
+        // Where the words are is asked now.
+        settle()
+        // On one line, along words that are on white and on what an annotation tints.
+        try drag(0, from: CGPoint(x: 80, y: 95), to: CGPoint(x: 220, y: 95))
+        let real = try drawnByTheEngine(try save(), dpi: 150)[0]
+        workspace.goBack()
+        func look() throws -> Painted.Difference {
+            while editor.can(command: .escape) { canvas.run(.escape) }
+            show(0, dpi: 150)
+            return try painted(0).difference(from: real, sides: sidesOfHighlights(0, dpi: 150))
+        }
+        let before = try look()
+        XCTAssertTrue(before.isNothing, "\(before)")
+        workspace.edit { _ = $0.focus(id: $0.objects()[0].id) }
+        canvas.run(.nudge(x: 2 * 72.0 / 150, y: 0))
+        XCTAssertFalse(try look().isNothing, "nobody would notice two pixels aside")
+        controller.window?.undoManager?.undo()
+        Painter.isFaulty = true
+        defer { Painter.isFaulty = false }
+        canvas.leave()
+        canvas.refresh()
+        XCTAssertFalse(try look().isNothing, "nobody would notice that it covers the words")
     }
 }

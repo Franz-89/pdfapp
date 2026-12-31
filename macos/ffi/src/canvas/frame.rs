@@ -326,17 +326,18 @@ pub struct EditorGlyph {
 }
 
 /// One letter for each piece: `m` and `l` with a point, `c` with three, `z` with none. The numbers are
-/// x and y of the points, one after the other.
+/// x and y of the points, one after the other, 8 bytes each as they are in memory: a line drawn by hand has thousands of
+/// them and crosses at every frame, and Swift would read a list of numbers one by one.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct EditorPath {
     pub pieces: Vec<u8>,
-    pub numbers: Vec<f64>,
+    pub numbers: Vec<u8>,
 }
 
 impl From<&page::Path> for EditorPath {
     fn from(path: &page::Path) -> EditorPath {
         let mut pieces = Vec::with_capacity(path.segments.len());
-        let mut numbers = Vec::with_capacity(path.segments.len() * 2);
+        let mut numbers = Vec::with_capacity(path.segments.len() * 16);
         for segment in &path.segments {
             let (letter, points): (u8, &[page::Point]) = match segment {
                 page::Segment::Move(to) => (b'm', &[*to]),
@@ -345,7 +346,10 @@ impl From<&page::Path> for EditorPath {
                 page::Segment::Close => (b'z', &[]),
             };
             pieces.push(letter);
-            numbers.extend(points.iter().flat_map(|point| [point.x, point.y]));
+            for point in points {
+                numbers.extend(point.x.to_ne_bytes());
+                numbers.extend(point.y.to_ne_bytes());
+            }
         }
         EditorPath { pieces, numbers }
     }
