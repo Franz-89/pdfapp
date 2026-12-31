@@ -1140,7 +1140,7 @@ fn a_line_is_where_the_hand_has_been() {
     // While it is over the screen Windows keeps the pointer where it is, and would press there.
     drop(pen);
 
-    // A circle in one moment: Windows makes few messages of it.
+    // Almost a circle, in one moment: Windows makes few messages of it.
     let (middle, radius) = (on.at(300.0, 260.0), 70.0_f64);
     let at = |step: i32| {
         let turn = f64::from(step) * std::f64::consts::TAU / 48.0;
@@ -1151,7 +1151,8 @@ fn a_line_is_where_the_hand_has_been() {
     move_to(start.0, start.1);
     still(&app);
     let press = |flags| crate::input::mouse(0, 0, 0, flags);
-    let turns = (1..=48).map(|step| {
+    // Not until where it began: at the same moment that would be as not having moved.
+    let turns = (1..48).map(|step| {
         let (x, y) = at(step);
         crate::input::movement(x, y)
     });

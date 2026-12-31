@@ -81,6 +81,23 @@ fn put_consoles_away() {
     }
 }
 
+/// Windows itself, or a program of the machine, can open a small window above all the others, and nobody
+/// is there to close it. Only on the machines of GitHub, and never one of the app.
+fn put_popup_away(window: HWND, owner: u32) {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    let filter = format!("PID eq {owner}");
+    let who = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH", "/FI", &filter])
+        .output();
+    let who = who.map(|told| String::from_utf8_lossy(&told.stdout).trim().to_owned());
+    println!("a popup of another program is put away: {who:?}");
+    screen_shot("popup-of-another");
+    // SAFETY: a window that is gone is not found.
+    let _ = unsafe { ShowWindow(window, SW_HIDE) };
+}
+
 impl Desktop {
     pub fn take() -> Desktop {
         static TURN: Mutex<()> = Mutex::new(());
@@ -743,6 +760,9 @@ impl App<'_> {
                 break;
             }
             let class = class_of(window);
+            if start.elapsed() > Duration::from_secs(2) && class == "Xaml_WindowedPopupClass" {
+                put_popup_away(window, owner);
+            }
             if others.last() != Some(&class) {
                 others.push(class);
             }
