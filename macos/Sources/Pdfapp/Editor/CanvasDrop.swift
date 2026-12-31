@@ -141,7 +141,8 @@ extension CanvasView {
     func chooseImages() {
         guard let window, window.attachedSheet == nil else { return }
         let picker = NSOpenPanel()
-        picker.allowsMultipleSelection = true
+        // One takes the place of one.
+        picker.allowsMultipleSelection = !workspace.canvas.can(command: .replaceImage)
         picker.allowedContentTypes = [.jpeg, .png, .heic, .heif, .tiff]
         picker.beginSheetModal(for: window) { [weak self] answer in
             guard let self, answer == .OK else { return }

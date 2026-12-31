@@ -50,6 +50,12 @@ class EditorTestCase: DeskTestCase {
         return canvas.convert(at, to: nil)
     }
 
+    func assertEqual(_ one: CGRect, _ other: CGRect, _ accuracy: CGFloat = 0.6, line: UInt = #line) {
+        for (a, b) in [(one.minX, other.minX), (one.minY, other.minY), (one.maxX, other.maxX), (one.maxY, other.maxY)] {
+            XCTAssertEqual(a, b, accuracy: accuracy, "\(one) \(other)", line: line)
+        }
+    }
+
     func mouse(
         _ type: NSEvent.EventType, _ at: NSPoint, clicks: Int = 1, _ held: NSEvent.ModifierFlags = []
     ) throws -> NSEvent {
@@ -230,6 +236,24 @@ class EditorTestCase: DeskTestCase {
         return url
     }
 
+    /// The two that the engine makes images with. In the editor they are the zooms at 104% and 208% on a screen with two
+    /// pixels for a point.
+    static let sharpnesses = [150, 300]
+
+    func show(_ page: UInt32, dpi: Int) {
+        workspace.edit { $0.goTo(page: page) }
+        canvas.run(.zoom(zoom: Double(dpi) / 72 / Double(canvas.pixels)))
+        workspace.edit { $0.goTo(page: page) }
+        settleSharp()
+    }
+
+    /// Large enough for a whole page in the largest size. On a screen with one pixel for a point, as those of GitHub's
+    /// machines, it takes twice as many points.
+    static var large: NSSize {
+        let points = 2 / (NSScreen.main?.backingScaleFactor ?? 2)
+        return NSSize(width: 1754 * points + 640, height: 1754 * points + 200)
+    }
+
     /// The sharp tiles are on screen.
     func settleSharp() {
         show(controller)
@@ -354,5 +378,5 @@ class EditorTestCase: DeskTestCase {
 
 extension [EditorObject] {
     /// Without what was already in the document, whose numbers are in the upper half.
-    var added: [EditorObject] { filter { $0.id >> 63 == 0 } }
+    var added: [EditorObject] { filter(\.isAdded) }
 }

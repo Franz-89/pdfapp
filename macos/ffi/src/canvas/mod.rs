@@ -467,6 +467,12 @@ impl Canvas {
         objects.collect()
     }
 
+    /// The numbers of what is selected. Much cheaper than all the objects, of which a page can have thousands.
+    pub fn selected(&self) -> Vec<u64> {
+        let numbers = self.read(|editor| editor.selected().iter().map(|id| id.0).collect());
+        numbers.unwrap_or_default()
+    }
+
     pub fn focus(&self, id: u64) -> bool {
         self.edit(|editor| editor.focus(ObjectId(id)))
             .unwrap_or(false)

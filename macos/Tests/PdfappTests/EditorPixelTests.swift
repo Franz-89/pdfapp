@@ -177,24 +177,7 @@ final class Painted {
 /// shows of the window, with every layer in its place.
 @MainActor
 final class EditorPixelTests: EditorTestCase {
-    /// The two that the engine makes images with. In the editor they are the zooms at 104% and 208% on a screen with two
-    /// pixels for a point.
-    private static let sizes = [150, 300]
-
-    private func show(_ page: UInt32, dpi: Int) {
-        workspace.edit { $0.goTo(page: page) }
-        canvas.run(.zoom(zoom: Double(dpi) / 72 / Double(canvas.pixels)))
-        workspace.edit { $0.goTo(page: page) }
-        settleSharp()
-    }
-
-    /// Large enough for a whole page in the largest size.
-    private func openLarge(_ name: String) throws {
-        // On a screen with one pixel for a point, as those of GitHub's machines, it takes twice as many points.
-        let points = 2 / (NSScreen.main?.backingScaleFactor ?? 2)
-        try open(
-            try contract("\(name).pdf"), size: NSSize(width: 1754 * points + 640, height: 1754 * points + 200))
-    }
+    private func openLarge(_ name: String) throws { try open(try contract("\(name).pdf"), size: Self.large) }
 
     /// `apart` are places on the page, in points, with letters or pictures: PDFium puts each letter, and the sides of a
     /// picture, on whole pixels, so their edges can be a pixel away from where the file says. There the two are compared
@@ -204,19 +187,19 @@ final class EditorPixelTests: EditorTestCase {
         _ name: String, page: UInt32, apart: [CGRect] = [], line: UInt = #line, _ edit: () throws -> Void
     ) throws {
         try openLarge(name)
-        show(page, dpi: Self.sizes[0])
+        show(page, dpi: Self.sharpnesses[0])
         try edit()
         while editor.can(command: .escape) { canvas.run(.escape) }
         var (painted, seen): ([Painted], [Painted]) = ([], [])
         var sides: [CGPath?] = []
-        for dpi in Self.sizes {
+        for dpi in Self.sharpnesses {
             show(page, dpi: dpi)
             sides.append(sidesOfHighlights(page, dpi: dpi))
             painted.append(try self.painted(page))
             seen.append(try self.seen(page))
         }
         let saved = try save()
-        for (index, dpi) in Self.sizes.enumerated() {
+        for (index, dpi) in Self.sharpnesses.enumerated() {
             let real = try drawnByTheEngine(saved, dpi: dpi)[Int(page)]
             painted[index].write("\(name)-\(page)-\(dpi)-layers")
             seen[index].write("\(name)-\(page)-\(dpi)-window")
