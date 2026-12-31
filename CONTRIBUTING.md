@@ -151,8 +151,28 @@ file. The tool is in `catalog::all_tools` but not in `catalog::tools`: an app sh
 ### What is already on a page
 
 `pdfapp-engine/src/content` reads the content of a page into operations, letters, lines and images: where each
-is seen, the bytes that draw it, and what a person can do with a line. It changes nothing, and no app uses it yet. Its guide is
+is seen, the bytes that draw it, and what a person can do with a line. It changes nothing. Its guide is
 `cargo doc -p pdfapp-engine --open`.
+
+| Part of `pdfapp-engine/src` | What it does |
+|---|---|
+| `content` | Reads a page |
+| `changes` | Writes the changes: only the bytes that are about a changed piece take the place of others |
+| `changed.rs` | For the editor: one page taken out of its document and kept in memory, with and without the changes |
+| `page_tree.rs` | Puts the list of the pages in order before qpdf reads it, so that none is lost |
+
+A change is judged before it is saved, and refused if it fails. `changes/check.rs` reads the changed page again and
+wants each letter there, once, seen and in its order, and all the others as they were. `changes/sight.rs` draws the
+page with PDFium and looks at the ink, to find the letters that nobody would see.
+
+`change_lines` changes lines of real files in every way, and looks with PDFium at what came of it:
+
+```sh
+PDFAPP_PDFIUM_DIR=vendor/pdfium cargo run --release -p pdfapp-engine --example change_lines -- corpus/*.pdf
+```
+
+`ONLY=<kind>` tries one kind of change, `POPPLER=1` asks Poppler too, `KEEP=<folder>` keeps the files that are not
+right, and `FAULTS=1` spoils what is right, to see that the measure notices.
 
 After a change to it, compare its letters and images with those of PDFium on the public PDFs. It also says how long a page takes:
 
@@ -191,6 +211,10 @@ Without an app at all: `cargo run -p pdfapp-desk --example editor` plays a sessi
 checks the saved file. `PDFAPP_STRESS=100000 cargo test --release -p pdfapp-page --test page slow_model`
 compares writing with a slow model of it, on random actions. The measures of speed are in
 [docs/bench.md](docs/bench.md#the-page-editor).
+
+Two variables help with the tests of the apps. `PDFAPP_PAGE_SECONDS` says, in debug builds only, how long a page can
+take before it is given up, so that a test does not wait a minute. `PDFAPP_SESSION=<scale>-<seed>`, such as
+`100-1589`, plays again one random session of the Windows tests with a window: each session tells its number.
 
 ## The Mac app
 
