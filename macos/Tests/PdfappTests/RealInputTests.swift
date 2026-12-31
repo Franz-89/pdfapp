@@ -25,10 +25,10 @@ final class RealInputTests: EditorTestCase {
     }
 
     /// Opens a document in a window that is really in front.
-    private func openInFront() throws {
+    private func openInFront(_ window: MainWindowController? = nil) throws {
         NSApp.setActivationPolicy(.regular)
         NSApp.finishLaunching()
-        try open(try contract(pages: 6))
+        try open(try contract(pages: 6), in: window)
         controller.window?.setFrameOrigin(NSPoint(x: 0, y: 0))
         NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
@@ -88,6 +88,59 @@ final class RealInputTests: EditorTestCase {
             NSApp.postEvent(key, atStart: false)
         }
         pump { self.objects.isEmpty && self.controller.window?.firstResponder === self.canvas }
+    }
+
+    func testQuittingWithTheSignatureOpen() throws {
+        let delegate = AppDelegate(app)
+        NSApp.delegate = delegate
+        MainMenu.install()
+        // If it did quit, the tests would end here as if they had all passed.
+        let quitting = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in fatalError("the app quits without asking") }
+        defer {
+            NotificationCenter.default.removeObserver(quitting)
+            NSApp.delegate = nil
+        }
+        try openInFront(delegate.openWindow())
+        choose(.signature)
+        pump { self.controller.signing?.pad.window?.isKeyWindow == true }
+        let (window, sheet) = (try XCTUnwrap(controller.window), try XCTUnwrap(controller.signing))
+        sheet.pad.signing.press(at: EditorPoint(x: 100, y: 90))
+        sheet.pad.signing.moved(at: EditorPoint(x: 300, y: 60))
+        sheet.pad.signing.release()
+        sheet.pad.changed()
+
+        // The system waits for the answer in a loop of its own, so somebody has to answer from inside it.
+        var (isAsked, times) = (false, 0)
+        let answering = Timer(timeInterval: 0.1, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                times += 1
+                self.settle()
+                if let question = window.attachedSheet, !sheet.isOn(window),
+                    let cancel = self.descendants(question.contentView, of: NSButton.self).first(where: { $0.title == text("app.action.cancel") })
+                {
+                    isAsked = true
+                    timer.invalidate()
+                    cancel.performClick(nil)
+                } else if times > 100 {
+                    timer.invalidate()
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                }
+            }
+        }
+        defer { answering.invalidate() }
+        for mode in [RunLoop.Mode.common, .modalPanel] { RunLoop.main.add(answering, forMode: mode) }
+        let key = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: try XCTUnwrap(sheet.pad.window).windowNumber, context: nil, characters: "q",
+                charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12))
+        NSApp.postEvent(key, atStart: false)
+        pump { isAsked && sheet.isOn(window) }
+        XCTAssertFalse(sheet.pad.signing.isEmpty(), "what was drawn is still on the paper")
+        XCTAssertTrue(window.isVisible)
+        sheet.close()
     }
 
     func testTheMenuOfARightClick() throws {

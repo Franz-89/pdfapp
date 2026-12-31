@@ -10,6 +10,8 @@ use gtk::accessible::Property;
 use gtk::glib;
 use pdfapp_desk::{Changes, Stage};
 
+use crate::editor::EditorView;
+use crate::editor::properties::PropertiesPage;
 use crate::options::OptionsPage;
 use crate::progress::ProgressPage;
 use crate::results;
@@ -30,6 +32,9 @@ pub struct Panel {
     pages: gtk::Stack,
     tools: Rc<ToolsPage>,
     options: RefCell<Option<Rc<OptionsPage>>>,
+    /// In the place of the options and of all that follows, while there are pages in the editor.
+    editor: Rc<EditorView>,
+    properties: RefCell<Option<Rc<PropertiesPage>>>,
     progress: RefCell<Option<ProgressPage>>,
     /// The first button of the results, when there are some.
     first_to_do: RefCell<Option<gtk::Button>>,
@@ -49,7 +54,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(session: &Rc<Session>) -> Rc<Panel> {
+    pub fn new(session: &Rc<Session>, editor: &Rc<EditorView>) -> Rc<Panel> {
         let search = gtk::SearchEntry::builder()
             .placeholder_text(session.text("app.search"))
             .hexpand(true)
@@ -84,6 +89,8 @@ impl Panel {
             pages,
             tools,
             options: RefCell::default(),
+            editor: editor.clone(),
+            properties: RefCell::default(),
             progress: RefCell::default(),
             first_to_do: RefCell::default(),
             shown: Cell::new(Some(Stage::Tools)),
@@ -96,6 +103,14 @@ impl Panel {
             stopped: Cell::new(None),
         });
         panel.follow_the_search();
+        let this = Rc::downgrade(&panel);
+        editor.when_it_changes(move || {
+            if let Some(panel) = this.upgrade()
+                && let Some(properties) = &*panel.properties.borrow()
+            {
+                properties.refresh();
+            }
+        });
         panel
     }
 
@@ -160,7 +175,8 @@ impl Panel {
                 self.search.set_text(&search);
             }
         }
-        if changes.contains(Changes::STAGE) {
+        let is_editing = self.properties.borrow().is_some();
+        if changes.contains(Changes::STAGE) || is_editing != self.editor.is_open() {
             self.show_stage();
             let (can_go_back, is_running) = self
                 .session
@@ -257,6 +273,9 @@ impl Panel {
         if before == Some(Stage::Running) && self.is_stopping.take() {
             self.stopped.set(Some(Instant::now()));
         }
+        if self.editor.is_open() {
+            return self.show_the_properties();
+        }
         if stage != Stage::Running {
             // The job did not start, or was stopped at once: the options are where they were.
             let has_options = self.options.borrow().is_some();
@@ -275,7 +294,23 @@ impl Panel {
         self.waiting.replace(Some(show));
     }
 
+    /// They stay there while the document is saved, and beside its results. The keyboard is on the pages.
+    fn show_the_properties(&self) {
+        if self.properties.borrow().is_some() {
+            return;
+        }
+        let page = PropertiesPage::new(&self.editor);
+        let root = page.root();
+        self.properties.replace(Some(page));
+        self.options.take();
+        self.progress.take();
+        self.shown.set(None);
+        self.turn_to(&root, true);
+        self.editor.take_the_keyboard();
+    }
+
     fn show(self: &Rc<Self>, stage: Stage, is_back: bool) {
+        self.properties.take();
         let before = self.shown.replace(Some(stage));
         self.wants_keyboard.set(true);
         self.is_same_page.set(is_back);
@@ -345,6 +380,9 @@ impl Panel {
 
     /// The button that starts, also from the keyboard.
     pub fn start(&self) {
+        if self.properties.borrow().is_some() {
+            return self.editor.save();
+        }
         if let Some(options) = self.options.borrow().clone() {
             options.start();
         }
@@ -365,6 +403,7 @@ fn order(stage: Stage) -> u8 {
 /// that stay in sight.
 pub struct Page {
     pub root: adw::ToolbarView,
+    pub title: gtk::Label,
     pub body: gtk::Box,
     pub footer: gtk::Box,
 }
@@ -398,7 +437,12 @@ impl Page {
             .build();
         let root = adw::ToolbarView::builder().content(&scrolled).build();
         root.add_bottom_bar(&footer);
-        Page { root, body, footer }
+        Page {
+            root,
+            title,
+            body,
+            footer,
+        }
     }
 }
 

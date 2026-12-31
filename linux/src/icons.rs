@@ -1,6 +1,7 @@
 //! The icons of the tools: those of the platform where there is one, otherwise ours, in `data`.
 
 use pdfapp_core::ToolId;
+use pdfapp_desk::editor::Tool;
 
 /// Where the icons built into the program are.
 pub const RESOURCES: &str = "/app/icons";
@@ -20,6 +21,22 @@ pub fn of(tool: ToolId) -> &'static str {
         ToolId::Unlock => "changes-allow-symbolic",
         ToolId::Repair => "tool-repair-symbolic",
         ToolId::Edit => "document-edit-symbolic",
+    }
+}
+
+/// The same for the tools of the editor.
+pub fn of_editor(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Select => "edit-pointer-symbolic",
+        Tool::Text => "insert-text-symbolic",
+        Tool::Image => "insert-image-symbolic",
+        Tool::Highlight => "edit-highlight-symbolic",
+        Tool::Rectangle => "shape-rectangle-symbolic",
+        Tool::Ellipse => "shape-ellipse-symbolic",
+        Tool::Line => "shape-line-symbolic",
+        Tool::Arrow => "shape-arrow-symbolic",
+        Tool::Ink => "edit-ink-symbolic",
+        Tool::Signature => SIGNED,
     }
 }
 

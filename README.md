@@ -376,6 +376,8 @@ Of the tools:
   `organize`, two files with different passwords give a result with the first one's, without a
   notice.
 - **Extracting images** skips pictures written inside a page's drawing instructions.
+- **A turned image** that is in a PDF is shown about a third of a point out of its place, also by PDF to
+  images. In the PDF it is right.
 - **HEIC photos** are accepted by the Mac app only.
 - **What `edit` adds** is not described for screen readers in the new file; a notice says so.
 
@@ -385,6 +387,10 @@ Of the apps:
   running is added when you go on from the results.
 - **Linux:** without a graphics card, on a 4K screen at 200% with a large window, scrolling pages is not
   smooth, and in Edit a page made larger takes up to 0.4 seconds to become sharp.
+- **Linux on X11:** an image of more than 16 MB copied in another GTK program does not arrive when you paste
+  it. It is a limit of GTK 4.24.2: use the file instead.
+- **Windows:** in a text of about 100,000 letters without paragraphs, a letter that makes the lines wrap
+  again can come up to a tenth of a second late.
 - **Linux:** when you pick a choice in a list with the space bar, the Orca screen reader does not say
   that it is selected.
 - **Windows and Linux:** if a network disk stops answering, a job that you stop ends only when the
@@ -401,7 +407,7 @@ Much is checked by automatic tests, but these things have not been tried by a pe
 - Screen readers by ear (VoiceOver, Narrator, NVDA, JAWS, Orca) in Edit: the tests read what they are given.
 - Dictation and the panels with emoji; pasting to and from Word, Excel and other real programs.
 - Input methods, for languages that make a word from several keys: only Japanese was tried, by the tests, on
-  Windows for x64.
+  Windows for x64 and on Linux.
 - A real French keyboard, where the digits need Shift.
 
 **Windows** has run only on GitHub's machines, which are virtual and have no graphics card (Windows

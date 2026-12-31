@@ -172,7 +172,8 @@ impl Renderer {
         let scale = f64::from(max_px.clamp(1, MAX_SIDE).min(longest)) / f64::from(longest);
         let side = |pixels: u32| (f64::from(pixels) * scale).round().max(1.0) as _;
         // Not kept: it is drawn once, and takes the place of the document in sight.
-        let document = load_image(input)?;
+        let drawn = (longest as f64 * scale).ceil() as u32;
+        let document = in_memory(&images::as_small_document(input, drawn)?)?;
         let page = document.pages().get(0).map_err(failed)?;
         let config = PdfRenderConfig::new()
             .set_fixed_size(side(wide), side(high))
@@ -266,7 +267,11 @@ impl Renderer {
 }
 
 fn load_image(input: &InputFile) -> Result<PdfDocument<'static>, PdfError> {
-    let bytes = to_memory(&images::as_document(input)?).map_err(|error| qpdf_error(&error))?;
+    in_memory(&images::as_document(input)?)
+}
+
+fn in_memory(pdf: &QPdf) -> Result<PdfDocument<'static>, PdfError> {
+    let bytes = to_memory(pdf).map_err(|error| qpdf_error(&error))?;
     library()?
         .load_pdf_from_byte_vec(bytes, None)
         .map_err(|error| PdfError::new(ErrorCode::RenderFailed, format!("PDFium: {error:?}")))

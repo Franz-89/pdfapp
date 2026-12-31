@@ -322,14 +322,17 @@ final class ManyFilesTests: DeskTestCase {
             try one.write(to: url)
             return url
         }
-        /// The longest that the window did not answer.
+        /// The longest work in one turn, when the window does not answer.
         var longest = 0.0
+        /// By the clock: it can also wait without working.
+        var slowest = 0.0
         func turn(until isDone: () -> Bool) {
             let limit = Date().addingTimeInterval(60)
             while !isDone(), Date() < limit {
-                let start = Date()
+                let (start, clock) = (Self.worked(), Date())
                 RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-                longest = max(longest, Date().timeIntervalSince(start))
+                longest = max(longest, Self.worked() - start)
+                slowest = max(slowest, Date().timeIntervalSince(clock))
             }
             XCTAssertTrue(isDone())
         }
@@ -343,10 +346,11 @@ final class ManyFilesTests: DeskTestCase {
         workspace.act { $0.continueWithResults() }
         for word in ["r", "ro", "rot"] { workspace.act { $0.searchFor(typed: word) } }
         XCTAssertEqual(workspace.desk.shown().count, 3000)
-        let seconds = Date().timeIntervalSince(start)
-        print("3000 files: \(seconds) s, longest turn \(longest * 1000) ms")
-        // Far more than it takes, so that a busy computer does not fail.
-        XCTAssertLessThan(seconds, 20)
-        XCTAssertLessThan(longest, 0.5)
+        let (seconds, unit) = (Date().timeIntervalSince(start), try Self.yardstick())
+        print("3000 files: \(seconds) s, longest turn \(longest * 1000) ms of work, \(longest / unit) times the yardstick")
+        // Here it is less than two.
+        XCTAssertLessThan(longest / unit, 12)
+        // Far more than on a busy computer.
+        XCTAssertLessThan(slowest, 10)
     }
 }

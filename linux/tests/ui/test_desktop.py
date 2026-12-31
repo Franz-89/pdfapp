@@ -3,8 +3,10 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -24,11 +26,12 @@ class Desktop(Case):
         self.addCleanup(lambda: (desktop.kill(), desktop.wait()))
         wait("the desktop", lambda: self.calls("ready"))
 
-    def answer(self, files=(), folder=None, documents=None, delay=0):
+    def answer(self, files=(), folder=None, documents=None, delay=0, cancels=False):
         answers = {
             "files": [Path(file).as_uri() for file in files],
             "folder": Path(folder or self.folder).as_uri(),
             "delay": delay,
+            "cancels": cancels,
             "documents": {one: str(path) for one, path in (documents or {}).items()},
         }
         self.answers.write_text(json.dumps(answers))
@@ -142,6 +145,144 @@ class Desktop(Case):
         app.click("app.menu.open")
         wait("the other program", lambda: self.calls("OpenFile"))
         self.assertQuiet(app)
+
+    def edited(self, *files, **options):
+        """The editor, with a rectangle that is in no file."""
+        app = self.open_with_portals(*files, **options)
+        app.settle()
+        app.resize(1200, 800)
+        app.edit()
+        app.draw("rectangle", (100, 120), (260, 200))
+        return app
+
+    def test_closing_can_save_a_file_of_the_portal(self):
+        """Beside it there is no place: it asks for a folder, as saving does."""
+        chosen = self.folder / "chosen"
+        chosen.mkdir()
+        self.answer(folder=chosen)
+        app = self.edited(self.in_portal("b.pdf"))
+        app.key("ctrl+q")
+        app.find("button", app.text("app.editor.unsaved.discard"))
+        # The usual answer: the bar has a button with the same name.
+        app.key("Return")
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertEqual(len(self.calls("ChooseFolder")), 1)
+        self.assertEqual([path.name for path in chosen.iterdir()], ["b-edited.pdf"])
+        self.assertEqual(self.files().count("b-edited.pdf"), 1)
+
+    def test_no_folder_no_closing(self):
+        """Who sends the question about the folder away has not said to lose anything."""
+        self.answer(cancels=True)
+        app = self.edited(self.in_portal("b.pdf"))
+        app.key("ctrl+q")
+        app.find("button", app.text("app.editor.unsaved.discard"))
+        # The usual answer: the bar has a button with the same name.
+        app.key("Return")
+        wait("the question about the folder", lambda: self.calls("ChooseFolder"))
+        self.assertEqual(len(app.added()), 1)
+        self.assertNotIn("b-edited.pdf", self.files())
+        # And it can be asked again, once the desktop has answered.
+        discard = app.text("app.editor.unsaved.discard")
+
+        def asked_again():
+            app.key("ctrl+q")
+            time.sleep(0.5)
+            return app.is_shown("button", discard)
+
+        wait("the question again", asked_again)
+        app.click("app.editor.unsaved.discard")
+        self.assertEqual(app.process.wait(timeout=30), 0)
+
+    def test_the_session_does_not_end_over_what_is_not_saved(self):
+        app = self.edited(self.make("lease", "a.pdf", 2))
+        wait("the session to be held", lambda: self.calls("Inhibit"))
+        flags, reason = self.calls("Inhibit")[-1]
+        self.assertEqual(flags, 1)
+        self.assertIn("a.pdf", reason)
+        # Also at the tools, where the pages are out of sight.
+        app.click("app.menu.back")
+        app.find("list item", app.text("tool.edit.name"))
+        time.sleep(1)
+        self.assertEqual(self.calls("Close"), [])
+        app.edit()
+        app.key("ctrl+s")
+        app.find("button", app.text("app.action.continue"))
+        wait("the session to be free", lambda: self.calls("Close"))
+        self.assertQuiet(app)
+
+    def test_told_to_end_it_saves(self):
+        """At the end of the session nobody can answer any more: what was added goes in a new file. The
+        system can send more than one of them, one right after the other."""
+        end, closed, stop = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
+        for told in ([end], [closed], [stop], [end, closed], [closed, end], [end, end, closed, stop]):
+            with self.subTest(told=[one.name for one in told]):
+                app = self.edited(self.make("lease", "a.pdf", 2))
+                for one in told:
+                    app.process.send_signal(one)
+                self.assertEqual(app.process.wait(timeout=30), 0)
+                made = [name for name in self.files() if name.startswith("a-edited")]
+                self.assertEqual(made, ["a-edited.pdf"])
+                (self.folder / "a-edited.pdf").unlink()
+
+    def test_told_to_end_while_it_saves_on_a_dead_disk(self):
+        """The saving began from the question about closing, and never ends."""
+        there = self.folder / "slow-disk"
+        there.mkdir()
+        self.answer(folder=there)
+        app = self.edited(self.in_portal("b.pdf"), **self.preloaded("slow_disk.c"))
+        app.key("ctrl+q")
+        app.find("button", app.text("app.editor.unsaved.discard"))
+        app.key("Return")
+        wait("the folder", lambda: self.calls("ChooseFolder"))
+        time.sleep(1)
+        self.assertIsNone(app.process.poll())
+        start = time.monotonic()
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertIn("could not be saved", app.log())
+
+    def test_told_to_end_over_a_question_and_another_file(self):
+        """The question is about the results, and the usual name is taken."""
+        app = self.edited(self.make("lease", "a.pdf", 2))
+        app.key("ctrl+s")
+        app.find("button", app.text("app.action.continue"))
+        first = (self.folder / "a-edited.pdf").read_bytes()
+        app.draw("ellipse", (320, 120), (480, 200))
+        app.click("app.action.continue")
+        app.find("button", app.text("app.editor.unsaved.discard"))
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertEqual((self.folder / "a-edited.pdf").read_bytes(), first)
+        self.assertEqual(len([name for name in self.files() if name.startswith("a-edited")]), 2)
+
+    def test_told_to_end_when_it_cannot_save(self):
+        """It ends all the same, leaves nothing behind and says it, without the name of the file."""
+        kept = self.folder / "kept"
+        kept.mkdir()
+        app = self.edited(self.make("lease", "kept/private.pdf", 2))
+        shutil.rmtree(kept)
+        app.process.terminate()
+        start = time.monotonic()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertEqual([name for name in self.files() if name.endswith(".pdf")], [])
+        self.assertIn("could not be saved", app.log())
+        self.assertNotIn("private", app.log())
+
+    def test_told_to_end_with_nothing_added(self):
+        app = self.open_with_portals(self.make("lease", "a.pdf", 2))
+        app.settle()
+        app.edit()
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=30), 0)
+        self.assertEqual(self.files().count("a-edited.pdf"), 0)
+
+    def test_told_to_end_with_nowhere_to_save_it_asks(self):
+        app = self.edited(self.in_portal("b.pdf"))
+        app.process.terminate()
+        app.find("button", app.text("app.editor.unsaved.save"))
+        self.assertIsNone(app.process.poll())
 
     def test_the_session_does_not_end_in_the_middle_of_a_job(self):
         app = self.open_with_portals(self.make("heavy", "a.pdf", 400))

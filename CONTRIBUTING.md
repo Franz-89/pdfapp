@@ -71,7 +71,8 @@ them all, and so does a merge into the main branches.
   monitor. What needs a real window in front, a real mouse or a real keyboard runs only on GitHub's
   machines, which are thrown away.
 - **A test waits for a state, not for a time.** What takes a tenth of a second here takes ten on a busy
-  machine.
+  machine. Where a time is what is tested, count the work of the processor, as `DeskTestCase.yardstick()`
+  does in the Mac app.
 
 ## Adding or changing a tool
 
@@ -195,7 +196,9 @@ After a release build, which has the fonts in a folder, `swift test` also needs
   (`macos/ffi/src/canvas`), and `Painter` asks once for what each stands for.
   - The page, the objects and what the annotations tint are painted together by Core Graphics in sRGB, on
     squares of 512 pixels that the graphics card moves. In layers of their own, Core Animation would mix a
-    highlight with the page in the colors of the screen, which are not those of the file.
+    highlight with the page in the colors of the screen, which are not those of the file. Only what the editor
+    says has changed is painted again.
+  - A text can be very long: what is done after each letter does not ask for all of it, nor for all the objects.
   - `CanvasWriting.swift`: the input methods of the system give the letters; the text, its caret and its lines
     are of the editor.
 - For a picture of a state without clicking, in a debug build (the steps are in `Rehearsal.swift`):

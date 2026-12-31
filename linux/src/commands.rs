@@ -6,6 +6,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::ToolId;
 use pdfapp_desk::PageCommand;
+use pdfapp_desk::editor::Command as InEditor;
 
 use crate::session::Session;
 use crate::window::Window;
@@ -16,6 +17,8 @@ pub enum Group {
     Files,
     Pages,
     Tools,
+    /// Only while there are pages in it.
+    Editor,
     Window,
 }
 
@@ -170,6 +173,12 @@ pub const COMMANDS: &[Command] = &[
         &["<Control>Return", "<Control>KP_Enter"],
         Group::Tools,
     ),
+    command(
+        "save",
+        "app.editor.unsaved.save",
+        &["<Control>s"],
+        Group::Editor,
+    ),
     command("stop", "app.menu.stop", &["Escape"], Group::Tools),
     command(
         "back",
@@ -275,6 +284,10 @@ fn take_first(window: &Rc<Window>) {
         if window.root.visible_dialog().is_some() || is_in(gtk::Popover::static_type()) {
             return glib::Propagation::Proceed;
         }
+        // The pages being edited have all the keys for themselves.
+        if window.desk.editor.has_keyboard() {
+            return glib::Propagation::Proceed;
+        }
         // The button is down on something that has not moved yet: it is about that, and it does not
         // leave the tool. A job is stopped all the same.
         let is_pressed = state.contains(gdk::ModifierType::BUTTON1_MASK);
@@ -328,6 +341,10 @@ fn pressed(window: &Weak<Window>, command: &Command, keys: &str) -> glib::Propag
     if command.name == "back" && keys == "Escape" && window.panel.has_just_stopped() {
         return glib::Propagation::Stop;
     }
+    // First what is over the pages goes away, wherever the keyboard is.
+    if command.name == "back" && keys == "Escape" && window.uncover_the_pages() {
+        return glib::Propagation::Stop;
+    }
     run(&window, command.name);
     glib::Propagation::Stop
 }
@@ -337,6 +354,8 @@ fn run(window: &Rc<Window>, name: &str) {
     let paths = || desk.target().into_iter().map(|file| file.path);
     let on_pages = session.read(|desk| desk.shows_pages());
     let command = COMMANDS.iter().find(|command| command.name == name);
+    // Whatever it is, such as closing the window, which can save.
+    desk.editor.confirm_typed();
     if let Some(does) = command.and_then(|command| command.on_pages) {
         return desk.pages.perform(does);
     }
@@ -353,6 +372,9 @@ fn run(window: &Rc<Window>, name: &str) {
             let files = desk.selection_set();
             session.run(|desk| desk.remove(&files));
         }
+        "select-all" if desk.editor.is_open() => desk.editor.run(InEditor::SelectAll),
+        "larger" if desk.editor.is_open() => desk.editor.run(InEditor::ZoomIn),
+        "smaller" if desk.editor.is_open() => desk.editor.run(InEditor::ZoomOut),
         "select-all" if on_pages => desk.pages.select_all(),
         "cut-pages" => desk.pages.cut_here(),
         "larger" => desk.pages.zoom(1),
@@ -360,10 +382,17 @@ fn run(window: &Rc<Window>, name: &str) {
         "earlier" => desk.shift(false),
         "later" => desk.shift(true),
         "select-all" => drop(desk.selection.select_all()),
-        "undo" => session.run(|desk| desk.undo()),
-        "redo" => session.run(|desk| desk.redo()),
-        "search" => window.panel.search(),
-        "start" => window.panel.start(),
+        "undo" | "redo" => {
+            session.run(|desk| match name {
+                "undo" => desk.undo(),
+                _ => desk.redo(),
+            });
+            if desk.editor.is_open() {
+                desk.editor.take_the_keyboard();
+            }
+        }
+        "search" => window.search(),
+        "start" | "save" => window.panel.start(),
         "stop" => session.run(|desk| desk.stop()),
         "back" => session.run(|desk| desk.go_back()),
         "shortcuts" => crate::menu::shortcuts(session).present(Some(&window.root)),
@@ -373,6 +402,17 @@ fn run(window: &Rc<Window>, name: &str) {
     }
 }
 
+/// What is done with the documents on the desk.
+const OF_THE_DESK: [&str; 7] = [
+    "add-files",
+    "open",
+    "reveal",
+    "retry",
+    "remove",
+    "earlier",
+    "later",
+];
+
 /// What can be done now.
 pub fn refresh(window: &Window) {
     let (session, desk) = (&window.session, &window.desk);
@@ -381,7 +421,7 @@ pub fn refresh(window: &Window) {
     let has_pages = desk.pages.has_selection();
     let is_there = |file: &pdfapp_desk::FileView| file.state != pdfapp_desk::FileState::Failed;
     let is_running = desk.is_running();
-    let states = session.read(|desk| {
+    let mut states = session.read(|desk| {
         let on_pages = desk.shows_pages();
         let chooses = desk.page_chooser().is_none_or(|chooser| chooser.is_open());
         let can_do = |command| desk.can_do_with_pages(command, has_pages);
@@ -419,6 +459,20 @@ pub fn refresh(window: &Window) {
         states.extend(on_pages.filter_map(|one| Some((one.name, can_do(one.on_pages?)))));
         states
     });
+    let can_save = session.read(|desk| desk.editor().is_some() && desk.can_run());
+    states.push(("save", can_save));
+    if desk.editor.is_open() {
+        // The document is not on the desk: what is said here is about its pages.
+        states.retain(|(name, _)| !OF_THE_DESK.contains(name));
+        states.extend(OF_THE_DESK.map(|name| (name, false)));
+        let can =
+            |command| session.read(|desk| desk.editor().is_some_and(|editor| editor.can(command)));
+        states.extend([
+            ("select-all", can(InEditor::SelectAll)),
+            ("larger", can(InEditor::ZoomIn)),
+            ("smaller", can(InEditor::ZoomOut)),
+        ]);
+    }
     let focus = gtk::prelude::GtkWindowExt::focus(&window.root);
     for (name, is_enabled) in states {
         let action = window.root.lookup_action(name);

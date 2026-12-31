@@ -125,6 +125,54 @@ def carry(first, last, to):
     return walk
 
 
+def edited(*steps):
+    """The editor of the pages, with some things on the first one."""
+
+    def walk(app):
+        app.edit()
+        for step in steps:
+            step(app)
+
+    return walk
+
+
+def shapes(app):
+    app.draw("rectangle", (70, 110), (230, 190))
+    app.draw("ellipse", (270, 110), (430, 190))
+    app.set_color("app.editor.property.fill", "app.editor.color.yellow")
+    app.set_number("app.editor.property.opacity", "50")
+    app.draw("arrow", (90, 330), (300, 250))
+
+
+def saved(app):
+    app.click("app.editor.unsaved.save")
+    app.find("button", app.text("app.action.continue"))
+
+
+def leaving(app):
+    app.press(app.close_button())
+    app.find("button", app.text("app.editor.unsaved.discard"))
+
+
+def shapes_open(app):
+    app.press(app.find("button", app.text("app.editor.tool.shapes")).getChildAtIndex(0))
+    app.find("toggle button", app.text("app.editor.tool.arrow"))
+
+
+def menu_open(app):
+    app.click_at(150, 110, button=3)
+    app.find("menu item", app.text("app.menu.cut"))
+
+
+def fallen(app):
+    """The second page of that document cannot be drawn."""
+    name = app.text("app.editor.page-of", 1, 5)
+    app.press(app.find("button", name))
+    app.type(app.find("text", name), "2")
+    app.key("Return")
+    app.find("label", app.text("app.editor.failed-page"))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="ui.sh gallery")
     parser.add_argument("--size", help="of the window, WIDTHxHEIGHT before scaling")
@@ -221,6 +269,17 @@ def main():
         damaged,
         report,
     )
+    [lease] = gallery.make(("lease", "Lease agreement.pdf", 6))
+    show("60-editor", edited(), lease)
+    show("61-editor-shape", edited(shapes), lease)
+    show("62-editor-several", edited(shapes, key("ctrl+a")), lease)
+    show("63-editor-tools", edited(shapes_open), lease)
+    show("64-editor-menu", edited(shapes, menu_open), lease)
+    show("65-editor-saved", edited(shapes, saved), lease)
+    show("66-editor-leaving", edited(shapes, leaving), lease)
+    show("67-editor-not-drawn", edited(fallen), torn)
+    show("68-editor-signed", edited(shapes), signed)
+    show("69-editor-window-menu", edited(shapes, key("F10")), lease)
     show("30-menu", key("F10"), report)
     show("31-context", key("shift+F10"), *three)
     show("32-shortcuts", key("ctrl+question"), report)

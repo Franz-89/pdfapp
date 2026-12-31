@@ -29,22 +29,26 @@ A document of 100 pages of text. Release builds.
 
 | | Mac app | Windows app | Linux app | Target |
 |---|---|---|---|---|
-| Machine and date | Apple M4 Pro, 2026-12-30 and 31, window of 1,200 × 800, out of sight | GitHub, x64 and ARM64, 2026-12-31 | container on the M4 Pro, X11 without a graphics card, 2026-12-30, window of 1,200 × 800 | |
+| Machine and date | Apple M4 Pro, 2026-12-30 and 31, window of 1,200 × 800, out of sight | GitHub, x64 and ARM64, 2026-12-31 | container on the M4 Pro, X11 without a graphics card, 2026-12-30 and 31, window of 1,200 × 800 | |
 | Page seen after choosing Edit | 49 ms, all sharp 124 ms | sharp: x64 33 ms, ARM64 27 ms | 35 ms, sharp 54 ms | under 200 ms |
 | Longest frame while something is dragged | 15.1 ms | x64 29.1 ms, ARM64 15.1 ms | 21.8 ms | under 33 ms |
 | Longest frame while scrolling | 8.3 ms | x64 5.1 ms, ARM64 6.1 ms | 19.6 ms | under 33 ms |
 | Sharp after a change of the zoom | 106 ms | x64 100 ms, ARM64 121 ms | 93–106 ms | under 200 ms |
-| A letter in a text of 100,000: middle | 5.9 ms | not measured | about 20 ms | under 33 ms |
-| A movement in a line by hand of 20,000 points: middle | 1.6 ms, transparent 1.8 ms | not measured | not measured | under 33 ms |
-| An image of 30 million pixels pasted, until it is on the page | not measured | x64 5.7 s, ARM64 4.0 s | not measured | none set |
+| A letter in a text of 100,000: middle, longest | 5.9 ms, 99% in 10.4 ms | x64 18, 93 ms; ARM64 14, 52 ms | 20, 39 ms | under 33 ms |
+| A movement in a line by hand of 6,000 points: middle, and transparent | 1.1, 1.4 ms | x64 4.4, 4.5 ms; ARM64 4.0, 4.3 ms | 1.9, 2.3 ms | under 33 ms |
+| The same with 20,000 points | 1.6, 1.8 ms | x64 7.8, 8.2 ms; ARM64 5.4, 5.8 ms | 1.5, 2.0 ms | under 33 ms |
+| An image of 6000 × 5000 pasted, until it is on the page | not measured | x64 1.6 s, ARM64 1.3 s, without the last change to the engine | PNG 0.7–0.9 s, JPEG 0.4 s | none set |
 
 - **Mac:** the figures are the work of the app for a frame, not what the screen shows, and the computer had other
   builds going on. That evening, short of memory, single frames took up to 368 ms: the system had taken the
   memory away and brought it back. In a window of 2,560 × 1,350 the page is seen in 57 ms, the longest frame of a
   drag is 16.1 ms and the zoom is sharp after 140 ms.
-- **Windows:** one run each; the longest frame of a drag was 13.7 to 29.1 ms in the runs of those days. The window
-  answers while an image is pasted, and after 0.7 seconds it shows that something is coming.
-- **Linux:** much the same with GL done by the processor. In a window of 1600 × 1000 two frames in all the runs were
+- **Windows:** one run each; the longest frame of a drag was 13.7 to 29.1 ms in the runs of those days. In a text of
+  about 100,000 letters without paragraphs, a letter that makes the lines wrap again does **not** meet the target: 4 of
+  20 took more than 33 ms. The window answers while an image is pasted, and after 0.7 seconds it shows that something
+  is coming.
+- **Linux:** much the same with GL done by the processor. The longest letter in a long text, 39 ms (44 with GL), is over
+  the target; of 1,600 movements in long lines none is. In a window of 1600 × 1000 two frames in all the runs were
   over the target: 34.0 ms while dragging (GL) and 90.9 ms while scrolling (cairo). On a whole screen of
   3840 × 2160 at 200% the zoom does **not** meet its target: sharp after 330 to 410 ms (260 to 295 with GL). It answers
   at once, with the picture of before made larger.
@@ -108,6 +112,31 @@ a cold disk.
 While whole pages are looked through at 200%, three at a time, the workers take 450 to 640 MB, and nothing 15
 seconds after the last request.
 
+### Images shown and saved
+
+An image of 6000 × 5000 pixels, 2026-12-31, the same Mac:
+`cargo run --release -p pdfapp-engine --example picture_speed <images>`. "Hurried" is a PNG as an app writes it while a
+person waits. With 4 threads the photos take 0.8 s to go in a document.
+
+| PNG | MB | Shown, 1024 pixels | In a document | MB there |
+|---|---|---|---|---|
+| photo, hurried | 34.0 | 168 ms | 469 ms | 30.7 |
+| photo, well compressed | 29.1 | 176 ms | 145 ms | 29.1 |
+| photo with transparency, hurried | 41.5 | 222 ms | 497 ms | 31.0 |
+| photo with transparency, not compressed | 120.0 | 110 ms | 389 ms | 31.0 |
+| text, hurried | 8.6 | 94 ms | 77 ms | 1.8 |
+
+What is saved has zlib at level 5, with the best of the five PNG filters for each row. What is only looked at has level
+2. On the photo with transparency (120 MB unpacked), in blocks of 1 MB on all the processors:
+
+| Level | "Up" only | The best filter |
+|---|---|---|
+| 2 | 35.0 MB, 0.07 s | 33.0 MB, 0.07 s |
+| 3 | 33.3 MB, 0.15 s | 31.3 MB, 0.14 s |
+| 5 | 32.9 MB, 0.24 s | **31.0 MB, 0.24 s** |
+| 6 | 31.9 MB, 0.68 s | 30.0 MB, 0.68 s |
+| 8 | 31.2 MB, 1.54 s | 29.2 MB, 1.74 s |
+
 ### Compression levels
 
 2026-12-28, same computer, with a load average of about 9 from other programs: `cargo xtask bench
@@ -160,7 +189,7 @@ output; on Windows the same name with `_FILE` at the end names a file to write i
 
 - **Mac:** add `PDFAPP_SEEN=1` for the start and for figures of what the screen shows, when nobody is using the
   computer: see the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#rules). `PDFAPP_MEASURE_IMAGE=photo.jpg` drags that
-  too, and `PDFAPP_MEASURE_LINES=1` measures only long lines and long texts.
+  too, and `PDFAPP_MEASURE_LINES=1` measures only long lines, long texts and the paper of the signature.
 - **Linux:** `linux/tools/container.sh check.sh release` prints the start, the first page and the memory;
   `check.sh release scroll` the scrolling; `ui.sh editor WIDTH HEIGHT SCALE`, with the app built in release, the editor.
 - **Windows:** CI does it after every release build.

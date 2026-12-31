@@ -19,8 +19,7 @@ pub struct OptionsPage {
     session: Rc<Session>,
     fields: gtk::Box,
     shown: RefCell<Vec<Field>>,
-    notes: gtk::Box,
-    advice: RefCell<Vec<Advice>>,
+    notes: Notes,
     destination: DestinationRow,
     start: gtk::Button,
     needs: gtk::Label,
@@ -41,10 +40,7 @@ impl OptionsPage {
                 .spacing(spacing)
                 .build()
         };
-        let (fields, notes) = (column(18), column(8));
-        // Just above the button that starts, and they scroll when there is no room.
-        notes.set_valign(gtk::Align::End);
-        notes.set_vexpand(true);
+        let (fields, notes) = (column(18), Notes::new(session));
         let is_list = |option: &pdfapp_core::OptionSpec| option.kind == OptionKind::PageList;
         let mut actions = None;
         if tool.is_some_and(|tool| tool.id.spec().options.iter().any(is_list)) {
@@ -53,7 +49,7 @@ impl OptionsPage {
             actions = Some(buttons);
         }
         page.body.append(&fields);
-        page.body.append(&notes);
+        page.body.append(&notes.root);
 
         let destination = DestinationRow::new(session);
         let start = wide_button(name, true);
@@ -70,7 +66,6 @@ impl OptionsPage {
             fields,
             shown: RefCell::default(),
             notes,
-            advice: RefCell::default(),
             destination,
             start,
             needs,
@@ -139,7 +134,7 @@ impl OptionsPage {
 
     pub fn refresh(&self) {
         self.show_fields();
-        self.show_notes();
+        self.notes.refresh();
         self.destination.refresh();
         let (can_run, needs) = self.session.read(|desk| (desk.can_run(), desk.needs()));
         let is_whole = !self.session.is_expecting_files();
@@ -194,36 +189,6 @@ impl OptionsPage {
         }
     }
 
-    fn show_notes(&self) {
-        let advice = self.session.read(|desk| desk.notes());
-        if *self.advice.borrow() == advice {
-            return;
-        }
-        while let Some(child) = self.notes.first_child() {
-            self.notes.remove(&child);
-        }
-        for one in &advice {
-            let kind = match one.kind {
-                AdviceKind::Locked => Kind::Locked,
-                _ => Kind::Warning,
-            };
-            let session = self.session.clone();
-            let run: Box<dyn Fn()> = match one.kind {
-                AdviceKind::Locked => Box::new(move || session.run(|desk| desk.ask_passwords())),
-                _ => Box::new(move || session.run(|desk| desk.retry())),
-            };
-            let button = one.kind.action().map(|key| (self.session.text(key), run));
-            self.notes.append(&note(kind, None, &one.message, button));
-            let is_new = !self.advice.borrow().contains(one);
-            if is_new && one.kind == AdviceKind::NotStarted {
-                self.notes
-                    .announce(&one.message, gtk::AccessibleAnnouncementPriority::High);
-            }
-        }
-        self.notes.set_visible(!advice.is_empty());
-        self.advice.replace(advice);
-    }
-
     /// Starts the job. When there is no folder for the results it is asked for first.
     pub fn start(&self) {
         if !self.start.is_sensitive() {
@@ -236,5 +201,59 @@ impl OptionsPage {
         } else {
             self.session.run(|desk| desk.start());
         }
+    }
+}
+
+/// What to know about the files before starting, and why the job has not started. Just above the button
+/// that starts, and they scroll when there is no room.
+pub struct Notes {
+    pub root: gtk::Box,
+    session: Rc<Session>,
+    advice: RefCell<Vec<Advice>>,
+}
+
+impl Notes {
+    pub fn new(session: &Rc<Session>) -> Notes {
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .valign(gtk::Align::End)
+            .vexpand(true)
+            .build();
+        Notes {
+            root,
+            session: session.clone(),
+            advice: RefCell::default(),
+        }
+    }
+
+    pub fn refresh(&self) {
+        let advice = self.session.read(|desk| desk.notes());
+        if *self.advice.borrow() == advice {
+            return;
+        }
+        while let Some(child) = self.root.first_child() {
+            self.root.remove(&child);
+        }
+        for one in &advice {
+            let kind = match one.kind {
+                AdviceKind::Locked => Kind::Locked,
+                _ => Kind::Warning,
+            };
+            let session = self.session.clone();
+            let run: Box<dyn Fn()> = match one.kind {
+                AdviceKind::Locked => Box::new(move || session.run(|desk| desk.ask_passwords())),
+                _ => Box::new(move || session.run(|desk| desk.retry())),
+            };
+            let button = one.kind.action().map(|key| (self.session.text(key), run));
+            self.root.append(&note(kind, None, &one.message, button));
+            let is_new = !self.advice.borrow().contains(one);
+            if is_new && one.kind == AdviceKind::NotStarted {
+                self.root
+                    .announce(&one.message, gtk::AccessibleAnnouncementPriority::High);
+            }
+        }
+        self.root.set_visible(!advice.is_empty());
+        self.advice.replace(advice);
     }
 }
