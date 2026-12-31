@@ -860,6 +860,7 @@ dependencies = [
  "flate2",
  "hayro-cmap",
  "jpeg-encoder",
+ "libc",
  "mozjpeg-rs",
  "pdfapp-core",
  "pdfapp-page",

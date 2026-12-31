@@ -8,18 +8,16 @@ use qpdf::{QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfObjectType, QPdfStream
 
 use super::program::Program;
 use super::{
-    Code, Glyph, MOST_MAP, Vertical, characters_map, first_code, known_map, mapped, readable,
+    Code, Glyph, MOST_MAP, Vertical, can_parse, characters_map, first_code, known_map, mapped,
+    readable,
 };
 use crate::assemble::object::name;
-use crate::content::bytes::{Budget, MOST, decoded};
+use crate::content::budget::Budget;
+use crate::content::bytes::{MOST, decoded};
 use crate::document::{array, dict, number};
 
 /// The letters of a font are at most these.
 const LETTERS: usize = 1 << 16;
-
-/// What reading a width costs, beside bytes that are only copied: a list can say again and again those
-/// of all the letters.
-const WIDTH: usize = 64;
 
 /// Real maps have a few kinds of codes.
 const MOST_KINDS: usize = 256;
@@ -68,6 +66,7 @@ impl Composite {
                 {
                     let entries = QPdfStream::from(encoding.clone()).get_dictionary();
                     let map = decoded(encoding, MOST_MAP, budget);
+                    let map = map.filter(|map| can_parse(map, budget));
                     let map = map.and_then(|map| CMap::parse(&map, known_map));
                     let mode = map.as_ref().and_then(|map| map.metadata().writing_mode);
                     is_vertical = match entries.get("/WMode").and_then(number) {
@@ -203,7 +202,7 @@ fn read_list<const N: usize>(
         let first = first.max(0.0) as usize;
         if let Some(own) = list.get(index + 1).and_then(array) {
             // Many fonts can have the same one.
-            if !budget.spend(own.len() * WIDTH) {
+            if !budget.objects(own.len()) {
                 return;
             }
             let own: Vec<f64> = own.iter().map(|w| number(w).unwrap_or(0.0)).collect();
@@ -222,7 +221,7 @@ fn read_list<const N: usize>(
             *value = said;
         }
         let letters = first..(last.max(0.0) as usize).saturating_add(1).min(LETTERS);
-        if !budget.spend((letters.len() + 1) * WIDTH) {
+        if !budget.objects(3) || !budget.work(letters.len()) {
             return;
         }
         for letter in letters {

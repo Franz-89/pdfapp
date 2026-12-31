@@ -13,14 +13,19 @@ use qpdf::QPdfDictionary;
 use unicode_normalization::UnicodeNormalization;
 
 use self::composite::Composite;
-use super::bytes::{Budget, decoded};
+use super::budget::Budget;
+use super::bytes::decoded;
 use super::resources::numbers;
 use crate::assemble::object::{Id, id, name};
 use crate::document::{array, dict, number};
 use crate::edits::ending::Reader;
 
-/// What a font takes at least, once read.
+/// What a font takes at least, once read: in bytes, and in objects looked at.
 const FONT: usize = 32 << 10;
+const FONT_OBJECTS: usize = 600;
+
+/// The most characters that a code can stand for. The longest ligature of Arabic has eighteen.
+const MOST_CHARACTERS: usize = 64;
 
 /// The longest map of the codes of a font. That of all the letters there are is some hundred kilobytes.
 const MOST_MAP: usize = 8 << 20;
@@ -91,7 +96,7 @@ pub struct Code {
 
 impl Font {
     pub fn read(font: &QPdfDictionary, budget: &Budget) -> Font {
-        if !budget.spend(FONT) {
+        if !budget.keep(FONT) || !budget.objects(FONT_OBJECTS) {
             return Font::missing();
         }
         let kind = match font.get("/Subtype").and_then(|kind| name(&kind)).as_deref() {
@@ -183,7 +188,11 @@ fn em_of(font: &QPdfDictionary) -> f64 {
     }
     // Its box can be all zeros. Letters are about half as wide as they are tall.
     let widths = font.get("/Widths").and_then(array);
-    let widths = widths.iter().flat_map(|all| all.iter()).filter_map(number);
+    // As many as the codes, whatever the list has.
+    let widths = widths
+        .iter()
+        .flat_map(|all| all.iter().take(256))
+        .filter_map(number);
     let widest = widths.fold(0.0, |widest: f64, width| widest.max(width.abs()));
     if widest > 0.0 { widest * up * 1.5 } else { 1.0 }
 }
@@ -197,11 +206,15 @@ fn has_own_colors(font: &QPdfDictionary, budget: &Budget) -> bool {
     let Some(drawings) = font.get("/CharProcs").and_then(dict) else {
         return false;
     };
-    drawings.keys().iter().take(MOST).any(|name| {
+    let names = drawings.keys();
+    if !budget.objects(names.len()) {
+        return false;
+    }
+    names.iter().take(MOST).any(|name| {
         let drawing = drawings.get(name);
         let drawing = drawing.and_then(|one| decoded(one, LONGEST, budget));
         let drawing = drawing.unwrap_or_default();
-        let mut reader = Reader::new(&drawing);
+        let mut reader = Reader::within(&drawing, drawing.len());
         let mut operators = std::iter::from_fn(|| Some(reader.operator()?.1));
         operators.next() == Some(b"d0")
             && operators.any(|one| {
@@ -227,8 +240,16 @@ fn first_code(text: &[u8], length: usize) -> Code {
 /// The map from the codes of a font to characters.
 fn characters_map(font: &QPdfDictionary, budget: &Budget) -> Option<CMap> {
     let map = decoded(font.get("/ToUnicode")?, MOST_MAP, budget)?;
+    if !can_parse(&map, budget) {
+        return None;
+    }
     // A map that is not known has nothing to say: this one still does.
     CMap::parse(&map, |name| known_map(name).or(Some(b"")))
+}
+
+/// A map takes some times its bytes, in memory and in time.
+fn can_parse(map: &[u8], budget: &Budget) -> bool {
+    budget.work(map.len() * 8) && budget.keep(map.len() * 8)
 }
 
 /// The characters of a code in such a map, if they say something.
@@ -238,7 +259,8 @@ fn mapped(map: &CMap, code: u32) -> Option<Rc<str>> {
         BfString::String(all) => all,
     };
     let says_nothing = |c: char| c == '\0' || c == char::REPLACEMENT_CHARACTER;
-    (!text.contains(says_nothing)).then(|| readable(&text))?
+    let is_short = text.chars().nth(MOST_CHARACTERS).is_none();
+    (is_short && !text.contains(says_nothing)).then(|| readable(&text))?
 }
 
 /// As a person would type them: the signs for joined letters, and for the shapes that an Arabic

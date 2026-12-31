@@ -114,8 +114,10 @@ impl State {
     /// Nothing outside the box around these points of the content is seen any more.
     pub fn clip_to(&mut self, points: impl IntoIterator<Item = Point>) {
         let points = points.into_iter().map(|point| self.to_page.apply(point));
-        // Without a path everything is cut.
-        let new = Rect::around(points).unwrap_or_default();
+        // Without a path readers cut nothing.
+        let Some(new) = Rect::around(points) else {
+            return;
+        };
         self.clip = Some(self.clip.map_or(new, |old| {
             let (left, top) = (new.left.max(old.left), new.top.max(old.top));
             let (right, bottom) = (new.right.min(old.right), new.bottom.min(old.bottom));

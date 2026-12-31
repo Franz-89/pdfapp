@@ -8,6 +8,7 @@
 //! too much ends the reading, which [`PageContent::is_complete`] tells.
 
 mod blocks;
+pub mod budget;
 pub mod bytes;
 pub mod font;
 mod layers;
@@ -29,10 +30,10 @@ use std::rc::Rc;
 
 use pdfapp_core::PdfError;
 use pdfapp_page::{Matrix, Point, Quad, Rect};
-use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType};
+use qpdf::{QPdf, QPdfDictionary, QPdfObjectLike, QPdfObjectType};
 
 pub use self::blocks::Blocks;
-use self::bytes::Budget;
+use self::budget::Budget;
 use self::font::{Code, Font};
 use self::layers::Layers;
 pub use self::operands::{Operand, Operands};
@@ -200,38 +201,47 @@ impl ContentReader {
         let Some(id) = id(font) else {
             return Rc::new(Font::read(font, &self.budget));
         };
-        let budget = &self.budget;
-        let known = self.fonts.entry(id);
-        known
-            .or_insert_with(|| Rc::new(Font::read(font, budget)))
-            .clone()
+        if let Some(known) = self.fonts.get(&id) {
+            return known.clone();
+        }
+        let font = Rc::new(Font::read(font, &self.budget));
+        // One that was given up is not for the next pages.
+        if !self.budget.is_spent() {
+            self.fonts.insert(id, font.clone());
+        }
+        font
     }
 }
 
+const TOO_LONG: &str = "it is broken, or too long";
+
 fn content_of(page: &QPdfDictionary, budget: &Budget) -> Result<Stream, &'static str> {
     let Some(content) = page.get("/Contents") else {
-        return Ok(Stream::new(None, Vec::new()));
+        return Ok(Stream::new(None, Vec::new(), budget));
     };
-    let objects: Vec<QPdfObject> = match array(content.clone()) {
-        Some(all) => all.iter().collect(),
-        None => vec![content],
-    };
+    let all = array(content.clone());
+    let count = all.as_ref().map_or(1, |all| all.len());
     let mut pieces = Vec::new();
-    let mut length = 0;
-    for object in objects {
+    for index in 0..count {
+        if !budget.objects(1) {
+            return Err(TOO_LONG);
+        }
+        // One at a time: an array can have millions.
+        let object = match &all {
+            Some(all) => all.get(index),
+            None => Some(content.clone()),
+        };
+        let Some(object) = object else { continue };
         if object.get_type() != QPdfObjectType::Stream {
             continue;
         }
         let id = id(&object);
         let piece = bytes::decoded(object, bytes::MOST, budget);
-        let piece = piece.ok_or("it is broken, or too long")?;
-        length += piece.len();
-        if length > walk::MOST_BYTES {
-            return Err("it is too long");
-        }
+        let piece = piece.ok_or(TOO_LONG)?;
+
         pieces.push((id, piece));
     }
-    Ok(Stream::new(None, pieces))
+    Ok(Stream::new(None, pieces, budget))
 }
 
 impl PageContent {

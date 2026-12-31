@@ -9,7 +9,7 @@ use super::program::{Program, Widths};
 use super::standard::{Sign, Standard, encoding};
 use super::{Glyph, Kind, characters_map, mapped, readable};
 use crate::assemble::object::name;
-use crate::content::bytes::Budget;
+use crate::content::budget::Budget;
 use crate::content::resources::numbers;
 use crate::document::{array, dict, number};
 
@@ -160,6 +160,10 @@ fn signs(
     let changes = changes.and_then(|changes| changes.get("/Differences"));
     if let Some(changes) = changes.and_then(array) {
         let mut code = 0;
+        // Many fonts can have the same long list.
+        if !program.budget.objects(changes.len()) {
+            return signs;
+        }
         for change in changes.iter() {
             if change.get_type() == QPdfObjectType::Name {
                 let glyph = change.as_name().trim_start_matches('/').to_owned();
