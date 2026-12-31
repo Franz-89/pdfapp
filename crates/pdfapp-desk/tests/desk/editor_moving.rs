@@ -1,6 +1,7 @@
 //! Moving, resizing, turning and replacing what was already on the pages.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pdfapp_core::{ErrorCode, Layer};
 use pdfapp_desk::editor::*;
@@ -795,18 +796,17 @@ fn the_wait_after_a_key_is_its_own() {
         bench
             .desk
             .edit(|editor| editor.run(Command::Nudge(1.0, 0.0)));
-        bench.settle();
+        bench.background.advance(Duration::from_millis(100));
+        for _ in 0..30 {
+            bench.step();
+        }
     };
+    // The first wait ends in the middle of the second.
     nudge(&mut bench);
-    std::thread::sleep(std::time::Duration::from_millis(100));
     nudge(&mut bench);
-    bench.service.says().changed_areas.clear();
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    bench.settle();
     assert_eq!(bench.in_hand().len(), 1, "it may be pressed again");
-    let says = bench.service.says().changed_areas.clone();
-    let mut changes = says.iter().flat_map(|(_, changes)| changes);
-    assert!(changes.all(|change| change.to == To::Gone));
+    bench.rest();
+    assert_eq!(bench.in_hand(), []);
 }
 
 #[test]
@@ -860,7 +860,8 @@ fn each_image_is_saved_with_its_own_number() {
         bench.edit(|editor| editor.add_images(vec![new], None));
         bench.rest();
     };
-    // The first is not used in the end.
+    // The first two are not used in the end.
+    replace(&mut bench, one.clone());
     replace(&mut bench, one);
     replace(&mut bench, two.clone());
     bench.click(150.0, 430.0);
