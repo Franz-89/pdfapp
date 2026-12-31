@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pdfapp_core::{Area, Bitmap, Layer, Query};
 use pdfapp_page::Rect;
 
+use super::sets::{Alike, SetId};
 use super::work::{Failures, Lost, is_long};
 
 /// The side of a tile, in pixels.
@@ -97,6 +98,17 @@ impl Sheet {
             .flat_map(move |row| columns.clone().map(move |column| (column, row)))
     }
 
+    /// Whether a tile has something of these parts of the page, which are in points.
+    pub fn touches(&self, cell: (u32, u32), parts: &[Rect]) -> bool {
+        let (square, scale) = (self.cell(cell), f64::from_bits(self.scale));
+        parts.iter().any(|part| {
+            part.left * scale < square.right
+                && square.left < part.right * scale
+                && part.top * scale < square.bottom
+                && square.top < part.bottom * scale
+        })
+    }
+
     /// Where a tile is on the page, in its pixels.
     pub fn cell(&self, (column, row): (u32, u32)) -> Rect {
         let (left, top) = (column * SIDE, row * SIDE);
@@ -113,6 +125,8 @@ impl Sheet {
 pub(crate) struct Key {
     pub sheet: Sheet,
     pub layer: Layer,
+    /// The changes with which the page is drawn. What is over the page has none.
+    pub set: SetId,
     pub cell: (u32, u32),
 }
 
@@ -135,6 +149,9 @@ impl Key {
         (size.width * size.height) as usize * 4 + ENTRY
     }
 }
+
+/// A page with some changes, in one of its layers.
+type Drawn = (u32, Layer, SetId);
 
 /// Those of a page in a size, by column and row.
 type Cells = HashMap<(u32, u32), Ready>;
@@ -169,8 +186,8 @@ pub(crate) struct Tiles {
     /// The pages in the window.
     in_sight: Range<u32>,
     drawing: HashMap<Key, Query>,
-    /// By page and layer, for each size drawn.
-    ready: HashMap<(u32, Layer), HashMap<Sheet, Cells>>,
+    /// For each size drawn.
+    ready: HashMap<Drawn, HashMap<Sheet, Cells>>,
     bytes: usize,
     limit: usize,
     /// Grows at every use.
@@ -347,7 +364,7 @@ impl Tiles {
 
     fn find(&self, key: &Key) -> Option<&Ready> {
         self.ready
-            .get(&(key.sheet.page, key.layer))?
+            .get(&(key.sheet.page, key.layer, key.set))?
             .get(&key.sheet)?
             .get(&key.cell)
     }
@@ -382,7 +399,7 @@ impl Tiles {
             used: Cell::new(self.tick()),
         };
         self.bytes += ready.cost();
-        let sheets = self.ready.entry((page, key.layer)).or_default();
+        let sheets = self.ready.entry((page, key.layer, key.set)).or_default();
         if let Some(old) = sheets.entry(key.sheet).or_default().insert(key.cell, ready) {
             self.bytes -= old.cost();
         }
@@ -443,10 +460,16 @@ impl Tiles {
     /// Each with when it was used last.
     fn all(&self) -> Vec<(Key, u64)> {
         let mut all = Vec::new();
-        for (&(_, layer), sheets) in &self.ready {
+        for (&(_, layer, set), sheets) in &self.ready {
             for (&sheet, cells) in sheets {
                 for (&cell, ready) in cells {
-                    all.push((Key { sheet, layer, cell }, ready.used.get()));
+                    let key = Key {
+                        sheet,
+                        layer,
+                        set,
+                        cell,
+                    };
+                    all.push((key, ready.used.get()));
                 }
             }
         }
@@ -476,7 +499,7 @@ impl Tiles {
     }
 
     fn forget(&mut self, key: Key) {
-        let layer = (key.sheet.page, key.layer);
+        let layer = (key.sheet.page, key.layer, key.set);
         let Some(sheets) = self.ready.get_mut(&layer) else {
             return;
         };
@@ -493,9 +516,57 @@ impl Tiles {
         }
     }
 
-    /// Something of the content of a page is there, in some size.
+    /// Something of the content of a page is there, in some size and with some changes.
     pub fn has_some(&self, page: u32) -> bool {
-        self.ready.contains_key(&(page, Layer::Page))
+        let mut drawn = self.ready.keys();
+        drawn.any(|&(other, layer, _)| (other, layer) == (page, Layer::Page))
+    }
+
+    /// Whether a part of the page, in pixels of `sheet`, can be seen with a set of changes: each square as
+    /// sharp as it is with the set `before`, or as it can be.
+    pub fn can_show(
+        &self,
+        sheet: Sheet,
+        set: SetId,
+        alike: &[Alike],
+        part: Rect,
+        before: SetId,
+    ) -> bool {
+        let layer = Layer::Page;
+        let is_there = |set, cell| {
+            let key = Key {
+                sheet,
+                layer,
+                set,
+                cell,
+            };
+            self.find(&key).is_some()
+        };
+        sheet.cells(part).all(|cell| {
+            let mut same = alike
+                .iter()
+                .filter(|one| !sheet.touches(cell, &one.different));
+            is_there(set, cell)
+                || same.any(|one| is_there(one.set, cell))
+                || (!is_there(before, cell)
+                    && self.stretched((sheet, layer, set), alike, cell).is_some())
+        })
+    }
+
+    /// The tiles of another size that cover a square, from the nearest in size: with this set of changes, or
+    /// with another where the page is the same there.
+    fn stretched(
+        &self,
+        (sheet, layer, set): (Sheet, Layer, SetId),
+        alike: &[Alike],
+        cell: (u32, u32),
+    ) -> Option<Stretched<'_>> {
+        let same = alike
+            .iter()
+            .filter(|one| !sheet.touches(cell, &one.different));
+        let sets = std::iter::once(set).chain(same.map(|one| one.set));
+        sets.filter_map(|set| self.ready.get(&(sheet.page, layer, set)))
+            .find_map(|sheets| stretched(sheets, sheet, sheet.cell(cell)))
     }
 
     pub fn bytes(&self) -> usize {
@@ -504,35 +575,33 @@ impl Tiles {
 
     /// What there is to show of a layer in a part of the page, which is in pixels of `sheet`:
     /// `place` is where the whole page is in the window. Each square has its own picture or, while
-    /// it is not there, a part of the same page in another size. No two of them are one over the
-    /// other, so that what is transparent is drawn once.
-    pub fn show(&self, sheet: Sheet, layer: Layer, part: Rect, place: Rect) -> Vec<Tile> {
+    /// it is not there, that of another set of changes where they are the same, or a part of the same
+    /// page in another size. No two of them are one over the other, so that what is transparent is
+    /// drawn once.
+    pub fn show(
+        &self,
+        (sheet, layer, set): (Sheet, Layer, SetId),
+        alike: &[Alike],
+        part: Rect,
+        place: Rect,
+    ) -> Vec<Tile> {
         let mut shown = Vec::new();
-        let Some(sheets) = self.ready.get(&(sheet.page, layer)) else {
-            return shown;
-        };
         let used = self.tick();
-        // The nearest in size first, and of two the sharper.
-        let mut others: Vec<(&Sheet, &Cells)> = sheets
-            .iter()
-            .filter(|(other, _)| **other != sheet)
-            .collect();
-        let ratio = |other: &Sheet| f64::from(other.size.0) / f64::from(sheet.size.0);
-        others.sort_by(|(one, _), (two, _)| {
-            let far = |sheet: &Sheet| (ratio(sheet).ln().abs(), -ratio(sheet));
-            let ((one, sharp), (two, other)) = (far(one), far(two));
-            one.total_cmp(&two).then(sharp.total_cmp(&other))
-        });
-        let exact = sheets.get(&sheet);
         let (wide, high) = (place.size().width, place.size().height);
         let in_window = |cell: Rect, size: (u32, u32)| {
             let x = |at: f64| place.left + at / f64::from(size.0) * wide;
             let y = |at: f64| place.top + at / f64::from(size.1) * high;
             Rect::new(x(cell.left), y(cell.top), x(cell.right), y(cell.bottom))
         };
+        let of_set = |set| self.ready.get(&(sheet.page, layer, set))?.get(&sheet);
         for cell in sheet.cells(part) {
             let square = sheet.cell(cell);
-            if let Some(ready) = exact.and_then(|cells| cells.get(&cell)) {
+            let same = alike
+                .iter()
+                .filter(|one| !sheet.touches(cell, &one.different));
+            let mut sets = std::iter::once(set).chain(same.map(|one| one.set));
+            let exact = sets.find_map(|set| of_set(set)?.get(&cell));
+            if let Some(ready) = exact {
                 ready.used.set(used);
                 if let Some(picture) = &ready.picture {
                     shown.push(Tile {
@@ -543,47 +612,76 @@ impl Tiles {
                 }
                 continue;
             }
-            for (other, cells) in &others {
-                let (x, y) = (
-                    f64::from(other.size.0) / f64::from(sheet.size.0),
-                    f64::from(other.size.1) / f64::from(sheet.size.1),
+            let Some(found) = self.stretched((sheet, layer, set), alike, cell) else {
+                continue;
+            };
+            for (own, ready) in found.tiles {
+                ready.used.set(used);
+                let Some(picture) = &ready.picture else {
+                    continue;
+                };
+                let wanted = found.square;
+                let common = Rect::new(
+                    own.left.max(wanted.left),
+                    own.top.max(wanted.top),
+                    own.right.min(wanted.right),
+                    own.bottom.min(wanted.bottom),
                 );
-                let wanted = Rect::new(
-                    square.left * x,
-                    square.top * y,
-                    square.right * x,
-                    square.bottom * y,
-                );
-                let there: Option<Vec<_>> = other
-                    .cells(wanted)
-                    .map(|cell| Some((other.cell(cell), cells.get(&cell)?)))
-                    .collect();
-                let Some(there) = there else { continue };
-                for (own, ready) in there {
-                    ready.used.set(used);
-                    let Some(picture) = &ready.picture else {
-                        continue;
-                    };
-                    let common = Rect::new(
-                        own.left.max(wanted.left),
-                        own.top.max(wanted.top),
-                        own.right.min(wanted.right),
-                        own.bottom.min(wanted.bottom),
-                    );
-                    if common.left >= common.right || common.top >= common.bottom {
-                        continue;
-                    }
-                    shown.push(Tile {
-                        picture: picture.clone(),
-                        from: part_of(picture, own, common),
-                        to: in_window(common, other.size),
-                    });
+                if common.left >= common.right || common.top >= common.bottom {
+                    continue;
                 }
-                break;
+                shown.push(Tile {
+                    picture: picture.clone(),
+                    from: part_of(picture, own, common),
+                    to: in_window(common, found.size),
+                });
             }
         }
         shown
     }
+}
+
+/// Tiles of another size over a square.
+struct Stretched<'a> {
+    /// Of the whole page there, in pixels.
+    size: (u32, u32),
+    /// The square, in those pixels.
+    square: Rect,
+    /// Each with its place, in those pixels.
+    tiles: Vec<(Rect, &'a Ready)>,
+}
+
+fn stretched(sheets: &HashMap<Sheet, Cells>, sheet: Sheet, square: Rect) -> Option<Stretched<'_>> {
+    // The nearest in size first, and of two the sharper.
+    let mut others: Vec<(&Sheet, &Cells)> = sheets
+        .iter()
+        .filter(|(other, _)| **other != sheet)
+        .collect();
+    let ratio = |other: &Sheet| f64::from(other.size.0) / f64::from(sheet.size.0);
+    others.sort_by(|(one, _), (two, _)| {
+        let far = |sheet: &Sheet| (ratio(sheet).ln().abs(), -ratio(sheet));
+        let ((one, sharp), (two, other)) = (far(one), far(two));
+        one.total_cmp(&two).then(sharp.total_cmp(&other))
+    });
+    others.into_iter().find_map(|(other, cells)| {
+        let (x, y) = (
+            f64::from(other.size.0) / f64::from(sheet.size.0),
+            f64::from(other.size.1) / f64::from(sheet.size.1),
+        );
+        let wanted = Rect::new(
+            square.left * x,
+            square.top * y,
+            square.right * x,
+            square.bottom * y,
+        );
+        let tiles = other.cells(wanted);
+        let tiles = tiles.map(|cell| Some((other.cell(cell), cells.get(&cell)?)));
+        Some(Stretched {
+            size: other.size,
+            square: wanted,
+            tiles: tiles.collect::<Option<_>>()?,
+        })
+    })
 }
 
 fn whole(picture: &Picture) -> Rect {
@@ -627,9 +725,28 @@ pub(crate) fn simplified(bitmap: Bitmap, layer: Layer) -> Option<Bitmap> {
 
 #[cfg(test)]
 mod tests {
+    use pdfapp_page::{Change, PieceId, To, Was};
+
+    use super::super::sets::{Edited, Edits, Sets};
     use super::*;
 
     const FULL: usize = (SIDE * SIDE * 4) as usize + ENTRY;
+
+    /// Only a piece that was there is gone.
+    fn one_gone(place: Rect) -> Edits {
+        let id = PieceId::default();
+        let edited = Edited {
+            change: Change {
+                piece: id,
+                was: Was::Line(String::new()),
+                to: To::Gone,
+            },
+            was: place,
+            now: None,
+            width: None,
+        };
+        Edits::new([(id, Arc::new(edited))].into())
+    }
 
     fn sheet(page: u32, side: u32) -> Sheet {
         Sheet::new(page, (side, side), f64::from(side) / 100.0)
@@ -640,9 +757,14 @@ mod tests {
         let key = |cell| Key {
             sheet,
             layer: Layer::Page,
+            set: SetId::ORIGINAL,
             cell,
         };
         sheet.cells(whole).map(key).collect()
+    }
+
+    fn show(tiles: &Tiles, sheet: Sheet, layer: Layer) -> Vec<Tile> {
+        tiles.show((sheet, layer, SetId::ORIGINAL), &[], WHOLE, PLACE)
     }
 
     fn picture(key: &Key) -> Bitmap {
@@ -678,6 +800,7 @@ mod tests {
         let one = sheet(0, 1200);
         assert_eq!(all_of(one).len(), 9);
         let last = Key {
+            set: SetId::ORIGINAL,
             sheet: one,
             layer: Layer::Above,
             cell: (2, 1),
@@ -710,10 +833,10 @@ mod tests {
     fn until_the_sharp_ones_come_another_size_is_stretched() {
         let mut tiles = Tiles::default();
         let (small, large) = (sheet(0, 600), sheet(0, 2400));
-        assert!(tiles.show(large, Layer::Page, WHOLE, PLACE).is_empty());
+        assert!(show(&tiles, large, Layer::Page).is_empty());
         tiles.want(all_of(small));
         draw_all(&mut tiles);
-        let shown = tiles.show(large, Layer::Page, WHOLE, PLACE);
+        let shown = show(&tiles, large, Layer::Page);
         // All the page, and nothing twice.
         assert!((covered(&shown) - 1e6).abs() < 1.0, "{}", covered(&shown));
 
@@ -721,7 +844,7 @@ mod tests {
         let first = all_of(large)[0];
         tiles.want(vec![first]);
         draw_all(&mut tiles);
-        let shown = tiles.show(large, Layer::Page, WHOLE, PLACE);
+        let shown = show(&tiles, large, Layer::Page);
         assert!((covered(&shown) - 1e6).abs() < 1.0);
         let sharp = shown
             .iter()
@@ -730,12 +853,33 @@ mod tests {
         let top_left = &shown[0].to;
         assert_eq!((top_left.left, top_left.top), (10.0, 20.0));
         // Of another page or layer there is nothing.
-        assert!(
-            tiles
-                .show(sheet(1, 600), Layer::Page, WHOLE, PLACE)
-                .is_empty()
-        );
-        assert!(tiles.show(large, Layer::Above, WHOLE, PLACE).is_empty());
+        assert!(show(&tiles, sheet(1, 600), Layer::Page).is_empty());
+        assert!(show(&tiles, large, Layer::Above).is_empty());
+    }
+
+    #[test]
+    fn a_square_is_taken_from_another_set_only_where_they_are_the_same() {
+        let mut sets = Sets::default();
+        sets.wish(0, &one_gone(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        let (before, now) = (SetId::ORIGINAL, sets.wished(0));
+        let alike = sets.alike(0, now);
+        let sheet = sheet(0, 1024);
+        let mut tiles = Tiles::default();
+        tiles.want(all_of(sheet));
+        draw_all(&mut tiles);
+        let seen = |tiles: &Tiles, set| tiles.show((sheet, Layer::Page, set), &alike, WHOLE, PLACE);
+        assert_eq!(seen(&tiles, now).len(), 3, "not the one that is different");
+        let whole = Rect::new(0.0, 0.0, 1024.0, 1024.0);
+        assert!(!tiles.can_show(sheet, now, &alike, whole, before));
+        let part = Rect::new(600.0, 0.0, 1024.0, 1024.0);
+        assert!(tiles.can_show(sheet, now, &alike, part, before));
+
+        let mut missing = all_of(sheet)[0];
+        missing.set = now;
+        tiles.want(vec![missing]);
+        assert_eq!(draw_all(&mut tiles), [missing]);
+        assert!(tiles.can_show(sheet, now, &alike, whole, before));
+        assert_eq!(seen(&tiles, now).len(), 4);
     }
 
     #[test]
@@ -747,7 +891,7 @@ mod tests {
             assert!(tiles.bytes() <= 5 * FULL);
         }
         let seen = |tiles: &Tiles, page| {
-            let shown = tiles.show(sheet(page, 1024), Layer::Page, WHOLE, PLACE);
+            let shown = show(tiles, sheet(page, 1024), Layer::Page);
             shown.len()
         };
         assert_eq!([0, 1, 2, 3].map(|page| seen(&tiles, page)), [0, 0, 1, 4]);

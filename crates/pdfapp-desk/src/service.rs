@@ -9,7 +9,7 @@ use pdfapp_core::{
     JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
-use pdfapp_page::FontId;
+use pdfapp_page::{Change, FontId, Pieces};
 
 use crate::photos::{PhotoConverter, readable};
 use crate::private::{PrivateFolder, remove_abandoned};
@@ -46,6 +46,42 @@ pub trait Service: Send + Sync + 'static {
 
     /// Where the lines of text of a page, from 0, are.
     fn text_lines(&self, _file: &InputFile, _page: u32) -> Result<PageText, PdfError> {
+        Err(no_editor())
+    }
+
+    /// The lines of text and the images that are on a page, from 0, and that a person can change.
+    fn pieces(&self, _file: &InputFile, _page: u32) -> Result<Pieces, PdfError> {
+        Ok(Pieces {
+            pieces: Vec::new(),
+            is_complete: true,
+        })
+    }
+
+    /// Like [`pieces`](Self::pieces), but `None` when the request was given up.
+    fn pieces_for(
+        &self,
+        file: &InputFile,
+        page: u32,
+        query: &Query,
+    ) -> Result<Option<Pieces>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.pieces(file, page).map(Some)
+    }
+
+    /// Like [`render_area`](Self::render_area), with some of the pieces of the page changed, by the same
+    /// code that saves them.
+    fn render_changed(
+        &self,
+        file: &InputFile,
+        area: Area,
+        changes: &[Change],
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if changes.is_empty() {
+            return self.render_area(file, area, query);
+        }
         Err(no_editor())
     }
 

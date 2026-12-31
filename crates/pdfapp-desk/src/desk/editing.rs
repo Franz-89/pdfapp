@@ -333,10 +333,10 @@ impl Desk {
         let Some(editor) = &self.editor else { return };
         let number = editor.number();
         match work {
-            Work::Tile(key, query) => self.ask_of_document(
+            Work::Tile(key, changes, query) => self.ask_of_document(
                 query,
                 move |service, input, query| {
-                    let drawn = service.render_area(input, key.area(), query)?;
+                    let drawn = service.render_changed(input, key.area(), &changes, query)?;
                     Ok(drawn.map(|bitmap| crate::editor::simplified(bitmap, key.layer)))
                 },
                 move |editor, answer| editor.tile_done(key, answer),
@@ -350,6 +350,11 @@ impl Desk {
                 query,
                 move |service, input, query| service.text_lines_for(input, page, query),
                 move |editor, answer| editor.text_found(page, answer),
+            ),
+            Work::Pieces(page, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.pieces_for(input, page, query),
+                move |editor, answer| editor.pieces_found(page, answer),
             ),
             Work::Above => self.ask_of_document(
                 Query::new(),

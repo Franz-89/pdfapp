@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use pdfapp_page::{
-    Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, move_objects, resize_objects,
+    Content, Object, ObjectId, PageKey, Placement, Point, Rect, Size, To, move_objects,
+    resize_objects,
 };
 
 use super::acting::owned;
@@ -82,6 +83,7 @@ impl Editor {
     /// Whether a command would do something now, to enable its button.
     pub fn can(&self, command: Command) -> bool {
         let selects = !self.state.selected.is_empty() && self.writing.is_none();
+        let selects_piece = self.state.piece().is_some() && self.writing.is_none();
         match command {
             Command::Undo => self.undo_key().is_some(),
             Command::Redo => self.redo_key().is_some(),
@@ -101,8 +103,10 @@ impl Editor {
                 self.action.is_going_on()
                     || self.writing.is_some()
                     || selects
+                    || selects_piece
                     || self.tool != Tool::Select
             }
+            Command::Delete if selects_piece => self.may(pdfapp_page::Action::Delete),
             Command::Cut | Command::Copy | Command::Delete => match &self.writing {
                 Some(writing) => !writing.typing.selection().is_empty(),
                 None => selects,
@@ -250,7 +254,7 @@ impl Editor {
     fn has_keys(&self) -> Focus {
         if self.writing.is_some() {
             Focus::Text
-        } else if self.state.selected.is_empty() {
+        } else if !self.state.has_selection() {
             Focus::Pages
         } else {
             Focus::Objects
@@ -372,6 +376,7 @@ impl Editor {
         self.leave_lost_page();
         self.let_go_of_touched();
         self.look_after();
+        self.forget_unfit_edits();
         // It is not news: only what is hidden from now on is.
         self.told_covered = self.covered().into_iter().collect();
         if self.lost() > lost {
@@ -401,7 +406,7 @@ impl Editor {
             self.choose_tool(Tool::Select);
             return true;
         }
-        let was_selected = !self.state.selected.is_empty();
+        let was_selected = self.state.has_selection();
         self.deselect();
         was_selected
     }
@@ -481,6 +486,12 @@ impl Editor {
             return self.delete_to(pdfapp_page::Motion::Left);
         }
         let words = self.name_of_selected();
+        if self.state.piece().is_some() {
+            if self.change_piece("app.editor.did.delete", Merge::Never, To::Gone, None) {
+                self.say(self.text("app.editor.said.deleted", &[&words]));
+            }
+            return;
+        }
         let (page, ids) = (self.state.page, self.state.selected.clone());
         self.commit("app.editor.did.delete", Merge::Never, |state| {
             state.remove(page, &ids);

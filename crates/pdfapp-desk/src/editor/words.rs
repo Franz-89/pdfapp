@@ -37,6 +37,31 @@ enum Name {
 /// More of a text than this is not a name.
 const LONGEST: usize = 60;
 
+/// The start of a text, on one line. Only that is looked at: a text can be as long as a book.
+pub(super) fn shortened(text: &str) -> String {
+    let mut words = text.split_whitespace();
+    let mut short = words.next().unwrap_or_default().chars();
+    let mut start: String = short.by_ref().take(LONGEST).collect();
+    let mut count = start.chars().count();
+    let mut is_all = short.next().is_none();
+    for word in words {
+        let room = LONGEST.saturating_sub(count + 1);
+        if !is_all || room == 0 {
+            is_all = false;
+            break;
+        }
+        start.push(' ');
+        let mut letters = word.chars();
+        start.extend(letters.by_ref().take(room));
+        is_all = letters.next().is_none();
+        count = start.chars().count();
+    }
+    if !is_all {
+        start.push('…');
+    }
+    start
+}
+
 impl Editor {
     /// All that was added, in the order in which it is read: page by page, from above. The focus
     /// goes through them in the same order.
@@ -126,27 +151,7 @@ impl Editor {
     fn name(&self, object: &Object) -> Name {
         Name::Kind(match &object.content {
             Content::Text(text) => {
-                // Only the start is looked at: a text can be as long as a book.
-                let mut words = text.text.split_whitespace();
-                let mut short = words.next().unwrap_or_default().chars();
-                let mut start: String = short.by_ref().take(LONGEST).collect();
-                let mut count = start.chars().count();
-                let mut is_all = short.next().is_none();
-                for word in words {
-                    let room = LONGEST.saturating_sub(count + 1);
-                    if !is_all || room == 0 {
-                        is_all = false;
-                        break;
-                    }
-                    start.push(' ');
-                    let mut letters = word.chars();
-                    start.extend(letters.by_ref().take(room));
-                    is_all = letters.next().is_none();
-                    count = start.chars().count();
-                }
-                if !is_all {
-                    start.push('…');
-                }
+                let start = shortened(&text.text);
                 if !start.is_empty() {
                     return Name::Text(start);
                 }
@@ -204,6 +209,9 @@ impl Editor {
 
     /// The only one selected, or how many they are.
     pub(super) fn name_of_selected(&self) -> String {
+        if let Some(piece) = self.state.piece().and_then(|piece| self.piece(piece)) {
+            return self.name_of_piece(piece);
+        }
         match self.state.only() {
             Some(only) => self.name_on_page(only),
             None => counted(self.lang, "app.editor.objects", self.state.selected.len()),
@@ -211,7 +219,7 @@ impl Editor {
     }
 
     pub(super) fn say_selected(&mut self) {
-        if !self.state.selected.is_empty() {
+        if self.state.has_selection() {
             let words = self.name_of_selected();
             self.say(self.text("app.editor.said.selected", &[&words]));
         }
