@@ -260,57 +260,110 @@ impl<'a> Reader<'a> {
         self.open.clear();
         self.at += 1;
         let start = self.at.min(self.content.len());
-        let mut is_measured = false;
-        match (filter, samples) {
+        let is_measured = match (filter, samples) {
             (b"", Some(samples)) => {
-                let row = width
-                    .saturating_mul(samples)
-                    .saturating_mul(bits)
-                    .div_ceil(8);
-                let length = row.saturating_mul(height);
+                let row = width.saturating_mul(samples).saturating_mul(bits);
+                let length = row.div_ceil(8).saturating_mul(height);
                 if length > self.content.len() - start {
                     return None;
                 }
                 self.at = start + length;
-                is_measured = true;
-            }
-            (b"/A85" | b"/ASCII85Decode", _) => self.skip_until(|byte| byte == b'~'),
-            (b"/AHx" | b"/ASCIIHexDecode", _) => self.skip_until(|byte| byte == b'>'),
-            _ => {}
-        }
-        if self.end_of_image() {
-            return Some(b"");
-        }
-        // The end is there, but inside the bytes it declares.
-        self.at = start;
-        if is_measured && self.end_of_image() {
-            return None;
-        }
-        self.at = self.content.len();
-        Some(b"\nEI")
-    }
-
-    fn end_of_image(&mut self) -> bool {
-        // What follows is content again, not bytes that by chance have the same letters.
-        const LOOKED_AT: usize = 24;
-        let rest = self.content.get(self.at..).unwrap_or_default();
-        let ends = |(at, two): (usize, &[u8])| {
-            let after = &rest[at + 2..];
-            let after = &after[..after.len().min(LOOKED_AT)];
-            let is_plain = |&byte: &u8| byte != 0 && (is_space(byte) || (32..127).contains(&byte));
-            two == b"EI" && after.first().is_none_or(|&b| is_space(b)) && after.iter().all(is_plain)
-        };
-        match rest.windows(2).enumerate().find(|&pair| ends(pair)) {
-            Some((at, _)) => {
-                self.at += at + 2;
                 true
             }
-            None => {
-                self.at = self.content.len();
-                false
+            (b"/A85" | b"/ASCII85Decode", _) => {
+                self.skip_until(|byte| byte == b'~');
+                self.at += 2;
+                true
             }
+            (b"/AHx" | b"/ASCIIHexDecode", _) => {
+                self.skip_until(|byte| byte == b'>');
+                self.at += 1;
+                true
+            }
+            _ => false,
+        };
+        if is_measured && self.is_at_end_of_image() {
+            return Some(b"");
         }
+        let measured = self.at;
+        self.at = start;
+        if !self.find_end_of_image() {
+            return Some(b"\nEI");
+        }
+        // The end is there, but inside the bytes it declares.
+        (!is_measured || self.at > measured).then_some(b"")
     }
+
+    /// Goes over the `EI` that is here, if it is.
+    fn is_at_end_of_image(&mut self) -> bool {
+        let rest = self.content.get(self.at..).unwrap_or_default();
+        let blank = rest.iter().take_while(|&&byte| is_space(byte)).count();
+        let is_end = rest[blank..].starts_with(b"EI") && is_apart(&rest[blank + 2..]);
+        if is_end {
+            self.at += blank + 2;
+        }
+        is_end
+    }
+
+    /// Goes over the next `EI` that is not a part of the bytes of an image, where the same letters can
+    /// be by chance: after it there is a content. When there is none it goes to the end.
+    fn find_end_of_image(&mut self) -> bool {
+        /// A content made to have many would take minutes.
+        const MOST_TRIED: usize = 10_000;
+        let rest = self.content.get(self.at..).unwrap_or_default();
+        let ends = rest.windows(2).enumerate().filter(|(_, two)| *two == b"EI");
+        let mut ends = ends.map(|(at, _)| at + 2).take(MOST_TRIED);
+        let is_alone = |&end: &usize| {
+            let before = end.checked_sub(3).and_then(|before| rest.get(before));
+            is_apart(&rest[end..]) && before.is_none_or(|&byte| is_space(byte))
+        };
+        let alone = ends.clone().find(is_alone);
+        let end = ends.find(|&end| is_apart(&rest[end..]) && is_content(&rest[end..]));
+        // What follows can be broken too.
+        let end = end.or(alone);
+        self.at += end.unwrap_or(rest.len());
+        end.is_some()
+    }
+}
+
+/// Whether a word ends before these bytes.
+fn is_apart(rest: &[u8]) -> bool {
+    rest.first()
+        .is_none_or(|&byte| is_space(byte) || is_delimiter(byte))
+}
+
+/// Whether some bytes start as a content does: with operators that exist, whatever their texts have in
+/// them.
+fn is_content(bytes: &[u8]) -> bool {
+    const LOOKED_AT: usize = 400;
+    const OPERATORS: [&[u8]; 73] = [
+        b"b", b"B", b"b*", b"B*", b"BDC", b"BI", b"BMC", b"BT", b"BX", b"c", b"cm", b"CS", b"cs",
+        b"d", b"d0", b"d1", b"Do", b"DP", b"EMC", b"ET", b"EX", b"f", b"F", b"f*", b"G", b"g",
+        b"gs", b"h", b"i", b"j", b"J", b"K", b"k", b"l", b"m", b"M", b"MP", b"n", b"q", b"Q",
+        b"re", b"RG", b"rg", b"ri", b"s", b"S", b"SC", b"sc", b"SCN", b"scn", b"sh", b"T*", b"Tc",
+        b"Td", b"TD", b"Tf", b"Tj", b"TJ", b"TL", b"Tm", b"Tr", b"Ts", b"Tw", b"Tz", b"v", b"w",
+        b"W", b"W*", b"y", b"'", b"\"", b"true", b"false",
+    ];
+    let looked_at = &bytes[..bytes.len().min(LOOKED_AT)];
+    let mut reader = Reader {
+        content: looked_at,
+        at: 0,
+        open: Vec::new(),
+    };
+    let mut known = 0;
+    while let Some((start, word)) = reader.operator() {
+        // The last word can be cut.
+        let is_cut = looked_at.len() < bytes.len() && start + word.len() == looked_at.len();
+        if word == b"BI" || is_cut {
+            return true;
+        }
+        if !OPERATORS.contains(&word) {
+            return false;
+        }
+        known += 1;
+    }
+    // Nothing but values, or a text without an end.
+    known > 0 || looked_at.iter().all(|&byte| is_space(byte))
 }
 
 #[cfg(test)]
@@ -393,6 +446,34 @@ mod tests {
         check(b"BI /W 9 /H 9 /F [/A85 /Fl] ID q EI q q~> EI", &[], "");
         check(b"BI /W 9 /H 9 /F /Fl ID \x00q", &[], "EI");
         check(b"BI /W 9", &[], "ID \nEI");
+        // Its length is known: what follows can be anything.
+        check(
+            b"q BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q\nBT (\xe9t\xe9) Tj q",
+            &[],
+            "ET Q",
+        );
+        check(
+            b"BI /W 4 /H 2 /BPC 8 /CS /G ID a EI Q b\nEI(\x00\xe9)Tj q",
+            &[],
+            "Q",
+        );
+        check(b"BI /W 1 /H 1 /F /AHx ID 00 > EI <\xe9> q", &[], "Q");
+        // It is not: what follows has operators, whatever its texts are.
+        check(
+            b"q BI /W 9 /F /Fl ID \x00 EI\x01q EI Q q BT (\xe9 \x00\xff) Tj",
+            &[],
+            "ET Q",
+        );
+        let two =
+            b"BI /W 9 /F /Fl ID \x00\xff EI q (\xe9) Tj BI /W 9 /F /Fl ID \x00 EI (\x99) Tj q";
+        check(two, &[], "Q Q");
+        // A text so long that its operator is not seen.
+        let long = [
+            b"BI /W 9 /F /Fl ID \x00\xff\nEI (".to_vec(),
+            vec![0xe9; 900],
+            b") Tj q".to_vec(),
+        ];
+        check(&long.concat(), &[], "Q");
         let mask = b"BI /IM true /D [1 0] /W 8 /H 2 ID (( EI Q";
         check(mask, &[mask.len() - 1], "");
     }
