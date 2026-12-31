@@ -4,6 +4,8 @@
 //! One thing cannot be closed: an operator without its operands. Poppler stops reading the page there,
 //! while the others go on.
 
+use flate2::{Decompress, FlushDecompress, Status};
+
 /// What is read in the content of a page, one after the other as the readers do.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ending {
@@ -20,11 +22,7 @@ pub struct Ending {
 
 /// Reads the content of a page to its end.
 pub fn of(content: &[u8]) -> Ending {
-    let mut reader = Reader {
-        content,
-        at: 0,
-        open: Vec::new(),
-    };
+    let mut reader = Reader::new(content);
     let mut state = State::default();
     let mut image_end: &[u8] = b"";
     let mut takes_what_follows = false;
@@ -121,6 +119,9 @@ struct Reader<'a> {
     content: &'a [u8],
     at: usize,
     open: Vec<Open>,
+    /// What can still be spent, in the whole content, to find where images end. After that the first
+    /// place that can be is the end: a content made on purpose would take minutes.
+    left: usize,
 }
 
 fn is_space(byte: u8) -> bool {
@@ -135,6 +136,15 @@ fn is_delimiter(byte: u8) -> bool {
 }
 
 impl<'a> Reader<'a> {
+    fn new(content: &'a [u8]) -> Reader<'a> {
+        Reader {
+            content,
+            at: 0,
+            open: Vec::new(),
+            left: 128 << 20,
+        }
+    }
+
     /// The next word that is not a value, and where it starts.
     fn operator(&mut self) -> Option<(usize, &'a [u8])> {
         loop {
@@ -270,16 +280,18 @@ impl<'a> Reader<'a> {
                 self.at = start + length;
                 true
             }
+            // What is not of these ends them too: the end can be missing.
             (b"/A85" | b"/ASCII85Decode", _) => {
-                self.skip_until(|byte| byte == b'~');
-                self.at += 2;
-                true
+                self.skip_until(|byte| {
+                    !is_space(byte) && !(b'!'..=b'u').contains(&byte) && byte != b'z'
+                });
+                self.goes_over(b"~>") || self.goes_over(b"~")
             }
             (b"/AHx" | b"/ASCIIHexDecode", _) => {
-                self.skip_until(|byte| byte == b'>');
-                self.at += 1;
-                true
+                self.skip_until(|byte| !is_space(byte) && !byte.is_ascii_hexdigit());
+                self.goes_over(b">")
             }
+            (b"/Fl" | b"/FlateDecode", _) => self.skip_packed(),
             _ => false,
         };
         if is_measured && self.is_at_end_of_image() {
@@ -294,6 +306,38 @@ impl<'a> Reader<'a> {
         (!is_measured || self.at > measured).then_some(b"")
     }
 
+    fn goes_over(&mut self, bytes: &[u8]) -> bool {
+        let rest = self.content.get(self.at..).unwrap_or_default();
+        let is_here = rest.starts_with(bytes);
+        self.at += if is_here { bytes.len() } else { 0 };
+        is_here
+    }
+
+    /// Goes over compressed bytes, which say themselves where they end. `false` when they do not, and
+    /// when finding it costs too much.
+    fn skip_packed(&mut self) -> bool {
+        let mut packed = Decompress::new(true);
+        let mut out = [0; 16 << 10];
+        loop {
+            let from = self.at + packed.total_in() as usize;
+            let rest = self.content.get(from..).unwrap_or_default();
+            let done = packed.decompress(rest, &mut out, FlushDecompress::None);
+            let Some(left) = self.left.checked_sub(out.len()) else {
+                self.left = 0;
+                return false;
+            };
+            self.left = left;
+            match done {
+                Ok(Status::StreamEnd) => {
+                    self.at += packed.total_in() as usize;
+                    return true;
+                }
+                Ok(Status::Ok) if !rest.is_empty() => {}
+                _ => return false,
+            }
+        }
+    }
+
     /// Goes over the `EI` that is here, if it is.
     fn is_at_end_of_image(&mut self) -> bool {
         let rest = self.content.get(self.at..).unwrap_or_default();
@@ -306,23 +350,33 @@ impl<'a> Reader<'a> {
     }
 
     /// Goes over the next `EI` that is not a part of the bytes of an image, where the same letters can
-    /// be by chance: after it there is a content. When there is none it goes to the end.
+    /// be by chance: after it there is a content, or at least plain text. When there is none it goes
+    /// to the end.
     fn find_end_of_image(&mut self) -> bool {
-        /// A content made to have many would take minutes.
-        const MOST_TRIED: usize = 10_000;
         let rest = self.content.get(self.at..).unwrap_or_default();
         let ends = rest.windows(2).enumerate().filter(|(_, two)| *two == b"EI");
-        let mut ends = ends.map(|(at, _)| at + 2).take(MOST_TRIED);
-        let is_alone = |&end: &usize| {
-            let before = end.checked_sub(3).and_then(|before| rest.get(before));
-            is_apart(&rest[end..]) && before.is_none_or(|&byte| is_space(byte))
-        };
-        let alone = ends.clone().find(is_alone);
-        let end = ends.find(|&end| is_apart(&rest[end..]) && is_content(&rest[end..]));
-        // What follows can be broken too.
-        let end = end.or(alone);
-        self.at += end.unwrap_or(rest.len());
-        end.is_some()
+        let ends = ends.map(|(at, _)| at + 2);
+        let (mut alone, mut looked_at) = (None, 0);
+        for end in ends.filter(|&end| is_apart(&rest[end..])) {
+            let after = &rest[end..];
+            self.left = self.left.saturating_sub(end - looked_at + LOOKED_AT);
+            looked_at = end;
+            if self.left == 0 || is_plain(after) || is_content(after) {
+                self.at += end;
+                return true;
+            }
+            // What follows can be broken too.
+            if alone.is_none()
+                && end
+                    .checked_sub(3)
+                    .is_none_or(|before| is_space(rest[before]))
+            {
+                alone = Some(end);
+            }
+        }
+        self.left = self.left.saturating_sub(rest.len() - looked_at);
+        self.at += alone.unwrap_or(rest.len());
+        alone.is_some()
     }
 }
 
@@ -332,10 +386,20 @@ fn is_apart(rest: &[u8]) -> bool {
         .is_none_or(|&byte| is_space(byte) || is_delimiter(byte))
 }
 
+/// Whether what follows is text that a person can read, as nearly all contents are, also with words that
+/// no operator is.
+fn is_plain(bytes: &[u8]) -> bool {
+    let bytes = &bytes[..bytes.len().min(24)];
+    let is_plain = |&byte: &u8| byte != 0 && (is_space(byte) || (32..127).contains(&byte));
+    bytes.iter().all(is_plain)
+}
+
+/// How much of what follows an image says whether it is a content.
+const LOOKED_AT: usize = 400;
+
 /// Whether some bytes start as a content does: with operators that exist, whatever their texts have in
 /// them.
 fn is_content(bytes: &[u8]) -> bool {
-    const LOOKED_AT: usize = 400;
     const OPERATORS: [&[u8]; 73] = [
         b"b", b"B", b"b*", b"B*", b"BDC", b"BI", b"BMC", b"BT", b"BX", b"c", b"cm", b"CS", b"cs",
         b"d", b"d0", b"d1", b"Do", b"DP", b"EMC", b"ET", b"EX", b"f", b"F", b"f*", b"G", b"g",
@@ -345,11 +409,7 @@ fn is_content(bytes: &[u8]) -> bool {
         b"W", b"W*", b"y", b"'", b"\"", b"true", b"false",
     ];
     let looked_at = &bytes[..bytes.len().min(LOOKED_AT)];
-    let mut reader = Reader {
-        content: looked_at,
-        at: 0,
-        open: Vec::new(),
-    };
+    let mut reader = Reader::new(looked_at);
     let mut known = 0;
     while let Some((start, word)) = reader.operator() {
         // The last word can be cut.
@@ -435,6 +495,36 @@ mod tests {
         ));
     }
 
+    /// Each of these made every image look at all the others.
+    #[test]
+    fn many_images_without_a_clear_end_take_no_time() {
+        let packed = |zeros: usize| {
+            let mut packed =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+            std::io::Write::write_all(&mut packed, &vec![0; zeros]).unwrap();
+            [
+                b"BI/F/Fl ID ".as_slice(),
+                &packed.finish().unwrap(),
+                b" EI \x01 ",
+            ]
+            .concat()
+        };
+        for content in [
+            b"BI/F/Fl ID EI x ".repeat(50_000),
+            b"BI/F/Fl ID EI \x01 ".repeat(50_000),
+            b"BI/F/A85 ID EI (\x01 ".repeat(50_000),
+            b"BI ID ".repeat(50_000),
+            packed(1 << 20).repeat(2000),
+            [b"BI/F/Fl ID EI \x01 ".repeat(300), vec![b'E'; 8 << 20]].concat(),
+        ] {
+            let start = std::time::Instant::now();
+            of(&content);
+            let seconds = if cfg!(debug_assertions) { 20.0 } else { 0.5 };
+            let took = start.elapsed().as_secs_f64();
+            assert!(took < seconds, "{} {took}", content[..12].escape_ascii());
+        }
+    }
+
     #[test]
     fn the_bytes_of_an_image_are_not_operators() {
         check(b"q BI /W 4 /H 2 /BPC 8 /CS /G ID q EI q q EI Q", &[], "");
@@ -474,6 +564,22 @@ mod tests {
             b") Tj q".to_vec(),
         ];
         check(&long.concat(), &[], "Q");
+        // Words that no operator is, and an image after.
+        let nan =
+            b"q BI /W 9 /F /Fl ID \x00\xff EI Q BT nan 0 0 rg (A) Tj ET q BI /F /Fl ID \x00 EI";
+        check(nan, &[], "Q");
+        // Without its end mark, and with one in the page after.
+        check(
+            b"BI /F /A85 ID abc EI q (~>) Tj BI /F /AHx ID 00 EI q (>) Tj",
+            &[],
+            "Q Q",
+        );
+        // Compressed bytes say where they end, whatever is in them and after.
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+        std::io::Write::write_all(&mut packed, b"\x01 EI Q q q (a) Tj ").unwrap();
+        let packed = packed.finish().unwrap();
+        let exact = [b"BI /F /Fl ID ".as_slice(), &packed, b"\nEI \x80 q"].concat();
+        check(&exact, &[], "Q");
         let mask = b"BI /IM true /D [1 0] /W 8 /H 2 ID (( EI Q";
         check(mask, &[mask.len() - 1], "");
     }
