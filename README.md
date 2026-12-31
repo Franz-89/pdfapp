@@ -428,6 +428,6 @@ What the programs are built from has its own permissive licences, which ask for 
 travel with the program. `cargo xtask licenses` (it needs Python 3) collects those of the command
 line and the worker into `target/licenses`. Every package carries the texts of what it contains.
 The fonts of the page editor, [Liberation](https://github.com/liberationfonts/liberation-fonts), are
-under the SIL Open Font License 1.1 and are not in the packages until a program uses them.
+under the SIL Open Font License 1.1.
 The Mac app also contains [UniFFI](https://github.com/mozilla/uniffi-rs), under the MPL. This
 software is based in part on the work of the Independent JPEG Group.

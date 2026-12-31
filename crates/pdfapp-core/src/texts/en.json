@@ -132,6 +132,7 @@
   "error.timed-out": "The file took too long and was stopped.",
   "error.page-timed-out": "Page {0} took too long to draw and was stopped. No images were made of this file.",
   "error.renderer-unavailable": "The part of the program that draws pages is missing. Install it again.",
+  "error.fonts-unavailable": "The fonts of the program are missing or damaged. Install it again.",
   "error.render-failed": "The page could not be drawn.",
   "error.out-of-memory": "There is not enough memory for this file.",
   "error.internal": "Something went wrong in the program.",

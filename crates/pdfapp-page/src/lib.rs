@@ -146,6 +146,7 @@
 mod covered;
 mod draw;
 mod edits;
+mod font_files;
 mod fonts;
 mod geometry;
 mod ink;
@@ -162,6 +163,7 @@ pub use edits::{
     EditFile, EditList, EditsError, Invalid, JsonProblem, MAX_CONTENT, MAX_JSON, MAX_LENGTH,
     MAX_OBJECTS, MAX_POINTS, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem,
 };
+pub use font_files::FontUnavailable;
 pub use fonts::{Family, FontId, Fonts};
 pub use geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};
 pub use ink::HandLine;

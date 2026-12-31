@@ -9,6 +9,7 @@ With --image the program runs in a new container of that image, with nothing ins
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,26 @@ def main():
         run("rotate", "two-protected.pdf", code=1)
         run("rotate", "--password-stdin", "two-protected.pdf", text="a secret\n")
         made("two-protected-rotated.pdf")
+        # Writing needs the fonts: inside the worker, or in a folder beside it.
+        text = {"text": {"text": "Approved", "bold": True}}
+        box = {"center": {"x": 100, "y": 100}, "size": {"width": 100, "height": 30}}
+        added = {"version": 1, "objects": [{"page": 1, "placement": box, "content": text}]}
+        (work / "added.json").write_text(json.dumps(added))
+        run("edit", "--edits", "added.json", "two.pdf")
+        assert b"LiberationSans-Bold" in (work / "two-edited.pdf").read_bytes()
+        if (program_folder / "fonts").is_dir() and not options.image:
+            # A program without its fonts says so, and writes with no other one.
+            broken = work / "without fonts"
+            shutil.copytree(program_folder, broken, symlinks=True)
+            font = broken / "fonts/LiberationSans-Bold.ttf"
+            for damage in (lambda: font.write_bytes(font.read_bytes()[:-1] + b"?"), font.unlink):
+                damage()
+                (work / "two-edited.pdf").unlink(missing_ok=True)
+                whole, command = command, [str(broken / Path(command[0]).name)]
+                out, _ = run("edit", "--json", "--edits", "added.json", "two.pdf", code=1)
+                command = whole
+                assert json.loads(out)["files"][0]["error"]["code"] == "fonts-unavailable", out
+                assert not (work / "two-edited.pdf").exists()
         (work / "-draft.pdf").write_bytes(pdf(1))
         run("rotate", "--", "-draft.pdf")
         made("-draft-rotated.pdf")

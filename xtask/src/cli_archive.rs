@@ -8,10 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pdfapp_core::{APP_NAME, Lang, texts};
+use pdfapp_page::FontId;
 
 use crate::{corpus, licenses, pdfium, worker};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The worker for a Mac is for two processors, and would have the fonts twice. Elsewhere it is the only
+/// one with them, and has them inside.
+const ARE_FONTS_BESIDE: bool = cfg!(target_os = "macos");
 
 pub fn make() -> Result<(), String> {
     pdfium::fetch()?;
@@ -45,6 +50,9 @@ pub fn make() -> Result<(), String> {
         &corpus::root().join("vendor/pdfium").join(&library),
         &stage.join(&library),
     )?;
+    if ARE_FONTS_BESIDE {
+        copy_fonts(&stage.join("fonts"))?;
+    }
     if OS == "macos" {
         // The library as it is downloaded tells where it was built.
         run(Command::new("strip").arg("-S").arg(stage.join(&library)))?;
@@ -106,10 +114,27 @@ fn build(target: &Path) -> Result<Vec<String>, String> {
             // The same oldest system as the app.
             cargo.env("MACOSX_DEPLOYMENT_TARGET", "14.0");
         }
+        if ARE_FONTS_BESIDE {
+            cargo.env("PDFAPP_FONTS_BESIDE", "1");
+        }
         hide_build_paths(&mut cargo);
         run(&mut cargo)?;
     }
     Ok(targets)
+}
+
+/// The files of the included fonts, with their license.
+fn copy_fonts(dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let source = corpus::root().join("crates/pdfapp-page/fonts");
+    for font in FontId::ALL {
+        let name = format!("{}.ttf", font.postscript_name());
+        copy(&source.join(&name), &dest.join(&name))?;
+    }
+    for name in ["LICENSE", "AUTHORS"] {
+        copy(&source.join(name), &dest.join(format!("{name}.txt")))?;
+    }
+    Ok(())
 }
 
 /// The folders of whoever builds, which must not be in what people download.
