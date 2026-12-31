@@ -369,11 +369,13 @@ final class CanvasView: NSView {
         case .ignored: return false
         case .done: break
         case .copy:
+            whenAsked = ObjectClipboard.board.changeCount
             let isCopied = workspace.edit { canvas in
                 canvas.isWriting() ? ObjectClipboard.copy(canvas.copyText()) : ObjectClipboard.copy(canvas.copy())
             }
             if !isCopied { tellNotCopied() }
         case .cut:
+            whenAsked = ObjectClipboard.board.changeCount
             // Taken away only when it is in the clipboard.
             guard let cut = workspace.edit({ $0.beginCut() }) else { break }
             guard cut.clip() != nil ? ObjectClipboard.copy(cut.clip()) : ObjectClipboard.copy(cut.text()) else {
@@ -387,6 +389,22 @@ final class CanvasView: NSView {
             if !files.isEmpty { addImages(files, at: at) }
         }
         return true
+    }
+
+    /// How the clipboard was when a copy or a cut was asked for.
+    private var whenAsked: Int?
+
+    /// The pixels of an image of the document have come from the engine, some time after the keys. If something else has
+    /// been copied since, in any program, that stays: what came is dropped, and the page keeps its image.
+    func answerLate(_ answer: EditorAnswer) {
+        guard whenAsked != ObjectClipboard.board.changeCount else {
+            self.answer(answer)
+            return
+        }
+        workspace.edit { canvas in
+            if case .cut = answer { _ = canvas.beginCut() } else { _ = canvas.copy() }
+        }
+        workspace.onEditorEvent?(.tell(words: text("app.editor.image-not-copied")))
     }
 
     private func tellNotCopied() { workspace.onEditorEvent?(.tell(words: text("app.editor.cannot-copy"))) }

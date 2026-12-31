@@ -192,6 +192,30 @@ final class EditorPiecesTests: DocumentCase {
         settle { self.pieces.count == 4 || self.objects.isEmpty }
     }
 
+    /// The pixels of an image come from the engine after the keys, and the person has copied something else meanwhile, in
+    /// this program or in another.
+    func testSomethingNewerInTheClipboardStays() throws {
+        for command in [.copy, .cut] as [EditorCommand] {
+            try openDocument(try letter())
+            try click(0, try middle(try picture()))
+            canvas.run(command)
+            ObjectClipboard.board.clearContents()
+            ObjectClipboard.board.setString("newer", forType: .string)
+            let toast = try XCTUnwrap(descendants(controller.editor.view, of: ToastView.self).first)
+            settle { !toast.isHidden }
+            settle()
+            XCTAssertEqual(descendants(toast, of: NSTextField.self).first?.stringValue, text("app.editor.image-not-copied"))
+            XCTAssertEqual(ObjectClipboard.board.string(forType: .string), "newer", "\(command)")
+            XCTAssertNil(ObjectClipboard.board.data(forType: .png))
+            XCTAssertEqual(pieces.count, 5, "it is still on the page")
+            XCTAssertFalse(undo.canUndo)
+            // Again, and nothing else happens.
+            canvas.run(command)
+            settle { ObjectClipboard.board.data(forType: .png) != nil }
+            XCTAssertEqual(pieces.count, command == .cut ? 4 : 5)
+        }
+    }
+
     /// A photo that somebody copied is something more: the image that happens to be selected is not lost.
     func testPastingAlwaysAdds() throws {
         try openDocument(try letter())
