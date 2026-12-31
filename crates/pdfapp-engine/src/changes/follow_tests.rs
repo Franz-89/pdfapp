@@ -18,8 +18,12 @@ use crate::edits;
 const CONTENT: &str = "BT /C 10 Tf 100 300 Td (Some words here) Tj 0 -20 Td (Another line ) Tj ET";
 
 fn document(annotations: &[String]) -> QPdf {
+    document_of(CONTENT, annotations)
+}
+
+fn document_of(content: &str, annotations: &[String]) -> QPdf {
     let mut raw = RawPdf::new();
-    let content = raw.add_stream("", CONTENT.as_bytes());
+    let content = raw.add_stream("", content.as_bytes());
     let tree = raw.reserve();
     let look = raw.add_stream("/Subtype /Form /BBox [0 0 9 9]", b"1 0 0 rg 0 0 9 9 re f");
     let numbers: Vec<usize> = annotations.iter().map(|_| raw.reserve()).collect();
@@ -87,9 +91,10 @@ fn change_of(pdf: &QPdf, text: &str, to: To) -> Change {
     let content = ContentReader::new(pdf).unwrap().page(0).unwrap();
     let pieces = Pieces::of(&content).seen.pieces;
     let is_it = |piece: &&Piece| {
-        piece
-            .line()
-            .is_some_and(|line| line.text.trim_end() == text)
+        piece.accepts(&to)
+            && piece
+                .line()
+                .is_some_and(|line| line.text.trim_end() == text)
     };
     Change::new(pieces.iter().find(is_it).unwrap(), to)
 }
@@ -331,4 +336,161 @@ fn a_mark_keeps_its_distance_from_the_words() {
     let now = after(&all, &[(LINE, retyped("Zzz"))]);
     assert_eq!(now.kinds(), ["/Link"]);
     now.is_at(0, "/Rect", &[98.0, 285.0, 120.0, 309.0]);
+}
+
+/// Only what says the words under the mark, and nothing else, was copied from there.
+#[test]
+fn a_comment_that_is_in_the_line_is_still_of_who_wrote_it() {
+    let some = [[100, 298, 126, 310]];
+    let all = [[100, 298, 190, 310]];
+    for (over, words) in [
+        (&all[..], "/Contents (or)"),
+        (&all[..], "/Contents (words)"),
+        (&some[..], "/Contents (Some words here)"),
+        (&some[..], "/Contents (words)"),
+        (
+            &all[..],
+            "/Contents (Some words here) /RC (<body><p>Please check</p></body>)",
+        ),
+        (&all[..], "/RC (<body><p>Some</p></body>)"),
+    ] {
+        let mark = [mark("Highlight", over, words)];
+        assert_eq!(
+            foreseen(&mark, LINE, To::Gone),
+            [Surprise::NoteStays],
+            "{words}"
+        );
+        assert_eq!(after(&mark, &[(LINE, To::Gone)]).all.len(), 1, "{words}");
+    }
+    for (over, words) in [
+        (&all[..], "/Contents (Some words  here)"),
+        (&some[..], "/Contents (Some)"),
+        (&all[..], "/RC (<body><p>Some <b>words</b> here</p></body>)"),
+        (&all[..], "/T (Anna)"),
+    ] {
+        let mark = [mark("Highlight", over, words)];
+        assert_eq!(foreseen(&mark, LINE, To::Gone), [], "{words}");
+        assert_eq!(after(&mark, &[(LINE, To::Gone)]).all.len(), 0, "{words}");
+    }
+}
+
+/// Copies of a page can have the same annotations, or the same list of them.
+#[test]
+fn the_marks_of_another_page_stay_there() {
+    let boxes = "/Rect [98 298 192 310] /QuadPoints [100 310 190 310 100 298 190 298]";
+    for is_list in [true, false] {
+        let mut raw = RawPdf::new();
+        let content = raw.add_stream("", CONTENT.as_bytes());
+        let (tree, mark) = (raw.reserve(), raw.reserve());
+        let answer = raw.add(format!(
+            "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /IRT {mark} 0 R >>"
+        ));
+        raw.set(
+            mark,
+            format!("<< /Type /Annot /Subtype /Highlight {boxes} >>"),
+        );
+        let list = format!("[{mark} 0 R {answer} 0 R]");
+        let list = if is_list {
+            format!("{} 0 R", raw.add(list))
+        } else {
+            list
+        };
+        let page = |raw: &mut RawPdf| {
+            raw.add(format!(
+                "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 400 600] /Contents {content} 0 R \
+                 /Annots {list} /Resources << /Font << /C << /Type /Font /Subtype /Type1 \
+                 /BaseFont /Courier >> >> >> >>"
+            ))
+        };
+        let (one, two) = (page(&mut raw), page(&mut raw));
+        raw.set(
+            tree,
+            format!("<< /Type /Pages /Count 2 /Kids [{one} 0 R {two} 0 R] >>"),
+        );
+        let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+        let pdf = QPdf::read_from_memory(raw.finish(root)).unwrap();
+        let change = change_of(&pdf, LINE, moved(10.0, 0.0));
+        let list = EditList::new(Vec::new()).with_changes(vec![change]);
+        edits::write(&pdf, &list, &Fonts::new(), &BTreeMap::new(), &mut |_, _| {}).unwrap();
+        let left = |page: usize| {
+            let all = pages(&pdf).unwrap()[page]
+                .get("/Annots")
+                .and_then(array)
+                .unwrap();
+            let all: Vec<QPdfDictionary> = all.iter().filter_map(dict).collect();
+            let rect = all[0].get("/Rect").and_then(array).unwrap();
+            // The answer is to the mark of its page.
+            let to = all[1].get("/IRT").and_then(dict).unwrap();
+            let own = to.get("/Rect").and_then(array).unwrap();
+            assert_eq!(number(own.get(0).unwrap()), number(rect.get(0).unwrap()));
+            number(rect.get(0).unwrap()).unwrap()
+        };
+        assert_eq!((left(0), left(1)), (108.0, 98.0), "{is_list}");
+    }
+}
+
+#[test]
+fn among_thousands_of_notes_a_link_goes_with_its_line() {
+    let note = "/Subtype /Text /Rect [0 0 9 9] /Contents (Note)".to_owned();
+    let mut all = vec![note; 6000];
+    all.push(link("100 298 190 310"));
+    let after = after(&all, &[(LINE, To::Gone)]);
+    assert_eq!(after.all.len(), 6000);
+    assert!(!after.file.contains("/Link /Rect"));
+}
+
+#[test]
+fn a_mark_over_two_lines_goes_with_both() {
+    let over = [mark(
+        "Highlight",
+        &[[100, 298, 190, 310], [100, 278, 178, 290]],
+        "",
+    )];
+    let both = |second: To| {
+        after(
+            &over,
+            &[(LINE, moved(10.0, -5.0)), ("Another line", second)],
+        )
+    };
+    let together = both(moved(10.0, -5.0));
+    let quads = [
+        110, 315, 200, 315, 110, 303, 200, 303, 110, 295, 188, 295, 110, 283, 188, 283,
+    ];
+    together.is_at(0, "/QuadPoints", &quads.map(f64::from));
+    assert!(together.all[0].has("/AP"));
+    for other in [moved(10.0, 5.0), retyped("Other line")] {
+        assert_eq!(both(other).numbers(0, "/QuadPoints")[0], 100.0);
+    }
+}
+
+/// The words that a program recognised are in the same place, and are no other line for a mark.
+#[test]
+fn a_mark_follows_a_line_with_an_invisible_copy() {
+    let hidden = "BT 3 Tr /C 10 Tf 103.6 296.4 Td (Some words here) Tj ET BT 0 Tr ET";
+    let marks = [mark("Highlight", &[[100, 298, 190, 310]], "")];
+    let pdf = document_of(&format!("{hidden} {CONTENT}"), &marks);
+    let change = change_of(&pdf, LINE, moved(10.0, 0.0));
+    let list = EditList::new(Vec::new()).with_changes(vec![change]);
+    edits::write(&pdf, &list, &Fonts::new(), &BTreeMap::new(), &mut |_, _| {}).unwrap();
+    let all = pages(&pdf).unwrap()[0]
+        .get("/Annots")
+        .and_then(array)
+        .unwrap();
+    let rect = dict(all.get(0).unwrap())
+        .unwrap()
+        .get("/Rect")
+        .and_then(array);
+    assert_eq!(rect.unwrap().get(0).and_then(number), Some(110.0));
+}
+
+/// Nothing follows on a page with more annotations than are looked at: it is told.
+#[test]
+fn too_many_notes_are_told() {
+    let pdf = document(&[link("100 298 190 310")]);
+    let page = pages(&pdf).unwrap().remove(0);
+    let many = QPdf::parse_object(&pdf, &format!("[{}]", "null ".repeat(200_001))).unwrap();
+    page.set("/Annots", many);
+    let change = change_of(&pdf, LINE, To::Gone);
+    let told = super::foresee(&pdf, 0, &[change]).unwrap();
+    assert_eq!(told[0].what, Surprise::NoteStays);
 }
