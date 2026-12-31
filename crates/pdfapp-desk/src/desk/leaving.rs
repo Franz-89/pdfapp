@@ -14,7 +14,7 @@ use pdfapp_core::{ToolId, ToolSpec};
 use super::{Desk, Stage};
 use crate::changes::Changes;
 use crate::editor::Editor;
-use crate::item::FileId;
+use crate::item::{FileId, State};
 use crate::options::OptionsForm;
 
 /// What to ask before something that would lose what was added. See [`Desk::leave_question`].
@@ -90,10 +90,14 @@ impl Desk {
         let editor = self.editor.as_ref()?;
         let name = self.items.get(&editor.file()).map(crate::item::Item::name);
         let text = |key: &str| self.text(key, &[]);
-        let can_save = !editor.is_outdated() && (editor.has_new() || editor.is_loading());
+        let missing = self.why_not_saved();
+        let is_wanted = editor.has_new() || editor.is_loading();
+        let can_save = !editor.is_outdated() && missing.is_none() && is_wanted;
         let lost = editor.lost_text();
         let detail = if editor.is_outdated() {
             Some(editor.outdated_text())
+        } else if let Some(missing) = missing {
+            Some(format!("{missing}\n{}", text("app.editor.unsaved.detail")))
         } else if can_save || lost.is_none() {
             Some(text("app.editor.unsaved.detail"))
         } else {
@@ -108,6 +112,17 @@ impl Desk {
             discard: text("app.editor.unsaved.discard"),
             stay: text("app.action.cancel"),
         })
+    }
+
+    /// The document being edited cannot be read any more, so no copy of it can be made: it was deleted, or
+    /// has a password now.
+    fn why_not_saved(&self) -> Option<String> {
+        let item = self.items.get(&self.editor.as_ref()?.file())?;
+        match &item.state {
+            State::Failed(error) => Some(error.message(self.lang)),
+            State::Locked => Some(self.text("error.password-required", &[])),
+            _ => None,
+        }
     }
 
     pub fn answer_leaving(&mut self, answer: LeaveAnswer) {
@@ -212,10 +227,21 @@ impl Desk {
         let is_loading = editor.is_some_and(Editor::is_loading);
         let is_outdated = editor.is_some_and(Editor::is_outdated);
         let has_new = editor.is_some_and(Editor::has_new);
+        // The file is being read again: whether it can be saved is known in a moment.
+        let is_reading = self.is_reopening()
+            || editor.is_some_and(|editor| {
+                let item = self.items.get(&editor.file());
+                item.is_some_and(|item| item.state == State::Checking)
+            });
         let has_more = has_new || is_loading || editor.map_or(0, Editor::lost) > told_lost;
         match step {
             Step::Asking | Step::Saving => {}
-            Step::Waiting if self.stage == Stage::Running || is_loading => {}
+            Step::Waiting if self.stage == Stage::Running || is_loading || is_reading => {}
+            // It could be saved when the person answered, and now it cannot: the question says why.
+            Step::Waiting if has_new && !is_outdated && self.why_not_saved().is_some() => {
+                self.leaving_is_at(Step::Asking);
+                self.changed(Changes::QUESTION);
+            }
             // Of a document that has changed meanwhile.
             Step::Waiting if is_outdated && has_new => self.give_up_leaving(),
             Step::Waiting if has_new => {

@@ -275,6 +275,7 @@
   "app.menu.zoom-out@windows": "Smaller pages",
   "app.changed.one": "“{0}” has changed since you opened it. Look at it again, then start.",
   "app.changed.many": "{0} files have changed since you opened them. Look at them again, then start.",
+  "app.changed.edit": "“{0}” has changed since you opened it. Look at it again, then save.",
   "app.changed.pages": "It has a different number of pages, so what you had done to the pages was removed.",
   "app.password": "Password",
   "app.password.title": "“{0}” is protected",

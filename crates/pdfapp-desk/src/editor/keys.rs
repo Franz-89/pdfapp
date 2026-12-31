@@ -4,7 +4,7 @@ use pdfapp_core::Lang;
 use pdfapp_page::{Motion, WordStop};
 
 use super::offers::command_name;
-use super::{Command, Order};
+use super::{Command, Order, Tool};
 use crate::words::text;
 
 /// The keys that are the same on all keyboards, and those that write something.
@@ -27,6 +27,10 @@ pub enum Key {
     /// The character that it would write without modifiers: only to look for shortcuts. What is
     /// written goes to [`Editor::type_text`](super::Editor::type_text).
     Character(char),
+    /// The key at the place of this digit in the row above the letters, from 0 to 9, whatever it writes. On a
+    /// French keyboard it writes a digit only with Shift. For an app that knows the place, when the
+    /// character is not a digit and Ctrl or ⌘ is held.
+    Digit(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -85,6 +89,7 @@ fn keys_in_words(lang: Lang, system: System, held: Modifiers, keys: &[Key]) -> S
     let one = |key: &Key| match key {
         Key::Character(' ') => text("app.key.space"),
         Key::Character(c) => c.to_uppercase().to_string(),
+        Key::Digit(digit) => digit.to_string(),
         Key::Delete if !is_mac => text("app.key.delete"),
         Key::Enter if !is_mac => text("app.key.enter"),
         Key::Backspace | Key::Delete => "⌫".to_owned(),
@@ -254,7 +259,17 @@ fn rows(system: System) -> Vec<Rows> {
     ]
 }
 
-pub(crate) fn key_groups(lang: Lang, system: System) -> Vec<KeyGroup> {
+/// Those of a tool that is not here are left out, and so is a group with nothing left.
+pub(crate) fn key_groups(lang: Lang, system: System, tools: &[Tool]) -> Vec<KeyGroup> {
+    let is_here = |label: &str| {
+        let of_text = [
+            Command::EditText,
+            Command::Bold,
+            Command::Italic,
+            Command::Escape,
+        ];
+        tools.contains(&Tool::Text) || !of_text.map(command_name).contains(&label)
+    };
     let row = |(label, ways): (&str, Ways)| KeyRow {
         label: text(lang, label, &[]),
         keys: ways
@@ -266,8 +281,13 @@ pub(crate) fn key_groups(lang: Lang, system: System) -> Vec<KeyGroup> {
     groups
         .map(|(title, rows)| KeyGroup {
             title: text(lang, title, &[]),
-            rows: rows.into_iter().map(row).collect(),
+            rows: rows
+                .into_iter()
+                .filter(|(label, _)| is_here(label))
+                .map(row)
+                .collect(),
         })
+        .filter(|group: &KeyGroup| !group.rows.is_empty())
         .collect()
 }
 
@@ -377,6 +397,10 @@ pub(crate) fn meaning(system: System, key: Key, held: Modifiers, focus: Focus) -
             Meaning::Scroll(if held.shift { -PAGE } else { PAGE })
         }
         (Key::Character(c), _) => shortcut(c, held),
+        (Key::Digit(digit), _) => {
+            let digit = char::from_digit(digit.into(), 10);
+            digit.map_or(Meaning::Nothing, |digit| shortcut(digit, held))
+        }
         (_, Focus::Text) => while_writing(system, key, held),
         // Elsewhere they go back and forward, and here they turn what is selected: who has nothing
         // selected may have wanted that, and must not find themselves somewhere else.
@@ -417,10 +441,10 @@ fn shortcut(c: char, held: Modifiers) -> Meaning {
         ('i', false) => Command::Italic,
         ('+' | '=', _) => Command::ZoomIn,
         ('-', _) => Command::ZoomOut,
-        ('0', false) => Command::ActualSize,
-        ('1', false) => Command::FitPage,
-        ('2', false) => Command::FitWidth,
-        // Shift writes the others on many keyboards.
+        // Shift writes the digits on some keyboards, and the others on many.
+        ('0', _) => Command::ActualSize,
+        ('1', _) => Command::FitPage,
+        ('2', _) => Command::FitWidth,
         (']', true) | ('}', _) => Command::Arrange(Order::Front),
         ('[', true) | ('{', _) => Command::Arrange(Order::Back),
         (']', false) => Command::Arrange(Order::Forward),
@@ -462,7 +486,7 @@ fn while_writing(system: System, key: Key, held: Modifiers) -> Meaning {
         Key::Escape => return Meaning::Command(Command::Escape),
         Key::PageUp => return Meaning::Scroll(-PAGE),
         Key::PageDown => return Meaning::Scroll(PAGE),
-        Key::Tab | Key::F2 | Key::Character(_) => return Meaning::Nothing,
+        Key::Tab | Key::F2 | Key::Character(_) | Key::Digit(_) => return Meaning::Nothing,
     };
     Meaning::Go(motion, held.shift)
 }
@@ -505,7 +529,7 @@ fn on_objects(key: Key, held: Modifiers) -> Meaning {
         Key::PageDown => return Meaning::Scroll(PAGE),
         Key::Home => return Meaning::FirstPage,
         Key::End => return Meaning::LastPage,
-        Key::Character(_) => return Meaning::Nothing,
+        Key::Character(_) | Key::Digit(_) => return Meaning::Nothing,
     })
 }
 
@@ -678,7 +702,7 @@ mod tests {
         let words = |lang, system, key: &str| {
             // Each system writes the labels in its own way.
             let label = text(lang, key, &[]);
-            let rows = key_groups(lang, system)
+            let rows = key_groups(lang, system, &Tool::ALL)
                 .into_iter()
                 .flat_map(|group| group.rows);
             let mut rows = rows.filter(|row| row.label == label);
@@ -702,6 +726,34 @@ mod tests {
             ["Spazio", "Pag giù"]
         );
         assert_eq!(words(Lang::En, mac, "app.editor.command.previous"), ["⇧⇥"]);
+    }
+
+    /// On a French keyboard "1" needs Shift, and without it the key writes "&".
+    #[test]
+    fn the_digits_are_found_on_every_keyboard() {
+        let expected = [
+            ('0', 0, Command::ActualSize),
+            ('1', 1, Command::FitPage),
+            ('2', 2, Command::FitWidth),
+        ];
+        let with_shift = Modifiers {
+            shift: true,
+            ..PRIMARY
+        };
+        for (character, digit, command) in expected {
+            for focus in [Focus::Objects, Focus::Pages, Focus::Text] {
+                for held in [PRIMARY, with_shift] {
+                    for key in [Key::Character(character), Key::Digit(digit)] {
+                        let found = meaning(System::Linux, key, held, focus);
+                        assert_eq!(found, Meaning::Command(command), "{key:?}, {held:?}");
+                    }
+                }
+                let alone = meaning(System::Linux, Key::Digit(digit), NONE, focus);
+                assert_eq!(alone, Meaning::Nothing);
+            }
+        }
+        let other = meaning(System::Linux, Key::Digit(200), PRIMARY, Focus::Pages);
+        assert_eq!(other, Meaning::Nothing);
     }
 
     /// Elsewhere on Windows and Linux they go back and forward.

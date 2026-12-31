@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use pdfapp_core::{
     Bitmap, DocInfo, InputFile, JobEvent, JobSpec, Lang, PageSize, PdfError, ToolId,
 };
-use pdfapp_desk::editor::{Change, Command, Damage, Editor, Pointer, Screen, Tool};
+use pdfapp_desk::editor::{Change, Command, Damage, Editor, Pointer, Screen, Signing, Tool};
 use pdfapp_desk::{Background, Desk, Preferences, RunningJob, Service};
 use pdfapp_page::{PageKey, Point};
 
@@ -81,6 +81,36 @@ fn main() {
             }
         }
     }
+    println!("a signature: points, a movement (median), all of it made again");
+    for count in [100, 6_000, 15_000] {
+        measure_signature(count);
+    }
+}
+
+/// On the sheet where a person signs: a movement and what to paint, and the same all made again.
+fn measure_signature(count: usize) {
+    let mut signing = Signing::default();
+    let start = hand(0);
+    signing.press(start.x, start.y);
+    let mut times = Vec::new();
+    for i in 1..count {
+        let at = hand(i);
+        let start = Instant::now();
+        signing.moved(at.x, at.y);
+        black_box(signing.looks());
+        times.push(start.elapsed());
+    }
+    let mut last = times.split_off(times.len() - LAST.min(times.len()));
+    last.sort();
+    let start = Instant::now();
+    black_box(signing.look());
+    let whole = start.elapsed();
+    let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+    println!(
+        "{count:>7} {:>8.3} ms {:>8.3} ms",
+        ms(last[last.len() / 2]),
+        ms(whole)
+    );
 }
 
 fn measure(count: usize, opacity: f32) {
