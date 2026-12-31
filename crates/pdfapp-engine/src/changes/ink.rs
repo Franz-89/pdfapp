@@ -1,8 +1,7 @@
 //! Where the letters of a line are seen, and whether something cuts them.
 
-use pdfapp_page::{Point, Quad, Rect};
+use pdfapp_page::{Fonts, Point, Quad, Rect};
 
-use super::Out;
 use super::line::Glyph;
 use crate::content::{PageContent, Show};
 
@@ -18,7 +17,7 @@ pub fn around(
     show: &Show,
     glyph: &Glyph,
     (at, scale): (Point, f64),
-    out: &Out,
+    fonts: &Fonts,
 ) -> Option<Rect> {
     let font = page.font(show);
     let (outline, width, em) = match glyph {
@@ -32,7 +31,6 @@ pub fn around(
         }
         Glyph::Same(code) => (font.outline(*code), font.glyph(*code).width, 1.0),
         Glyph::Similar(id, glyph, _) => {
-            let fonts = out.shared.fonts;
             let outline = fonts.outline(*id, *glyph).clone();
             (Some(outline), fonts.advance(*id, *glyph), font.em)
         }

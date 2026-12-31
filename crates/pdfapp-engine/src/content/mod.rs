@@ -415,7 +415,7 @@ impl PageContent {
             image.painted > painted && is_plain && !image.is_hidden && !image.is_stencil
         });
         let images = images.filter_map(|image| {
-            let whole = image.box_on_page()?;
+            let whole = image.around()?;
             image
                 .state
                 .clip
@@ -479,14 +479,14 @@ impl Image {
     ///
     /// When it is slanted, or its crop is not a box, less than this can be seen.
     pub fn seen(&self, page: &PageContent) -> Option<Rect> {
-        let whole = self.box_on_page()?;
+        let whole = self.around()?;
         let clip = self.state.clip.unwrap_or(whole);
         let seen = shared(shared(whole, clip)?, page.sides)?;
         place::around(page.to_view, seen)
     }
 
     /// Around all of it, on the page as it is written.
-    fn box_on_page(&self) -> Option<Rect> {
+    pub fn around(&self) -> Option<Rect> {
         let corners = Quad::from(Rect::new(0.0, 0.0, 1.0, 1.0)).0;
         Rect::around(corners.map(|corner| self.to_page.apply(corner)))
     }
