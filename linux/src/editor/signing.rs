@@ -1,15 +1,14 @@
 //! The sheet where a person signs, with the pointer, a finger or a pen, or with an image.
 
-use std::cell::RefCell;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::accessible::Property;
-use gtk::{gdk, gio, glib, graphene, gsk};
+use gtk::{gdk, glib, graphene, gsk};
 use pdfapp_desk::editor::{Look, Picture, SignatureSource, Signing, SigningWords};
 use pdfapp_page::{Matrix, Rect};
 
@@ -30,6 +29,8 @@ pub struct SigningSheet {
     /// Over the sheet, for an image that cannot be read.
     messages: adw::ToastOverlay,
     view: Weak<EditorView>,
+    /// An image was chosen and is being read: which picture the signature had before.
+    reading: Cell<Option<usize>>,
 }
 
 impl EditorView {
@@ -62,6 +63,24 @@ impl EditorView {
         }
     }
 
+    /// The image chosen on the sheet has been read, and is on the page.
+    pub(super) fn look_at_the_sheet(&self) {
+        let before = self
+            .sheet
+            .borrow()
+            .as_ref()
+            .and_then(|sheet| sheet.reading.get());
+        if before.is_some_and(|before| before != self.picture_of_the_signature()) {
+            self.leave_the_sheet();
+        }
+    }
+
+    /// Where it is, which tells one from another. Zero when there is none.
+    fn picture_of_the_signature(&self) -> usize {
+        let picture = self.session.read(|desk| desk.editor()?.signature_picture());
+        picture.map_or(0, |picture| Arc::as_ptr(&picture) as usize)
+    }
+
     pub fn leave_the_sheet(&self) {
         let sheet = self.sheet.take();
         if let Some(sheet) = sheet {
@@ -74,8 +93,7 @@ impl EditorView {
         let sheet = self.sheet.borrow();
         sheet
             .as_ref()
-            .map_or(&self.messages, |sheet| &sheet.messages)
-            .clone()
+            .map_or_else(|| self.messages.clone(), |sheet| sheet.messages())
     }
 }
 
@@ -148,6 +166,7 @@ impl SigningSheet {
             remember,
             messages,
             view: Rc::downgrade(view),
+            reading: Cell::default(),
         });
         // Nothing in the dialog may hold the sheet, or it would never go away.
         let when_clicked = |button: &gtk::Button, run: fn(&Rc<SigningSheet>)| {
@@ -253,31 +272,28 @@ impl SigningSheet {
             let Some(path) = chosen.ok().and_then(|file| file.path()) else {
                 return;
             };
-            let begins = path.clone();
-            let is_image = gio::spawn_blocking(move || begins_as_an_image(&begins)).await;
             if let Some(sheet) = this.upgrade() {
-                sheet.use_image(path, is_image.unwrap_or(false));
+                sheet.use_image(path);
             }
         });
     }
 
-    /// One that cannot be read is told, and the sheet stays with what was drawn.
-    fn use_image(&self, path: PathBuf, is_image: bool) {
-        let source = SignatureSource::File(path);
-        if is_image {
-            self.finish(source);
-        } else if let Some(view) = self.view.upgrade() {
+    /// The sheet goes away when the image is on the page: of one that cannot be read, also only at its end, it is
+    /// told, and the sheet stays with what was drawn.
+    fn use_image(&self, path: PathBuf) {
+        if let Some(view) = self.view.upgrade() {
             let remember = self.remember.is_active();
-            view.edit(|editor| editor.sign_with(source, remember));
+            self.reading.set(Some(view.picture_of_the_signature()));
+            view.edit(|editor| editor.sign_with(SignatureSource::File(path), remember));
         }
     }
-}
 
-/// Only its first bytes: the rest is read by the engine.
-fn begins_as_an_image(path: &Path) -> bool {
-    let mut start = [0; 8];
-    let read = std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut start));
-    read.is_ok() && (start == *b"\x89PNG\r\n\x1a\n" || start.starts_with(&[0xFF, 0xD8, 0xFF]))
+    /// Where a message is seen while the sheet is there. A message is also what comes of an image that cannot
+    /// be read.
+    fn messages(&self) -> adw::ToastOverlay {
+        self.reading.set(None);
+        self.messages.clone()
+    }
 }
 
 glib::wrapper! {
@@ -572,27 +588,5 @@ mod imp {
             snapshot.pop();
             paint_its_edge(snapshot, &place);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::begins_as_an_image;
-
-    #[test]
-    fn an_image_is_known_by_how_it_begins() {
-        let folder = std::env::temp_dir().join(format!("pdfapp-signing-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let begins = |bytes: &[u8]| {
-            let path = folder.join("a.png");
-            std::fs::write(&path, bytes).unwrap();
-            begins_as_an_image(&path)
-        };
-        assert!(begins(b"\x89PNG\r\n\x1a\n and the rest"));
-        assert!(begins(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46]));
-        assert!(!begins(b"not an image"));
-        assert!(!begins(b"\x89PNG"));
-        std::fs::remove_dir_all(&folder).unwrap();
-        assert!(!begins_as_an_image(&folder.join("a.png")));
     }
 }

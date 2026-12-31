@@ -307,7 +307,8 @@ class Pixels(Case):
             app.click("app.editor.signature.use")
             wait("the signature", lambda: len(app.added()) == 1)
 
-        self.compare("lease", draw)
+        # On the page its line is thinner than a point: from near, a difference in it is seen too.
+        self.compare("lease", draw, zooms=(150, 300))
 
     def test_on_a_fine_screen(self):
         # The page is narrower than the window, so where it starts is seen to the pixel.

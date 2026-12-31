@@ -61,6 +61,31 @@ class Ink(Case):
         self.assertEqual(len(app.added()), 1)
         self.assertQuiet(app)
 
+    def half_a_line(self, app):
+        """With the button still down."""
+        app.tool("ink")
+        x, y = app.on_screen(1, 100, 200)
+        moves = [f"mousemove {x + 8 * n} {y + n % 5} sleep 0.004".split() for n in range(30)]
+        subprocess.run(["xdotool", *moves[0], "mousedown", "1", *sum(moves[1:], [])], check=True)
+
+    def test_another_button_ends_the_line_and_keeps_it(self):
+        app = self.edit()
+        for count, button in enumerate(("2", "8", "3"), 1):
+            with self.subTest(button):
+                self.half_a_line(app)
+                subprocess.run(["xdotool", "click", button, "mouseup", "1"], check=True)
+                wait("the line", lambda: len(app.added()) == count)
+                app.key("Escape")
+        self.assertQuiet(app)
+
+    def test_told_to_end_in_the_middle_of_a_line(self):
+        app = self.edit()
+        self.half_a_line(app)
+        app.process.terminate()
+        self.assertEqual(app.process.wait(timeout=20), 0)
+        subprocess.run(["xdotool", "mouseup", "1"], check=True)
+        self.assertIn("a-edited.pdf", self.files())
+
 
 if __name__ == "__main__":
     unittest.main()

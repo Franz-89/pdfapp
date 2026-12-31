@@ -423,6 +423,7 @@ impl EditorView {
             let events = self.do_in_editor(Editor::take_events);
             self.look_after_the_input();
             self.show_the_frame();
+            self.look_at_the_sheet();
             events.into_iter().for_each(|event| self.tell(event));
         }
         if changes.intersects(Changes::STAGE | Changes::OPTIONS) || is_new {

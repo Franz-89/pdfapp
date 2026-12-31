@@ -173,9 +173,12 @@ class Desktop(Case):
         self.assertEqual(self.files().count("b-edited.pdf"), 1)
 
     def test_an_image_as_signature(self):
-        """One that is none leaves the sheet as it is, with what was drawn."""
+        """One that is none, or that is cut short, leaves the sheet as it is, with what was drawn."""
         false = self.folder / "false.png"
         false.write_bytes(b"this is no image")
+        whole = picture(self.folder / "true.png", 300, 120)
+        cut = self.folder / "cut.png"
+        cut.write_bytes(whole.read_bytes()[: whole.stat().st_size // 2])
         self.answer(files=[false])
         app = self.open_with_portals(self.make("lease", "a.pdf", 2))
         app.settle()
@@ -194,8 +197,12 @@ class Desktop(Case):
         wait("the message", lambda: any("false.png" in n.name for n in app.all("label")))
         app.screenshot("signature-no-image", is_still=False)
         self.assertTrue(has_state(sign, pyatspi.STATE_SENSITIVE))
+        self.answer(files=[cut])
+        app.click("app.editor.signature.image")
+        wait("the message", lambda: any("cut.png" in n.name for n in app.all("label")))
+        self.assertTrue(has_state(sign, pyatspi.STATE_SENSITIVE))
         self.assertEqual(app.added(), [])
-        self.answer(files=[picture(self.folder / "true.png", 300, 120)])
+        self.answer(files=[whole])
         app.click("app.editor.signature.image")
         wait("the signature", lambda: len(app.added()) == 1)
         self.assertFalse(app.is_shown("image", app.text("app.editor.signature.draw")))

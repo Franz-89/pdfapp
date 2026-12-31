@@ -200,11 +200,15 @@ fn follow_the_press(view: &Rc<EditorView>) {
         }
     });
     let this = Rc::downgrade(view);
-    // Somebody else has it now, such as the compositor.
-    drag.connect_cancel(move |_, _| {
-        if let Some(view) = this.upgrade() {
-            give_up(&view);
+    drag.connect_cancel(move |drag, _| {
+        let Some(view) = this.upgrade() else { return };
+        // With another button pressed the hand is still there: what it was doing ends where it is.
+        let event = drag.current_event();
+        if event.is_some_and(|event| event.event_type() == gdk::EventType::ButtonPress) {
+            return let_go(&view);
         }
+        // Somebody else has it now, such as the compositor.
+        give_up(&view);
     });
     view.canvas.add_controller(click.clone());
     view.canvas.add_controller(drag.clone());
@@ -325,6 +329,8 @@ fn open_the_menu(view: &Rc<EditorView>) {
     let this = Rc::downgrade(view);
     click.connect_pressed(move |click, _, x, y| {
         if let Some(view) = this.upgrade() {
+            // What the other button was doing ends where it is, before the menu takes the pointer.
+            let_go(&view);
             click.set_state(gtk::EventSequenceState::Claimed);
             view.confirm_typed();
             view.take_the_keyboard();
