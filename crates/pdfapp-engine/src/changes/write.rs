@@ -247,16 +247,8 @@ impl Writer<'_> {
 
 /// A part of a content with some changes, which are in it and in order.
 fn with(stream: &Stream, range: Range<usize>, splices: &[Splice]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(range.len());
-    let mut kept = range.start;
-    for (place, bytes) in splices {
-        result.extend_from_slice(&stream.bytes[kept..place.start]);
-        // Words that were apart stay so.
-        result.push(b' ');
-        result.extend_from_slice(bytes);
-        result.push(b' ');
-        kept = place.end;
-    }
-    result.extend_from_slice(&stream.bytes[kept..range.end]);
-    result
+    let splices = splices
+        .iter()
+        .map(|(place, bytes)| (place.clone(), &bytes[..]));
+    stream.spliced(range, splices)
 }

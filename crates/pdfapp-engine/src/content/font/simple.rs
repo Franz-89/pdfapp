@@ -9,6 +9,7 @@ use super::program::{Program, Widths};
 use super::standard::{Sign, Standard, encoding};
 use super::{Glyph, Kind, characters_map, mapped, readable};
 use crate::assemble::object::name;
+use crate::content::bytes::Budget;
 use crate::content::resources::numbers;
 use crate::document::{array, dict, number};
 
@@ -17,25 +18,28 @@ const SYMBOLIC: i64 = 1 << 2;
 /// The program inside the font, read only when the dictionary does not say enough: that is slow.
 struct Lazy<'a> {
     descriptor: Option<&'a QPdfDictionary>,
+    budget: &'a Budget,
     program: Option<Option<Program>>,
 }
 
 impl Lazy<'_> {
     fn get(&mut self) -> Option<&Program> {
-        let read = || self.descriptor.and_then(Program::of);
+        let read = || Program::of(self.descriptor?, self.budget);
         self.program.get_or_insert_with(read).as_ref()
     }
 }
 
-/// What each of the 256 codes draws. `font_name` is without its slash.
+/// What each of the 256 codes draws, and what it stands for. `font_name` is without its slash.
 pub fn glyphs(
     font: &QPdfDictionary,
     font_name: &str,
     kind: Kind,
     descriptor: Option<&QPdfDictionary>,
-) -> Vec<Glyph> {
+    budget: &Budget,
+) -> (Vec<Glyph>, Vec<Option<Sign>>) {
     let mut program = Lazy {
         descriptor,
+        budget,
         program: None,
     };
     let flags = descriptor.and_then(|one| one.get("/Flags"));
@@ -45,7 +49,7 @@ pub fn glyphs(
         _ => Standard::named(font_name),
     };
     let signs = signs(font, kind, standard, flags, &mut program);
-    let map = characters_map(font);
+    let map = characters_map(font, budget);
     let characters: Vec<Option<Rc<str>>> = (0..256)
         .map(|code| {
             let said = map.as_ref().and_then(|map| mapped(map, code as u32));
@@ -58,28 +62,29 @@ pub fn glyphs(
         .collect();
     let characters = with_program(characters, &signs, &mut program);
 
-    let widths = widths(font, kind, descriptor);
-    let by_program = widths.is_none() && standard.is_none() && kind != Kind::Drawn;
+    let (widths, missing) = widths(font, kind, descriptor);
+    // A font of the file can have the name of a standard one, and other letters.
+    let by_program = widths.is_none() && kind != Kind::Drawn;
     let by_program = by_program
         .then(|| program.get().map(Program::widths))
         .flatten();
     let instead = standard.unwrap_or_else(|| Standard::instead_of(font_name, flags));
     let glyph = |(code, characters): (usize, Option<Rc<str>>)| {
-        let width = match (&widths, &by_program) {
+        let sign = signs[code].as_ref();
+        let known = match (&widths, &by_program) {
             (Some(widths), _) => widths[code],
-            (None, Some(program)) => program_width(program, signs[code].as_ref(), &characters),
-            (None, None) => signs[code]
-                .as_ref()
-                .and_then(|sign| instead.width(sign, only(&characters)))
-                .unwrap_or(0.0),
+            (None, Some(program)) => Some(program_width(program, sign, &characters)),
+            (None, None) => sign.and_then(|sign| instead.width(sign, only(&characters))),
         };
         Glyph {
-            width,
+            width: known.unwrap_or(missing),
+            has_width: known.is_some(),
             characters,
             vertical: None,
         }
     };
-    characters.into_iter().enumerate().map(glyph).collect()
+    let glyphs = characters.into_iter().enumerate().map(glyph).collect();
+    (glyphs, signs)
 }
 
 /// The letters of Helvetica, for a text without a font.
@@ -91,6 +96,7 @@ pub fn helvetica() -> Vec<Glyph> {
         let width = sign.and_then(|sign| helvetica.width(&sign, only(&characters)));
         Glyph {
             width: width.unwrap_or(0.0),
+            has_width: width.is_some(),
             characters,
             vertical: None,
         }
@@ -161,7 +167,7 @@ fn signs(
                 if let Some(sign) = signs.get_mut(code) {
                     *sign = (glyph != ".notdef").then_some(Sign::Name(glyph));
                 }
-                code += 1;
+                code = code.saturating_add(1);
             } else {
                 code = number(change).unwrap_or(0.0) as usize;
             }
@@ -201,13 +207,15 @@ fn program_width(widths: &Widths, sign: Option<&Sign>, characters: &Option<Rc<st
     by_name.or_else(by_character).copied().unwrap_or(0.0)
 }
 
-/// The widths that the font says. `None` when it says none.
+/// The widths that the font says, `None` when it says none, and that of the letters it forgets.
 fn widths(
     font: &QPdfDictionary,
     kind: Kind,
     descriptor: Option<&QPdfDictionary>,
-) -> Option<Vec<f64>> {
-    let said = font.get("/Widths").and_then(array)?;
+) -> (Option<Vec<Option<f64>>>, f64) {
+    let Some(said) = font.get("/Widths").and_then(array) else {
+        return (None, 0.0);
+    };
     let first = font.get("/FirstChar").and_then(number).unwrap_or(0.0) as i64;
     let one = if kind == Kind::Drawn {
         numbers::<6>(font, "/FontMatrix").map_or(0.001, |matrix| matrix[0])
@@ -217,12 +225,9 @@ fn widths(
     let missing = descriptor.and_then(|one| one.get("/MissingWidth"));
     let missing = missing.and_then(number).unwrap_or(0.0);
     let width = |code: i64| {
-        let index = usize::try_from(code - first).ok()?;
+        let index = usize::try_from(code.saturating_sub(first)).ok()?;
         said.get(index).and_then(number)
     };
-    Some(
-        (0..256)
-            .map(|c| width(c).unwrap_or(missing) * one)
-            .collect(),
-    )
+    let widths = (0..256).map(|c| Some(width(c)? * one)).collect();
+    (Some(widths), missing * one)
 }

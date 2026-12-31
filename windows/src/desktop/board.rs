@@ -14,7 +14,7 @@ use windows::core::PCWSTR;
 
 use super::keyboard::{held, is_repeated, times};
 use super::{Shell, TIMER_FOLLOW};
-use crate::ui::{Event, Point};
+use crate::ui::{Event, News, Point};
 
 /// How long after the last movement what is around the pages is asked for again, in milliseconds.
 const STILL: u32 = 80;
@@ -24,28 +24,34 @@ const LONG_STILL: u32 = 500;
 const LONG: usize = 5_000;
 
 impl Shell {
-    /// Shows what has come of some events: only the pages when nothing else has changed, or not yet.
+    /// Shows what has come of some events: only the pages when that is all, and what is around them as soon
+    /// as nothing moves for a moment, also with the button down.
     pub(super) fn follow(&self) {
-        let is_only_board = self.app.borrow_mut().has_only_board_news();
+        let news = self.app.borrow_mut().take_news();
         // A grid that has scrolled has to ask for what is in sight now, and that is told by nobody.
-        if !is_only_board || self.view.borrow().is_stale() {
+        if news == News::All || self.view.borrow().is_stale() {
             self.rebuild();
             return;
         }
-        let seen = self.app.borrow().board();
-        self.view.borrow_mut().see(seen);
+        if news == News::Board {
+            let seen = self.app.borrow().board();
+            self.view.borrow_mut().see(seen);
+            self.show_the_rest_later();
+        }
+        // Without news the rest is not put off: under a hand that is still, time passes many times in a second.
         self.apply();
-        // While something is dragged the rest waits until it is let go.
-        let is_dragging = self.view.borrow().is_on_board();
+    }
+
+    fn show_the_rest_later(&self) {
         let is_long = {
             let app = self.app.borrow();
             let typing = app.editor().and_then(|editor| editor.typing());
             typing.is_some_and(|typing| typing.text().len() > LONG)
         };
-        let pause = if is_long { LONG_STILL } else { STILL };
+        let pause = Some(if is_long { LONG_STILL } else { STILL });
         #[cfg(debug_assertions)]
-        let is_dragging = is_dragging || self.leaves_the_rest.get();
-        self.set_timer(TIMER_FOLLOW, (!is_dragging).then_some(pause));
+        let pause = pause.filter(|_| !self.leaves_the_rest.get());
+        self.set_timer(TIMER_FOLLOW, pause);
     }
 
     /// Asks Windows to draw again what is different.

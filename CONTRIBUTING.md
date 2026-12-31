@@ -158,6 +158,9 @@ After a change to it, compare its letters and images with those of PDFium on the
 PDFAPP_PDFIUM_DIR=vendor/pdfium cargo run --release -p pdfapp-engine --example compare_letters -- corpus/*.pdf
 ```
 
+Where PDFium does not follow the format the reader does, as Poppler: `/Font` in an `/ExtGState`, and `Tz`, `Ts`
+and `TL` that a form takes from what draws it. PDFium draws those rare letters somewhere else.
+
 `SHOW_DIFFERENCES=1` lists them one by one. PDFium answers with the code of a letter where the file does not
 say its character, and cuts widths to thousandths: those differences are expected.
 

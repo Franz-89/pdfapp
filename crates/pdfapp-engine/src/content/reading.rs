@@ -69,15 +69,9 @@ fn units(page: &PageContent, seen: &[Seen]) -> Vec<Unit> {
     let characters = |one: &Seen| page.letters[one.letter as usize].characters.clone();
     // The mark that says what a letter means.
     let said_by = |one: &Seen| {
-        let mut mark = page.show(&page.letters[one.letter as usize]).mark;
-        while let Some(index) = mark {
-            let around = &page.marks[index as usize];
-            if let Some(text) = &around.actual_text {
-                return Some((index, text.clone()));
-            }
-            mark = around.parent;
-        }
-        None
+        let mark = page.show(&page.letters[one.letter as usize]).mark?;
+        let mark = page.marks[mark as usize].said_by?;
+        Some((mark, page.marks[mark as usize].actual_text.clone()?))
     };
     // Only where a letter does not say it itself: a letter is changed more easily than a mark.
     let needed: HashSet<u32> = seen
