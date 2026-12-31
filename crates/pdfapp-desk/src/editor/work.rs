@@ -8,6 +8,7 @@ use std::time::Duration;
 use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Query};
 use pdfapp_page::{Change, PageKey, PieceId, Pieces, Point, Rect};
 
+use super::figures::Wish;
 use super::images::{self, Clip, Image, NotLoaded, Source};
 use super::refusing::Small;
 use super::sets::{Edits, SetId};
@@ -22,10 +23,8 @@ pub(crate) enum Work {
     Text(u32, Query),
     /// The lines of text and the images that are already on a page.
     Pieces(u32, Query),
-    /// How a line of the original page is written.
-    Letters(PieceId, Query),
-    /// A piece of the original page alone, with so many pixels in a point.
-    PictureOf(PieceId, f64, Query),
+    /// What draws a piece of the original page alone.
+    Figure(PieceId, Wish, Query),
     /// What will not come out as one expects of a page with these changes.
     Foresee(u32, SetId, Arc<Vec<Change>>, Query),
     /// Wait so long, and then [`Editor::small_can_be_drawn`] about this revision.
@@ -346,6 +345,15 @@ impl<T> Asked<T> {
     }
 }
 
+/// Whether a layer is another one when the content of the page is changed. A link that covers only one line
+/// goes with it, and it is drawn over the page.
+pub(super) fn changes(layer: Layer) -> bool {
+    match layer {
+        Layer::Page | Layer::Above => true,
+        Layer::Multiply => false,
+    }
+}
+
 /// What the pictures of the pages may take when the person has not moved for a while, in bytes. What
 /// is in the window and just out of it stays anyway.
 const AT_REST: usize = 100 << 20;
@@ -358,6 +366,9 @@ const MOST_TEXTS: usize = 24;
 impl Editor {
     /// The next thing to do, if there is one. To ask again after every change and every answer.
     pub(crate) fn next_work(&mut self) -> Option<Work> {
+        if self.waiting_for_letters.is_some() && !self.awaits_letters() {
+            self.stop_waiting_for_letters();
+        }
         let work = self.next_thing();
         if matches!(
             work,
@@ -481,7 +492,10 @@ impl Editor {
     fn follow_changes(&mut self) {
         let visible = self.view.visible();
         let near = visible.start.saturating_sub(1)..visible.end + 1;
-        for page in near {
+        // What is foreseen is told of the others too.
+        let edited = self.state.edited_pages().map(|page| page.0);
+        let edited: Vec<u32> = edited.filter(|page| !near.contains(page)).collect();
+        for page in near.chain(edited) {
             // Of a document that was opened again it is not known yet whether they still fit.
             let is_checked = self.known.pieces.get(page).is_some();
             let (edits, ahead) = if is_checked {
@@ -495,8 +509,17 @@ impl Editor {
                 // It may be the change before that could not be drawn.
                 self.tiles.try_again(page);
             }
+            if self.sets.wished(page) == SetId::ORIGINAL {
+                self.foreseen.forget(page);
+            }
         }
         self.show_what_has_come();
+        let seen = self.view.visible().map(|page| {
+            let sheet = self.sheet(PageKey(page));
+            (sheet, self.sets.shown(page))
+        });
+        let seen = seen.collect();
+        self.tiles.are_seen(seen);
     }
 
     /// The pages of which all that is different in the window has been drawn are seen as they are now.
@@ -507,12 +530,21 @@ impl Editor {
             let sheet = self.sheet(PageKey(page));
             let part = self.part_in_sight(PageKey(page), 0.0);
             let alike = self.sets.alike(page, wished);
-            let has_come = !is_seen
-                || !self.tiles.has_some(page)
-                || self.tiles.can_show(sheet, wished, &alike, part, shown);
+            let layers: Vec<Layer> = self.layers(page).filter(|layer| changes(*layer)).collect();
+            // One out of sight waits too: who comes back to it finds it as it was, and not with a part that is
+            // not there.
+            let is_there = |&layer: &Layer| {
+                let tiles = &self.tiles;
+                tiles.can_show((sheet, layer, wished), &alike, part, shown)
+            };
+            let has_come = !self.tiles.has_some(page) || is_seen && layers.iter().all(is_there);
             if has_come {
+                if is_seen {
+                    for layer in layers {
+                        self.tiles.lend((sheet, layer, wished), &alike, part);
+                    }
+                }
                 self.sets.show_wished(page);
-                self.is_sound(PageKey(page));
                 self.told_undrawn.remove(&page);
                 self.changed();
             } else if self.tiles.has_failed(page)
@@ -544,7 +576,7 @@ impl Editor {
             return None;
         }
         let is_old = |page: &u32| {
-            let edits = self.state.edits_on(PageKey(*page));
+            let edits = self.good_edits(PageKey(*page));
             let there = self.small.get(page);
             !edits.is_empty()
                 && self.known.pieces.get(*page).is_some()
@@ -552,7 +584,7 @@ impl Editor {
         };
         let page = self.small_wanted.iter().copied().find(is_old)?;
         self.is_drawing_small = true;
-        let edits = self.state.edits_on(PageKey(page));
+        let edits = self.good_edits(PageKey(page));
         Some(Work::Small(page, self.small_pixels, edits))
     }
 
@@ -576,15 +608,13 @@ impl Editor {
 
     /// A page without changes has the picture of the document again, at once.
     pub(super) fn forget_old_small(&mut self) {
-        let state = &self.state;
-        let news = &mut self.small_news;
-        self.small.retain(|&page, _| {
-            let is_changed = !state.edits_on(PageKey(page)).is_empty();
-            if !is_changed {
-                news.push(page);
+        let pages: Vec<u32> = self.small.keys().copied().collect();
+        for page in pages {
+            if self.good_edits(PageKey(page)).is_empty() {
+                self.small.remove(&page);
+                self.small_news.push(page);
             }
-            is_changed
-        });
+        }
     }
 
     /// The small picture of a page with its changes, or with those it had until a moment ago.
@@ -655,9 +685,10 @@ impl Editor {
 
     /// The changes with which a layer of a page is to be drawn.
     fn set_of(&self, page: u32, layer: Layer) -> SetId {
-        match layer {
-            Layer::Page => self.sets.wished(page),
-            Layer::Multiply | Layer::Above => SetId::ORIGINAL,
+        if changes(layer) {
+            self.sets.wished(page)
+        } else {
+            SetId::ORIGINAL
         }
     }
 
@@ -702,13 +733,15 @@ impl Editor {
                 let without = self.sets.different(page.0, wished, ahead);
                 let cells = sheet.cells(part);
                 for cell in cells.filter(|cell| sheet.touches(*cell, &without)) {
-                    let key = Key {
-                        sheet,
-                        layer: Layer::Page,
-                        set: ahead,
-                        cell,
-                    };
-                    found.push((1, 0.0, key));
+                    for layer in self.layers(page.0).filter(|layer| changes(*layer)) {
+                        let key = Key {
+                            sheet,
+                            layer,
+                            set: ahead,
+                            cell,
+                        };
+                        found.push((1, 0.0, key));
+                    }
                 }
             }
             for (rank, layer) in (2..).zip(self.layers(page.0)) {
@@ -716,17 +749,11 @@ impl Editor {
                 for cell in sheet.cells(part) {
                     // A page without what is in hand lasts for as long as the hand moves: only what is
                     // different is worth a drawing.
-                    let square = sheet.cell(cell);
-                    if is_held
-                        && layer == Layer::Page
-                        && !self.tiles.has(&sheet, wished, cell)
-                        && self
-                            .tiles
-                            .can_show(sheet, wished, &alike, inside(square), shown)
-                    {
+                    let drawn = (sheet, layer, wished);
+                    if is_held && changes(layer) && self.tiles.has_sharp(drawn, &alike, cell) {
                         continue;
                     }
-                    let is_other = layer == Layer::Page && sheet.touches(cell, &different);
+                    let is_other = changes(layer) && sheet.touches(cell, &different);
                     let rank = if is_other { 0 } else { rank };
                     let center = sheet.cell(cell).center() * (1.0 / screen.pixels);
                     let at = Point::new(place.left, place.top) + center;
@@ -771,16 +798,20 @@ impl Editor {
         self.known.texts.try_again();
         self.known.pieces.try_again();
         self.known.above.try_again();
+        self.figures.try_again();
         self.plan_again();
     }
 
     pub(crate) fn tile_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
-        let (page, is_refused) = (key.sheet.page, matches!(answer, Some(Err(Lost::Refused))));
-        if is_refused && key.set == self.sets.wished(page) && !self.is_holding_on(PageKey(page)) {
+        let page = PageKey(key.sheet.page);
+        match answer {
             // It is not the page that is wrong.
-            self.tiles.done(key, None, 0);
-            self.take_back_refused(PageKey(page));
-            return;
+            Some(Err(Lost::Refused)) if self.is_refused(page, key.set) => {
+                self.tiles.done(key, None, 0);
+                return;
+            }
+            Some(Ok(_)) => self.is_sound(page, key.set),
+            _ => {}
         }
         let pause = self.pause_after(&answer);
         if self.tiles.done(key, answer, pause) {
@@ -903,9 +934,4 @@ impl Editor {
         let images = self.images.iter();
         self.tiles.bytes() + images.map(|one| one.shown.bitmap.rgba.len()).sum::<usize>()
     }
-}
-
-/// A little smaller, to touch only one tile.
-fn inside(square: Rect) -> Rect {
-    square.grown(-0.25)
 }

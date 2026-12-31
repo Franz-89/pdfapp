@@ -213,7 +213,8 @@ impl Letters {
 
     /// The letters of the line with another text. Those of the words that stay are the ones that were
     /// there, at the distances they had; the others look like what they replace, or else like the letter
-    /// before them. The same text always gives the same letters.
+    /// before them. What that look does not have is taken from another look of the line, so whether a
+    /// character can be written does not depend on where it is. The same text always gives the same letters.
     pub fn rewrite(&self, text: &str, fonts: &Fonts) -> Rewritten {
         self.rewrite_composing(text, &(0..0), fonts)
     }
@@ -274,42 +275,68 @@ impl Letters {
                     let like = self.replaced(before, stays[number]);
                     let like = like.map(|index| self.line[index]);
                     let (number, y) = like.map_or((0, 0.0), |like| (like.style, like.at.y));
-                    let style = &self.styles[number as usize];
-                    let own = known.entry(number).or_insert_with(|| style.by_text());
-                    let composed_letter: String;
-                    let found = match own.get(character) {
-                        None => {
-                            composed_letter = character.nfc().collect();
-                            own.get(composed_letter.as_str())
-                        }
-                        found => found,
-                    };
                     let start = Point::new(pen, y);
                     let letters_before = done.letters.len();
-                    let mut add = |source, place, at| {
+                    let composed_letter: String = character.nfc().collect();
+                    let is_composed = composed.start <= place.start && place.end <= composed.end;
+                    // First as the letters beside it. What that look does not have, in either font, is
+                    // taken from another look of the line: so whether a character can be written does not
+                    // depend on where.
+                    let others = (0..self.styles.len() as u32).filter(|other| *other != number);
+                    let looks: Vec<u32> = std::iter::once(number).chain(others).collect();
+                    let mut own = |look: u32| {
+                        let letters = known
+                            .entry(look)
+                            .or_insert_with(|| self.styles[look as usize].by_text());
+                        let found = letters.get(character);
+                        let found = found.or_else(|| letters.get(composed_letter.as_str()));
+                        found.map(|letter| (look, *letter))
+                    };
+                    let mut lent = |look: u32, is_composed: bool| {
+                        let font = self.styles[look as usize].similar;
+                        let alone = similar.entry((font, character, is_composed));
+                        let alone =
+                            alone.or_insert_with(|| fonts.alone(font, character, is_composed));
+                        alone.clone()
+                    };
+                    let is_whole = |alone: &Alone| alone.missing.is_empty();
+                    let mut found = own(number);
+                    let mut look = number;
+                    let mut alone = Alone::default();
+                    if found.is_none() {
+                        alone = lent(number, false);
+                        if !is_whole(&alone) {
+                            found = looks.iter().find_map(|&look| own(look));
+                        }
+                        if found.is_none() && !is_whole(&alone) {
+                            let others = looks.iter().map(|&look| (look, lent(look, false)));
+                            match others.into_iter().find(|(_, alone)| is_whole(alone)) {
+                                Some((other, whole)) => (look, alone) = (other, whole),
+                                None => alone = lent(number, is_composed),
+                            }
+                        }
+                    }
+                    let mut add = |source, style, place, at| {
                         done.letters.push(PlacedLetter {
                             source,
-                            style: number,
+                            style,
                             text: place,
                             at,
                         });
                     };
-                    if let Some(&letter) = found {
-                        add(Source::Same(letter), place.clone(), start);
-                        pen += self.advance(number, style.letters[letter as usize].width);
+                    if let Some((look, letter)) = found {
+                        add(Source::Same(letter), look, place.clone(), start);
+                        let letter = &self.styles[look as usize].letters[letter as usize];
+                        pen += self.advance(look, letter.width);
                     } else {
-                        let is_composed =
-                            composed.start <= place.start && place.end <= composed.end;
-                        let alone = similar
-                            .entry((style.similar, character, is_composed))
-                            .or_insert_with(|| fonts.alone(style.similar, character, is_composed));
+                        let shape = self.styles[look as usize].shape;
                         for (i, &(glyph, at)) in alone.glyphs.iter().enumerate() {
                             let end = if i == 0 { place.end } else { place.start };
-                            let at = start + style.shape.apply(at);
-                            add(Source::Similar(glyph), place.start..end, at);
+                            let at = start + shape.apply(at);
+                            add(Source::Similar(glyph), look, place.start..end, at);
                         }
                         if !alone.glyphs.is_empty() || alone.is_stand_in {
-                            pen += self.advance(number, alone.width);
+                            pen += self.advance(look, alone.width);
                         }
                         if alone.is_stand_in {
                             done.make_room(place, start, pen - start.x);

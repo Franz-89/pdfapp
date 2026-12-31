@@ -28,11 +28,6 @@ impl<T> History<T> {
         self.back.pop().map(|(_, before)| before)
     }
 
-    /// How things were before the last change.
-    pub fn last(&self) -> Option<&T> {
-        self.back.last().map(|(_, before)| before)
-    }
-
     /// Only so many steps can be taken back: the oldest are forgotten.
     pub fn forget_beyond(&mut self, most: usize) {
         let extra = self.back.len().saturating_sub(most);
@@ -59,11 +54,31 @@ impl<T> History<T> {
     }
 
     pub fn undo_name(&self) -> Option<&'static str> {
-        self.back.last().map(|(name, _)| *name)
+        self.name_after(true, 1)
     }
 
     pub fn redo_name(&self) -> Option<&'static str> {
-        self.forward.last().map(|(name, _)| *name)
+        self.name_after(false, 1)
+    }
+
+    /// The name of the last of so many steps back, or on. `None` after none.
+    pub fn name_after(&self, is_undo: bool, steps: usize) -> Option<&'static str> {
+        let all = if is_undo { &self.back } else { &self.forward };
+        let at = all.len().checked_sub(steps)?;
+        all.get(at).map(|(name, _)| *name)
+    }
+
+    /// How many steps can be taken back.
+    pub fn done(&self) -> usize {
+        self.back.len()
+    }
+
+    /// How things were at each step, from the first to the last that can be done again. The current one is after
+    /// those [`done`](Self::done).
+    pub fn moments<'a>(&'a self, current: &'a T) -> Vec<&'a T> {
+        let back = self.back.iter().map(|(_, state)| state);
+        let forward = self.forward.iter().rev().map(|(_, state)| state);
+        back.chain([current]).chain(forward).collect()
     }
 
     pub fn clear(&mut self) {

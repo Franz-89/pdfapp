@@ -439,11 +439,11 @@ impl Editor {
     pub fn paste_text(&mut self, text: &str) {
         self.pasting = None;
         self.give_up_action();
-        if text.trim().is_empty() && self.writing.is_none() {
+        if text.trim().is_empty() && !self.is_writing() {
             return;
         }
         self.confirm();
-        if self.writing.is_none() {
+        if !self.is_writing() {
             let page = self.view.current_page();
             let at = self.middle_in_sight(page);
             let width = self.page_size(page).width.min(250.0);

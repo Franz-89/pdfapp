@@ -373,6 +373,7 @@ mod adding;
 mod commands;
 mod drawing;
 mod existing;
+mod figures;
 mod frame;
 mod hand;
 mod images;
@@ -399,13 +400,14 @@ use std::sync::Arc;
 
 use pdfapp_core::{Lang, PageLayers, PageSize, PageText, Stamp};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId, PageKey,
-    PictureChange, PieceId, Pieces, Placement, Point, Rect, Size, To,
+    Content, EditList, Fonts, ImageRef, MAX_CHANGES, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId,
+    PageKey, PictureChange, PieceId, Pieces, Placement, Point, Rect, Size, To,
 };
 
 pub use acting::{Cursor, Pointer};
 pub use adding::Cut;
 pub use commands::{Command, Order};
+pub(crate) use figures::Wish;
 pub use frame::{Damage, Frame, HANDLE_REACH, Letters, Mark, Over, PageFrame, SheetState};
 pub use images::Clip;
 pub(crate) use keys::key_groups;
@@ -433,10 +435,11 @@ use crate::FileId;
 use crate::history::History;
 use crate::words::text;
 use acting::{Action, Early, EarlyClick};
-use hand::{Figures, Hand};
+use figures::Figures;
+use hand::{Hand, LastLooks};
 use looks::Looks;
-use refusing::{Foreseen, Small};
-use sets::{Edits, Sets};
+use refusing::{Foreseen, Judged, Small};
+use sets::Sets;
 use state::State;
 use tiles::Tiles;
 use told::Events;
@@ -594,8 +597,10 @@ pub struct Editor {
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
-    /// The changes with which each page has been drawn last: the engine can make them.
-    sound_edits: HashMap<PageKey, Edits>,
+    last_looks: LastLooks,
+    /// Counts the waits for another key: see [`hand::Phase::Restless`].
+    waits: u64,
+    judged: Judged,
     foreseen: Foreseen,
     /// The pages beside the canvas, how large they are drawn there, and those drawn with their changes.
     small_wanted: Vec<u32>,
@@ -701,7 +706,9 @@ impl Editor {
             waiting_for_letters: None,
             hands: Vec::new(),
             figures: Figures::default(),
-            sound_edits: HashMap::new(),
+            last_looks: LastLooks::default(),
+            waits: 0,
+            judged: Judged::default(),
             foreseen: Foreseen::default(),
             small_wanted: Vec::new(),
             small_pixels: 0,
@@ -765,14 +772,17 @@ impl Editor {
 
     /// There is something on the pages that there are that no saved file has.
     pub(crate) fn has_new(&self) -> bool {
-        let is_saved = self.state.revision == self.saved;
+        let is_saved = self.is_as_saved();
         (!is_saved && !self.is_empty()) || self.is_writing_something()
     }
 
     /// Nothing has been added to the pages that there are: there is nothing to save.
     pub fn is_empty(&self) -> bool {
-        let mut pages = self.state.pages().chain(self.state.edited_pages());
-        !pages.any(|page| self.is_there(page)) && !self.is_writing_something()
+        let mut edited = self.state.edited_pages();
+        let is_changed = |page: PageKey| !self.good_edits(page).is_empty();
+        let has_edits = edited.any(|page| self.is_there(page) && is_changed(page));
+        let has_added = self.state.pages().any(|page| self.is_there(page));
+        !has_added && !has_edits && !self.is_writing_something()
     }
 
     /// Nothing at all, not even something that undo could bring back.
@@ -883,10 +893,12 @@ impl Editor {
         let there = self.state.all().filter(|object| self.is_there(object.page));
         let objects = there.map(|object| (**object).clone()).collect();
         let (objects, mut images) = with_only_used(objects, |image| self.image(image).cloned());
-        let edits = self.state.all_edits().map(|edited| edited.change.clone());
-        let mut changes: Vec<_> = edits
-            .filter(|change| self.is_there(change.piece.page))
-            .collect();
+        let edited = self.state.edited_pages();
+        let mut changes = Vec::new();
+        for page in edited.filter(|page| self.is_there(*page)) {
+            let edits = self.good_edits(page);
+            changes.extend(edits.values().map(|edited| edited.change.clone()));
+        }
         for change in &mut changes {
             if let To::Picture(PictureChange {
                 image: Some(image), ..
@@ -999,7 +1011,7 @@ impl Editor {
         self.waiting_for_pieces = None;
         self.hands.clear();
         self.figures.clear();
-        self.sound_edits.clear();
+        self.judged = Judged::default();
         self.foreseen = Foreseen::default();
         self.small.clear();
         self.is_drawing_small = false;
@@ -1277,17 +1289,38 @@ impl Editor {
     /// Whether these can be added without going over the limits of a list. If not, it says so.
     fn has_room_for(&mut self, new: &[Object]) -> bool {
         let count = self.state.all().count() + new.len();
-        let edits = self.state.all_edits().map(|edited| edited.change.amount());
-        let old = self.state.all().map(|object| object.content.amount());
-        let content: usize = old
-            .chain(edits)
-            .chain(new.iter().map(|o| o.content.amount()))
-            .sum();
-        let has_room = count <= MAX_OBJECTS && content <= MAX_CONTENT;
+        let content: usize = new.iter().map(|object| object.content.amount()).sum();
+        let content = content + self.amount_without(None);
+        self.is_within_limits(count <= MAX_OBJECTS && content <= MAX_CONTENT)
+    }
+
+    /// The same for a change of what was already there, in the place of the one there may be.
+    fn has_room_for_edit(&mut self, new: &sets::Edited) -> bool {
+        let piece = new.change.piece;
+        let others = self
+            .state
+            .all_edits()
+            .filter(|edited| edited.change.piece != piece);
+        let count = others.count() + 1;
+        let content = new.change.amount() + self.amount_without(Some(piece));
+        self.is_within_limits(count <= MAX_CHANGES && content <= MAX_CONTENT)
+    }
+
+    fn is_within_limits(&mut self, has_room: bool) -> bool {
         if !has_room {
             self.tell(self.text("app.editor.full", &[]));
         }
         has_room
+    }
+
+    /// What all that is added and changed takes of [`MAX_CONTENT`], but for the change of this piece.
+    fn amount_without(&self, piece: Option<PieceId>) -> usize {
+        let objects = self.state.all().map(|object| object.content.amount());
+        let edits = self.state.all_edits();
+        let edits = edits.filter(|edited| Some(edited.change.piece) != piece);
+        objects
+            .chain(edits.map(|edited| edited.change.amount()))
+            .sum()
     }
 
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they
