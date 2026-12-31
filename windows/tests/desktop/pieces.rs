@@ -294,13 +294,19 @@ fn who_listens_finds_the_lines_and_the_images_and_reads_in_them() {
     wait("the image higher", || {
         (image.place().top < before.top - 10).then_some(())
     });
-    wait("the line in its place after a scroll", || {
-        let apart = last.place().top - image.place().top;
-        // 74 points apart on the page, at whatever size it is now.
-        let page = page();
-        let wanted = 74.0 * f64::from(page.right - page.left) / 420.0;
-        ((f64::from(apart) - wanted).abs() <= 4.0).then_some(())
-    });
+    // Not from the page: of one that is wider than the window only what is seen of it is told. The two images on
+    // the right are 80 points apart, and the last line is 74 points under the lower one.
+    still(&app);
+    let (above, under) = (images[7].place(), image.place());
+    let apart = last.place().top - under.top;
+    let wanted = 74.0 * f64::from(under.top - above.top) / 80.0;
+    assert!(
+        (f64::from(apart) - wanted).abs() <= 4.0,
+        "the line in its place after a scroll: {apart} pixels under the image, not {wanted}; line {:?}, images \
+         {above:?} and {under:?}, page {:?}",
+        last.place(),
+        page(),
+    );
     app.press_with(&CTRL, VK_0);
     still(&app);
 
@@ -539,6 +545,9 @@ fn an_image_that_comes_late_leaves_the_clipboard_to_what_is_newer() {
     for key in [VK_C, VK_X] {
         let asleep = Asleep::engine_of(&app);
         app.press_with(&CTRL, key);
+        // A window answers what is sent to it before the keys that wait for it: the app must have had this one, or
+        // what is copied next is not newer than what it asked for.
+        std::thread::sleep(Duration::from_millis(500));
         assert!(app.answers());
         Clipboard::open().put(unicode, &words);
         drop(asleep);

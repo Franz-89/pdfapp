@@ -234,6 +234,11 @@ impl<'a> Watch<'a> {
                     let name = format!("old-{}-{}", self.name.replace(' ', "-"), self.different);
                     parts.save(&format!("{name}-parts"));
                     all.save(&format!("{name}-all"));
+                    // What was drawn, and with what on the pages.
+                    let said = errors();
+                    let lines: Vec<&str> = said.lines().collect();
+                    let last = &lines[lines.len().saturating_sub(60)..];
+                    println!("{}", last.join("\n"));
                 }
             }
         }
