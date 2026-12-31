@@ -222,24 +222,30 @@ impl PageElement {
 pub struct Pace {
     pub is_moving: bool,
     since: Instant,
+    done: usize,
     /// Something was left for the next time.
     pub is_short: bool,
 }
 
 /// The more there are the longer one takes, up to half a millisecond: with this, frames go on.
 const AT_A_TIME: Duration = Duration::from_millis(5);
+/// And these in any case, or on a slow computer it would never end.
+const AT_LEAST: usize = 8;
 
 impl Pace {
     pub fn new(is_moving: bool) -> Pace {
         Pace {
             is_moving,
             since: Instant::now(),
+            done: 0,
             is_short: false,
         }
     }
 
     fn has_time(&mut self) -> bool {
-        let has_time = !self.is_moving && self.since.elapsed() < AT_A_TIME;
+        let has_time =
+            !self.is_moving && (self.done < AT_LEAST || self.since.elapsed() < AT_A_TIME);
+        self.done += 1;
         self.is_short |= !has_time;
         has_time
     }
@@ -370,5 +376,20 @@ mod object {
         }
 
         fn snapshot(&self, _: &gtk::Snapshot) {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn some_are_made_also_where_all_is_slow() {
+        let mut pace = Pace::new(false);
+        pace.since -= AT_A_TIME * 2;
+        let made = (0..100).take_while(|_| pace.has_time()).count();
+        assert_eq!((made, pace.is_short), (AT_LEAST, true));
+        let mut pace = Pace::new(true);
+        assert!(!pace.has_time() && pace.is_short);
     }
 }

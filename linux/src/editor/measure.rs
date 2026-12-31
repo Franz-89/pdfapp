@@ -265,8 +265,12 @@ async fn measure_pieces(view: &Rc<EditorView>, painted: &Painted) {
         for step in 1..=60 {
             let turn = f64::from(step) / 10.0;
             let to = Point::new(from.x + turn.sin() * 80.0, from.y + turn * 9.0);
+            let before = view.canvas.shown();
             view.edit(|editor| editor.moved(pointer(to)));
-            next(painted).await;
+            // As above, a guide can hold it.
+            if view.canvas.shown() != before {
+                next(painted).await;
+            }
         }
         tell("dragging one of them", painted);
         let start = Instant::now();

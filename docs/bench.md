@@ -55,6 +55,20 @@ A document of 100 pages of text. Release builds.
   with GL). It answers at once, with the picture of before made larger.
 - The start of the three apps did not change with the editor.
 
+The lines and images that are already in a document, on Linux, in the same container on 2026-12-31. The first page has
+2,000 lines, all told to a screen reader; a real one of 30 lines gives the same.
+
+| | Cairo | GL by the processor | Target |
+|---|---|---|---|
+| From the click on a line to its caret: middle, longest | 18, 19 ms | 15, 38 ms | under 100 ms |
+| A letter | 6, 15 ms | 7, 17 ms | under 33 ms |
+| From the release of a line to the page with it | 36, 42 ms | 37, 38 ms | under 200 ms |
+| Longest frame while a line is dragged | 19.7 ms | 27.7 ms | under 33 ms |
+| Longest frame while scrolling and zooming | 18.9 ms | 21.7 ms | under 33 ms |
+
+At 200% one frame of 240 took 38 ms with cairo while scrolling. With GL by the processor zooming there does **not** meet
+the target: 24 frames of 60, up to 80 ms.
+
 ### The work behind it
 
 What is the same in the three apps, without painting and without the engine: the event, the new frame, and what
@@ -187,11 +201,11 @@ output; on Windows the same name with `_FILE` at the end names a file to write i
 | `PDFAPP_MEASURE_LAUNCH=1` | From the start to the first window that answers; then it quits |
 | `PDFAPP_MEASURE_PAGES` | How long the frames take while the pages of a long document scroll. On the Mac it is the path of the document, elsewhere `1` |
 | `PDFAPP_MEASURE_FIRST_PAGE` | Windows and Linux: until the first page of a document given to the window is seen, five times, and the memory with 0, 1 and 300 files. On Windows it is a folder with `first.pdf`, which the test `a_thousand_pages_to_measure` leaves in `target/tmp/measure` |
-| `PDFAPP_MEASURE_EDITOR` | The table of the page editor. On the Mac it is the path of the document, elsewhere `1` |
+| `PDFAPP_MEASURE_EDITOR` | The table of the page editor. On the Mac it is the path of the document, elsewhere `1`. On Linux `pieces` measures the lines and images of the document |
 
 - **Mac:** add `PDFAPP_SEEN=1` for the start and for figures of what the screen shows, when nobody is using the
   computer: see the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#rules). `PDFAPP_MEASURE_IMAGE=photo.jpg` drags that
   too, and `PDFAPP_MEASURE_LINES=1` measures only long lines, long texts and the paper of the signature.
 - **Linux:** `linux/tools/container.sh check.sh release` prints the start, the first page and the memory;
-  `check.sh release scroll` the scrolling; `ui.sh editor WIDTH HEIGHT SCALE`, with the app built in release, the editor.
+  `check.sh release scroll` the scrolling; `ui.sh editor WIDTH HEIGHT SCALE`, with the app built in release, the editor, and `ui.sh pieces FILE` the lines and images of a document.
 - **Windows:** CI does it after every release build.
