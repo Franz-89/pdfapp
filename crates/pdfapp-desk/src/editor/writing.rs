@@ -587,11 +587,16 @@ impl Editor {
         early.is_some_and(|early| !std::mem::replace(&mut early.is_second_time, true))
     }
 
+    fn tell_text_lost(&mut self) {
+        self.lost_texts += 1;
+        self.tell(self.text("app.editor.typed-too-early", &[]));
+    }
+
     /// What was typed for a line can no longer be written in it.
     pub(super) fn give_up_what_was_left(&mut self) {
         if !self.left_early.is_empty() {
             self.left_early.clear();
-            self.tell(self.text("app.editor.typed-too-early", &[]));
+            self.tell_text_lost();
         }
     }
 
@@ -599,7 +604,7 @@ impl Editor {
     /// sight stay as they are. One step of undo, as always.
     fn write_aside(&mut self, early: EarlyWriting) {
         let Some(writing) = self.writing_in(early.piece) else {
-            return self.tell(self.text("app.editor.typed-too-early", &[]));
+            return self.tell_text_lost();
         };
         let theirs = (
             self.writing.replace(writing),
@@ -692,12 +697,10 @@ impl Editor {
             self.let_go_of_piece(id);
             // An input method goes on by itself with what it was composing.
             self.has_unfinished_input |= early.is_composing();
-            let words = if early.has_text() {
-                "app.editor.typed-too-early"
-            } else {
-                "app.editor.cannot-write-here"
-            };
-            return self.tell(self.text(words, &[]));
+            if early.has_text() {
+                return self.tell_text_lost();
+            }
+            return self.tell(self.text("app.editor.cannot-write-here", &[]));
         };
         self.take_in_hand(id, Phase::Pressed);
         self.writing = Some(writing);

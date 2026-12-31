@@ -1,11 +1,14 @@
 //! Writing in a line that was already on a page.
 
+use pdfapp_core::ToolId;
 use pdfapp_desk::editor::*;
 use pdfapp_page::{Color, LineChange, Motion, Point, Rect, Refusal, To, WhyNot};
 
 use crate::bench::*;
 use crate::editor::NONE;
 use crate::editor_existing::{PLAIN, line, open_on, pieces};
+
+const IMAGE: (f64, f64) = (350.0, 230.0);
 
 /// In "Total 100", between "Total" and the space: each letter is 8 points wide.
 const AFTER_TOTAL: (f64, f64) = (141.0, 107.0);
@@ -517,7 +520,7 @@ fn what_was_typed_for_a_line_that_was_left_is_written_later() {
         let selected = bench.editor().selected().to_vec();
         let (scroll, tool) = (bench.editor().view().scroll(), bench.editor().tool());
         assert!(
-            bench.editor().is_unsaved() && !bench.desk.can_run(),
+            bench.editor().is_unsaved() && bench.editor().is_loading(),
             "{number}"
         );
         bench.settle();
@@ -798,10 +801,8 @@ fn what_is_typed_before_the_letters_come_is_not_saved_yet() {
     assert!(bench.editor().is_unsaved() && bench.desk.has_unsaved_edits());
     bench.desk.close();
     assert!(bench.desk.leave_question().is_some());
-    // Not without it, and it is not an image.
-    assert!(!bench.desk.can_run());
-    let words = text("app.editor.adding-text", &[]);
-    assert_eq!(bench.desk.what_is_missing(), Some(words));
+    // A save can be asked for, and is done after it.
+    assert!(bench.desk.can_run());
     bench.desk.answer_leaving(pdfapp_desk::LeaveAnswer::Save);
     bench.settle();
     let To::Line(change) = &bench.saved().changes[0].to else {
@@ -1156,4 +1157,76 @@ fn new_words_in_a_font_without_outlines_are_seen_until_the_page_has_them() {
         assert!(bench.step());
     }
     assert!(bench.letters().is_empty());
+}
+
+/// A save asked for right after a key is not lost: it is done once, when the text is there.
+#[test]
+fn a_save_waits_for_what_was_just_typed() {
+    for is_left in [false, true] {
+        let mut bench = open_on(pieces());
+        click_early(&mut bench, AFTER_TOTAL, 1);
+        bench.desk.edit(|editor| editor.type_text("a"));
+        if is_left {
+            click_early(&mut bench, (500.0, 500.0), 1);
+        }
+        assert!(bench.desk.can_run(), "{is_left}");
+        bench.desk.start();
+        assert_eq!(bench.service.says().jobs, 0);
+        let words = text("app.editor.adding-text", &[]);
+        assert!(!bench.desk.can_run());
+        assert_eq!(bench.desk.needs().as_deref(), Some(&words[..]));
+        bench.settle();
+        assert_eq!(bench.service.says().jobs, 1, "{is_left}");
+        let change = bench.saved().changes[0].to.clone();
+        let To::Line(change) = change else { panic!() };
+        assert_eq!(change.text.as_deref(), Some("Totala 100"));
+    }
+}
+
+/// An image comes in the meantime: it is waited for too.
+#[test]
+fn a_save_that_waits_has_the_image_that_was_added_after() {
+    let mut bench = open_on(pieces());
+    let new = bench.new_image("new.png");
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.start();
+    bench.desk.edit(|editor| editor.add_images(vec![new], None));
+    bench.settle();
+    assert_eq!(bench.service.says().jobs, 1);
+    let saved = bench.saved();
+    assert_eq!((saved.changes.len(), saved.objects.len()), (1, 1));
+}
+
+#[test]
+fn a_save_that_waits_is_given_up_when_the_text_is_lost() {
+    let told = Event::Tell(text("app.editor.typed-too-early", &[]));
+    let mut bench = open_on(pieces());
+    bench.drag(IMAGE, (350.0, 330.0));
+    bench.rest();
+    bench.said();
+    bench.service.says().loses_alone = true;
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.start();
+    bench.settle();
+    assert!(bench.said().contains(&told));
+    assert_eq!(bench.service.says().jobs, 0);
+    // What else was changed can be saved.
+    assert!(bench.desk.can_run());
+}
+
+/// The person has gone to another tool: nothing starts behind them.
+#[test]
+fn a_save_that_waits_is_forgotten_elsewhere() {
+    let mut bench = open_on(pieces());
+    click_early(&mut bench, AFTER_TOTAL, 1);
+    bench.desk.edit(|editor| editor.type_text("a"));
+    bench.desk.start();
+    bench.desk.choose(ToolId::Compress);
+    bench.settle();
+    bench.desk.choose(ToolId::Edit);
+    bench.settle();
+    assert_eq!(bench.service.says().jobs, 0);
+    assert!(bench.editor().is_unsaved());
 }

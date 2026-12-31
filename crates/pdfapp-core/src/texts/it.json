@@ -386,7 +386,7 @@
   "app.editor.why.too-long": "è troppo lunga",
   "app.editor.why.shared-mask": "condivide una trasparenza con qualcos'altro",
   "app.editor.you-can": "Puoi {0}.",
-  "app.editor.you-can-nothing": "Non puoi fare altro con questa.",
+  "app.editor.you-can-nothing": "Non puoi fare altro.",
   "app.editor.can.retype": "riscriverla",
   "app.editor.can.size": "cambiarne le dimensioni",
   "app.editor.can.recolor": "cambiarne il colore",

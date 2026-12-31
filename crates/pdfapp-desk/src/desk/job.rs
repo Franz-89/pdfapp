@@ -127,11 +127,39 @@ impl Desk {
         if !self.can_run() {
             return;
         }
+        let waits = self
+            .editor
+            .as_ref()
+            .filter(|editor| editor.waits_for_text());
+        if let Some(editor) = waits.filter(|_| self.is_editing()) {
+            self.saves_after_text = Some(editor.lost_texts());
+            return self.changed(Changes::OPTIONS);
+        }
         if self.stage == Stage::Results {
             self.go_back();
         }
         if self.can_run() && !self.ask_first(super::passwords::Purpose::Start) {
             self.launch();
+        }
+    }
+
+    /// The save that waited for a text, now that it is there. When the text could not be added the person was told
+    /// so, and has to decide again.
+    pub(super) fn go_on_saving(&mut self) {
+        let (Some(lost), Some(editor)) = (self.saves_after_text, &self.editor) else {
+            return;
+        };
+        let is_here = self.shows_editor();
+        // The file can be looked at again in the same moment.
+        let is_reading = self.is_checking() || self.is_reopening();
+        if is_here && (editor.is_loading() || is_reading) {
+            return;
+        }
+        let is_all_there = editor.lost_texts() == lost;
+        self.saves_after_text = None;
+        self.changed(Changes::OPTIONS);
+        if is_here && is_all_there {
+            self.start();
         }
     }
 
