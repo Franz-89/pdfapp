@@ -19,6 +19,9 @@ pub struct Look {
     pub draws: Vec<Draw>,
     /// All that is painted is inside. `None` when nothing is.
     pub bounds: Option<Rect>,
+    /// Of a line that is being drawn: the parts that it shows, each with a number and its bounds. The same
+    /// parts look the same in one look or in many.
+    pub(super) parts: Vec<(u64, Rect)>,
 }
 
 /// The same one, and not only one that looks the same.
@@ -28,13 +31,45 @@ impl PartialEq for Look {
     }
 }
 
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Look {
     pub(crate) fn new(draws: Vec<Draw>, fonts: &Fonts) -> Arc<Look> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Arc::new(Look {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: next_number(),
             bounds: drawn_bounds(&draws, fonts),
             draws,
+            parts: Vec::new(),
+        })
+    }
+
+    /// Of a new part of a line that is being drawn.
+    pub(super) fn of_part(draws: Vec<Draw>) -> Arc<Look> {
+        // There are no letters in it.
+        let bounds = drawn_bounds(&draws, super::fonts());
+        let id = next_number();
+        Arc::new(Look {
+            id,
+            draws,
+            bounds,
+            parts: bounds.map(|bounds| (id, bounds)).into_iter().collect(),
+        })
+    }
+
+    /// These draws show the same as all these looks.
+    pub(super) fn in_place_of<'a>(
+        looks: impl Iterator<Item = &'a Arc<Look>>,
+        draws: Vec<Draw>,
+    ) -> Arc<Look> {
+        let parts: Vec<(u64, Rect)> = looks.flat_map(|look| look.parts.clone()).collect();
+        Arc::new(Look {
+            id: next_number(),
+            draws,
+            bounds: parts.iter().map(|(_, bounds)| *bounds).reduce(Rect::and),
+            parts,
         })
     }
 }

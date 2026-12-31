@@ -8,7 +8,7 @@ use unicode_segmentation::GraphemeCursor;
 use crate::edits::{Invalid, MAX_LENGTH, MAX_TEXT, MAX_THICKNESS, MIN_LENGTH, Problem};
 use crate::fonts::{Family, FontId, Fonts};
 use crate::geometry::{Matrix, Point, Quad, Rect, Size};
-use crate::ink;
+use crate::ink::{self, HandLine};
 
 // What is wrong with a value, as [`crate::JsonProblem`] recognizes it.
 pub(crate) const PAGE_NUMBER: &str = "a page is a whole number, and pages are numbered from 1";
@@ -623,6 +623,22 @@ impl Object {
         Object::new(id, page, placement, content)
     }
 
+    /// The same for a line that was made smooth while it was drawn.
+    pub fn hand_line(
+        id: ObjectId,
+        page: PageKey,
+        line: &HandLine,
+        stroke: Stroke,
+    ) -> Result<Object, Invalid> {
+        let (placement, strokes) = made_smooth(vec![line.points()])?;
+        let content = Content::Ink(Ink {
+            strokes,
+            color: stroke.color,
+            width: stroke.width,
+        });
+        Object::new(id, page, placement, content)
+    }
+
     /// Like [`Object::ink`], but the lines become thicker and thinner with the box.
     pub fn signature(
         id: ObjectId,
@@ -722,11 +738,12 @@ fn drawn_by_hand(
 ) -> Result<(Placement, Vec<Vec<Point>>), Invalid> {
     // Before anything is computed with them.
     place_around(on_page.iter().flatten().copied())?;
-    let smooth: Vec<Vec<Point>> = on_page
-        .iter()
-        .filter(|stroke| !stroke.is_empty())
-        .map(|stroke| ink::tidy(stroke, tolerance))
-        .collect();
+    let strokes = on_page.iter().filter(|stroke| !stroke.is_empty());
+    made_smooth(strokes.map(|stroke| ink::tidy(stroke, tolerance)).collect())
+}
+
+/// The box around some lines that are smooth already, and their points as parts of it.
+fn made_smooth(smooth: Vec<Vec<Point>>) -> Result<(Placement, Vec<Vec<Point>>), Invalid> {
     let placement = place_around(smooth.iter().flatten().copied())?;
     let parts = smooth.iter().map(|stroke| {
         let mut parts: Vec<Point> = stroke.iter().map(|&p| part_of(&placement, p)).collect();
