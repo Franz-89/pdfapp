@@ -115,7 +115,8 @@ impl Open {
     }
 }
 
-struct Reader<'a> {
+/// Finds the operators of a content, going over their values.
+pub(crate) struct Reader<'a> {
     content: &'a [u8],
     at: usize,
     open: Vec<Open>,
@@ -124,11 +125,11 @@ struct Reader<'a> {
     left: usize,
 }
 
-fn is_space(byte: u8) -> bool {
+pub(crate) fn is_space(byte: u8) -> bool {
     matches!(byte, 0 | 9 | 10 | 12 | 13 | 32)
 }
 
-fn is_delimiter(byte: u8) -> bool {
+pub(crate) fn is_delimiter(byte: u8) -> bool {
     matches!(
         byte,
         b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
@@ -136,17 +137,32 @@ fn is_delimiter(byte: u8) -> bool {
 }
 
 impl<'a> Reader<'a> {
-    fn new(content: &'a [u8]) -> Reader<'a> {
+    pub fn new(content: &'a [u8]) -> Reader<'a> {
+        Reader::within(content, usize::MAX)
+    }
+
+    /// Like [`Reader::new`], with no more than so much to spend: see [`Reader::left`].
+    pub fn within(content: &'a [u8], left: usize) -> Reader<'a> {
         Reader {
             content,
             at: 0,
             open: Vec::new(),
-            left: 128 << 20,
+            left: left.min(128 << 20),
         }
     }
 
+    /// Where what is not read yet starts.
+    pub fn at(&self) -> usize {
+        self.at.min(self.content.len())
+    }
+
+    /// What can still be spent to find where images end.
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
     /// The next word that is not a value, and where it starts.
-    fn operator(&mut self) -> Option<(usize, &'a [u8])> {
+    pub fn operator(&mut self) -> Option<(usize, &'a [u8])> {
         loop {
             let (start, word) = self.word()?;
             let is_value = matches!(word[0], b'0'..=b'9' | b'+' | b'-' | b'.' | b'/');
@@ -229,7 +245,7 @@ impl<'a> Reader<'a> {
 
     /// Goes over an image written inside the content, whose bytes can look like anything. Returns
     /// what it needs to end, when it does not, or `None` when it has too few bytes.
-    fn inline_image(&mut self) -> Option<&'static [u8]> {
+    pub fn inline_image(&mut self) -> Option<&'static [u8]> {
         // Only what tells how long the bytes are.
         let (mut width, mut height, mut bits, mut samples) = (0, 0, 1, Some(1));
         let mut filter: &[u8] = b"";

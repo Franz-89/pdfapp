@@ -4,10 +4,10 @@
 //! so that the state it leaves does not reach what is added. See [`ending`].
 
 mod canvas;
-mod ending;
+pub(crate) mod ending;
 mod font;
 mod look_back;
-mod place;
+pub(crate) mod place;
 #[cfg(test)]
 mod reading;
 
@@ -75,7 +75,7 @@ pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> 
     Ok(())
 }
 
-fn not_editable(page: u32, why: &str) -> PdfError {
+pub(crate) fn not_editable(page: u32, why: &str) -> PdfError {
     let number = u64::from(page) + 1;
     let detail = format!("the content of page {number}: {why}");
     PdfError::new(ErrorCode::PageNotEditable, detail).arg(number)

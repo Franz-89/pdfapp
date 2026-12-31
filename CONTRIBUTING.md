@@ -146,6 +146,24 @@ file. The tool is in `catalog::all_tools` but not in `catalog::tools`: an app sh
   again to make a test pass.
 - The fonts have their own license and a [README](crates/pdfapp-page/fonts/README.md).
 
+### What is already on a page
+
+`pdfapp-engine/src/content` reads the content of a page into operations, letters and images: where each is
+seen, and the bytes that draw it. It changes nothing, and no app uses it yet. Its guide is
+`cargo doc -p pdfapp-engine --open`.
+
+After a change to it, compare its letters and images with those of PDFium on the public PDFs. It also says how long a page takes:
+
+```sh
+PDFAPP_PDFIUM_DIR=vendor/pdfium cargo run --release -p pdfapp-engine --example compare_letters -- corpus/*.pdf
+```
+
+Where PDFium does not follow the format the reader does, as Poppler: `/Font` in an `/ExtGState`, and `Tz`, `Ts`
+and `TL` that a form takes from what draws it. PDFium draws those rare letters somewhere else.
+
+`SHOW_DIFFERENCES=1` lists them one by one. PDFium answers with the code of a letter where the file does not
+say its character, and cuts widths to thousandths: those differences are expected.
+
 ### Comparing what is seen with what is saved
 
 Each app has a test that takes the pixels of its window and compares them with the saved file, drawn by the
