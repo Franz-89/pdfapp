@@ -290,7 +290,8 @@
 //! - The worker dies, or a job fails: what was added is here and not there. Nothing to do.
 //! - The document changes on the disk: [`Editor::is_outdated`]. Nothing is drawn or saved until the person
 //!   accepts the new one: show [`Editor::outdated_text`] and a button for [`Desk::accept_new_document`]
-//!   (`app.editor.outdated.accept`).
+//!   (`app.editor.outdated.accept`). It may end by itself, when the file was only away for a moment and is the
+//!   same one again.
 //! - The new document has fewer pages: what was on those that are gone is still here, it is told, and
 //!   [`Editor::lost_text`] is among the notes of the panel with the button of [`Command::BringBack`], which puts
 //!   it on the last page. Until then it is not saved, and leaving the document asks.
@@ -527,6 +528,8 @@ pub struct Editor {
     version: u32,
     pub(crate) stamp: Option<Stamp>,
     is_outdated: bool,
+    /// Nothing is asked of the engine: the file cannot be read for a moment.
+    is_held: bool,
     /// Grows when the document is opened again: answers about the one before are of no use.
     edition: u64,
 
@@ -620,6 +623,7 @@ impl Editor {
             version,
             stamp,
             is_outdated: false,
+            is_held: false,
             edition: 0,
             view: View::new(pages),
             has_screen: false,
@@ -844,6 +848,21 @@ impl Editor {
         }
     }
 
+    /// Its file cannot be read now: nothing is asked for until [`Editor::go_on`].
+    pub(crate) fn hold(&mut self) {
+        self.is_held = true;
+    }
+
+    /// Its file is there, and is the one that was opened. What was lost in the meantime is asked for
+    /// again.
+    pub(crate) fn go_on(&mut self, version: u32) {
+        self.version = version;
+        self.is_outdated = false;
+        self.is_held = false;
+        self.ask_again();
+        self.changed();
+    }
+
     pub(crate) fn tell_failure(&mut self, words: String) {
         self.tell(words);
         self.changed();
@@ -877,6 +896,7 @@ impl Editor {
         self.version = version;
         self.stamp = stamp;
         self.is_outdated = false;
+        self.is_held = false;
         self.pieces.clear();
         self.known.layers.give_up(|_| true);
         self.known.texts.give_up(|_| true);

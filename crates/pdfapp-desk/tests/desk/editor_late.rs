@@ -1742,3 +1742,124 @@ fn a_small_picture_of_a_file_replaced_a_moment_ago_is_not_shown() {
             .any(|&page| bench.desk.has_preview_failed(page))
     );
 }
+
+/// So many seconds, with all that they bring.
+fn wait(bench: &mut Bench, seconds: u64) {
+    for _ in 0..seconds * 5 {
+        bench.background.advance(Duration::from_millis(200));
+        bench.settle();
+    }
+}
+
+fn are_all_there(bench: &Bench, pages: &[PreviewRequest]) -> bool {
+    pages
+        .iter()
+        .all(|&page| bench.desk.preview(page).is_some() && !bench.desk.has_preview_failed(page))
+}
+
+#[test]
+fn a_file_that_comes_back_the_same_leaves_no_blank_picture() {
+    let (mut bench, path) = real(6);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    small(&mut bench, 2);
+    let aside = path.with_file_name("aside.pdf");
+    let (from, to) = (path.clone(), aside.clone());
+    // Away while the small pictures are drawn, and back before anybody looks at the disk.
+    bench.service.says().meanwhile = Some(Box::new(move || std::fs::rename(from, to).unwrap()));
+    let file = bench.id("a.pdf");
+    let request = |page| PreviewRequest {
+        file,
+        page,
+        pixels: 256,
+    };
+    let pages: Vec<_> = (0..6).map(request).collect();
+    bench.desk.want_previews(&pages);
+    while bench.service.says().meanwhile.is_some() {
+        assert!(bench.background.run_next());
+    }
+    bench.background.run_all();
+    std::fs::rename(&aside, &path).unwrap();
+    wait(&mut bench, 1);
+    assert!(!bench.editor().is_outdated());
+    assert!(are_all_there(&bench, &pages));
+
+    // Away for longer, and seen by the window: nobody has to accept what is the same.
+    std::fs::rename(&path, &aside).unwrap();
+    bench.service.says().away = Some(ErrorCode::FileNotFound);
+    bench.desk.look_again();
+    wait(&mut bench, 3);
+    assert!(!bench.desk.can_run());
+    std::fs::rename(&aside, &path).unwrap();
+    // The program that has brought it back has not finished with it.
+    bench.service.says().away = Some(ErrorCode::FileInUse);
+    wait(&mut bench, 8);
+    assert!(!bench.desk.can_run());
+    bench.service.says().away = None;
+    wait(&mut bench, 20);
+    assert!(!bench.editor().is_outdated());
+    assert_eq!(bench.failure(), None);
+    bench.desk.want_previews(&pages);
+    bench.settle();
+    assert!(are_all_there(&bench, &pages));
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn a_disk_that_misses_some_answers_leaves_no_blank_page() {
+    use ErrorCode::{FileChanged, FileInUse, FileNotFound, FileNotReadable};
+    for code in [FileChanged, FileInUse, FileNotFound, FileNotReadable] {
+        let (mut bench, _path) = real(60);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        let is_drawn = |bench: &Bench| {
+            let frame = bench.editor().frame();
+            frame
+                .pages
+                .iter()
+                .all(|page| page.sheet == SheetState::Drawn)
+        };
+        bench.rest();
+        assert!(is_drawn(&bench));
+        bench.service.says().away = Some(code);
+        bench.edit(|editor| editor.go_to(PageKey(4)));
+        let pages = small(&mut bench, 6);
+        wait(&mut bench, 4);
+        let frame = bench.editor().frame();
+        let failed = |page: &PageFrame| page.sheet == SheetState::Failed;
+        assert!(
+            !frame.pages.iter().any(failed),
+            "{code}: no page is to blame"
+        );
+        assert!(!is_drawn(&bench));
+        bench.service.says().away = None;
+        wait(&mut bench, 5);
+        assert!(is_drawn(&bench), "{code}");
+        assert!(are_all_there(&bench, &pages), "{code}");
+        assert!(!bench.editor().is_outdated() && bench.desk.can_run());
+
+        // For ever: it is not asked for ever, also beside a page that is really broken.
+        bench.service.says().away = Some(code);
+        bench.service.says().dead_pages.insert(41);
+        bench.edit(|editor| editor.go_to(PageKey(40)));
+        let file = bench.id("a.pdf");
+        let far = [40, 41, 42].map(|page| PreviewRequest {
+            file,
+            page,
+            pixels: 256,
+        });
+        bench.desk.want_previews(&far);
+        let tries = |bench: &Bench| bench.service.says().tries;
+        wait(&mut bench, 120);
+        let given_up = tries(&bench);
+        wait(&mut bench, 600);
+        assert_eq!(tries(&bench), given_up, "{code}");
+        assert!(given_up < 100, "{code}: {given_up}");
+        // Coming back to the window starts over, also if the file comes a little later.
+        bench.desk.look_again();
+        wait(&mut bench, 2);
+        assert!(tries(&bench) > given_up, "{code}");
+        bench.service.says().away = None;
+        bench.service.says().dead_pages.clear();
+        wait(&mut bench, 10);
+        assert!(is_drawn(&bench) && are_all_there(&bench, &far), "{code}");
+    }
+}

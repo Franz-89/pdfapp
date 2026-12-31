@@ -148,6 +148,11 @@ impl Previews {
         self.not_drawn.len() > count
     }
 
+    /// What could not be drawn is tried again: it may have been the file and not the page.
+    pub fn try_again(&mut self, file: FileId) {
+        self.failed.retain(|key| key.request.file != file);
+    }
+
     /// The answer for a page: `None` when it was given up before starting.
     pub fn done(&mut self, key: Key, answer: Option<Result<Bitmap, ()>>, is_current: bool) {
         self.drawing.remove(&key);

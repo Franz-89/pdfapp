@@ -90,7 +90,12 @@ impl Desk {
     /// that they are damaged or have no password, would otherwise be believed for ever. To call
     /// when the window comes to the front.
     pub fn look_again(&mut self) {
+        self.away.start_over();
         self.look_at_destination();
+        self.look_at_files();
+    }
+
+    pub(super) fn look_at_files(&mut self) {
         // By folder: one that does not answer must not hide what happens in the others.
         let mut folders: HashMap<PathBuf, Vec<(FileId, u32, PathBuf)>> = HashMap::new();
         for (id, item) in self.those(&self.open_files()) {
@@ -128,6 +133,7 @@ impl Desk {
                         .is_some_and(|file| looked_at.contains(&file) && !changed.contains(&file))
                     {
                         desk.nothing_new_to_accept();
+                        desk.file_is_as_known();
                     }
                     desk.reopen(changed);
                 },
@@ -212,6 +218,7 @@ impl Desk {
             self.forget_old_pictures(id);
         }
         self.stop_waiting_for(&[id]);
+        self.file_was_reopened(id);
     }
 
     /// These files have been opened again, or have left: a disk that does not answer must not

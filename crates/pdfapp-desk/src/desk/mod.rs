@@ -37,6 +37,8 @@ pub use cells::{Cut, Destination, FileView, PageTile, PageView};
 pub use leaving::{LeaveAnswer, LeaveQuestion};
 pub use stages::Stage;
 
+use editing::cannot_be_read;
+
 use crate::background::{Background, Outbox, Urgency, Wake};
 use crate::catalogue::Kinds;
 use crate::changes::{Changes, DeskEvent};
@@ -144,6 +146,7 @@ pub struct Desk {
     could_save: bool,
     /// The person goes on with the document as it is now on the disk.
     accepts_new: bool,
+    away: editing::Away,
     leaving: Option<leaving::Leaving>,
 }
 
@@ -233,6 +236,7 @@ impl Desk {
             saving: None,
             could_save: false,
             accepts_new: false,
+            away: editing::Away::default(),
             leaving: None,
         };
         desk.look_at_destination();
@@ -549,24 +553,29 @@ impl Desk {
             let input = item.input();
             // It may have been replaced since the last look, and the pages would be of the one before.
             let stamp = self.editor_beside(request.file).map(|_| item.stamp);
+            let is_edited = stamp.is_some();
             self.slowly(
                 Urgency::Urgent,
                 move |service| {
                     let is_wanted = !is_given_up.load(std::sync::atomic::Ordering::Relaxed);
                     let draw = || photos::render(service, &input, request.page, request.pixels);
-                    let drawn = is_wanted.then(|| guarded(draw).map_err(drop));
+                    let drawn = is_wanted.then(|| guarded(draw));
+                    let failure = drawn.as_ref().and_then(|drawn| drawn.as_ref().err());
+                    let is_unread = failure.is_some_and(cannot_be_read);
                     let is_other = drawn.is_some()
-                        && stamp.is_some_and(|stamp| Stamp::of(&input.path) != stamp);
-                    (drawn, is_other)
+                        && stamp.is_some_and(|stamp| is_unread || Stamp::of(&input.path) != stamp);
+                    (drawn.map(|drawn| drawn.map_err(drop)), is_other)
                 },
                 move |desk, (answer, is_other)| {
                     let item = desk.items.get(&request.file);
                     let is_current = item.is_some_and(|item| item.version == key.version);
                     // Not drawn again: until the disk has answered it would be the other one each time.
                     let answer = if is_other { Some(Err(())) } else { answer };
+                    // A page that cannot be drawn says nothing about the file.
+                    let is_read = is_edited && matches!(answer, Some(Ok(_)));
                     desk.previews.done(key, answer, is_current);
-                    if is_other && is_current {
-                        desk.look_again();
+                    if is_current && (is_read || is_other) {
+                        desk.file_answered(is_read);
                     }
                     if desk.previews.has_news() {
                         desk.changes |= Changes::PREVIEWS;

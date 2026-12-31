@@ -2,6 +2,7 @@
 //! it needs, and how it is saved.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 
@@ -9,11 +10,37 @@ use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
 use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Work, key_groups};
-use crate::item::{Item, State, guarded};
+use crate::item::{FileId, Item, State, guarded};
 use crate::service::Service;
 
 /// How long after a change of the zoom the sharp pieces are asked for: it may still be changing.
 const SETTLING: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// How long to wait before each look at a file that cannot be read, in milliseconds: a minute in all.
+const PAUSES: [u64; 8] = [0, 500, 1000, 2000, 4000, 8000, 16_000, 32_000];
+
+/// The file of the editor, when it cannot be read or is another one.
+#[derive(Default)]
+pub(super) struct Away {
+    is_so: bool,
+    /// So many in a row, since something was read.
+    looks: usize,
+    /// There is a pause that has not ended.
+    is_waiting: bool,
+}
+
+impl Away {
+    /// The person is here: the pauses are short again.
+    pub fn start_over(&mut self) {
+        self.looks = 0;
+    }
+}
+
+/// It says nothing about the pages of the file.
+pub(super) fn cannot_be_read(error: &PdfError) -> bool {
+    use ErrorCode::{FileChanged, FileInUse, FileNotFound, FileNotReadable};
+    [FileChanged, FileInUse, FileNotFound, FileNotReadable].contains(&error.code)
+}
 
 impl Desk {
     /// The app has a canvas for the editor of the pages: only then the tool that edits is offered.
@@ -138,6 +165,12 @@ impl Desk {
                     self.accepts_new &= !self.looking.is_empty();
                     editor.renew(version, stamp, &document.pages);
                     self.forget_old_pictures(file);
+                    self.previews.try_again(file);
+                } else if stamp.is_some() && editor.stamp == stamp {
+                    // It was away, and it is the same one again.
+                    editor.go_on(version);
+                    self.forget_old_pictures(file);
+                    self.previews.try_again(file);
                 } else {
                     editor.outdate();
                 }
@@ -250,7 +283,90 @@ impl Desk {
             editor.renew(item.version, item.stamp, &document.pages);
             let file = editor.file();
             self.forget_old_pictures(file);
+            self.previews.try_again(file);
             self.follow_editor();
+        }
+    }
+
+    /// Something of the file of the editor was read just now, or could not be because of the file: it is
+    /// another one, or it is away, as happens for a moment on a disk of the network or in a folder that
+    /// a program keeps up to date. Then no page is to blame, and all is asked for again when the file is
+    /// there.
+    pub(super) fn file_answered(&mut self, is_read: bool) {
+        if is_read {
+            self.away.looks = 0;
+        } else {
+            self.away.is_so = true;
+            self.look_for_the_file();
+        }
+    }
+
+    /// Looks at the disk: at once the first time, then after longer and longer pauses, and not for
+    /// ever. After that it is looked at when the window comes to the front, as usual.
+    fn look_for_the_file(&mut self) {
+        if self.away.is_waiting {
+            return;
+        }
+        let Some(&pause) = PAUSES.get(self.away.looks) else {
+            return;
+        };
+        self.away.looks += 1;
+        // Beside the results the files are not looked at.
+        if pause == 0 && self.can_edit_files() {
+            return self.look_at_files();
+        }
+        self.away.is_waiting = true;
+        let look = |desk: &mut Desk| {
+            desk.away.is_waiting = false;
+            if !desk.away.is_so {
+            } else if desk.can_edit_files() {
+                desk.look_at_files();
+            } else {
+                desk.look_for_the_file();
+            }
+        };
+        let pause = Duration::from_millis(pause);
+        self.outbox.send_after(pause, Box::new(look));
+    }
+
+    /// The disk says that the file of the editor is still what is known of it, which may be that it is
+    /// not there.
+    pub(super) fn file_is_as_known(&mut self) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let file = editor.file();
+        let Some(item) = self.items.get(&file).filter(|_| self.away.is_so) else {
+            return;
+        };
+        if let State::Failed(error) = &item.state {
+            // There is one, which could not be opened: another program had it.
+            if item.stamp.is_some() && cannot_be_read(error) {
+                self.reopen(vec![file]);
+            } else {
+                self.look_for_the_file();
+            }
+        } else if item.stamp.is_none() && editor.stamp.is_some() {
+            self.look_for_the_file();
+        } else if item.version == editor.version() && item.document().is_some() {
+            self.away.is_so = false;
+            editor.go_on(item.version);
+            self.previews.try_again(file);
+            self.draw_previews();
+            self.follow_editor();
+        }
+    }
+
+    /// If it could not be opened, that may be only for a moment.
+    pub(super) fn file_was_reopened(&mut self, id: FileId) {
+        let Some(editor) = self.editor.as_ref().filter(|one| one.file() == id) else {
+            return;
+        };
+        let had_file = editor.stamp.is_some();
+        let is_away = |item: &Item| item.is_failed() || (item.stamp.is_none() && had_file);
+        self.away.is_so = self.items.get(&id).is_some_and(is_away);
+        if self.away.is_so {
+            self.look_for_the_file();
         }
     }
 
@@ -281,6 +397,9 @@ impl Desk {
             move |desk, answer| {
                 let error = answer.as_ref().err();
                 let is_changed = error.is_some_and(|error| error.code == ErrorCode::FileChanged);
+                // If it goes on for long it is told as a page that cannot be drawn.
+                let is_away = error.is_some_and(cannot_be_read) && desk.away.looks < PAUSES.len();
+                let is_read = matches!(answer, Ok(Some(_)));
                 let mut is_ours = false;
                 desk.answer_editor(number, |editor| {
                     is_ours = editor.edition() == edition;
@@ -289,13 +408,15 @@ impl Desk {
                     }
                     // Of a file that is another one it is not the page that is wrong.
                     let answer = answer.map_err(|error| Lost::of(error.code)).transpose();
-                    take(editor, answer.filter(|_| !is_changed));
+                    take(editor, answer.filter(|_| !is_changed && !is_away));
                     if is_changed {
                         editor.outdate();
+                    } else if is_away {
+                        editor.hold();
                     }
                 });
-                if is_ours && is_changed {
-                    desk.look_again();
+                if is_ours && (is_read || is_changed || is_away) {
+                    desk.file_answered(is_read);
                 }
             },
         );

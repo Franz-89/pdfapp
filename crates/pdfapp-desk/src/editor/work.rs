@@ -302,6 +302,11 @@ impl<T> Asked<T> {
         }
     }
 
+    fn try_again(&mut self) {
+        self.0
+            .retain(|_, answer| !matches!(answer, Answer::Lost(_)));
+    }
+
     fn forget(&mut self, page: u32) {
         self.0.remove(&page);
     }
@@ -358,7 +363,7 @@ impl Editor {
         if let Some(work) = self.orders.pop_front() {
             return Some(work);
         }
-        if !self.has_screen || self.is_outdated {
+        if !self.has_screen || self.is_outdated || self.is_held {
             return None;
         }
         if !self.is_planned {
@@ -512,6 +517,15 @@ impl Editor {
         self.known.layers.rested(pause);
         self.known.texts.rested(pause);
         self.known.above.rested(pause);
+    }
+
+    /// All that was lost.
+    pub(super) fn ask_again(&mut self) {
+        self.pieces.try_all_again();
+        self.known.layers.try_again();
+        self.known.texts.try_again();
+        self.known.above.try_again();
+        self.plan_again();
     }
 
     pub(crate) fn piece_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
