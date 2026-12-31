@@ -365,7 +365,7 @@ jobs:
 
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        timeout-minutes: 32
+        timeout-minutes: 36
         run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1
 
       - uses: actions/upload-artifact@v7

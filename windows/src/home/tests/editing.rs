@@ -1998,3 +1998,13 @@ fn what_is_to_be_shown_waits_for_the_window() {
     window.home.pump();
     assert!(App::has_only_board_news(&mut window.home));
 }
+
+/// Without a document that is edited there is no board, and everything is to be shown always.
+#[test]
+fn without_a_board_all_is_shown() {
+    let mut window = Window::new(&["a.pdf"]);
+    for _ in 0..3 {
+        window.home.pump();
+        assert!(!App::has_only_board_news(&mut window.home));
+    }
+}

@@ -26,7 +26,9 @@ const LONG: usize = 5_000;
 impl Shell {
     /// Shows what has come of some events: only the pages when nothing else has changed, or not yet.
     pub(super) fn follow(&self) {
-        if !self.app.borrow_mut().has_only_board_news() {
+        let is_only_board = self.app.borrow_mut().has_only_board_news();
+        // A grid that has scrolled has to ask for what is in sight now, and that is told by nobody.
+        if !is_only_board || self.view.borrow().is_stale() {
             self.rebuild();
             return;
         }

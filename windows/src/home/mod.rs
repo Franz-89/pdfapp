@@ -617,7 +617,8 @@ impl App for Home {
     }
 
     fn has_only_board_news(&mut self) -> bool {
-        !std::mem::take(&mut self.owes_all)
+        // Without a board there is nothing else to show than all of it.
+        !std::mem::take(&mut self.owes_all) && self.is_editing()
     }
 
     fn board_key(&mut self, key: Key, held: Held) -> bool {

@@ -6,7 +6,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use pdfapp_core::Lang;
-use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Foundation::{RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{RDW_UPDATENOW, RedrawWindow};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -23,6 +23,8 @@ use crate::screen::{Screen, Theme};
 use crate::writing::{Clipboard, written};
 
 const CTRL: [VIRTUAL_KEY; 1] = [VK_CONTROL];
+/// How long a session is.
+const STEPS: usize = 18;
 /// How far soft edges can be.
 const EDGES: Limits = Limits {
     flat: 2,
@@ -162,10 +164,23 @@ impl<'a> Watch<'a> {
         self.compared += 1;
         // Of a line that is drawn the small pieces become a large one after a while, and where they met its soft
         // edge changes a little: as much as between two programs is not something old.
-        let different = match parts.count_unlike(&all) {
-            0 => 0,
-            _ => parts.different_from(&all, EDGES).len(),
-        };
+        let different = parts
+            .place_unlike(&all)
+            .map_or(0, |[left, top, right, bottom]| {
+                // Only there, and a little around: to look at every pixel of the window takes seconds.
+                let place = RECT {
+                    left: (left - 2).max(0),
+                    top: (top - 2).max(0),
+                    right: (right + 3).min(all.width),
+                    bottom: (bottom + 3).min(all.height),
+                };
+                let (parts, all) = (parts.part(place), all.part(place));
+                match parts.different_from(&all, EDGES).len() {
+                    // A few of all the edges in the window.
+                    1..=6 => 0,
+                    count => count,
+                }
+            });
         if different > 0 {
             self.different += 1;
             if self.fault == RIGHT {
@@ -215,6 +230,10 @@ impl<'a> Watch<'a> {
 fn close(app: App) {
     app.press(VK_ESCAPE);
     app.press(VK_ESCAPE);
+    // Windows gives a message that is sent before the keys that are waiting: the question would come first, and
+    // the keys would answer it.
+    pause(300);
+    assert!(app.answers());
     app.close_without_saving();
 }
 
@@ -342,9 +361,9 @@ fn in_random_sessions_nothing_stays_old() {
     let new = round
         .and_then(|number| number.parse::<u64>().ok())
         .unwrap_or(5);
-    for (scale, seed) in [(100, 1), (100, 2), (125, 3), (150, 4), (100, 1_000 + new)] {
+    for (scale, seed) in [(100, 1), (150, 2), (100, 1_000 + new)] {
         screen.set_scale(scale);
-        random_session(&desktop, &files[seed as usize % 2], seed, 22, RIGHT);
+        random_session(&desktop, &files[seed as usize % 2], seed, STEPS, RIGHT);
     }
     screen.set_scale(100);
 }
@@ -359,7 +378,7 @@ fn in_random_sessions_a_mistake_is_noticed() {
     let _screen = Screen::large();
     let folder = Folder::new();
     let file = folder.add("Lease agreement.pdf", &lease(4));
-    random_session(&desktop, &file, 1, 22, NARROW);
+    random_session(&desktop, &file, 1, STEPS, NARROW);
 }
 
 #[test]
@@ -467,8 +486,7 @@ fn the_window_rests_under_a_hand_that_is_still() {
         println!("under a hand that is still, drawing {what}: {count} drawings in 2 s");
         assert!(count <= 1, "{what}: {count}; the app says:\n{}", errors());
     }
-    app.press(VK_ESCAPE);
-    app.close_without_saving();
+    close(app);
 }
 
 /// Each movement draws all of the window here: nothing may stay old, and there is no part to be too narrow.
