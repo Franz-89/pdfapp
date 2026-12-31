@@ -397,6 +397,7 @@
   "app.editor.foreseen.other-color": "Il suo colore sembrerà diverso perché è trasparente o si mescola con ciò che si trova sotto.",
   "app.editor.foreseen.stays-elsewhere": "Il contenuto che era qui è stato rimosso da questa pagina, ma rimane nel file.",
   "app.editor.change-refused": "Questa modifica non è possibile nel documento ed è stata annullata.",
+  "app.editor.typed-too-early": "Quello che hai digitato non è stato aggiunto: la riga non era ancora pronta.",
   "app.editor.cannot-paste": "Ciò che hai copiato non può essere usato qui.",
   "app.editor.cannot-copy": "Impossibile copiare: un altro programma sta usando gli Appunti. Riprova.",
   "app.editor.failed-page": "Non è possibile mostrare questa pagina. Puoi comunque aggiungere contenuti.",
