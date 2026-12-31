@@ -559,8 +559,11 @@ fn handles_guides_and_a_caret_leave_nothing_behind() {
                 pause(15);
             }
             pause(60);
-            // Or there would be nothing to look at.
-            assert!(guide(&app), "no line says that they are aligned");
+            // Or there would be nothing to look at. With the mistake the line itself is left out.
+            assert!(
+                fault == NARROW || guide(&app),
+                "no line says that they are aligned"
+            );
             watch.look("two things that are aligned");
             move_to(from.0 + aligned + 45, from.1);
             pause(60);
