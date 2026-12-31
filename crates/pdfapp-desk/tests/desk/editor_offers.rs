@@ -406,11 +406,8 @@ fn a_program_in_another_language_gets_things_by_their_numbers() {
     let frame = bench.editor().frame();
     for mark in &frame.pages[0].marks {
         match mark {
-            Mark::Piece(piece) => {
-                assert_eq!(
-                    frame.picture(piece.picture.id).unwrap().id,
-                    piece.picture.id
-                );
+            Mark::Tile(tile) => {
+                assert_eq!(frame.picture(tile.picture.id).unwrap().id, tile.picture.id);
             }
             Mark::Object { look, .. } => assert_eq!(frame.look(look.id), Some(look)),
             _ => panic!(),
@@ -719,7 +716,7 @@ fn the_pictures_go_when_the_editor_is_left() {
     let mut bench = after_many_pages();
     bench.rectangle((100.0, 100.0), (200.0, 150.0));
     let last = |bench: &Bench| match &bench.editor().frame().pages[0].marks[0] {
-        Mark::Piece(piece) => std::sync::Arc::downgrade(&piece.picture),
+        Mark::Tile(tile) => std::sync::Arc::downgrade(&tile.picture),
         mark => panic!("{mark:?}"),
     };
     let seen = last(&bench);

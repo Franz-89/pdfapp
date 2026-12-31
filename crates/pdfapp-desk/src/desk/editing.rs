@@ -13,7 +13,7 @@ use crate::editor::{Clip, Editor, KeyGroup, Lost, System, Tool, Work, key_groups
 use crate::item::{Item, State, guarded};
 use crate::service::Service;
 
-/// How long after a change of the zoom the sharp pieces are asked for: it may still be changing.
+/// How long after a change of the zoom the sharp tiles are asked for: it may still be changing.
 const SETTLING: std::time::Duration = std::time::Duration::from_millis(60);
 
 impl Desk {
@@ -333,13 +333,13 @@ impl Desk {
         let Some(editor) = &self.editor else { return };
         let number = editor.number();
         match work {
-            Work::Piece(key, query) => self.ask_of_document(
+            Work::Tile(key, query) => self.ask_of_document(
                 query,
                 move |service, input, query| {
                     let drawn = service.render_area(input, key.area(), query)?;
                     Ok(drawn.map(|bitmap| crate::editor::simplified(bitmap, key.layer)))
                 },
-                move |editor, answer| editor.piece_done(key, answer),
+                move |editor, answer| editor.tile_done(key, answer),
             ),
             Work::Layers(page, query) => self.ask_of_document(
                 query,

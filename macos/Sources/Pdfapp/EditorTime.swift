@@ -24,12 +24,12 @@ final class EditorTime {
     private var canvas: CanvasView { controller.editor.canvas }
     private var workspace: Workspace { controller.workspace }
 
-    /// Every piece in sight is there in the pixels of the screen.
+    /// Every tile in sight is there in the pixels of the screen.
     private var isSharp: Bool {
         guard let frame = canvas.frameShown, !canvas.isZooming, let page = frame.pages.first else { return false }
         return page.sheet == .drawn
             && page.marks.allSatisfy { mark in
-                guard case .piece(let picture, let from, let to, _) = mark else { return true }
+                guard case .tile(let picture, let from, let to, _) = mark else { return true }
                 if case .plain = canvas.painter.picture(picture) { return true }
                 return abs((to.right - to.left) * canvas.pixels - (from.right - from.left)) < 0.6
             }

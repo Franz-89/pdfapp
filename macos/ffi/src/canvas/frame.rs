@@ -137,7 +137,7 @@ same! { EditorSheet = ed::SheetState { Waiting, Drawn, Failed } }
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum EditorMark {
     /// A part of a picture, stretched over `to`.
-    Piece {
+    Tile {
         picture: u64,
         from: EditorRect,
         to: EditorRect,
@@ -179,15 +179,15 @@ pub enum EditorOver {
 
 impl From<&ed::Mark> for EditorMark {
     fn from(mark: &ed::Mark) -> EditorMark {
-        let piece = |piece: &ed::Piece, multiplies| EditorMark::Piece {
-            picture: piece.picture.id,
-            from: piece.from.into(),
-            to: piece.to.into(),
+        let tile = |tile: &ed::Tile, multiplies| EditorMark::Tile {
+            picture: tile.picture.id,
+            from: tile.from.into(),
+            to: tile.to.into(),
             multiplies,
         };
         match mark {
-            ed::Mark::Piece(one) => piece(one, false),
-            ed::Mark::Multiply(one) => piece(one, true),
+            ed::Mark::Tile(one) => tile(one, false),
+            ed::Mark::Multiply(one) => tile(one, true),
             ed::Mark::Object { id, look, by } => EditorMark::Object {
                 id: id.0,
                 look: look.id,

@@ -11,7 +11,7 @@ use pdfapp_page::{
 use super::acting::{Action, UNBORN};
 use super::frame::{Frame, Letters, Mark, Over, PageFrame, SheetState};
 use super::looks::Placed;
-use super::pieces::Sheet;
+use super::tiles::Sheet;
 use super::writing::Writing;
 use super::{Editor, Tool, fonts};
 
@@ -67,11 +67,11 @@ impl Editor {
         let place = self.view.place(page);
         let sheet = self.sheet(page);
         let part = self.part_in_sight(page, 0.0);
-        let pieces = |layer| self.pieces.show(sheet, layer, part, place).into_iter();
-        let mut marks: Vec<Mark> = pieces(Layer::Page).map(Mark::Piece).collect();
+        let tiles = |layer| self.tiles.show(sheet, layer, part, place).into_iter();
+        let mut marks: Vec<Mark> = tiles(Layer::Page).map(Mark::Tile).collect();
         let state = if !marks.is_empty() {
             SheetState::Drawn
-        } else if self.pieces.has_failed(page.0) {
+        } else if self.tiles.has_failed(page.0) {
             SheetState::Failed
         } else {
             SheetState::Waiting
@@ -82,8 +82,8 @@ impl Editor {
             window: Some(Rect::new(0.0, 0.0, screen.width, screen.height)),
         };
         self.add_objects(page, seen, &mut marks);
-        marks.extend(pieces(Layer::Multiply).map(Mark::Multiply));
-        marks.extend(pieces(Layer::Above).map(Mark::Piece));
+        marks.extend(tiles(Layer::Multiply).map(Mark::Multiply));
+        marks.extend(tiles(Layer::Above).map(Mark::Tile));
         PageFrame {
             page,
             place,

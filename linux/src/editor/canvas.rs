@@ -240,10 +240,10 @@ impl Canvas {
         let is_sharp = |frame: &Frame| {
             let mut marks = frame.pages.iter().flat_map(|page| &page.marks);
             marks.all(|mark| match mark {
-                Mark::Piece(piece) | Mark::Multiply(piece) => {
-                    let (from, to) = (piece.from.size(), piece.to.size());
+                Mark::Tile(tile) | Mark::Multiply(tile) => {
+                    let (from, to) = (tile.from.size(), tile.to.size());
                     let scale = to.width * frame.screen.pixels / from.width;
-                    (scale - 1.0).abs() < 0.01 || piece.picture.bitmap.width <= 1
+                    (scale - 1.0).abs() < 0.01 || tile.picture.bitmap.width <= 1
                 }
                 _ => true,
             })

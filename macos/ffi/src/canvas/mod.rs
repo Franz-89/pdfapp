@@ -204,13 +204,13 @@ impl Canvas {
         })
     }
 
-    /// The pixels of a piece of the last frame, shared and not copied.
+    /// The pixels of a tile of the last frame, shared and not copied.
     pub fn picture(&self, id: u64) -> Option<Arc<Picture>> {
         let picture = self.told.with(|told| {
             let frame = told.frame.as_ref()?;
             frame.picture(id).cloned()
         });
-        picture.map(|picture| Arc::new(Picture::Piece(picture)))
+        picture.map(|picture| Arc::new(Picture::Tile(picture)))
     }
 
     /// The shapes of an object of the last frame, or of the last `marks_on` of a page.
@@ -241,7 +241,7 @@ impl Canvas {
     pub fn image(&self, image: u32) -> Option<Arc<Picture>> {
         let image = pdfapp_page::ImageRef(image);
         let picture = self.read(|editor| editor.picture(image)).flatten();
-        picture.map(|picture| Arc::new(Picture::Piece(picture)))
+        picture.map(|picture| Arc::new(Picture::Tile(picture)))
     }
 
     /// What was added to a page, to paint it over its small picture: in points of the page, each of which

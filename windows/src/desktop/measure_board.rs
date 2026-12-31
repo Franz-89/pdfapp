@@ -147,13 +147,13 @@ fn is_sharp(seen: &Seen) -> bool {
     let pixels = seen.frame.screen.pixels;
     let mut pages = seen.frame.pages.iter();
     pages.all(|page| {
-        let mut pieces = page.marks.iter().filter_map(|mark| match mark {
-            Mark::Piece(piece) => Some(piece),
+        let mut tiles = page.marks.iter().filter_map(|mark| match mark {
+            Mark::Tile(tile) => Some(tile),
             _ => None,
         });
         page.sheet == SheetState::Drawn
-            && pieces.all(|piece| {
-                let (from, to) = (piece.from.size().width, piece.to.size().width * pixels);
+            && tiles.all(|tile| {
+                let (from, to) = (tile.from.size().width, tile.to.size().width * pixels);
                 (from - to).abs() < 1.5
             })
     })

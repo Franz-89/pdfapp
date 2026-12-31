@@ -9,12 +9,12 @@ use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Que
 use pdfapp_page::{PageKey, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
-use super::pieces::{Key, Pieces, SMALL, Sheet};
+use super::tiles::{Key, SMALL, Sheet, Tiles};
 use super::{Early, Editor, Tool};
 use crate::service::Service;
 
 pub(crate) enum Work {
-    Piece(Key, Query),
+    Tile(Key, Query),
     Layers(u32, Query),
     Text(u32, Query),
     /// The fields and annotations of the whole document.
@@ -334,7 +334,7 @@ impl Editor {
         let work = self.next_thing();
         if matches!(
             work,
-            Some(Work::Piece(..) | Work::Layers(..) | Work::Text(..))
+            Some(Work::Tile(..) | Work::Layers(..) | Work::Text(..))
         ) {
             self.look_at_time_later();
         }
@@ -350,11 +350,11 @@ impl Editor {
     /// Something was asked of the engine a moment ago.
     pub(crate) fn looked_at_time(&mut self) {
         self.is_looking_at_time = false;
-        self.pieces.look_at_time();
-        let is_held_back = |page| self.pieces.holds_back(page);
+        self.tiles.look_at_time();
+        let is_held_back = |page| self.tiles.holds_back(page);
         self.known.layers.look_at_time(is_held_back);
         self.known.texts.look_at_time(is_held_back);
-        if self.pieces.is_busy() || self.known.layers.is_busy() || self.known.texts.is_busy() {
+        if self.tiles.is_busy() || self.known.layers.is_busy() || self.known.texts.is_busy() {
             self.look_at_time_later();
         }
     }
@@ -369,15 +369,15 @@ impl Editor {
         if !self.is_planned {
             self.is_planned = true;
             let wanted = self.wanted();
-            self.pieces.want(wanted);
+            self.tiles.want(wanted);
             let visible = self.view.visible();
-            self.pieces.look_at(visible.clone());
+            self.tiles.look_at(visible.clone());
             self.known.layers.give_up(|page| !visible.contains(&page));
             self.known.texts.give_up(|page| !visible.contains(&page));
         }
         // What a page has over it, as soon as there is something to see of the page.
         if let Some(work) =
-            self.ask_layers(|pieces, page| pieces.has_some(page) && !pieces.is_stuck(page))
+            self.ask_layers(|tiles, page| tiles.has_some(page) && !tiles.is_stuck(page))
         {
             return Some(work);
         }
@@ -387,7 +387,7 @@ impl Editor {
         let in_sight = self.view.visible().filter(|_| is_marking);
         let early = self.waiting_for_words.iter().map(Early::page);
         let pages = early.chain(in_sight);
-        let pages = pages.filter(|&page| !self.pieces.is_stuck(page));
+        let pages = pages.filter(|&page| !self.tiles.is_stuck(page));
         if let Some((page, query)) = self.known.texts.ask(pages) {
             let visible = self.view.visible();
             self.known
@@ -395,10 +395,10 @@ impl Editor {
                 .forget_beyond(MOST_TEXTS, |page| visible.contains(&page));
             return Some(Work::Text(page, query));
         }
-        if let Some((key, query)) = self.pieces.next() {
-            return Some(Work::Piece(key, query));
+        if let Some((key, query)) = self.tiles.next() {
+            return Some(Work::Tile(key, query));
         }
-        if let Some(work) = self.ask_layers(|pieces, page| pieces.is_free(page)) {
+        if let Some(work) = self.ask_layers(|tiles, page| tiles.is_free(page)) {
             return Some(work);
         }
         // It reads the whole document: what is seen goes first.
@@ -408,11 +408,11 @@ impl Editor {
         None
     }
 
-    fn ask_layers(&mut self, is_time: impl Fn(&Pieces, u32) -> bool) -> Option<Work> {
+    fn ask_layers(&mut self, is_time: impl Fn(&Tiles, u32) -> bool) -> Option<Work> {
         let pages: Vec<u32> = self
             .view
             .visible()
-            .filter(|&page| is_time(&self.pieces, page))
+            .filter(|&page| is_time(&self.tiles, page))
             .collect();
         let (page, query) = self.known.layers.ask(pages)?;
         Some(Work::Layers(page, query))
@@ -422,8 +422,8 @@ impl Editor {
         self.is_planned = false;
     }
 
-    /// The pieces to have, the most urgent first: a small picture of the pages in sight, then the
-    /// sharp pieces of them from the middle of the window, then what is just out of it.
+    /// The tiles to have, the most urgent first: a small picture of the pages in sight, then the
+    /// sharp tiles of them from the middle of the window, then what is just out of it.
     fn wanted(&self) -> Vec<Key> {
         let visible = self.view.visible();
         let mut wanted: Vec<Key> = Vec::new();
@@ -513,7 +513,7 @@ impl Editor {
 
     /// The pause is over: what was lost can be asked for again.
     pub(crate) fn rested(&mut self, pause: u64) {
-        self.pieces.rested(pause);
+        self.tiles.rested(pause);
         self.known.layers.rested(pause);
         self.known.texts.rested(pause);
         self.known.above.rested(pause);
@@ -521,16 +521,16 @@ impl Editor {
 
     /// All that was lost.
     pub(super) fn ask_again(&mut self) {
-        self.pieces.try_all_again();
+        self.tiles.try_all_again();
         self.known.layers.try_again();
         self.known.texts.try_again();
         self.known.above.try_again();
         self.plan_again();
     }
 
-    pub(crate) fn piece_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
+    pub(crate) fn tile_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
         let pause = self.pause_after(&answer);
-        if self.pieces.done(key, answer, pause) {
+        if self.tiles.done(key, answer, pause) {
             self.changed();
         }
         self.tidy_up_later();
@@ -580,7 +580,7 @@ impl Editor {
 
     /// Tries again to draw a page that could not be drawn.
     pub fn try_page_again(&mut self, page: PageKey) {
-        self.pieces.try_again(page.0);
+        self.tiles.try_again(page.0);
         self.known.layers.forget(page.0);
         self.plan_again();
         self.changed();
@@ -588,15 +588,15 @@ impl Editor {
 
     /// Nobody sees the pages any more. They are drawn again when somebody does.
     pub(crate) fn let_go_of_pictures(&mut self) {
-        if self.pieces.bytes() > 0 {
-            self.pieces.let_go();
+        if self.tiles.bytes() > 0 {
+            self.tiles.let_go();
             self.changed();
         }
         self.plan_again();
     }
 
     fn tidy_up_later(&mut self) {
-        if self.pieces.bytes() > AT_REST && self.tidies.is_none() {
+        if self.tiles.bytes() > AT_REST && self.tidies.is_none() {
             self.tidies = Some(self.moves);
             self.orders.push_back(Work::Tidy(REST));
         }
@@ -606,7 +606,7 @@ impl Editor {
     /// somewhere. While they move, going back is as quick as it can be.
     pub(crate) fn tidy_up(&mut self) {
         if self.tidies.take() == Some(self.moves) {
-            self.pieces.shrink_to(AT_REST);
+            self.tiles.shrink_to(AT_REST);
         } else {
             self.tidy_up_later();
         }
@@ -615,6 +615,6 @@ impl Editor {
     /// What the pictures kept take, in bytes.
     pub fn memory(&self) -> usize {
         let images = self.images.iter();
-        self.pieces.bytes() + images.map(|one| one.shown.bitmap.rgba.len()).sum::<usize>()
+        self.tiles.bytes() + images.map(|one| one.shown.bitmap.rgba.len()).sum::<usize>()
     }
 }
