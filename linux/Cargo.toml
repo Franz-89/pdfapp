@@ -19,9 +19,12 @@ path = "src/main.rs"
 # only call them, and nothing of them is built into the program.
 [dependencies]
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_8"] }
+# Only for the signal that ends the app: see `listen_to_the_system` in `src/window.rs`.
+glib-unix = "0.22"
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_20"] }
 pdfapp-core = { path = "../crates/pdfapp-core" }
 pdfapp-desk = { path = "../crates/pdfapp-desk" }
+pdfapp-page = { path = "../crates/pdfapp-page" }
 
 [build-dependencies]
 glib-build-tools = "0.22"

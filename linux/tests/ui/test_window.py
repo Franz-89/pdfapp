@@ -25,7 +25,7 @@ class Window(Case):
                     app.find("entry", text(lang, "app.search"))
                     tools = app.find("list", text(lang, "app.tools"))
                     names = [row.name for row in app.all("list item")]
-                    self.assertEqual(len(names), 11)
+                    self.assertEqual(len(names), 12)
                     self.assertIn(text(lang, "tool.organize.name"), names)
                     self.assertEqual(role(tools), "list")
                     app.screenshot()
@@ -69,7 +69,7 @@ class Window(Case):
         app.find("label", app.text("app.search.nothing"))
         # First it clears the search, then it goes back.
         app.key("ctrl+f", "Escape")
-        wait("all the tools", lambda: len(app.all("list item")) == 11)
+        wait("all the tools", lambda: len(app.all("list item")) == 12)
         self.assertQuiet(app)
 
     def test_the_menu_tells_the_shortcuts_and_the_licenses(self):

@@ -5,9 +5,11 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::{APP_NAME, Lang, texts};
+use pdfapp_desk::editor::Entry;
 use pdfapp_linux::APP_ID;
 
 use crate::commands::{COMMANDS, Command, Group, keys_of, tool_keys};
+use crate::editor::{self, EditorView};
 use crate::session::Session;
 
 fn item(lang: Lang, name: &str) -> gio::MenuItem {
@@ -34,6 +36,24 @@ pub fn main(lang: Lang) -> gio::Menu {
     menu.append_section(None, &section(lang, &["select-all"]));
     menu.append_section(None, &section(lang, &["shortcuts", "about"]));
     menu
+}
+
+/// The same while there are pages in the editor: its menus are in the place of what is for the desk.
+pub fn of_the_editor(view: &Rc<EditorView>) -> Option<editor::Menu> {
+    let menus = view
+        .session
+        .read(|desk| desk.editor().map(|editor| editor.menus()))?;
+    let mut menu = editor::Menu::new(view);
+    let inside = gio::Menu::new();
+    for one in menus {
+        let entries = gio::Menu::new();
+        menu.add(&entries, &one.entries);
+        inside.append_submenu(Some(&one.label), &entries);
+    }
+    menu.model.append_section(None, &inside);
+    let window = section(view.session.lang, &["shortcuts", "about"]);
+    menu.model.append_section(None, &window);
+    Some(menu)
 }
 
 /// Some commands together: those that cannot be done now are not there.
@@ -179,14 +199,37 @@ pub fn open_with_the_keyboard<V: WithMenu + 'static>(view: &Rc<V>, menu: &gio::M
 
 pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
     let dialog = adw::ShortcutsDialog::new();
+    let menus = session.read(|desk| desk.editor().map(|editor| editor.menus()));
+    let is_editing = menus.is_some();
+    for menu in menus.unwrap_or_default() {
+        let section = adw::ShortcutsSection::new(Some(&menu.label));
+        for entry in &menu.entries {
+            if let Entry::Item(item) = entry
+                && let Some(keys) = editor::keys_of(item)
+            {
+                section.add(adw::ShortcutsItem::new(&item.label, &keys));
+            }
+        }
+        dialog.add(section);
+    }
     for (group, title) in [
         (Group::Files, "app.desk"),
         (Group::Pages, "app.group.pages"),
         (Group::Tools, "app.tools"),
         (Group::Window, "app.menu.window"),
     ] {
+        // One by one there are none to put in order.
+        if is_editing && group == Group::Pages {
+            continue;
+        }
         let section = adw::ShortcutsSection::new(Some(session.text(title)));
-        let told = |command: &&Command| command.group == group && !command.keys.is_empty();
+        let told = |command: &&Command| {
+            let is_here = match command.group {
+                Group::Editor => is_editing && group == Group::Tools,
+                other => other == group,
+            };
+            is_here && !command.keys.is_empty()
+        };
         if group == Group::Tools {
             for (tool, keys) in tool_keys() {
                 let name = texts::tool_name(session.lang, tool);
