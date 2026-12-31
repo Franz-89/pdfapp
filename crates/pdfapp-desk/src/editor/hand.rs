@@ -372,11 +372,14 @@ impl Editor {
 
     pub(crate) fn letters_found(&mut self, id: PieceId, letters: Option<Result<Letters, Lost>>) {
         let outcome = Outcome::of(&letters);
-        if self.figures.is_answered(id, Wish::Letters, outcome)
-            && let Some(Ok(letters)) = letters
-            && self.is_of(id, &letters)
-        {
-            self.figures.put_letters(id, letters);
+        if self.figures.is_answered(id, Wish::Letters, outcome) {
+            if let Some(Ok(letters)) = letters
+                && self.is_of(id, &letters)
+            {
+                self.figures.put_letters(id, letters);
+            } else if outcome == Outcome::Died && self.tries_again_for_text(id) {
+                self.figures.taken_again(id);
+            }
         }
         self.figure_has_come();
         self.write_if_waiting(id);

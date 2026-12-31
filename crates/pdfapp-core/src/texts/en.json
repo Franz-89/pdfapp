@@ -418,6 +418,7 @@
   "app.editor.signature.not-deleted": "The signature kept on this computer could not be deleted.",
   "app.editor.one-file": "One document at a time can be edited.",
   "app.editor.loading": "The images are still being read.",
+  "app.editor.adding-text": "What you typed is still being added.",
   "app.editor.tool.shapes": "Shapes",
   "app.editor.tool.select.hint": "Click a line of text or an image to change it, or something you added. Drag around several added things to select them.",
   "app.editor.tool.text.hint": "Click where to write, or drag to choose how wide the text is.",

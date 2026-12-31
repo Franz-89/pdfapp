@@ -530,8 +530,8 @@ impl Desk {
         if editor.is_outdated() {
             return Some(editor.outdated_text());
         }
-        if editor.is_loading() {
-            return Some(self.text("app.editor.loading", &[]));
+        if let Some(words) = editor.loading_text() {
+            return Some(words);
         }
         let nothing = || self.text("app.pages.unchanged", &[]);
         let reason = || editor.lost_text().unwrap_or_else(nothing);

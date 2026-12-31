@@ -852,6 +852,16 @@ impl Editor {
         self.loading > 0 || self.has_early_text()
     }
 
+    /// What it waits for, in words.
+    pub fn loading_text(&self) -> Option<String> {
+        let words = if self.loading > 0 {
+            "app.editor.loading"
+        } else {
+            "app.editor.adding-text"
+        };
+        self.is_loading().then(|| self.text(words, &[]))
+    }
+
     /// The document has changed on the disk since it was opened. What was added is still here, and
     /// is not saved in a document that is another one: see
     /// [`Desk::accept_new_document`](crate::Desk::accept_new_document).

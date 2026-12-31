@@ -418,6 +418,7 @@
   "app.editor.signature.not-deleted": "Non è stato possibile eliminare la firma conservata su questo computer.",
   "app.editor.one-file": "Puoi modificare un documento alla volta.",
   "app.editor.loading": "Le immagini sono ancora in lettura.",
+  "app.editor.adding-text": "Il testo digitato è ancora in fase di aggiunta.",
   "app.editor.tool.shapes": "Forme",
   "app.editor.tool.select.hint": "Fai clic su una riga di testo, un'immagine o qualcosa che hai aggiunto per modificarli. Trascina intorno a più elementi che hai aggiunto per selezionarli insieme.",
   "app.editor.tool.text.hint": "Fai clic dove vuoi scrivere, oppure trascina per scegliere la larghezza del testo.",
