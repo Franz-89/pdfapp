@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use pdfapp_core::{Bitmap, ErrorCode, InputFile, PdfError};
-use pdfapp_page::{Change, EditList, Fonts, LineChange, Surprise, To};
+use pdfapp_page::{Change, EditList, Fonts, LineChange, Point, Surprise, To};
 use pdfapp_testkit::RawPdf;
 use qpdf::QPdf;
 
@@ -172,12 +172,7 @@ fn nothing_painted_between_the_parts_of_a_line_hides_a_letter() {
                         assert_eq!(is_on_one, has_layer(word), "{content} {text}");
                     }
                 }
-                // Better than a letter that nobody sees.
-                Err(error) => {
-                    assert!(content.contains("BDC"), "{content} {text}: {error:?}");
-                    assert_eq!(error.code, ErrorCode::ChangeNotPossible);
-                    assert!(!path.exists());
-                }
+                Err(error) => panic!("{content} {text}: {error:?}"),
             }
         }
     }
@@ -190,12 +185,11 @@ fn every_letter_of_a_new_text_is_seen_on_many_pages() {
         last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (last >> 8) % below
     };
-    let (mut written, mut refused) = (0, 0);
     for number in 0..160 {
         // Each word with its panel, its crop or its layer, in any order.
         let mut words = vec![("Total", 50, 29), ("250.00", 90, 39), ("EUR", 134, 27)];
         let mut content = String::new();
-        let (mut was_cropped, mut has_layer) = (false, false);
+        let mut was_cropped = false;
         while !words.is_empty() {
             let (word, x, width) = words.remove(random(words.len() as u32) as usize);
             let color = ["0 g", "0 0 1 rg", ".5 g"][random(3) as usize];
@@ -206,10 +200,7 @@ fn every_letter_of_a_new_text_is_seen_on_many_pages() {
                     was_cropped = true;
                     format!("q {} 196 {width} 16 re W n {show} Q ", x - 1)
                 }
-                3 => {
-                    has_layer = true;
-                    format!("/OC /L BDC {show} EMC ")
-                }
+                3 => format!("/OC /L BDC {show} EMC "),
                 4 => format!("q {width} 0 0 30 {} 190 cm /I Do Q {show} ", x - 1),
                 _ => format!("{show} "),
             };
@@ -226,26 +217,27 @@ fn every_letter_of_a_new_text_is_seen_on_many_pages() {
         }
         let text: String = text.into_iter().collect();
         let pdf = page(&content);
-        let folder = tempfile::tempdir().unwrap();
-        match saved(
-            &pdf,
-            "Total 250.00 EUR",
-            retyped(&text),
-            &folder.path().join("a.pdf"),
-        ) {
-            Ok(_) => {
-                println!("{number}: {content} {text}");
-                writes(&pdf, "Total 250.00 EUR", &text);
-                written += 1;
-            }
-            Err(error) => {
-                assert!(has_layer, "{number}: {content} {text}: {error:?}");
-                refused += 1;
-            }
-        }
+        println!("{number}: {content} {text}");
+        writes(&pdf, "Total 250.00 EUR", &text);
     }
-    assert!(
-        written > 100 && refused > 5,
-        "{written} written, {refused} refused"
-    );
+}
+
+/// What multiplies the page cannot be drawn over the rest, and a letter out of its crop would vanish.
+#[test]
+fn a_text_that_would_be_hidden_is_refused() {
+    let others = "/ExtGState << /M << /BM /Multiply >> >>";
+    let content = b"q 49 196 29 16 re W n /M gs BT /F1 12 Tf 50 200 Td (Total) Tj ET Q";
+    let pdf = document(RawPdf::new(), HELVETICA, others, content);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.pdf");
+    let error = saved(&pdf, "Total", retyped("Total amount"), &path).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ChangeNotPossible);
+    assert!(!path.exists());
+    assert_eq!(saved(&pdf, "Total", retyped("Tota"), &path), Ok(Vec::new()));
+    // Who moves it sees it.
+    let moved = To::Line(LineChange {
+        moved: Point::new(20.0, 0.0),
+        ..LineChange::default()
+    });
+    assert_eq!(saved(&pdf, "Total", moved, &path), Ok(vec![Surprise::Cut]));
 }

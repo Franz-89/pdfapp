@@ -381,3 +381,37 @@ fn an_image_that_goes_too_is_no_neighbor() {
     assert_eq!(told(std::slice::from_ref(&over)), [Surprise::OverNeighbor]);
     assert_eq!(told(&[over.clone(), Change::new(picture, To::Gone)]), []);
 }
+
+/// A field is over the page, whatever moves there.
+#[test]
+fn a_line_moved_under_a_field_is_told() {
+    let mut raw = RawPdf::new();
+    let content = raw.add_stream("", b"BT /F1 9 Tf 60 500 Td (One) Tj ET");
+    let tree = raw.reserve();
+    let look = raw.add_stream("/Subtype /Form /BBox [0 0 9 9]", b".5 g 0 0 9 9 re f");
+    let page = raw.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 400 600] /Contents {content} 0 R \
+         /Resources << /Font << {HELVETICA} >> >> /Rotate 90 /Annots [<< /Type /Annot \
+         /Subtype /Widget /FT /Tx /F 4 /Rect [50 300 200 320] /AP << /N {look} 0 R >> >>] >>"
+    ));
+    raw.set(
+        tree,
+        format!("<< /Type /Pages /Count 1 /Kids [{page} 0 R] >>"),
+    );
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let pdf = QPdf::read_from_memory(raw.finish(root)).unwrap();
+    let told = |x: f64| {
+        let moved = Point::new(x, 0.0);
+        let change = to(LineChange {
+            moved,
+            ..LineChange::default()
+        });
+        let all = super::foresee(&pdf, 0, &[change_of(&pdf, "One", change)]).unwrap();
+        all.into_iter().map(|one| one.what).collect::<Vec<_>>()
+    };
+    // The page is turned: down on it is to the left.
+    assert_eq!(
+        (told(-190.0), told(-90.0)),
+        (vec![Surprise::OverNeighbor], vec![])
+    );
+}

@@ -8,10 +8,12 @@
 use std::collections::{HashMap, HashSet};
 
 use pdfapp_page::{Fonts, Rect};
+use qpdf::{QPdfObject, QPdfStream};
 
 use super::ink;
 use super::line::{Added, Glyph};
 use super::near::Near;
+use crate::assemble::object::id;
 use crate::content::lines::Line;
 use crate::content::{Operand, Operands, PageContent, Show, State};
 
@@ -114,7 +116,7 @@ impl<'a> Judge<'a> {
         if is_mixed && !can_mix(self.page, self.line) {
             return false;
         }
-        let mut layers: HashMap<u32, Vec<Vec<u8>>> = HashMap::new();
+        let mut layers = HashMap::new();
         let mut layers_of = |show: u32| {
             let known = layers.entry(show);
             known.or_insert_with(|| layers_of(self.page, show)).clone()
@@ -122,7 +124,7 @@ impl<'a> Judge<'a> {
         letters.iter().filter(|one| !one.stays).all(|one| {
             let host = &self.page.shows[one.host as usize];
             let has_layer = one.host == one.letter.stands
-                || layers_of(one.host) == layers_of(one.letter.stands);
+                || are_same(&layers_of(one.host), &layers_of(one.letter.stands));
             has_layer
                 && self
                     .ink(&one.letter)
@@ -153,7 +155,7 @@ impl<'a> Judge<'a> {
     }
 
     /// Whether the letters look the same over all the rest of the page. What is seen through something, or
-    /// mixes with what is under it, does not, and what is on a layer must stay there.
+    /// mixes with what is under it, does not.
     fn can_lift(&self, letters: &[Added]) -> bool {
         let shows: HashSet<u32> = letters
             .iter()
@@ -170,7 +172,7 @@ impl<'a> Judge<'a> {
             !state.is_masked
                 && !state.is_blended
                 && (is_opaque || is_seen_through)
-                && layers_of(self.page, index).is_empty()
+                && layers_of(self.page, index).is_some()
         })
     }
 }
@@ -192,35 +194,36 @@ fn out_of(show: &Show, ink: Rect) -> Option<f64> {
     Some(ink::beyond(ink, show.state.clip?))
 }
 
-/// The layers that a show is on, from the inner one: what is not shown when one of them is not.
-fn layers_of(page: &PageContent, show: u32) -> Vec<Vec<u8>> {
+/// The layers that a show is on, from the inner one: it is not shown when one of them is not. `None` when
+/// one is not an object of the document, which nothing else can name.
+pub fn layers_of(page: &PageContent, show: u32) -> Option<Vec<QPdfObject>> {
     let show = &page.shows[show as usize];
     let mut layers = Vec::new();
     let mut mark = show.mark;
     while let Some(index) = mark {
         let one = &page.marks[index as usize];
-        let written = page.stream(one.at).operands(page.operation(one.at));
-        let is_layer = matches!(
-            Operands::read(written).get(1),
-            Some(Operand::Name(tag)) if **tag == *b"OC"
-        );
-        // The same name can be another layer in another form.
-        layers.extend(is_layer.then(|| [&one.at.run.to_be_bytes()[..], written].concat()));
+        let operands = Operands::read(page.stream(one.at).operands(page.operation(one.at)));
+        if matches!(operands.get(1), Some(Operand::Name(tag)) if **tag == *b"OC") {
+            layers.push(page.find(one.at.run, "/Properties", operands.name(0)?)?);
+        }
         mark = one.parent;
     }
     let mut run = show.at.run;
     while let Some(at) = page.runs[run as usize].drawn_by {
-        let written = page.stream(at).operands(page.operation(at));
-        let operands = Operands::read(written);
-        let form = operands
-            .name(0)
-            .and_then(|name| page.find(at.run, "/XObject", name));
-        let form = form.map(|form| qpdf::QPdfStream::from(form).get_dictionary());
-        let is_layer = form.is_some_and(|form| form.has("/OC"));
-        layers.extend(is_layer.then(|| [b"form", &run.to_be_bytes()[..]].concat()));
+        let operands = Operands::read(page.stream(at).operands(page.operation(at)));
+        let form = page.find(at.run, "/XObject", operands.name(0)?)?;
+        layers.extend(QPdfStream::from(form).get_dictionary().get("/OC"));
         run = at.run;
     }
-    layers
+    let is_object = |layer: &QPdfObject| id(layer).is_some();
+    layers.iter().all(is_object).then_some(layers)
+}
+
+fn are_same(a: &Option<Vec<QPdfObject>>, b: &Option<Vec<QPdfObject>>) -> bool {
+    let names = |layers: &[QPdfObject]| layers.iter().filter_map(id).collect::<Vec<_>>();
+    a.as_deref()
+        .zip(b.as_deref())
+        .is_some_and(|(a, b)| names(a) == names(b))
 }
 
 /// Whether the letters of a line can be written by the operators of each other: not when some mix with

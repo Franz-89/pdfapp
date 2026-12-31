@@ -30,7 +30,7 @@ mod write;
 use std::collections::{BTreeMap, HashSet};
 
 use pdfapp_core::{ErrorCode, PdfError};
-use pdfapp_page::{Change, EditList, Fonts, PageKey, Piece, Warning};
+use pdfapp_page::{Change, EditList, Fonts, PageKey, Piece, Rect, Warning};
 use qpdf::QPdf;
 
 pub use self::out::Out;
@@ -38,7 +38,7 @@ use self::uses::Uses;
 use crate::content::ContentReader;
 use crate::content::pieces::{Original, Pieces};
 use crate::document;
-use crate::edits::Shared;
+use crate::edits::{self, Shared, place};
 
 /// Makes the changes, and gives the pages that have them, from 0. What is added to the same pages
 /// is written after, and so is seen over them.
@@ -123,7 +123,13 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
             Original::Images(all) => images.extend(all.iter().copied()),
         }
     }
-    let foreseen = line::foresee(&content, &lines, &images, &fonts)?;
+    let page = &document::pages(pdf)?[page as usize];
+    let from_view = place::reverse(content.to_view);
+    let above = edits::boxes_above(page).into_iter();
+    let above: Vec<Rect> = above
+        .filter_map(|one| place::around(from_view, one))
+        .collect();
+    let foreseen = line::foresee(&content, &lines, &images, &above, &fonts)?;
     for ((index, ..), surprises) in lines.iter().zip(foreseen) {
         let piece = changes[*index].piece;
         warnings.extend(surprises.into_iter().map(|what| Warning { piece, what }));

@@ -295,11 +295,12 @@ impl Places {
 }
 
 /// What will not come out as a person expects, for each of the changes of a page made together. `images`
-/// are those that change too.
+/// are those that change too, and `above` the boxes of the fields and notes over the page.
 pub fn foresee(
     page: &PageContent,
     changes: &[(usize, &Line, &To)],
     images: &HashSet<u32>,
+    above: &[Rect],
     fonts: &Fonts,
 ) -> Result<Vec<Vec<Surprise>>, PdfError> {
     let covers = covers(page);
@@ -322,7 +323,8 @@ pub fn foresee(
         .iter()
         .flat_map(|(_, line, _)| line.all_letters())
         .collect();
-    let neighbors = Neighbors::new(page, touched, images, &all, fonts);
+    let mut neighbors = Neighbors::new(page, touched, images, &all, fonts);
+    neighbors.images.extend(above);
     let found = changes.iter().enumerate().map(|(at, (_, line, to))| {
         let one = &all[at];
         let (To::Line(change), Some(places)) = (to, &one.places) else {
