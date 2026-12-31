@@ -473,10 +473,42 @@ impl Editor {
             let past = (at - band).min(0.0) + (at - (end - band)).max(0.0);
             (past * SPEED).clamp(-FASTEST, FASTEST) * seconds.clamp(0.0, 0.1)
         };
-        Point::new(
+        let by = Point::new(
             along(pointer.at.x, screen.width),
             along(pointer.at.y, screen.height),
+        );
+        // What is dragged stays on its page: there is nothing to go and see beyond its edges.
+        let Some(page) = self.page_of_action() else {
+            return by;
+        };
+        let place = self.view.place(page).grown(EDGE);
+        let up_to = |by: f64, start: f64, end: f64, screen: f64| {
+            by.clamp(start.min(0.0), (end - screen).max(0.0))
+        };
+        Point::new(
+            up_to(by.x, place.left, place.right, screen.width),
+            up_to(by.y, place.top, place.bottom, screen.height),
         )
+    }
+
+    /// The page of what is being dragged or made.
+    fn page_of_action(&self) -> Option<PageKey> {
+        match &self.action {
+            Action::None => None,
+            Action::Press { page, .. }
+            | Action::Sweep { page, .. }
+            | Action::Create { page, .. } => Some(*page),
+            Action::Draw(drawing) => Some(drawing.page),
+            Action::Move { .. } | Action::Resize { .. } | Action::Turn { .. } => {
+                Some(self.state.page)
+            }
+            Action::InText => self.writing.as_ref().map(|writing| writing.object.page),
+        }
+    }
+
+    fn sheet_of(&self, page: PageKey) -> Rect {
+        let size = self.page_size(page);
+        Rect::new(0.0, 0.0, size.width, size.height)
     }
 
     /// Whether the pointer is away from every edge of the window.
@@ -648,7 +680,11 @@ impl Editor {
                 guides,
             } => {
                 let page = self.state.page;
-                let mut to = self.view.to_page(page, pointer.at) + *grip;
+                // What is already out of the page is not pulled in.
+                let sheet = self.sheet_of(page);
+                let all = bounds_of(start.iter().map(|object| &**object));
+                let room = all.map_or(sheet, |bounds| sheet.and(bounds));
+                let mut to = nearest_in(room, self.view.to_page(page, pointer.at) + *grip);
                 guides.clear();
                 let is_upright = start.iter().all(|object| object.placement.angle == 0.0);
                 let is_alone = start.len() == 1;
@@ -716,7 +752,7 @@ impl Editor {
                 is_drag,
                 now,
             } => {
-                *to = self.view.to_page(*page, pointer.at);
+                *to = nearest_in(self.sheet_of(*page), self.view.to_page(*page, pointer.at));
                 *is_drag |= (*to - *from).length() * self.view.scale() >= STILL;
                 *now = is_drag
                     .then(|| self.made_between(*page, *from, *to, held))
@@ -776,7 +812,15 @@ impl Editor {
     /// Puts changed objects in the places of those with their numbers, with a part of each still on
     /// the page.
     pub(super) fn replace(&mut self, name: &'static str, merge: Merge, now: Vec<Object>) -> bool {
-        let now = self.kept_on_page(self.state.page, now);
+        // Another colour moves nothing.
+        let stays = |object: &Object| {
+            let before = self.state.find(object.id);
+            before.is_some_and(|before| before.placement == object.placement)
+        };
+        let now = match now.iter().all(stays) {
+            true => now,
+            false => self.kept_on_page(self.state.page, now),
+        };
         self.commit(name, merge, |state| state.replace(now))
     }
 
@@ -1016,20 +1060,27 @@ impl Editor {
         self.tool_is_done();
     }
 
-    fn draw_to(&mut self, drawing: &mut Drawing, at: Point) {
-        let at = self.view.to_page(drawing.page, at);
-        drawing.push(at);
-        if drawing.is_full() {
-            let next = drawing.go_on(at);
-            self.end_line(&std::mem::replace(drawing, next));
-        }
+    fn draw_to(&self, drawing: &mut Drawing, at: Point) {
+        // A line can leave its page, and is cut by it: far from there it would only be larger.
+        let around = self.sheet_of(drawing.page).grown(drawing.width() + EDGE);
+        drawing.push(nearest_in(around, self.view.to_page(drawing.page, at)));
     }
 
     fn end_line(&mut self, drawing: &Drawing) {
-        if let Some(drawn) = drawing.object() {
-            self.add_made(drawing.page, drawn);
+        let Some(drawn) = drawing.object() else {
+            return;
+        };
+        // Where it was drawn, also when little of it is on the page: the pen went down there.
+        if self.put_as("app.editor.did.add", drawing.page, vec![drawn], true, false) {
+            self.say_added();
         }
+        self.deselect();
     }
+}
+
+fn nearest_in(place: Rect, at: Point) -> Point {
+    let x = at.x.clamp(place.left, place.right);
+    Point::new(x, at.y.clamp(place.top, place.bottom))
 }
 
 /// Whether the sides change together when a corner is dragged, without Shift.

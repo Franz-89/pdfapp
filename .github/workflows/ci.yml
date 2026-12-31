@@ -202,6 +202,8 @@ jobs:
         working-directory: macos
         env:
           PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
+          # The tests are not in the app, and look for its fonts here.
+          PDFAPP_FONTS_DIR: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/Resources/Fonts
         run: swift test
 
       # A window in front, with real clicks and keys. Only here, where nobody is working: the tests look at these
@@ -211,6 +213,7 @@ jobs:
         working-directory: macos
         env:
           PDFAPP_WORKER: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/MacOS/pdfapp-worker
+          PDFAPP_FONTS_DIR: ${{ github.workspace }}/macos/build/pdfapp.app/Contents/Resources/Fonts
           PDFAPP_REAL_INPUT: "1"
           PDFAPP_SEEN: "1"
         run: swift test --skip-build --filter RealInput

@@ -431,7 +431,8 @@ fn nothing_is_lost_out_of_the_page() {
     bench.edit(|editor| editor.press(start));
     bench.edit(|editor| editor.moved(away));
     assert_eq!(bench.bounds(id), [-90.0, 100.0, 10.0, 150.0]);
-    assert!(bench.editor().drag_scroll().x < 0.0);
+    // The page is all in the window across: there is nothing to go and see.
+    assert_eq!(bench.editor().drag_scroll().x, 0.0);
     bench.edit(|editor| editor.release(away));
     assert_eq!(bench.bounds(id), [-90.0, 100.0, 10.0, 150.0]);
     // A part can be out.
@@ -1000,33 +1001,116 @@ fn a_line_goes_through_all_the_points_that_come_together() {
     assert_eq!(bench.bounds(id), [100.0, 100.0, 200.0, 150.0]);
 }
 
-/// Who draws for many minutes has more than one object, and sees one line.
+/// However long somebody draws without lifting the pen, it is one thing.
 #[test]
-fn a_line_that_never_ends_is_divided() {
+fn a_line_that_never_ends_is_one_line() {
     let mut bench = open(1);
     bench.tool(Tool::Ink);
-    // Every point is a corner, so all of them count.
-    let pointers: Vec<Pointer> = (0..21_000)
-        .map(|i| {
-            let (x, y) = (100 + i % 300, 100 + (i / 300) * 9 + (i % 2) * 7);
-            bench.pointer(x as f64, y as f64, NONE, 1)
-        })
-        .collect();
-    bench.edit(|editor| {
-        editor.press(pointers[0]);
-        editor.moved_through(&pointers[1..]);
-        editor.release(pointers[20_999]);
-    });
-    assert_eq!(bench.added().len(), 2);
-    let ends: Vec<Rect> = bench
-        .editor()
-        .objects()
-        .iter()
-        .map(|one| bench.editor().object(one.id).unwrap().bounds())
-        .collect();
-    // The second goes on from where the first has ended.
-    let (one, two) = (ends[0], ends[1]);
-    assert!(two.top <= one.bottom && two.left <= one.right && one.left <= two.right);
+    let mut state = 12345_u64;
+    let mut chance = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % 1000) as f64 / 1000.0
+    };
+    // A quick mouse that gives a thousand points in a second, for some minutes; and then jumps that no hand
+    // can make, where every point is a corner.
+    for (count, step) in [(260_000, 3.0), (120_000, 1000.0)] {
+        let (mut x, mut y) = (300.0, 400.0);
+        let mut pointers = Vec::with_capacity(count);
+        for _ in 0..count {
+            x = (x + (chance() - 0.5) * step).clamp(50.0, 530.0);
+            y = (y + (chance() - 0.5) * step).clamp(50.0, 750.0);
+            pointers.push(bench.pointer(x, y, NONE, 1));
+        }
+        bench.edit(|editor| {
+            editor.press(pointers[0]);
+            editor.moved_through(&pointers[1..]);
+            editor.release(pointers[count - 1]);
+        });
+        assert_eq!(bench.added(), ["Drawing, page 1"]);
+        let id = bench.editor().objects()[0].id;
+        let object = bench.editor().object(id).unwrap();
+        assert!(object.validate().is_ok());
+        let Content::Ink(ink) = &object.content else {
+            panic!()
+        };
+        let left = ink.strokes[0].len();
+        assert!(ink.strokes.len() == 1 && left > 20_000, "{left}");
+        bench.desk.undo();
+        assert!(bench.added().is_empty());
+    }
+}
+
+/// The pen went down on the page, and what it drew stays where it drew it.
+#[test]
+fn a_line_that_goes_out_of_the_page_stays_where_it_was_drawn() {
+    for opacity in [1.0, 0.5] {
+        let mut bench = open(2);
+        bench.tool(Tool::Ink);
+        bench.edit(|editor| editor.change(Change::Opacity(opacity)));
+        bench.drag((593.0, 300.0), (620.0, 310.0));
+        let id = bench.editor().objects()[0].id;
+        assert_eq!(bench.bounds(id)[0], 593.0);
+        // Another colour moves nothing either.
+        bench.edit(|editor| editor.focus(id));
+        bench.edit(|editor| editor.change(Change::Color(Color::BLACK)));
+        assert_eq!(bench.bounds(id)[0], 593.0);
+        // It does not go on for ever out there.
+        bench.tool(Tool::Ink);
+        bench.drag((300.0, 800.0), (300.0, 5000.0));
+        let last = bench.editor().objects().last().unwrap().id;
+        assert!(bench.bounds(last)[3] < 900.0);
+    }
+}
+
+/// What is made or resized stays on the page where it began, and nothing scrolls away from that page.
+#[test]
+fn what_is_dragged_stays_on_its_page() {
+    let mut bench = open(3);
+    for tool in [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Highlight] {
+        bench.tool(tool);
+        let (start, end) = (
+            bench.pointer(300.0, 700.0, PRIMARY, 1),
+            bench.pointer(400.0, 2500.0, PRIMARY, 1),
+        );
+        bench.edit(|editor| editor.press(start));
+        let below = Pointer {
+            at: Point::new(end.at.x, SCREEN.height + 50.0),
+            ..end
+        };
+        bench.edit(|editor| editor.moved(below));
+        // As an app does at every frame, for a long time.
+        for _ in 0..2000 {
+            bench.edit(|editor| {
+                let by = editor.drag_scroll();
+                editor.scroll_by(by.x, by.y);
+            });
+        }
+        let page = bench.editor().view().place(PageKey(0));
+        assert!(page.bottom > SCREEN.height - 60.0, "{tool:?}: {page:?}");
+        bench.edit(|editor| editor.release(below));
+        let id = bench.editor().objects().last().unwrap().id;
+        let bounds = bench.bounds(id);
+        assert!(
+            bounds[3] <= 842.0 && bounds[3] > 760.0,
+            "{tool:?}: {bounds:?}"
+        );
+        assert_eq!(
+            bench.added().last().unwrap().split(", ").last(),
+            Some("page 1")
+        );
+        bench.edit(|editor| editor.scroll_to(0.0, 0.0));
+        bench.desk.undo();
+    }
+    // The corner of one that is there.
+    let id = bench.rectangle((300.0, 600.0), (400.0, 700.0));
+    bench.drag_with((400.0, 700.0), (450.0, 3000.0), PRIMARY);
+    assert_eq!(bench.bounds(id), [300.0, 600.0, 450.0, 842.0]);
+    // What is out already is not pulled in when it is taken again.
+    bench.drag_with((375.0, 700.0), (375.0, 900.0), PRIMARY);
+    let out = bench.bounds(id);
+    assert!(out[3] > 900.0, "{out:?}");
 }
 
 // ----------------------------------------------------------------------- images and signatures
@@ -1114,6 +1198,56 @@ pub fn a_signature() -> SignatureSource {
     signing.release();
     assert!(!signing.is_empty() && signing.look().bounds.is_some());
     SignatureSource::Drawn(signing)
+}
+
+/// As a line on the page: what is done stays, however long it is, and what is on the page is what was seen.
+#[test]
+fn a_signature_is_drawn_little_by_little() {
+    let mut signing = Signing::default();
+    assert!(signing.looks().is_empty());
+    let mut known: HashSet<u64> = HashSet::new();
+    for line in 0..3 {
+        let hand = |i: usize| {
+            let turns = (i as f64 / 12.0).sqrt() * 2.0;
+            let (x, y) = (4.0 * turns * turns.cos(), 3.0 * turns * turns.sin());
+            (100.0 + 100.0 * line as f64 + x, 90.0 + y)
+        };
+        let (x, y) = hand(0);
+        signing.press(x, y);
+        for i in 1..2000 {
+            let (x, y) = hand(i);
+            signing.moved(x, y);
+            let looks = signing.looks();
+            let new = looks.iter().filter(|look| known.insert(look.id)).count();
+            assert!(new <= 3, "{line}, {i}: {new}");
+        }
+        let before: Vec<u64> = signing.looks().iter().map(|look| look.id).collect();
+        signing.release();
+        signing.moved(1.0, 1.0);
+        let after: Vec<u64> = signing.looks().iter().map(|look| look.id).collect();
+        assert_eq!(before, after, "nothing changes when the pen goes up");
+    }
+    let seen: Vec<_> = signing.looks();
+    let seen = curves_of(seen.iter().flat_map(|look| &look.draws));
+    let whole = curves_of(&signing.look().draws);
+    assert_eq!(seen.len(), whole.len());
+    for (one, other) in seen.iter().zip(&whole) {
+        let (Segment::Curve(_, _, a), Segment::Curve(_, _, b)) = (one, other) else {
+            panic!("{one:?}")
+        };
+        assert!((*a - *b).length() < 1e-4);
+    }
+    let count = signing.looks().len();
+    signing.undo();
+    assert!(signing.looks().len() < count);
+    // What is not a place is not a line, and a press alone is a dot.
+    signing.clear();
+    signing.press(f64::NAN, 1.0);
+    signing.release();
+    assert!(signing.is_empty() && signing.looks().iter().all(|look| look.bounds.is_none()));
+    signing.press(10.0, 10.0);
+    signing.release();
+    assert!(!signing.is_empty() && signing.looks()[0].bounds.is_some());
 }
 
 #[test]
@@ -1594,4 +1728,18 @@ fn a_line_has_handles_and_no_outline() {
         "the rectangle"
     );
     assert_eq!(count(|over| matches!(over, Over::Around(_))), 1);
+}
+
+#[test]
+fn without_its_fonts_the_editor_does_not_open_and_says_why() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().lacks_fonts = true;
+    let mut bench = Bench::on(service, ToolId::Edit, &["a.pdf"]);
+    assert!(bench.desk.editor().is_none());
+    assert_eq!(bench.failure(), Some(error(ErrorCode::FontsUnavailable)));
+    // The other tools do not write.
+    bench.choose(ToolId::Rotate);
+    assert_eq!(bench.failure(), None);
+    bench.choose(ToolId::Edit);
+    assert_eq!(bench.failure(), Some(error(ErrorCode::FontsUnavailable)));
 }

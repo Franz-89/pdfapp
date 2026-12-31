@@ -657,6 +657,24 @@ impl Object {
         Object::new(id, page, placement, content)
     }
 
+    /// The same for lines that were made smooth while they were drawn.
+    pub fn hand_signature<'a>(
+        id: ObjectId,
+        page: PageKey,
+        lines: impl IntoIterator<Item = &'a HandLine>,
+        stroke: Stroke,
+    ) -> Result<Object, Invalid> {
+        let lines = lines.into_iter().filter(|line| !line.is_empty());
+        let (placement, strokes) = made_smooth(lines.map(HandLine::points).collect())?;
+        let content = Content::Signature(Signature::Drawn(DrawnSignature {
+            strokes,
+            color: stroke.color,
+            width: stroke.width,
+            drawn_size: Some(placement.size),
+        }));
+        Object::new(id, page, placement, content)
+    }
+
     /// Gives a text box the height of its text. The top stays where it is, also when it is turned.
     /// To call after every change of the text, its look or its width.
     ///

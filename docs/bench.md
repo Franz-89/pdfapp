@@ -328,12 +328,15 @@ Same day and computer, with other builds going on, 200 times each.
 | All the 500 are dragged together | 0.21 ms | 0.32 ms |
 | Ten movements of the pen, in a line of up to 2,000 points | 0.90 ms | 2.2 ms |
 | A letter in a text | 0.04 ms | 0.09 ms |
+| A letter in a text of 100,000 letters (2026-12-31) | 4.8 ms | 13.8 ms |
 | The list of the 500 objects for a screen reader | 0.11 ms | 0.15 ms |
 | Undo | 0.09 ms | 0.10 ms |
 | A step of the wheel, five pages further | 0.01 ms | 0.04 ms |
 | A step of the zoom | 0.03 ms | 0.08 ms |
 
 After scrolling through the whole document the pictures kept take 255 MB, which is their limit.
+
+For that letter an app has to make again the paths of 281 letters at most, and not of all of them.
 
 `cargo run --release -p pdfapp-desk --example stroke_speed`: a line drawn by hand, all over a page. The
 first time is of a movement of the pen (the event, the new frame, and what changed since the last), the
@@ -350,11 +353,14 @@ median of the last 100. 2026-12-31, same computer. Before, all the line was made
 | The pointer moves over the line | 0.00 ms | 0.01 ms | 0.05 ms | 0.40 ms |
 
 What is to be painted again at a movement is at most 51,000 square units of the window, a tenth of the page; it
-was all that the line covers. With 50,000 points there are two objects: a line is divided when 20,000 points
-are left in it. A transparent line is painted as one, so its parts are put together at each movement.
+was all that the line covers. A line is one object however long it is. A transparent line is painted as one, so its parts are put together at each movement.
 
 The fonts add 4.4 MB to a program that writes text, and the code around them 1.3 MB: 5.6 MB, or 3.0 MB
 compressed. A program that only reads and checks a list, without using the fonts, grows by 0.15 MB.
+The packages for the Mac have the fonts in a folder instead, once for all the programs and both processors: the
+disk image went from 32.3 to 25.5 MB and the command line archive from 19.1 to 16.7 MB. The app reads and checks
+them when the editor opens for the first time, in 6 ms; the worker only those it writes with. The installer for
+Windows compresses the same bytes once, so there it would gain nothing, and the Flatpak 1.5 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without
 (median of 300, on the Mac; not measured on Windows and Linux).
 

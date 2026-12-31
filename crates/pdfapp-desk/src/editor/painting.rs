@@ -18,6 +18,15 @@ use super::{Editor, Tool, fonts};
 /// How large the handles are taken, for [`handles`]: in units of the window.
 const HANDLE: f64 = 6.0;
 
+/// Where something is painted.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// How large a pixel is there, in points of the page.
+    pixel: f64,
+    /// Only what is in this part of the window is needed.
+    window: Option<Rect>,
+}
+
 /// From the edge of what is painted to the middle of the line of [`Over::Outline`], which is one unit
 /// wide: one unit is left between them.
 const OUTLINE: f64 = 1.5;
@@ -67,7 +76,12 @@ impl Editor {
         } else {
             SheetState::Waiting
         };
-        self.add_objects(page, &mut marks);
+        let screen = self.view.screen();
+        let seen = Seen {
+            pixel: 1.0 / (self.view.scale() * screen.pixels),
+            window: Some(Rect::new(0.0, 0.0, screen.width, screen.height)),
+        };
+        self.add_objects(page, seen, &mut marks);
         marks.extend(pieces(Layer::Multiply).map(Mark::Multiply));
         marks.extend(pieces(Layer::Above).map(Mark::Piece));
         PageFrame {
@@ -80,22 +94,39 @@ impl Editor {
     }
 
     /// What was added to a page, to paint it over the small picture of the page too: in points of
-    /// the page.
+    /// the page. A line can be thinner than a pixel there: with [`Editor::marks_on_at`] it is not.
     pub fn marks_on(&self, page: PageKey) -> Vec<Mark> {
+        self.marks_on_at(page, f64::INFINITY)
+    }
+
+    /// The same where a point of the page is so many pixels: no line is thinner than one, as in the pages of
+    /// the window and in a saved file.
+    pub fn marks_on_at(&self, page: PageKey, pixels_in_a_point: f64) -> Vec<Mark> {
+        let pixel = if pixels_in_a_point > 0.0 {
+            1.0 / pixels_in_a_point
+        } else {
+            0.0
+        };
         let mut marks = Vec::new();
-        self.add_objects(page, &mut marks);
+        let seen = Seen {
+            pixel,
+            window: None,
+        };
+        self.add_objects(page, seen, &mut marks);
         marks.retain(|mark| matches!(mark, Mark::Object { .. }));
         marks
     }
 
-    fn add_objects(&self, page: PageKey, marks: &mut Vec<Mark>) {
+    fn add_objects(&self, page: PageKey, seen: Seen, marks: &mut Vec<Mark>) {
         let writing = self.writing.as_ref();
         let writing = writing.filter(|writing| writing.object.page == page);
         for object in self.state.on(page) {
             match writing {
-                Some(writing) if writing.object.id == object.id => self.add_writing(writing, marks),
+                Some(writing) if writing.object.id == object.id => {
+                    self.add_writing(writing, seen, marks);
+                }
                 _ => {
-                    let Placed { look, by } = self.placed(object);
+                    let Placed { look, by } = self.placed(object, seen.pixel);
                     marks.push(Mark::Object {
                         id: object.id,
                         look,
@@ -105,7 +136,7 @@ impl Editor {
             }
         }
         if let Some(writing) = writing.filter(|writing| writing.is_new) {
-            self.add_writing(writing, marks);
+            self.add_writing(writing, seen, marks);
         }
         if let Action::Create {
             page: on,
@@ -114,7 +145,7 @@ impl Editor {
         } = &self.action
             && *on == page
         {
-            let Placed { look, by } = self.looks.of(object, fonts());
+            let Placed { look, by } = self.looks.seen(object, seen.pixel, fonts());
             marks.push(Mark::Object {
                 id: object.id,
                 look,
@@ -133,10 +164,10 @@ impl Editor {
     }
 
     /// An object where it is now, also in the middle of a drag.
-    fn placed(&self, object: &Arc<Object>) -> Placed {
+    fn placed(&self, object: &Arc<Object>, pixel: f64) -> Placed {
         match &self.action {
             Action::Move { by, .. } if self.state.is_selected(object.id) => {
-                let placed = self.looks.of(object, fonts());
+                let placed = self.looks.seen(object, pixel, fonts());
                 Placed {
                     by: placed.by + *by,
                     ..placed
@@ -144,9 +175,9 @@ impl Editor {
             }
             Action::Resize { now, .. } | Action::Turn { now, .. } => {
                 let changed = now.iter().find(|other| other.id == object.id);
-                self.looks.of(changed.unwrap_or(object), fonts())
+                self.looks.seen(changed.unwrap_or(object), pixel, fonts())
             }
-            _ => self.looks.of(object, fonts()),
+            _ => self.looks.seen(object, pixel, fonts()),
         }
     }
 
@@ -164,7 +195,7 @@ impl Editor {
         }
     }
 
-    fn add_writing(&self, writing: &Writing, marks: &mut Vec<Mark>) {
+    fn add_writing(&self, writing: &Writing, seen: Seen, marks: &mut Vec<Mark>) {
         let typing = &writing.typing;
         let object = &writing.object;
         let quads = |range| {
@@ -175,11 +206,27 @@ impl Editor {
         if !selection.is_empty() && typing.marked().is_none() {
             marks.push(Mark::SelectedText(quads(selection.clone()).collect()));
         }
-        marks.push(Mark::Object {
+        // Of a long text only the lines in the window.
+        let page_to_window = self.view.to_window(object.page);
+        let is_seen = |line: &Placed| {
+            let (Some(window), Some(bounds)) = (seen.window, line.look.bounds) else {
+                return true;
+            };
+            let corners = Quad::from(bounds.moved(line.by)).0;
+            let place = Rect::around(corners.map(|corner| page_to_window.apply(corner)));
+            place.is_none_or(|place| {
+                place.left <= window.right
+                    && window.left <= place.right
+                    && place.top <= window.bottom
+                    && window.top <= place.bottom
+            })
+        };
+        let lines = writing.lines().into_iter().filter(is_seen);
+        marks.extend(lines.map(|Placed { look, by }| Mark::Object {
             id: object.id,
-            look: writing.look(),
-            by: Point::default(),
-        });
+            look,
+            by,
+        }));
         let text = typing.text_box();
         let to_page = object.placement.to_page();
         let to_window = self.view.to_window(object.page);

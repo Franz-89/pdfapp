@@ -129,6 +129,29 @@ impl HandLine {
         self.open = last - first;
     }
 
+    /// Leaves half of the points, of a line that has too many. What is left of it passes a little farther from
+    /// the points drawn: each time by the tolerance, which doubles, three times at most. Returns false when
+    /// more than half are left, because the line has a corner nearly everywhere.
+    pub fn simplify(&mut self) -> bool {
+        let most = self.settled.len() / 2;
+        for _ in 0..3 {
+            if self.settled.len() <= most.max(4) {
+                break;
+            }
+            self.tolerance *= 2.0;
+            // The last two stay: the end of the line goes on from them.
+            let last = self.settled.len() - 2;
+            let part = &self.settled[..=last];
+            let mut kept = thinned(part, self.tolerance / 3.0, self.tolerance * LONGEST_GAP);
+            let after = Some(self.settled[last + 1]);
+            keep_near(part, part, &mut kept, None, after, self.tolerance);
+            let mut simple: Vec<Point> = left(part, &kept).collect();
+            simple.push(self.settled[last + 1]);
+            self.settled = simple;
+        }
+        self.settled.len() <= most
+    }
+
     /// Whether any curve between two points passes near enough to those drawn between them. The
     /// handles of a curve are at most two thirds as long as the way from one end to the other, so it goes
     /// aside by half of that way at most.
@@ -430,6 +453,43 @@ mod tests {
                     .fold(f64::INFINITY, f64::min);
                 assert!(distance <= tolerance, "{seed}: {distance} of {tolerance}");
             }
+        }
+    }
+
+    #[test]
+    fn a_line_with_too_many_points_is_made_simpler_and_goes_on() {
+        // Smooth, but for a hand that shakes a little.
+        let hand = |i: i32| {
+            let (t, shakes) = (f64::from(i) / 400.0, f64::from(i * i % 17) / 40.0);
+            Point::new(200.0 * (t * 0.7).sin() + shakes, 200.0 * t.cos() - shakes)
+        };
+        let stroke: Vec<Point> = (0..6000).map(hand).collect();
+        let mut line = HandLine::new(0.1);
+        let half = stroke.len() / 2;
+        stroke[..half].iter().for_each(|&p| line.push(p));
+        let before = line.settled().to_vec();
+        assert!(line.simplify());
+        let after = line.settled();
+        assert!(
+            after.len() <= before.len() / 2,
+            "{} of {}",
+            after.len(),
+            before.len()
+        );
+        assert_eq!(after[after.len() - 2..], before[before.len() - 2..]);
+        stroke[half..].iter().for_each(|&p| line.push(p));
+        let points = line.points();
+        assert_eq!(
+            (points[0], points[points.len() - 1]),
+            (stroke[0], stroke[stroke.len() - 1])
+        );
+        let most = line.tolerance() * 2.0;
+        assert!(line.tolerance() <= 0.8);
+        let lines = drawn(&points).flattened(0.05);
+        for &p in &stroke {
+            let pieces = lines[0].0.windows(2);
+            let distances = pieces.map(|piece| p.distance_to(piece[0], piece[1]));
+            assert!(distances.fold(f64::INFINITY, f64::min) <= most);
         }
     }
 

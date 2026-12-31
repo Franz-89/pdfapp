@@ -1,7 +1,7 @@
 //! Writing in a text. The object on the page stays as it was until the end: all that is written
 //! is one step of undo outside, and a step for each word inside.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -13,8 +13,9 @@ use pdfapp_page::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::acting::Pointer;
-use super::looks::Look;
+use super::looks::Placed;
 use super::state::State;
+use super::written::Written;
 use super::{Editor, Merge, Tool, fonts};
 
 pub(super) struct Writing {
@@ -23,24 +24,23 @@ pub(super) struct Writing {
     pub object: Object,
     pub is_new: bool,
     opacity_before: f32,
-    look: RefCell<Option<Arc<Look>>>,
+    /// `None` after a change, until it is looked at.
+    written: RefCell<Written>,
+    is_seen: Cell<bool>,
 }
 
 impl Writing {
-    /// What is written, as it is now.
-    pub fn look(&self) -> Arc<Look> {
-        let mut look = self.look.borrow_mut();
-        let made = look.get_or_insert_with(|| {
-            let Object {
-                placement, opacity, ..
-            } = &self.object;
-            Look::new(self.typing.draw(placement, *opacity, fonts()), fonts())
-        });
-        made.clone()
+    /// What is written, as it is now: a look for each line. Those that have not changed are the same.
+    pub fn lines(&self) -> Vec<Placed> {
+        let mut written = self.written.borrow_mut();
+        if !self.is_seen.replace(true) {
+            written.update(&self.typing, &self.object);
+        }
+        written.placed(&self.object).collect()
     }
 
     pub fn changed(&mut self) {
-        *self.look.get_mut() = None;
+        self.is_seen.set(false);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -337,7 +337,8 @@ impl Editor {
             opacity_before: object.opacity,
             object,
             is_new,
-            look: RefCell::new(None),
+            written: RefCell::default(),
+            is_seen: Cell::new(false),
         });
         self.say(self.text("app.editor.said.writing", &[]));
         self.with_typing(|_| ());
