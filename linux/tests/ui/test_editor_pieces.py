@@ -229,6 +229,19 @@ class Lines(Pieces):
         self.assertIn(PRICE[1] + " euro", words)
         self.assertQuiet(app)
 
+    def test_saved_before_the_letters_come(self):
+        """The new file has what was typed: the save waits for it."""
+        real = Path(BINARY).with_name("pdfapp-worker")
+        extra = {"PDFAPP_WORKER": str(HERE / "slow_worker.py"), "REAL_WORKER": str(real)}
+        app = self.edit(extra={**extra, "WORKER_DELAY": "0.4"})
+        app.click_at(*PARTIES[0])
+        app.key("End", "d", "ctrl+s")
+        new = self.folder / "a-edited.pdf"
+        wait("the new file", new.exists, 40)
+        app.find("button", app.text("app.action.continue"))
+        self.assertIn(PARTIES[1] + "d", self.words(new))
+        self.assertQuiet(app)
+
     def test_a_letter_that_the_font_does_not_have(self):
         """The app itself writes in a file only the letters that are used."""
         app = self.edit("lease")
@@ -390,6 +403,8 @@ class Images(Pieces):
             self.take(app)
             app.key("ctrl+x")
             wait("the picture", lambda: "image/png" in keeper.take())
+            # As large as it is in the document, and not as it is seen.
+            self.assertEqual(keeper.size(), (120, 80))
             name = app.text("app.editor.piece.picture")
             wait("no image", lambda: not any(n.name.startswith(name) for n in app.pieces()))
             # It comes back as something added.

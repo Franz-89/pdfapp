@@ -10,6 +10,8 @@ use gtk::{gdk, gio, glib};
 use pdfapp_desk::editor::{Clip, Editor};
 
 use super::EditorView;
+use super::pasting::bytes_of;
+use crate::picture::texture_of;
 
 /// How many times a clipboard that somebody else is using is tried again: for half a second.
 const TRIES: usize = 5;
@@ -37,9 +39,7 @@ impl Copied {
 mod imp {
     use std::pin::Pin;
 
-    use super::super::pasting::bytes_of;
     use super::*;
-    use crate::picture::texture_of;
 
     /// As the programs of Linux name a text.
     const TEXTS: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
@@ -95,8 +95,7 @@ mod imp {
                         .map_err(|_| failed())?
                         .map_err(|_| failed())?
                 } else if is_picture {
-                    let picture = clip.picture().ok_or_else(failed)?.clone();
-                    bytes_of(texture_of(picture)).await.ok_or_else(failed)?
+                    picture_of(clip).await.ok_or_else(failed)?
                 } else {
                     clip.text().into_bytes()
                 };
@@ -105,6 +104,15 @@ mod imp {
             })
         }
     }
+}
+
+/// The bytes of a PNG: of the image itself, or of what is seen of it where its file can say more.
+async fn picture_of(clip: Clip) -> Option<Vec<u8>> {
+    if clip.png().is_some() {
+        let read = gio::spawn_blocking(move || std::fs::read(clip.png()?).ok());
+        return read.await.ok().flatten();
+    }
+    bytes_of(texture_of(clip.picture()?.clone())).await
 }
 
 impl EditorView {
