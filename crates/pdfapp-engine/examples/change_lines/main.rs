@@ -385,8 +385,15 @@ impl Trial<'_> {
             return Err(("qpdf finds faults in the file", String::new()));
         }
         let is_mixed = matches!(to, To::Line(_)) && self.is_mixed(shown);
-        if is_mixed {
-            println!("+ over other letters or off the page: its order is not judged");
+        if matches!(to, To::Line(_)) {
+            if self.have_ink(shown, without).is_none() {
+                println!("+ not judged: the ink of each letter");
+            }
+            let line = &self.piece.line().expect("only lines are tried").text;
+            let read = read::compare(&self.before.text, &shown.text, line, to);
+            if is_mixed || read == read::Reading::Unknown {
+                println!("+ not judged: the order in which PDFium reads");
+            }
         }
         let (old, new) = (self.boxes(self.before), self.boxes(shown));
         if let Some([before, without]) = others {

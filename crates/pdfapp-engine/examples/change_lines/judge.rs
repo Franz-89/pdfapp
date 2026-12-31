@@ -404,7 +404,7 @@ impl Trial<'_> {
     }
 
     /// Whether each letter has its ink on the page, when each had it before.
-    fn have_ink(&self, after: &Shown, without: &Shown) -> Option<bool> {
+    pub fn have_ink(&self, after: &Shown, without: &Shown) -> Option<bool> {
         let size = (after.width, after.height);
         let before = self.before.changes(without).collect();
         if letters_without_ink(&self.boxes(self.before), &before, size) > 0 || self.is_mixed(after)
