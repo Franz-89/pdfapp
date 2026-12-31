@@ -220,11 +220,11 @@ impl Desk {
     pub(super) fn follow_editor(&mut self) {
         self.check_leaving();
         let is_shown = self.shows_editor();
+        let can_save = self.edits_missing().is_none();
         let Some(editor) = &mut self.editor else {
             return;
         };
         let was_ready = self.could_save;
-        let can_save = !editor.is_empty() && !editor.is_loading();
         self.could_save = can_save;
         if editor.take_changed() {
             self.changes |= Changes::EDITOR;
