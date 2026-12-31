@@ -40,9 +40,13 @@ const ROUNDING: u8 = 2;
 /// Less than this is no ink: the letter has the color of what is under it.
 const FAINT: u8 = 6;
 
+/// A letter must keep a quarter of the strength that it has over all the rest. With less a person does not read it.
+const WEAK: u8 = 4;
+
 /// The part of the ink of a letter that can be gone before it counts as hidden: an edge is not.
 const EDGE: f64 = 0.3;
-/// A new letter can be hidden as much as one of the line was, but not so much that it is not read.
+/// A new letter can be hidden as much as one of the line was, but not so much that it is not read, unless all
+/// of them were: then it is how the line looks.
 const MOST_HIDDEN: f64 = 0.5;
 
 /// Takes, for each line that changes its place or its text, the first way in which its letters are seen. A
@@ -186,14 +190,17 @@ impl Default for Inks {
 #[derive(Default)]
 struct Before {
     letters: HashMap<u32, f64>,
-    worst: f64,
 }
 
 impl Before {
     fn hidden(&self, glyph: &Glyph) -> f64 {
         match glyph {
             Glyph::Own(letter) => self.letters.get(letter).copied().unwrap_or(0.0),
-            _ => self.worst.min(MOST_HIDDEN),
+            _ => {
+                let all = || self.letters.values().copied();
+                let least = all().fold(1.0, f64::min);
+                least.max(all().fold(0.0, f64::max).min(MOST_HIDDEN))
+            }
         }
     }
 
@@ -235,7 +242,6 @@ impl Stage<'_> {
                 let look = scene.as_ref().map(|scene| scene.look(ink));
                 if let (Glyph::Own(letter), Some(Look::Gone(gone))) = (glyph, look) {
                     before.letters.insert(letter, gone);
-                    before.worst = before.worst.max(gone);
                 }
             }
             before
@@ -445,10 +451,11 @@ impl Scene {
             return Look::NoInk;
         }
         let is_ink = |at: &(usize, usize)| self.differs(&self.on_top, *at) >= FAINT.max(most / 2);
+        let trace = ROUNDING.max(most / WEAK);
         let (mut ink, mut gone) = (0_u32, 0_u32);
         for at in all().filter(is_ink) {
             ink += 1;
-            gone += u32::from(self.is_gone(at));
+            gone += u32::from(self.is_gone(at, trace));
         }
         Look::Gone(f64::from(gone) / f64::from(ink))
     }
@@ -461,13 +468,13 @@ impl Scene {
         each.max().unwrap_or(0)
     }
 
-    /// Whether nothing of the lines is there or beside: PDFium puts a letter on whole pixels, and the one over
+    /// Whether nothing of the lines is there or beside, or no more than a trace: PDFium puts a letter on whole pixels, and the one over
     /// the rest can be one further.
-    fn is_gone(&self, (x, y): (usize, usize)) -> bool {
+    fn is_gone(&self, (x, y): (usize, usize), trace: u8) -> bool {
         let around = |at: usize, size: usize| at.saturating_sub(1)..(at + 2).min(size);
         let mut all = around(y, self.view.height)
             .flat_map(|y| around(x, self.view.width).map(move |x| (x, y)));
-        all.all(|at| self.differs(&self.written, at) <= ROUNDING)
+        all.all(|at| self.differs(&self.written, at) <= trace)
     }
 }
 
