@@ -785,8 +785,19 @@ impl Tiles {
             let y = |at: f64| place.top + at / f64::from(sheet.size.1) * high;
             Rect::new(x(shows.left), y(shows.top), x(shows.right), y(shows.bottom))
         };
+        // A part that has just come into the window may not have been drawn with these changes yet. As it was
+        // is better than nothing.
+        let as_it_was = |one: &Alike| Alike {
+            set: one.set,
+            different: Vec::new(),
+        };
+        let old: Vec<Alike> = alike.iter().map(as_it_was).collect();
+        let drawn = (sheet, layer, set);
         let cells = sheet.cells(part);
-        let parts = cells.filter_map(|cell| self.parts((sheet, layer, set), alike, cell));
+        let parts = cells.filter_map(|cell| {
+            let now = self.parts(drawn, alike, cell);
+            now.or_else(|| self.parts(drawn, &old, cell))
+        });
         let tiles = parts.flatten().map(|part| Tile {
             to: in_window(part.shows),
             picture: part.picture,
@@ -1016,7 +1027,9 @@ mod tests {
         tiles.want(all_of(sheet));
         draw_all(&mut tiles);
         let seen = |tiles: &Tiles, set| tiles.show((sheet, Layer::Page, set), &alike, WHOLE, PLACE);
-        assert_eq!(seen(&tiles, now).len(), 3, "not the one that is different");
+        // The one that is different is shown as it was, and does not count.
+        assert_eq!(seen(&tiles, now).len(), 4);
+        assert!(!tiles.has_sharp((sheet, Layer::Page, now), &alike, (0, 0)));
         let whole = Rect::new(0.0, 0.0, 1024.0, 1024.0);
         assert!(!tiles.can_show((sheet, Layer::Page, now), &alike, whole, before));
         let part = Rect::new(600.0, 0.0, 1024.0, 1024.0);
