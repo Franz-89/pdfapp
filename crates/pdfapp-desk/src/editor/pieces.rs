@@ -405,6 +405,10 @@ impl Pieces {
         self.failures.remove(&page);
     }
 
+    pub fn try_all_again(&mut self) {
+        self.failures.clear();
+    }
+
     /// Another version of the document. The answers still to come are about the one before, and are
     /// nobody's: nothing waits for them.
     pub fn clear(&mut self) {

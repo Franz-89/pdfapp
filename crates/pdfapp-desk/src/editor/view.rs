@@ -69,15 +69,16 @@ fn is_length(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
+fn size_of(page: &PageSize) -> Size {
+    Size::new(
+        f64::from(page.width).max(1e-3),
+        f64::from(page.height).max(1e-3),
+    )
+}
+
 impl View {
     pub(crate) fn new(pages: &[PageSize]) -> View {
-        let size = |page: &PageSize| {
-            Size::new(
-                f64::from(page.width).max(1e-3),
-                f64::from(page.height).max(1e-3),
-            )
-        };
-        let sizes: Vec<Size> = pages.iter().map(size).collect();
+        let sizes: Vec<Size> = pages.iter().map(size_of).collect();
         let mut before = vec![0.0];
         for size in &sizes {
             before.push(before[before.len() - 1] + size.height);
@@ -98,6 +99,10 @@ impl View {
             scroll: Point::default(),
             has_screen: false,
         }
+    }
+
+    pub(crate) fn has_pages(&self, pages: &[PageSize]) -> bool {
+        self.sizes.iter().copied().eq(pages.iter().map(size_of))
     }
 
     // --- What is seen ------------------------------------------------------------------------------

@@ -111,6 +111,8 @@
 //!
 //! For the small pictures of the pages beside the canvas there is [`Desk::want_previews`] with
 //! [`Editor::file`]; paint [`Editor::marks_on_at`] over them, with how many pixels a point of the page is there.
+//! When [`Editor::is_outdated`] they stay those of the document that is being edited, as the pages: one that was
+//! not ready by then is a plain sheet, as [`Desk::has_preview_failed`] says.
 //!
 //! # The pointer
 //!
@@ -288,7 +290,8 @@
 //! - The worker dies, or a job fails: what was added is here and not there. Nothing to do.
 //! - The document changes on the disk: [`Editor::is_outdated`]. Nothing is drawn or saved until the person
 //!   accepts the new one: show [`Editor::outdated_text`] and a button for [`Desk::accept_new_document`]
-//!   (`app.editor.outdated.accept`).
+//!   (`app.editor.outdated.accept`). It may end by itself, when the file was only away for a moment and is the
+//!   same one again.
 //! - The new document has fewer pages: what was on those that are gone is still here, it is told, and
 //!   [`Editor::lost_text`] is among the notes of the panel with the button of [`Command::BringBack`], which puts
 //!   it on the last page. Until then it is not saved, and leaving the document asks.
@@ -330,6 +333,7 @@
 //! [`Desk::add`]: crate::Desk::add
 //! [`Desk::has_unsaved_edits`]: crate::Desk::has_unsaved_edits
 //! [`Desk::want_previews`]: crate::Desk::want_previews
+//! [`Desk::has_preview_failed`]: crate::Desk::has_preview_failed
 //! [`Desk::accept_new_document`]: crate::Desk::accept_new_document
 //! [`Changes::EDITOR`]: crate::Changes::EDITOR
 //! [`Stage::Running`]: crate::Stage::Running
@@ -524,6 +528,8 @@ pub struct Editor {
     version: u32,
     pub(crate) stamp: Option<Stamp>,
     is_outdated: bool,
+    /// Nothing is asked of the engine: the file cannot be read for a moment.
+    is_held: bool,
     /// Grows when the document is opened again: answers about the one before are of no use.
     edition: u64,
 
@@ -617,6 +623,7 @@ impl Editor {
             version,
             stamp,
             is_outdated: false,
+            is_held: false,
             edition: 0,
             view: View::new(pages),
             has_screen: false,
@@ -836,9 +843,41 @@ impl Editor {
     pub(crate) fn outdate(&mut self) {
         if !self.is_outdated {
             self.is_outdated = true;
+            self.is_held = false;
             self.pieces.want(Vec::new());
             self.changed();
         }
+    }
+
+    /// Its file cannot be read now, and nothing is asked for. Tells whether it begins now: whoever makes it
+    /// hold sees to it that it ends.
+    pub(crate) fn hold(&mut self) -> bool {
+        !self.is_outdated && !std::mem::replace(&mut self.is_held, true)
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.is_held
+    }
+
+    /// Asks again, whatever comes of it.
+    pub(crate) fn end_hold(&mut self) {
+        self.is_held = false;
+        self.plan_again();
+    }
+
+    /// Whether it is about a document with these pages.
+    pub(crate) fn has_pages(&self, pages: &[PageSize]) -> bool {
+        self.view.has_pages(pages)
+    }
+
+    /// Its file is there, and is the one that was opened. What was lost in the meantime is asked for
+    /// again.
+    pub(crate) fn go_on(&mut self, version: u32) {
+        self.version = version;
+        self.is_outdated = false;
+        self.is_held = false;
+        self.ask_again();
+        self.changed();
     }
 
     pub(crate) fn tell_failure(&mut self, words: String) {
@@ -874,6 +913,7 @@ impl Editor {
         self.version = version;
         self.stamp = stamp;
         self.is_outdated = false;
+        self.is_held = false;
         self.pieces.clear();
         self.known.layers.give_up(|_| true);
         self.known.texts.give_up(|_| true);

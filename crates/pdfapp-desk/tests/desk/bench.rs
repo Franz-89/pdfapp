@@ -47,7 +47,7 @@ pub struct Says {
     /// The pieces of pages drawn for the editor, and those given up before.
     pub areas: Vec<Area>,
     pub given_up: usize,
-    /// The pages that cannot be drawn for the editor.
+    /// The pages that cannot be drawn.
     pub dead_pages: HashSet<u32>,
     pub layers: HashMap<u32, PageLayers>,
     pub texts: HashMap<u32, PageText>,
@@ -61,6 +61,13 @@ pub struct Says {
     pub layers_asked: Vec<u32>,
     /// Another program has changed the file.
     pub is_changed: bool,
+    /// The file cannot be read, for this reason, and how many times it was tried.
+    pub away: Option<ErrorCode>,
+    /// Only this page of it, for the editor.
+    pub away_page: Option<u32>,
+    pub tries: usize,
+    /// What happens to the file while the next small picture is drawn.
+    pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
     /// The next piece of a page says here that it has begun, and waits. When it can go on, the file
     /// is another one.
     pub waits: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -134,7 +141,16 @@ impl FakeService {
         self
     }
 
+    fn may_be_away(&self) -> Result<(), PdfError> {
+        let mut says = self.says();
+        says.away.map_or(Ok(()), |code| {
+            says.tries += 1;
+            Err(PdfError::new(code, ""))
+        })
+    }
+
     fn may_lose(&self) -> Result<(), PdfError> {
+        self.may_be_away()?;
         let mut says = self.says();
         if says.loses > 0 {
             says.loses -= 1;
@@ -159,6 +175,7 @@ impl RunningJob for FakeJob {
 
 impl Service for FakeService {
     fn inspect(&self, file: &InputFile) -> Result<DocInfo, PdfError> {
+        self.may_be_away()?;
         let mut says = self.says();
         says.inspected += 1;
         let name = name(&file.path);
@@ -179,7 +196,15 @@ impl Service for FakeService {
     }
 
     fn render(&self, file: &InputFile, page: u32, max_px: u32) -> Result<Bitmap, PdfError> {
+        if self.says().dead_pages.contains(&page) {
+            return Err(PdfError::new(ErrorCode::RenderFailed, ""));
+        }
+        self.may_be_away()?;
         self.says().drawn.push((name(&file.path), page));
+        let meanwhile = self.says().meanwhile.take();
+        if let Some(happens) = meanwhile {
+            happens();
+        }
         if name(&file.path) == "blank.pdf" {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
         }
@@ -204,7 +229,12 @@ impl Service for FakeService {
             go_on.recv().unwrap();
             return Err(PdfError::new(ErrorCode::FileChanged, ""));
         }
+        self.may_be_away()?;
         let mut says = self.says();
+        if says.away_page == Some(area.page) {
+            says.tries += 1;
+            return Err(PdfError::new(ErrorCode::FileInUse, ""));
+        }
         if query.is_cancelled() {
             says.given_up += 1;
             return Ok(None);
