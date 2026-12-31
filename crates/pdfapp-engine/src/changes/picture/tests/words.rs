@@ -29,7 +29,7 @@ fn described(content: &str) -> Vec<u8> {
     };
     let entries = format!("/StructParents 4 /Resources << /XObject << /I {image} 0 R >> {said} >>");
     let catalog = format!("/StructTreeRoot {tags} 0 R");
-    with_pages(raw, &[content.as_bytes()], &entries, &catalog)
+    with_pages(raw, &[content.as_bytes()], &entries, ["", &catalog])
 }
 
 /// Which words the document still has.

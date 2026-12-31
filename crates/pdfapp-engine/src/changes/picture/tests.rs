@@ -102,10 +102,16 @@ fn document(pages: &[&[u8]], entries: &str) -> Vec<u8> {
         "/OCProperties << /OCGs [{layer} 0 R {hidden} 0 R] /D << /OFF [{hidden} 0 R] >> >>"
     );
     let entries = format!("/Resources {resources} 0 R {entries}");
-    with_pages(raw, pages, &entries, &layers)
+    with_pages(raw, pages, &entries, ["", &layers])
 }
 
-fn with_pages(mut raw: RawPdf, pages: &[&[u8]], entries: &str, catalog: &str) -> Vec<u8> {
+/// `entries` are of each page, the last ones of what is above them and of the document.
+fn with_pages(
+    mut raw: RawPdf,
+    pages: &[&[u8]],
+    entries: &str,
+    [above, catalog]: [&str; 2],
+) -> Vec<u8> {
     let tree = raw.reserve();
     let mut kids = Vec::new();
     for content in pages {
@@ -119,7 +125,7 @@ fn with_pages(mut raw: RawPdf, pages: &[&[u8]], entries: &str, catalog: &str) ->
     let (count, kids) = (pages.len(), kids.join(" "));
     raw.set(
         tree,
-        format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
+        format!("<< /Type /Pages /Count {count} /Kids [{kids}] {above} >>"),
     );
     let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R {catalog} >>"));
     raw.finish(root)

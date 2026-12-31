@@ -46,10 +46,11 @@ pub fn after_all(pdf: &QPdf, removed: &[Id]) -> Result<(), PdfError> {
                 users.push((resources, vec![object.clone()]));
             } else if let Some(letters) = letters {
                 let all = letters.keys();
-                users.push((
-                    resources,
-                    all.iter().filter_map(|key| letters.get(key)).collect(),
-                ));
+                let all = all.iter().filter_map(|key| letters.get(key));
+                users.push((resources, all.collect()));
+            } else if is_name(entries, "/Type", "/Pages") {
+                // It is for the pages below, which are here with what they draw.
+                users.push((resources, Vec::new()));
             }
         } else if is_stream && is_name(entries, "/Subtype", "/Form") {
             add_all(std::slice::from_ref(object), &mut borrowed);

@@ -18,8 +18,8 @@ fn old_images(pdf: &QPdf) -> usize {
     streams.map(QPdfStream::from).filter(is_it).count()
 }
 
-/// Every page lists the image, and the form that draws it if one of them does. The form lists it
-/// twice. The accessibility tags refer to it, too.
+/// Every page lists the image, as what is above them does, and the form that draws it if one of them
+/// does. The form lists it twice. The accessibility tags refer to it, too.
 fn listed(pages: &[&[u8]]) -> Vec<u8> {
     let mut raw = RawPdf::new();
     let entries = format!("{IMAGE} /ColorSpace /DeviceRGB");
@@ -37,9 +37,10 @@ fn listed(pages: &[&[u8]]) -> Vec<u8> {
     } else {
         String::new()
     };
+    let above = format!("/Resources << /XObject << {list} >> >>");
     let entries = format!("/Resources << /XObject << {list} {form} >> >>");
     let catalog = format!("/StructTreeRoot {tags} 0 R");
-    with_pages(raw, pages, &entries, &catalog)
+    with_pages(raw, pages, &entries, [&above, &catalog])
 }
 
 #[test]
