@@ -9,7 +9,7 @@ use pdfapp_core::{
     JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
-use pdfapp_page::{Change, FontId, Letters, PieceId, Pieces};
+use pdfapp_page::{Change, FontId, Letters, PieceId, Pieces, Warning};
 
 use crate::photos::{PhotoConverter, readable};
 use crate::private::{PrivateFolder, remove_abandoned};
@@ -93,6 +93,32 @@ pub trait Service: Send + Sync + 'static {
         _query: &Query,
     ) -> Result<Option<Bitmap>, PdfError> {
         Err(no_editor())
+    }
+
+    /// Like [`render`](Self::render), with some of the pieces of the page changed: for the small pictures
+    /// beside the editor.
+    fn render_with(
+        &self,
+        file: &InputFile,
+        page: u32,
+        max_px: u32,
+        changes: &[Change],
+    ) -> Result<Bitmap, PdfError> {
+        if changes.is_empty() {
+            return self.render(file, page, max_px);
+        }
+        Err(no_editor())
+    }
+
+    /// What will not come out as one expects of these changes of a page. `None` when it was given up.
+    fn foresee(
+        &self,
+        _file: &InputFile,
+        _page: u32,
+        _changes: &[Change],
+        _query: &Query,
+    ) -> Result<Option<Vec<Warning>>, PdfError> {
+        Ok(Some(Vec::new()))
     }
 
     /// Like [`render_area`](Self::render_area), with some of the pieces of the page changed, by the same

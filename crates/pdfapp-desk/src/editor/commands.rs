@@ -156,7 +156,10 @@ impl Editor {
                 }
             }
             _ if self.does(command) => Answer::Done,
-            _ => Answer::Ignored,
+            _ => {
+                self.tell_refused_command(command);
+                Answer::Ignored
+            }
         }
     }
 

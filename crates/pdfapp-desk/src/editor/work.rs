@@ -9,7 +9,8 @@ use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Que
 use pdfapp_page::{Change, PageKey, PieceId, Pieces, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
-use super::sets::SetId;
+use super::refusing::Small;
+use super::sets::{Edits, SetId};
 use super::tiles::{Key, SMALL, Sheet, Tiles};
 use super::{Early, Editor, Tool};
 use crate::service::Service;
@@ -25,6 +26,12 @@ pub(crate) enum Work {
     Letters(PieceId, Query),
     /// A piece of the original page alone, with so many pixels in a point.
     PictureOf(PieceId, f64, Query),
+    /// What will not come out as one expects of a page with these changes.
+    Foresee(u32, SetId, Arc<Vec<Change>>, Query),
+    /// Wait so long, and then [`Editor::small_can_be_drawn`] about this revision.
+    SmallLater(u64, Duration),
+    /// A small picture of a page with its changes, with the longest side of so many pixels.
+    Small(u32, u32, Edits),
     /// Wait so long for the next key. Then [`Editor::hand_rested`].
     Rested(u64, Duration),
     /// The fields and annotations of the whole document.
@@ -124,6 +131,8 @@ pub(crate) enum Lost {
     Worker,
     /// The engine says that it cannot.
     Page,
+    /// The engine says that what was asked for can never be done, such as a change of the page.
+    Refused,
     /// It took too long, which is a minute.
     Time,
 }
@@ -135,6 +144,10 @@ impl Lost {
                 Lost::Worker
             }
             ErrorCode::TimedOut => Lost::Time,
+            ErrorCode::InvalidOption
+            | ErrorCode::MissingCharacters
+            | ErrorCode::ObjectPageOutOfRange
+            | ErrorCode::PageNotEditable => Lost::Refused,
             _ => Lost::Page,
         }
     }
@@ -160,7 +173,7 @@ impl Failures {
     pub fn add(&mut self, lost: Lost, pause: u64) {
         self.weight += match lost {
             Lost::Worker => 1,
-            Lost::Page => Self::MOST / 2,
+            Lost::Page | Lost::Refused => Self::MOST / 2,
             Lost::Time => Self::MOST,
         };
         self.pause = Some(pause);
@@ -430,7 +443,10 @@ impl Editor {
         if self.known.above.ask(0..1).is_some() {
             return Some(Work::Above);
         }
-        None
+        if let Some(work) = self.ask_what_is_foreseen() {
+            return Some(work);
+        }
+        self.ask_small()
     }
 
     fn ask_layers(&mut self, is_time: impl Fn(&Tiles, u32) -> bool) -> Option<Work> {
@@ -496,6 +512,7 @@ impl Editor {
                 || self.tiles.can_show(sheet, wished, &alike, part, shown);
             if has_come {
                 self.sets.show_wished(page);
+                self.is_sound(PageKey(page));
                 self.told_undrawn.remove(&page);
                 self.changed();
             } else if self.tiles.has_failed(page)
@@ -507,6 +524,76 @@ impl Editor {
             }
         }
         self.put_down_what_is_seen();
+    }
+
+    // ------------------------------------------------------------------- the small pictures
+
+    /// The pages of which the app shows a small picture, and how large they are drawn.
+    pub(crate) fn want_small(&mut self, pages: Vec<u32>, pixels: u32) {
+        (self.small_wanted, self.small_pixels) = (pages, pixels);
+    }
+
+    /// Nothing comes of it when there was another change since.
+    pub(crate) fn small_can_be_drawn(&mut self, revision: u64) {
+        self.small_due = revision;
+    }
+
+    /// One at a time, when there is nothing else to do and the last change was a while ago.
+    fn ask_small(&mut self) -> Option<Work> {
+        if self.is_drawing_small || self.small_due != self.state.revision {
+            return None;
+        }
+        let is_old = |page: &u32| {
+            let edits = self.state.edits_on(PageKey(*page));
+            let there = self.small.get(page);
+            !edits.is_empty()
+                && self.known.pieces.get(*page).is_some()
+                && there.is_none_or(|small| small.edits != edits)
+        };
+        let page = self.small_wanted.iter().copied().find(is_old)?;
+        self.is_drawing_small = true;
+        let edits = self.state.edits_on(PageKey(page));
+        Some(Work::Small(page, self.small_pixels, edits))
+    }
+
+    pub(crate) fn small_drawn(
+        &mut self,
+        page: u32,
+        edits: Edits,
+        drawn: Option<Result<Bitmap, Lost>>,
+    ) {
+        self.is_drawing_small = false;
+        let Some(drawn) = drawn else { return };
+        let before = self.small.remove(&page).and_then(|small| small.bitmap);
+        let bitmap = drawn.ok().map(Arc::new);
+        if bitmap.is_some() {
+            self.small_news.push(page);
+        }
+        let bitmap = bitmap.or(before);
+        self.small.insert(page, Small { edits, bitmap });
+        self.forget_old_small();
+    }
+
+    /// A page without changes has the picture of the document again, at once.
+    pub(super) fn forget_old_small(&mut self) {
+        let state = &self.state;
+        let news = &mut self.small_news;
+        self.small.retain(|&page, _| {
+            let is_changed = !state.edits_on(PageKey(page)).is_empty();
+            if !is_changed {
+                news.push(page);
+            }
+            is_changed
+        });
+    }
+
+    /// The small picture of a page with its changes, or with those it had until a moment ago.
+    pub(crate) fn small_picture(&self, page: u32) -> Option<&Arc<Bitmap>> {
+        self.small.get(&page)?.bitmap.as_ref()
+    }
+
+    pub(crate) fn take_small_news(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.small_news)
     }
 
     pub(super) fn plan_again(&mut self) {
@@ -688,6 +775,13 @@ impl Editor {
     }
 
     pub(crate) fn tile_done(&mut self, key: Key, answer: Option<Result<Option<Bitmap>, Lost>>) {
+        let (page, is_refused) = (key.sheet.page, matches!(answer, Some(Err(Lost::Refused))));
+        if is_refused && key.set == self.sets.wished(page) && !self.is_holding_on(PageKey(page)) {
+            // It is not the page that is wrong.
+            self.tiles.done(key, None, 0);
+            self.take_back_refused(PageKey(page));
+            return;
+        }
         let pause = self.pause_after(&answer);
         if self.tiles.done(key, answer, pause) {
             self.show_what_has_come();

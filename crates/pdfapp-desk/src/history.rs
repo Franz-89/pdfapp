@@ -28,6 +28,11 @@ impl<T> History<T> {
         self.back.pop().map(|(_, before)| before)
     }
 
+    /// How things were before the last change.
+    pub fn last(&self) -> Option<&T> {
+        self.back.last().map(|(_, before)| before)
+    }
+
     /// Only so many steps can be taken back: the oldest are forgotten.
     pub fn forget_beyond(&mut self, most: usize) {
         let extra = self.back.len().saturating_sub(most);

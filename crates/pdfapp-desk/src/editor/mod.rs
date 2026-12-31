@@ -381,6 +381,7 @@ mod lines;
 mod looks;
 mod offers;
 mod painting;
+mod refusing;
 mod sets;
 mod signature;
 mod state;
@@ -434,7 +435,8 @@ use crate::words::text;
 use acting::{Action, Early, EarlyClick};
 use hand::{Figures, Hand};
 use looks::Looks;
-use sets::Sets;
+use refusing::{Foreseen, Small};
+use sets::{Edits, Sets};
 use state::State;
 use tiles::Tiles;
 use told::Events;
@@ -592,6 +594,18 @@ pub struct Editor {
     /// What is being changed of the original pages, and what is on its way to its new place.
     hands: Vec<Hand>,
     figures: Figures,
+    /// The changes with which each page has been drawn last: the engine can make them.
+    sound_edits: HashMap<PageKey, Edits>,
+    foreseen: Foreseen,
+    /// The pages beside the canvas, how large they are drawn there, and those drawn with their changes.
+    small_wanted: Vec<u32>,
+    small_pixels: u32,
+    small: HashMap<u32, Small>,
+    is_drawing_small: bool,
+    /// The changes about which the small pictures have waited long enough.
+    small_due: u64,
+    /// Those that are different from the last time the desk asked.
+    small_news: Vec<u32>,
     images: Vec<Arc<Image>>,
     /// How many are being read.
     loading: usize,
@@ -630,6 +644,9 @@ pub struct Editor {
     events: Events,
     is_changed: bool,
 }
+
+/// How long after the last change the small pictures are drawn again.
+const SMALL_WAITS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// More steps than anybody goes back.
 const MOST_STEPS: usize = 1000;
@@ -684,6 +701,14 @@ impl Editor {
             waiting_for_letters: None,
             hands: Vec::new(),
             figures: Figures::default(),
+            sound_edits: HashMap::new(),
+            foreseen: Foreseen::default(),
+            small_wanted: Vec::new(),
+            small_pixels: 0,
+            small: HashMap::new(),
+            is_drawing_small: false,
+            small_due: 0,
+            small_news: Vec::new(),
             images: Vec::new(),
             loading: 0,
             asked: 0,
@@ -974,6 +999,10 @@ impl Editor {
         self.waiting_for_pieces = None;
         self.hands.clear();
         self.figures.clear();
+        self.sound_edits.clear();
+        self.foreseen = Foreseen::default();
+        self.small.clear();
+        self.is_drawing_small = false;
         self.waiting_for_words.clear();
         self.known = Known::default();
         self.looks.forget_covered();
@@ -1210,6 +1239,9 @@ impl Editor {
     fn look_after(&mut self) {
         // The pages may have to be drawn with other changes.
         self.plan_again();
+        self.orders
+            .push_back(Work::SmallLater(self.state.revision, SMALL_WAITS));
+        self.forget_old_small();
         let there: HashSet<ObjectId> = self.state.all().map(|object| object.id).collect();
         self.looks.keep_only(|id| there.contains(&id));
         self.told_covered.retain(|id| there.contains(id));

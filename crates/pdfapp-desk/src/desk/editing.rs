@@ -228,6 +228,12 @@ impl Desk {
         if editor.take_changed() {
             self.changes |= Changes::EDITOR;
         }
+        let file = editor.file();
+        let small = editor.take_small_news();
+        if !small.is_empty() {
+            self.previews.are_different(file, &small);
+            self.changes |= Changes::PREVIEWS;
+        }
         if was_ready != can_save {
             self.changes |= Changes::OPTIONS;
         }
@@ -366,6 +372,29 @@ impl Desk {
                 move |service, input, query| service.picture_of(input, piece, scale, query),
                 move |editor, answer| editor.picture_found(piece, scale, answer),
             ),
+            Work::Foresee(page, set, changes, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.foresee(input, page, &changes, query),
+                move |editor, answer| editor.foreseen_on(page, set, answer),
+            ),
+            Work::SmallLater(revision, time) => {
+                let later = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.small_can_be_drawn(revision));
+                };
+                self.outbox.send_after(time, Box::new(later));
+            }
+            Work::Small(page, pixels, edits) => {
+                let changes = edits.values().map(|edited| edited.change.clone());
+                let changes: Vec<_> = changes.collect();
+                self.ask_of_document(
+                    Query::new(),
+                    move |service, input, _| {
+                        let drawn = service.render_with(input, page, pixels, &changes);
+                        drawn.map(Some)
+                    },
+                    move |editor, answer| editor.small_drawn(page, edits, answer),
+                );
+            }
             Work::Rested(key, time) => {
                 let rested = move |desk: &mut Desk| {
                     desk.answer_editor(number, |editor| editor.hand_rested(key));

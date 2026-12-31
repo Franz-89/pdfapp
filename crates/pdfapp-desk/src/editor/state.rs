@@ -67,6 +67,14 @@ impl State {
         Arc::make_mut(edits).insert(piece, Arc::new(edited));
     }
 
+    pub fn set_edits(&mut self, page: PageKey, edits: Edits) {
+        if edits.is_empty() {
+            self.edits.remove(&page);
+        } else {
+            self.edits.insert(page, edits);
+        }
+    }
+
     /// Leaves a piece as it was in the document.
     pub fn forget_edit(&mut self, piece: PieceId) {
         self.forget_edits(|edited| edited.change.piece == piece);
