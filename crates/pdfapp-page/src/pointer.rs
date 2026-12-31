@@ -445,13 +445,15 @@ fn area(corners: &[Point]) -> f64 {
 /// was added. A line has one, which makes it larger or smaller: see [`scale_line`]. A piece that can
 /// only be moved has none.
 pub fn piece_handles(spot: &Spot, reach: f64) -> Vec<(Handle, Point)> {
-    if !spot.can.be_scaled {
-        return Vec::new();
-    }
-    match spot.kind {
+    let mut handles = match spot.kind {
         SpotKind::Line { .. } => handles_at(&spot.placement, &[Handle::BottomRight], reach),
         SpotKind::Picture { .. } => box_handles(&spot.placement, reach),
-    }
+    };
+    handles.retain(|(handle, _)| match handle {
+        Handle::Rotate => spot.can_turn,
+        _ => spot.can_resize,
+    });
+    handles
 }
 
 /// Where the box of an image of the original page is after its handle is dragged to a point of the page,

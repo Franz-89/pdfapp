@@ -107,16 +107,13 @@ fn key_in_a_line(fonts: &Fonts) {
         kind: PieceKind::Line(Line {
             text: words.to_owned(),
             size: 12.0,
+            is_one_size: true,
             color: Some(Color::BLACK),
-            is_uniform: true,
+            is_one_color: true,
             start: Point::new(50.0, 101.0),
             angle: 0.0,
         }),
-        can: Can {
-            be_rewritten: true,
-            ..Can::default()
-        },
-        why_not: None,
+        refused: Vec::new(),
     };
     let placement = piece.placement().expect("a real place");
     let mut typing =

@@ -494,6 +494,8 @@ pub enum Problem {
     ChangedTwice,
     /// A line of text cannot become an image, nor the reverse.
     OtherKind,
+    /// The pieces of a page go from the back to the front, each once.
+    NotInOrder,
     /// The text of a line has something in it that would divide it, or a control character.
     NotOneLine,
 }
@@ -518,6 +520,7 @@ impl fmt::Display for Invalid {
             Problem::NoInside => write!(f, "is not possible for a line or an arrow"),
             Problem::ChangedTwice => write!(f, "is already changed by another one of the list"),
             Problem::OtherKind => write!(f, "is about another kind of thing than \"was\""),
+            Problem::NotInOrder => write!(f, "is not after the one before it"),
             Problem::NotOneLine => {
                 write!(f, "must be one line, without tabs and control characters")
             }

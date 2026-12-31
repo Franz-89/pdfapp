@@ -6,7 +6,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::changes::{LineChange, PictureChange, To};
-use crate::edits::{Invalid, MAX_LENGTH, MAX_LINE_TEXT, MIN_LENGTH, between};
+use crate::edits::{Invalid, MAX_LENGTH, MAX_TEXT, MIN_LENGTH, Problem};
+use crate::edits::{at_most, between, not_empty};
 use crate::geometry::{Matrix, Point, Quad, Rect, Size};
 use crate::object::{Color, ImageRef, PageKey, Placement, on_the_plane};
 
@@ -20,7 +21,8 @@ use crate::object::{Color, ImageRef, PageKey, Placement, on_the_plane};
 )]
 pub struct PieceId {
     pub page: PageKey,
-    /// Its place among the pieces of the page, from 0, from the back to the front.
+    /// Its place among all the lines and the images of the page in the order in which they are painted,
+    /// from 0. Those that cannot be taken count too.
     pub index: u32,
 }
 
@@ -32,10 +34,9 @@ pub struct Piece {
     /// read, along its top and back along its bottom.
     pub quad: Quad,
     pub kind: PieceKind,
-    pub can: Can,
-    /// When something cannot be done. If there are more reasons, that for what is tried first:
-    /// writing in a line, moving an image.
-    pub why_not: Option<WhyNot>,
+    /// What cannot be done with it. When there are more reasons for one thing, the most important comes
+    /// first. See [`Piece::may`].
+    pub refused: Vec<Refusal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,12 +49,13 @@ pub enum PieceKind {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub text: String,
-    /// In points as it is seen, whatever the file calls it: that of most of its letters.
+    /// Of its largest letters, in points as they are seen, whatever the file calls it.
     pub size: f64,
-    /// `None` when it has several.
+    pub is_one_size: bool,
+    /// As it is seen, whatever the file calls it. `None` when it has several, and when it is one that
+    /// cannot be said, such as a pattern.
     pub color: Option<Color>,
-    /// All its letters have one size.
-    pub is_uniform: bool,
+    pub is_one_color: bool,
     /// Where it starts on its baseline: what stays still when its size changes.
     pub start: Point,
     /// The direction in which it is read, clockwise: 0 from left to right.
@@ -66,8 +68,9 @@ impl fmt::Debug for Line {
         f.debug_struct("Line")
             .field("bytes", &self.text.len())
             .field("size", &self.size)
+            .field("is_one_size", &self.is_one_size)
             .field("color", &self.color)
-            .field("is_uniform", &self.is_uniform)
+            .field("is_one_color", &self.is_one_color)
             .field("start", &self.start)
             .field("angle", &self.angle)
             .finish()
@@ -83,45 +86,109 @@ pub struct Picture {
     pub whole: Quad,
     /// As large as the page, as a scan or a background is: it is taken only on purpose.
     pub is_page: bool,
-    /// The same image is used elsewhere too, and stays there.
-    pub is_shared: bool,
     /// Cropped in a shape that is not a box, such as a circle: a new image fills it.
     pub is_shaped: bool,
 }
 
-/// What can be done with a piece.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Can {
-    pub be_deleted: bool,
-    pub be_moved: bool,
-    /// For an image, also turned.
-    pub be_scaled: bool,
-    /// Its text. Only a line.
-    pub be_rewritten: bool,
-    /// Only a line.
-    pub be_colored: bool,
-    /// With another image. Only an image.
-    pub be_replaced: bool,
+/// Something that a person does with a piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Action {
+    /// Writing in a line.
+    Retype,
+    /// Changing the size of a line.
+    Restyle,
+    /// Changing the color of a line.
+    Recolor,
+    Move,
+    /// Making an image larger or smaller.
+    Resize,
+    /// Turning an image.
+    Turn,
+    /// Putting another image in the place of one.
+    Replace,
+    Delete,
 }
 
-/// Why something cannot be done with a piece.
+/// Something that cannot be done with a piece, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Refusal {
+    pub action: Action,
+    pub why: WhyNot,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WhyNot {
+    /// The text is not seen, as that over a scan: the word that is seen is in the image.
+    InvisibleText,
     /// Something else is seen through the letters, and would appear whole without them.
     TextIsCrop,
-    /// The invisible text over a scan: the word that is seen is in the image.
-    InvisibleText,
-    RightToLeft,
+    /// The font is missing or cannot be read: where a letter ends is a guess.
+    UnknownFont,
+    /// Drawn more than once, for a shadow or a bolder look.
+    DrawnAgain,
     /// Written from the top to the bottom.
     VerticalText,
+    RightToLeft,
     /// Chinese, Japanese or Korean.
     EastAsian,
-    /// The file does not say which characters its letters are.
+    /// The file does not say which characters some letters are.
     UnknownLetters,
     /// The letters have colors of their own, as emoji do.
     ColoredLetters,
+    /// Longer than [`crate::MAX_LINE_TEXT`].
+    TooLong,
     /// A transparency that it shares with something else.
     SharedMask,
+}
+
+/// The pieces of a page that a person can take.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "SavedPieces")]
+pub struct Pieces {
+    /// From the back to the front.
+    pub pieces: Vec<Piece>,
+    /// Not so for a page with more on it than is read: the rest cannot be taken.
+    pub is_complete: bool,
+}
+
+#[derive(Deserialize)]
+struct SavedPieces {
+    pieces: Vec<Piece>,
+    is_complete: bool,
+}
+
+impl TryFrom<SavedPieces> for Pieces {
+    type Error = Invalid;
+
+    fn try_from(saved: SavedPieces) -> Result<Pieces, Invalid> {
+        let pieces = Pieces {
+            pieces: saved.pieces,
+            is_complete: saved.is_complete,
+        };
+        pieces.validate()?;
+        Ok(pieces)
+    }
+}
+
+impl Pieces {
+    /// Whether each makes sense, and all are in order and of one page. Those that were read already
+    /// are; one that does not make sense must be left out before they are given to an app.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        self.pieces.iter().try_for_each(Piece::validate)?;
+        let mut pairs = self.pieces.iter().zip(self.pieces.iter().skip(1));
+        let is_in_order =
+            pairs.all(|(one, next)| one.id.page == next.id.page && one.id.index < next.id.index);
+        if is_in_order {
+            Ok(())
+        } else {
+            Err(Invalid::new("id", Problem::NotInOrder))
+        }
+    }
+
+    pub fn find(&self, id: PieceId) -> Option<&Piece> {
+        let place = self.pieces.binary_search_by_key(&id, |piece| piece.id);
+        place.ok().map(|index| &self.pieces[index])
+    }
 }
 
 /// A line around its start: how much of it is over the baseline and under it, and how long it is.
@@ -139,7 +206,10 @@ pub struct Spot {
     pub quad: Quad,
     /// For a line, the box to write in with [`crate::Typing`]; for an image, what is dragged.
     pub placement: Placement,
-    pub can: Can,
+    /// Has the handles to change its size.
+    pub can_resize: bool,
+    /// Has the handle to turn it.
+    pub can_turn: bool,
     pub kind: SpotKind,
 }
 
@@ -168,13 +238,36 @@ impl Piece {
         near_the_page("quad", &self.quad)?;
         match &self.kind {
             PieceKind::Line(line) => {
+                at_most("line.text", line.text.len(), MAX_TEXT)?;
                 between("line.size", line.size, 0.0, MAX_LENGTH)?;
                 between("line.start.x", line.start.x, -MAX_LENGTH, MAX_LENGTH)?;
                 between("line.start.y", line.start.y, -MAX_LENGTH, MAX_LENGTH)?;
                 between("line.angle", line.angle, -MAX_LENGTH, MAX_LENGTH)
             }
-            PieceKind::Picture(picture) => near_the_page("picture.whole", &picture.whole),
+            PieceKind::Picture(picture) => {
+                let (width, height) = picture.pixels;
+                not_empty("picture.pixels", width == 0 || height == 0)?;
+                near_the_page("picture.whole", &picture.whole)
+            }
         }
+    }
+
+    /// Whether something can be done with it. An image is never retyped, nor a line turned.
+    pub fn may(&self, action: Action) -> bool {
+        use Action::*;
+        let is_for_it = match self.kind {
+            PieceKind::Line(_) => matches!(action, Retype | Restyle | Recolor | Move | Delete),
+            PieceKind::Picture(_) => matches!(action, Resize | Turn | Replace | Move | Delete),
+        };
+        is_for_it && self.why_not(action).is_none()
+    }
+
+    /// Why something cannot be done, to be said to the person. `None` when it can, and for what is never
+    /// done with this kind of piece.
+    pub fn why_not(&self, action: Action) -> Option<WhyNot> {
+        let mut refused = self.refused.iter();
+        let found = refused.find(|refusal| refusal.action == action);
+        found.map(|refusal| refusal.why)
     }
 
     pub fn line(&self) -> Option<&Line> {
@@ -229,7 +322,8 @@ impl Piece {
                 id: self.id,
                 quad,
                 placement,
-                can: self.can,
+                can_resize: self.may(Action::Resize) || self.may(Action::Restyle),
+                can_turn: self.may(Action::Turn),
                 kind,
             })
         };
@@ -384,37 +478,29 @@ impl Piece {
 
     /// Whether all that a change does can be done with it.
     pub fn accepts(&self, to: &To) -> bool {
-        let can = &self.can;
+        let may = |action, is_done: bool| !is_done || self.may(action);
         match (&self.kind, to) {
-            (_, To::Gone) => can.be_deleted,
+            (_, To::Gone) => self.may(Action::Delete),
             (PieceKind::Line(_), To::Line(change)) => {
-                (can.be_rewritten || change.text.is_none())
-                    && (can.be_moved || change.moved == Point::default())
-                    && (can.be_scaled || change.scale == 1.0)
-                    && (can.be_colored || change.color.is_none())
+                may(Action::Retype, change.text.is_some())
+                    && may(Action::Move, change.moved != Point::default())
+                    && may(Action::Restyle, change.scale != 1.0)
+                    && may(Action::Recolor, change.color.is_some())
             }
             (PieceKind::Picture(_), To::Picture(change)) => {
                 let Some(before) = self.placement() else {
                     return false;
                 };
                 let now = change.placement;
-                if change.image.is_some() {
-                    // Its size changes with its proportions.
-                    return can.be_replaced && (can.be_moved || now.center == before.center);
-                }
-                (can.be_moved || now.center == before.center)
-                    && (can.be_scaled || (now.size, now.angle) == (before.size, before.angle))
+                // The size of a new image changes with its proportions.
+                let is_new = change.image.is_some();
+                may(Action::Replace, is_new)
+                    && may(Action::Move, now.center != before.center)
+                    && may(Action::Resize, now.size != before.size && !is_new)
+                    && may(Action::Turn, now.angle != before.angle)
             }
             _ => false,
         }
-    }
-
-    /// Whether a line can have at most so many bytes of text and be written in.
-    pub(crate) fn is_writable(&self) -> bool {
-        self.can.be_rewritten
-            && self
-                .line()
-                .is_some_and(|line| line.text.len() <= MAX_LINE_TEXT)
     }
 }
 
