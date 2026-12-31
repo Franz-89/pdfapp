@@ -135,14 +135,21 @@ impl<'a> Watch<'a> {
         let _ = unsafe { RedrawWindow(Some(self.app.window), None, None, RDW_UPDATENOW) };
     }
 
-    /// What is on the screen when it is still: menus go away slowly, and pictures of the pages arrive.
-    fn still(&self) -> Option<Image> {
+    /// What is on the screen when it is still: menus go away slowly, and pictures of the pages arrive. And how
+    /// many times all was laid out until then. That is asked before each picture, and has to be the same for the
+    /// two that are compared: what happens right after the last one counts as something new, and what was laid
+    /// out has had the time to be drawn.
+    fn still(&self) -> Option<(Image, usize)> {
         let start = Instant::now();
-        let mut last = self.app.on_screen();
+        let look = || {
+            let laid_out = self.times_laid_out();
+            (self.app.on_screen(), laid_out)
+        };
+        let mut last = look();
         while start.elapsed() < Duration::from_secs(3) {
             pause(100);
-            let now = self.app.on_screen();
-            if now.count_unlike(&last) == 0 {
+            let now = look();
+            if now.1 == last.1 && now.0.count_unlike(&last.0) == 0 {
                 return Some(now);
             }
             last = now;
@@ -162,7 +169,6 @@ impl<'a> Watch<'a> {
     /// `soft` is how many pixels of soft edges can be further away than between two programs.
     fn look_with(&mut self, what: &str, soft: usize) {
         let parts = self.still();
-        let laid_out = self.times_laid_out();
         // All of it, without the mistake.
         self.tell(7, RIGHT);
         self.draw_now();
@@ -171,10 +177,11 @@ impl<'a> Watch<'a> {
         pause(100);
         let is_still = all.count_unlike(&self.app.on_screen()) == 0;
         // As when a message ends by itself between the two pictures: then both are right, and different.
-        let is_still = is_still && self.times_laid_out() == laid_out;
+        let laid_out = self.times_laid_out();
+        let is_alone = |before: &(Image, usize)| is_still && before.1 == laid_out;
         self.tell(7, self.fault);
         self.draw_now();
-        let Some(parts) = parts.filter(|_| is_still) else {
+        let Some((parts, _)) = parts.filter(is_alone) else {
             self.disturbed += 1;
             if self.disturbed <= 2 {
                 let said = errors();
