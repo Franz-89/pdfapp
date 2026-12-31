@@ -1,6 +1,7 @@
 # Documents
 
-- [bench.md](bench.md): the speed targets, how to measure them, and the numbers of the three apps.
+- [bench.md](bench.md): the speed targets, the numbers of the three apps and of the page editor, and how to
+  measure them.
 - [text-editing-findings.md](text-editing-findings.md): an experiment on editing the text of
   existing PDFs, and how the editor should be built.
 - [text-rewriting-findings.md](text-rewriting-findings.md): a second experiment: retyping, moving

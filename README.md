@@ -24,13 +24,45 @@ take a package made by the automatic checks on GitHub: see [Get it](#get-it).
 | `protect` | Adds a password (AES-256) |
 | `unlock` | Removes the password and the restrictions, if you know the password |
 | `repair` | Recovers what it can from a damaged PDF |
-| `edit` | Adds text, images, highlights and shapes to the pages. In the Mac app and on [the command line](#add-text-images-and-shapes-to-a-page); not yet in the apps for Windows and Linux |
+| `edit` | Adds text, images, highlights, shapes, drawings and a signature to the pages: see [below](#edit-write-draw-and-sign-on-a-page) |
 
 In the three apps you drop files on the window, choose a tool and set its options. For Organize,
 Extract, Rotate and Split you see the pages one by one, and use the mouse or the keyboard. In
 Organize you move, turn, copy and delete them; in the other three you choose pages, or where to
 cut. You can undo. The apps speak English and Italian, and follow the light or
 dark look of the system.
+
+### Edit: write, draw and sign on a page
+
+You open a contract, write your name and the date, put a logo, highlight a line, sign, and save. The
+result is a new file; the original stays as it is. Choose **Edit**, the first of the tools: it works on
+one document at a time and shows its pages large, one below the other.
+
+| Tool | How it works |
+|---|---|
+| Text | Click and write. Font, size, bold, italic, color and alignment are in the panel on the right. Three fonts, which look like Arial, Times and Courier |
+| Image | JPG and PNG, on the Mac HEIC and TIFF too. Chosen, dropped on the page or pasted |
+| Highlight | Drag over the words: it follows the lines, and the words stay black. Where there are no words, as in a scan, it is a rectangle |
+| Shapes | Rectangle, ellipse, line and arrow |
+| Draw | Lines by hand, with the mouse, a finger or a pen |
+| Signature | Drawn with the mouse or a pen, or from an image. After that, one click puts it on the page |
+
+What you added can be moved, resized, turned, copied, put in front or behind, and undone. All of it can
+be done with the keyboard too, except what is drawn by hand; the app has a list of the keys. If you
+close with something that is not saved, the app asks. After saving you can go on, and save another file.
+
+Good to know before you start:
+
+- **After saving, what you added is part of the page.** If you open the new file, you cannot move or
+  delete it any more. Keep the original.
+- **What is already on the page cannot be changed yet**, neither text nor images. Form fields cannot be
+  filled in: they, and the notes of other programs, stay above what you add, and the app says when they
+  hide something.
+- **The signature is a drawing.** It does not have the value of a digital signature with a certificate.
+- **Letters:** Latin, Greek and Cyrillic. There is no Arabic, Hebrew, Chinese, Japanese or Korean, and no
+  emoji. The app names the characters it leaves out, and never saves an empty box in their place.
+- **If the app itself crashes, what is not saved is lost.** On Linux, when the session ends without an
+  answer, the app saves in a new file beside the original.
 
 ## Privacy
 
@@ -41,9 +73,11 @@ Originals are never changed or overwritten. A result is a new file next to the o
 `document-rotated.pdf`, or in the folder you choose. Passwords are never taken as arguments and
 are not stored.
 
-A JPG that becomes a page, or a part of one, leaves behind what the file says besides the picture:
-where and when the photo was taken, the camera, the comments, the small copies. The picture itself is
-not compressed again.
+A signature is kept only if you ask the app to remember it. It is then in the folder of the settings: a file
+that only your user can read, but not encrypted. A button deletes it.
+
+A photo that you put in a PDF leaves behind what the file says besides the picture: where and when it was
+taken, the camera, the comments, the small copies. A JPG is not compressed again.
 
 ## Get it
 
@@ -233,8 +267,8 @@ if ! pdfapp repair --output repaired damaged.pdf; then echo "not repaired"; fi
 ### Add text, images and shapes to a page
 
 `edit` writes on the pages what a file in JSON says: text, images, highlights, shapes and lines drawn
-by hand. The original content of the pages stays as it is. In the Mac app you do the same on the pages
-themselves, with the mouse or the keyboard.
+by hand. The original content of the pages stays as it is. In the apps you do the same on the pages
+themselves: see [Edit](#edit-write-draw-and-sign-on-a-page).
 
 ```sh
 pdfapp edit contract.pdf --edits approved.json       # makes contract-edited.pdf
@@ -343,50 +377,53 @@ Of the tools:
   notice.
 - **Extracting images** skips pictures written inside a page's drawing instructions.
 - **HEIC photos** are accepted by the Mac app only.
+- **What `edit` adds** is not described for screen readers in the new file; a notice says so.
 
 Of the apps:
 
 - **Windows:** results cannot be dragged out of the window. A file that arrives while a job is
   running is added when you go on from the results.
-- **Windows:** in the tests, on a slow ARM machine, the first click after the start was lost twice.
-  The cause is not known; clicking again works.
-- **Linux:** without a graphics card, scrolling pages is not smooth on a 4K screen at 200% with a
-  large window. When you pick a choice in a list with the space bar, the Orca screen reader does not
-  say that it is selected.
+- **Linux:** without a graphics card, on a 4K screen at 200% with a large window, scrolling pages is not
+  smooth, and in Edit a page made larger takes up to 0.4 seconds to become sharp.
+- **Linux:** when you pick a choice in a list with the space bar, the Orca screen reader does not say
+  that it is selected.
 - **Windows and Linux:** if a network disk stops answering, a job that you stop ends only when the
   disk answers.
 
 ## What has not been tried
 
-Much is checked by automatic tests, but these things have not been tried.
+Much is checked by automatic tests, but these things have not been tried by a person, or on real devices.
 
-**Windows** has run only on GitHub's machines, which are virtual and have no graphics card
-(Windows Server 2025 for x64, Windows 11 for ARM64).
+**On every system**
 
-- A real PC, a graphics card, a touch screen or a touchpad.
-- Windows 10.
-- Narrator, NVDA or JAWS listened to by a person: the tests read what they would be given, in every
-  step of a whole way with the keyboard alone, and a free tool by Microsoft (Axe.Windows) finds no
-  fault on 19 screens.
-- The contrast themes chosen in the settings of Windows: they were tried with their colours only.
-- Two screens with different scales, and a screen at 200%.
-- The SmartScreen and Smart App Control warnings, an account that is not an administrator, and an
-  update from an older version.
-- Starting the app by name from the Win+R box.
+- The saved files in Adobe Acrobat. They were compared with the page on the screen using other programs.
+- A real pen, a touch screen, and gestures on a touchpad in Edit.
+- Screen readers by ear (VoiceOver, Narrator, NVDA, JAWS, Orca) in Edit: the tests read what they are given.
+- Dictation and the panels with emoji; pasting to and from Word, Excel and other real programs.
+- Input methods, for languages that make a word from several keys: only Japanese was tried, by the tests, on
+  Windows for x64.
+- A real French keyboard, where the digits need Shift.
 
-**Linux** was tried by hand on one desktop only, GNOME 51 on Wayland (Fedora 45, ARM64) in a
-virtual machine, with the mouse, the keyboard alone and the text of the Orca screen reader.
+**Windows** has run only on GitHub's machines, which are virtual and have no graphics card (Windows
+Server 2025 for x64, Windows 11 for ARM64).
 
-- A real computer with its graphics card, a touch screen, two screens.
-- KDE and other desktops, other distributions, and x86_64 by hand.
+- A real PC with its graphics card, Windows 10, two screens with different scales, a screen at 200%.
+- The contrast themes chosen in the settings of Windows: only their colors were tried.
+- The SmartScreen and Smart App Control warnings, an account that is not an administrator, an update
+  from an older version, and starting the app by name from the Win+R box.
+
+**Linux** was tried by hand on one desktop only, GNOME 51 on Wayland (Fedora 45, ARM64) in a virtual
+machine, and before Edit was there. Edit was tried by the tests alone, on X11.
+
+- Edit on Wayland, with a graphics card, at scales such as 125%, and at the end of a real session.
+- A real computer, two screens, KDE and other desktops, other distributions, and x86_64 by hand.
 - A desktop with an old file portal (the service that hands files to a sandbox; before version
   1.19). There the app should ask where to save.
 
 **Mac**
 
-- A real Intel Mac, and macOS 14.
-- The command line archive on a clean Mac: the automatic check for it has not yet had a machine to
-  run on.
+- An Intel Mac, and macOS 14.
+- Pictures dragged from Photos or from a browser; high contrast and larger text of the system in Edit.
 - The warnings of macOS on an app or archive really downloaded.
 - The "Install Command Line Tool…" menu item on the real `/usr/local/bin`.
 
@@ -407,15 +444,14 @@ virtual machine, with the mouse, the keyboard alone and the text of the Orca scr
 
 - `pdfapp-core` is what every interface shares: the tools, their options, the jobs, the names of the
   results and the texts. It never opens a PDF.
-- `pdfapp-page` is what can be added to a page (text, shapes, images) and how it looks. The command
-  line reads it from a file and the engine writes it; it is also the base of the page editor of the
-  apps.
+- `pdfapp-page` is what can be added to a page and how it looks: the apps paint it and the engine writes it,
+  so that what you see is what is saved.
 - `pdfapp-worker` is a process that opens the PDFs; several run at once. If a broken file makes one
   crash, only that file fails.
 - `pdfapp-engine` holds the tools, on top of [qpdf](https://qpdf.org/) and
   [PDFium](https://pdfium.googlesource.com/pdfium/).
-- `pdfapp-desk` is what a window is doing, without the window: files, options, pages, jobs. The
-  three apps draw what it says. The Mac app is in Swift, and reaches it through `macos/ffi`.
+- `pdfapp-desk` is what a window is doing, without the window: files, options, pages, jobs, and the
+  page editor. The three apps draw what it says. The Mac app is in Swift, and reaches it through `macos/ffi`.
 
 To work on it, see [CONTRIBUTING.md](CONTRIBUTING.md). Speed measures and other notes are in
 [docs](docs/README.md).
