@@ -30,6 +30,10 @@ rayon = "1"
 fast_image_resize = "6"
 zune-jpeg = "0.5"
 mozjpeg-rs = "0.10"
+# The maps from the codes of a font to its letters, and to characters.
+hayro-cmap = { version = "0.1", default-features = false }
+# The font files inside documents. `type1` is for the oldest ones, and has the names of glyphs.
+read-fonts = { version = "0.47", features = ["type1"] }
 
 [dev-dependencies]
 pdfapp-testkit.workspace = true
@@ -37,7 +41,13 @@ pdfapp-testkit.workspace = true
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 # Older protections, for documents that readers disagree on.
 qpdf = { workspace = true, features = ["legacy"] }
+# The passwords of the public files that the examples open.
+serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# How much memory a process of the tests has taken.
+libc = "0.2"
 
 [lints]
 workspace = true
