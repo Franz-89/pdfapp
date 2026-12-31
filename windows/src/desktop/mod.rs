@@ -100,6 +100,10 @@ const WM_USE_JAPANESE: u32 = WM_APP + 6;
 #[cfg(debug_assertions)]
 const WM_DRAW_WRONG: u32 = WM_APP + 7;
 
+/// Sent by the tests to a debug build: how many times the window has been drawn.
+#[cfg(debug_assertions)]
+const WM_COUNT_DRAWINGS: u32 = WM_APP + 8;
+
 /// The background has something to say, or there is something in the inbox.
 const WM_WAKE: u32 = WM_APP + 2;
 /// Does what is in `Shell::pending`.
@@ -198,6 +202,8 @@ pub struct Shell {
     /// What is known outside of the text being written.
     told_text: RefCell<writing::Told>,
     is_caret_seen: Cell<bool>,
+    #[cfg(debug_assertions)]
+    drawings: Cell<usize>,
     reading: reading::Reading,
     /// That images are being read was noticed, and then shown.
     told_reading: Cell<Option<bool>>,
@@ -288,6 +294,8 @@ impl Shell {
             copied: RefCell::default(),
             told_text: RefCell::default(),
             is_caret_seen: Cell::new(true),
+            #[cfg(debug_assertions)]
+            drawings: Cell::default(),
             reading: reading::Reading::default(),
             told_reading: Cell::default(),
             caret_width: Cell::new(system::caret_width()),

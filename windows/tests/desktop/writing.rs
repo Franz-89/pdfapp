@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::ears::Heard;
-use crate::editing::{BOARD, click_at, editing, objects, sheet, still, wait_objects};
+use crate::editing::{BOARD, check_rest, click_at, editing, objects, sheet, still, wait_objects};
 use crate::found::Found;
 use crate::harness::{App, Desktop, wait};
 use crate::outside::drop_files;
@@ -237,7 +237,7 @@ fn a_word_composed_in_japanese() {
         app.press(key);
     }
     wait_written(&field, "にほん");
-    still(&app);
+    check_rest(&app, "a word being composed", true);
     app.shot("editor-composing");
     // Decided: the fonts do not have them, and it is said.
     app.press(VK_RETURN);
@@ -427,6 +427,25 @@ fn writing_quickly_again_and_again() {
         println!("written {time}");
     }
     app.close();
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn the_window_rests_when_nobody_does_anything() {
+    let desktop = Desktop::take();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    check_rest(&app, "a document", false);
+    let field = begin(&app);
+    app.write("Mario Rossi");
+    wait_written(&field, "Mario Rossi");
+    check_rest(&app, "a text being written", true);
+    app.press_with(&CTRL, VK_A);
+    check_rest(&app, "a selected text", true);
+    app.press(VK_ESCAPE);
+    check_rest(&app, "a selected thing", false);
+    app.close_without_saving();
 }
 
 #[test]

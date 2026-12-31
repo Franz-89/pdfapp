@@ -980,6 +980,14 @@ impl App<'_> {
         self.wait_end();
     }
 
+    /// How many times the window is drawn in this time, with nobody doing anything.
+    pub fn drawings_in(&self, time: Duration) -> isize {
+        let count = || unsafe { SendMessageW(self.window, WM_APP + 8, None, None) }.0;
+        let before = count();
+        sleep(time);
+        count() - before
+    }
+
     /// How many times the window has found out that the button had gone up without a word.
     pub fn lost_releases(&self) -> usize {
         errors().matches("the release was lost").count()

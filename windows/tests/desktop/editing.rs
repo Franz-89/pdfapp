@@ -23,9 +23,9 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, PEN_MASK_PRESSURE, PT_PEN, PT_TOUCH, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW, SetCursorPos, SetWindowPos, WA_ACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    GetCaretBlinkTime, GetSystemMetrics, PEN_MASK_PRESSURE, PT_PEN, PT_TOUCH, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursorPos, SetWindowPos, WA_ACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_MOUSEMOVE,
 };
 
 use crate::found::Found;
@@ -61,19 +61,41 @@ pub fn editing<'a>(desktop: &'a Desktop, file: &PathBuf) -> App<'a> {
 }
 
 /// The window when nothing has changed for a while: the sharp pictures come a little after a change
-/// of the zoom, and nobody says when.
+/// of the zoom, and nobody says when. A caret that blinks is not a change: it goes from one picture to the
+/// other and back.
 pub fn still(app: &App) -> Image {
     const WHILE: Duration = Duration::from_millis(500);
     let mut last = app.settled();
+    let mut before = None;
     let mut since = Instant::now();
     wait("nothing more to draw", || {
         let now = app.client();
         if now != last {
-            last = now;
-            since = Instant::now();
+            let is_back = before.as_ref() == Some(&now);
+            before = Some(std::mem::replace(&mut last, now));
+            if !is_back {
+                since = Instant::now();
+            }
         }
         (since.elapsed() > WHILE).then(|| last.clone())
     })
+}
+
+/// With nobody doing anything the window is drawn only for a caret that blinks: to draw for nothing eats a
+/// battery.
+pub fn check_rest(app: &App, what: &str, has_caret: bool) {
+    const TIME: Duration = Duration::from_secs(3);
+    still(app);
+    let blink = unsafe { GetCaretBlinkTime() };
+    let blinks = match blink {
+        0 | u32::MAX => 0,
+        _ if !has_caret => 0,
+        _ => TIME.as_millis() as isize / blink as isize + 1,
+    };
+    let count = app.drawings_in(TIME);
+    println!("{what}: {count} drawings in {TIME:?}, and the caret blinks {blinks} times");
+    // One for something else of Windows, such as the light that goes over a window.
+    assert!(count <= blinks + 1, "{what}: {count} drawings");
 }
 
 /// The first page, in the pixels of the screen, and how many of them are in a point of it.
