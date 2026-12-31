@@ -9,7 +9,7 @@ use super::{PageContent, Show, Space};
 
 /// Something a person does to a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Change {
+pub enum Action {
     Retype,
     Move,
     Resize,
@@ -41,21 +41,21 @@ pub enum Obstacle {
 }
 
 impl Obstacle {
-    pub fn is_for(self, change: Change) -> bool {
+    pub fn is_for(self, action: Action) -> bool {
         match self {
             Obstacle::Invisible | Obstacle::Cuts | Obstacle::UnknownFont => true,
-            Obstacle::OwnColors => change == Change::Recolor,
+            Obstacle::OwnColors => action == Action::Recolor,
             // The letters can still be changed as they are, without knowing what they say.
-            _ => change == Change::Retype,
+            _ => action == Action::Retype,
         }
     }
 }
 
 impl Line {
     /// Why it cannot be changed so. `None` when it can.
-    pub fn obstacle_to(&self, change: Change) -> Option<Obstacle> {
+    pub fn obstacle_to(&self, action: Action) -> Option<Obstacle> {
         let mut obstacles = self.obstacles.iter().copied();
-        obstacles.find(|obstacle| obstacle.is_for(change))
+        obstacles.find(|obstacle| obstacle.is_for(action))
     }
 }
 

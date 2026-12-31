@@ -8,7 +8,7 @@ use pdfapp_testkit::{Page, PdfBuilder, RawPdf};
 use qpdf::QPdf;
 
 use super::lines::Line;
-use super::obstacles::{Change, Obstacle};
+use super::obstacles::{Action, Obstacle};
 use super::tests::{HELVETICA, composite, document, plain, read};
 use super::{Color, ContentReader, PageContent};
 use crate::Renderer;
@@ -189,16 +189,16 @@ fn right_to_left_words_are_read_from_the_right() {
     for line in &lines {
         assert_eq!(line.obstacles, [Obstacle::RightToLeft]);
         assert_eq!(
-            line.obstacle_to(Change::Retype),
+            line.obstacle_to(Action::Retype),
             Some(Obstacle::RightToLeft)
         );
-        for change in [
-            Change::Move,
-            Change::Resize,
-            Change::Recolor,
-            Change::Delete,
+        for action in [
+            Action::Move,
+            Action::Resize,
+            Action::Recolor,
+            Action::Delete,
         ] {
-            assert_eq!(line.obstacle_to(change), None);
+            assert_eq!(line.obstacle_to(action), None);
         }
     }
 }
@@ -229,13 +229,13 @@ fn each_obstacle_is_told() {
     assert_eq!(alone(plain("BT /F1 9 Tf (a) Tj ET")), []);
     let invisible = plain("BT /F1 9 Tf 3 Tr (a) Tj ET");
     let line = &invisible.lines()[0];
-    for change in [
-        Change::Retype,
-        Change::Move,
-        Change::Recolor,
-        Change::Delete,
+    for action in [
+        Action::Retype,
+        Action::Move,
+        Action::Recolor,
+        Action::Delete,
     ] {
-        assert_eq!(line.obstacle_to(change), Some(Obstacle::Invisible));
+        assert_eq!(line.obstacle_to(action), Some(Obstacle::Invisible));
     }
     assert_eq!(alone(plain("BT /F1 9 Tf 7 Tr (a) Tj ET")), [Obstacle::Cuts]);
     let no_font = alone(plain("BT /F7 9 Tf (a) Tj ET"));
@@ -254,8 +254,8 @@ fn each_obstacle_is_told() {
     );
     let drawn = read(&document(raw, &drawn, "", b"BT /F3 9 Tf (a) Tj ET"));
     let line = &drawn.lines()[0];
-    assert_eq!(line.obstacle_to(Change::Recolor), Some(Obstacle::OwnColors));
-    assert_eq!(line.obstacle_to(Change::Retype), None);
+    assert_eq!(line.obstacle_to(Action::Recolor), Some(Obstacle::OwnColors));
+    assert_eq!(line.obstacle_to(Action::Retype), None);
 
     let han = "1 beginbfchar <0001> <4e00> endbfchar";
     let han = alone(mapped(han, "BT /F2 9 Tf <0001> Tj ET"));
