@@ -24,19 +24,21 @@ fn main() {
             Request::Run(run) => answer(&run_tool(&run), &[]),
             Request::Inspect { input } => {
                 misbehave(&input.path);
+                hold(&input.path, "info");
                 answer(&Response::Info(info(&input.path)), &[]);
             }
-            Request::Render { input, max_px, .. } => {
+            Request::Render {
+                input,
+                page,
+                max_px,
+            } => {
                 misbehave(&input.path);
-                if stem(&input.path) == "slow" {
-                    thread::sleep(Duration::from_millis(500));
-                }
-                let pixels = vec![7; if stem(&input.path) == "short" { 3 } else { 16 }];
-                let pixels = if stem(&input.path).starts_with("who") || stem(&input.path) == "slow"
-                {
-                    process::id().to_le_bytes().repeat(4)
-                } else {
-                    pixels
+                hold(&input.path, &page.to_string());
+                let pixels = match stem(&input.path) {
+                    "short" => vec![7; 3],
+                    // Which process drew it.
+                    "who" | "held" => process::id().to_le_bytes().repeat(4),
+                    _ => vec![7; 16],
                 };
                 answer(
                     &Response::Bitmap {
@@ -48,22 +50,18 @@ fn main() {
             }
             Request::RenderArea { input, area } => {
                 if stem(&input.path) == "opens" {
-                    thread::sleep(Duration::from_millis(1000));
+                    thread::sleep(Duration::from_millis(2500));
                 }
                 answer(&Response::Opened, &[]);
                 if stem(&input.path) == "opens" {
-                    thread::sleep(Duration::from_millis(1000));
+                    thread::sleep(Duration::from_millis(2500));
                 }
                 misbehave(&input.path);
+                hold(&input.path, &area.page.to_string());
                 let pixels = area.width as usize * area.height as usize;
-                // Which process drew it, and slowly, so that requests meet.
-                let rgba = if stem(&input.path) == "slow" {
-                    thread::sleep(Duration::from_millis(500));
-                    process::id().to_le_bytes().repeat(pixels)
-                } else if stem(&input.path) == "who" {
-                    process::id().to_le_bytes().repeat(pixels)
-                } else {
-                    vec![7; pixels * 4]
+                let rgba = match stem(&input.path) {
+                    "who" | "held" => process::id().to_le_bytes().repeat(pixels),
+                    _ => vec![7; pixels * 4],
                 };
                 answer(
                     &Response::Bitmap {
@@ -109,11 +107,21 @@ fn stem(path: &Path) -> &str {
     path.file_stem().unwrap().to_str().unwrap()
 }
 
-/// Until the test has made the file `go-on` beside this one.
-fn wait_for_the_test(path: &Path) {
+/// Until the test has made this file beside the one asked about. Not for ever: a test that fails waits for
+/// its workers.
+fn wait_for_the_test(path: &Path, signal: &str) {
     let start = Instant::now();
-    while !path.with_file_name("go-on").exists() && start.elapsed() < Duration::from_secs(20) {
+    while !path.with_file_name(signal).exists() && start.elapsed() < Duration::from_secs(60) {
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// With the file `held`: says that this work has begun, with the file `begun-<work>`, and goes on when the
+/// test makes `go-on-<work>`. So a test knows who is working, and until when, however slow the computer is.
+fn hold(path: &Path, work: &str) {
+    if stem(path) == "held" {
+        fs::write(path.with_file_name(format!("begun-{work}")), "").unwrap();
+        wait_for_the_test(path, &format!("go-on-{work}"));
     }
 }
 
@@ -221,7 +229,7 @@ fn run_tool(run: &RunRequest) -> Response {
         thread::sleep(Duration::from_millis(2500));
     }
     if stem(path).starts_with("waits") {
-        wait_for_the_test(path);
+        wait_for_the_test(path, "go-on");
     }
     misbehave(path);
     if ["refused", "waits-refused"].contains(&stem(path)) {

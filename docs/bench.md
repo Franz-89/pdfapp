@@ -278,6 +278,37 @@ desktop above, where GTK draws in another way.
 | With one PDF of 100 pages: app + workers | 113 + 11 MB | 136 + 12 MB |
 | With 300 PDFs of 2 pages: app + workers | 123 + 34 MB | 141 + 35 MB |
 
+#### The editor of the pages
+
+2026-12-30, in a container on the Apple M4 Pro above, on a screen without a monitor (X11), **without a
+graphics card**, while other programs were being built. With GL the processor does the work of the card
+(llvmpipe), so those numbers say nothing of a real one. `linux/tools/ui.sh editor WIDTH HEIGHT SCALE`, the app
+built in release, one run each, on the document of 100 pages of text.
+
+| Window, scale, how GTK paints | Page seen, sharp | Dragging one of 20 objects: middle, 99%, longest | Zoom: seen, sharp | Scrolling: middle, 99%, longest |
+|---|---|---|---|---|
+| 1200 × 800, 100%, cairo | 35, 54 ms | 16.7, 18.6, 21.8 ms | 9–13, 93–106 ms | 16.8, 18.5, 19.6 ms |
+| the same, GL | 51, 65 ms | 16.7, 19.3, 19.8 ms | 13–16, 86–117 ms | 16.8, 18.0, 18.4 ms |
+| 1600 × 1000, 100%, cairo | 31, 48 ms | 16.7, 19.2, 23.7 ms | 19–32, 90–177 ms | 16.7, 21.5, 90.9 ms |
+| the same, GL | 126, 161 ms | 16.7, 25.2, 34.0 ms | 15–18, 104–125 ms | 16.9, 18.2, 18.9 ms |
+| 1200 × 850, 200%, cairo | 90, 178 ms | 16.7, 20.2, 23.1 ms | 14–25, 127–177 ms | 16.8, 21.6, 42.0 ms |
+| the same, GL | 58, 107 ms | 16.7, 18.5, 19.6 ms | 19–21, 134–186 ms | 16.8, 19.4, 21.5 ms |
+
+The targets are a page seen in 200 ms, no frame over 33 ms while something is dragged, and a sharp zoom in
+200 ms. One frame of 232 was over it, of 34.0 ms, with GL done by the processor. 
+
+The same on a whole screen of 3840 × 2160 at 200%, on 2026-12-31, three runs each:
+
+| How GTK paints | Page seen, sharp | Dragging: middle, 99%, longest | Zoom to 200%, to 100%, to 400%: sharp | Scrolling: middle, 99%, longest |
+|---|---|---|---|---|
+| cairo | 84–89, 226–294 ms | 16.7, 18.9–24.3, 19.5–28.7 ms | 330–410, 110–160, 192–225 ms | 16.7, 19.2–21.2, 20.2–26.5 ms |
+| GL | 85–92, 243–277 ms | 16.7, 17.8–18.3, 19.0–24.2 ms | 260–295, 161–196, 242–278 ms | 16.7–20.6, 20.0–27.1, 23.9–29.5 ms |
+
+There the sharp zoom does **not** meet its target of 200 ms. The answer is at once (23 to 87 ms), with the picture
+of before made larger.
+
+The start did not change: 130 ms before the editor and 130 ms with it (medians of 10, one after the other).
+
 ### What is added to a page
 
 `cargo run --release -p pdfapp-page --example speed`: the work an app does at every frame of the page
@@ -342,6 +373,38 @@ them when the editor opens for the first time, in 6 ms; the worker only those it
 Windows compresses the same bytes once, so there it would gain nothing, and the Flatpak 1.5 MB.
 The start does not change: an empty program with all this inside starts in 2.3 ms like one without
 (median of 300, on the Mac; not measured on Windows and Linux).
+
+### Images shown and saved
+
+`cargo run --release -p pdfapp-engine --example picture_speed <images>` measures them: an image of 6000 x 5000 pixels,
+a photo or pages of text, on a Mac with 14 processors. "Hurried" is a PNG as an app writes it while a person waits
+(the fastest level). Before, transparency was compressed only to be unpacked at once.
+
+| PNG | MB | Shown, 1024 pixels | before | In a document | before | MB there | before |
+|---|---|---|---|---|---|---|---|
+| photo, hurried | 34.0 | 168 ms | 347 ms | 469 ms | 428 ms | 30.7 | 34.0 |
+| photo, well compressed | 29.1 | 176 ms | 280 ms | 145 ms | 411 ms | 29.1 | 29.1 |
+| photo with transparency, hurried | 41.5 | 222 ms | 5,969 ms | 497 ms | 6,179 ms | 31.0 | 31.9 |
+| photo with transparency, not compressed | 120.0 | 110 ms | 5,770 ms | 389 ms | 6,016 ms | 31.0 | 31.9 |
+| text, hurried | 8.6 | 94 ms | 95 ms | 77 ms | 152 ms | 1.8 | 8.6 |
+
+With 4 threads the photos take 0.8 s to go in a document. "Before", the time in a document also had the writing of
+it without compression, and the sizes are of the table below, or of the file.
+
+The levels of zlib and the filters, on the photo with transparency (120 MB unpacked), in blocks of 1 MB on all the
+processors:
+
+| Level | "Up" only | The best of five for each row |
+|---|---|---|
+| 1 | 38.8 MB, 0.06 s | 37.2 MB, 0.06 s |
+| 2 | 35.0 MB, 0.07 s | 33.0 MB, 0.07 s |
+| 3 | 33.3 MB, 0.15 s | 31.3 MB, 0.14 s |
+| 5 | 32.9 MB, 0.24 s | **31.0 MB, 0.24 s** |
+| 6 | 31.9 MB, 0.68 s | 30.0 MB, 0.68 s |
+| 8 | 31.2 MB, 1.54 s | 29.2 MB, 1.74 s |
+
+What is saved has level 5 with the best filter: level 6 takes almost three times as long for 3%. What is only looked
+at has level 2.
 
 ### Compression levels
 

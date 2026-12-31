@@ -158,8 +158,13 @@ impl Png {
     }
 
     pub fn build(&self) -> Vec<u8> {
+        self.written(png::Compression::default())
+    }
+
+    pub fn written(&self, compression: png::Compression) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut bytes, self.width, self.height);
+        encoder.set_compression(compression);
         encoder.set_color(self.color);
         encoder.set_depth(png::BitDepth::from_u8(self.depth).unwrap());
         if let Some(palette) = &self.palette {

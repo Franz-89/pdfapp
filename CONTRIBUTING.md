@@ -218,12 +218,19 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
 - The pages one by one are in `src/pages.rs` and `src/pages`. The grid holds places and not pages: a
   change to the pages never moves its elements, each shows another page. While GTK is filling an
   element, do not touch the widget around it: it is not owned yet, and taking it frees it.
+- The editor of the pages is in `src/editor.rs` and `src/editor`. Its pages are nodes of GSK, made in
+  pixels of the screen and kept for as long as they do not change: `painting.rs` says why. A texture never
+  has a filter of its own there: without a graphics card GTK would blur it on a screen at 200%.
 - The UI tests are in `linux/tests/ui`. They run the app on a screen without a monitor (Xvfb) and
   drive it through its accessibility tree (`linux/tools/uitest.py`): find by role and name, press,
   read, wait with a deadline. No coordinates and no fixed waits. A warning from GTK or libadwaita
   fails them. `ui.sh test_window.py` runs one file. The documents they use are made and read by
   `linux/examples/papers.rs`, and `false_desktop.py` stands for the file manager and the portals of
   Flatpak.
+- `test_editor_pixels.py` compares what is seen in the editor with the saved file: the pixels of the window
+  with one picture of the page that the worker draws. Its two limits are not to be made larger. Everything
+  that paints is to be tried in the way of a graphics card too, which here the processor stands for:
+  `PDFAPP_RENDERER=gl linux/tools/container.sh ui.sh test_editor_pixels.py`.
 - `ui.sh gallery` takes a picture of every screen, in the language, colors and sizes asked.
 - Pictures of the window and what the app printed are left in `linux/shots`. Look at them.
 - The build puts `pdfapp-worker` and PDFium beside the app, where a package has them.
@@ -234,6 +241,9 @@ On Fedora, install the packages of `linux/tools/packages.txt` and call `linux/to
   and its workers with 0, 1 and 300 files (`PDFAPP_MEASURE_FIRST_PAGE`).
 - `linux/tools/container.sh check.sh release scroll` prints how long the frames take while a long
   document scrolls page by page, and how long it takes to move a thousand of its pages.
+- `linux/tools/ui.sh editor [WIDTH HEIGHT SCALE]`, with the app built in release, prints how soon a page is
+  seen in the editor, and how long the frames take while something is dragged, zoomed and scrolled
+  (`PDFAPP_MEASURE_EDITOR`).
 - GTK and libadwaita are LGPL: they stay libraries of the system, never copied into the program.
 
 ### The Flatpak

@@ -4,6 +4,7 @@
 //! of the picture is lost. What the file says besides it, such as where a photo was taken, stays out.
 
 mod jpeg;
+mod plane;
 mod png_source;
 
 use std::fs::File;
@@ -14,6 +15,8 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use pdfapp_core::{ErrorCode, InputFile, Options, PageSize, PdfError, ToolId};
 use qpdf::{QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfStream};
+
+use plane::Effort;
 
 use crate::document;
 use crate::open::{self, qpdf_error};
@@ -166,7 +169,23 @@ const ALONE: Layout = Layout {
 };
 
 pub(crate) fn as_document(input: &InputFile) -> Result<QPdf, PdfError> {
-    image_to_page(input, &ALONE)
+    let pdf = QPdf::empty();
+    let image = load(&pdf, &read(open::file(input)?)?, Effort::ToLook)?;
+    add_page(&pdf, &image, &ALONE)?;
+    Ok(pdf)
+}
+
+/// Like [`as_document`], to draw it once with the longest side of so many pixels.
+pub(crate) fn as_small_document(input: &InputFile, longest: u32) -> Result<QPdf, PdfError> {
+    let pdf = QPdf::empty();
+    let bytes = read(open::file(input)?)?;
+    let image = match Kind::of(&bytes)? {
+        Kind::Png => png_source::reduced(&pdf, &bytes, longest)?,
+        // PDFium reads them by itself.
+        Kind::Jpeg => load(&pdf, &bytes, Effort::ToLook)?,
+    };
+    add_page(&pdf, &image, &ALONE)?;
+    Ok(pdf)
 }
 
 /// The size of the page of [`as_document`]. Only the headers are read: unpacking the pixels of
@@ -216,8 +235,10 @@ pub fn add_image_page(pdf: &QPdf, input: &InputFile, layout: &Layout) -> Result<
 ///
 /// [`RunCx::file`]: crate::RunCx::file
 pub fn add_opened_image_page(pdf: &QPdf, file: File, layout: &Layout) -> Result<(), PdfError> {
-    let image = load(pdf, &read(file)?)?;
+    add_page(pdf, &load(pdf, &read(file)?, Effort::ToKeep)?, layout)
+}
 
+fn add_page(pdf: &QPdf, image: &Image, layout: &Layout) -> Result<(), PdfError> {
     let placed = place(&image.shape, layout);
     let matrix = oriented(image.shape.orientation, placed.image);
     let matrix = matrix.map(number).join(" ");
@@ -300,7 +321,7 @@ pub(crate) struct Embedded {
 
 /// Puts an image in a document, from the bytes of its file.
 pub(crate) fn embed(pdf: &QPdf, bytes: &[u8]) -> Result<Embedded, PdfError> {
-    let image = load(pdf, bytes)?;
+    let image = load(pdf, bytes, Effort::ToKeep)?;
     let entries = QPdfStream::from(image.xobject.clone()).get_dictionary();
     let is_deep = entries.get("/BitsPerComponent").and_then(document::number) == Some(16.0);
     Ok(Embedded {
@@ -331,10 +352,10 @@ struct Shape {
     dpi: Option<(f64, f64)>,
 }
 
-fn load(pdf: &QPdf, bytes: &[u8]) -> Result<Image, PdfError> {
+fn load(pdf: &QPdf, bytes: &[u8], effort: Effort) -> Result<Image, PdfError> {
     match Kind::of(bytes)? {
         Kind::Jpeg => jpeg::load(pdf, bytes),
-        Kind::Png => png_source::load(pdf, bytes),
+        Kind::Png => png_source::load(pdf, bytes, effort),
     }
 }
 
