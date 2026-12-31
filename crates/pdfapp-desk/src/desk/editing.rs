@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pdfapp_core::{ErrorCode, InputFile, PdfError, Query, ToolId};
 
+use super::away::cannot_be_read;
 use super::{Desk, Stage};
 use crate::background::Urgency;
 use crate::changes::Changes;
@@ -89,7 +90,7 @@ impl Desk {
         self.tool.is_some_and(|tool| tool.id == ToolId::Edit)
     }
 
-    fn shows_editor(&self) -> bool {
+    pub(super) fn shows_editor(&self) -> bool {
         self.is_editing() && self.stage != Stage::Tools
     }
 
@@ -137,6 +138,16 @@ impl Desk {
                     // waits for its password.
                     self.accepts_new &= !self.looking.is_empty();
                     editor.renew(version, stamp, &document.pages);
+                    self.forget_old_pictures(file);
+                    self.previews.try_again(file);
+                } else if stamp.is_some()
+                    && editor.stamp == stamp
+                    && editor.has_pages(&document.pages)
+                {
+                    // It was away, and it is the same one again.
+                    editor.go_on(version);
+                    self.forget_old_pictures(file);
+                    self.previews.try_again(file);
                 } else {
                     editor.outdate();
                 }
@@ -166,6 +177,7 @@ impl Desk {
     pub(super) fn close_editor(&mut self) {
         if let Some(editor) = self.editor.take() {
             self.accepts_new = false;
+            self.forget_the_file();
             self.styles = editor.styles().clone();
             self.signature = editor.signature().cloned();
             // Its images are files of ours.
@@ -253,6 +265,9 @@ impl Desk {
             && editor.is_outdated()
         {
             editor.renew(item.version, item.stamp, &document.pages);
+            let file = editor.file();
+            self.forget_old_pictures(file);
+            self.previews.try_again(file);
             self.follow_editor();
         }
     }
@@ -284,21 +299,31 @@ impl Desk {
             move |desk, answer| {
                 let error = answer.as_ref().err();
                 let is_changed = error.is_some_and(|error| error.code == ErrorCode::FileChanged);
-                let mut is_ours = false;
+                let is_unread = error.is_some_and(cannot_be_read);
+                let is_ours = desk
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.number() == number && editor.edition() == edition);
+                if !is_ours {
+                    return;
+                }
+                if matches!(answer, Ok(Some(_))) {
+                    desk.file_was_read();
+                }
+                let is_away = is_unread && desk.file_was_not_read();
+                let mut begins_to_hold = false;
                 desk.answer_editor(number, |editor| {
-                    is_ours = editor.edition() == edition;
-                    if !is_ours {
-                        return;
-                    }
                     // Of a file that is another one it is not the page that is wrong.
                     let answer = answer.map_err(|error| Lost::of(error.code)).transpose();
-                    take(editor, answer.filter(|_| !is_changed));
+                    take(editor, answer.filter(|_| !is_changed && !is_away));
                     if is_changed {
                         editor.outdate();
+                    } else if is_away {
+                        begins_to_hold = editor.hold();
                     }
                 });
-                if is_ours && is_changed {
-                    desk.look_again();
+                if begins_to_hold {
+                    desk.end_the_hold_in_time();
                 }
             },
         );

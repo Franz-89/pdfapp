@@ -23,17 +23,27 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         interpretKeyEvents([event])
     }
 
+    enum Written { case text, caret }
+
+    /// Something done while writing, which cannot be about anything but this text.
+    private func write(_ change: Written = .text, _ command: (Canvas) -> Void) {
+        writtenNow = canvas.isWriting() ? change : nil
+        defer { writtenNow = nil }
+        workspace.edit(command)
+    }
+
     // MARK: What the input method writes
 
     func insertText(_ string: Any, replacementRange: NSRange) {
         guard let text = Self.plain(string) else { return }
-        workspace.edit { $0.replaceText(new: text, range: EditorSpan(replacementRange)) }
+        isTaking = false
+        write { $0.replaceText(new: text, range: EditorSpan(replacementRange)) }
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         guard let text = Self.plain(string) else { return }
         let end = UInt32(text.utf16.count)
-        workspace.edit {
+        write {
             $0.compose(
                 new: text, selected: EditorSpan(selectedRange) ?? EditorSpan(start: end, end: end),
                 range: EditorSpan(replacementRange))
@@ -55,15 +65,15 @@ extension CanvasView: @preconcurrency NSTextInputClient {
     // MARK: What it asks
 
     func isInMarkedText(_ at: EditorPoint) -> Bool {
-        guard let marked = canvas.typing()?.marked else { return false }
+        guard let marked = canvas.markedSpan() else { return false }
         return canvas.textQuads(span: marked).contains { $0.bounds.contains(at.cgPoint) }
     }
 
-    func hasMarkedText() -> Bool { canvas.typing()?.marked != nil }
+    func hasMarkedText() -> Bool { canvas.isComposing() }
 
-    func markedRange() -> NSRange { canvas.typing()?.marked?.range ?? NSRange(location: NSNotFound, length: 0) }
+    func markedRange() -> NSRange { canvas.markedSpan()?.range ?? NSRange(location: NSNotFound, length: 0) }
 
-    func selectedRange() -> NSRange { canvas.typing()?.selection.range ?? NSRange(location: NSNotFound, length: 0) }
+    func selectedRange() -> NSRange { canvas.selectedSpan()?.range ?? NSRange(location: NSNotFound, length: 0) }
 
     func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
 
@@ -126,14 +136,22 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         guard canvas.isWriting() else { return super.doCommand(by: selector) }
         let name = NSStringFromSelector(selector)
         let extending = "AndModifySelection:"
+        let goesOn = isTaking
+        isTaking = false
         if let motion = Self.motions[name] {
-            workspace.edit { $0.go(motion: motion, extend: false) }
+            write(.caret) { $0.go(motion: motion, extend: false) }
         } else if name.hasSuffix(extending), let motion = Self.motions[name.dropLast(extending.count) + ":"] {
-            workspace.edit { $0.go(motion: motion, extend: true) }
+            write(.caret) { $0.go(motion: motion, extend: true) }
         } else if let motion = Self.deletions[name] {
-            workspace.edit { $0.deleteTo(motion: motion) }
+            let before = canvas.typing()?.text as NSString?
+            write { $0.deleteTo(motion: motion) }
+            if name.hasPrefix("deleteTo") { keep(from: before, goesOn: goesOn, isBefore: name.contains("Beginning")) }
+        } else if name == "yank:" {
+            if let taken = Self.taken { write { $0.replaceText(new: taken, range: nil) } }
+        } else if name == "transpose:" {
+            transpose()
         } else if let text = Self.writings[name] {
-            workspace.edit { $0.replaceText(new: text, range: nil) }
+            write { $0.replaceText(new: text, range: nil) }
         } else if name == "cancelOperation:" || name == "cancel:" {
             run(.escape)
         } else if name == "selectAll:" {
@@ -141,7 +159,40 @@ extension CanvasView: @preconcurrency NSTextInputClient {
         } else if let key = Self.pages[name] {
             _ = pressed(key, EditorHeld(shift: name.hasSuffix(extending), primary: false, alt: false))
         }
-        // The others, such as the one that changes the place of two letters, do nothing and make no noise.
+        // The others do nothing and make no noise.
+    }
+
+    /// What ⌃K took away last, in any window: ⌃Y puts it back somewhere else. It is not the clipboard. Pressed several
+    /// times with nothing else in between, it is all of it.
+    private static var taken: String?
+
+    private func keep(from before: NSString?, goesOn: Bool, isBefore: Bool) {
+        isTaking = true
+        guard let before, let now = canvas.typing() else { return }
+        let gone = before.length - now.text.utf16.count
+        let start = Int(now.selection.start)
+        guard gone > 0, start + gone <= before.length else { return }
+        let piece = before.substring(with: NSRange(location: start, length: gone))
+        let old = goesOn ? Self.taken ?? "" : ""
+        Self.taken = isBefore ? piece + old : old + piece
+    }
+
+    /// The letters on the two sides of the caret change places, and the caret goes after them. At the end of a line, the
+    /// two before it.
+    private func transpose() {
+        guard let typing = canvas.typing(), typing.marked == nil, typing.selection.start == typing.selection.end else { return }
+        let text = typing.text as NSString
+        let caret = Int(typing.selection.start)
+        let isAtEnd = caret == text.length || text.substring(with: NSRange(location: caret, length: 1)) == "\n"
+        let end = isAtEnd ? caret : NSMaxRange(text.rangeOfComposedCharacterSequence(at: caret))
+        guard end > 0 else { return }
+        let second = text.rangeOfComposedCharacterSequence(at: end - 1)
+        guard second.location > 0 else { return }
+        let first = text.rangeOfComposedCharacterSequence(at: second.location - 1)
+        let (one, other) = (text.substring(with: first), text.substring(with: second))
+        guard one != "\n", other != "\n" else { return }
+        let both = NSUnionRange(first, second)
+        write { $0.replaceText(new: other + one, range: EditorSpan(both)) }
     }
 
     private static let pages: [String: EditorKey] = [

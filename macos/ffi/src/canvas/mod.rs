@@ -27,6 +27,8 @@ use crate::stay::Stay;
 #[derive(Default)]
 struct Told {
     frame: Option<ed::Frame>,
+    before: Option<ed::Frame>,
+    number: u64,
     /// Over the small pictures of the pages.
     beside: HashMap<u32, Vec<ed::Mark>>,
 }
@@ -188,13 +190,18 @@ impl Canvas {
     /// All that is to be painted now. The numbers in it are answered by `look` and `picture` until
     /// the next.
     pub fn frame(&self) -> Option<EditorFrame> {
-        let both = self.read(|editor| {
-            let new = editor.frame();
-            (frame::frame(editor, &new), new)
-        });
-        let (told, new) = both.unzip();
-        self.told.with(|before| before.frame = new);
-        told
+        self.told.with(|told| {
+            told.number += 1;
+            told.before = told.frame.take();
+            let both = self.read(|editor| {
+                let new = editor.frame();
+                let before = told.before.as_ref();
+                (frame::frame(editor, &new, before, told.number), new)
+            });
+            let (frame, new) = both.unzip();
+            told.frame = new;
+            frame
+        })
     }
 
     /// The pixels of a piece of the last frame, shared and not copied.
@@ -221,6 +228,15 @@ impl Canvas {
         })
     }
 
+    /// What a look of the last frame has more than one of the frame before, when both are of a transparent
+    /// line that is being drawn. Otherwise there is only the whole look.
+    pub fn longer_look(&self, id: u64, before: u64) -> Option<EditorLongerLook> {
+        self.told.with(|told| {
+            let look = told.frame.as_ref()?.look(id)?;
+            frame::longer(look, told.before.as_ref()?.look(before)?)
+        })
+    }
+
     /// The pixels of an image that was added, which can be fewer than those that are saved.
     pub fn image(&self, image: u32) -> Option<Arc<Picture>> {
         let image = pdfapp_page::ImageRef(image);
@@ -228,9 +244,10 @@ impl Canvas {
         picture.map(|picture| Arc::new(Picture::Piece(picture)))
     }
 
-    /// What was added to a page, to paint it over its small picture: in points of the page.
-    pub fn marks_on(&self, page: u32) -> Vec<EditorMark> {
-        let marks = self.read(|editor| editor.marks_on(PageKey(page)));
+    /// What was added to a page, to paint it over its small picture: in points of the page, each of which
+    /// is so many pixels there.
+    pub fn marks_on(&self, page: u32, pixels_in_a_point: f64) -> Vec<EditorMark> {
+        let marks = self.read(|editor| editor.marks_on_at(PageKey(page), pixels_in_a_point));
         let marks = marks.unwrap_or_default();
         let told = marks.iter().map(Into::into).collect();
         self.told.with(|before| {
@@ -328,6 +345,12 @@ impl Canvas {
         self.edit(|editor| editor.moved(pointer(at, held, 1)));
     }
 
+    /// All the places since the last time, in order: see `Editor::moved_through`.
+    pub fn moved_through(&self, places: Vec<EditorPoint>, held: EditorHeld) {
+        let pointers: Vec<_> = places.into_iter().map(|at| pointer(at, held, 1)).collect();
+        self.edit(|editor| editor.moved_through(&pointers));
+    }
+
     pub fn release(&self, at: EditorPoint, held: EditorHeld) {
         self.edit(|editor| editor.release(pointer(at, held, 1)));
     }
@@ -368,6 +391,15 @@ impl Canvas {
         };
         let answer = self.edit(|editor| editor.key(key, held.into()));
         answer.unwrap_or(ed::Answer::Ignored).into()
+    }
+
+    /// The same for a key of the row of the digits, with the digit of its place.
+    pub fn key_at(&self, typed: String, digit: u8, held: EditorHeld) -> EditorAnswer {
+        let answer = typed
+            .chars()
+            .next()
+            .and_then(|character| self.edit(|editor| editor.key_at(character, digit, held.into())));
+        answer.map_or(EditorAnswer::Ignored, Into::into)
     }
 
     pub fn can(&self, command: EditorCommand) -> bool {

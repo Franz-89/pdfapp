@@ -681,6 +681,26 @@ final class EditorTests: EditorTestCase {
         XCTAssertTrue(objects[0].isSelected)
     }
 
+    /// On a French keyboard the keys of the digits write à, & and é.
+    func testTheZoomFromTheKeysOfTheDigits() throws {
+        try open(try contract())
+        for (typed, code, zoom) in [("à", UInt16(29), 1.0), ("&", 18, nil), ("à", 29, 1.0), ("é", 19, nil)] {
+            try press(typed, code: code, .command)
+            if let zoom {
+                XCTAssertEqual(try XCTUnwrap(canvas.frameShown).zoom, zoom, accuracy: 0.001)
+            } else {
+                XCTAssertTrue(try XCTUnwrap(canvas.frameShown).isFitted, typed)
+            }
+            settle { !self.canvas.isZooming }
+        }
+        // What the key writes comes first: here it is the sixth.
+        try press("à", code: 29, .command)
+        try press("-", code: 22, .command)
+        XCTAssertLessThan(try XCTUnwrap(canvas.frameShown).zoom, 1)
+        settle { !self.canvas.isZooming }
+        XCTAssertEqual(objects.count, 0)
+    }
+
     /// As its button does, until the panel no longer moves.
     private func toggle(_ split: NSSplitViewController) {
         let wasHidden = split.splitViewItems[1].isCollapsed

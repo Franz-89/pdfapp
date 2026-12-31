@@ -71,7 +71,8 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
-    func refresh(current: Int) {
+    /// Without `added` what is on the pages is not painted again: a long text is not done for every letter.
+    func refresh(current: Int, added: Bool = true) {
         let (file, count) = (workspace.canvas.file(), Int(workspace.canvas.pageCount()))
         if isOld || file != self.file || count != self.count {
             (self.file, self.count, isOld) = (file, count, false)
@@ -83,7 +84,7 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
             isFollowing = false
             table.scrollRowToVisible(current)
         }
-        eachInSight { self.fill($1, $0) }
+        if added { eachInSight { self.fill($1, $0) } }
         wantPictures()
     }
 
@@ -130,13 +131,22 @@ final class ThumbnailsController: NSViewController, NSTableViewDataSource, NSTab
     private func fill(_ cell: ThumbnailCell, _ page: Int) {
         cell.isChosen = table.isRowSelected(page)
         cell.setAccessibilityLabel(text("app.editor.page-of", number(page + 1), number(count)))
-        let marks = workspace.canvas.marksOn(page: UInt32(page)).compactMap { mark -> ThumbnailCell.Added? in
+        let whole = workspace.canvas.pageSize(page: UInt32(page))?.cgSize
+        let pixels = size(page).width * (view.window?.backingScaleFactor ?? 2) / max(whole?.width ?? 595, 1)
+        let marks = workspace.canvas.marksOn(page: UInt32(page), pixelsInAPoint: pixels).compactMap { mark -> ThumbnailCell.Added? in
             guard case .object(_, let id, let by) = mark, let look = painter.look(id) else { return nil }
             return ThumbnailCell.Added(id: id, by: by, look: look)
         }
         cell.show(
-            number(page + 1), size: size(page), page: workspace.canvas.pageSize(page: UInt32(page))?.cgSize,
+            number(page + 1), size: size(page), page: whole,
             image: workspace.pictures.image(request(page)), added: marks)
+    }
+
+    /// The numbers of what is painted over the small picture of a page in sight, for the tests.
+    func addedForTests(_ page: Int) -> [UInt64]? {
+        var found: [UInt64]?
+        eachInSight { if $0 == page { found = $1.shown } }
+        return found
     }
 
     // MARK: Pictures
@@ -198,6 +208,7 @@ private final class ThumbnailCell: NSView {
     private let pill = NSView()
     private var image: CGImage?
     private var added: [Added] = []
+    var shown: [UInt64] { added.map(\.id) }
     private var page = CGSize.zero
     private var size = CGSize.zero
 

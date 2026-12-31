@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pyatspi
 
-from uitest import BINARY, Case, drag, has_state, picture, pointer, read, wait
+from uitest import BINARY, PAPERS, Case, drag, has_state, picture, pointer, read, wait
 
 HERE = Path(__file__).parent
 
@@ -248,6 +248,19 @@ class Desktop(Case):
         wait("the session to be free", lambda: self.calls("Close"))
         self.assertQuiet(app)
 
+    def assertSaved(self):
+        """There is one new file, whole, and what was added is in it."""
+        made = [name for name in self.files() if name.startswith("a-edited")]
+        self.assertEqual(made, ["a-edited.pdf"])
+        drawn = []
+        for name in ("a.pdf", "a-edited.pdf"):
+            picture = self.folder / f"{name}.ppm"
+            subprocess.run([PAPERS, "draw", str(self.folder / name), "400", str(picture)], check=True)
+            drawn.append(picture.read_bytes())
+            picture.unlink()
+        self.assertEqual(len(drawn[0]), len(drawn[1]))
+        self.assertNotEqual(*drawn)
+
     def test_told_to_end_it_saves(self):
         """At the end of the session nobody can answer any more: what was added goes in a new file. The
         system can send more than one of them, one right after the other."""
@@ -257,9 +270,33 @@ class Desktop(Case):
                 app = self.edited(self.make("lease", "a.pdf", 2))
                 for one in told:
                     app.process.send_signal(one)
-                self.assertEqual(app.process.wait(timeout=30), 0)
-                made = [name for name in self.files() if name.startswith("a-edited")]
-                self.assertEqual(made, ["a-edited.pdf"])
+                code = app.process.wait(timeout=30)
+                # First what matters most to who was working.
+                self.assertSaved()
+                self.assertEqual(code, 0)
+                (self.folder / "a-edited.pdf").unlink()
+
+    def test_signals_that_arrive_together(self):
+        """Each one interrupted the one before, on the small stack that Rust has for them. On some processors there
+        was no room for three, and the app fell before saving anything. Here there is room for one."""
+        small = self.preloaded("small_signal_stack.c")
+        end, closed, stop = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
+        # The first two are what the system sends at the end of a session.
+        for told in ([end, closed], [end, closed, stop]):
+            with self.subTest(told=[one.name for one in told]):
+                app = self.edited(self.make("lease", "a.pdf", 2), **small)
+                # On one processor, and with all of them there when it goes on, the same thread has them all.
+                for thread in os.listdir(f"/proc/{app.process.pid}/task"):
+                    os.sched_setaffinity(int(thread), {min(os.sched_getaffinity(0))})
+                app.process.send_signal(signal.SIGSTOP)
+                state = Path(f"/proc/{app.process.pid}/stat")
+                wait("the app to stop", lambda: ") T " in state.read_text())
+                for one in told:
+                    app.process.send_signal(one)
+                app.process.send_signal(signal.SIGCONT)
+                code = app.process.wait(timeout=30)
+                self.assertSaved()
+                self.assertEqual(code, 0)
                 (self.folder / "a-edited.pdf").unlink()
 
     def test_told_to_end_while_it_saves_on_a_dead_disk(self):
