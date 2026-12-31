@@ -61,6 +61,8 @@ pub enum Event {
     Left(Id),
     /// Something was done on a board.
     Board(Hand),
+    /// Something was drawn on a [`Node::pad`]: where, from its corner.
+    Pen(Id, Pen),
     /// The keyboard is wanted on something that is on a board.
     Reached(Id),
     /// The answer to [`Task::ChooseColor`].
@@ -89,6 +91,14 @@ pub enum Event {
     TimeIsUp,
     /// The window came to the front.
     CameToFront,
+}
+
+/// What a pen does on a sheet, or what is used in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pen {
+    Down(Point),
+    Moves(Point),
+    Up,
 }
 
 /// What comes from the keyboard, or from an input method of Windows.

@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use pdfapp_desk::editor::{Damage, Editor, Frame, Mark, Picture, Pointer, Screen};
+use pdfapp_desk::editor::{Damage, Editor, Frame, Look, Mark, Picture, Pointer, Screen};
 use pdfapp_page::{Draw, ImageRef, Point as At};
 
 use super::app::Held;
@@ -65,6 +65,15 @@ impl Images {
                 .filter_map(|image| Some((image, editor.picture(image)?)))
                 .collect(),
         )
+    }
+
+    /// Of a signature, which has at most one, and is not on a page.
+    pub fn for_signature(look: &Look, picture: Option<Arc<Picture>>) -> Images {
+        let image = look.draws.iter().find_map(|draw| match draw {
+            Draw::Image { image, .. } => Some(*image),
+            _ => None,
+        });
+        Images(image.zip(picture).into_iter().collect())
     }
 
     pub fn is_empty(&self) -> bool {

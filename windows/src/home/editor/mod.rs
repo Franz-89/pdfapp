@@ -6,11 +6,13 @@
 //! - `view`: the window, and the pages with what is on them;
 //! - `bar`: the tools above, and what is told of the job;
 //! - `panel`: the properties of what is selected;
-//! - `sheets`: the small pages on the left.
+//! - `sheets`: the small pages on the left;
+//! - `sign`: where a signature is made.
 
 mod bar;
 mod panel;
 mod sheets;
+mod sign;
 mod view;
 
 use std::cell::Cell;
@@ -23,12 +25,13 @@ use std::time::{Duration, Instant};
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
     Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture,
-    SheetState, Tool,
+    SheetState, SignatureSource, Signing, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
 use pdfapp_page::{Counted, ObjectId, PageKey, Point as At};
 
 use super::Home;
+use super::dialogs::Dialog;
 use super::menus::MenuAction;
 use crate::ui::board::{Images, on_board, screen};
 use crate::ui::view::modifiers;
@@ -49,14 +52,17 @@ const OBJECT: &str = "editor.object.";
 const MESSAGE: Duration = Duration::from_secs(6);
 
 /// Those that this window can use.
-const TOOLS: [Tool; 7] = [
+const TOOLS: [Tool; 10] = [
     Tool::Select,
     Tool::Text,
     Tool::Image,
+    Tool::Highlight,
     Tool::Rectangle,
     Tool::Ellipse,
     Tool::Line,
     Tool::Arrow,
+    Tool::Ink,
+    Tool::Signature,
 ];
 
 /// What the window remembers of the document that is being edited.
@@ -206,6 +212,11 @@ impl Home {
     pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
+            // It would wait for an answer, unseen.
+            self.under = None;
+            if matches!(self.dialog, Some(Dialog::Sign(..))) {
+                self.dialog = None;
+            }
             self.editing = Editing {
                 file,
                 ..Editing::default()
@@ -219,17 +230,20 @@ impl Home {
                 }
             }
         }
-        if !changes.contains(Changes::EDITOR) || file.is_none() {
+        if file.is_none() {
             return;
         }
+        // Also when nothing on the pages is different: it may have only something to ask.
         for told in self.edit(Editor::take_events).unwrap_or_default() {
             match told {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
                 Told::Tell(words) => self.say_too(words),
                 Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
-                // Of a tool that is not here yet.
-                Told::MakeSignature => {}
+                Told::MakeSignature => self.dialog = Some(Dialog::Sign(Signing::default(), false)),
             }
+        }
+        if !changes.contains(Changes::EDITOR) {
+            return;
         }
         self.follow_the_page();
         // The words on a page that cannot be drawn go with it, and are not of the board.
@@ -415,6 +429,13 @@ impl Home {
     }
 
     pub(super) fn images_chosen(&mut self, files: Vec<PathBuf>) {
+        if let Some(Dialog::Sign(_, remembers)) = self.dialog {
+            if let Some(file) = files.into_iter().next() {
+                self.dialog = None;
+                self.sign(SignatureSource::File(file), remembers);
+            }
+            return;
+        }
         self.edit(|editor| editor.add_images(files, None));
         self.tasks.push(Task::Focus(BOARD.into()));
     }

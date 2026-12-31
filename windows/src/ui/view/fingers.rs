@@ -4,6 +4,7 @@
 //! mouse of them.
 
 use super::View;
+use super::dragging::Drag;
 use crate::ui::app::{Event, Held};
 use crate::ui::board::{Hand, on_board};
 use crate::ui::geometry::{Point, point};
@@ -52,7 +53,8 @@ impl View {
         held: Held,
         (is_soon, is_pen): (bool, bool),
     ) -> bool {
-        if self.fingers.down.is_empty() && self.board_at(at).is_none() {
+        let is_for_us = self.board_at(at).is_some() || self.pad_at(at).is_some();
+        if self.fingers.down.is_empty() && !is_for_us {
             return false;
         }
         self.with_fingers(|view| view.finger_comes(number, at, held, (is_soon, is_pen)));
@@ -179,6 +181,10 @@ impl View {
 
     /// There is a finger that has not moved: it may open the menu if it stays.
     pub fn is_finger_still(&self) -> bool {
+        // On a sheet to sign on it only stays still.
+        if !matches!(self.drag, Some(Drag::Board)) {
+            return false;
+        }
         matches!(
             self.fingers.doing,
             Doing::One {

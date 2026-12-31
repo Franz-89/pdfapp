@@ -175,6 +175,11 @@ fn every_screen(desktop: &Desktop, audit: &Audit, look: &str) {
     app.by_id("editor.warning");
     see(&app, "editor-writing");
     app.press(VK_ESCAPE);
+    app.use_it("editor.tool.signature");
+    app.by_id("dialog.pad");
+    see(&app, "editor-signing");
+    app.press(VK_ESCAPE);
+    app.wait_gone("dialog");
     app.press(VK_F1);
     app.by_id("dialog.title");
     see(&app, "editor-shortcuts");

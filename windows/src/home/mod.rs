@@ -76,6 +76,8 @@ pub struct Home {
     /// The element with the keyboard.
     keyboard: Option<Id>,
     dialog: Option<Dialog>,
+    /// Where one was signing when a question came over it.
+    under: Option<Dialog>,
     toast: Option<String>,
     /// Files that came during a job.
     waiting: Vec<PathBuf>,
@@ -141,6 +143,7 @@ impl Home {
             awaits_pages: false,
             keyboard: None,
             dialog: None,
+            under: None,
             toast: None,
             waiting: Vec::new(),
             in_clear: BTreeSet::new(),
@@ -218,14 +221,26 @@ impl Home {
         self.tell_failure();
         self.tell_adding();
         self.take_editor(changes, is_passing);
+        if self.dialog.is_none() && !self.is_leaving {
+            // The question has its answer, and the person stays: what was drawn is still there.
+            self.dialog = self.under.take();
+        }
         has_news
+    }
+
+    /// A question that does not wait. A signature that is being drawn comes back after it.
+    fn ask(&mut self, question: Dialog) {
+        let before = self.dialog.replace(question);
+        if matches!(before, Some(Dialog::Sign(..))) {
+            self.under = before;
+        }
     }
 
     /// The desk asks before what was added to a document is lost.
     fn take_question(&mut self) {
         let is_asked = matches!(self.dialog, Some(Dialog::Leave));
         if self.desk.leave_question().is_some() {
-            self.dialog = Some(Dialog::Leave);
+            self.ask(Dialog::Leave);
         } else if is_asked {
             self.dialog = None;
         }
@@ -238,7 +253,7 @@ impl Home {
         match event {
             DeskEvent::Skipped { message } => self.say(message),
             DeskEvent::PasswordNeeded { file, title } => {
-                self.dialog = Some(Dialog::password(file, title));
+                self.ask(Dialog::password(file, title));
             }
             DeskEvent::PasswordTried { file, is_right } => self.password_tried(file, is_right),
             DeskEvent::CanClose => {
@@ -639,6 +654,8 @@ impl App for Home {
         }
         match event {
             Event::Pressed(id) => self.pressed(id.as_str()),
+            ref toggled if Home::is_of_signature(toggled) => self.sign_pressed("dialog.remember"),
+            Event::Pen(_, pen) => self.pen(pen),
             Event::Toggled(id) => {
                 if !self.property_chosen(id.as_str()) {
                     self.option_toggled(id.as_str());
@@ -755,8 +772,12 @@ impl App for Home {
 
     fn close(&mut self) -> bool {
         self.use_typed_number(true);
-        if self.desk.must_ask_to_close() {
-            self.dialog = Some(Dialog::Stop);
+        if self.has_half_a_signature() && !self.desk.has_unsaved_edits() {
+            // As with every dialog of Windows, the window under it does not close: what was drawn is in no
+            // file, and nobody would ask about it.
+            self.tasks.push(Task::Focus("dialog.sign".into()));
+        } else if self.desk.must_ask_to_close() {
+            self.ask(Dialog::Stop);
         } else {
             self.leave();
             self.look();
@@ -778,7 +799,7 @@ impl App for Home {
         if !self.desk.must_ask_to_close() {
             return Ending::CanEnd;
         }
-        self.dialog = Some(Dialog::Stop);
+        self.ask(Dialog::Stop);
         Ending::Busy(self.text("app.close.reason").to_owned())
     }
 

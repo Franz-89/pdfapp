@@ -1047,3 +1047,129 @@ fn the_tool_is_the_first_of_the_list() {
     app.by_id("tool.description");
     app.close();
 }
+
+#[test]
+#[ignore = "needs a desktop"]
+fn lines_a_highlight_and_a_signature_are_saved_as_they_are_seen() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    for rotation in [0, 90] {
+        let folder = Folder::new();
+        let file = folder.add("marked.pdf", &marked(rotation));
+        let (width, height) = if rotation == 0 {
+            (360.0, 260.0)
+        } else {
+            (260.0, 360.0)
+        };
+        let app = editing(&desktop, &file);
+        app.press_with(&CTRL, ZERO);
+        still(&app);
+        let on = sheet(&app, width);
+        let at = |x: f64, y: f64| on.at(width * x, height * y);
+        app.use_it("editor.tool.highlight");
+        drag(&app, at(0.2, 0.62), at(0.8, 0.72));
+        wait("the highlight", || {
+            (!objects(&app).is_empty()).then_some(())
+        });
+        app.use_it("editor.tool.ink");
+        app.by_id("property.width").set_value("8");
+        app.press_enter_in("property.width");
+        // The last one is under the signature.
+        for (from, to) in [
+            ((0.1, 0.1), (0.5, 0.3)),
+            ((0.5, 0.1), (0.1, 0.35)),
+            ((0.35, 0.5), (0.65, 0.5)),
+        ] {
+            drag(&app, at(from.0, from.1), at(to.0, to.1));
+        }
+        app.press(VK_ESCAPE);
+        app.use_it("editor.tool.signature");
+        let pad = app.by_id("dialog.pad").place();
+        let inside = |x: i32, y: i32| {
+            let part = |a: i32, b: i32, share: i32| a + (b - a) * share / 100;
+            (part(pad.left, pad.right, x), part(pad.top, pad.bottom, y))
+        };
+        drag(&app, inside(30, 80), inside(33, 15));
+        drag(&app, inside(33, 15), inside(75, 65));
+        app.shot(&format!("editor-signing-{rotation}"));
+        app.use_it("dialog.sign");
+        app.wait_gone("dialog");
+        wait("the signature", || {
+            let mut objects = objects(&app).into_iter();
+            objects
+                .any(|one| one.name().starts_with(text("app.editor.object.signature")))
+                .then_some(())
+        });
+        app.press(VK_ESCAPE);
+        app.press(VK_ESCAPE);
+        let saved = save(&app, &folder);
+        check_saved(&app, &saved, &format!("ink-{rotation}"));
+        app.close();
+    }
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_line_is_where_the_hand_has_been() {
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    let app = editing(&desktop, &file);
+    let on = sheet(&app, 612.0);
+    app.use_it("editor.tool.ink");
+    let near = |what: &str, place: RECT, wanted: [i32; 4], far: i32| {
+        let sides = [place.left, place.top, place.right, place.bottom];
+        println!("{what}: {sides:?}, and it was drawn in {wanted:?}");
+        let is_near = sides
+            .iter()
+            .zip(wanted)
+            .all(|(side, wanted)| (side - wanted).abs() <= far);
+        assert!(is_near, "{what}: {sides:?} and not {wanted:?}");
+    };
+    // A pen, with a mouse that lies on the page.
+    let pen = Pen::new();
+    let mouse = on.at(500.0, 40.0);
+    app.come_to_front();
+    move_to(mouse.0, mouse.1);
+    let (from, to) = (on.at(80.0, 120.0), on.at(300.0, 120.0));
+    pen.draw(from, to, || move_to(mouse.0 + 5, mouse.1 + 9));
+    let line = wait_objects(&app, 1).remove(0).place();
+    near("a pen", line, [from.0, from.1, to.0, to.1], 6);
+    // While it is over the screen Windows keeps the pointer where it is, and would press there.
+    drop(pen);
+
+    // A circle in one moment, back to where it began: Windows makes few messages of it.
+    let (middle, radius) = (on.at(300.0, 260.0), 70.0_f64);
+    let at = |step: i32| {
+        let turn = f64::from(step) * std::f64::consts::TAU / 48.0;
+        let (x, y) = (turn.cos() * radius, turn.sin() * radius);
+        (middle.0 + x.round() as i32, middle.1 + y.round() as i32)
+    };
+    let start = at(0);
+    move_to(start.0, start.1);
+    still(&app);
+    let press = |flags| crate::input::mouse(0, 0, 0, flags);
+    let turns = (1..=48).map(|step| {
+        let (x, y) = at(step);
+        crate::input::movement(x, y)
+    });
+    let begin = crate::input::movement(start.0, start.1);
+    let all: Vec<INPUT> = [begin, press(MOUSEEVENTF_LEFTDOWN)]
+        .into_iter()
+        .chain(turns)
+        .chain([press(MOUSEEVENTF_LEFTUP)])
+        .collect();
+    send(&all);
+    let circle = wait_objects(&app, 2).remove(1).place();
+    let far = radius as i32;
+    let wanted = [
+        middle.0 - far,
+        middle.1 - far,
+        middle.0 + far,
+        middle.1 + far,
+    ];
+    near("a circle in one moment", circle, wanted, 8);
+    app.close_without_saving();
+}

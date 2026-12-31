@@ -5,7 +5,7 @@
 
 use pdfapp_desk::AdviceKind;
 use pdfapp_desk::editor::{
-    Change, Choice, ColorChoice, Control, Editor, Field, Number, Panel, Property, Shared,
+    Change, Choice, ColorChoice, Command, Control, Editor, Field, Number, Panel, Property, Shared,
 };
 
 use super::BOARD;
@@ -80,6 +80,13 @@ impl Home {
                 content.extend([line, Node::space(0.0, 16.0)]);
             }
             content.extend([self.property_view(&panel, field), Node::space(0.0, 16.0)]);
+        }
+        let is_about_signature = panel
+            .buttons
+            .iter()
+            .any(|item| item.command == Command::NewSignature);
+        if is_about_signature && let Some(signature) = self.signature_in_use(editor) {
+            content.extend([signature, Node::space(0.0, 12.0)]);
         }
         let buttons = panel.buttons.iter().map(|item| {
             let name = format!("property.do.{:?}", item.command);

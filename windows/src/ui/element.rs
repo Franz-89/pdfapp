@@ -398,6 +398,10 @@ pub enum Content {
     Grid(Grid),
     Cell(Box<Cell>),
     Page(Box<Page>),
+    /// A sheet to draw on, with what has been drawn, and some words while it is empty.
+    Pad {
+        marks: Option<Marks>,
+    },
     /// The large pages of a document being edited: see [`Board`].
     Board(Board),
     /// One of the pages of a board, with what was added to it.
@@ -538,7 +542,7 @@ impl Element {
             Content::Combo { .. } => Role::ComboBox,
             Content::List | Content::Grid(_) | Content::Leaf => Role::List,
             Content::Board(_) => Role::Board,
-            Content::Choice | Content::Group => Role::Group,
+            Content::Choice | Content::Group | Content::Pad { .. } => Role::Group,
             Content::Scroll => Role::ScrollArea,
             Content::Dialog => Role::Dialog,
         }

@@ -287,7 +287,11 @@ impl Shell {
                 // SAFETY: a window of ours and a point.
                 let _ = unsafe { ClientToScreen(self.window(), &mut on_screen) };
                 let is_still = self.mouse_at.replace(on_screen) == on_screen;
+                let before = self.mouse_was_at(on_screen);
                 self.change(|view| {
+                    for at in before {
+                        view.pointer_moved(at, held());
+                    }
                     if is_still {
                         view.moved_under_pointer(at);
                     }
@@ -304,6 +308,7 @@ impl Shell {
                 unsafe { SetCapture(self.window()) };
                 let is_soon = self.is_pressed_again();
                 self.press_begins();
+                self.mouse_is_pressed_at(lparam);
                 self.change(|view| {
                     let at = self.pointer(lparam);
                     if is_soon {

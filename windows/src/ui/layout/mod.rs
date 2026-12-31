@@ -4,7 +4,9 @@ pub mod metrics;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use super::element::{Button, ButtonKind, Content, Element, Id, Picture, Surface, TextStyle};
+use super::element::{
+    Button, ButtonKind, Content, Element, Id, Marks, Picture, Surface, TextStyle,
+};
 use super::geometry::{Point, Rect, Size, rect, size};
 use super::grid::{Grid, GridPlan, PADDING};
 use super::node::{Align, Axis, Kind, Length, Node, Slot, Stack};
@@ -24,6 +26,7 @@ pub trait Measure {
 pub enum Drawn {
     Element(Element),
     Picture(Picture),
+    Drawing(Marks),
     Surface(Surface),
 }
 
@@ -125,6 +128,9 @@ impl Placer<'_> {
         if let Kind::Picture(picture, _) = &node.kind {
             self.items.push(item(Drawn::Picture(*picture), parent));
         }
+        if let Kind::Drawing(marks) = &node.kind {
+            self.items.push(item(Drawn::Drawing(marks.clone()), parent));
+        }
         let own = self.items.len();
         let id = node.element.as_ref().map(|element| element.id.clone());
         let mut inner = parent;
@@ -136,7 +142,7 @@ impl Placer<'_> {
         let inside = self.items.len();
 
         match node.kind {
-            Kind::Leaf | Kind::Picture(..) => {}
+            Kind::Leaf | Kind::Picture(..) | Kind::Drawing(_) => {}
             Kind::Stack(stack, children) => self.stack(stack, children, place, clip, parent),
             Kind::Scroll(child) => {
                 let mut width = place.width;
@@ -320,7 +326,9 @@ fn measure(node: &Node, texts: &mut dyn Measure, metrics: &Metrics, room: f32) -
         Kind::Picture(_, size) => *size,
         Kind::Scroll(child) => measure(child, texts, metrics, room),
         // They fill what there is.
-        Kind::Layers(_) | Kind::Grid | Kind::Cell(_) | Kind::Board(_) => Size::default(),
+        Kind::Layers(_) | Kind::Grid | Kind::Cell(_) | Kind::Board(_) | Kind::Drawing(_) => {
+            Size::default()
+        }
         Kind::First(forms) => {
             let index = index_that_fits(forms, texts, metrics, room);
             measure(&forms[index], texts, metrics, room)

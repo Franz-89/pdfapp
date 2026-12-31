@@ -93,6 +93,9 @@ impl Shell {
 
     /// The shape of the pointer over the pages.
     pub(super) fn board_pointer(&self, at: Point) -> Option<PCWSTR> {
+        if self.view.borrow().pad_at(at).is_some() {
+            return Some(IDC_CROSS);
+        }
         if !self.view.borrow().is_over_board(at) {
             return None;
         }

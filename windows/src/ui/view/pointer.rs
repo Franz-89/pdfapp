@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use super::dragging::Drag;
 use super::{ScrollBar, View};
-use crate::ui::app::{Event, Held, MenuPlace, Moved, Sweep};
-use crate::ui::element::{Element, Id, Role};
-use crate::ui::geometry::{Point, Rect};
+use crate::ui::app::{Event, Held, MenuPlace, Moved, Pen, Sweep};
+use crate::ui::element::{Content, Element, Id, Role};
+use crate::ui::geometry::{Point, Rect, point};
 use crate::ui::grid::{Dragging, Sheets};
 use crate::ui::layout::Item;
 
@@ -45,6 +45,19 @@ impl View {
         let is_beside = element.id().as_cell().is_some() && !item.rect.inset(4.0).contains(at);
         let is_board = element.as_board().is_some();
         (element.is_control() && element.is_enabled() && !is_beside && !is_board).then_some(element)
+    }
+
+    /// A sheet to draw on.
+    pub fn pad_at(&self, at: Point) -> Option<&Id> {
+        let id = self.element_at(at)?;
+        let element = self.element(id)?;
+        matches!(element.content(), Content::Pad { .. }).then_some(id)
+    }
+
+    /// The same point, from the corner of the sheet.
+    pub(super) fn on_pad(&self, pad: &Id, at: Point) -> Option<Point> {
+        let place = self.item(pad)?.rect;
+        Some(point(at.x - place.x, at.y - place.y))
     }
 
     /// Is on a link, which has its own pointer.
@@ -163,6 +176,13 @@ impl View {
             return;
         }
         if self.press_board(at) {
+            return;
+        }
+        if let Some(pad) = self.pad_at(at).cloned() {
+            if let Some(at) = self.on_pad(&pad, at) {
+                self.events.push(Event::Pen(pad.clone(), Pen::Down(at)));
+            }
+            self.drag = Some(Drag::Pad(pad));
             return;
         }
         let Some(element) = self.control_at(at) else {
@@ -407,6 +427,11 @@ impl View {
                     _ => self.events.push(Event::Swept(grid, Sweep::Ends)),
                 }
                 self.move_pointer(at, held);
+                return;
+            }
+            Some(Drag::Pad(pad)) => {
+                self.events.push(Event::Pen(pad, Pen::Up));
+                self.pointer_moved(at, held);
                 return;
             }
             Some(Drag::Board) => {
