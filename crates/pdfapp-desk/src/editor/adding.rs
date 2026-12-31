@@ -328,7 +328,7 @@ impl Editor {
         }
     }
 
-    fn is_composing(&self) -> bool {
+    pub(super) fn is_composing(&self) -> bool {
         let writing = self.writing.as_ref();
         writing.is_some_and(|writing| writing.typing.marked().is_some())
     }
