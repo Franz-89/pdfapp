@@ -61,8 +61,24 @@ final class SpokenPages {
         return element
     }
 
+    /// The same text with other letters, or with the caret elsewhere: who listens asks for what they need. False when the
+    /// text is not known yet.
+    func followLetters(_ change: CanvasView.Written) -> Bool {
+        guard spoken != nil || isOld, let focusedObject, let element = objects[focusedObject] as? SpokenText else { return false }
+        (spoken, isOld) = (nil, true)
+        if change == .text { NSAccessibility.post(element: element, notification: .valueChanged) }
+        NSAccessibility.post(element: element, notification: .selectedTextChanged)
+        return true
+    }
+
     /// The text being written, or its selection, has changed.
     func followText(_ typing: EditorTyping) {
+        if isOld, let element = find({ $0.isWriting }) {
+            (spoken, isOld) = (typing, false)
+            NSAccessibility.post(element: element, notification: .valueChanged)
+            NSAccessibility.post(element: element, notification: .selectedTextChanged)
+            return
+        }
         guard let spoken, spoken != typing, let element = find({ $0.isWriting }) else {
             spoken = typing
             return
@@ -73,6 +89,8 @@ final class SpokenPages {
     }
 
     private var spoken: EditorTyping?
+    /// Letters came after `spoken`.
+    private var isOld = false
 
     private func find(_ isIt: (EditorObject) -> Bool) -> SpokenObject? {
         _ = pages()
@@ -99,7 +117,7 @@ final class SpokenPages {
         }
         let selected = found.first { $0.isSelected || $0.isWriting }?.id
         guard selected != focusedObject else { return }
-        focusedObject = selected
+        (focusedObject, isOld) = (selected, false)
         // With nothing selected who listens is back on the pages.
         NSAccessibility.post(element: focused() ?? view, notification: .focusedUIElementChanged)
     }
