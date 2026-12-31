@@ -1,6 +1,7 @@
 //! How fast the editor is. With `PDFAPP_MEASURE_EDITOR=1` in the environment the first document given to the
 //! window is opened in it, something is added, dragged and scrolled, and the zoom is changed. It prints what it
-//! has measured, and quits.
+//! has measured, and quits. With `pieces` in the place of the 1 it does so with the lines and the images that
+//! are in the document already.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,7 +11,7 @@ use adw::prelude::*;
 use gtk::glib;
 use pdfapp_core::ToolId;
 use pdfapp_desk::editor::{Change, Command, Editor, Pointer, Tool};
-use pdfapp_page::{Motion, PageKey, Point};
+use pdfapp_page::{Motion, PageKey, Point, Rect};
 
 use super::EditorView;
 
@@ -29,21 +30,22 @@ const PATIENCE: Duration = Duration::from_secs(20);
 type Painted = Rc<RefCell<Vec<Instant>>>;
 
 pub fn start_if_asked(view: &Rc<EditorView>) {
-    if std::env::var_os(VARIABLE).is_none_or(|value| value != "1") {
+    let asked = std::env::var(VARIABLE).unwrap_or_default();
+    if !["1", "pieces"].contains(&asked.as_str()) {
         return;
     }
     let view = view.clone();
     glib::spawn_future_local(async move {
         // The window is there and the document has been read.
         glib::timeout_future(Duration::from_secs(4)).await;
-        measure(&view).await;
+        measure(&view, asked == "pieces").await;
         if let Some(window) = view.session_window() {
             window.destroy();
         }
     });
 }
 
-async fn measure(view: &Rc<EditorView>) {
+async fn measure(view: &Rc<EditorView>, of_pieces: bool) {
     let Some(clock) = view
         .session_window()
         .and_then(|window| window.frame_clock())
@@ -60,6 +62,9 @@ async fn measure(view: &Rc<EditorView>) {
     let sharp = until(&painted, start, || view.canvas.is_sharp()).await;
     println!("page seen after {seen:.0} ms, sharp after {sharp:.0} ms");
     glib::timeout_future(Duration::from_secs(1)).await;
+    if of_pieces {
+        return measure_pieces(view, &painted).await;
+    }
 
     let at = |x: f64, y: f64| {
         let to_window = view
@@ -189,6 +194,114 @@ async fn measure(view: &Rc<EditorView>) {
         );
         view.edit(|editor| editor.choose_tool(Tool::Select));
         view.run(Command::Undo);
+    }
+}
+
+/// The lines and the images of the first page, which are a part of its picture until they are taken.
+async fn measure_pieces(view: &Rc<EditorView>, painted: &Painted) {
+    let start = Instant::now();
+    let pieces = || {
+        view.session.read(|desk| {
+            let editor = desk.editor()?;
+            let mut objects = editor.objects();
+            objects.retain(|one| super::is_piece(editor, one));
+            Some(objects)
+        })
+    };
+    while pieces().is_none_or(|pieces| pieces.is_empty()) && start.elapsed() < PATIENCE {
+        glib::timeout_future(Duration::from_millis(1)).await;
+    }
+    let all = pieces().unwrap_or_default();
+    let begun = Instant::now();
+    pieces();
+    println!(
+        "{} lines and images, listed in {:.1} ms",
+        all.len(),
+        begun.elapsed().as_secs_f64() * 1e3
+    );
+    let height = f64::from(view.canvas.height());
+    let is_in_sight = |place: Rect| place.top > 60.0 && place.bottom < height - 60.0;
+    let in_sight: Vec<_> = all
+        .iter()
+        .filter(|one| is_in_sight(one.place) && one.place.left > 0.0)
+        .collect();
+    let has_caret = || view.canvas.has_caret();
+
+    let (mut taken, mut left, mut written) = (Vec::new(), Vec::new(), Vec::new());
+    let step = (in_sight.len() / 10).max(1);
+    let lines: Vec<_> = in_sight.iter().step_by(step).collect();
+    for line in &lines {
+        let start = Instant::now();
+        drag(view, line.place.center(), []);
+        let is_there = || has_caret() || start.elapsed() > Duration::from_secs(1);
+        let time = until(painted, start, is_there).await;
+        if !has_caret() {
+            view.run(Command::Escape);
+            continue;
+        }
+        taken.push(time);
+        for _ in 0..10 {
+            glib::timeout_future(Duration::from_millis(60)).await;
+            let start = Instant::now();
+            view.write(|editor| editor.type_text("a"));
+            next(painted).await;
+            written.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+        let start = Instant::now();
+        view.run(Command::Escape);
+        left.push(until(painted, start, || !view.canvas.has_something_in_hand()).await);
+    }
+    say("from the click to the caret", taken);
+    say("a letter", written);
+    say("from the end of the writing to the page with it", left);
+
+    let mut let_go = Vec::new();
+    painted.borrow_mut().clear();
+    for line in &lines {
+        view.edit(|editor| editor.go_to(PageKey(0)));
+        glib::timeout_future(Duration::from_millis(400)).await;
+        let from = line.place.center();
+        view.edit(|editor| editor.press(pointer(from)));
+        painted.borrow_mut().clear();
+        for step in 1..=60 {
+            let turn = f64::from(step) / 10.0;
+            let to = Point::new(from.x + turn.sin() * 80.0, from.y + turn * 9.0);
+            view.edit(|editor| editor.moved(pointer(to)));
+            next(painted).await;
+        }
+        tell("dragging one of them", painted);
+        let start = Instant::now();
+        let to = Point::new(from.x - 20.0, from.y + 54.0);
+        view.edit(|editor| editor.release(pointer(to)));
+        let_go.push(until(painted, start, || !view.canvas.has_something_in_hand()).await);
+        view.run(Command::Escape);
+    }
+    say("from the release to the page with it", let_go);
+
+    painted.borrow_mut().clear();
+    for step in 0..FRAMES {
+        let down = if step % 80 < 40 { 24.0 } else { -24.0 };
+        view.edit(|editor| editor.scroll_by(0.0, down));
+        next(painted).await;
+    }
+    tell("scrolling", painted);
+    painted.borrow_mut().clear();
+    for step in 0..60 {
+        let factor = if step % 20 < 10 { 1.05 } else { 1.0 / 1.05 };
+        view.edit(|editor| editor.zoom_by(factor, Point::new(300.0, 200.0)));
+        next(painted).await;
+    }
+    tell("zooming", painted);
+}
+
+fn say(what: &str, mut times: Vec<f64>) {
+    times.sort_by(f64::total_cmp);
+    if let Some(longest) = times.last() {
+        let middle = times[times.len() / 2];
+        println!(
+            "{what}: {} times, middle {middle:.0} ms, longest {longest:.0} ms",
+            times.len()
+        );
     }
 }
 

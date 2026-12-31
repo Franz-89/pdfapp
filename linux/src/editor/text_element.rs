@@ -9,6 +9,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::accessible::{Property, State};
 use gtk::{AccessibleTextGranularity as By, glib, graphene};
+use pdfapp_desk::editor::ObjectView;
 use pdfapp_page::{ObjectId, Part, Point, Rect, Typing};
 
 use super::typing::{bounds, in_bytes, in_characters};
@@ -21,13 +22,17 @@ glib::wrapper! {
 }
 
 impl TextElement {
-    pub fn new(session: Weak<Session>, id: ObjectId, name: &str) -> TextElement {
+    pub fn new(session: Weak<Session>, object: &ObjectView, has_lines: bool) -> TextElement {
         let element: TextElement = glib::Object::new();
         let _ = element.imp().session.set(session);
-        element.imp().id.set(id);
+        element.imp().id.set(object.id);
         element.set_can_target(false);
         element.set_focusable(true);
-        element.update_property(&[Property::Label(name), Property::MultiLine(true)]);
+        element.update_property(&[
+            Property::Label(&object.name),
+            // A line of the document stays one.
+            Property::MultiLine(has_lines),
+        ]);
         element.update_state(&[State::Selected(Some(true))]);
         element
     }
