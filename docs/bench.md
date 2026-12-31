@@ -223,6 +223,20 @@ Of the 6 times only the first draws new pictures: for the others they are still 
 In that run the app started in 77 to 87 ms on x64 and 89 to 103 ms on ARM64. Before the editor the same
 kind of machines took 80 to 95 ms and 56 to 104 ms, so it does not start later.
 
+Long things, 2026-12-31, with the same measure: the middle of 20 times, from the movement or the letter until
+it is drawn. One run each.
+
+| Measure | x64 | ARM64 |
+|---|---|---|
+| A movement in a line of 100 points | 0.7 ms | 0.7 ms |
+| 6,000 points | 4.4 ms | 4.0 ms |
+| 20,000 points | 7.8 ms | 5.4 ms |
+| 20,000 points, at 40% opacity | 8.2 ms | 5.8 ms |
+| A letter at the start of a text of 99,000 letters | 17.7 ms | 14.3 ms |
+| The slowest of those | 93.4 ms | 52.3 ms |
+
+That text is one paragraph: when a word goes to the next line, all the lines after it are new.
+
 A pasted image that has to be turned into a file first, as the oldest programs give it, takes longer.
 2026-12-31, on the same kind of machines, from the pixels until the image is on the page. One run each.
 
