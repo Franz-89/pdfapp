@@ -253,10 +253,14 @@ fn a_page_is_never_seen_half_changed() {
         steps += 1;
     }
     assert!(steps > 3, "many tiles");
-    // What is not different is not waited for.
-    let drawn = bench.service.says().changed_areas.len();
+    // What is not different is not waited for, but at rest it is all of the page as it is now.
+    let (drawn, frame) = (
+        bench.service.says().changed_areas.len(),
+        bench.editor().frame(),
+    );
     bench.settle();
     assert!(bench.service.says().changed_areas.len() > drawn);
+    assert_eq!(bench.editor().frame().changes_from(&frame), Damage::Nothing);
     assert_eq!(corners.map(|(x, y)| bench.seen(x, y)), [PLAIN; 4]);
 }
 

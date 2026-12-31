@@ -395,7 +395,7 @@ impl Tiles {
             self.failures.entry(page).or_default().is_late = true;
         }
         let ready = Ready {
-            picture: bitmap.map(Picture::new),
+            picture: bitmap.map(|bitmap| self.picture_of(&key, bitmap)),
             used: Cell::new(self.tick()),
         };
         self.bytes += ready.cost();
@@ -405,6 +405,21 @@ impl Tiles {
         }
         self.make_room();
         true
+    }
+
+    /// Most of a page is the same whatever is changed of it. A tile that comes out as it was with other
+    /// changes is the same picture, and an app has nothing to paint again.
+    fn picture_of(&self, key: &Key, bitmap: Bitmap) -> Arc<Picture> {
+        let others = self
+            .ready
+            .iter()
+            .filter(|((page, layer, _), _)| (*page, *layer) == (key.sheet.page, key.layer));
+        let mut others = others.filter_map(|(_, sheets)| sheets.get(&key.sheet)?.get(&key.cell));
+        let same = others.find_map(|ready| {
+            let picture = ready.picture.as_ref()?;
+            (picture.bitmap == bitmap).then(|| picture.clone())
+        });
+        same.unwrap_or_else(|| Picture::new(bitmap))
     }
 
     fn tick(&self) -> u64 {
@@ -879,7 +894,15 @@ mod tests {
         tiles.want(vec![missing]);
         assert_eq!(draw_all(&mut tiles), [missing]);
         assert!(tiles.can_show(sheet, now, &alike, whole, before));
-        assert_eq!(seen(&tiles, now).len(), 4);
+        let shown = seen(&tiles, now);
+        assert_eq!(shown.len(), 4);
+
+        // The others come too, and those that are as they were are not painted again.
+        let mut rest = all_of(sheet);
+        rest.iter_mut().for_each(|key| key.set = now);
+        tiles.want(rest);
+        assert_eq!(draw_all(&mut tiles).len(), 3);
+        assert_eq!(seen(&tiles, now), shown);
     }
 
     #[test]
