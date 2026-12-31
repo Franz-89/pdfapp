@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdfapp_core::{ErrorCode, PageSize, PdfError};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, Object, PageKey, Size, covered, draw, off_page,
+    Content, EditList, Fonts, ImageRef, Matrix, Object, PageKey, Size, covered, draw, off_page,
 };
 use qpdf::{
     QPdf, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel,
@@ -28,7 +28,7 @@ pub use place::boxes_above;
 use crate::changes;
 use crate::document::{self, array, dict};
 use canvas::{Canvas, matrix};
-pub(crate) use canvas::{Resources, Shared, own};
+pub(crate) use canvas::{Resources, Shared, decimal, own};
 
 /// What came of writing the edits.
 pub struct Written {
@@ -49,7 +49,6 @@ pub struct Written {
 /// Refuses a list with a text that the fonts cannot write whole. What was written goes only in the
 /// values for the message: see [`ErrorCode::MissingCharacters`].
 pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> {
-    const SHOWN: usize = 20;
     for (index, object) in list.objects.iter().enumerate() {
         let Content::Text(text) = &object.content else {
             continue;
@@ -59,24 +58,30 @@ pub fn check_characters(list: &EditList, fonts: &Fonts) -> Result<(), PdfError> 
         if missing.is_empty() {
             continue;
         }
-        let shown = missing.iter().take(SHOWN).map(|&c| {
-            if c.is_control() || is_combining_mark(c) {
-                format!("U+{:04X}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        });
-        let mut shown = shown.collect::<Vec<_>>().join(" ");
-        if missing.len() > SHOWN {
-            shown.push_str(" …");
-        }
-        let (count, number) = (missing.len(), index + 1);
-        let detail = format!("object {number} has {count} characters that are not in its font");
-        return Err(PdfError::new(ErrorCode::MissingCharacters, detail)
-            .arg(shown)
-            .arg(number));
+        return Err(missing_characters(&missing, index + 1));
     }
     Ok(())
+}
+
+/// `number` is that of the object, or of the change, in its list.
+pub(crate) fn missing_characters(missing: &[char], number: usize) -> PdfError {
+    const SHOWN: usize = 20;
+    let shown = missing.iter().take(SHOWN).map(|&c| {
+        if c.is_control() || is_combining_mark(c) {
+            format!("U+{:04X}", u32::from(c))
+        } else {
+            c.to_string()
+        }
+    });
+    let mut shown = shown.collect::<Vec<_>>().join(" ");
+    if missing.len() > SHOWN {
+        shown.push_str(" …");
+    }
+    let count = missing.len();
+    let detail = format!("the text {number} has {count} characters that are not in its font");
+    PdfError::new(ErrorCode::MissingCharacters, detail)
+        .arg(shown)
+        .arg(number)
 }
 
 pub(crate) fn not_editable(page: u32, why: &str) -> PdfError {
@@ -135,7 +140,8 @@ pub fn write(
         let (content, resources, mut shown) = canvas.finish();
         if !content.is_empty() {
             page.set("/Resources", resources.dictionary());
-            add_content(pdf, page, &before, &content).map_err(|why| not_editable(key.0, &why))?;
+            add_content(pdf, page, &before, place::to_page(page), &content)
+                .map_err(|why| not_editable(key.0, &why))?;
             let to_page = place::to_page(page);
             for one in &mut shown {
                 one.place = one.place.and_then(|around| {
@@ -163,11 +169,13 @@ pub fn write(
     Ok(written)
 }
 
-/// Puts a content after the one of a page. `before` is a stream that saves the state.
+/// Puts a content after the one of a page. `before` is a stream that saves the state. `units` are those
+/// of what is added, to the page as it is written.
 pub(crate) fn add_content(
     pdf: &QPdf,
     page: &QPdfDictionary,
     before: &QPdfStream,
+    units: Matrix,
     added: &str,
 ) -> Result<(), String> {
     let original: Vec<QPdfObject> = match page.get("/Contents") {
@@ -221,7 +229,7 @@ pub(crate) fn add_content(
     let mut after = b"\n".to_vec();
     after.extend_from_slice(&ending.closing);
     after.extend_from_slice(b"\nQ\nq ");
-    after.extend_from_slice(matrix(place::to_page(page)).as_bytes());
+    after.extend_from_slice(matrix(units).as_bytes());
     after.extend_from_slice(b" cm\n");
     after.extend_from_slice(added.as_bytes());
     after.extend_from_slice(b"Q\n");

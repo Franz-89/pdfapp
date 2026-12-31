@@ -6,7 +6,9 @@ use std::rc::Rc;
 use pdfapp_page::Matrix;
 use qpdf::{QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfStream};
 
+use super::budget::Budget;
 use super::layers::Layers;
+use super::walk::text_string;
 use crate::assemble::object::{Id, id, is_name, name, string};
 use crate::document::{array, dict, number};
 
@@ -52,6 +54,7 @@ pub struct Look {
     pub font: Option<(QPdfDictionary, f64)>,
     pub fill_alpha: Option<f64>,
     pub stroke_alpha: Option<f64>,
+    pub line_width: Option<f64>,
     /// Mixes its color with what is below in a way of its own.
     pub is_blended: Option<bool>,
     /// A drawing says how much each point is seen.
@@ -60,8 +63,8 @@ pub struct Look {
 
 /// An entry of `/Properties`, for marked content.
 pub struct Properties {
-    /// The bytes of `/ActualText`.
-    pub actual_text: Option<Vec<u8>>,
+    /// `/ActualText`, the same for all the marks that have it.
+    pub actual_text: Option<Rc<str>>,
     pub is_hidden: bool,
 }
 
@@ -94,12 +97,17 @@ impl Resources {
         part.get(&format!("/{name}"))
     }
 
-    pub fn drawing(&mut self, name: &[u8], layers: &Layers) -> Option<Rc<Drawing>> {
+    pub fn drawing(
+        &mut self,
+        name: &[u8],
+        layers: &Layers,
+        budget: &Budget,
+    ) -> Option<Rc<Drawing>> {
         if let Some(known) = self.drawings.get(name) {
             return known.clone();
         }
         let found = self.find("/XObject", name);
-        let found = found.and_then(|object| Drawing::of(object, layers).map(Rc::new));
+        let found = found.and_then(|object| Drawing::of(object, layers, budget).map(Rc::new));
         self.drawings.insert(name.to_vec(), found.clone());
         found
     }
@@ -114,15 +122,23 @@ impl Resources {
         found
     }
 
-    pub fn properties(&mut self, name: &[u8], layers: &Layers) -> Option<Rc<Properties>> {
+    pub fn properties(
+        &mut self,
+        name: &[u8],
+        layers: &Layers,
+        budget: &Budget,
+    ) -> Option<Rc<Properties>> {
         if let Some(known) = self.properties.get(name) {
             return known.clone();
         }
         let found = self.find("/Properties", name).map(|entry| {
-            let is_hidden = layers.hide(&entry);
+            let is_hidden = layers.hide(&entry, budget);
             let text = dict(entry).and_then(|entries| entries.get("/ActualText"));
             Rc::new(Properties {
-                actual_text: text.and_then(|text| string(&text)),
+                actual_text: text
+                    .and_then(|text| string(&text))
+                    .filter(|text| budget.keep(text.len()))
+                    .map(|text| text_string(&text).into()),
                 is_hidden,
             })
         });
@@ -179,13 +195,15 @@ fn space_of(object: QPdfObject) -> Space {
 }
 
 impl Drawing {
-    fn of(object: QPdfObject, layers: &Layers) -> Option<Drawing> {
+    fn of(object: QPdfObject, layers: &Layers, budget: &Budget) -> Option<Drawing> {
         if object.get_type() != QPdfObjectType::Stream {
             return None;
         }
         let object_id = id(&object);
         let entries = QPdfStream::from(object.clone()).get_dictionary();
-        let is_hidden = entries.get("/OC").is_some_and(|layer| layers.hide(&layer));
+        let is_hidden = entries
+            .get("/OC")
+            .is_some_and(|layer| layers.hide(&layer, budget));
         if is_name(&entries, "/Subtype", "/Image") {
             let side = |key| entries.get(key).and_then(number).unwrap_or(0.0) as u32;
             let is_true =
@@ -223,6 +241,7 @@ impl Look {
             font: font(),
             fill_alpha: alpha("/ca"),
             stroke_alpha: alpha("/CA"),
+            line_width: alpha("/LW"),
             is_blended: state.get("/BM").map(|mode| {
                 let first = array(mode.clone()).and_then(|modes| modes.get(0));
                 let mode = name(&first.unwrap_or(mode));
