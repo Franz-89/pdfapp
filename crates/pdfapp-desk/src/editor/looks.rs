@@ -89,6 +89,39 @@ struct Known {
     made_at: Point,
     layout: Option<Arc<TextLayout>>,
     is_covered: Option<bool>,
+    /// The same with its thin lines as wide as a pixel, for the last sizes of a pixel.
+    wide: Vec<(f64, Arc<Look>)>,
+}
+
+/// The pages in the window have a size of the pixel, and their small pictures have others.
+const MOST_WIDE: usize = 4;
+
+/// The same with no line thinner than this, or `None` when there is none.
+///
+/// Every program paints a [`Draw::Stroke`] of a saved file at least one pixel wide, and here it would be
+/// paler. An outline that is a [`Draw::Fill`] becomes paler in a saved file too, and stays as it is.
+pub(super) fn widened(draws: &[Draw], least: f64) -> Option<Vec<Draw>> {
+    let is_thin = |draw: &Draw| match draw {
+        Draw::Stroke { width, .. } => *width < least,
+        Draw::Group { draws, .. } => widened(draws, least).is_some(),
+        _ => false,
+    };
+    if !draws.iter().any(is_thin) {
+        return None;
+    }
+    let mut draws = draws.to_vec();
+    for draw in &mut draws {
+        match draw {
+            Draw::Stroke { width, .. } => *width = width.max(least),
+            Draw::Group { draws, .. } => {
+                if let Some(wide) = widened(draws, least) {
+                    *draws = wide;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(draws)
 }
 
 #[derive(Default)]
@@ -109,6 +142,28 @@ fn has_same_lines(one: &Object, other: &Object) -> bool {
 }
 
 impl Looks {
+    /// As it is seen where a pixel is this large, in points of the page.
+    pub fn seen(&self, object: &Arc<Object>, pixel: f64, fonts: &Fonts) -> Placed {
+        let placed = self.of(object, fonts);
+        let mut known = self.0.borrow_mut();
+        let Some(known) = known.get_mut(&object.id) else {
+            return placed;
+        };
+        if let Some((_, look)) = known.wide.iter().find(|(size, _)| *size == pixel) {
+            let look = look.clone();
+            return Placed { look, ..placed };
+        }
+        let Some(draws) = widened(&placed.look.draws, pixel) else {
+            return placed;
+        };
+        let look = Look::new(draws, fonts);
+        if known.wide.len() == MOST_WIDE {
+            known.wide.remove(0);
+        }
+        known.wide.push((pixel, look.clone()));
+        Placed { look, ..placed }
+    }
+
     pub fn of(&self, object: &Arc<Object>, fonts: &Fonts) -> Placed {
         let mut known = self.0.borrow_mut();
         let old = known.get_mut(&object.id);
@@ -150,6 +205,7 @@ impl Looks {
                 made_at: object.placement.center,
                 layout,
                 is_covered: None,
+                wide: Vec::new(),
             },
         );
         Placed {

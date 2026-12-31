@@ -1,7 +1,7 @@
 //! What was added to a document and is in no file is never lost without the question.
 
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PdfError, ToolId};
-use pdfapp_desk::{Changes, DeskEvent, LeaveAnswer, Stage};
+use pdfapp_desk::{Changes, DeskEvent, FileState, LeaveAnswer, Stage};
 use pdfapp_page::PageKey;
 
 use crate::bench::*;
@@ -278,6 +278,64 @@ fn with_nothing_that_can_be_saved_there_is_nothing_to_save() {
     bench.finish(false);
     bench.desk.close();
     assert!(!bench.desk.leave_question().unwrap().can_save);
+}
+
+/// The file was deleted, or has a password now: there is nothing to make a copy of.
+#[test]
+fn a_document_that_is_gone_cannot_be_saved() {
+    for is_locked in [false, true] {
+        for is_answered_before in [false, true] {
+            let (mut bench, path) = real(2);
+            bench.rectangle((100.0, 100.0), (200.0, 150.0));
+            let gone = |bench: &mut Bench| {
+                let mut says = bench.service.says();
+                if is_locked {
+                    says.passwords.insert("a.pdf".into(), "x".into());
+                } else {
+                    says.broken.insert("a.pdf".into());
+                }
+                drop(says);
+                write_again(bench, &path, 2);
+                bench.desk.look_again();
+            };
+            if is_answered_before {
+                bench.desk.close();
+                gone(&mut bench);
+                // It is being read again, and nobody knows how it is yet.
+                let file = bench.desk.shown()[0];
+                assert!(bench.desk.can_run());
+                while bench.desk.can_run() {
+                    bench.background.run_next();
+                    bench.desk.pump();
+                }
+                let is_known = bench.desk.file(file).unwrap().state != FileState::Ready;
+                assert!(!is_known && bench.desk.leave_question().unwrap().can_save);
+                bench.desk.answer_leaving(LeaveAnswer::Save);
+                bench.settle();
+            } else {
+                gone(&mut bench);
+                bench.settle();
+                // For one with a password the button asks for it.
+                assert_eq!(bench.desk.can_run(), is_locked);
+                bench.desk.close();
+            }
+            let question = bench.desk.leave_question().expect("it asks");
+            assert!(!question.can_save, "{is_locked}, {is_answered_before}");
+            let reason = if is_locked {
+                text("error.password-required", &[])
+            } else {
+                error(ErrorCode::DamagedPdf)
+            };
+            assert!(question.detail.starts_with(&reason), "{}", question.detail);
+            assert_eq!(bench.service.says().jobs, 0);
+            bench.desk.answer_leaving(LeaveAnswer::Stay);
+            assert!(bench.desk.has_unsaved_edits());
+            bench.desk.close();
+            bench.desk.answer_leaving(LeaveAnswer::Discard);
+            bench.settle();
+            assert!(is_closed(&bench));
+        }
+    }
 }
 
 #[test]

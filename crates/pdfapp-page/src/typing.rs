@@ -11,12 +11,12 @@ use std::ops::Range;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
-use crate::draw::{Draw, draw_text};
+use crate::draw::{Draw, draw_line, draw_text};
 use crate::edits::MAX_TEXT;
 use crate::fonts::Fonts;
 use crate::geometry::{Point, Rect};
 use crate::object::{Placement, TextBox};
-use crate::text::{Caret, StandIn, TextLayout, TextPosition};
+use crate::text::{Caret, Line, StandIn, TextLayout, TextPosition};
 
 mod undo;
 
@@ -279,6 +279,17 @@ impl Typing {
     /// The text as [`crate::draw()`] would draw its object, without laying it out again.
     pub fn draw(&self, placement: &Placement, opacity: f32, fonts: &Fonts) -> Vec<Draw> {
         draw_text(&self.text, self.layout(fonts), placement, opacity, fonts)
+    }
+
+    /// One of the [`TextLayout::lines`] alone, so that a program makes again only those that change.
+    pub fn draw_line(
+        &self,
+        line: &Line,
+        placement: &Placement,
+        opacity: f32,
+        fonts: &Fonts,
+    ) -> Vec<Draw> {
+        draw_line(&self.text, line, placement, opacity, fonts)
     }
 
     // --- Changes ---------------------------------------------------------------------------------
