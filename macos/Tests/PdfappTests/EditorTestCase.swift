@@ -18,6 +18,9 @@ class EditorTestCase: DeskTestCase {
     }
 
     override func tearDown() async throws {
+        // Also those that a test that has failed left open.
+        controller?.signing?.close()
+        if let window = controller?.window, let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
         controller?.window?.orderOut(nil)
         controller = nil
         // A key must not stay as the event going on: other tests, and AppKit, would believe that one is pressed.
@@ -29,8 +32,9 @@ class EditorTestCase: DeskTestCase {
         try await super.tearDown()
     }
 
-    func open(_ document: URL, size: NSSize = NSSize(width: 1200, height: 760)) throws {
-        controller = makeWindow()
+    func open(_ document: URL, size: NSSize = NSSize(width: 1200, height: 760), in window: MainWindowController? = nil) throws {
+        if let window { follow(window.workspace) }
+        controller = window ?? makeWindow()
         controller.window?.setContentSize(size)
         controller.window?.makeKeyAndOrderFront(nil)
         workspace.choose("edit")
@@ -242,8 +246,8 @@ class EditorTestCase: DeskTestCase {
     }
 
     /// What is in the layers of a page, each in its place, before the colours of any screen.
-    func painted(_ page: UInt32) throws -> Painted {
-        let found = try XCTUnwrap(canvas.pages.squares(of: page))
+    func painted(_ page: UInt32, in layers: PageLayers? = nil) throws -> Painted {
+        let found = try XCTUnwrap((layers ?? canvas.pages).squares(of: page))
         let whole = Painted(width: Int(found.size.width), height: Int(found.size.height))
         // Nothing where there is no layer.
         whole.context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 1, alpha: 1))

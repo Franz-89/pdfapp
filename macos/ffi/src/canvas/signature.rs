@@ -48,8 +48,16 @@ impl Signing {
         self.inside().is_empty()
     }
 
-    pub fn look(&self) -> EditorLook {
-        (&*self.inside().look()).into()
+    /// The numbers of what to paint, one after the other. At a movement only the last ones are new.
+    pub fn looks(&self) -> Vec<u64> {
+        self.inside().looks().iter().map(|look| look.id).collect()
+    }
+
+    /// The shapes of one of `looks`, which never change.
+    pub fn look(&self, id: u64) -> Option<EditorLook> {
+        let looks = self.inside().looks();
+        let look = looks.iter().find(|look| look.id == id)?;
+        Some((&**look).into())
     }
 }
 

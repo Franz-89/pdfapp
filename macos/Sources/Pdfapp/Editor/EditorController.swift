@@ -137,9 +137,23 @@ final class EditorController: NSViewController {
 
     private func followFrame() {
         bar.refresh()
-        thumbnails.refresh(current: Int(canvas.frameShown?.currentPage ?? 0))
+        let isWriting = canvas.writtenNow != nil
+        thumbnails.refresh(current: Int(canvas.frameShown?.currentPage ?? 0), added: !isWriting)
+        later?.cancel()
+        later = nil
+        if isWriting {
+            let refresh = DispatchWorkItem { [weak self] in
+                guard let self, self.workspace.isEditing else { return }
+                self.thumbnails.refresh(current: Int(self.canvas.frameShown?.currentPage ?? 0))
+            }
+            later = refresh
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: refresh)
+        }
         canvas.sayFocus()
     }
+
+    /// The small pictures, when the person stops writing.
+    private var later: DispatchWorkItem?
 
     /// A passing message.
     func tell(_ message: String) {

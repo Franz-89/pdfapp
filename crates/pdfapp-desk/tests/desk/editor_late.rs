@@ -1,17 +1,18 @@
 //! The editor when things come late, or not at all, or when the document becomes another one: the
 //! person goes on with what they are doing.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use pdfapp_core::ToolId;
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, PageBoxes, PageLayers, PageText, PdfError};
 use pdfapp_desk::editor::*;
-use pdfapp_desk::{LeaveAnswer, Stage};
+use pdfapp_desk::{LeaveAnswer, PreviewRequest, Stage};
 use pdfapp_page::{Color, Content, Family, MAX_OBJECTS, Motion, ObjectId, PageKey, Point, Rect};
 
 use crate::bench::*;
 use crate::editor::*;
+use crate::editor_random::Random;
 
 const ALL_LAYERS: PageLayers = PageLayers {
     multiply: true,
@@ -1644,5 +1645,449 @@ fn a_signature_kept_that_is_read_late_does_not_come_back() {
         bench.choose(ToolId::Edit);
         assert_eq!(bench.editor().has_signature(), !is_forgotten);
         assert!(!bench.folder.path().join("signature").exists());
+    }
+}
+
+/// The small pictures of the first pages, as an app asks for them.
+fn small(bench: &mut Bench, pages: u32) -> Vec<PreviewRequest> {
+    let file = bench.id("a.pdf");
+    let request = |page| PreviewRequest {
+        file,
+        page,
+        pixels: 256,
+    };
+    let wanted: Vec<_> = (0..pages).map(request).collect();
+    bench.desk.want_previews(&wanted);
+    bench.settle();
+    wanted
+}
+
+#[test]
+fn the_small_pictures_are_of_the_document_that_is_edited() {
+    let (mut bench, path) = real(4);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let pages = small(&mut bench, 2);
+    let old: Vec<_> = pages
+        .iter()
+        .map(|&page| bench.desk.preview(page).unwrap())
+        .collect();
+    let is_old = |bench: &Bench, page: usize| {
+        let now = bench.desk.preview(pages[page]).unwrap();
+        Arc::ptr_eq(&now, &old[page])
+    };
+    bench.desk.take_failed_previews();
+
+    write_again(&mut bench, &path, 3);
+    bench.desk.look_again();
+    bench.settle();
+    assert!(bench.editor().is_outdated());
+    let drawn = bench.service.says().drawn.len();
+    let more = small(&mut bench, 4);
+    assert!(is_old(&bench, 0) && is_old(&bench, 1));
+    // Those that were not ready can no longer be drawn, and nobody waits for them.
+    assert_eq!(bench.service.says().drawn.len(), drawn);
+    assert!(bench.desk.preview(more[2]).is_none());
+    assert_eq!(bench.desk.take_failed_previews(), more[2..]);
+    assert!(bench.desk.has_preview_failed(more[3]));
+
+    // Another one still, which does not open: the pages are always the same.
+    write_again(&mut bench, &path, 2);
+    bench.service.says().broken.insert("a.pdf".into());
+    bench.desk.look_again();
+    bench.settle();
+    small(&mut bench, 4);
+    assert!(is_old(&bench, 0) && is_old(&bench, 1));
+
+    // Another tool works on what is on the disk.
+    bench.service.says().broken.clear();
+    write_again(&mut bench, &path, 3);
+    bench.desk.go_back();
+    bench.desk.look_again();
+    bench.settle();
+    small(&mut bench, 3);
+    assert!(!is_old(&bench, 0) && !is_old(&bench, 1));
+    bench.choose(ToolId::Edit);
+    small(&mut bench, 4);
+    assert!(is_old(&bench, 0) && is_old(&bench, 1));
+
+    bench.desk.accept_new_document();
+    bench.settle();
+    let new = small(&mut bench, 3);
+    assert!(!is_old(&bench, 0) && !is_old(&bench, 1));
+    assert!(bench.desk.preview(new[2]).is_some());
+}
+
+#[test]
+fn a_small_picture_of_a_file_replaced_a_moment_ago_is_not_shown() {
+    let (mut bench, path) = real(4);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    let old = small(&mut bench, 1)[0];
+    write_again(&mut bench, &path, 4);
+    // Nobody has looked at the disk yet.
+    let pages = small(&mut bench, 3);
+    assert!(bench.editor().is_outdated());
+    assert!(bench.desk.preview(old).is_some());
+    assert!(bench.desk.preview(pages[1]).is_none());
+    assert!(bench.desk.has_preview_failed(pages[1]));
+
+    // With nothing to lose the new one is taken at once.
+    let (mut bench, path) = real(4);
+    small(&mut bench, 1);
+    write_again(&mut bench, &path, 4);
+    let pages = small(&mut bench, 3);
+    assert!(!bench.editor().is_outdated());
+    assert!(pages.iter().all(|&page| bench.desk.preview(page).is_some()));
+    assert!(
+        !pages
+            .iter()
+            .any(|&page| bench.desk.has_preview_failed(page))
+    );
+}
+
+/// So many seconds, with all that they bring.
+fn wait(bench: &mut Bench, seconds: u64) {
+    for _ in 0..seconds * 5 {
+        bench.background.advance(Duration::from_millis(200));
+        bench.settle();
+    }
+}
+
+fn are_all_there(bench: &Bench, pages: &[PreviewRequest]) -> bool {
+    pages
+        .iter()
+        .all(|&page| bench.desk.preview(page).is_some() && !bench.desk.has_preview_failed(page))
+}
+
+#[test]
+fn a_file_that_comes_back_the_same_leaves_no_blank_picture() {
+    let (mut bench, path) = real(6);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    small(&mut bench, 2);
+    let aside = path.with_file_name("aside.pdf");
+    let (from, to) = (path.clone(), aside.clone());
+    // Away while the small pictures are drawn, and back before anybody looks at the disk.
+    bench.service.says().meanwhile = Some(Box::new(move || std::fs::rename(from, to).unwrap()));
+    let file = bench.id("a.pdf");
+    let request = |page| PreviewRequest {
+        file,
+        page,
+        pixels: 256,
+    };
+    let pages: Vec<_> = (0..6).map(request).collect();
+    bench.desk.want_previews(&pages);
+    while bench.service.says().meanwhile.is_some() {
+        assert!(bench.background.run_next());
+    }
+    bench.background.run_all();
+    std::fs::rename(&aside, &path).unwrap();
+    wait(&mut bench, 1);
+    assert!(!bench.editor().is_outdated());
+    assert!(are_all_there(&bench, &pages));
+
+    // Away for longer, and seen by the window: nobody has to accept what is the same.
+    std::fs::rename(&path, &aside).unwrap();
+    bench.service.says().away = Some(ErrorCode::FileNotFound);
+    bench.desk.look_again();
+    wait(&mut bench, 3);
+    assert!(!bench.desk.can_run());
+    std::fs::rename(&aside, &path).unwrap();
+    // The program that has brought it back has not finished with it.
+    bench.service.says().away = Some(ErrorCode::FileInUse);
+    wait(&mut bench, 8);
+    assert!(!bench.desk.can_run());
+    bench.service.says().away = None;
+    wait(&mut bench, 20);
+    assert!(!bench.editor().is_outdated());
+    assert_eq!(bench.failure(), None);
+    bench.desk.want_previews(&pages);
+    bench.settle();
+    assert!(are_all_there(&bench, &pages));
+    assert!(bench.desk.can_run());
+}
+
+#[test]
+fn a_disk_that_misses_some_answers_leaves_no_blank_page() {
+    use ErrorCode::{FileChanged, FileInUse, FileNotFound, FileNotReadable};
+    for code in [FileChanged, FileInUse, FileNotFound, FileNotReadable] {
+        let (mut bench, _path) = real(60);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        let is_drawn = |bench: &Bench| {
+            let frame = bench.editor().frame();
+            frame
+                .pages
+                .iter()
+                .all(|page| page.sheet == SheetState::Drawn)
+        };
+        bench.rest();
+        assert!(is_drawn(&bench));
+        bench.service.says().away = Some(code);
+        bench.edit(|editor| editor.go_to(PageKey(4)));
+        let pages = small(&mut bench, 6);
+        wait(&mut bench, 4);
+        let frame = bench.editor().frame();
+        let failed = |page: &PageFrame| page.sheet == SheetState::Failed;
+        assert!(
+            !frame.pages.iter().any(failed),
+            "{code}: no page is to blame"
+        );
+        assert!(!is_drawn(&bench));
+        bench.service.says().away = None;
+        wait(&mut bench, 5);
+        assert!(is_drawn(&bench), "{code}");
+        assert!(are_all_there(&bench, &pages), "{code}");
+        assert!(!bench.editor().is_outdated() && bench.desk.can_run());
+
+        // For ever: it is not asked for ever, also beside a page that is really broken.
+        bench.service.says().away = Some(code);
+        bench.service.says().dead_pages.insert(41);
+        bench.edit(|editor| editor.go_to(PageKey(40)));
+        let file = bench.id("a.pdf");
+        let far = [40, 41, 42].map(|page| PreviewRequest {
+            file,
+            page,
+            pixels: 256,
+        });
+        bench.desk.want_previews(&far);
+        let tries = |bench: &Bench| bench.service.says().tries;
+        wait(&mut bench, 120);
+        let given_up = tries(&bench);
+        wait(&mut bench, 600);
+        assert_eq!(tries(&bench), given_up, "{code}");
+        assert!(given_up < 100, "{code}: {given_up}");
+        // Coming back to the window starts over, also if the file comes a little later.
+        bench.desk.look_again();
+        wait(&mut bench, 2);
+        assert!(tries(&bench) > given_up, "{code}");
+        bench.service.says().away = None;
+        bench.service.says().dead_pages.clear();
+        wait(&mut bench, 10);
+        assert!(is_drawn(&bench) && are_all_there(&bench, &far), "{code}");
+    }
+}
+
+fn sheets(bench: &Bench) -> Vec<SheetState> {
+    let frame = bench.editor().frame();
+    frame.pages.iter().map(|page| page.sheet).collect()
+}
+
+/// Nothing is awaited: all is drawn, or the pages or the message say why not.
+fn is_told(bench: &Bench) -> bool {
+    bench.editor().is_outdated() || !sheets(bench).contains(&SheetState::Waiting)
+}
+
+fn are_drawn(bench: &Bench) -> bool {
+    sheets(bench)
+        .iter()
+        .all(|&sheet| sheet == SheetState::Drawn)
+}
+
+/// The editor goes on beside the results of a save, and there the files are not looked at.
+#[test]
+fn a_file_that_is_away_beside_the_results_comes_back_too() {
+    let saved = |pages| {
+        let (mut bench, path) = real(pages);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        bench.start();
+        bench.settle();
+        bench.tell(JobEvent::File(outcome(&path, &["a-edited.pdf"])));
+        bench.finish(false);
+        assert_eq!(bench.desk.stage(), Stage::Results);
+        (bench, path)
+    };
+    // For a moment.
+    let (mut bench, _path) = saved(60);
+    bench.service.says().away = Some(ErrorCode::FileNotFound);
+    bench.edit(|editor| editor.go_to(PageKey(40)));
+    wait(&mut bench, 3);
+    bench.service.says().away = None;
+    wait(&mut bench, 5);
+    assert!(are_drawn(&bench) && !bench.editor().is_outdated());
+
+    // For ever: the pages say so, and can be tried again.
+    bench.service.says().away = Some(ErrorCode::FileNotFound);
+    bench.edit(|editor| editor.go_to(PageKey(20)));
+    wait(&mut bench, 75);
+    assert!(sheets(&bench).contains(&SheetState::Failed) && is_told(&bench));
+    bench.service.says().away = None;
+    bench.desk.look_again();
+    wait(&mut bench, 1);
+    assert!(are_drawn(&bench));
+
+    // Another one is there.
+    let (mut bench, path) = saved(60);
+    bench.service.says().away = Some(ErrorCode::FileInUse);
+    bench.edit(|editor| editor.go_to(PageKey(40)));
+    wait(&mut bench, 1);
+    write_again(&mut bench, &path, 3);
+    bench.service.says().away = None;
+    wait(&mut bench, 5);
+    assert!(bench.editor().is_outdated());
+    assert_eq!(bench.editor().page_count(), 60);
+    bench.desk.accept_new_document();
+    wait(&mut bench, 1);
+    assert_eq!(bench.editor().page_count(), 3);
+    assert!(are_drawn(&bench) && bench.desk.can_run());
+}
+
+/// The size and the time of a file are not all of it, where the system gives it no number.
+#[test]
+fn a_file_with_other_pages_is_not_the_same_whatever_its_stamp() {
+    for is_beside_the_results in [false, true] {
+        let (mut bench, path) = real(60);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        if is_beside_the_results {
+            bench.start();
+            bench.settle();
+            bench.tell(JobEvent::File(outcome(&path, &["a-edited.pdf"])));
+            bench.finish(false);
+        }
+        bench.service.says().away = Some(ErrorCode::FileInUse);
+        bench.edit(|editor| editor.go_to(PageKey(40)));
+        wait(&mut bench, 1);
+        let documents = |bench: &Bench, pages| {
+            let mut says = bench.service.says();
+            says.documents.insert("a.pdf".into(), document(pages));
+        };
+        documents(&bench, 3);
+        bench.service.says().away = None;
+        wait(&mut bench, 5);
+        assert!(bench.editor().is_outdated(), "{is_beside_the_results}");
+        bench.desk.accept_new_document();
+        wait(&mut bench, 1);
+        assert_eq!(bench.editor().page_count(), 3, "{is_beside_the_results}");
+        assert!(bench.desk.can_run());
+    }
+}
+
+#[test]
+fn one_page_that_cannot_be_read_is_tried_again_with_the_window() {
+    let (mut bench, _path) = real(60);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.service.says().away_page = Some(40);
+    bench.edit(|editor| editor.go_to(PageKey(40)));
+    wait(&mut bench, 80);
+    assert!(sheets(&bench).contains(&SheetState::Failed));
+    let tries = bench.service.says().tries;
+    wait(&mut bench, 600);
+    assert_eq!(bench.service.says().tries, tries);
+    assert!(tries < 50, "{tries}");
+    bench.service.says().away_page = None;
+    bench.desk.look_again();
+    wait(&mut bench, 1);
+    assert!(are_drawn(&bench));
+}
+
+#[test]
+fn a_file_that_comes_back_broken_does_not_keep_the_pages_white() {
+    let (mut bench, path) = real(60);
+    bench.rectangle((100.0, 100.0), (200.0, 150.0));
+    bench.service.says().away = Some(ErrorCode::FileInUse);
+    bench.edit(|editor| editor.go_to(PageKey(40)));
+    wait(&mut bench, 1);
+    write_again(&mut bench, &path, 60);
+    bench.service.says().broken.insert("a.pdf".into());
+    bench.service.says().away = None;
+    wait(&mut bench, 4);
+    assert!(is_told(&bench) && !bench.desk.can_run());
+}
+
+/// A disk that is no longer there may take minutes to say so.
+#[test]
+fn a_disk_that_never_answers_does_not_keep_the_pages_white() {
+    for (seconds, is_over) in [(60, false), (75, true)] {
+        let (mut bench, _path) = real(60);
+        bench.service.says().away_page = Some(40);
+        bench.edit(|editor| editor.go_to(PageKey(40)));
+        while bench.service.says().tries == 0 {
+            assert!(bench.background.run_next());
+            bench.desk.pump();
+        }
+        // From here on nothing that was asked is answered. Only the time goes by.
+        for _ in 0..seconds {
+            bench.background.advance(Duration::from_secs(1));
+            bench.desk.pump();
+        }
+        // What was asked until now, and nothing that comes from the answers.
+        let tries = bench.service.says().tries;
+        bench.background.run_all();
+        let is_asked_once_more = bench.service.says().tries > tries;
+        assert_eq!(is_asked_once_more, is_over, "after {seconds} seconds");
+        wait(&mut bench, 80);
+        assert!(is_told(&bench) && !are_drawn(&bench));
+    }
+}
+
+/// Whatever the person does and wherever they are, the editor never waits for ever for a file.
+#[test]
+fn no_page_stays_white_wherever_the_person_is() {
+    use ErrorCode::{FileChanged, FileInUse, FileNotFound, FileNotReadable};
+    let sessions = std::env::var("PDFAPP_STRESS").ok();
+    let sessions = sessions.and_then(|count| count.parse().ok()).unwrap_or(60);
+    for seed in 1..=sessions {
+        let mut random = Random::new(seed);
+        let (mut bench, path) = real(60);
+        bench.rectangle((100.0, 100.0), (200.0, 150.0));
+        let mut done = Vec::new();
+        for _ in 0..30 {
+            let what = random.below(12);
+            done.push(what);
+            match what {
+                0..3 => {
+                    let codes = [FileChanged, FileInUse, FileNotFound, FileNotReadable];
+                    bench.service.says().away = Some(random.one(&codes));
+                }
+                3..5 => bench.service.says().away = None,
+                5 => {
+                    let page = PageKey(random.below(60) as u32);
+                    bench.desk.edit(|editor| editor.go_to(page));
+                }
+                6 => write_again(&mut bench, &path, 60 + random.below(3)),
+                7 => bench.desk.look_again(),
+                8 if bench.desk.can_run() => {
+                    bench.desk.start();
+                    bench.settle();
+                }
+                8 | 9 if bench.desk.stage() == Stage::Running => {
+                    bench.tell(JobEvent::File(outcome(&path, &["a-edited.pdf"])));
+                    bench.finish(false);
+                }
+                9 => bench.desk.go_back(),
+                10 if bench.desk.stage() == Stage::Tools => bench.desk.choose(ToolId::Edit),
+                10 => bench.desk.accept_new_document(),
+                _ => {
+                    bench
+                        .background
+                        .advance(Duration::from_millis(100 << random.below(8)));
+                }
+            }
+            if random.below(2) == 0 {
+                bench.settle();
+            }
+        }
+        let said = format!("{seed}: {done:?}, {:?}", bench.desk.stage());
+        // A page not seen before, with the file as it is now.
+        let is_shown =
+            |bench: &Bench| bench.desk.stage() != Stage::Tools && bench.desk.editor().is_some();
+        if is_shown(&bench) {
+            bench.edit(|editor| editor.go_to(PageKey(59)));
+            wait(&mut bench, 145);
+            assert!(is_told(&bench), "{said}");
+            let tries = bench.service.says().tries;
+            wait(&mut bench, 200);
+            assert_eq!(bench.service.says().tries, tries, "{said}");
+        }
+        // It is there again: with the window in front all is drawn, or the person is asked.
+        bench.service.says().away = None;
+        if bench.desk.stage() == Stage::Running {
+            bench.finish(false);
+        }
+        bench.desk.look_again();
+        wait(&mut bench, 2);
+        if is_shown(&bench) {
+            assert!(bench.editor().is_outdated() || are_drawn(&bench), "{said}");
+            bench.desk.accept_new_document();
+            wait(&mut bench, 2);
+            assert!(!bench.editor().is_outdated() && are_drawn(&bench), "{said}");
+        }
     }
 }

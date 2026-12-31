@@ -25,10 +25,16 @@ final class Surface: @unchecked Sendable {
         self.contents = contents
     }
 
-    /// Paints it all, from any thread. The context has y going up and what was there before.
-    func paint(_ draw: (CGContext) -> Void) {
+    /// Paints it, from any thread, over a copy of `before` if there is one: that is on the screen, and stays as it is. The
+    /// context has y going up.
+    func paint(over before: Surface? = nil, _ draw: (CGContext) -> Void) {
         contents.lock(options: [], seed: nil)
         defer { contents.unlock(options: [], seed: nil) }
+        if let before {
+            before.contents.lock(options: .readOnly, seed: nil)
+            contents.baseAddress.copyMemory(from: before.contents.baseAddress, byteCount: contents.bytesPerRow * height)
+            before.contents.unlock(options: .readOnly, seed: nil)
+        }
         let context = CGContext(
             data: contents.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: contents.bytesPerRow,
             space: Painter.colors, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)

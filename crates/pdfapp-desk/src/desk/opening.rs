@@ -91,6 +91,11 @@ impl Desk {
     /// when the window comes to the front.
     pub fn look_again(&mut self) {
         self.look_at_destination();
+        self.look_at_files();
+        self.look_for_the_file_again();
+    }
+
+    fn look_at_files(&mut self) {
         // By folder: one that does not answer must not hide what happens in the others.
         let mut folders: HashMap<PathBuf, Vec<(FileId, u32, PathBuf)>> = HashMap::new();
         for (id, item) in self.those(&self.open_files()) {
@@ -209,11 +214,10 @@ impl Desk {
         }
         if let Some(item) = self.items.get_mut(&id) {
             item.version += 1;
-            let version = item.version;
-            self.previews
-                .forget(|key| key.request.file != id || key.version == version);
+            self.forget_old_pictures(id);
         }
         self.stop_waiting_for(&[id]);
+        self.file_was_reopened(id);
     }
 
     /// These files have been opened again, or have left: a disk that does not answer must not

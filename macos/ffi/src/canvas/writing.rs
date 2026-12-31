@@ -83,6 +83,25 @@ impl Canvas {
         })
     }
 
+    /// What the system asks for after every letter, without the text: that can be very long.
+    pub fn selected_span(&self) -> Option<EditorSpan> {
+        self.in_text(|_, typing| typing.to_utf16(typing.selection()).into())
+    }
+
+    pub fn marked_span(&self) -> Option<EditorSpan> {
+        self.in_text(|_, typing| Some(typing.to_utf16(typing.marked()?).into()))
+            .flatten()
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.in_text(|_, typing| typing.marked().is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn written_color(&self) -> Option<EditorColor> {
+        self.in_text(|_, typing| typing.text_box().color.into())
+    }
+
     /// `insertText`.
     pub fn replace_text(&self, new: String, range: Option<EditorSpan>) {
         let range = self.bytes(range);

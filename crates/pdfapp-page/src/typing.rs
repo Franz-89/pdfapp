@@ -548,7 +548,9 @@ impl Typing {
 
     /// Deletes the selection, or else up to where the motion would bring the caret. At the start of
     /// a line, [`Motion::LineStart`] deletes what divides it from the line before, and the same at
-    /// the end of it.
+    /// the end of it. So do [`Motion::ParagraphStart`] and [`Motion::ParagraphEnd`] at the edges of a
+    /// paragraph, where the caret would go one paragraph further: the text fields of the Mac and of GTK
+    /// delete only the end of line there.
     pub fn delete(&mut self, motion: Motion, fonts: &Fonts) {
         self.confirm();
         let mut range = self.selection();
@@ -556,7 +558,12 @@ impl Typing {
         if range.is_empty() {
             let here = self.head.index;
             let to = |motion| self.after(motion, fonts).index;
-            let mut there = to(motion);
+            let (before, after) = self.text().split_at(here);
+            let mut there = match motion {
+                Motion::ParagraphStart if before.ends_with('\n') => to(Motion::Left),
+                Motion::ParagraphEnd if after.starts_with('\n') => to(Motion::Right),
+                _ => to(motion),
+            };
             if there == here {
                 there = match motion {
                     Motion::LineStart => to(Motion::Left),

@@ -353,7 +353,13 @@ fn play(seed: u64, fonts: &Fonts) {
                 let mut place = typing.selection();
                 if place.is_empty() {
                     let mut there = target(&typing, motion, stop, fonts);
-                    if there == Some(here) && motion == Motion::LineStart {
+                    // At the edge of a paragraph only the end of line goes, not a paragraph more.
+                    let (before, after) = model.text.split_at(here);
+                    if motion == Motion::ParagraphStart && before.ends_with('\n') {
+                        there = Some(here - 1);
+                    } else if motion == Motion::ParagraphEnd && after.starts_with('\n') {
+                        there = Some(here + 1);
+                    } else if there == Some(here) && motion == Motion::LineStart {
                         there = target(&typing, Motion::Left, stop, fonts);
                     } else if there == Some(here) && motion == Motion::LineEnd {
                         there = target(&typing, Motion::Right, stop, fonts);
