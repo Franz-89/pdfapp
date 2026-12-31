@@ -28,6 +28,7 @@
 //!    of the button, and the results in a strip above the pages, with the button of [`Desk::go_back`] to
 //!    take it away. Saving again makes another file: [`Desk::can_run`] says when it can be done,
 //!    also beside the results.
+//!    A save asked for while a text just typed is still being added begins by itself after it.
 //!
 //! `examples/editor.rs` plays all of this without a window.
 //!
@@ -609,6 +610,8 @@ pub struct Editor {
     waiting_for_letters: Option<EarlyWriting>,
     /// Those that were left before that, with something typed in them.
     left_early: Vec<EarlyWriting>,
+    /// How many times such a text could not be written.
+    lost_texts: u32,
     /// What is being written now is one of those, and not what the person sees.
     is_writing_aside: bool,
     /// What is being changed of the original pages, and what is on its way to its new place.
@@ -727,6 +730,7 @@ impl Editor {
             writing: None,
             waiting_for_letters: None,
             left_early: Vec::new(),
+            lost_texts: 0,
             is_writing_aside: false,
             hands: Vec::new(),
             figures: Figures::default(),
@@ -850,6 +854,16 @@ impl Editor {
     /// it. A save waits for it.
     pub fn is_loading(&self) -> bool {
         self.loading > 0 || self.has_early_text()
+    }
+
+    /// Only a text just typed is still to be added, and no image: a save can be asked for, and is done after it.
+    pub(crate) fn waits_for_text(&self) -> bool {
+        self.loading == 0 && self.has_early_text()
+    }
+
+    /// How many texts could not be added. It says whether one was lost since.
+    pub(crate) fn lost_texts(&self) -> u32 {
+        self.lost_texts
     }
 
     /// What it waits for, in words.
