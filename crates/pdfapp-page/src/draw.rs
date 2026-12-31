@@ -10,7 +10,7 @@ use crate::object::{
     TextBox,
 };
 use crate::outline;
-use crate::text::{PlacedGlyph, TextLayout, is_line_end};
+use crate::text::{Line, PlacedGlyph, TextLayout, is_line_end};
 
 /// One thing to draw. They are painted in order, each over the one before. Everything is on the
 /// page, in points, with y going down.
@@ -147,6 +147,20 @@ pub(crate) fn draw_text(
     make_transparent(write(text, layout, placement, fonts), opacity)
 }
 
+/// One of its lines alone.
+pub(crate) fn draw_line(
+    text: &TextBox,
+    line: &Line,
+    placement: &Placement,
+    opacity: f32,
+    fonts: &Fonts,
+) -> Vec<Draw> {
+    if opacity == 0.0 || line.glyphs.is_empty() {
+        return Vec::new();
+    }
+    make_transparent(vec![write_line(text, line, placement, fonts)], opacity)
+}
+
 fn make_transparent(mut draws: Vec<Draw>, object_opacity: f32) -> Vec<Draw> {
     if object_opacity < 1.0 {
         // The accents of a text can touch their letters.
@@ -193,40 +207,42 @@ pub(crate) fn marks(object: &Object) -> Vec<Draw> {
 fn write(text: &TextBox, layout: &TextLayout, placement: &Placement, fonts: &Fonts) -> Vec<Draw> {
     let lines = layout.lines.iter().filter(|line| !line.glyphs.is_empty());
     lines
-        .map(|line| {
-            let mut glyphs = line.glyphs.clone();
-            let start = line.text.start;
-            for glyph in &mut glyphs {
-                let Range { start: from, end } = glyph.text;
-                glyph.text = from - start..end - start;
-            }
-            let mut says = text.text[line.text.clone()].replace('\t', " ");
-            // Between the last word of a paragraph and the first of the next there is no space:
-            // without this one, which nobody sees, some readers copy them as one word. Not after a
-            // long word that goes on below.
-            let ends_here = text.text[line.text.end..]
-                .chars()
-                .next()
-                .is_none_or(is_line_end);
-            if let Some(last) = glyphs.last().filter(|_| ends_here && !says.ends_with(' ')) {
-                let after = last.at.x + fonts.advance(text.font_id(), last.glyph) * text.size;
-                glyphs.push(PlacedGlyph {
-                    glyph: fonts.space(text.font_id()),
-                    at: Point::new(after, line.baseline),
-                    text: says.len()..says.len() + 1,
-                });
-                says.push(' ');
-            }
-            Draw::Glyphs {
-                font: text.font_id(),
-                size: text.size,
-                glyphs,
-                text: says,
-                to_page: placement.to_page(),
-                paint: plain(text.color),
-            }
-        })
+        .map(|line| write_line(text, line, placement, fonts))
         .collect()
+}
+
+fn write_line(text: &TextBox, line: &Line, placement: &Placement, fonts: &Fonts) -> Draw {
+    let mut glyphs = line.glyphs.clone();
+    let start = line.text.start;
+    for glyph in &mut glyphs {
+        let Range { start: from, end } = glyph.text;
+        glyph.text = from - start..end - start;
+    }
+    let mut says = text.text[line.text.clone()].replace('\t', " ");
+    // Between the last word of a paragraph and the first of the next there is no space:
+    // without this one, which nobody sees, some readers copy them as one word. Not after a
+    // long word that goes on below.
+    let ends_here = text.text[line.text.end..]
+        .chars()
+        .next()
+        .is_none_or(is_line_end);
+    if let Some(last) = glyphs.last().filter(|_| ends_here && !says.ends_with(' ')) {
+        let after = last.at.x + fonts.advance(text.font_id(), last.glyph) * text.size;
+        glyphs.push(PlacedGlyph {
+            glyph: fonts.space(text.font_id()),
+            at: Point::new(after, line.baseline),
+            text: says.len()..says.len() + 1,
+        });
+        says.push(' ');
+    }
+    Draw::Glyphs {
+        font: text.font_id(),
+        size: text.size,
+        glyphs,
+        text: says,
+        to_page: placement.to_page(),
+        paint: plain(text.color),
+    }
 }
 
 fn color_over(highlight: &Highlight, placement: &Placement) -> Draw {

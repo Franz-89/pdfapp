@@ -126,12 +126,28 @@ impl Editor {
     fn name(&self, object: &Object) -> Name {
         Name::Kind(match &object.content {
             Content::Text(text) => {
-                let words = text.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut short: String = words.chars().take(LONGEST).collect();
-                if short.len() < words.len() {
-                    short.push('…');
+                // Only the start is looked at: a text can be as long as a book.
+                let mut words = text.text.split_whitespace();
+                let mut short = words.next().unwrap_or_default().chars();
+                let mut start: String = short.by_ref().take(LONGEST).collect();
+                let mut count = start.chars().count();
+                let mut is_all = short.next().is_none();
+                for word in words {
+                    let room = LONGEST.saturating_sub(count + 1);
+                    if !is_all || room == 0 {
+                        is_all = false;
+                        break;
+                    }
+                    start.push(' ');
+                    let mut letters = word.chars();
+                    start.extend(letters.by_ref().take(room));
+                    is_all = letters.next().is_none();
+                    count = start.chars().count();
                 }
-                return Name::Text(short);
+                if !is_all {
+                    start.push('…');
+                }
+                return Name::Text(start);
             }
             Content::Image(_) => "app.editor.object.image",
             Content::Highlight(_) => "app.editor.object.highlight",
