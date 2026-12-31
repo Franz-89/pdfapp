@@ -155,9 +155,10 @@ pub struct Trial<'a> {
 }
 
 impl Trial<'_> {
-    /// Letters that PDFium gives in another way.
+    /// A letter of the line that PDFium gives in another way, as one of a ligature.
     fn is_ligature(&self, c: char) -> bool {
-        !self.before.letters.iter().any(|one| one.c == c) && !"Zürich€ñ".contains(c)
+        let is_known = self.before.letters.iter().any(|one| one.c == c);
+        !is_known && self.line.text.contains(c)
     }
 
     /// What is wrong with a page after a change, or else where it can be another one.
