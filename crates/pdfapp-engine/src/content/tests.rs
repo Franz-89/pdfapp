@@ -156,6 +156,14 @@ fn a_saved_state_comes_back() {
 }
 
 #[test]
+fn a_clip_without_a_path_cuts_nothing() {
+    let page = plain("W n 0 0 50 50 re W n W n BT /F1 9 Tf (a) Tj ET");
+    let clip = page.shows[0].state.clip.unwrap();
+    assert_eq!((clip.right, clip.bottom), (50.0, 50.0));
+    assert_eq!(plain("W n BT /F1 9 Tf (a) Tj ET").shows[0].state.clip, None);
+}
+
+#[test]
 fn colors_are_as_they_are_written() {
     let mut raw = RawPdf::new();
     raw.add("null");
@@ -522,6 +530,7 @@ fn soon(pdf: &[u8]) -> Result<PageContent, ErrorCode> {
     page.map_err(|error| error.code)
 }
 
+/// In [`tests/hostile.rs`](../../tests/hostile.rs) there are many more, measured.
 #[test]
 fn a_form_that_draws_itself_ends() {
     let mut raw = RawPdf::new();
@@ -540,49 +549,6 @@ fn a_form_that_draws_itself_ends() {
     let page = soon(&document(raw, HELVETICA, &others, b"/X Do")).unwrap();
     assert!(page.is_complete);
     assert_eq!(page.runs.len(), 4);
-}
-
-#[test]
-fn forms_that_multiply_are_given_up() {
-    let mut raw = RawPdf::new();
-    let mut last = raw.add_stream("/Subtype /Form", b"0 0 m");
-    for _ in 0..10 {
-        last = raw.add_stream(
-            &format!("/Subtype /Form /Resources << /XObject << /X {last} 0 R >> >>"),
-            &b"/X Do ".repeat(50),
-        );
-    }
-    let others = format!("/XObject << /X {last} 0 R >>");
-    let page = soon(&document(
-        raw,
-        HELVETICA,
-        &others,
-        b"BT /F1 9 Tf (a) Tj ET /X Do",
-    ))
-    .unwrap();
-    assert!(!page.is_complete);
-    assert_eq!(text(&page), "a");
-}
-
-#[test]
-fn what_is_too_much_is_given_up() {
-    let endless = [
-        b"q ".repeat(3_000_000),
-        b"/A BMC ".repeat(1_000_000),
-        [
-            b"BT /F1 1 Tf (".to_vec(),
-            b"a".repeat(1_000_000),
-            b") Tj".to_vec(),
-        ]
-        .concat(),
-        b"BI /W 1 /H 1 /BPC 8 /CS /G ID x EI ".repeat(100_000),
-    ];
-    for (index, content) in endless.iter().enumerate() {
-        let page = soon(&document(RawPdf::new(), HELVETICA, "", content)).unwrap();
-        assert!(!page.is_complete, "{index}");
-    }
-    let long = b"[<< /A (x) ".repeat(500_000);
-    assert!(soon(&document(RawPdf::new(), HELVETICA, "", &long)).is_ok());
 }
 
 #[test]
@@ -657,82 +623,6 @@ fn a_form_takes_the_fonts_of_each_place_that_draws_it() {
     assert_eq!(widths, [0.6, 0.6, 0.222, 0.944]);
     assert_eq!(page.streams.len(), 4);
     assert_eq!(page.times_drawn(page.runs[2].stream), 2);
-}
-
-/// Bytes that are few when they are packed.
-fn packed(byte: &[u8], times: usize) -> Vec<u8> {
-    use std::io::Write;
-    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    let some = byte.repeat((1 << 20) / byte.len());
-    for _ in 0..times * byte.len() * (1 << 20) / some.len() / byte.len() {
-        packed.write_all(&some).unwrap();
-    }
-    packed.finish().unwrap()
-}
-
-/// The same few bytes, taken out again and again.
-#[test]
-fn what_is_referred_to_many_times_costs_each_time() {
-    let mut raw = RawPdf::new();
-    raw.add("null");
-    let zeros = raw.add_stream("/Filter /FlateDecode", &packed(b"\0", 60));
-    let mut fonts = String::new();
-    let mut content = String::from("BT ");
-    for number in 0..45 {
-        fonts += &format!(
-            "/C{number} << /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
-             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X \
-             /CIDToGIDMap {zeros} 0 R >>] >> "
-        );
-        content += &format!("/C{number} 9 Tf <0001> Tj ");
-    }
-    let page = soon(&document(raw, &fonts, "", content.as_bytes())).unwrap();
-    assert!(page.fonts.iter().filter(|font| font.is_known).count() < 10);
-
-    let mut raw = RawPdf::new();
-    raw.add("null");
-    let letter = raw.add_stream("/Filter /FlateDecode", &packed(b"n ", 60));
-    let letters: String = (0..40).map(|n| format!("/a{n} {letter} 0 R ")).collect();
-    let fonts = format!(
-        "/F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
-         /Widths [1] /CharProcs << {letters} >> /Encoding << >> >>"
-    );
-    soon(&document(raw, &fonts, "", b"BT /F3 9 Tf (a) Tj ET")).unwrap();
-
-    let mut raw = RawPdf::new();
-    let filters = "/Filter [/FlateDecode /ASCIIHexDecode]";
-    let blank = raw.add_stream(filters, &packed(b" ", 60));
-    let many = format!("{blank} 0 R ").repeat(100);
-    let tree = raw.reserve();
-    let page = raw.add(format!(
-        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 9 9] /Contents [{many}] >>"
-    ));
-    raw.set(
-        tree,
-        format!("<< /Type /Pages /Count 1 /Kids [{page} 0 R] >>"),
-    );
-    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
-    assert!(soon(&raw.finish(root)).is_err());
-}
-
-/// Each form is within the limit, all of them are not.
-#[test]
-fn the_forms_of_a_page_have_one_limit() {
-    let mut raw = RawPdf::new();
-    raw.add("null");
-    let blank = packed(b" ", 30);
-    let forms: Vec<usize> = (0..3)
-        .map(|_| raw.add_stream("/Subtype /Form /Filter /FlateDecode", &blank))
-        .collect();
-    let names: String = forms
-        .iter()
-        .map(|form| format!("/X{form} {form} 0 R "))
-        .collect();
-    let draw: String = forms.iter().map(|form| format!("/X{form} Do ")).collect();
-    let others = format!("/XObject << {names} >>");
-    let page = soon(&document(raw, "", &others, draw.as_bytes())).unwrap();
-    assert!(!page.is_complete);
-    assert_eq!(page.streams.len(), 3);
 }
 
 /// Where each byte can become thousands, without a limit in qpdf.
@@ -868,6 +758,48 @@ fn letters_drawn_in_their_own_units_are_as_tall_as_their_box() {
 }
 
 #[test]
+fn a_code_never_stands_for_a_page_of_text() {
+    let said = |count: usize| {
+        let mut raw = RawPdf::new();
+        let map = format!("1 beginbfchar <41> <{}> endbfchar", "0062".repeat(count));
+        let map = raw.add_stream("", map.as_bytes());
+        let font = format!(
+            "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {map} 0 R >>"
+        );
+        text(&read(&document(raw, &font, "", b"BT /F1 9 Tf (A) Tj ET")))
+    };
+    assert_eq!(said(20), "b".repeat(20));
+    // What the encoding says.
+    assert_eq!(said(200), "A");
+}
+
+/// A page that is too much does not take the fonts away from the next one.
+#[test]
+fn a_font_given_up_on_a_page_is_read_on_the_next() {
+    let mut raw = RawPdf::new();
+    let font = raw.add("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>");
+    let mut kids = Vec::new();
+    let tree = raw.reserve();
+    for before in ["q ".repeat(3_000_000), String::new()] {
+        let content = format!("{before} BT /F 9 Tf (a) Tj ET");
+        let content = raw.add_stream("", content.as_bytes());
+        let page = raw.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 9 9] /Contents {content} 0 R \
+             /Resources << /Font << /F {font} 0 R >> >> >>"
+        ));
+        kids.push(format!("{page} 0 R"));
+    }
+    let kids = kids.join(" ");
+    raw.set(tree, format!("<< /Type /Pages /Count 2 /Kids [{kids}] >>"));
+    let root = raw.add(format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let pdf = QPdf::read_from_memory(raw.finish(root)).unwrap();
+    let mut reader = ContentReader::new(&pdf).unwrap();
+    assert!(!reader.page(0).unwrap().is_complete);
+    let page = reader.page(1).unwrap();
+    assert!(page.is_complete && page.fonts[0].is_known);
+}
+
+#[test]
 fn marks_know_the_one_that_speaks_for_them() {
     let page = plain(
         "BT /F1 9 Tf /A BMC /B <</ActualText (b)>> BDC /C BMC (x) Tj EMC EMC /D BMC (y) Tj ET",
@@ -949,7 +881,7 @@ fn both_readers_agree_on_where_values_end() {
             content.extend_from_slice(SOME[dice.next(SOME.len())]);
         }
         content.extend_from_slice(b" x)]>> \n");
-        let stream = Stream::new(None, vec![(None, content.clone())]);
+        let stream = Stream::new(None, vec![(None, content.clone())], &Budget::default());
         for &one in &stream.operations {
             // The operator itself, read as a value: not a part of a text, nor inside an array.
             let bytes = &content[one.range()];

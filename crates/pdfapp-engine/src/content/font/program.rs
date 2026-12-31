@@ -10,7 +10,8 @@ use read_fonts::tables::cmap::{CmapIterLimits, CmapSubtable, PlatformId};
 use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 
-use crate::content::bytes::{Budget, MOST, decoded};
+use crate::content::budget::Budget;
+use crate::content::bytes::{MOST, decoded};
 
 pub enum Program {
     TrueType(Vec<u8>),
