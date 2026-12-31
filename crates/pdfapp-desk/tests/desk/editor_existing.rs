@@ -1,5 +1,6 @@
 //! What was already on the pages, as an app shows it and changes it.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use pdfapp_core::{ErrorCode, FileOutcome, JobEvent, Layer};
@@ -45,6 +46,7 @@ fn line(index: u32, words: &str, left: f64, top: f64) -> Piece {
             is_one_size: true,
             color: Some(Color::BLACK),
             is_one_color: true,
+            is_cut: false,
             start: Point::new(left, top + 11.0),
             angle: 0.0,
         }),
@@ -88,15 +90,51 @@ fn click_early() -> Bench {
 }
 
 impl Bench {
-    /// What of the page itself is painted at a point of the first page: what is on top.
+    /// What of the page itself is painted at a point of the first page.
     fn seen(&self, x: f64, y: f64) -> [u8; 4] {
+        self.seen_of(Layer::Page, x, y)
+    }
+
+    /// Every part of the first page that is in the window has something to show.
+    fn check_painted(&self) {
+        let frame = self.editor().frame();
+        let page = &frame.pages[0];
+        let tiles: Vec<Rect> = page
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Tile(tile) => Some(tile.to),
+                _ => None,
+            })
+            .collect();
+        let screen = frame.screen;
+        for y in 0..20 {
+            for x in 0..20 {
+                let at = |along: u32, of: f64| (f64::from(along) + 0.5) / 20.0 * of;
+                let at = Point::new(at(x, screen.width), at(y, screen.height));
+                if page.place.contains(at) {
+                    assert!(
+                        tiles.iter().any(|tile| tile.contains(at)),
+                        "nothing at {at:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn seen_of(&self, layer: Layer, x: f64, y: f64) -> [u8; 4] {
         let (at, frame) = (self.at(x, y), self.editor().frame());
         let page = frame.pages.iter().find(|page| page.page == PageKey(0));
         let mut tiles = page.unwrap().marks.iter().filter_map(|mark| match mark {
             Mark::Tile(tile) if tile.to.contains(at) => Some(tile),
             _ => None,
         });
-        let tile = tiles.next_back().expect("the page is drawn there");
+        // The page is under what is over it.
+        let tile = match layer {
+            Layer::Page => tiles.next(),
+            _ => tiles.next_back(),
+        };
+        let tile = tile.expect("the page is drawn there");
         let part = (at - Point::new(tile.to.left, tile.to.top), tile.to.size());
         let along = |at: f64, of: f64, from: f64, to: f64| (from + at / of * (to - from)) as u32;
         let bitmap = &tile.picture.bitmap;
@@ -324,6 +362,13 @@ fn a_page_that_cannot_be_drawn_with_a_change_stays_as_it_was_and_it_is_told() {
         bench.said().iter().filter(|event| **event == told).count(),
         1
     );
+    // Once, whatever else is done.
+    for _ in 0..3 {
+        bench.edit(|editor| editor.scroll_by(0.0, 1.0));
+        bench.rest();
+    }
+    assert!(!bench.said().contains(&told));
+    bench.edit(|editor| editor.go_to(PageKey(0)));
     // Without the change it is drawn as always, and another change is tried.
     bench.service.says().refuses_changes = None;
     bench.run(Command::Undo);
@@ -396,9 +441,38 @@ fn fields_and_annotations_stay_over_a_changed_page() {
     bench.service.says().areas.clear();
     bench.click(350.0, 230.0);
     bench.run(Command::Delete);
-    // They are not drawn again.
+    // What the annotations tint is not drawn again. What is over the page is: a link goes with its line.
     let says = bench.service.says();
-    assert!(says.areas.iter().all(|area| area.layer == Layer::Page));
+    assert!(says.areas.iter().all(|area| area.layer != Layer::Multiply));
+    let above =
+        |(area, _): &&(pdfapp_core::Area, Vec<pdfapp_page::Change>)| area.layer == Layer::Above;
+    assert!(says.changed_areas.iter().any(|one| above(&one)));
+}
+
+/// What is over the page changes in the same frame as the page.
+#[test]
+fn what_is_over_the_page_changes_with_it() {
+    let service = FakeService::with(&[("a.pdf", document(1))]);
+    service.says().pieces.insert(0, pieces());
+    let layers = pdfapp_core::PageLayers {
+        multiply: false,
+        above: true,
+        exact: true,
+    };
+    service.says().layers.insert(0, layers);
+    let mut bench = open_with(service);
+    bench.press_and_release(350.0, 230.0, 1);
+    bench.service.says().changed_areas.clear();
+    bench.desk.edit(|editor| editor.run(Command::Delete));
+    while bench.seen_of(Layer::Page, 350.0, 230.0) != PLAIN {
+        assert!(bench.step());
+    }
+    let says = bench.service.says();
+    let drawn = |layer| {
+        let mut areas = says.changed_areas.iter();
+        areas.any(|(area, _)| area.layer == layer)
+    };
+    assert!(drawn(Layer::Page) && drawn(Layer::Above));
 }
 
 #[test]
@@ -428,8 +502,141 @@ fn changes_of_a_document_that_is_another_one_stay_where_they_fit() {
     bench.edit(|editor| editor.go_to(PageKey(0)));
     assert_eq!(bench.seen(350.0, 230.0), PLAIN);
     assert_eq!(bench.seen(120.0, 107.0), color_of(&pieces()[0]));
+    // Nor does undo bring back what does not fit.
+    assert!(bench.run(Command::Undo) && bench.run(Command::Redo));
     bench.save();
     assert_eq!(bench.saved().changes.len(), 1);
+}
+
+/// More changes than anybody could look back at, faster than the engine: no part of the page goes away.
+#[test]
+fn a_page_is_always_all_there_however_many_changes() {
+    let far = Rect::new(20.0, 20.0, 60.0, 50.0);
+    let mut all = vec![image(0, far)];
+    for i in 0..40 {
+        let (x, y) = (
+            f64::from(i % 10) * 50.0 + 40.0,
+            f64::from(i / 10) * 40.0 + 500.0,
+        );
+        all.push(image(i + 1, Rect::new(x, y, x + 30.0, y + 20.0)));
+    }
+    let mut bench = open_on(all.clone());
+    bench.click(40.0, 35.0);
+    bench.run(Command::Delete);
+    for piece in &all[1..] {
+        let center = piece.placement().unwrap().center;
+        bench.press_and_release(center.x, center.y, 1);
+        bench.desk.edit(|editor| editor.run(Command::Delete));
+        bench.check_painted();
+        for _ in 0..3 {
+            bench.step();
+            bench.check_painted();
+            assert_eq!(bench.seen(40.0, 35.0), PLAIN);
+        }
+    }
+    while bench.step() {
+        bench.check_painted();
+    }
+    for _ in 0..40 {
+        bench.desk.edit(|editor| editor.run(Command::Undo));
+        bench.step();
+        bench.check_painted();
+        assert_eq!(bench.seen(40.0, 35.0), PLAIN);
+    }
+}
+
+/// The tail of a letter goes out of its box: near enough to a tile, it is drawn again too.
+#[test]
+fn what_is_beside_a_piece_is_drawn_again_with_it() {
+    // A tile is 256 points wide and high.
+    let mut bench = open_on(vec![image(0, Rect::new(200.0, 200.0, 254.0, 240.0))]);
+    bench.press_and_release(220.0, 220.0, 1);
+    bench.service.says().changed_areas.clear();
+    bench.desk.edit(|editor| editor.run(Command::Delete));
+    while bench.seen(220.0, 220.0) != PLAIN {
+        assert!(bench.step());
+    }
+    let says = bench.service.says();
+    let columns: HashSet<u32> = says.changed_areas.iter().map(|(area, _)| area.x).collect();
+    assert_eq!(columns, [0, 512].into());
+}
+
+#[test]
+fn what_makes_no_sense_of_a_page_is_not_taken() {
+    let mut of_another = pieces();
+    for piece in &mut of_another {
+        piece.id.page = PageKey(1);
+    }
+    let mut out_of_order = pieces();
+    out_of_order.reverse();
+    for wrong in [of_another, out_of_order] {
+        let mut bench = open_on(wrong);
+        bench.rest();
+        for (x, y) in [(350.0, 230.0), (120.0, 107.0)] {
+            bench.click(x, y);
+            assert_eq!(bench.outlines(), 0);
+        }
+        assert!(bench.service.says().pieces_asked.len() < 5, "not for ever");
+    }
+}
+
+/// The document has changed, and undo goes back to when something else of it was changed.
+#[test]
+fn undo_does_not_bring_back_what_no_longer_fits() {
+    let mut bench = open_on(pieces());
+    for (x, y) in [(120.0, 107.0), (350.0, 230.0)] {
+        bench.click(x, y);
+        bench.run(Command::Delete);
+    }
+    let mut others = pieces();
+    others[0] = line(0, "Total 200", 100.0, 100.0);
+    bench.service.says().pieces.insert(0, others);
+    bench.service.says().is_changed = true;
+    bench.edit(|editor| editor.zoom_to(3.0, Point::new(0.0, 0.0)));
+    bench.rest();
+    bench.service.says().is_changed = false;
+    bench.desk.accept_new_document();
+    bench.settle();
+    bench.rest();
+    // Before the image, only the line was deleted, which is another one now.
+    assert!(bench.run(Command::Undo));
+    assert!(bench.editor().is_empty());
+}
+
+#[test]
+fn undo_goes_where_the_piece_is() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    bench.run(Command::Delete);
+    bench.edit(|editor| editor.go_to(PageKey(2)));
+    assert!(bench.run(Command::Undo));
+    let place = Rect::around([bench.at(300.0, 200.0), bench.at(400.0, 260.0)]).unwrap();
+    assert!(place.top >= 0.0 && place.bottom <= 800.0, "{place:?}");
+}
+
+#[test]
+fn a_change_that_does_not_fit_the_list_is_told_and_not_made() {
+    let long = "a".repeat(99_000);
+    let all: Vec<Piece> = (0..12)
+        .map(|i| {
+            let mut one = line(i, "a", 100.0, 60.0 + 40.0 * f64::from(i));
+            let PieceKind::Line(line) = &mut one.kind else {
+                unreachable!()
+            };
+            line.text = long.clone();
+            one
+        })
+        .collect();
+    let mut bench = open_on(all);
+    for i in 0..12 {
+        bench.click(104.0, 67.0 + 40.0 * f64::from(i));
+        bench.run(Command::Delete);
+    }
+    let full = Event::Tell(text("app.editor.full", &[]));
+    assert!(bench.said().contains(&full));
+    bench.save();
+    let saved = bench.saved();
+    assert_eq!((saved.changes.len(), saved.validate()), (10, Ok(())));
 }
 
 /// The person goes back and forth while the answers come in their own time.
@@ -482,7 +689,8 @@ fn at_rest_the_page_is_what_the_person_did() {
                 }
             }
             for _ in 0..below(4) {
-                bench.step();
+                let number = below(8) as usize;
+                bench.step_at(number);
             }
         }
         bench.settle();

@@ -327,8 +327,9 @@ impl Editor {
         let Content::Text(text) = &object.content else {
             return;
         };
-        let others = self.state.all().filter(|other| other.id != object.id);
-        let taken: usize = others.map(|other| other.content.amount()).sum();
+        let before = self.state.find(object.id);
+        let before = before.map_or(0, |object| object.content.amount());
+        let taken = self.amount_without(None).saturating_sub(before);
         let width = object.placement.size.width;
         let typing = Typing::new(text.clone(), width, self.system.word_stop())
             .limited_to(MAX_CONTENT.saturating_sub(taken));

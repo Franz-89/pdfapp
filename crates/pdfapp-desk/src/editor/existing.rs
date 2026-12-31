@@ -97,6 +97,9 @@ impl Editor {
             return false;
         };
         let (id, is_gone) = (piece.id, edited.now.is_none());
+        if !self.has_room_for_edit(&edited) {
+            return false;
+        }
         self.commit(name, merge, |state| {
             state.edit(edited);
             if is_gone {

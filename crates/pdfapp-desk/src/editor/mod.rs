@@ -385,8 +385,8 @@ use std::sync::Arc;
 
 use pdfapp_core::{Lang, PageLayers, PageSize, PageText, Stamp};
 use pdfapp_page::{
-    Content, EditList, Fonts, ImageRef, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId, PageKey,
-    PieceId, Pieces, Placement, Point, Rect, Size,
+    Content, EditList, Fonts, ImageRef, MAX_CHANGES, MAX_CONTENT, MAX_OBJECTS, Object, ObjectId,
+    PageKey, PieceId, Pieces, Placement, Point, Rect, Size,
 };
 
 pub use acting::{Cursor, Pointer};
@@ -1205,13 +1205,38 @@ impl Editor {
     /// Whether these can be added without going over the limits of a list. If not, it says so.
     fn has_room_for(&mut self, new: &[Object]) -> bool {
         let count = self.state.all().count() + new.len();
-        let old = self.state.all().map(|object| object.content.amount());
-        let content: usize = old.chain(new.iter().map(|o| o.content.amount())).sum();
-        let has_room = count <= MAX_OBJECTS && content <= MAX_CONTENT;
+        let content: usize = new.iter().map(|object| object.content.amount()).sum();
+        let content = content + self.amount_without(None);
+        self.is_within_limits(count <= MAX_OBJECTS && content <= MAX_CONTENT)
+    }
+
+    /// The same for a change of what was already there, in the place of the one there may be.
+    fn has_room_for_edit(&mut self, new: &sets::Edited) -> bool {
+        let piece = new.change.piece;
+        let others = self
+            .state
+            .all_edits()
+            .filter(|edited| edited.change.piece != piece);
+        let count = others.count() + 1;
+        let content = new.change.amount() + self.amount_without(Some(piece));
+        self.is_within_limits(count <= MAX_CHANGES && content <= MAX_CONTENT)
+    }
+
+    fn is_within_limits(&mut self, has_room: bool) -> bool {
         if !has_room {
             self.tell(self.text("app.editor.full", &[]));
         }
         has_room
+    }
+
+    /// What all that is added and changed takes of [`MAX_CONTENT`], but for the change of this piece.
+    fn amount_without(&self, piece: Option<PieceId>) -> usize {
+        let objects = self.state.all().map(|object| object.content.amount());
+        let edits = self.state.all_edits();
+        let edits = edits.filter(|edited| Some(edited.change.piece) != piece);
+        objects
+            .chain(edits.map(|edited| edited.change.amount()))
+            .sum()
     }
 
     /// Adds some objects to a page, selected, and leaves none of them out of it. The images they

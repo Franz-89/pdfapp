@@ -158,14 +158,72 @@ type Cells = HashMap<(u32, u32), Ready>;
 
 struct Ready {
     /// Nothing when there is nothing to see in it.
-    picture: Option<Arc<Picture>>,
+    parts: Vec<Part>,
+    /// Taken from another set of changes, where it is the same, or from another size. It is seen until its
+    /// own comes, whatever happens meanwhile to those it was taken from.
+    is_lent: bool,
     used: Cell<u64>,
+}
+
+/// A part of a picture, and what it shows, in pixels of the sheet.
+#[derive(Clone)]
+struct Part {
+    picture: Arc<Picture>,
+    from: Rect,
+    shows: Rect,
+}
+
+impl Part {
+    /// Only what is in a part of the page. `None` when it shows nothing of it.
+    fn cut_to(&self, wanted: Rect) -> Option<Part> {
+        let shows = Rect::new(
+            self.shows.left.max(wanted.left),
+            self.shows.top.max(wanted.top),
+            self.shows.right.min(wanted.right),
+            self.shows.bottom.min(wanted.bottom),
+        );
+        if shows.left >= shows.right || shows.top >= shows.bottom {
+            return None;
+        }
+        let whole = whole(&self.picture);
+        // A plain one has only one pixel.
+        let is_plain = (whole.right, whole.bottom) == (1.0, 1.0);
+        let from = if is_plain || shows == self.shows {
+            self.from
+        } else {
+            let (size, there) = (self.from.size(), self.shows.size());
+            let x = |at: f64| self.from.left + (at - self.shows.left) / there.width * size.width;
+            let y = |at: f64| self.from.top + (at - self.shows.top) / there.height * size.height;
+            Rect::new(x(shows.left), y(shows.top), x(shows.right), y(shows.bottom))
+        };
+        let picture = self.picture.clone();
+        Some(Part {
+            picture,
+            from,
+            shows,
+        })
+    }
+
+    /// The same in the pixels of another size.
+    fn scaled(self, x: f64, y: f64) -> Part {
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.shows;
+        Part {
+            shows: Rect::new(left * x, top * y, right * x, bottom * y),
+            ..self
+        }
+    }
 }
 
 impl Ready {
     fn cost(&self) -> usize {
-        let pixels = self.picture.as_ref();
-        pixels.map_or(0, |picture| picture.bitmap.rgba.len()) + ENTRY
+        let own = self.parts.iter().filter(|_| !self.is_lent);
+        let pixels = own.map(|part| part.picture.bitmap.rgba.len());
+        pixels.sum::<usize>() + ENTRY
     }
 }
 
@@ -185,6 +243,8 @@ pub(crate) struct Tiles {
     wanted: Vec<Key>,
     /// The pages in the window.
     in_sight: Range<u32>,
+    /// With which changes the pages in the window are seen, and in which size.
+    seen: Vec<(Sheet, SetId)>,
     drawing: HashMap<Key, Query>,
     /// For each size drawn.
     ready: HashMap<Drawn, HashMap<Sheet, Cells>>,
@@ -207,6 +267,7 @@ impl Tiles {
         Tiles {
             wanted: Vec::new(),
             in_sight: 0..u32::MAX,
+            seen: Vec::new(),
             drawing: HashMap::new(),
             ready: HashMap::new(),
             bytes: 0,
@@ -219,6 +280,46 @@ impl Tiles {
     /// Says which pages are in the window: they come before what is only near it.
     pub fn look_at(&mut self, pages: Range<u32>) {
         self.in_sight = pages;
+    }
+
+    /// Says what is seen now: it goes last of all when memory is short.
+    pub fn are_seen(&mut self, seen: Vec<(Sheet, SetId)>) {
+        self.seen = seen;
+    }
+
+    fn is_seen(&self, key: &Key) -> bool {
+        self.seen.contains(&(key.sheet, key.set))
+    }
+
+    /// What is seen and no longer wanted takes this much, and is kept until the page is seen otherwise.
+    /// Nothing when it would leave too little room for what is wanted.
+    fn kept(&self) -> usize {
+        if self.seen.is_empty() {
+            return 0;
+        }
+        let wanted: HashSet<&Key> = self.wanted.iter().collect();
+        let mut taken = 0;
+        for (sheet, set) in &self.seen {
+            for layer in [Layer::Page, Layer::Above] {
+                let sheets = self.ready.get(&(sheet.page, layer, *set));
+                for (cell, ready) in sheets
+                    .and_then(|sheets| sheets.get(sheet))
+                    .into_iter()
+                    .flatten()
+                {
+                    let key = Key {
+                        sheet: *sheet,
+                        layer,
+                        set: *set,
+                        cell: *cell,
+                    };
+                    if !wanted.contains(&key) {
+                        taken += ready.cost();
+                    }
+                }
+            }
+        }
+        if taken <= self.limit / 2 { taken } else { 0 }
     }
 
     /// Says what is needed now, the most urgent first. What is on its way and no longer in the list
@@ -275,7 +376,7 @@ impl Tiles {
     fn first(&self) -> Option<Key> {
         // When all that is wanted does not fit, the first are drawn and the others wait: otherwise
         // they would push each other out for ever.
-        let mut room = self.limit;
+        let mut room = self.limit - self.kept();
         let mut first: Option<(Turn, Key)> = None;
         for key in &self.wanted {
             let page = key.sheet.page;
@@ -285,8 +386,10 @@ impl Tiles {
             if !self.is_time_for(page) {
                 continue;
             }
-            let ready = self.find(key).map(Ready::cost);
+            let ready = self.find(key).filter(|ready| !ready.is_lent);
+            let ready = ready.map(Ready::cost);
             let cost = ready.unwrap_or_else(|| key.expected_cost());
+            // Always one, however large.
             let fits = cost <= room || room == self.limit;
             room = if fits { room.saturating_sub(cost) } else { 0 };
             let turn = self.turn(page);
@@ -394,8 +497,17 @@ impl Tiles {
         if is_late {
             self.failures.entry(page).or_default().is_late = true;
         }
+        let part = bitmap.map(|bitmap| {
+            let picture = self.picture_of(&key, bitmap);
+            Part {
+                from: whole(&picture),
+                shows: key.sheet.cell(key.cell),
+                picture,
+            }
+        });
         let ready = Ready {
-            picture: bitmap.map(|bitmap| self.picture_of(&key, bitmap)),
+            parts: part.into_iter().collect(),
+            is_lent: false,
             used: Cell::new(self.tick()),
         };
         self.bytes += ready.cost();
@@ -416,8 +528,11 @@ impl Tiles {
             .filter(|((page, layer, _), _)| (*page, *layer) == (key.sheet.page, key.layer));
         let mut others = others.filter_map(|(_, sheets)| sheets.get(&key.sheet)?.get(&key.cell));
         let same = others.find_map(|ready| {
-            let picture = ready.picture.as_ref()?;
-            (picture.bitmap == bitmap).then(|| picture.clone())
+            let [part] = &ready.parts[..] else {
+                return None;
+            };
+            let is_whole = part.from == whole(&part.picture);
+            (is_whole && part.picture.bitmap == bitmap).then(|| part.picture.clone())
         });
         same.unwrap_or_else(|| Picture::new(bitmap))
     }
@@ -462,7 +577,7 @@ impl Tiles {
     pub fn shrink_to(&mut self, limit: usize) {
         let wanted: HashSet<Key> = self.wanted.iter().copied().collect();
         let mut others = self.all();
-        others.retain(|(key, _)| !wanted.contains(key));
+        others.retain(|(key, _)| !wanted.contains(key) && !self.is_seen(key));
         others.sort_by_key(|(_, used)| *used);
         for (key, _) in others {
             if self.bytes <= limit {
@@ -498,9 +613,11 @@ impl Tiles {
             return;
         }
         let places: HashMap<Key, u64> = self.wanted.iter().copied().zip(0..).collect();
+        let keeps = self.kept() > 0;
         let mut all = self.all();
         all.sort_by_key(|(key, used)| match places.get(key) {
             Some(place) => (1, u64::MAX - place),
+            None if keeps && self.is_seen(key) => (2, *used),
             None => (0, *used),
         });
         // Always one, however large.
@@ -541,14 +658,30 @@ impl Tiles {
     /// sharp as it is with the set `before`, or as it can be.
     pub fn can_show(
         &self,
-        sheet: Sheet,
-        set: SetId,
+        (sheet, layer, set): (Sheet, Layer, SetId),
         alike: &[Alike],
         part: Rect,
         before: SetId,
     ) -> bool {
-        let layer = Layer::Page;
-        let is_there = |set, cell| {
+        sheet.cells(part).all(|cell| {
+            let is_there = |set| {
+                let key = Key {
+                    sheet,
+                    layer,
+                    set,
+                    cell,
+                };
+                self.find(&key).is_some()
+            };
+            let is_sharp = sets_for(sheet, set, alike, cell).any(is_there);
+            is_sharp
+                || (!is_there(before) && self.parts((sheet, layer, set), alike, cell).is_some())
+        })
+    }
+
+    /// Whether every square of a part of the page is there, its own or lent.
+    pub fn has_all(&self, (sheet, layer, set): (Sheet, Layer, SetId), part: Rect) -> bool {
+        sheet.cells(part).all(|cell| {
             let key = Key {
                 sheet,
                 layer,
@@ -556,32 +689,60 @@ impl Tiles {
                 cell,
             };
             self.find(&key).is_some()
-        };
-        sheet.cells(part).all(|cell| {
-            let mut same = alike
-                .iter()
-                .filter(|one| !sheet.touches(cell, &one.different));
-            is_there(set, cell)
-                || same.any(|one| is_there(one.set, cell))
-                || (!is_there(before, cell)
-                    && self.stretched((sheet, layer, set), alike, cell).is_some())
         })
     }
 
-    /// The tiles of another size that cover a square, from the nearest in size: with this set of changes, or
-    /// with another where the page is the same there.
-    fn stretched(
+    /// From now on this part of the page is seen with this set of changes. What it does not have yet is lent
+    /// to it now by the sets where it is the same: later they may be gone, or too many to look at.
+    pub fn lend(
+        &mut self,
+        (sheet, layer, set): (Sheet, Layer, SetId),
+        alike: &[Alike],
+        part: Rect,
+    ) {
+        for cell in sheet.cells(part) {
+            let key = Key {
+                sheet,
+                layer,
+                set,
+                cell,
+            };
+            if self.find(&key).is_some() {
+                continue;
+            }
+            let Some(parts) = self.parts((sheet, layer, set), alike, cell) else {
+                continue;
+            };
+            let ready = Ready {
+                parts,
+                is_lent: true,
+                used: Cell::new(self.tick()),
+            };
+            self.bytes += ready.cost();
+            let sheets = self.ready.entry((sheet.page, layer, set)).or_default();
+            sheets.entry(sheet).or_default().insert(cell, ready);
+        }
+    }
+
+    /// What there is to show in a square with a set of changes: its own, that of another set where they are
+    /// the same, or parts of another size.
+    fn parts(
         &self,
         (sheet, layer, set): (Sheet, Layer, SetId),
         alike: &[Alike],
         cell: (u32, u32),
-    ) -> Option<Stretched<'_>> {
-        let same = alike
-            .iter()
-            .filter(|one| !sheet.touches(cell, &one.different));
-        let sets = std::iter::once(set).chain(same.map(|one| one.set));
-        sets.filter_map(|set| self.ready.get(&(sheet.page, layer, set)))
-            .find_map(|sheets| stretched(sheets, sheet, sheet.cell(cell)))
+    ) -> Option<Vec<Part>> {
+        let used = self.tick();
+        let of_set = |set| self.ready.get(&(sheet.page, layer, set));
+        let sets = || sets_for(sheet, set, alike, cell);
+        let exact = sets().find_map(|set| of_set(set)?.get(&sheet)?.get(&cell));
+        if let Some(ready) = exact {
+            ready.used.set(used);
+            return Some(ready.parts.clone());
+        }
+        let square = sheet.cell(cell);
+        let mut sheets = sets().filter_map(of_set);
+        sheets.find_map(|sheets| stretched(sheets, sheet, square, used))
     }
 
     pub fn bytes(&self) -> usize {
@@ -600,74 +761,43 @@ impl Tiles {
         part: Rect,
         place: Rect,
     ) -> Vec<Tile> {
-        let mut shown = Vec::new();
-        let used = self.tick();
         let (wide, high) = (place.size().width, place.size().height);
-        let in_window = |cell: Rect, size: (u32, u32)| {
-            let x = |at: f64| place.left + at / f64::from(size.0) * wide;
-            let y = |at: f64| place.top + at / f64::from(size.1) * high;
-            Rect::new(x(cell.left), y(cell.top), x(cell.right), y(cell.bottom))
+        let in_window = |shows: Rect| {
+            let x = |at: f64| place.left + at / f64::from(sheet.size.0) * wide;
+            let y = |at: f64| place.top + at / f64::from(sheet.size.1) * high;
+            Rect::new(x(shows.left), y(shows.top), x(shows.right), y(shows.bottom))
         };
-        let of_set = |set| self.ready.get(&(sheet.page, layer, set))?.get(&sheet);
-        for cell in sheet.cells(part) {
-            let square = sheet.cell(cell);
-            let same = alike
-                .iter()
-                .filter(|one| !sheet.touches(cell, &one.different));
-            let mut sets = std::iter::once(set).chain(same.map(|one| one.set));
-            let exact = sets.find_map(|set| of_set(set)?.get(&cell));
-            if let Some(ready) = exact {
-                ready.used.set(used);
-                if let Some(picture) = &ready.picture {
-                    shown.push(Tile {
-                        picture: picture.clone(),
-                        from: whole(picture),
-                        to: in_window(square, sheet.size),
-                    });
-                }
-                continue;
-            }
-            let Some(found) = self.stretched((sheet, layer, set), alike, cell) else {
-                continue;
-            };
-            for (own, ready) in found.tiles {
-                ready.used.set(used);
-                let Some(picture) = &ready.picture else {
-                    continue;
-                };
-                let wanted = found.square;
-                let common = Rect::new(
-                    own.left.max(wanted.left),
-                    own.top.max(wanted.top),
-                    own.right.min(wanted.right),
-                    own.bottom.min(wanted.bottom),
-                );
-                if common.left >= common.right || common.top >= common.bottom {
-                    continue;
-                }
-                shown.push(Tile {
-                    picture: picture.clone(),
-                    from: part_of(picture, own, common),
-                    to: in_window(common, found.size),
-                });
-            }
-        }
-        shown
+        let cells = sheet.cells(part);
+        let parts = cells.filter_map(|cell| self.parts((sheet, layer, set), alike, cell));
+        let tiles = parts.flatten().map(|part| Tile {
+            to: in_window(part.shows),
+            picture: part.picture,
+            from: part.from,
+        });
+        tiles.collect()
     }
 }
 
-/// Tiles of another size over a square.
-struct Stretched<'a> {
-    /// Of the whole page there, in pixels.
-    size: (u32, u32),
-    /// The square, in those pixels.
-    square: Rect,
-    /// Each with its place, in those pixels.
-    tiles: Vec<(Rect, &'a Ready)>,
+/// The sets of changes from which a square can be taken, its own first.
+fn sets_for(
+    sheet: Sheet,
+    set: SetId,
+    alike: &[Alike],
+    cell: (u32, u32),
+) -> impl Iterator<Item = SetId> + '_ {
+    let same = alike
+        .iter()
+        .filter(move |one| !sheet.touches(cell, &one.different));
+    std::iter::once(set).chain(same.map(|one| one.set))
 }
 
-fn stretched(sheets: &HashMap<Sheet, Cells>, sheet: Sheet, square: Rect) -> Option<Stretched<'_>> {
-    // The nearest in size first, and of two the sharper.
+/// A square out of the tiles of another size, from the nearest in size, and of two the sharper.
+fn stretched(
+    sheets: &HashMap<Sheet, Cells>,
+    sheet: Sheet,
+    square: Rect,
+    used: u64,
+) -> Option<Vec<Part>> {
     let mut others: Vec<(&Sheet, &Cells)> = sheets
         .iter()
         .filter(|(other, _)| **other != sheet)
@@ -689,33 +819,18 @@ fn stretched(sheets: &HashMap<Sheet, Cells>, sheet: Sheet, square: Rect) -> Opti
             square.right * x,
             square.bottom * y,
         );
-        let tiles = other.cells(wanted);
-        let tiles = tiles.map(|cell| Some((other.cell(cell), cells.get(&cell)?)));
-        Some(Stretched {
-            size: other.size,
-            square: wanted,
-            tiles: tiles.collect::<Option<_>>()?,
-        })
+        let there: Option<Vec<&Ready>> = other.cells(wanted).map(|cell| cells.get(&cell)).collect();
+        let there = there?;
+        there.iter().for_each(|ready| ready.used.set(used));
+        let parts = there.iter().flat_map(|ready| &ready.parts);
+        let parts = parts.filter_map(|part| part.cut_to(wanted));
+        Some(parts.map(|part| part.scaled(1.0 / x, 1.0 / y)).collect())
     })
 }
 
 fn whole(picture: &Picture) -> Rect {
     let Bitmap { width, height, .. } = &picture.bitmap;
     Rect::new(0.0, 0.0, f64::from(*width), f64::from(*height))
-}
-
-/// A part of what a picture shows, in its pixels: a plain one has only one.
-fn part_of(picture: &Picture, shows: Rect, part: Rect) -> Rect {
-    let whole = whole(picture);
-    if (whole.right, whole.bottom) == (1.0, 1.0) {
-        return whole;
-    }
-    Rect::new(
-        part.left - shows.left,
-        part.top - shows.top,
-        part.right - shows.left,
-        part.bottom - shows.top,
-    )
 }
 
 /// A picture as small as it can be: nothing when there is nothing to see in this layer, one pixel
@@ -885,15 +1000,15 @@ mod tests {
         let seen = |tiles: &Tiles, set| tiles.show((sheet, Layer::Page, set), &alike, WHOLE, PLACE);
         assert_eq!(seen(&tiles, now).len(), 3, "not the one that is different");
         let whole = Rect::new(0.0, 0.0, 1024.0, 1024.0);
-        assert!(!tiles.can_show(sheet, now, &alike, whole, before));
+        assert!(!tiles.can_show((sheet, Layer::Page, now), &alike, whole, before));
         let part = Rect::new(600.0, 0.0, 1024.0, 1024.0);
-        assert!(tiles.can_show(sheet, now, &alike, part, before));
+        assert!(tiles.can_show((sheet, Layer::Page, now), &alike, part, before));
 
         let mut missing = all_of(sheet)[0];
         missing.set = now;
         tiles.want(vec![missing]);
         assert_eq!(draw_all(&mut tiles), [missing]);
-        assert!(tiles.can_show(sheet, now, &alike, whole, before));
+        assert!(tiles.can_show((sheet, Layer::Page, now), &alike, whole, before));
         let shown = seen(&tiles, now);
         assert_eq!(shown.len(), 4);
 
@@ -903,6 +1018,90 @@ mod tests {
         tiles.want(rest);
         assert_eq!(draw_all(&mut tiles).len(), 3);
         assert_eq!(seen(&tiles, now), shown);
+    }
+
+    /// What was decided with a square is painted with it, whatever happens to where it came from.
+    #[test]
+    fn a_square_that_is_lent_stays_when_its_set_goes() {
+        let mut sets = Sets::default();
+        sets.wish(0, &one_gone(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        let now = sets.wished(0);
+        let alike = sets.alike(0, now);
+        let sheet = sheet(0, 1024);
+        let of = |set| (sheet, Layer::Page, set);
+        let mut tiles = Tiles::default();
+        tiles.want(all_of(sheet));
+        draw_all(&mut tiles);
+        tiles.lend(of(now), &alike, WHOLE);
+        for key in all_of(sheet) {
+            tiles.forget(key);
+        }
+        let whole = Rect::new(0.0, 0.0, 1024.0, 1024.0);
+        assert_eq!(tiles.show(of(now), &[], whole, PLACE).len(), 3);
+        assert!(!tiles.has_all(of(now), whole));
+        // They are still to be drawn, and are then its own.
+        let mut wanted = all_of(sheet);
+        wanted.iter_mut().for_each(|key| key.set = now);
+        tiles.want(wanted);
+        assert_eq!(draw_all(&mut tiles).len(), 4);
+        assert!(tiles.has_all(of(now), whole));
+
+        // Also those lent by another size, and then seen in a third.
+        let mut tiles = Tiles::default();
+        let small = Sheet::new(0, (512, 512), 5.12);
+        tiles.want(all_of(small));
+        draw_all(&mut tiles);
+        tiles.lend(of(now), &alike, WHOLE);
+        tiles.forget(all_of(small)[0]);
+        let shown = tiles.show(of(now), &[], whole, PLACE);
+        assert_eq!(shown.len(), 3);
+        assert!(shown.iter().all(|tile| tile.from.size().width == 256.0));
+        let larger = Sheet::new(0, (2048, 2048), 20.48);
+        let corner = Rect::new(1536.0, 1536.0, 2048.0, 2048.0);
+        let shown = tiles.show((larger, Layer::Page, now), &[], corner, PLACE);
+        assert_eq!(shown[0].from, Rect::new(384.0, 384.0, 512.0, 512.0));
+    }
+
+    #[test]
+    fn a_sharp_page_does_not_become_blurred_to_change() {
+        let mut sets = Sets::default();
+        sets.wish(0, &one_gone(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        let now = sets.wished(0);
+        let alike = sets.alike(0, now);
+        let (sharp, small) = (sheet(0, 1024), Sheet::new(0, (512, 512), 5.12));
+        let mut tiles = Tiles::default();
+        let mut wanted = all_of(small);
+        wanted.iter_mut().for_each(|key| key.set = now);
+        tiles.want([all_of(sharp), wanted].concat());
+        draw_all(&mut tiles);
+        let whole = Rect::new(0.0, 0.0, 1024.0, 1024.0);
+        let can = |before| tiles.can_show((sharp, Layer::Page, now), &alike, whole, before);
+        assert!(!can(SetId::ORIGINAL));
+        // When it was blurred before too, it is as good.
+        assert!(can(now));
+    }
+
+    #[test]
+    fn what_is_seen_goes_last_when_memory_is_short() {
+        let mut tiles = Tiles::with_limit(5 * FULL);
+        let seen = sheet(0, 512);
+        tiles.want(all_of(seen));
+        draw_all(&mut tiles);
+        tiles.are_seen(vec![(seen, SetId::ORIGINAL)]);
+        for page in 1..4 {
+            // As many as there is room for, and then it ends.
+            tiles.want(all_of(sheet(page, 1536)));
+            assert_eq!(draw_all(&mut tiles).len(), 4);
+        }
+        assert_eq!(show(&tiles, seen, Layer::Page).len(), 1);
+
+        // It never takes more than half of the room.
+        let large = sheet(5, 1024);
+        tiles.want(all_of(large));
+        draw_all(&mut tiles);
+        tiles.are_seen(vec![(large, SetId::ORIGINAL)]);
+        tiles.want(all_of(sheet(6, 1536)));
+        assert_eq!(draw_all(&mut tiles).len(), 3);
     }
 
     #[test]

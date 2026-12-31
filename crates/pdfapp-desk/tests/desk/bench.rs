@@ -175,7 +175,7 @@ impl FakeService {
 
 /// Where a piece is, the false engine paints this.
 pub fn color_of(piece: &Piece) -> [u8; 4] {
-    [20 + 20 * piece.id.index as u8, 0, 0, 255]
+    [(20 + 20 * piece.id.index % 220) as u8, 0, 0, 255]
 }
 
 /// Paints each piece where the changes leave it.
@@ -311,7 +311,7 @@ impl Service for FakeService {
             return Err(PdfError::new(ErrorCode::RenderFailed, ""));
         }
         if !changes.is_empty() {
-            assert_eq!(area.layer, Layer::Page, "nothing else changes");
+            assert_ne!(area.layer, Layer::Multiply, "it never changes");
             if let Some(code) = says.refuses_changes {
                 return Err(PdfError::new(code, ""));
             }
@@ -539,6 +539,19 @@ impl Bench {
     /// The next thing only, and what the desk makes of it. False when there was nothing.
     pub fn step(&mut self) -> bool {
         let has_worked = self.background.run_next();
+        self.wakes.store(0, Ordering::SeqCst);
+        self.desk.pump();
+        self.events.extend(self.desk.take_events());
+        has_worked
+    }
+
+    /// The same for one of those that wait, whichever, as with threads that are not all as quick. The
+    /// number is any.
+    pub fn step_at(&mut self, number: usize) -> bool {
+        let has_worked = match self.background.waiting() {
+            0 => self.background.run_next(),
+            waiting => self.background.run_at(number % waiting),
+        };
         self.wakes.store(0, Ordering::SeqCst);
         self.desk.pump();
         self.events.extend(self.desk.take_events());

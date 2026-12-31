@@ -323,6 +323,15 @@ impl<T> Asked<T> {
     }
 }
 
+/// Whether a layer is another one when the content of the page is changed. A link that covers only one line
+/// goes with it, and it is drawn over the page.
+pub(super) fn changes(layer: Layer) -> bool {
+    match layer {
+        Layer::Page | Layer::Above => true,
+        Layer::Multiply => false,
+    }
+}
+
 /// What the pictures of the pages may take when the person has not moved for a while, in bytes. What
 /// is in the window and just out of it stays anyway.
 const AT_REST: usize = 100 << 20;
@@ -469,6 +478,12 @@ impl Editor {
             }
         }
         self.show_what_has_come();
+        let seen = self.view.visible().map(|page| {
+            let sheet = self.sheet(PageKey(page));
+            (sheet, self.sets.shown(page))
+        });
+        let seen = seen.collect();
+        self.tiles.are_seen(seen);
     }
 
     /// The pages of which all that is different in the window has been drawn are seen as they are now.
@@ -479,10 +494,19 @@ impl Editor {
             let sheet = self.sheet(PageKey(page));
             let part = self.part_in_sight(PageKey(page), 0.0);
             let alike = self.sets.alike(page, wished);
+            let layers: Vec<Layer> = self.layers(page).filter(|layer| changes(*layer)).collect();
             let has_come = !is_seen
                 || !self.tiles.has_some(page)
-                || self.tiles.can_show(sheet, wished, &alike, part, shown);
+                || layers.iter().all(|&layer| {
+                    let tiles = &self.tiles;
+                    tiles.can_show((sheet, layer, wished), &alike, part, shown)
+                });
             if has_come {
+                if is_seen {
+                    for layer in layers {
+                        self.tiles.lend((sheet, layer, wished), &alike, part);
+                    }
+                }
                 self.sets.show_wished(page);
                 self.told_undrawn.remove(&page);
                 self.changed();
@@ -549,9 +573,10 @@ impl Editor {
 
     /// The changes with which a layer of a page is to be drawn.
     fn set_of(&self, page: u32, layer: Layer) -> SetId {
-        match layer {
-            Layer::Page => self.sets.wished(page),
-            Layer::Multiply | Layer::Above => SetId::ORIGINAL,
+        if changes(layer) {
+            self.sets.wished(page)
+        } else {
+            SetId::ORIGINAL
         }
     }
 
@@ -593,7 +618,7 @@ impl Editor {
             for (rank, layer) in (1..).zip(self.layers(page.0)) {
                 let set = self.set_of(page.0, layer);
                 for cell in sheet.cells(part) {
-                    let is_other = layer == Layer::Page && sheet.touches(cell, &different);
+                    let is_other = changes(layer) && sheet.touches(cell, &different);
                     let rank = if is_other { 0 } else { rank };
                     let center = sheet.cell(cell).center() * (1.0 / screen.pixels);
                     let at = Point::new(place.left, place.top) + center;

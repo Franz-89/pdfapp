@@ -71,7 +71,8 @@ pub trait Service: Send + Sync + 'static {
     }
 
     /// Like [`render_area`](Self::render_area), with some of the pieces of the page changed, by the same
-    /// code that saves them.
+    /// code that saves them. Asked for the content of the page, and for what is over it: a link goes with
+    /// its line.
     fn render_changed(
         &self,
         file: &InputFile,
