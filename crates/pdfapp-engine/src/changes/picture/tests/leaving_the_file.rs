@@ -1,6 +1,7 @@
 use qpdf::{QPdfObjectLike, QPdfObjectType, QPdfStream, StreamDecodeLevel};
 
 use super::*;
+use crate::document::{array, dict};
 
 const PICTURE: &[u8] = b"q 40 0 0 20 30 30 cm /I Do Q";
 const FORM: &[u8] = b"/F Do";
@@ -225,7 +226,12 @@ fn a_letter_can_borrow_the_image() {
 
 #[test]
 fn a_stamp_can_borrow_the_image() {
-    for kind in ["/Subtype /Form /BBox [0 0 200 200]", "/BBox [0 0 200 200]"] {
+    // The last one does not say at all that it is a drawing.
+    for kind in [
+        "/Subtype /Form /BBox [0 0 200 200]",
+        "/BBox [0 0 200 200]",
+        "",
+    ] {
         check_borrowed(|raw| {
             let look = raw.add_stream(kind, BIG);
             let stamp = "/Type /Annot /Subtype /Stamp /Rect [0 0 200 200] /F 4";
@@ -240,18 +246,20 @@ fn a_stamp_can_borrow_the_image() {
 
 #[test]
 fn a_mask_and_a_pattern_can_borrow_the_image() {
-    check_borrowed(|raw| {
-        let group = "/Group << /S /Transparency /CS /DeviceRGB >>";
-        let mask = format!("/Subtype /Form /BBox [0 0 200 200] {group}");
-        let mask = raw.add_stream(&mask, BIG);
-        Borrower {
-            content: b"q /K gs 90 90 90 90 re f Q",
-            entries: String::new(),
-            resources: format!(
-                ">> /ExtGState << /K << /SMask << /S /Luminosity /G {mask} 0 R >> >>"
-            ),
-        }
-    });
+    let group = "/Group << /S /Transparency /CS /DeviceRGB >>";
+    let whole = format!("/Subtype /Form /BBox [0 0 200 200] {group}");
+    for kind in [&whole, ""] {
+        check_borrowed(|raw| {
+            let mask = raw.add_stream(kind, BIG);
+            Borrower {
+                content: b"q /K gs 90 90 90 90 re f Q",
+                entries: String::new(),
+                resources: format!(
+                    ">> /ExtGState << /K << /SMask << /S /Luminosity /G {mask} 0 R >> >>"
+                ),
+            }
+        });
+    }
     check_borrowed(|raw| {
         let pattern = raw.add_stream(
             "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 60 60] \
@@ -294,6 +302,119 @@ fn an_image_under_a_name_that_is_not_text_stays() {
     assert_eq!((old_images(&result), staying), (1, 1));
     let result = to_memory(&result).unwrap();
     assert_eq!(drawn(&result, 1), drawn(&pdf, 1));
+    assert_eq!(foreseen(&pdf, 0, 0, Do::Delete), [Surprise::StaysElsewhere]);
+}
+
+/// The page and a stamp draw the same form, and the stamp looks for it in the list of the page.
+#[test]
+fn a_form_that_something_borrows_does_not_change() {
+    let mut raw = RawPdf::new();
+    let image = image(&mut raw);
+    let list = format!("/Resources << /XObject << /I {image} 0 R >> >>");
+    let form = raw.add_stream(
+        &format!("/Subtype /Form /BBox [0 0 200 200] {list}"),
+        b"q 40 0 0 20 30 30 cm /I Do Q 0 0 9 9 re f",
+    );
+    let look = raw.add_stream(
+        "/Subtype /Form /BBox [0 0 200 200]",
+        b"q 1 0 0 1 80 80 cm /F Do Q",
+    );
+    let entries = format!(
+        "/Resources << /XObject << /F {form} 0 R >> >> /Annots [<< /Type /Annot /Subtype /Stamp \
+         /Rect [0 0 200 200] /F 4 /AP << /N {look} 0 R >> >>]"
+    );
+    let pdf = |content: &[u8]| with_pages(raw.clone(), &[content], &entries, ["", ""]);
+    let (result, staying) = told(&pdf(FORM), &[(0, 0, Do::Delete)]);
+    let result = to_memory(&result).unwrap();
+    assert_eq!(drawn(&result, 0), drawn(&pdf(NOTHING), 0));
+    assert_eq!(staying, 1);
+}
+
+/// Some forms keep pages that are not in the document until someone asks for one more.
+#[test]
+fn a_hidden_page_keeps_its_image() {
+    for is_shared in [true, false] {
+        let mut raw = RawPdf::new();
+        let image = image(&mut raw);
+        let list = format!("<< /XObject << /I {image} 0 R >> >>");
+        let shared = raw.add(list.clone());
+        let list = if is_shared {
+            format!("{shared} 0 R")
+        } else {
+            list
+        };
+        let content = raw.add_stream("", PICTURE);
+        let hidden = raw.add(format!(
+            "<< /Type /Template /MediaBox [0 0 200 200] /Resources {list} \
+             /Contents {content} 0 R >>"
+        ));
+        let entries = format!("/Resources {list}");
+        let catalog = format!("/Names << /Templates << /Names [(t) {hidden} 0 R] >> >>");
+        let pdf = with_pages(raw, &[PICTURE], &entries, ["", &catalog]);
+        check_gone(&pdf, 0, false);
+        let result = changed(&pdf, &[(0, 0, Do::Delete)]);
+        let templates = result
+            .get_root()
+            .unwrap()
+            .get("/Names")
+            .and_then(dict)
+            .unwrap();
+        let templates = templates.get("/Templates").and_then(dict).unwrap();
+        let hidden = array(templates.get("/Names").unwrap()).unwrap().get(1);
+        let list = hidden
+            .and_then(dict)
+            .unwrap()
+            .get("/Resources")
+            .and_then(dict);
+        let list = list.unwrap().get("/XObject").and_then(dict).unwrap();
+        assert!(
+            list.has("/I"),
+            "its list has the image, shared: {is_shared}"
+        );
+    }
+}
+
+/// The same pixels in two objects are one picture for who looks.
+#[test]
+fn a_copy_of_the_image_is_not_forgotten() {
+    let pdf = |pages: &[&[u8]]| {
+        let mut raw = RawPdf::new();
+        let (first, second) = (image(&mut raw), image(&mut raw));
+        let entries = format!("/Resources << /XObject << /I {first} 0 R /J {second} 0 R >> >>");
+        with_pages(raw, pages, &entries, ["", ""])
+    };
+    // Listed, and never drawn: it goes too.
+    let unused = pdf(&[PICTURE, NOTHING]);
+    let (result, staying) = told(&unused, &[(0, 0, Do::Delete)]);
+    assert_eq!((old_images(&result), staying), (0, 0));
+    assert!(foreseen(&unused, 0, 0, Do::Delete).is_empty());
+    let used = pdf(&[PICTURE, b"q 40 0 0 20 30 30 cm /J Do Q"]);
+    let (result, staying) = told(&used, &[(0, 0, Do::Delete)]);
+    assert_eq!((old_images(&result), staying), (1, 1));
+    assert_eq!(
+        foreseen(&used, 0, 0, Do::Delete),
+        [Surprise::StaysElsewhere]
+    );
+    let result = to_memory(&result).unwrap();
+    assert_eq!(drawn(&result, 1), drawn(&used, 1));
+}
+
+/// Another page has a content that is broken.
+#[test]
+fn a_picture_stays_for_a_page_that_cannot_be_read() {
+    let mut raw = RawPdf::new();
+    let image = image(&mut raw);
+    let broken = raw.add_stream("/Filter /FlateDecode", b"this is not compressed");
+    let entries = format!("/Resources << /XObject << /I {image} 0 R >> >>");
+    let pdf = open(&with_pages(raw, &[PICTURE, NOTHING], &entries, ["", ""]));
+    let broken = pdf.get_object_by_id(broken as u32, 0).unwrap();
+    pdf.get_page(1).unwrap().set("/Contents", broken);
+    let pdf = to_memory(&pdf).unwrap();
+    // Not saved: qpdf cannot check a content like this.
+    let changing = open(&pdf);
+    let deleted = change(&pictures(&changing, 0)[0], Do::Delete);
+    assert_eq!(write(&changing, vec![deleted]).unwrap(), 1);
+    assert_eq!(old_images(&open(&to_memory(&changing).unwrap())), 1);
     assert_eq!(foreseen(&pdf, 0, 0, Do::Delete), [Surprise::StaysElsewhere]);
 }
 
@@ -364,14 +485,17 @@ fn what_programs_keep_of_a_changed_page_goes() {
     let small = raw.add_stream(&format!("{IMAGE} /ColorSpace /DeviceGray"), b"SMALLPAGE");
     let kept = raw.add_stream("", b"what the program that drew the page keeps");
     let entries = format!(
-        "/Resources << /XObject << /I {image} 0 R >> >> /Thumb {small} 0 R \
+        "/Resources << /XObject << /I {image} 0 R >> >> /Thumb {small} 0 R /Metadata {kept} 0 R \
          /PieceInfo << /Draw << /Private << /All {kept} 0 R /Same {image} 0 R >> >> >>"
     );
-    let pdf = with_pages(raw, &[PICTURE, NOTHING], &entries, ["", ""]);
+    let catalog = format!("/PieceInfo << /Draw << /Private {kept} 0 R >> >>");
+    let pdf = with_pages(raw, &[PICTURE, NOTHING], &entries, ["", &catalog]);
     let result = changed(&pdf, &[(0, 0, Do::Move(9.0, 9.0))]);
     let has = |page: u32, key: &str| result.get_page(page).unwrap().has(key);
-    assert!(!has(0, "/Thumb") && !has(0, "/PieceInfo"));
-    assert!(has(1, "/Thumb") && has(1, "/PieceInfo"));
+    for key in ["/Thumb", "/PieceInfo", "/Metadata"] {
+        assert_eq!((has(0, key), has(1, key)), (false, true), "{key}");
+    }
+    assert!(!result.get_root().unwrap().has("/PieceInfo"));
     // The other page still keeps the image, and the person is told.
     check_gone(&pdf, 0, false);
 }

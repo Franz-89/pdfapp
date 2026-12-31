@@ -101,14 +101,21 @@ pub fn apply(
         done.push(key.0);
         progress(done.len() as u32);
     }
-    let objects = removed.union(&originals).copied();
-    let objects = objects.filter(|object| !kept.contains(object)).collect();
+    if let Some(root) = pdf.get_root() {
+        // As for a page: what programs keep of the document as it was.
+        root.remove("/PieceInfo");
+    }
+    // The same picture can be in the file twice, and only one was drawn there.
+    let copies = reach::copies(pdf, &removed);
+    let can_go = |object: &Id| !kept.contains(copies.get(object).unwrap_or(object));
+    let objects = removed.iter().chain(&originals).chain(copies.keys());
+    let objects = objects.copied().filter(can_go).collect();
     let needed = reach::let_go(pdf, &objects)?;
-    let staying = removed.iter();
-    let staying = staying.filter(|image| kept.contains(image) || needed.contains(image));
+    let of_copies = needed.iter().filter_map(|object| copies.get(object));
+    let stays: HashSet<&Id> = kept.iter().chain(&needed).chain(of_copies).collect();
     Ok(Applied {
         pages: done,
-        staying: staying.count() as u32,
+        staying: removed.iter().filter(|image| stays.contains(image)).count() as u32,
     })
 }
 

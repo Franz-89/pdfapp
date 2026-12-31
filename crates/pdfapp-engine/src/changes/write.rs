@@ -70,6 +70,8 @@ pub fn page(
     // They show the page as it was: a small picture of it, and what the program that drew it kept.
     page.remove("/Thumb");
     page.remove("/PieceInfo");
+    // It can have such a picture too.
+    page.remove("/Metadata");
     if !out.after.is_empty() {
         let before = pdf.new_stream(b"q\n");
         add_content(pdf, page, &before, Matrix::IDENTITY, &out.after)
