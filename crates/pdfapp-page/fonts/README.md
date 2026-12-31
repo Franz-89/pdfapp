@@ -14,10 +14,15 @@ dot below, as in the ẹ́ of Yoruba, is drawn too far to the right: the fonts d
   carries this text.
 - **Do not change the files:** a changed font could not keep the name Liberation. A test compares them
   with the list below.
-- **How they are used:** they are inside the program, not beside it. The system reads from the disk
-  only the parts that are used, when they are used, so they do not slow down the start.
+- **How they are used:** they are inside the programs that write text, and the system reads from the
+  disk only the parts that are used, when they are used. The packages for the Mac have the same
+  programs for two processors, so the fonts are once in a folder beside them (`fonts`, or
+  `Resources/Fonts` in the app), with this license. A program built with `PDFAPP_FONTS_BESIDE=1` looks
+  for them there, or first in `PDFAPP_FONTS_DIR`: it reads a font when it is needed, and refuses to
+  write if the file is missing or is not the one it knows by size and sum (`src/font_files.rs`).
 
-To update them, replace the files with those of a new release, and the version and the checksums here.
+To update them, replace the files with those of a new release, and the version and the checksums here
+and in `src/font_files.rs`: the tests tell which are wrong.
 Look at the pictures of the tests again: `PDFAPP_PAGE_PICTURES=<folder> cargo test -p pdfapp-page`.
 Texts already saved in a list of edits may wrap in other places if a width has changed.
 

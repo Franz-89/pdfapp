@@ -126,7 +126,9 @@ def main():
         elif method == "Inhibit":
             write(method, values[1], values[2]["reason"])
             # It lasts until its object is closed.
-            path = f"/org/freedesktop/portal/desktop/inhibit/{invocation.get_message().get_serial()}"
+            name = sender.lstrip(":").replace(".", "_")
+            number = invocation.get_message().get_serial()
+            path = f"/org/freedesktop/portal/desktop/inhibit/{name}/{number}"
             info = node.lookup_interface("org.freedesktop.portal.Request")
             bus.register_object(path, info, call, None, None)
             invocation.return_value(GLib.Variant("(o)", (path,)))

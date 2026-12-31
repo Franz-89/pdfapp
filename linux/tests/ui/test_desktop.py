@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -198,17 +199,48 @@ class Desktop(Case):
         flags, reason = self.calls("Inhibit")[-1]
         self.assertEqual(flags, 1)
         self.assertIn("a.pdf", reason)
+        # Also at the tools, where the pages are out of sight.
+        app.click("app.menu.back")
+        app.find("list item", app.text("tool.edit.name"))
+        time.sleep(1)
+        self.assertEqual(self.calls("Close"), [])
+        app.edit()
         app.key("ctrl+s")
         app.find("button", app.text("app.action.continue"))
         wait("the session to be free", lambda: self.calls("Close"))
         self.assertQuiet(app)
 
     def test_told_to_end_it_saves(self):
-        """At the end of the session nobody can answer any more: what was added goes in a new file."""
-        app = self.edited(self.make("lease", "a.pdf", 2))
+        """At the end of the session nobody can answer any more: what was added goes in a new file. The
+        system can send more than one of them, one right after the other."""
+        end, closed, stop = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
+        for told in ([end], [closed], [stop], [end, closed], [closed, end], [end, end, closed, stop]):
+            with self.subTest(told=[one.name for one in told]):
+                app = self.edited(self.make("lease", "a.pdf", 2))
+                for one in told:
+                    app.process.send_signal(one)
+                self.assertEqual(app.process.wait(timeout=30), 0)
+                made = [name for name in self.files() if name.startswith("a-edited")]
+                self.assertEqual(made, ["a-edited.pdf"])
+                (self.folder / "a-edited.pdf").unlink()
+
+    def test_told_to_end_while_it_saves_on_a_dead_disk(self):
+        """The saving began from the question about closing, and never ends."""
+        there = self.folder / "slow-disk"
+        there.mkdir()
+        self.answer(folder=there)
+        app = self.edited(self.in_portal("b.pdf"), **self.preloaded("slow_disk.c"))
+        app.key("ctrl+q")
+        app.find("button", app.text("app.editor.unsaved.discard"))
+        app.key("Return")
+        wait("the folder", lambda: self.calls("ChooseFolder"))
+        time.sleep(1)
+        self.assertIsNone(app.process.poll())
+        start = time.monotonic()
         app.process.terminate()
         self.assertEqual(app.process.wait(timeout=30), 0)
-        self.assertIn("a-edited.pdf", self.files())
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertIn("could not be saved", app.log())
 
     def test_told_to_end_over_a_question_and_another_file(self):
         """The question is about the results, and the usual name is taken."""

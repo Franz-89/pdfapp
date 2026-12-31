@@ -132,6 +132,7 @@
   "error.timed-out": "L'elaborazione del file è stata interrotta perché richiedeva troppo tempo.",
   "error.page-timed-out": "Il rendering della pagina {0} ha richiesto troppo tempo ed è stato interrotto. Non sono state create immagini da questo file.",
   "error.renderer-unavailable": "Manca la parte del programma che mostra le pagine. Installalo di nuovo.",
+  "error.fonts-unavailable": "I font del programma sono mancanti o danneggiati. Installalo di nuovo.",
   "error.render-failed": "Non è stato possibile mostrare la pagina.",
   "error.out-of-memory": "Non c'è abbastanza memoria per questo file.",
   "error.internal": "Qualcosa è andato storto nel programma.",

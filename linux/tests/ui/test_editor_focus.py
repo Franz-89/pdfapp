@@ -1,6 +1,7 @@
 """Where the keys go, and where things are, after something else was used."""
 
 import subprocess
+import time
 import unittest
 
 import pyatspi
@@ -197,6 +198,56 @@ class Focus(Case):
         wait("the window", lambda: app.width() == 880)
         app.wait_until_still(0, 0, 880, 700)
         app.wait_for_keyboard(app.find("grouping", "contract.pdf"))
+
+    def test_a_narrower_window_takes_the_panel_away_with_the_keyboard(self):
+        """It goes to the pages, and not to the first button, which undoes."""
+        app = self.app
+
+        def in_the_field():
+            app.click_on(self.number())
+            app.wait_for_keyboard(self.number())
+            app.key("ctrl+a", "9")
+
+        def in_the_search():
+            app.key("ctrl+f")
+            search = app.find("entry", app.text("app.search"))
+            wait("the search", lambda: app.is_in(search))
+
+        for begin in (in_the_field, in_the_search):
+            with self.subTest(begin.__name__):
+                app.resize(1300, 700)
+                wait("the window", lambda: app.width() == 1300)
+                app.wait_until_still(0, 0, 1300, 700)
+                begin()
+                app.resize(880, 700)
+                wait("the window", lambda: app.width() == 880)
+                app.wait_for_keyboard(app.added()[0])
+                # The panel slides away, and it is after that that it would go elsewhere.
+                time.sleep(0.8)
+                app.wait_for_keyboard(app.added()[0])
+                app.key("space")
+                time.sleep(0.3)
+                self.assertEqual(len(app.added()), 1)
+                app.key("shift+space")
+        app.resize(1300, 700)
+        wait("what was typed is still there", lambda: app.read(self.number()) == "9 pt")
+
+    def test_escape_closes_the_panel_over_the_pages(self):
+        app = self.app
+        app.resize(660, 600)
+        wait("the window", lambda: app.width() == 660)
+        opacity = app.text("app.editor.property.opacity")
+        wait("the panel away", lambda: not app.is_shown("spin button", opacity))
+        for name, role_, inside in (
+            (app.text("app.editor.panel"), "spin button", opacity),
+            (app.text("app.editor.pages"), "list", app.text("app.editor.pages")),
+        ):
+            with self.subTest(name):
+                app.press(app.find("toggle button", name))
+                app.find(role_, inside)
+                app.key("Escape")
+                wait("it is away", lambda: not app.is_shown(role_, inside))
+                app.wait_for_keyboard(app.added()[0])
 
     def number(self, name="width"):
         return self.app.field(f"app.editor.property.{name}")

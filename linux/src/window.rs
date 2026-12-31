@@ -49,6 +49,10 @@ pub struct Window {
     /// Shows the panel over the pages, where there is no room for both.
     show_panel: gtk::ToggleButton,
     is_arranging: Cell<bool>,
+    /// The app has been told to end, and is saving.
+    is_ending: Cell<bool>,
+    /// Who has the keyboard, to know when it goes out of sight.
+    keyboard: glib::WeakRef<gtk::Widget>,
     asking: RefCell<Option<Rc<PasswordDialog>>>,
     /// The question before leaving a job in the middle.
     stopping: RefCell<Option<adw::AlertDialog>>,
@@ -157,6 +161,8 @@ impl Window {
             split: split.clone(),
             show_panel,
             is_arranging: Cell::default(),
+            is_ending: Cell::default(),
+            keyboard: glib::WeakRef::new(),
             asking: RefCell::default(),
             stopping: RefCell::default(),
             leaving: RefCell::default(),
@@ -169,6 +175,7 @@ impl Window {
         window.follow();
         window.follow_the_width();
         window.listen_to_the_system();
+        window.follow_the_keyboard();
         let views: Rc<dyn Views> = window.clone();
         session.tell(Rc::downgrade(&views));
         window.show_title();
@@ -331,13 +338,59 @@ impl Window {
             .set_narrow(is_editing && is_known && are_pictures_away);
         self.add.set_visible(!is_editing);
         self.show_the_way_back();
-        // Whatever goes away, who had the keyboard and is still there has it.
-        if let Some(keyboard) = keyboard
-            && gtk::prelude::GtkWindowExt::focus(&self.root).as_ref() != Some(&keyboard)
+        let Some(keyboard) = keyboard else { return };
+        let panel = self.split.sidebar();
+        let is_in_the_panel = panel.is_some_and(|panel| keyboard.is_ancestor(&panel));
+        if is_in_the_panel && !self.split.shows_sidebar() {
+            // It slides away, and until then it would have the keys.
+            self.desk.editor.take_the_keyboard();
+        } else if gtk::prelude::GtkWindowExt::focus(&self.root).as_ref() != Some(&keyboard)
             && keyboard.is_mapped()
         {
+            // Whatever goes away, who had the keyboard and is still there has it.
             keyboard.grab_focus();
         }
+    }
+
+    /// When who has the keyboard goes out of sight GTK gives it to the first button of the window, which undoes:
+    /// in the editor it goes to the pages.
+    fn follow_the_keyboard(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.root.connect_focus_widget_notify(move |root| {
+            let Some(window) = this.upgrade() else { return };
+            let now = gtk::prelude::GtkWindowExt::focus(root);
+            let before = window.keyboard.upgrade();
+            window.keyboard.set(now.as_ref());
+            // A menu that is closed gives it back by itself.
+            let was_in_the_window = before.filter(|before| {
+                before.ancestor(gtk::Popover::static_type()).is_none()
+                    && before.ancestor(adw::Dialog::static_type()).is_none()
+            });
+            let Some(before) = was_in_the_window else {
+                return;
+            };
+            let this = Rc::downgrade(&window);
+            glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+                if let Some(window) = this.upgrade()
+                    && !before.is_mapped()
+                    && window.desk.editor.is_open()
+                    && window.root.visible_dialog().is_none()
+                    && gtk::prelude::GtkWindowExt::focus(&window.root) == now
+                {
+                    window.desk.editor.take_the_keyboard();
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+
+    /// What is over the pages in a narrow window goes away. False when there is nothing.
+    pub fn uncover_the_pages(&self) -> bool {
+        let is_panel_over = self.split.is_collapsed() && self.split.shows_sidebar();
+        if is_panel_over {
+            self.desk.editor.leave_the_panel();
+        }
+        is_panel_over || self.desk.editor.uncover_the_pages()
     }
 
     /// Puts the keyboard in the search of the tools, also where the panel is away.
@@ -411,37 +464,51 @@ impl Window {
     }
 
     /// At the end of the session the desktop asks first, because the app holds it: see
-    /// [`Self::hold_the_session`]. Who goes on all the same, or ends the app from outside, sends this
-    /// signal, and there may be nobody to answer a question any more.
+    /// [`Self::hold_the_session`]. Who goes on all the same, or ends the app from outside, sends one of these
+    /// signals, or two of them one after the other, and there may be nobody to answer a question any more.
     fn listen_to_the_system(self: &Rc<Self>) {
+        const CLOSED: i32 = 1;
+        const STOP: i32 = 2;
         const END: i32 = 15;
-        let this = Rc::downgrade(self);
-        glib_unix::unix_signal_add_local(END, move || {
-            this.upgrade().map_or(glib::ControlFlow::Break, |window| {
-                window.told_to_end();
-                glib::ControlFlow::Continue
-            })
-        });
+        for signal in [CLOSED, STOP, END] {
+            let this = Rc::downgrade(self);
+            glib_unix::unix_signal_add_local(signal, move || {
+                this.upgrade().map_or(glib::ControlFlow::Break, |window| {
+                    window.told_to_end();
+                    glib::ControlFlow::Continue
+                })
+            });
+        }
     }
 
     /// What was added, also the text being written, is saved in a new file as always. Only when there is no
     /// place for it the question is asked, and the app stays.
     fn told_to_end(self: &Rc<Self>) {
+        if self.is_ending.replace(true) {
+            return;
+        }
         self.desk.editor.confirm_typed();
         // A question that is open may be about something else, and its answer would do that.
         self.session
             .run(|desk| desk.answer_leaving(LeaveAnswer::Stay));
+        // The saving can also have begun before, and never end.
+        let can_be_lost = self
+            .session
+            .read(|desk| desk.has_unsaved_edits() || desk.is_leaving());
         // It stops a job too, and removes what it had half done.
         self.session.run(Desk::close);
-        let can_save = self.session.read(|desk| {
-            desk.leave_question()
-                .is_some_and(|question| question.can_save)
-        });
-        if !can_save || self.session.needs_destination() {
+        let question = self.session.read(|desk| desk.leave_question());
+        if let Some(question) = question {
+            if !question.can_save || self.session.needs_destination() {
+                self.is_ending.set(false);
+                return;
+            }
+            self.session
+                .run(|desk| desk.answer_leaving(LeaveAnswer::Save));
+        }
+        if !can_be_lost {
             return;
         }
-        self.session
-            .run(|desk| desk.answer_leaving(LeaveAnswer::Save));
         // The session does not wait for ever, and neither does a disk that does not answer: then the app ends
         // as it was told to.
         let this = Rc::downgrade(self);
@@ -499,16 +566,22 @@ impl Window {
         let Some(application) = self.root.application() else {
             return;
         };
+        let before = self.holding.borrow().as_ref().map(|(_, why)| why.clone());
         let reason = self.session.read(|desk| {
             if desk.stage() == Stage::Running {
                 return desk.tool().map(|tool| tool.name.to_owned());
             }
-            let file = desk.file(desk.editor()?.file())?;
+            if !desk.has_unsaved_edits() {
+                return None;
+            }
+            // At the tools the document is out of sight, and it is still the same.
+            let Some(editor) = desk.editor() else {
+                return before.clone();
+            };
+            let file = desk.file(editor.file())?;
             let title = "app.editor.unsaved.title";
-            desk.has_unsaved_edits()
-                .then(|| texts::format(self.session.lang, title, &[&file.name]))
+            Some(texts::format(self.session.lang, title, &[&file.name]))
         });
-        let before = self.holding.borrow().as_ref().map(|(_, why)| why.clone());
         if before == reason {
             return;
         }
