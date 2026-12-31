@@ -12,7 +12,7 @@ use std::sync::Arc;
 use pdfapp_core::{ErrorCode, InputFile, PdfError, ToolId};
 use pdfapp_page::{EditList, ImageRef, MAX_JSON, Object, Size};
 
-use super::pieces::Picture;
+use super::tiles::Picture;
 use crate::item::{display_name, guarded};
 use crate::photos;
 use crate::private::PrivateFolder;

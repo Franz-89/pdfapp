@@ -218,9 +218,9 @@ fn what_is_in_sight_is_drawn_from_the_middle_and_the_rest_near_it_after() {
         .marks
         .iter()
         .map(|mark| match mark {
-            Mark::Piece(piece) => {
-                let size = piece.to.size();
-                assert_eq!(piece.from.size().width, size.width * 2.0, "sharp");
+            Mark::Tile(tile) => {
+                let size = tile.to.size();
+                assert_eq!(tile.from.size().width, size.width * 2.0, "sharp");
                 size.width * size.height
             }
             _ => panic!("{mark:?}"),
@@ -235,7 +235,7 @@ fn what_is_in_sight_is_drawn_from_the_middle_and_the_rest_near_it_after() {
 }
 
 #[test]
-fn zooming_shows_what_there_is_until_the_sharp_pieces_come() {
+fn zooming_shows_what_there_is_until_the_sharp_tiles_come() {
     let mut bench = open(3);
     bench.service.says().areas.clear();
     let at = Point::new(500.0, 400.0);
@@ -249,7 +249,7 @@ fn zooming_shows_what_there_is_until_the_sharp_pieces_come() {
     let small = |area: &pdfapp_core::Area| area.scale < 1.0;
     assert!(
         bench.service.says().areas.iter().all(small),
-        "no sharp piece while it changes"
+        "no sharp tile while it changes"
     );
     bench.background.advance(Duration::from_millis(60));
     bench.settle();
@@ -260,7 +260,7 @@ fn zooming_shows_what_there_is_until_the_sharp_pieces_come() {
 }
 
 #[test]
-fn pieces_scrolled_away_are_given_up() {
+fn tiles_scrolled_away_are_given_up() {
     let mut bench = open(100);
     bench.desk.edit(|editor| editor.go_to(PageKey(50)));
     bench.desk.edit(|editor| editor.go_to(PageKey(80)));
@@ -296,14 +296,14 @@ fn annotations_are_painted_over_what_is_added() {
     let mut bench = open_with(service);
     bench.rectangle((100.0, 100.0), (200.0, 200.0));
     let frame = bench.editor().frame();
-    let shade = |piece: &Piece| piece.picture.bitmap.rgba[1];
+    let shade = |tile: &Tile| tile.picture.bitmap.rgba[1];
     let order: Vec<u8> = frame.pages[0]
         .marks
         .iter()
         .map(|mark| match mark {
             Mark::Object { .. } => 0,
-            Mark::Multiply(piece) => shade(piece),
-            Mark::Piece(piece) => shade(piece),
+            Mark::Multiply(tile) => shade(tile),
+            Mark::Tile(tile) => shade(tile),
             _ => panic!("{mark:?}"),
         })
         .collect();
@@ -1644,9 +1644,9 @@ fn a_photo_goes_through_the_system_and_is_saved_as_a_jpeg() {
     assert!(matches!(&bench.said()[..], [Event::Tell(words)] if words.starts_with("one.heic: ")));
 }
 
-/// A worker that dies takes away a piece, and not the page nor what was added.
+/// A worker that dies takes away a tile, and not the page nor what was added.
 #[test]
-fn a_piece_that_fails_once_is_asked_for_again() {
+fn a_tile_that_fails_once_is_asked_for_again() {
     let mut bench = open(20);
     bench.rectangle((100.0, 100.0), (200.0, 150.0));
     bench.service.says().dead_pages.insert(10);

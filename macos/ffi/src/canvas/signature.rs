@@ -130,7 +130,7 @@ impl Canvas {
         Some(EditorSignature {
             look: (&*look).into(),
             place: place.into(),
-            picture: picture.map(|picture| Arc::new(Picture::Piece(picture))),
+            picture: picture.map(|picture| Arc::new(Picture::Tile(picture))),
         })
     }
 }

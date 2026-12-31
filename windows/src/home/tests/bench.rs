@@ -228,7 +228,7 @@ impl Window {
 
     pub fn show(&mut self) {
         // As the window does: whatever was owed to it is shown now.
-        self.home.has_only_board_news();
+        self.home.take_news();
         let size = self.home.room.size;
         self.view.set_scale(self.scale);
         self.view.show(&self.home, size, &mut Typewriter);

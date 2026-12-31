@@ -567,14 +567,14 @@ pub fn preview_pixels(longest_side: f64) -> u32 {
 pub enum Picture {
     Page(Arc<Bitmap>),
     /// Of the canvas.
-    Piece(Arc<desk::editor::Picture>),
+    Tile(Arc<desk::editor::Picture>),
 }
 
 impl Picture {
     fn bitmap(&self) -> &Bitmap {
         match self {
             Picture::Page(bitmap) => bitmap,
-            Picture::Piece(picture) => &picture.bitmap,
+            Picture::Tile(picture) => &picture.bitmap,
         }
     }
 }

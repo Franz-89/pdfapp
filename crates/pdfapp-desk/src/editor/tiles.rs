@@ -1,4 +1,4 @@
-//! The pictures of the pages: which pieces to ask for next, which to keep, and what to show while
+//! The pictures of the pages: which tiles to ask for next, which to keep, and what to show while
 //! the sharp ones are on their way.
 //!
 //! A page at a size in pixels is a grid of squares, for each of its layers. The worker keeps little,
@@ -16,7 +16,7 @@ use pdfapp_page::Rect;
 
 use super::work::{Failures, Lost, is_long};
 
-/// The side of a piece, in pixels.
+/// The side of a tile, in pixels.
 pub(crate) const SIDE: u32 = 512;
 
 /// A page smaller than this is asked for only as it is. A larger one also in a small size, which is
@@ -29,7 +29,7 @@ const AT_ONCE: usize = 2;
 /// A 5K window at any position takes some 90 MB for each layer that is not plain.
 const LIMIT: usize = 256 << 20;
 
-/// What a piece weighs besides its pixels.
+/// What a tile weighs besides its pixels.
 const ENTRY: usize = 512;
 
 /// Pixels that never change. An app can keep its own form of them, such as a texture, by `id`.
@@ -50,7 +50,7 @@ impl Picture {
 
 /// A part of a picture to stretch over a rectangle of the window.
 #[derive(Clone, Debug)]
-pub struct Piece {
+pub struct Tile {
     pub picture: Arc<Picture>,
     /// In pixels of the picture.
     pub from: Rect,
@@ -58,8 +58,8 @@ pub struct Piece {
     pub to: Rect,
 }
 
-impl PartialEq for Piece {
-    fn eq(&self, other: &Piece) -> bool {
+impl PartialEq for Tile {
+    fn eq(&self, other: &Tile) -> bool {
         (self.picture.id, self.from, self.to) == (other.picture.id, other.from, other.to)
     }
 }
@@ -83,7 +83,7 @@ impl Sheet {
         }
     }
 
-    /// The pieces that touch a rectangle of the page, in its pixels.
+    /// The tiles that touch a rectangle of the page, in its pixels.
     pub fn cells(&self, part: Rect) -> impl Iterator<Item = (u32, u32)> + use<> {
         let side = f64::from(SIDE);
         let count = |length: u32| length.div_ceil(SIDE);
@@ -97,7 +97,7 @@ impl Sheet {
             .flat_map(move |row| columns.clone().map(move |column| (column, row)))
     }
 
-    /// Where a piece is on the page, in its pixels.
+    /// Where a tile is on the page, in its pixels.
     pub fn cell(&self, (column, row): (u32, u32)) -> Rect {
         let (left, top) = (column * SIDE, row * SIDE);
         Rect::new(
@@ -163,7 +163,7 @@ enum Turn {
     NearLate,
 }
 
-pub(crate) struct Pieces {
+pub(crate) struct Tiles {
     /// The most urgent first.
     wanted: Vec<Key>,
     /// The pages in the window.
@@ -179,15 +179,15 @@ pub(crate) struct Pieces {
     failures: HashMap<u32, Failures>,
 }
 
-impl Default for Pieces {
-    fn default() -> Pieces {
-        Pieces::with_limit(LIMIT)
+impl Default for Tiles {
+    fn default() -> Tiles {
+        Tiles::with_limit(LIMIT)
     }
 }
 
-impl Pieces {
-    pub fn with_limit(limit: usize) -> Pieces {
-        Pieces {
+impl Tiles {
+    pub fn with_limit(limit: usize) -> Tiles {
+        Tiles {
             wanted: Vec::new(),
             in_sight: 0..u32::MAX,
             drawing: HashMap::new(),
@@ -253,7 +253,7 @@ impl Pieces {
 
     /// The most urgent that can be asked for now: of the pages whose turn comes first, the first.
     ///
-    /// One at a time for each page: the engine gives a page to one worker, so a second piece would
+    /// One at a time for each page: the engine gives a page to one worker, so a second tile would
     /// only wait there, in the place of another page.
     fn first(&self) -> Option<Key> {
         // When all that is wanted does not fit, the first are drawn and the others wait: otherwise
@@ -352,7 +352,7 @@ impl Pieces {
             .get(&key.cell)
     }
 
-    /// The answer for a piece: `None` when it was given up. One that failed waits for the end of
+    /// The answer for a tile: `None` when it was given up. One that failed waits for the end of
     /// this pause. It says whether there is something new to show.
     pub fn done(
         &mut self,
@@ -506,7 +506,7 @@ impl Pieces {
     /// `place` is where the whole page is in the window. Each square has its own picture or, while
     /// it is not there, a part of the same page in another size. No two of them are one over the
     /// other, so that what is transparent is drawn once.
-    pub fn show(&self, sheet: Sheet, layer: Layer, part: Rect, place: Rect) -> Vec<Piece> {
+    pub fn show(&self, sheet: Sheet, layer: Layer, part: Rect, place: Rect) -> Vec<Tile> {
         let mut shown = Vec::new();
         let Some(sheets) = self.ready.get(&(sheet.page, layer)) else {
             return shown;
@@ -535,7 +535,7 @@ impl Pieces {
             if let Some(ready) = exact.and_then(|cells| cells.get(&cell)) {
                 ready.used.set(used);
                 if let Some(picture) = &ready.picture {
-                    shown.push(Piece {
+                    shown.push(Tile {
                         picture: picture.clone(),
                         from: whole(picture),
                         to: in_window(square, sheet.size),
@@ -573,7 +573,7 @@ impl Pieces {
                     if common.left >= common.right || common.top >= common.bottom {
                         continue;
                     }
-                    shown.push(Piece {
+                    shown.push(Tile {
                         picture: picture.clone(),
                         from: part_of(picture, own, common),
                         to: in_window(common, other.size),
@@ -655,19 +655,19 @@ mod tests {
     }
 
     /// Draws until there is nothing more to ask for.
-    fn draw_all(pieces: &mut Pieces) -> Vec<Key> {
+    fn draw_all(tiles: &mut Tiles) -> Vec<Key> {
         let mut drawn = Vec::new();
-        while let Some((key, _)) = pieces.next() {
+        while let Some((key, _)) = tiles.next() {
             assert!(drawn.len() < 1000, "it never ends");
             drawn.push(key);
-            pieces.done(key, Some(Ok(Some(picture(&key)))), 0);
+            tiles.done(key, Some(Ok(Some(picture(&key)))), 0);
         }
         drawn
     }
 
-    fn covered(pieces: &[Piece]) -> f64 {
-        let area = |piece: &Piece| piece.to.size().width * piece.to.size().height;
-        pieces.iter().map(area).sum()
+    fn covered(tiles: &[Tile]) -> f64 {
+        let area = |tile: &Tile| tile.to.size().width * tile.to.size().height;
+        tiles.iter().map(area).sum()
     }
 
     const PLACE: Rect = Rect::new(10.0, 20.0, 1010.0, 1020.0);
@@ -692,123 +692,123 @@ mod tests {
 
     #[test]
     fn a_few_at_a_time_and_those_no_longer_wanted_are_given_up() {
-        let mut pieces = Pieces::default();
+        let mut tiles = Tiles::default();
         let keys = [0, 1, 2].map(|page| all_of(sheet(page, 1200)));
-        pieces.want(keys.concat());
-        let started: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
-        // Of two pages: a page has one worker, and a second piece would only wait for it.
+        tiles.want(keys.concat());
+        let started: Vec<(Key, Query)> = std::iter::from_fn(|| tiles.next()).collect();
+        // Of two pages: a page has one worker, and a second tile would only wait for it.
         let first: Vec<Key> = started.iter().map(|(key, _)| *key).collect();
         assert_eq!(first, [keys[0][0], keys[1][0]]);
         assert_eq!(first.len(), AT_ONCE);
-        pieces.want(vec![keys[1][0], keys[1][5], keys[2][5]]);
+        tiles.want(vec![keys[1][0], keys[1][5], keys[2][5]]);
         assert!(started[0].1.is_cancelled() && !started[1].1.is_cancelled());
-        assert!(!pieces.done(started[0].0, None, 0), "nothing new");
-        assert_eq!(pieces.next().unwrap().0, keys[2][5]);
+        assert!(!tiles.done(started[0].0, None, 0), "nothing new");
+        assert_eq!(tiles.next().unwrap().0, keys[2][5]);
     }
 
     #[test]
     fn until_the_sharp_ones_come_another_size_is_stretched() {
-        let mut pieces = Pieces::default();
+        let mut tiles = Tiles::default();
         let (small, large) = (sheet(0, 600), sheet(0, 2400));
-        assert!(pieces.show(large, Layer::Page, WHOLE, PLACE).is_empty());
-        pieces.want(all_of(small));
-        draw_all(&mut pieces);
-        let shown = pieces.show(large, Layer::Page, WHOLE, PLACE);
+        assert!(tiles.show(large, Layer::Page, WHOLE, PLACE).is_empty());
+        tiles.want(all_of(small));
+        draw_all(&mut tiles);
+        let shown = tiles.show(large, Layer::Page, WHOLE, PLACE);
         // All the page, and nothing twice.
         assert!((covered(&shown) - 1e6).abs() < 1.0, "{}", covered(&shown));
 
         // One of the sharp ones: only its square is of it.
         let first = all_of(large)[0];
-        pieces.want(vec![first]);
-        draw_all(&mut pieces);
-        let shown = pieces.show(large, Layer::Page, WHOLE, PLACE);
+        tiles.want(vec![first]);
+        draw_all(&mut tiles);
+        let shown = tiles.show(large, Layer::Page, WHOLE, PLACE);
         assert!((covered(&shown) - 1e6).abs() < 1.0);
         let sharp = shown
             .iter()
-            .filter(|piece| piece.from.size().width == 512.0 && piece.to.size().width < 300.0);
+            .filter(|tile| tile.from.size().width == 512.0 && tile.to.size().width < 300.0);
         assert_eq!(sharp.count(), 1);
         let top_left = &shown[0].to;
         assert_eq!((top_left.left, top_left.top), (10.0, 20.0));
         // Of another page or layer there is nothing.
         assert!(
-            pieces
+            tiles
                 .show(sheet(1, 600), Layer::Page, WHOLE, PLACE)
                 .is_empty()
         );
-        assert!(pieces.show(large, Layer::Above, WHOLE, PLACE).is_empty());
+        assert!(tiles.show(large, Layer::Above, WHOLE, PLACE).is_empty());
     }
 
     #[test]
     fn memory_has_a_limit_and_what_is_wanted_goes_last() {
-        let mut pieces = Pieces::with_limit(5 * FULL);
+        let mut tiles = Tiles::with_limit(5 * FULL);
         for page in 0..4 {
-            pieces.want(all_of(sheet(page, 1024)));
-            draw_all(&mut pieces);
-            assert!(pieces.bytes() <= 5 * FULL);
+            tiles.want(all_of(sheet(page, 1024)));
+            draw_all(&mut tiles);
+            assert!(tiles.bytes() <= 5 * FULL);
         }
-        let seen = |pieces: &Pieces, page| {
-            let shown = pieces.show(sheet(page, 1024), Layer::Page, WHOLE, PLACE);
+        let seen = |tiles: &Tiles, page| {
+            let shown = tiles.show(sheet(page, 1024), Layer::Page, WHOLE, PLACE);
             shown.len()
         };
-        assert_eq!([0, 1, 2, 3].map(|page| seen(&pieces, page)), [0, 0, 1, 4]);
+        assert_eq!([0, 1, 2, 3].map(|page| seen(&tiles, page)), [0, 0, 1, 4]);
         // More than there is room for does not go round for ever.
-        pieces.want(all_of(sheet(9, 4096)));
-        assert_eq!(draw_all(&mut pieces).len(), 5);
+        tiles.want(all_of(sheet(9, 4096)));
+        assert_eq!(draw_all(&mut tiles).len(), 5);
         // Even one that is larger than everything.
-        let mut pieces = Pieces::with_limit(10);
-        pieces.want(all_of(sheet(0, 1024)));
-        assert_eq!(draw_all(&mut pieces).len(), 1);
-        assert_eq!(seen(&pieces, 0), 1);
+        let mut tiles = Tiles::with_limit(10);
+        tiles.want(all_of(sheet(0, 1024)));
+        assert_eq!(draw_all(&mut tiles).len(), 1);
+        assert_eq!(seen(&tiles, 0), 1);
     }
 
     #[test]
     fn what_is_wanted_stays_when_the_rest_goes() {
-        let mut pieces = Pieces::default();
+        let mut tiles = Tiles::default();
         for page in 0..4 {
-            pieces.want(all_of(sheet(page, 1024)));
-            draw_all(&mut pieces);
+            tiles.want(all_of(sheet(page, 1024)));
+            draw_all(&mut tiles);
         }
-        let has = |pieces: &Pieces| [0, 1, 2, 3].map(|page| pieces.has_some(page));
+        let has = |tiles: &Tiles| [0, 1, 2, 3].map(|page| tiles.has_some(page));
         // The one used longest ago first.
-        pieces.shrink_to(12 * FULL);
-        assert_eq!(has(&pieces), [false, true, true, true]);
-        pieces.shrink_to(0);
-        assert_eq!(has(&pieces), [false, false, false, true]);
-        assert!(pieces.next().is_none(), "nothing to draw again");
-        pieces.let_go();
-        assert_eq!((has(&pieces), pieces.bytes()), ([false; 4], 0));
+        tiles.shrink_to(12 * FULL);
+        assert_eq!(has(&tiles), [false, true, true, true]);
+        tiles.shrink_to(0);
+        assert_eq!(has(&tiles), [false, false, false, true]);
+        assert!(tiles.next().is_none(), "nothing to draw again");
+        tiles.let_go();
+        assert_eq!((has(&tiles), tiles.bytes()), ([false; 4], 0));
     }
 
     #[test]
     fn a_page_that_fails_is_not_tried_for_ever() {
-        let mut pieces = Pieces::default();
-        pieces.want(all_of(sheet(3, 1024)));
+        let mut tiles = Tiles::default();
+        tiles.want(all_of(sheet(3, 1024)));
         // It may be a worker that died for another reason.
-        let (key, _) = pieces.next().unwrap();
-        assert!(!pieces.done(key, Some(Err(Lost::Worker)), 0));
+        let (key, _) = tiles.next().unwrap();
+        assert!(!tiles.done(key, Some(Err(Lost::Worker)), 0));
         for pause in 1..4 {
-            assert!(pieces.next().is_none(), "a pause");
+            assert!(tiles.next().is_none(), "a pause");
             // That of another does not end it.
-            pieces.rested(100);
-            assert!(pieces.next().is_none());
-            pieces.rested(pause - 1);
+            tiles.rested(100);
+            assert!(tiles.next().is_none());
+            tiles.rested(pause - 1);
             // The page beside does not wait.
-            pieces.want([all_of(sheet(3, 1024)), all_of(sheet(4, 1024))].concat());
-            let (key, _) = pieces.next().unwrap();
-            let (other, _) = pieces.next().unwrap();
+            tiles.want([all_of(sheet(3, 1024)), all_of(sheet(4, 1024))].concat());
+            let (key, _) = tiles.next().unwrap();
+            let (other, _) = tiles.next().unwrap();
             assert_eq!((key.sheet.page, other.sheet.page), (3, 4));
-            pieces.done(other, None, 0);
-            assert_eq!(pieces.done(key, Some(Err(Lost::Worker)), pause), pause == 3);
-            pieces.want(all_of(sheet(3, 1024)));
+            tiles.done(other, None, 0);
+            assert_eq!(tiles.done(key, Some(Err(Lost::Worker)), pause), pause == 3);
+            tiles.want(all_of(sheet(3, 1024)));
         }
-        pieces.rested(3);
-        assert!(pieces.has_failed(3) && pieces.next().is_none());
-        pieces.try_again(3);
-        assert_eq!(draw_all(&mut pieces).len(), 4);
+        tiles.rested(3);
+        assert!(tiles.has_failed(3) && tiles.next().is_none());
+        tiles.try_again(3);
+        assert_eq!(draw_all(&mut tiles).len(), 4);
     }
 
-    fn is_late(pieces: &mut Pieces, page: u32) {
-        pieces.failures.entry(page).or_default().is_late = true;
+    fn is_late(tiles: &mut Tiles, page: u32) {
+        tiles.failures.entry(page).or_default().is_late = true;
     }
 
     fn page_of(next: Option<&(Key, Query)>) -> Option<u32> {
@@ -817,36 +817,36 @@ mod tests {
 
     #[test]
     fn a_page_that_takes_long_gives_its_place_only_to_what_comes_before() {
-        let mut pieces = Pieces::default();
+        let mut tiles = Tiles::default();
         let of = |page| all_of(sheet(page, 1024));
-        pieces.look_at(0..3);
-        pieces.want([of(0), of(1), of(3)].concat());
-        let (slow, beside) = (pieces.next().unwrap(), pieces.next().unwrap());
+        tiles.look_at(0..3);
+        tiles.want([of(0), of(1), of(3)].concat());
+        let (slow, beside) = (tiles.next().unwrap(), tiles.next().unwrap());
         assert_eq!([slow.0, beside.0].map(|key| key.sheet.page), [0, 1]);
-        is_late(&mut pieces, 0);
+        is_late(&mut tiles, 0);
         // Nothing in sight waits: both go on, and what is near waits.
-        assert!(pieces.next().is_none() && !slow.1.is_cancelled());
-        is_late(&mut pieces, 1);
-        assert!(pieces.next().is_none());
+        assert!(tiles.next().is_none() && !slow.1.is_cancelled());
+        is_late(&mut tiles, 1);
+        assert!(tiles.next().is_none());
         assert!(
             !slow.1.is_cancelled() && !beside.1.is_cancelled(),
             "two slow ones"
         );
         // Another page comes in sight: one of the two is enough.
-        pieces.want([of(0), of(1), of(2), of(3)].concat());
-        assert!(pieces.next().is_none() && pieces.next().is_none());
+        tiles.want([of(0), of(1), of(2), of(3)].concat());
+        assert!(tiles.next().is_none() && tiles.next().is_none());
         let given_up = [&slow, &beside]
             .into_iter()
             .filter(|one| one.1.is_cancelled());
         let given_up: Vec<Key> = given_up.map(|one| one.0).collect();
         assert_eq!(given_up.len(), 1);
-        pieces.done(given_up[0], None, 0);
+        tiles.done(given_up[0], None, 0);
         // All of what is in sight, then what was given up, then what is near.
         let mut order = Vec::new();
         while order.len() < 9 {
-            let (key, _) = pieces.next().unwrap();
+            let (key, _) = tiles.next().unwrap();
             order.push(key.sheet.page);
-            pieces.done(key, Some(Ok(Some(picture(&key)))), 0);
+            tiles.done(key, Some(Ok(Some(picture(&key)))), 0);
         }
         assert_eq!(order[..4], [2; 4]);
         assert_eq!(order[4..8], [given_up[0].sheet.page; 4]);
@@ -855,39 +855,39 @@ mod tests {
 
     #[test]
     fn a_page_is_slow_until_something_of_it_is_not() {
-        let mut pieces = Pieces::default();
-        pieces.want(all_of(sheet(0, 1024)));
-        let (key, query) = pieces.next().unwrap();
+        let mut tiles = Tiles::default();
+        tiles.want(all_of(sheet(0, 1024)));
+        let (key, query) = tiles.next().unwrap();
         // Waiting for a worker, or for the document to be open, is not the page.
-        pieces.look_at_time();
-        assert!(!pieces.is_late(0) && !pieces.holds_back(0));
+        tiles.look_at_time();
+        assert!(!tiles.is_late(0) && !tiles.holds_back(0));
         query.begin();
-        pieces.look_at_time();
-        assert!(!pieces.is_late(0), "it has just begun");
-        is_late(&mut pieces, 0);
-        assert!(pieces.holds_back(0));
-        assert!(pieces.done(key, Some(Ok(Some(picture(&key)))), 0));
-        assert!(!pieces.is_late(0));
+        tiles.look_at_time();
+        assert!(!tiles.is_late(0), "it has just begun");
+        is_late(&mut tiles, 0);
+        assert!(tiles.holds_back(0));
+        assert!(tiles.done(key, Some(Ok(Some(picture(&key)))), 0));
+        assert!(!tiles.is_late(0));
         // The engine has a limit of its own, and at its end the page is given up.
-        let (key, _) = pieces.next().unwrap();
-        assert!(pieces.done(key, Some(Err(Lost::Time)), 1) && pieces.has_failed(0));
-        assert_eq!(page_of(pieces.next().as_ref()), None);
+        let (key, _) = tiles.next().unwrap();
+        assert!(tiles.done(key, Some(Err(Lost::Time)), 1) && tiles.has_failed(0));
+        assert_eq!(page_of(tiles.next().as_ref()), None);
     }
 
     /// The answers about the document of before never come here.
     #[test]
     fn another_document_does_not_wait_for_the_answers_about_the_one_before() {
-        let mut pieces = Pieces::default();
-        pieces.want(all_of(sheet(0, 1200)));
-        let started: Vec<(Key, Query)> = std::iter::from_fn(|| pieces.next()).collect();
-        pieces.clear();
+        let mut tiles = Tiles::default();
+        tiles.want(all_of(sheet(0, 1200)));
+        let started: Vec<(Key, Query)> = std::iter::from_fn(|| tiles.next()).collect();
+        tiles.clear();
         assert!(started.iter().all(|(_, query)| query.is_cancelled()));
-        pieces.want(all_of(sheet(0, 1024)));
-        assert_eq!(draw_all(&mut pieces).len(), 4);
+        tiles.want(all_of(sheet(0, 1024)));
+        assert_eq!(draw_all(&mut tiles).len(), 4);
     }
 
     #[test]
-    fn a_plain_piece_takes_no_room() {
+    fn a_plain_tile_takes_no_room() {
         let plain = |pixel: [u8; 4]| Bitmap {
             width: 2,
             height: 2,

@@ -147,13 +147,13 @@ fn is_sharp(seen: &Seen) -> bool {
     let pixels = seen.frame.screen.pixels;
     let mut pages = seen.frame.pages.iter();
     pages.all(|page| {
-        let mut pieces = page.marks.iter().filter_map(|mark| match mark {
-            Mark::Piece(piece) => Some(piece),
+        let mut tiles = page.marks.iter().filter_map(|mark| match mark {
+            Mark::Tile(tile) => Some(tile),
             _ => None,
         });
         page.sheet == SheetState::Drawn
-            && pieces.all(|piece| {
-                let (from, to) = (piece.from.size().width, piece.to.size().width * pixels);
+            && tiles.all(|tile| {
+                let (from, to) = (tile.from.size().width, tile.to.size().width * pixels);
                 (from - to).abs() < 1.5
             })
     })
@@ -301,10 +301,8 @@ impl Shell {
                 return true;
             }
             Stage::Dragging(_) => {
-                self.change(|view| {
-                    view.pointer_cancelled();
-                });
                 self.with_board(|measured| measured.end_of("dragging"));
+                self.show_the_rest_while_held();
                 self.zoom_board(0)
             }
             Stage::Zooming(number, start, true) if is_drawn => {
@@ -366,6 +364,53 @@ impl Shell {
         // The first of those that do not wait for a drawing.
         self.ask_for_a_frame();
         true
+    }
+
+    /// What is around the pages is shown when the hand is still for a moment, with the button down: for the
+    /// thing that is dragged, and for a rectangle that selects many and then none, where all of the panel is
+    /// another one each time.
+    fn show_the_rest_while_held(&self) {
+        let Some(place) = self.view().board_place() else {
+            return;
+        };
+        let middle = place.center();
+        let rest = |shell: &Shell, to: &dyn Fn(usize) -> Point| {
+            let times = (0..TIMES).map(|number| {
+                shell.change(|view| view.pointer_moved(to(number), NONE));
+                // SAFETY: a window of ours, of which nothing is borrowed now.
+                let _ = unsafe { UpdateWindow(shell.window()) };
+                let start = Instant::now();
+                shell.rebuild();
+                // SAFETY: as above.
+                let _ = unsafe { UpdateWindow(shell.window()) };
+                milliseconds(start.elapsed())
+            });
+            times.collect::<Vec<f64>>()
+        };
+        let times = rest(self, &|number| {
+            point(middle.x + number as f32 * 7.0, middle.y + 40.0)
+        });
+        self.note_times("the rest, while a thing is held", times);
+        self.change(|view| {
+            view.pointer_cancelled();
+        });
+        self.key_on_page(Key::Escape, NONE);
+        let corner = point(place.x + 24.0, place.y + 24.0);
+        self.change(|view| view.pointer_down(corner, NONE));
+        let times = rest(self, &|number| {
+            if number % 2 == 0 {
+                point(middle.x + 180.0, middle.y + 160.0)
+            } else {
+                point(corner.x + 12.0, corner.y + 12.0)
+            }
+        });
+        self.note_times(
+            "the rest, while a rectangle selects many and then none",
+            times,
+        );
+        self.change(|view| {
+            view.pointer_cancelled();
+        });
     }
 
     /// So many times, from the start of it until the window has drawn it.
