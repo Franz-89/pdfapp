@@ -11,11 +11,13 @@ use pdfapp_core::PdfError;
 use pdfapp_page::{Color, FontId, Fonts, LineChange, Matrix, Point, Rect, Source, Surprise, To};
 
 use super::letters::{self, LineLetters};
+use super::near::Near;
 use super::show::{self, ShowChange};
 use super::{Out, ink, marks};
 use crate::content::font::Code;
 use crate::content::lines::Line;
-use crate::content::{PageContent, Show};
+use crate::content::reading::is_right_to_left;
+use crate::content::{Letter, PageContent, Show, State};
 use crate::edits::{missing_characters, place};
 
 /// A letter nearer than this to where it was has not moved, in points.
@@ -42,6 +44,8 @@ pub struct Added {
     pub scale: f64,
     /// `None` when it stays as it was.
     pub color: Option<Color>,
+    /// The show whose looks it has.
+    pub looks: u32,
 }
 
 /// Every line of a page that changes, with its place in the list of changes. Once for each page: two
@@ -51,12 +55,13 @@ pub fn change(
     changes: &[(usize, &Line, &To)],
     out: &mut Out,
 ) -> Result<(), PdfError> {
+    let covers = covers(page);
     let mut plan = Plan::default();
     for (index, line, to) in changes {
         match to {
             To::Gone => plan.remove_line(page, line),
             To::Line(change) => {
-                let places = Places::of(page, line, change, *index, out.shared.fonts)?;
+                let places = Places::of(page, line, change, *index, out.shared.fonts, &covers)?;
                 plan.change(page, line, places);
             }
             To::Picture(_) => return Err(super::refused(*index, "a line is not an image")),
@@ -102,6 +107,53 @@ impl Plan {
         }
     }
 
+    /// The letters of a new text one after the other in the content too, because that is how programs
+    /// read it, copy it and search in it. A letter that has not moved keeps its bytes as long as
+    /// nothing new must come before it.
+    fn write_in_order(&mut self, page: &PageContent, line: &Line, letters: Vec<(u32, Added)>) {
+        let is_still = |new: &Added| match new.glyph {
+            Glyph::Own(letter) => {
+                let before = page.letters[letter as usize].start;
+                new.scale == 1.0 && (new.at - before).length() < STILL
+            }
+            _ => false,
+        };
+        // For each letter, the first show that one after it could stay in.
+        let mut next = vec![u32::MAX; letters.len() + 1];
+        for (index, (show, new)) in letters.iter().enumerate().rev() {
+            let own = if is_still(new) { *show } else { u32::MAX };
+            next[index] = next[index + 1].min(own);
+        }
+        let first = line
+            .letters
+            .iter()
+            .map(|one| page.letters[one.letter as usize].show)
+            .min();
+        let mut host = None;
+        // The last letter that has stayed, while nothing new follows it.
+        let mut last = None;
+        for ((show, new), next) in letters.into_iter().zip(next.into_iter().skip(1)) {
+            let is_later = host.is_none_or(|host| show > host);
+            if let Glyph::Own(letter) = new.glyph
+                && is_still(&new)
+                && (is_later || (host == Some(show) && last.is_some_and(|last| letter > last)))
+            {
+                let colors = &mut self.shows.entry(show).or_default().colors;
+                colors.extend(new.color.map(|color| (letter, color)));
+                (host, last) = (Some(show), Some(letter));
+                continue;
+            }
+            // Its own operator, unless letters after it are in one before.
+            let own = Some(show).filter(|show| is_later && *show <= next);
+            let at = own.or(host).or(first).unwrap_or(show);
+            if let Glyph::Own(letter) = new.glyph {
+                self.shows.entry(show).or_default().gone.insert(letter);
+            }
+            self.shows.entry(at).or_default().added.push(new);
+            (host, last) = (Some(at), None);
+        }
+    }
+
     fn remove_line(&mut self, page: &PageContent, line: &Line) {
         for letter in line.all_letters() {
             self.show_of(page, letter).gone.insert(letter);
@@ -122,6 +174,8 @@ impl Plan {
             }
             left.extend(line.all_letters());
             self.lifted.push(to.shown);
+        } else if to.says_other && can_mix(page, line) {
+            self.write_in_order(page, line, to.shown);
         } else {
             for (host, new) in to.shown.into_iter().chain(to.unseen) {
                 let host = self.shows.entry(host).or_default();
@@ -169,6 +223,7 @@ impl Places {
         change: &LineChange,
         index: usize,
         fonts: &Fonts,
+        covers: &Near<u32>,
     ) -> Result<Places, PdfError> {
         let shadows = shadows(page, line);
         let color = |glyph: &Glyph| match glyph {
@@ -187,13 +242,15 @@ impl Places {
             let glyph = Glyph::Own(letter);
             let color = color(&glyph);
             let scale = change.scale;
+            let looks = page.letters[letter as usize].show;
             let new = Added {
                 glyph,
                 at,
                 scale,
                 color,
+                looks,
             };
-            (page.letters[letter as usize].show, new)
+            (looks, new)
         };
         if is_still && change.text.is_none() {
             let letters = line.letters.iter().map(|one| one.letter);
@@ -223,6 +280,7 @@ impl Places {
                             at,
                             scale,
                             color,
+                            looks: host,
                         },
                     )
                 }
@@ -237,87 +295,165 @@ impl Places {
             });
             places.unseen = unseen.collect();
         }
-        places.is_hidden = is_hidden(page, line, &places.shown, fonts);
+        places.is_hidden = is_hidden(page, line, &places.shown, fonts, covers);
         places.is_lifted = places.is_hidden && can_lift(page, &places.shown);
         Ok(places)
     }
 }
 
-/// What will not come out as a person expects.
+/// What will not come out as a person expects, for each of the changes of a page made together. `images`
+/// are those that change too.
 pub fn foresee(
     page: &PageContent,
-    line: &Line,
-    to: &To,
-    index: usize,
+    changes: &[(usize, &Line, &To)],
+    images: &HashSet<u32>,
     fonts: &Fonts,
-) -> Result<Vec<Surprise>, PdfError> {
-    let To::Line(change) = to else {
-        return Ok(Vec::new());
-    };
-    let places = Places::of(page, line, change, index, fonts)?;
-    let before = own_ink(page, line, fonts);
-    let after = new_ink(page, &places.shown, fonts);
-    let off = |inks: &[(&Show, Rect)]| {
-        let beyond = inks.iter().map(|(_, ink)| ink::beyond(*ink, page.sides));
-        beyond.fold(0.0, f64::max)
-    };
-    let is_mixed = line.letters.iter().any(|one| {
-        let state = &page.show(&page.letters[one.letter as usize]).state;
-        let alpha = if state.fills() {
-            state.fill_alpha
-        } else {
-            state.stroke_alpha
+) -> Result<Vec<Vec<Surprise>>, PdfError> {
+    let covers = covers(page);
+    let mut all = Vec::with_capacity(changes.len());
+    for &(index, line, to) in changes {
+        let places = match to {
+            To::Line(change) => Some(Places::of(page, line, change, index, fonts, &covers)?),
+            _ => None,
         };
-        alpha != 1.0 || state.is_blended || state.is_masked
+        let after = places
+            .as_ref()
+            .map(|places| new_ink(page, &places.shown, fonts));
+        all.push(Inked {
+            places,
+            before: own_ink(page, line, fonts),
+            after: after.unwrap_or_default(),
+        });
+    }
+    let touched = changes
+        .iter()
+        .flat_map(|(_, line, _)| line.all_letters())
+        .collect();
+    let neighbors = Neighbors::new(page, touched, images, &all, fonts);
+    let found = changes.iter().enumerate().map(|(at, (_, line, to))| {
+        let one = &all[at];
+        let (To::Line(change), Some(places)) = (to, &one.places) else {
+            return Vec::new();
+        };
+        let off = |inks: &[(&Show, Rect)]| {
+            let beyond = inks.iter().map(|(_, ink)| ink::beyond(*ink, page.sides));
+            beyond.fold(0.0, f64::max)
+        };
+        let is_mixed = line.letters.iter().any(|one| {
+            let state = &page.show(&page.letters[one.letter as usize]).state;
+            let is_seen_through = (state.fills() && state.fill_alpha != 1.0)
+                || (state.strokes() && state.stroke_alpha != 1.0);
+            is_seen_through || state.is_blended || state.is_masked
+        });
+        let found = [
+            (places.is_hidden && !places.is_lifted, Surprise::Cut),
+            (off(&one.after) > off(&one.before) + ROOM, Surprise::OffPage),
+            (neighbors.are_touched_by(at), Surprise::OverNeighbor),
+            (places.is_lifted, Surprise::OnTop),
+            (change.color.is_some() && is_mixed, Surprise::OtherColor),
+        ];
+        let found = found.into_iter().filter(|(is, _)| *is);
+        found.map(|(_, what)| what).collect()
     });
-    let found = [
-        (places.is_hidden && !places.is_lifted, Surprise::Cut),
-        (off(&after) > off(&before) + ROOM, Surprise::OffPage),
-        (
-            is_over_neighbor(page, line, &before, &after, fonts),
-            Surprise::OverNeighbor,
-        ),
-        (places.is_lifted, Surprise::OnTop),
-        (change.color.is_some() && is_mixed, Surprise::OtherColor),
-    ];
-    let found = found.into_iter().filter(|(is, _)| *is);
-    Ok(found.map(|(_, what)| what).collect())
+    Ok(found.collect())
 }
 
-/// Whether a line touches letters or images that it did not touch.
-fn is_over_neighbor(
-    page: &PageContent,
-    line: &Line,
-    before: &[(&Show, Rect)],
-    after: &[(&Show, Rect)],
-    fonts: &Fonts,
-) -> bool {
-    let own: HashSet<u32> = line.all_letters().collect();
-    let Some(all) = after.iter().map(|(_, ink)| *ink).reduce(Rect::and) else {
-        return false;
-    };
-    let is_new = |other: Rect| {
-        // Letters that only brush each other are nothing to tell.
-        let other = other.grown(-ROOM);
-        let touches = |inks: &[(&Show, Rect)]| inks.iter().any(|(_, ink)| ink::meet(*ink, other));
-        ink::meet(all, other) && touches(after) && !touches(before)
-    };
-    let images = page.images.iter().filter(|image| !image.is_hidden);
-    if images.filter_map(|image| image.around()).any(is_new) {
-        return true;
-    }
-    (0..).zip(&page.letters).any(|(index, letter)| {
-        let show = page.show(letter);
-        // Finding its shape takes longer than seeing that it is far.
-        let size = show.size() * 2.0;
-        let near = Rect::around([letter.start, letter.end]);
-        let is_near = near.is_some_and(|near| ink::meet(near.grown(size), all));
-        is_near && !own.contains(&index) && !show.is_hidden && {
-            let place = (letter.start, 1.0);
-            let ink = ink::around(page, show, &Glyph::Own(index), place, fonts);
-            ink.is_some_and(is_new)
+/// A changed line with the boxes of its letters before and after.
+struct Inked<'a> {
+    /// `None` when it is gone.
+    places: Option<Places>,
+    before: Vec<(&'a Show, Rect)>,
+    after: Vec<(&'a Show, Rect)>,
+}
+
+/// What a line can come over: all that stays where it was, and the other lines where they go.
+struct Neighbors<'a> {
+    page: &'a PageContent,
+    fonts: &'a Fonts,
+    lines: &'a [Inked<'a>],
+    images: Vec<Rect>,
+    /// Each letter with a box that is surely larger: finding its shape takes longer than seeing that
+    /// it is far.
+    letters: Near<u32>,
+    /// The letters of the other lines, before and after, with the place of the line in the list.
+    before: Near<usize>,
+    after: Near<usize>,
+}
+
+impl<'a> Neighbors<'a> {
+    fn new(
+        page: &'a PageContent,
+        touched: HashSet<u32>,
+        images: &HashSet<u32>,
+        lines: &'a [Inked<'a>],
+        fonts: &'a Fonts,
+    ) -> Neighbors<'a> {
+        let is_seen = |(index, letter): &(u32, &Letter)| {
+            !touched.contains(index) && !page.show(letter).is_hidden
+        };
+        let letters = (0..).zip(&page.letters).filter(is_seen);
+        let letters = letters.filter_map(|(index, letter)| {
+            let around = Rect::around([letter.start, letter.end])?;
+            Some((around.grown(page.show(letter).size() * 2.0), index))
+        });
+        let stay = (0..).zip(&page.images);
+        let stay = stay.filter(|(index, image)| !image.is_hidden && !images.contains(index));
+        let of_lines = |of: fn(&'a Inked<'a>) -> &'a Vec<(&'a Show, Rect)>| {
+            let all = lines.iter().enumerate();
+            all.flat_map(move |(at, line)| of(line).iter().map(move |(_, ink)| (*ink, at)))
+        };
+        Neighbors {
+            page,
+            fonts,
+            lines,
+            images: stay.filter_map(|(_, image)| image.around()).collect(),
+            letters: letters.collect(),
+            before: of_lines(|line| &line.before).collect(),
+            after: of_lines(|line| &line.after).collect(),
         }
-    })
+    }
+
+    /// Whether a line comes over something that it was not over before.
+    fn are_touched_by(&self, at: usize) -> bool {
+        let line = &self.lines[at];
+        // Letters that only brush each other are nothing to tell.
+        let touches = |inks: &[(&Show, Rect)], other: Rect| {
+            let other = other.grown(-ROOM);
+            inks.iter().any(|(_, ink)| ink::meet(*ink, other))
+        };
+        let is_new = |other: Rect| touches(&line.after, other) && !touches(&line.before, other);
+        if self.images.iter().any(|image| is_new(*image)) {
+            return true;
+        }
+        let near: HashSet<u32> = line
+            .after
+            .iter()
+            .flat_map(|(_, ink)| self.letters.to(*ink).map(|(_, letter)| *letter))
+            .collect();
+        let is_letter_new = |index: u32| {
+            let letter = &self.page.letters[index as usize];
+            let (show, place) = (self.page.show(letter), (letter.start, 1.0));
+            let ink = ink::around(self.page, show, &Glyph::Own(index), place, self.fonts);
+            ink.is_some_and(is_new)
+        };
+        if near.into_iter().any(is_letter_new) {
+            return true;
+        }
+        let others = |inks: &[(&Show, Rect)], all: &Near<usize>| -> HashSet<usize> {
+            let near = inks.iter().flat_map(|(_, ink)| {
+                let ink = ink.grown(-ROOM);
+                all.to(ink).map(|(_, other)| *other).collect::<Vec<_>>()
+            });
+            near.filter(|other| *other != at).collect()
+        };
+        let after = others(&line.after, &self.after);
+        !after.is_empty() && !after.is_subset(&others(&line.before, &self.before))
+    }
+}
+
+/// What is painted over something else, each with how many of [`PageContent::painted`] it can hide.
+fn covers(page: &PageContent) -> Near<u32> {
+    page.covers().into_iter().collect()
 }
 
 /// Less than this is not seen, in points.
@@ -361,7 +497,13 @@ fn in_line(page: &PageContent, to_line: Matrix, by: Point) -> Point {
 }
 
 /// Whether a crop, the box of a form, or something painted later hides more of a line than it did.
-fn is_hidden(page: &PageContent, line: &Line, letters: &[(u32, Added)], fonts: &Fonts) -> bool {
+fn is_hidden(
+    page: &PageContent,
+    line: &Line,
+    letters: &[(u32, Added)],
+    fonts: &Fonts,
+    covers: &Near<u32>,
+) -> bool {
     let before = own_ink(page, line, fonts);
     let after = new_ink(page, letters, fonts);
     let beyond = |(show, ink): &(&Show, Rect)| Some(ink::beyond(*ink, show.state.clip?));
@@ -382,8 +524,10 @@ fn is_hidden(page: &PageContent, line: &Line, letters: &[(u32, Added)], fonts: &
         inks.iter()
             .any(|(_, ink)| ink::meet(cover.grown(-ROOM), *ink))
     };
-    let mut covers = page.covers(first).into_iter();
-    covers.any(|cover| touches(cover, &after) && !touches(cover, &before))
+    after.iter().any(|(_, ink)| {
+        let mut near = covers.to(*ink).filter(|(_, over)| *over > first);
+        near.any(|(cover, _)| ink::meet(cover.grown(-ROOM), *ink) && !touches(*cover, &before))
+    })
 }
 
 /// Whether a line looks the same over all the rest of the page. What is seen through something, or
@@ -398,6 +542,27 @@ fn can_lift(page: &PageContent, letters: &[(u32, Added)]) -> bool {
         let is_seen_through = is_even && show.at.run == 0;
         !state.is_masked && !state.is_blended && (is_opaque || is_seen_through)
     })
+}
+
+/// Whether the letters of a line can be shown by the operators of each other: not when some mix with what
+/// is under them in a way that has no name of ours.
+fn can_mix(page: &PageContent, line: &Line) -> bool {
+    let shows = line
+        .letters
+        .iter()
+        .map(|one| page.show(&page.letters[one.letter as usize]));
+    let states: Vec<_> = shows.map(|show| &show.state).collect();
+    let alpha = |state: &State| (state.fill_alpha, state.stroke_alpha);
+    let is_plain = states
+        .iter()
+        .all(|state| !state.is_blended && !state.is_masked);
+    let is_even = |state: &State| state.fill_alpha == state.stroke_alpha;
+    is_plain && states.iter().all(|state| is_even(state))
+        || states.iter().all(|state| {
+            let first = states[0];
+            alpha(state) == alpha(first)
+                && (state.is_blended, state.is_masked) == (first.is_blended, first.is_masked)
+        })
 }
 
 /// The copies under the letters of a line that have another color: they keep it, or they would vanish
@@ -438,6 +603,12 @@ fn new_letters(
         });
         return Ok(own.collect());
     };
+    // They would go from left to right, the wrong way.
+    let mut turned: Vec<char> = text.chars().filter(|&c| is_right_to_left(c)).collect();
+    turned.dedup();
+    if !turned.is_empty() {
+        return Err(missing_characters(&turned, index + 1));
+    }
     let new = letters.letters.rewrite(text, fonts);
     if !new.missing.is_empty() {
         return Err(missing_characters(&new.missing, index + 1));

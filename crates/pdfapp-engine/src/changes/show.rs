@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use pdfapp_core::PdfError;
-use pdfapp_page::{Blend, Color, FontId, Point};
+use pdfapp_page::{Blend, Color, FontId, Matrix, Point};
 
 use super::Out;
 use super::line::{Added, Glyph};
@@ -42,7 +42,7 @@ pub fn write(
     for one in &change.added {
         pen.add(one, out)?;
     }
-    pen.go_back(out);
+    pen.go_back(out)?;
     out.splice(show.at.run, operation.range(), pen.text);
     Ok(())
 }
@@ -71,6 +71,9 @@ pub fn lifted(
 /// Writes operators, and knows the state in which they leave the text.
 struct Pen<'a> {
     page: &'a PageContent,
+    /// The one whose operator is written again.
+    host: &'a Show,
+    /// The one whose looks the letters have now.
     show: &'a Show,
     font: &'a Font,
     /// The one that is written: that of the show, or the page.
@@ -99,6 +102,7 @@ impl<'a> Pen<'a> {
     fn new(page: &'a PageContent, show: &'a Show) -> Pen<'a> {
         Pen {
             page,
+            host: show,
             show,
             font: page.font(show),
             run: show.at.run,
@@ -141,6 +145,58 @@ impl<'a> Pen<'a> {
         }
         self.set(&[state.line_width], "w");
         self.set(&[], "BT");
+        self.write_text_state(out);
+        self.set(&<[f64; 6]>::from(state.text), "Tm");
+        Ok(())
+    }
+
+    /// Takes the looks of another show, whose letters come here to be read in their order.
+    fn wear(&mut self, show: &'a Show, out: &mut Out) -> Result<(), PdfError> {
+        if std::ptr::eq(self.show, show) {
+            return Ok(());
+        }
+        self.show_waiting();
+        let before = &self.show.state;
+        let state = &show.state;
+        if (state.fill_alpha, state.stroke_alpha) != (before.fill_alpha, before.stroke_alpha) {
+            let alpha = if state.fills() {
+                state.fill_alpha
+            } else {
+                state.stroke_alpha
+            };
+            let look = out.shared.look(alpha as f32, Blend::Normal)?;
+            let name = out.add(self.run, "/ExtGState", &look);
+            self.set(&[], &format!("{name} gs"));
+        }
+        self.show = show;
+        self.font = self.page.font(show);
+        (self.scale, self.similar, self.rise) = (1.0, None, state.rise);
+        // Written also when it was the same, because the letters before can have had another one.
+        self.color = None;
+        for (paint, gray) in [(&state.fill, "g"), (&state.stroke, "G")] {
+            let paint = replayed_paint(self.page, paint, self.run, gray, out);
+            self.set(&[], &paint);
+        }
+        self.set(&[state.line_width], "w");
+        self.write_text_state(out);
+        self.back = 0.0;
+        self.set(&<[f64; 6]>::from(self.in_host(state.text)), "Tm");
+        (self.is_placed, self.along) = (true, 0.0);
+        Ok(())
+    }
+
+    /// A text matrix of the show whose looks are worn, in the units around the operator.
+    fn in_host(&self, text: Matrix) -> Matrix {
+        if self.run == self.host.at.run {
+            let to_page = place::compose(self.show.state.to_page, text);
+            place::compose(place::reverse(self.host.state.to_page), to_page)
+        } else {
+            text
+        }
+    }
+
+    fn write_text_state(&mut self, out: &mut Out) {
+        let state = &self.show.state;
         let name = self.font_name(out);
         self.set(&[], &format!("{name} {} Tf", decimal(state.size, 6)));
         self.set(&[state.letter_space], "Tc");
@@ -148,8 +204,6 @@ impl<'a> Pen<'a> {
         self.set(&[state.stretch * 100.0], "Tz");
         self.set(&[state.rise], "Ts");
         self.set(&[state.mode.into()], "Tr");
-        self.set(&<[f64; 6]>::from(state.text), "Tm");
-        Ok(())
     }
 
     /// Writes an operator, after the letters that are waiting.
@@ -273,6 +327,7 @@ impl<'a> Pen<'a> {
 
     /// Shows a letter in a new place, and leaves the state as that needs it.
     fn add(&mut self, new: &Added, out: &mut Out) -> Result<(), PdfError> {
+        self.wear(&self.page.shows[new.looks as usize], out)?;
         let similar = match new.glyph {
             Glyph::Similar(font, ..) => Some(font),
             _ => None,
@@ -312,7 +367,7 @@ impl<'a> Pen<'a> {
                 .text
                 .after(1.0, 1.0, Point::new(at.x, at.y - state.rise));
             self.back = 0.0;
-            self.set(&<[f64; 6]>::from(to), "Tm");
+            self.set(&<[f64; 6]>::from(self.in_host(to)), "Tm");
             (self.is_placed, self.along) = (true, 0.0);
             return;
         }
@@ -396,7 +451,8 @@ impl<'a> Pen<'a> {
     }
 
     /// Leaves everything as the show left it.
-    fn go_back(&mut self, out: &mut Out) {
+    fn go_back(&mut self, out: &mut Out) -> Result<(), PdfError> {
+        self.wear(self.host, out)?;
         let state = &self.show.state;
         self.paint(None, out);
         self.resize(1.0, None, out);
@@ -407,12 +463,51 @@ impl<'a> Pen<'a> {
         if self.is_placed {
             self.back = 0.0;
             self.set(&<[f64; 6]>::from(state.line), "Tm");
-            // The show starts at some distance along its line.
+            // The show starts at some distance along its line, and also across it after text that goes
+            // the other way.
             let start = Point::new(state.text.e, state.text.f);
-            self.along = -place::reverse(state.line).apply(start).y;
+            let start = place::reverse(state.line).apply(start);
+            let (along, across) = if self.font.is_vertical {
+                (-start.y, start.x)
+            } else {
+                (start.x, start.y)
+            };
+            self.go_across(across, out);
+            self.along = -along;
         }
         self.reach(self.show.advance);
         self.show_waiting();
+        Ok(())
+    }
+
+    /// Goes to the side of the writing. Only a font that is written that way can, and there was one, or
+    /// the show would start on its line.
+    fn go_across(&mut self, across: f64, out: &mut Out) {
+        if across.abs() < 1e-4 {
+            return;
+        }
+        let is_other = |show: &&Show| {
+            show.at.run == self.run
+                && show.at.operation < self.host.at.operation
+                && self.page.font(show).is_vertical != self.font.is_vertical
+        };
+        let Some(other) = self.page.shows.iter().rev().find(is_other) else {
+            return;
+        };
+        let (show, font) = (self.show, self.font);
+        (self.show, self.font) = (other, self.page.font(other));
+        // A thousandth of a unit for each number.
+        let name = self.font_name(out);
+        self.set(&[], &format!("{name} 1 Tf"));
+        let goes = if self.font.is_vertical {
+            across
+        } else {
+            across / show.state.stretch
+        };
+        self.set(&[], &format!("[{}] TJ", decimal(goes * -1000.0, 3)));
+        (self.show, self.font) = (show, font);
+        let name = self.font_name(out);
+        self.set(&[], &format!("{name} {} Tf", decimal(show.state.size, 6)));
     }
 }
 
@@ -424,14 +519,17 @@ fn replayed_paint(
     gray: &str,
     out: &mut Out,
 ) -> String {
-    let space = paint
-        .space
-        .map(|(at, _)| replayed(page, at, "/ColorSpace", run, out));
-    let set = paint.set.map(|at| replayed(page, at, "/Pattern", run, out));
-    if space.is_none() && set.is_none() {
-        return format!("0 {gray}");
-    }
-    space.into_iter().chain(set).collect::<Vec<_>>().join(" ")
+    let space = match paint.space {
+        None => format!("0 {gray}"),
+        Some((at, _)) => replayed(page, at, "/ColorSpace", run, out),
+    };
+    let set = paint
+        .set
+        .filter(|at| paint.space.is_none_or(|(space, _)| space != *at));
+    let Some(set) = set else { return space };
+    // Its numbers mean nothing without the space.
+    let set = replayed(page, set, "/Pattern", run, out);
+    format!("{space} {set}")
 }
 
 /// An operation written again in a run, maybe not its own, where its name must mean the same. `part` is

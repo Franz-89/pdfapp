@@ -153,6 +153,7 @@ impl Walk<'_> {
                     }
                 }
                 b"w" => state.line_width = operands().number(0),
+                b"sh" => self.shade(&state, &place)?,
                 b"gs" => self.set_look(&operands(), &mut state, place.resources),
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
                     let operands = operands();
@@ -203,6 +204,19 @@ impl Walk<'_> {
         }
         let points = points(stream, path).into_iter();
         let around = Rect::around(points.map(|point| state.to_page.apply(point)));
+        self.cover(around, state)
+    }
+
+    /// Takes note of a shade, which fills all that it can. It can end before.
+    fn shade(&mut self, state: &State, place: &Place) -> Result<(), TooMuch> {
+        let is_opaque = state.fill_alpha == 1.0 && !state.is_blended && !state.is_masked;
+        if place.is_hidden || !is_opaque {
+            return Ok(());
+        }
+        self.cover(Some(self.page.sides), state)
+    }
+
+    fn cover(&mut self, around: Option<Rect>, state: &State) -> Result<(), TooMuch> {
         let around = around.and_then(|around| match state.clip {
             Some(clip) => shared(around, clip),
             None => Some(around),
@@ -285,9 +299,9 @@ impl Walk<'_> {
         };
         let color = |space| color(space, &operands());
         match operator {
-            b"g" | b"G" => *paint = Paint::device(at, color(Space::Gray)),
-            b"rg" | b"RG" => *paint = Paint::device(at, color(Space::Rgb)),
-            b"k" | b"K" => *paint = Paint::device(at, color(Space::Cmyk)),
+            b"g" | b"G" => *paint = Paint::device(at, Space::Gray, color(Space::Gray)),
+            b"rg" | b"RG" => *paint = Paint::device(at, Space::Rgb, color(Space::Rgb)),
+            b"k" | b"K" => *paint = Paint::device(at, Space::Cmyk, color(Space::Cmyk)),
             b"cs" | b"CS" => {
                 let operands = operands();
                 let name = operands.name(0).unwrap_or_default();
