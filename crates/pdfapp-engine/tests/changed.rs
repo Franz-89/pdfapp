@@ -125,7 +125,9 @@ impl Doc {
         let pdf = open::pdf(&self.input).unwrap();
         let list = EditList::new(Vec::new()).with_changes(changes.list.clone());
         edits::write(&pdf, &list, &Fonts::new(), &BTreeMap::new(), &mut |_, _| {}).unwrap();
-        let path = self.folder.path().join("saved.pdf");
+        // Each in a file of its own: those that were drawn are still open.
+        let count = fs::read_dir(self.folder.path()).unwrap().count();
+        let path = self.folder.path().join(format!("saved-{count}.pdf"));
         save::save(&pdf, &path).unwrap();
         InputFile::new(path)
     }
@@ -369,4 +371,55 @@ fn a_protected_document_is_changed_too() {
     assert!(doc.renderer.is_open());
     doc.renderer.close();
     assert!(!doc.renderer.is_open());
+}
+
+/// While a person has a line changed, another program can save the document, and the next answer says that it
+/// is another one. On Windows a file that is held open cannot be written, replaced or removed.
+#[test]
+fn a_document_can_be_replaced_while_its_changed_pages_are_kept() {
+    let mut doc = doc(document());
+    let title = doc.line(1, "Page 1");
+    let changes = of(vec![Change::new(&title, To::Gone)]);
+    let mut ask_all = || {
+        let (renderer, input) = (&mut doc.renderer, &doc.input);
+        renderer.letters(input, title.id).unwrap();
+        renderer.picture_of(input, title.id, 1.0).unwrap();
+        renderer.foresee(input, 1, &changes.list).unwrap();
+        renderer.render_with(input, 1, 100, &changes).unwrap();
+        let area = area(1, Layer::Page);
+        renderer
+            .render_changed(input, area, &changes, &mut || false)
+            .unwrap();
+    };
+    ask_all();
+    // Its page is there without the file, until the file is another one.
+    let away = doc.folder.path().join("away.pdf");
+    fs::rename(&doc.input.path, &away).unwrap();
+    fs::rename(&away, &doc.input.path).unwrap();
+    let written = fs::OpenOptions::new().write(true).open(&doc.input.path);
+    drop(written.unwrap());
+    fs::remove_file(&doc.input.path).unwrap();
+    let other = String::from_utf8_lossy(&document()).replace("(Page 1)", "(Other)");
+    fs::write(&away, other).unwrap();
+    fs::rename(&away, &doc.input.path).unwrap();
+
+    let error = |result: Result<(), pdfapp_core::PdfError>| result.unwrap_err().code;
+    let (renderer, input) = (&mut doc.renderer, &doc.input);
+    let drawn = renderer.render_changed(input, area(1, Layer::Page), &changes, &mut || false);
+    assert_eq!(error(drawn.map(drop)), ErrorCode::FileChanged);
+    let foreseen = renderer.foresee(input, 1, &changes.list);
+    assert_eq!(error(foreseen.map(drop)), ErrorCode::FileChanged);
+    assert_eq!(doc.line(1, "Other").id.page, PageKey(1));
+}
+
+/// Pages asked for one after the other, each with its own number.
+#[test]
+fn many_pages_are_taken_one_at_a_time() {
+    let mut doc = doc(pdfapp_testkit::numbered(40));
+    for page in (0..40).chain([3, 39, 0]) {
+        let piece = doc.line(page, &(page + 1).to_string());
+        assert_eq!(piece.id.page, PageKey(page));
+        let letters = doc.renderer.letters(&doc.input, piece.id).unwrap();
+        assert_eq!(letters.text(), (page + 1).to_string());
+    }
 }

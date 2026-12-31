@@ -147,6 +147,8 @@ impl Lost {
             ErrorCode::TimedOut => Lost::Time,
             ErrorCode::InvalidOption
             | ErrorCode::MissingCharacters
+            | ErrorCode::CannotWriteInLine
+            | ErrorCode::ChangeNotPossible
             | ErrorCode::ObjectPageOutOfRange
             | ErrorCode::PageNotEditable => Lost::Refused,
             _ => Lost::Page,

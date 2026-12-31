@@ -7,8 +7,10 @@ use pdfapp_engine::changes::letters;
 use pdfapp_engine::content::PageContent;
 use pdfapp_engine::content::lines::Line;
 use pdfapp_engine::open;
-use pdfapp_page::{Color, Fonts, Matrix, Piece, Point, To};
-use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
+use pdfapp_page::{Color, Fonts, Matrix, Piece, Point, Rect, Surprise, To};
+use pdfium_render::prelude::{PdfDocument, PdfPageTextRenderMode, PdfRenderConfig, Pdfium};
+
+use crate::read::{self, Reading};
 
 /// Pixels in a point.
 pub const SCALE: f64 = 2.0;
@@ -23,6 +25,8 @@ pub struct Shown {
     pub height: usize,
     pub pixels: Vec<u8>,
     pub letters: Vec<Letter>,
+    /// In the order in which it is read, with the spaces that PDFium adds.
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -30,7 +34,10 @@ pub struct Letter {
     pub c: char,
     /// On the page as it is seen, in points.
     pub at: Point,
+    /// Of what is seen of it: of its edge when it has only that.
     pub color: Color,
+    /// Around its ink, on the page as it is seen.
+    pub around: Rect,
 }
 
 pub fn shown(
@@ -53,7 +60,19 @@ pub fn shown(
         .filter(|one| !one.is_generated().unwrap_or(true));
     let letters = letters.filter_map(|one| {
         let (x, y) = one.origin().ok()?;
-        let color = one.fill_color().ok()?;
+        let is_edge = one.render_mode().is_ok_and(|mode| {
+            use PdfPageTextRenderMode::{StrokedUnfilled, StrokedUnfilledClipping};
+            matches!(mode, StrokedUnfilled | StrokedUnfilledClipping)
+        });
+        let color = if is_edge {
+            one.stroke_color()
+        } else {
+            one.fill_color()
+        };
+        let color = color.ok()?;
+        let ink = one.tight_bounds().ok()?;
+        let corners = [(ink.left(), ink.top()), (ink.right(), ink.bottom())];
+        let corners = corners.map(|(x, y)| Point::new(x.value.into(), y.value.into()));
         Some(Letter {
             // PDFium's mark for a hyphen, when it takes it for the end of a line.
             c: one
@@ -61,14 +80,34 @@ pub fn shown(
                 .map_or('\u{fffd}', |c| if c == '\u{2}' { '-' } else { c }),
             at: to_view.apply(Point::new(x.value.into(), y.value.into())),
             color: Color(color.red(), color.green(), color.blue()),
+            around: Rect::around(corners.map(|corner| to_view.apply(corner)))?,
         })
     });
     Some(Shown {
         width: bitmap.width() as usize,
         height: bitmap.height() as usize,
         letters: letters.collect(),
+        text: text.all(),
         pixels: bitmap.as_rgba_bytes(),
     })
+}
+
+/// How many boxes have hardly any of these pixels. `size` is that of the page.
+pub fn letters_without_ink(
+    boxes: &[Area],
+    inked: &HashSet<usize>,
+    (width, height): (usize, usize),
+) -> usize {
+    let is_empty = |area: &&Area| {
+        let side = |value: f64, most: usize| (value.max(0.0) as usize).min(most - 1);
+        let (left, right) = (side(area[0], width), side(area[2], width));
+        let (top, bottom) = (side(area[1], height), side(area[3], height));
+        let pixels = (top..=bottom).flat_map(|y| (left..=right).map(move |x| y * width + x));
+        let found = pixels.filter(|pixel| inked.contains(pixel)).count();
+        // The thinnest letters fill a tenth of their box.
+        found * 12 < (right - left + 1) * (bottom - top + 1)
+    };
+    boxes.iter().filter(is_empty).count()
 }
 
 /// Boxes in pixels: left, top, right, bottom.
@@ -134,9 +173,10 @@ pub struct Trial<'a> {
 }
 
 impl Trial<'_> {
-    /// Letters that PDFium gives in another way.
+    /// A letter of the line that PDFium gives in another way, as one of a ligature.
     fn is_ligature(&self, c: char) -> bool {
-        !self.before.letters.iter().any(|one| one.c == c) && !"Zürich€ñ".contains(c)
+        let is_known = self.before.letters.iter().any(|one| one.c == c);
+        !is_known && self.line.text.contains(c)
     }
 
     /// What is wrong with a page after a change, or else where it can be another one.
@@ -208,6 +248,12 @@ impl Trial<'_> {
                         self.before.letters.len()
                     );
                     return Err(("there are more letters", what));
+                }
+                if read::compare(&self.before.text, &after.text, &line.text, to) == Reading::Wrong {
+                    return Err((
+                        "PDFium reads another text",
+                        read::difference(&self.before.text, &after.text),
+                    ));
                 }
                 return Ok(vec![old]);
             }
@@ -316,10 +362,145 @@ impl Trial<'_> {
             };
             return Err((what, format!("{inked} of {expected:.0}")));
         }
+        if self.have_ink(after, without) == Some(false) {
+            return Err(("a letter has no ink", String::new()));
+        }
+        match read::compare(&self.before.text, &after.text, &line.text, to) {
+            Reading::Right | Reading::Unknown => {}
+            Reading::OtherSpaces => {
+                return Err((
+                    "PDFium reads other spaces",
+                    read::difference(&self.before.text, &after.text),
+                ));
+            }
+            // It sorts the letters that are over each other, and leaves out those off the page.
+            Reading::Wrong if self.is_mixed(after) => {}
+            Reading::Wrong => {
+                return Err((
+                    "PDFium reads another text",
+                    read::difference(&self.before.text, &after.text),
+                ));
+            }
+        }
         if change.text.is_none() && after.letters.len() > self.before.letters.len() {
             let what = format!("{} > {}", after.letters.len(), self.before.letters.len());
             return Err(("there are more letters", what));
         }
         Ok(new)
+    }
+
+    /// The boxes in pixels of the letters of the line on a page, but for spaces.
+    pub fn boxes(&self, page: &Shown) -> Vec<Area> {
+        let same = |a: &Letter, b: &Letter| a.c == b.c && (a.at - b.at).length() < 0.06;
+        let others = self.before.letters.iter();
+        let others =
+            others.filter(|one| !self.starts.iter().any(|&at| (at - one.at).length() < 0.45));
+        let others: Vec<&Letter> = others.collect();
+        let letters = page.letters.iter().filter(|one| !one.c.is_whitespace());
+        let own = letters.filter(|one| !others.iter().any(|other| same(one, other)));
+        let own = own.map(|one| one.around);
+        own.map(|a| [a.left, a.top, a.right, a.bottom].map(|side| side * SCALE))
+            .collect()
+    }
+
+    /// Whether each letter has its ink on the page, when each had it before.
+    pub fn have_ink(&self, after: &Shown, without: &Shown) -> Option<bool> {
+        let size = (after.width, after.height);
+        let before = self.before.changes(without).collect();
+        if letters_without_ink(&self.boxes(self.before), &before, size) > 0 || self.is_mixed(after)
+        {
+            return None;
+        }
+        let now = after.changes(without).collect();
+        Some(letters_without_ink(&self.boxes(after), &now, size) == 0)
+    }
+
+    /// Whether the line is over other letters where it was not, or goes off the page.
+    pub fn is_mixed(&self, after: &Shown) -> bool {
+        let (is_over, is_off) = self.goes(after);
+        is_over || is_off
+    }
+
+    fn goes(&self, after: &Shown) -> (bool, bool) {
+        let said = |one: &&Letter| !one.c.is_whitespace();
+        let is_of_line =
+            |one: &&Letter| self.starts.iter().any(|&at| (at - one.at).length() < 0.45);
+        let same = |a: &Letter, b: &Letter| a.c == b.c && (a.at - b.at).length() < 0.06;
+        let old: Vec<&Letter> = self
+            .before
+            .letters
+            .iter()
+            .filter(said)
+            .filter(is_of_line)
+            .collect();
+        let others = self
+            .before
+            .letters
+            .iter()
+            .filter(said)
+            .filter(|one| !is_of_line(one));
+        let others: Vec<&Letter> = others.collect();
+        let new = after.letters.iter().filter(said);
+        let new: Vec<&Letter> = new
+            .filter(|one| !others.iter().any(|other| same(one, other)))
+            .collect();
+        let meet = |a: &Letter, b: &Letter| {
+            let (a, b) = (a.around, b.around.grown(-0.5));
+            a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
+        };
+        let touches = |all: &[&Letter], other: &Letter| all.iter().any(|one| meet(one, other));
+        let is_over = others
+            .iter()
+            .any(|other| touches(&new, other) && !touches(&old, other));
+        let (width, height) = (after.width as f64 / SCALE, after.height as f64 / SCALE);
+        let out = |all: &[&Letter]| {
+            let beyond = all.iter().map(|one| one.around).map(|a| {
+                let sides = [-a.left, -a.top, a.right - width, a.bottom - height];
+                sides.into_iter().fold(0.0, f64::max)
+            });
+            beyond.fold(0.0, f64::max)
+        };
+        let is_off = out(&new) > out(&old) + 0.5;
+        (is_over, is_off)
+    }
+
+    /// What was foreseen of a change that is right, and what PDFium shows of it: over other letters, off the
+    /// page, or hidden.
+    pub fn foreseen(
+        &self,
+        to: &To,
+        told: &[Surprise],
+        after: &Shown,
+        without: &Shown,
+    ) -> Vec<String> {
+        let (is_over, is_off) = self.goes(after);
+        let ink = |page: &Shown| page.changes(without).count() as f64;
+        let scale = match to {
+            To::Line(change) => change.scale,
+            _ => 1.0,
+        };
+        let least = 0.7 * ink(self.before) * scale * scale - 20.0;
+        let is_same_text = matches!(to, To::Line(change) if change.text.is_none());
+        let is_less = is_same_text && ink(after) < least;
+        let has = |what: &[Surprise]| what.iter().any(|one| told.contains(one));
+        let over = [Surprise::OverNeighbor];
+        let hidden = [Surprise::Cut, Surprise::OffPage, Surprise::OverNeighbor];
+        let mut all = Vec::new();
+        for (what, told, seen) in [
+            ("over another letter", has(&over), is_over),
+            ("off the page", has(&[Surprise::OffPage]), is_off),
+            ("less ink", has(&hidden), is_less),
+        ] {
+            let said = match (told, seen) {
+                (true, true) => "told and seen",
+                (false, true) => "NOT TOLD",
+                (false, false) => "neither",
+                // An image, or a shape, can be there.
+                (true, false) if what == "less ink" => "neither",
+                (true, false) => "told and not seen",
+            };
+            all.push(format!("foresee, {what}: {said}"));
+        }
+        all
     }
 }
