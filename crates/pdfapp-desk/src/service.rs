@@ -9,7 +9,7 @@ use pdfapp_core::{
     JobSpec, Lang, Options, PageBoxes, PageLayers, PageText, PdfError, Query, ToolId,
 };
 
-use pdfapp_page::{Change, FontId, Pieces};
+use pdfapp_page::{Change, FontId, Letters, PieceId, Pieces};
 
 use crate::photos::{PhotoConverter, readable};
 use crate::private::{PrivateFolder, remove_abandoned};
@@ -68,6 +68,31 @@ pub trait Service: Send + Sync + 'static {
             return Ok(None);
         }
         self.pieces(file, page).map(Some)
+    }
+
+    /// How a line of the original page is written, and what can be written in it. `None` when it was given
+    /// up.
+    fn letters(
+        &self,
+        _file: &InputFile,
+        _piece: PieceId,
+        _query: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        Err(no_editor())
+    }
+
+    /// One piece of the original page alone, on a transparent ground, with `scale` pixels in a point: the
+    /// part of the page that [`Piece::drawn_place`] says. `None` when it was given up.
+    ///
+    /// [`Piece::drawn_place`]: pdfapp_page::Piece::drawn_place
+    fn picture_of(
+        &self,
+        _file: &InputFile,
+        _piece: PieceId,
+        _scale: f64,
+        _query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        Err(no_editor())
     }
 
     /// Like [`render_area`](Self::render_area), with some of the pieces of the page changed, by the same

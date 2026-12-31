@@ -502,6 +502,20 @@ fn the_picture_of_a_piece_is_put_where_the_piece_goes() {
 }
 
 #[test]
+fn a_piece_drawn_alone_is_all_in_its_place() {
+    let words = line(0, Point::new(100.0, 200.0), 60.0, 0.0);
+    let place = words.drawn_place().unwrap();
+    assert_eq!(place, Rect::new(94.0, 185.0, 166.0, 209.0));
+    let image = Rect::new(10.0, 10.0, 30.0, 20.0);
+    assert_eq!(picture(1, image.into()).drawn_place(), Some(image));
+    let flat = Rect::new(10.0, 10.0, 30.0, 10.0);
+    let size = picture(1, flat.into()).drawn_place().unwrap().size();
+    assert!(size.width > 0.0 && size.height > 0.0);
+    let nowhere = Quad([Point::new(f64::NAN, 0.0); 4]);
+    assert_eq!(picture(1, nowhere).drawn_place(), None);
+}
+
+#[test]
 fn moving_adds_to_what_was_changed_before() {
     let piece = line(0, Point::new(100.0, 200.0), 60.0, 0.0);
     let once = piece.moved(None, Point::new(3.0, 4.0)).unwrap();

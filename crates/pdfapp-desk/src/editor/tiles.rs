@@ -537,6 +537,12 @@ impl Tiles {
         drawn.any(|&(other, layer, _)| (other, layer) == (page, Layer::Page))
     }
 
+    pub fn has(&self, sheet: &Sheet, set: SetId, cell: (u32, u32)) -> bool {
+        let drawn = self.ready.get(&(sheet.page, Layer::Page, set));
+        let cells = drawn.and_then(|sheets| sheets.get(sheet));
+        cells.is_some_and(|cells| cells.contains_key(&cell))
+    }
+
     /// Whether a part of the page, in pixels of `sheet`, can be seen with a set of changes: each square as
     /// sharp as it is with the set `before`, or as it can be.
     pub fn can_show(

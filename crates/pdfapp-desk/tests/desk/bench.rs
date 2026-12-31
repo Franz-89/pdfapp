@@ -16,7 +16,9 @@ use pdfapp_desk::{
     AdviceKind, Background, Desk, DeskEvent, FileId, FileState, PhotoConverter, Preferences,
     RunningJob, Service,
 };
-use pdfapp_page::{Change, Piece, Pieces, Rect};
+use pdfapp_page::{
+    Change, Color, Letter, Letters, Matrix, Piece, PieceId, Pieces, Rect, Style, Written,
+};
 use tempfile::TempDir;
 
 use crate::photos::FakePhotos;
@@ -58,6 +60,11 @@ pub struct Says {
     pub pieces_asked: Vec<u32>,
     /// The tiles drawn with some changes.
     pub changed_areas: Vec<(Area, Vec<Change>)>,
+    /// Pieces drawn alone, and how sharp.
+    pub alone: Vec<(PieceId, f64)>,
+    pub letters_asked: Vec<PieceId>,
+    /// The fonts of the document have no outlines.
+    pub has_no_outlines: bool,
     /// Pages cannot be drawn with changes, for this reason.
     pub refuses_changes: Option<ErrorCode>,
     /// So many of the next questions about layers, text and boxes are lost, as when the worker
@@ -173,6 +180,41 @@ impl FakeService {
     }
 }
 
+/// A line of a font where every letter is a square as wide as 8 points, and has nothing between them.
+pub fn letters_of(words: &str, has_outlines: bool) -> Letters {
+    const SIZE: f64 = 16.0;
+    let mut known: Vec<char> = Vec::new();
+    known.extend(words.chars().chain("abcdefghi 0123456789".chars()));
+    known.sort_unstable();
+    known.dedup();
+    let square =
+        pdfapp_page::Path::polygon(pdfapp_page::Quad::from(Rect::new(0.0, -0.5, 0.5, 0.0)).0);
+    let letters = known.iter().map(|&c| Letter {
+        text: c.to_string(),
+        outline: has_outlines.then(|| {
+            if c == ' ' {
+                Default::default()
+            } else {
+                square.clone()
+            }
+        }),
+        width: 0.5,
+    });
+    let style = Style {
+        letters: letters.collect(),
+        shape: Matrix::IDENTITY.after(SIZE, SIZE, Default::default()),
+        spacing: 0.0,
+        color: Color::BLACK,
+        similar: Default::default(),
+    };
+    let line = words.chars().enumerate().map(|(i, c)| Written {
+        style: 0,
+        letter: known.binary_search(&c).unwrap() as u32,
+        at: pdfapp_page::Point::new(8.0 * i as f64, 0.0),
+    });
+    Letters::new(vec![style], line.collect()).unwrap()
+}
+
 /// Where a piece is, the false engine paints this.
 pub fn color_of(piece: &Piece) -> [u8; 4] {
     [20 + 20 * piece.id.index as u8, 0, 0, 255]
@@ -191,14 +233,23 @@ fn paint(rgba: &mut [u8], area: Area, pieces: &[Piece], changes: &[Change]) {
             continue;
         };
         let place = Rect::around(spot.quad.0).unwrap();
-        for y in 0..area.height {
-            for x in 0..area.width {
-                let at = |along: u32, start: u32| (f64::from(start + along) + 0.5) / area.scale;
-                let point = pdfapp_page::Point::new(at(x, area.x), at(y, area.y));
-                if place.contains(point) {
-                    let first = (y * area.width + x) as usize * 4;
-                    rgba[first..first + 4].copy_from_slice(&color_of(piece));
-                }
+        // The pixels whose middle is in it.
+        let pixels = |from: f64, to: f64, start: u32, length: u32| {
+            let at = |along: f64| {
+                (along * area.scale - 0.5 - f64::from(start))
+                    .ceil()
+                    .max(0.0)
+            };
+            let end = (at(to) as usize).min(length as usize);
+            (at(from) as usize).min(end)..end
+        };
+        let columns = pixels(place.left, place.right, area.x, area.width);
+        for y in pixels(place.top, place.bottom, area.y, area.height) {
+            let row = y * area.width as usize;
+            for pixel in rgba.as_chunks_mut::<4>().0[row..][..area.width as usize][columns.clone()]
+                .iter_mut()
+            {
+                *pixel = color_of(piece);
             }
         }
     }
@@ -261,6 +312,50 @@ impl Service for FakeService {
             pieces: self.says().pieces.get(&page).cloned().unwrap_or_default(),
             is_complete: true,
         })
+    }
+
+    fn letters(
+        &self,
+        _: &InputFile,
+        piece: PieceId,
+        query: &Query,
+    ) -> Result<Option<Letters>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.may_lose()?;
+        let mut says = self.says();
+        says.letters_asked.push(piece);
+        let has_outlines = !says.has_no_outlines;
+        let found = says.pieces[&piece.page.0]
+            .iter()
+            .find(|one| one.id == piece);
+        let words = &found.and_then(Piece::line).expect("a line").text;
+        Ok(Some(letters_of(words, has_outlines)))
+    }
+
+    fn picture_of(
+        &self,
+        _: &InputFile,
+        piece: PieceId,
+        scale: f64,
+        query: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if query.is_cancelled() {
+            return Ok(None);
+        }
+        self.may_lose()?;
+        let mut says = self.says();
+        says.alone.push((piece, scale));
+        let mut found = says.pieces[&piece.page.0].iter();
+        let found = found.find(|one| one.id == piece).expect("a piece");
+        let size = found.drawn_place().unwrap().size();
+        let (width, height) = ((size.width * scale) as u32, (size.height * scale) as u32);
+        Ok(Some(Bitmap {
+            width,
+            height,
+            rgba: color_of(found).repeat((width * height) as usize),
+        }))
     }
 
     fn render_area(

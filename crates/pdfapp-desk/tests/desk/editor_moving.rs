@@ -1,0 +1,649 @@
+//! Moving, resizing, turning and replacing what was already on the pages.
+
+use std::path::PathBuf;
+
+use pdfapp_core::ErrorCode;
+use pdfapp_desk::editor::*;
+use pdfapp_page::{
+    Change, Draw, Handle, ObjectId, PageKey, Piece, Point, Rect, Refusal, To, WhyNot,
+};
+
+use crate::bench::*;
+use crate::editor::{NONE, PRIMARY, SHIFT};
+use crate::editor_existing::{PLAIN, image, line, open_on, pieces};
+
+/// The image of [`pieces`], from (300, 200) to (400, 260).
+const IMAGE: (f64, f64) = (350.0, 230.0);
+
+impl Bench {
+    /// What is in hand, as it is painted now: the number of its look and the box around it.
+    fn in_hand(&self) -> Vec<(u64, Rect)> {
+        let frame = self.editor().frame();
+        let marks = frame.pages.iter().flat_map(|page| &page.marks);
+        let hands = marks.filter_map(|mark| match mark {
+            Mark::Object { id, look, by } if *id > ObjectId(u64::MAX / 2) => {
+                Some((look.id, look.bounds.unwrap().moved(*by)))
+            }
+            _ => None,
+        });
+        hands.collect()
+    }
+
+    /// Like a hand that moves while the engine works: nothing is waited for.
+    fn press_at(&mut self, (x, y): (f64, f64)) {
+        let pointer = self.pointer(x, y, NONE, 1);
+        self.desk.edit(|editor| editor.press(pointer));
+    }
+
+    fn move_to(&mut self, (x, y): (f64, f64)) {
+        // Without the guides.
+        let pointer = self.pointer(x, y, PRIMARY, 1);
+        self.desk.edit(|editor| editor.moved(pointer));
+    }
+
+    fn release_at(&mut self, (x, y): (f64, f64)) {
+        let pointer = self.pointer(x, y, PRIMARY, 1);
+        self.desk.edit(|editor| editor.release(pointer));
+    }
+
+    fn handle(&self, wanted: Handle) -> (f64, f64) {
+        let frame = self.editor().frame();
+        let mut found = frame.over.iter().filter_map(|over| match over {
+            Over::Handle { handle, at } if *handle == wanted => Some(*at),
+            _ => None,
+        });
+        let at = found.next().expect("the handle");
+        let at = self.editor().view().to_page(PageKey(0), at);
+        (at.x, at.y)
+    }
+
+    fn drag_quietly(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.press_at(from);
+        self.settle();
+        self.move_to(to);
+        self.release_at(to);
+        self.settle();
+    }
+
+    fn changes(&mut self) -> Vec<Change> {
+        if self.editor().is_empty() {
+            return Vec::new();
+        }
+        self.save();
+        self.saved().changes
+    }
+}
+
+fn near(a: Rect, b: Rect) -> bool {
+    let sides = [
+        a.left - b.left,
+        a.top - b.top,
+        a.right - b.right,
+        a.bottom - b.bottom,
+    ];
+    sides.iter().all(|by| by.abs() < 0.01)
+}
+
+fn there() -> [u8; 4] {
+    color_of(&pieces()[1])
+}
+
+#[test]
+fn an_image_follows_the_hand_and_the_page_takes_it_when_it_stops() {
+    let mut bench = open_on(pieces());
+    bench.click(500.0, 500.0);
+    let before = bench.editor().frame().pages;
+    bench.press_at(IMAGE);
+    bench.settle();
+    // Pressed, and the page without it is there: nothing is seen to happen.
+    assert_eq!(bench.editor().frame().pages, before);
+    assert!(!bench.service.says().changed_areas.is_empty());
+
+    bench.move_to((360.0, 240.0));
+    assert_eq!(bench.seen(302.0, 202.0), PLAIN);
+    let [(look, place)] = bench.in_hand()[..] else {
+        panic!()
+    };
+    assert!(
+        near(place, Rect::new(310.0, 210.0, 410.0, 270.0)),
+        "{place:?}"
+    );
+    // From here on it is only the look that moves.
+    let asked = bench.service.says().areas.len();
+    for x in 0..50 {
+        bench.move_to((360.0 + f64::from(x), 300.0));
+        bench.settle();
+        assert_eq!(bench.in_hand()[0].0, look);
+    }
+    assert_eq!(bench.service.says().areas.len(), asked);
+    assert_eq!(bench.outlines(), 1);
+
+    bench.release_at((410.0, 330.0));
+    // The page is on its way: it is seen where it was left.
+    assert!(near(
+        bench.in_hand()[0].1,
+        Rect::new(360.0, 300.0, 460.0, 360.0)
+    ));
+    assert_eq!(
+        (bench.seen(410.0, 330.0), bench.seen(302.0, 202.0)),
+        (PLAIN, PLAIN)
+    );
+    let mut steps = 0;
+    while !bench.in_hand().is_empty() {
+        assert_eq!(bench.seen(410.0, 330.0), PLAIN, "not twice");
+        assert!(bench.step());
+        steps += 1;
+    }
+    assert!(steps > 0);
+    assert_eq!(bench.seen(410.0, 330.0), there());
+    bench.settle();
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Picture(moved) = &change.to else {
+        panic!()
+    };
+    assert_eq!(moved.placement.center, Point::new(410.0, 330.0));
+    assert_eq!(moved.image, None);
+}
+
+#[test]
+fn until_the_page_without_it_comes_the_original_stays_under_it() {
+    let mut bench = open_on(pieces());
+    bench.press_at(IMAGE);
+    bench.move_to((360.0, 330.0));
+    assert_eq!(bench.seen(350.0, 230.0), there());
+    assert_eq!(bench.in_hand(), [], "nothing to draw it with yet");
+    assert_eq!(bench.outlines(), 1, "where it goes is seen");
+    while bench.step() {}
+    assert_eq!(bench.seen(350.0, 230.0), PLAIN);
+    assert_eq!(bench.in_hand().len(), 1);
+}
+
+#[test]
+fn a_click_changes_nothing() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    let before = bench.editor().frame().pages;
+    for _ in 0..3 {
+        bench.click(350.0, 230.0);
+        assert_eq!(bench.editor().frame().pages, before);
+    }
+    // Nor does a drag that ends where it began, or is given up.
+    bench.press_at(IMAGE);
+    bench.settle();
+    bench.move_to((400.0, 300.0));
+    bench.move_to(IMAGE);
+    bench.release_at(IMAGE);
+    assert_eq!(bench.editor().frame().pages, before, "at once");
+    bench.settle();
+    bench.press_at(IMAGE);
+    bench.move_to((400.0, 300.0));
+    bench.settle();
+    bench.edit(Editor::give_up);
+    assert_eq!(bench.editor().frame().pages, before);
+    assert!(!bench.editor().is_unsaved());
+    assert!(!bench.editor().can(Command::Undo));
+}
+
+#[test]
+fn undo_while_the_page_is_on_its_way() {
+    let mut bench = open_on(pieces());
+    bench.press_at(IMAGE);
+    bench.settle();
+    bench.move_to((360.0, 430.0));
+    bench.release_at((360.0, 430.0));
+    bench.step();
+    bench.desk.edit(|editor| editor.run(Command::Undo));
+    loop {
+        // Once, and where it was.
+        let place = Rect::new(300.0, 200.0, 400.0, 260.0);
+        let hands = bench.in_hand();
+        let in_page = bench.seen(350.0, 230.0) == there();
+        assert!(in_page == hands.is_empty());
+        assert!(hands.iter().all(|(_, one)| near(*one, place)));
+        assert_eq!(bench.seen(360.0, 430.0), PLAIN);
+        if !bench.step() {
+            break;
+        }
+    }
+    assert_eq!(bench.in_hand(), []);
+    bench.edit(|editor| editor.run(Command::Redo));
+    assert_eq!(bench.seen(360.0, 430.0), there());
+}
+
+#[test]
+fn an_image_has_the_handles_of_one_that_was_added() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    let corner = bench.handle(Handle::BottomRight);
+    assert_eq!(corner, (400.0, 260.0));
+    assert!(matches!(
+        bench.editor().cursor(bench.at(400.0, 260.0)),
+        Cursor::Resize(_)
+    ));
+    bench.drag_quietly(corner, (500.0, 320.0));
+    assert_eq!(bench.seen(495.0, 315.0), there());
+    let top = bench.handle(Handle::Rotate);
+    // Down to the right of its middle: a quarter of a turn.
+    bench.drag_quietly(top, (550.0, 260.0));
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Picture(now) = &change.to else {
+        panic!()
+    };
+    assert_eq!(now.placement.center, Point::new(400.0, 260.0));
+    let size = now.placement.size;
+    assert!((size.width - 200.0).abs() < 1e-6 && (size.height - 120.0).abs() < 1e-6);
+    assert_eq!(now.placement.angle, 90.0);
+    // Three gestures would be three steps: here two.
+    assert!(bench.run(Command::Undo) && bench.run(Command::Undo));
+    assert!(!bench.editor().can(Command::Undo));
+}
+
+#[test]
+fn a_line_is_moved_and_scaled_with_its_own_letters() {
+    let mut bench = open_on(pieces());
+    bench.press_at((120.0, 107.0));
+    bench.settle();
+    assert_eq!(bench.service.says().letters_asked.len(), 1);
+    assert!(bench.service.says().alone.is_empty());
+    bench.move_to((150.0, 157.0));
+    let [(_, place)] = bench.in_hand()[..] else {
+        panic!()
+    };
+    // The first letter: a square on the baseline.
+    assert!((place.left - 130.0).abs() < 0.01 && (place.bottom - 161.0).abs() < 0.01);
+    let frame = bench.editor().frame();
+    let is_line = |mark: &Mark| {
+        matches!(mark, Mark::Object { look, .. }
+            if look.draws.len() == 8 && look.draws.iter().all(|d| matches!(d, Draw::Fill { .. })))
+    };
+    assert!(frame.pages[0].marks.iter().any(is_line));
+    bench.release_at((150.0, 157.0));
+    bench.settle();
+
+    let corner = bench.handle(Handle::BottomRight);
+    let start = Point::new(130.0, 161.0);
+    let to = start + (Point::new(corner.0, corner.1) - start) * 2.0;
+    bench.drag_quietly(corner, (to.x, to.y));
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Line(now) = &change.to else { panic!() };
+    assert_eq!(now.moved, Point::new(30.0, 50.0));
+    assert!((now.scale - 2.0).abs() < 1e-6);
+    assert_eq!((now.text.as_ref(), now.color), (None, None));
+}
+
+#[test]
+fn letters_without_outlines_are_a_picture() {
+    let mut bench = open_on(pieces());
+    bench.service.says().has_no_outlines = true;
+    bench.press_at((120.0, 107.0));
+    bench.settle();
+    let says = bench.service.says().alone.clone();
+    assert_eq!(says, [(pieces()[0].id, 2.0)], "as sharp as the window");
+    bench.move_to((120.0, 207.0));
+    let frame = bench.editor().frame();
+    let image = frame.pages[0].marks.iter().find_map(|mark| match mark {
+        Mark::Object { look, .. } => match look.draws[..] {
+            [Draw::Image { image, .. }] => Some(image),
+            _ => None,
+        },
+        _ => None,
+    });
+    // An app asks for its pixels as for those of any other image.
+    let picture = bench.editor().picture(image.unwrap()).unwrap();
+    assert_eq!(picture.bitmap.rgba[..4], color_of(&pieces()[0]));
+}
+
+#[test]
+fn a_piece_that_cannot_be_drawn_alone_is_still_moved() {
+    let mut bench = open_on(pieces());
+    bench.press_at(IMAGE);
+    bench.service.says().loses = usize::MAX;
+    bench.settle();
+    bench.move_to((350.0, 330.0));
+    assert_eq!(bench.in_hand(), []);
+    bench.release_at((350.0, 330.0));
+    bench.service.says().loses = 0;
+    bench.settle();
+    assert_eq!(bench.seen(350.0, 330.0), there());
+}
+
+#[test]
+fn the_page_waits_for_the_last_key() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    bench.service.says().changed_areas.clear();
+    for _ in 0..5 {
+        bench
+            .desk
+            .edit(|editor| editor.run(Command::Nudge(10.0, 0.0)));
+        while bench.step() {}
+    }
+    assert!(near(
+        bench.in_hand()[0].1,
+        Rect::new(350.0, 200.0, 450.0, 260.0)
+    ));
+    let is_gone = |changes: &[Change]| changes.iter().all(|change| change.to == To::Gone);
+    let says = bench.service.says().changed_areas.clone();
+    assert!(says.iter().all(|(_, changes)| is_gone(changes)));
+    bench.rest();
+    assert_eq!(bench.in_hand(), []);
+    assert_eq!(bench.seen(440.0, 230.0), there());
+    // One step for all of them.
+    assert!(bench.run(Command::Undo));
+    assert_eq!(bench.seen(302.0, 230.0), there());
+    assert!(!bench.editor().can(Command::Undo));
+
+    bench.edit(|editor| editor.run(Command::Grow(10.0, 0.0)));
+    bench.edit(|editor| editor.run(Command::Turn(90.0)));
+    bench.rest();
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Picture(now) = &change.to else {
+        panic!()
+    };
+    assert_eq!(now.placement.angle, 90.0);
+    assert!((now.placement.size.width - 110.0).abs() < 1e-6);
+    assert!((now.placement.size.height - 66.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_zoom_beside_the_keys_still_ends() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    bench
+        .desk
+        .edit(|editor| editor.zoom_to(2.0, Point::new(0.0, 0.0)));
+    bench.edit(|editor| editor.run(Command::Nudge(1.0, 0.0)));
+    bench.rest();
+    let sharp = 2.0 * SCREEN_SCALE;
+    let says = bench.service.says();
+    assert!(says.areas.iter().any(|area| area.scale == sharp));
+}
+
+const SCREEN_SCALE: f64 = 2.0;
+
+#[test]
+fn nothing_goes_out_of_the_page_for_good() {
+    let mut bench = open_on(pieces());
+    bench.drag_quietly(IMAGE, (2000.0, 230.0));
+    bench.edit(|editor| editor.run(Command::Nudge(500.0, 0.0)));
+    bench.rest();
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Picture(now) = &change.to else {
+        panic!()
+    };
+    assert!(now.placement.bounds().left <= 585.0 + 1e-6);
+}
+
+#[test]
+fn what_cannot_be_moved_is_only_selected() {
+    let mut all = pieces();
+    all[1].refused = [
+        pdfapp_page::Action::Move,
+        pdfapp_page::Action::Resize,
+        pdfapp_page::Action::Turn,
+        pdfapp_page::Action::Replace,
+    ]
+    .map(|action| Refusal {
+        action,
+        why: WhyNot::SharedMask,
+    })
+    .into();
+    let mut bench = open_on(all);
+    bench.drag_quietly(IMAGE, (400.0, 400.0));
+    assert_eq!(bench.outlines(), 1);
+    assert!(!bench.editor().is_unsaved());
+    let over = bench.editor().frame().over;
+    assert!(!over.iter().any(|over| matches!(over, Over::Handle { .. })));
+    for command in [
+        Command::Nudge(1.0, 0.0),
+        Command::Grow(1.0, 0.0),
+        Command::Turn(90.0),
+        Command::ReplaceImage,
+    ] {
+        assert!(!bench.run(command), "{command:?}");
+    }
+    let buttons = bench.editor().panel().buttons;
+    let commands: Vec<Command> = buttons.iter().map(|item| item.command).collect();
+    assert_eq!(commands, [Command::Delete]);
+}
+
+#[test]
+fn an_image_is_replaced_by_one_the_person_chooses() {
+    let mut bench = open_on(pieces());
+    bench.click(350.0, 230.0);
+    bench.said();
+    let panel = bench.editor().panel();
+    let first = &panel.buttons[0];
+    assert_eq!(first.command, Command::ReplaceImage);
+    assert!(bench.run(Command::ReplaceImage));
+    assert_eq!(bench.said(), [Event::ChooseImages]);
+    let new = bench.real_image("new.png");
+    bench.edit(|editor| editor.add_images(vec![new], None));
+    assert!(bench.added().is_empty(), "nothing is added");
+    let name = "Image of the document, page 1";
+    let said = Event::Say(text("app.editor.said.replaced", &[name]));
+    assert!(bench.said().contains(&said));
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Picture(now) = &change.to else {
+        panic!()
+    };
+    // As a page of the false engine, whole in a box of 100 by 60.
+    assert_eq!(now.image, Some(pdfapp_page::ImageRef(0)));
+    let size = now.placement.size;
+    let expected = 60.0 * 595.0 / 842.0;
+    assert!((size.width - expected).abs() < 0.1 && (size.height - 60.0).abs() < 0.1);
+    assert_eq!(now.placement.center, Point::new(350.0, 230.0));
+    let says = bench.service.says();
+    assert_eq!(
+        says.job.as_ref().unwrap().inputs.len(),
+        2,
+        "the image goes too"
+    );
+}
+
+#[test]
+fn an_image_dropped_or_chosen_later_does_not_replace() {
+    let mut bench = open_on(pieces());
+    let new = bench.real_image("new.png");
+    bench.click(350.0, 230.0);
+    bench.run(Command::ReplaceImage);
+    // The person closed the chooser and went on with something else.
+    bench.click(500.0, 500.0);
+    bench.click(350.0, 230.0);
+    bench.edit(|editor| editor.add_images(vec![new.clone()], None));
+    assert_eq!(bench.added().len(), 1);
+    bench.click(350.0, 230.0);
+    bench.run(Command::ReplaceImage);
+    let at = bench.at(100.0, 500.0);
+    bench.edit(|editor| editor.add_images(vec![new], Some(at)));
+    assert_eq!(bench.added().len(), 2);
+}
+
+#[test]
+fn a_piece_taken_while_another_settles_loses_neither() {
+    let mut all = pieces();
+    all.push(image(2, Rect::new(100.0, 400.0, 200.0, 460.0)));
+    let mut bench = open_on(all.clone());
+    bench.press_at(IMAGE);
+    bench.settle();
+    bench.move_to((350.0, 330.0));
+    bench.release_at((350.0, 330.0));
+    bench.press_at((150.0, 430.0));
+    bench.move_to((150.0, 530.0));
+    let mut hands = bench.in_hand().len();
+    loop {
+        let first = bench.seen(350.0, 330.0) == color_of(&all[1]);
+        let place = Rect::new(300.0, 300.0, 400.0, 360.0);
+        let is_held = bench.in_hand().iter().any(|(_, one)| near(*one, place));
+        assert!(first != is_held, "once");
+        if !bench.step() {
+            break;
+        }
+        hands = bench.in_hand().len();
+    }
+    assert_eq!(hands, 1);
+    bench.release_at((150.0, 530.0));
+    bench.settle();
+    assert_eq!(bench.seen(350.0, 330.0), color_of(&all[1]));
+    assert_eq!(bench.seen(150.0, 530.0), color_of(&all[2]));
+}
+
+#[test]
+fn a_page_that_is_lost_leaves_the_piece_where_it_was_put() {
+    let mut bench = open_on(pieces());
+    bench.press_at(IMAGE);
+    bench.settle();
+    let told = Event::Tell(text("app.editor.change-not-drawn", &[]));
+    bench.service.says().refuses_changes = Some(ErrorCode::RenderFailed);
+    bench.press_at((120.0, 107.0));
+    bench.move_to((120.0, 507.0));
+    bench.rest();
+    assert!(!bench.said().contains(&told), "not in the middle of it");
+    bench.edit(Editor::give_up);
+    bench.press_at(IMAGE);
+    bench.move_to((350.0, 330.0));
+    bench.release_at((350.0, 330.0));
+    bench.rest();
+    let [(_, place)] = bench.in_hand()[..] else {
+        panic!()
+    };
+    assert!(near(place, Rect::new(300.0, 300.0, 400.0, 360.0)));
+    assert!(bench.said().contains(&told));
+    assert_eq!(bench.changes().len(), 1);
+}
+
+/// Pieces are taken, moved, given up and deleted while the answers come in their own time.
+#[test]
+fn every_piece_is_seen_where_it_is() {
+    let mut seed = 0xa11_u64;
+    let mut below = move |most: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % most
+    };
+    let all: Vec<Piece> = vec![
+        line(0, "Total 100", 60.0, 60.0),
+        image(1, Rect::new(300.0, 200.0, 360.0, 240.0)),
+        image(2, Rect::new(100.0, 300.0, 160.0, 340.0)),
+    ];
+    for _ in 0..60 {
+        let mut bench = open_on(all.clone());
+        let mut is_pressed = false;
+        for _ in 0..40 {
+            let at = (40.0 + below(400) as f64, 40.0 + below(600) as f64);
+            match below(10) {
+                0..=2 if !is_pressed => {
+                    // On a piece, wherever it is now.
+                    let index = below(3) as usize;
+                    if let Some(place) = bench.place_of(&all[index]) {
+                        let center = place.center();
+                        bench.press_at((center.x, center.y));
+                        is_pressed = true;
+                    }
+                }
+                0..=4 if is_pressed => bench.move_to(at),
+                5 | 6 if is_pressed => {
+                    bench.release_at(at);
+                    is_pressed = false;
+                }
+                7 => {
+                    bench.desk.edit(Editor::give_up);
+                    is_pressed = false;
+                }
+                8 if !is_pressed => {
+                    let command = [
+                        Command::Undo,
+                        Command::Redo,
+                        Command::Nudge(10.0, 0.0),
+                        Command::Delete,
+                    ][below(4) as usize];
+                    bench.desk.edit(|editor| editor.run(command));
+                }
+                _ => {}
+            }
+            for _ in 0..below(4) {
+                bench.step();
+            }
+        }
+        if is_pressed {
+            bench.desk.edit(Editor::give_up);
+        }
+        bench.settle();
+        bench.rest();
+        assert_eq!(bench.in_hand(), []);
+        let changes = bench.changes();
+        for piece in &all {
+            let change = changes.iter().find(|change| change.piece == piece.id);
+            let spot = piece.spot(change.map(|change| &change.to), None);
+            let Some(place) = spot.and_then(|spot| Rect::around(spot.quad.0)) else {
+                continue;
+            };
+            // Those that are painted later can be over it.
+            let over = all.iter().filter(|other| other.id.index > piece.id.index);
+            let is_under = over.into_iter().any(|other| {
+                let change = changes.iter().find(|change| change.piece == other.id);
+                let spot = other.spot(change.map(|change| &change.to), None);
+                let around = spot.and_then(|spot| Rect::around(spot.quad.0));
+                around.is_some_and(|around| around.contains(place.center()))
+            });
+            if !is_under {
+                let center = place.center();
+                assert_eq!(bench.seen(center.x, center.y), color_of(piece));
+            }
+        }
+    }
+}
+
+impl Bench {
+    /// Where the test can press to take a piece: `None` when it is gone, or not on top.
+    fn place_of(&self, piece: &Piece) -> Option<Rect> {
+        let color = color_of(piece);
+        let (step, frame) = (10.0, self.editor().frame());
+        for y in 0..84 {
+            for x in 0..59 {
+                let at = (f64::from(x) * step + 5.0, f64::from(y) * step + 5.0);
+                if self.seen_in(&frame, at.0, at.1) == color {
+                    let point = Point::new(at.0 + 1.0, at.1 + 1.0);
+                    return Rect::around([point]);
+                }
+            }
+        }
+        None
+    }
+
+    fn real_image(&mut self, name: &str) -> PathBuf {
+        let path = self.folder.path().join(name);
+        std::fs::write(&path, "an image").unwrap();
+        path
+    }
+}
+
+#[test]
+fn with_shift_it_goes_straight() {
+    let mut bench = open_on(pieces());
+    // Without it being selected first, Shift is for what was added.
+    bench.drag_with(IMAGE, (450.0, 240.0), SHIFT);
+    assert!(!bench.editor().is_unsaved());
+    bench.click(350.0, 230.0);
+    bench.drag_with(IMAGE, (450.0, 240.0), SHIFT);
+    let [change] = &bench.changes()[..] else {
+        panic!()
+    };
+    let To::Picture(now) = &change.to else {
+        panic!()
+    };
+    assert_eq!(now.placement.center.y, 230.0);
+}

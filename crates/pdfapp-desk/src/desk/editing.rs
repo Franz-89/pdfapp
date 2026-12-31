@@ -356,6 +356,22 @@ impl Desk {
                 move |service, input, query| service.pieces_for(input, page, query),
                 move |editor, answer| editor.pieces_found(page, answer),
             ),
+            Work::Letters(piece, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.letters(input, piece, query),
+                move |editor, answer| editor.letters_found(piece, answer),
+            ),
+            Work::PictureOf(piece, scale, query) => self.ask_of_document(
+                query,
+                move |service, input, query| service.picture_of(input, piece, scale, query),
+                move |editor, answer| editor.picture_found(piece, scale, answer),
+            ),
+            Work::Rested(key, time) => {
+                let rested = move |desk: &mut Desk| {
+                    desk.answer_editor(number, |editor| editor.hand_rested(key));
+                };
+                self.outbox.send_after(time, Box::new(rested));
+            }
             Work::Above => self.ask_of_document(
                 Query::new(),
                 move |service, input, _| service.boxes_above(input).map(Some),

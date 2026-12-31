@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfapp_core::{Bitmap, ErrorCode, Layer, PageBoxes, PageLayers, PageText, Query};
-use pdfapp_page::{Change, PageKey, Pieces, Point, Rect};
+use pdfapp_page::{Change, PageKey, PieceId, Pieces, Point, Rect};
 
 use super::images::{self, Clip, Image, NotLoaded, Source};
 use super::sets::SetId;
@@ -21,6 +21,12 @@ pub(crate) enum Work {
     Text(u32, Query),
     /// The lines of text and the images that are already on a page.
     Pieces(u32, Query),
+    /// How a line of the original page is written.
+    Letters(PieceId, Query),
+    /// A piece of the original page alone, with so many pixels in a point.
+    PictureOf(PieceId, f64, Query),
+    /// Wait so long for the next key. Then [`Editor::hand_rested`].
+    Rested(u64, Duration),
     /// The fields and annotations of the whole document.
     Above,
     /// Wait a moment: the zoom may change again. Then [`Editor::settled`].
@@ -66,6 +72,10 @@ pub(crate) enum Use {
     },
     AsSignature {
         remember: bool,
+    },
+    /// An image of the document goes away for it.
+    InPlaceOf {
+        piece: PieceId,
     },
 }
 
@@ -459,7 +469,7 @@ impl Editor {
             // Of a document that was opened again it is not known yet whether they still fit.
             let is_checked = self.known.pieces.get(page).is_some();
             let edits = if is_checked {
-                self.state.edits_on(PageKey(page))
+                self.edits_to_draw(PageKey(page))
             } else {
                 Default::default()
             };
@@ -474,6 +484,9 @@ impl Editor {
     /// The pages of which all that is different in the window has been drawn are seen as they are now.
     fn show_what_has_come(&mut self) {
         for page in self.sets.late() {
+            if self.must_stay_as_seen(page) {
+                continue;
+            }
             let (wished, shown) = (self.sets.wished(page), self.sets.shown(page));
             let is_seen = self.view.visible().contains(&page);
             let sheet = self.sheet(PageKey(page));
@@ -487,12 +500,14 @@ impl Editor {
                 self.told_undrawn.remove(&page);
                 self.changed();
             } else if self.tiles.has_failed(page)
+                && !self.is_holding_on(PageKey(page))
                 && self.told_undrawn.insert(page, wished) != Some(wished)
             {
                 self.tell(self.text("app.editor.change-not-drawn", &[]));
                 self.changed();
             }
         }
+        self.put_down_what_is_seen();
     }
 
     pub(super) fn plan_again(&mut self) {
@@ -590,9 +605,23 @@ impl Editor {
             // First what is different from what is seen now: only then the page can change.
             let (shown, wished) = (self.sets.shown(page.0), self.sets.wished(page.0));
             let different = self.sets.different(page.0, shown, wished);
+            let is_held = self.is_holding_on(page);
+            let alike = self.sets.alike(page.0, wished);
             for (rank, layer) in (1..).zip(self.layers(page.0)) {
                 let set = self.set_of(page.0, layer);
                 for cell in sheet.cells(part) {
+                    // A page without what is in hand lasts for as long as the hand moves: only what is
+                    // different is worth a drawing.
+                    let square = sheet.cell(cell);
+                    if is_held
+                        && layer == Layer::Page
+                        && !self.tiles.has(&sheet, wished, cell)
+                        && self
+                            .tiles
+                            .can_show(sheet, wished, &alike, inside(square), shown)
+                    {
+                        continue;
+                    }
                     let is_other = layer == Layer::Page && sheet.touches(cell, &different);
                     let rank = if is_other { 0 } else { rank };
                     let center = sheet.cell(cell).center() * (1.0 / screen.pixels);
@@ -763,4 +792,9 @@ impl Editor {
         let images = self.images.iter();
         self.tiles.bytes() + images.map(|one| one.shown.bitmap.rgba.len()).sum::<usize>()
     }
+}
+
+/// A little smaller, to touch only one tile.
+fn inside(square: Rect) -> Rect {
+    square.grown(-0.25)
 }

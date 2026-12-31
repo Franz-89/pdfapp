@@ -12,14 +12,14 @@ use pdfapp_page::{
 use crate::bench::*;
 use crate::editor::{NONE, open_with};
 
-const PLAIN: [u8; 4] = [200; 4];
+pub const PLAIN: [u8; 4] = [200; 4];
 
 fn id(page: u32, index: u32) -> PieceId {
     let page = PageKey(page);
     PieceId { page, index }
 }
 
-fn image(index: u32, place: Rect) -> Piece {
+pub fn image(index: u32, place: Rect) -> Piece {
     let is_page = place.size().width > 500.0;
     Piece {
         id: id(0, index),
@@ -34,7 +34,7 @@ fn image(index: u32, place: Rect) -> Piece {
     }
 }
 
-fn line(index: u32, words: &str, left: f64, top: f64) -> Piece {
+pub fn line(index: u32, words: &str, left: f64, top: f64) -> Piece {
     let place = Rect::new(left, top, left + 8.0 * words.len() as f64, top + 14.0);
     Piece {
         id: id(0, index),
@@ -53,14 +53,14 @@ fn line(index: u32, words: &str, left: f64, top: f64) -> Piece {
 }
 
 /// A line above, an image in the middle of the page, both in sight.
-fn pieces() -> Vec<Piece> {
+pub fn pieces() -> Vec<Piece> {
     vec![
         line(0, "Total 100", 100.0, 100.0),
         image(1, Rect::new(300.0, 200.0, 400.0, 260.0)),
     ]
 }
 
-fn open_on(pieces: Vec<Piece>) -> Bench {
+pub fn open_on(pieces: Vec<Piece>) -> Bench {
     let service = FakeService::with(&[("a.pdf", document(3))]);
     service.says().pieces.insert(0, pieces);
     open_with(service)
@@ -89,8 +89,12 @@ fn click_early() -> Bench {
 
 impl Bench {
     /// What of the page itself is painted at a point of the first page: what is on top.
-    fn seen(&self, x: f64, y: f64) -> [u8; 4] {
-        let (at, frame) = (self.at(x, y), self.editor().frame());
+    pub fn seen(&self, x: f64, y: f64) -> [u8; 4] {
+        self.seen_in(&self.editor().frame(), x, y)
+    }
+
+    pub fn seen_in(&self, frame: &Frame, x: f64, y: f64) -> [u8; 4] {
+        let at = self.at(x, y);
         let page = frame.pages.iter().find(|page| page.page == PageKey(0));
         let mut tiles = page.unwrap().marks.iter().filter_map(|mark| match mark {
             Mark::Tile(tile) if tile.to.contains(at) => Some(tile),
@@ -112,13 +116,13 @@ impl Bench {
         self.desk.edit(|editor| editor.release(pointer));
     }
 
-    fn outlines(&self) -> usize {
+    pub fn outlines(&self) -> usize {
         let over = self.editor().frame().over;
         let is_outline = |over: &&Over| matches!(over, Over::Outline(_));
         over.iter().filter(is_outline).count()
     }
 
-    fn save(&mut self) {
+    pub fn save(&mut self) {
         self.start();
         let outcome = FileOutcome {
             outputs: vec![at("a-edited.pdf")],
@@ -237,8 +241,8 @@ fn a_page_is_never_seen_half_changed() {
         line(0, "Total 100", 20.0, 40.0),
         image(1, Rect::new(200.0, 20.0, 560.0, 700.0)),
     ]);
-    bench.click(350.0, 230.0);
-    bench.service.says().changed_areas.clear();
+    // At once: the page without it is asked for already when it is pressed.
+    bench.press_and_release(350.0, 230.0, 1);
     bench.desk.edit(|editor| editor.run(Command::Delete));
     let there = color_of(&image(1, Rect::default()));
     let corners = [(210.0, 30.0), (550.0, 30.0), (210.0, 690.0), (550.0, 690.0)];

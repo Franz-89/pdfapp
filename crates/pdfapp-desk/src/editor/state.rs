@@ -67,6 +67,11 @@ impl State {
         Arc::make_mut(edits).insert(piece, Arc::new(edited));
     }
 
+    /// Leaves a piece as it was in the document.
+    pub fn forget_edit(&mut self, piece: PieceId) {
+        self.forget_edits(|edited| edited.change.piece == piece);
+    }
+
     /// Leaves some pieces as they were in the document. Tells how many were changed.
     pub fn forget_edits(&mut self, is_forgotten: impl Fn(&Edited) -> bool) -> usize {
         let mut count = 0;

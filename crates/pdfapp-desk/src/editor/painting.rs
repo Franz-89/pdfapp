@@ -5,7 +5,7 @@ use std::sync::Arc;
 use pdfapp_core::Layer;
 use pdfapp_page::{
     Content, Handle, Object, PageKey, Placement, Point, Quad, Rect, Signature, Size, handles,
-    handles_around, move_objects,
+    handles_around, move_objects, piece_handles,
 };
 
 use super::acting::{Action, UNBORN};
@@ -92,6 +92,7 @@ impl Editor {
             pixel: 1.0 / (self.view.scale() * screen.pixels),
             window: Some(Rect::new(0.0, 0.0, screen.width, screen.height)),
         };
+        self.add_hands(page, &mut marks);
         self.add_objects(page, seen, &mut marks);
         marks.extend(tiles(Layer::Multiply).map(Mark::Multiply));
         marks.extend(tiles(Layer::Above).map(Mark::Tile));
@@ -289,6 +290,13 @@ impl Editor {
                     to: to_window.apply(guide.to),
                 }));
             }
+            Action::Piece(held) => {
+                let to_window = self.view.to_window(held.piece.page);
+                over.extend(held.guides.iter().map(|guide| Over::Guide {
+                    from: to_window.apply(guide.from),
+                    to: to_window.apply(guide.to),
+                }));
+            }
             Action::Sweep { page, from, to, .. } => over.extend(self.swept(*page, *from, *to)),
             Action::Create {
                 page,
@@ -322,6 +330,14 @@ impl Editor {
             let out = OUTLINE / self.view.scale();
             let around = grown(&spot.placement, out).corners();
             over.push(Over::Outline(Quad(around.0.map(|p| to_window.apply(p)))));
+            // While it is dragged the handles are in the way.
+            if matches!(self.action, Action::None | Action::Press { .. }) {
+                let shown = piece_handles(&spot, HANDLE / self.view.scale()).into_iter();
+                over.extend(shown.map(|(handle, at)| Over::Handle {
+                    handle,
+                    at: to_window.apply(at),
+                }));
+            }
         }
         if self.state.selected.is_empty() {
             return;
