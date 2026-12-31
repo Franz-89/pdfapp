@@ -1,16 +1,21 @@
 //! Drawing the window, and what changes how it looks.
 
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateRectRgn, DeleteObject, EndPaint, GetRegionData, GetUpdateRgn, PAINTSTRUCT,
+    RGN_ERROR, RGNDATA,
+};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 use super::painter::{Scene, Times};
 use super::{Brushes, Shell, TIMER_PAINT_AGAIN, system, text_size};
-use crate::ui::Room;
+use crate::ui::{Rect, Room, rect};
 
 impl Shell {
     pub(super) fn paint(&self) {
+        // Before the drawing begins, which forgets them.
+        let parts = self.parts_to_draw();
         let mut paint = PAINTSTRUCT::default();
         // SAFETY: BeginPaint has its EndPaint.
         unsafe { BeginPaint(self.window(), &mut paint) };
@@ -26,7 +31,7 @@ impl Shell {
                 };
                 self.painter
                     .borrow_mut()
-                    .paint(self.window(), pixels, &scene)
+                    .paint(self.window(), pixels, &scene, &parts)
             }
             None => Ok(Times::default()),
         };
@@ -38,6 +43,7 @@ impl Shell {
             return;
         };
         self.measure_drawing(times);
+        self.measure_board(times);
         self.measure_first_page();
         if !self.painted.replace(true)
             && let Some(launch) = self.launch.take()
@@ -46,6 +52,55 @@ impl Shell {
             // SAFETY: a message to a window of ours.
             let _ = unsafe { PostMessageW(Some(self.window()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
+    }
+
+    /// What must be drawn, in the units of the window: what we have asked for, and what Windows needs
+    /// again. Empty when it is all of it, or so many pieces that it is quicker to draw all.
+    fn parts_to_draw(&self) -> Vec<Rect> {
+        const MANY: usize = 8;
+        // Also what is out of the screen now, which Windows leaves out.
+        let mut ours = self.parts_wanted.take();
+        if self.wants_all.replace(false) {
+            ours.clear();
+            self.read_update_region();
+            return ours;
+        }
+        ours.extend(self.read_update_region());
+        if ours.len() > MANY {
+            ours.clear();
+        }
+        ours
+    }
+
+    fn read_update_region(&self) -> Vec<Rect> {
+        let mut list: Vec<RECT> = Vec::new();
+        // SAFETY: calls about a region made here, with room for what is read. The data are aligned as
+        // the numbers of 32 bits that they are.
+        unsafe {
+            let region = CreateRectRgn(0, 0, 0, 0);
+            if GetUpdateRgn(self.window(), region, false) != RGN_ERROR {
+                let size = GetRegionData(region, 0, None);
+                let mut data = vec![0_u32; (size as usize).div_ceil(4)];
+                let start = data.as_mut_ptr().cast::<RGNDATA>();
+                if size > 0 && GetRegionData(region, size, Some(start)) != 0 {
+                    let count = (*start).rdh.nCount as usize;
+                    let first = (&raw const (*start).Buffer).cast::<RECT>();
+                    list.extend(std::slice::from_raw_parts(first, count));
+                }
+            }
+            let _ = DeleteObject(region.into());
+        }
+        let scale = self.scale();
+        let units = |v: i32| v as f32 / scale;
+        let part = |place: &RECT| {
+            rect(
+                units(place.left),
+                units(place.top),
+                units(place.right - place.left),
+                units(place.bottom - place.top),
+            )
+        };
+        list.iter().map(part).collect()
     }
 
     /// The size of the texts, when it has changed in the settings.

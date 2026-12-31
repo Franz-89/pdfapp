@@ -123,6 +123,10 @@ impl Editor {
 
     /// Does it, if it can be done now.
     pub fn run(&mut self, command: Command) -> Answer {
+        self.touched();
+        if command == Command::Paste {
+            self.pasting = Some(self.moment());
+        }
         match command {
             Command::Cut | Command::Copy | Command::Paste => {
                 self.give_up_action();
@@ -157,20 +161,26 @@ impl Editor {
                 // A hair more, for a zoom that is on a step but for the rounding.
                 let now = self.view.zoom() * 1.001;
                 let next = ZOOMS.into_iter().find(|&zoom| zoom > now);
-                self.zoom_to(next.unwrap_or(f64::MAX), self.middle());
+                self.zoom_here(next.unwrap_or(f64::MAX));
             }
             Command::ZoomOut => {
                 let now = self.view.zoom() / 1.001;
                 let next = ZOOMS.into_iter().rfind(|&zoom| zoom < now);
-                self.zoom_to(next.unwrap_or(0.0), self.middle());
+                self.zoom_here(next.unwrap_or(0.0));
             }
-            Command::Zoom(zoom) => self.zoom_to(zoom, self.middle()),
-            Command::NewSignature => self.events.push(Event::MakeSignature),
+            Command::Zoom(zoom) => self.zoom_here(zoom),
+            Command::NewSignature => self.events.add(Event::MakeSignature),
             Command::ForgetSignature => self.forget_signature(),
             Command::BringBack => self.bring_back(),
-            Command::ActualSize => self.zoom_to(1.0, self.middle()),
-            Command::FitPage => self.fit(Fit::Page),
-            Command::FitWidth => self.fit(Fit::Width),
+            Command::ActualSize => self.zoom_here(1.0),
+            Command::FitPage => {
+                self.fit(Fit::Page);
+                self.reveal_caret();
+            }
+            Command::FitWidth => {
+                self.fit(Fit::Width);
+                self.reveal_caret();
+            }
             Command::Delete => self.delete(),
             Command::Duplicate => self.duplicate(),
             Command::Arrange(order) => self.arrange(order),
@@ -200,6 +210,7 @@ impl Editor {
     /// only what the system does not use. Letters go to [`Editor::type_text`]. The Mac says by
     /// itself what the keys of a text do: then use [`Editor::go`] and [`Editor::delete_to`].
     pub fn key(&mut self, key: Key, held: Modifiers) -> Answer {
+        self.touched();
         if self.action.is_going_on() && key != Key::Escape {
             // Nothing else while something is dragged.
             return Answer::Done;
@@ -225,9 +236,27 @@ impl Editor {
                 let last = self.view.page_count() as u32 - 1;
                 self.go_to(pdfapp_page::PageKey(last));
             }
+            Meaning::Ours => {}
             Meaning::Nothing => return Answer::Ignored,
         }
         Answer::Done
+    }
+
+    /// Around what the person is looking at: the caret while they write, or else the middle of the
+    /// window. The wheel and the fingers have a place of their own.
+    fn zoom_here(&mut self, zoom: f64) {
+        let screen = self.view.screen();
+        let caret = self.caret_in_window().map(|caret| caret.center());
+        let around = caret.map_or(self.middle(), |caret| {
+            // It may be out of sight, and is brought back.
+            let (x, y) = (
+                caret.x.clamp(0.0, screen.width),
+                caret.y.clamp(0.0, screen.height),
+            );
+            Point::new(x, y)
+        });
+        self.zoom_to(zoom, around);
+        self.reveal_caret();
     }
 
     fn middle(&self) -> Point {
@@ -271,7 +300,8 @@ impl Editor {
     }
 
     fn undo(&mut self) -> bool {
-        if let Some(is_done) = self.with_typing(|typing| typing.undo()) {
+        let done = self.changes_text(|editor| editor.with_typing(|typing| typing.undo()));
+        if let Some(is_done) = done {
             // Inside the text first. After its first word, what was done before it.
             if is_done {
                 return true;
@@ -293,7 +323,8 @@ impl Editor {
     }
 
     fn redo(&mut self) -> bool {
-        if let Some(is_done) = self.with_typing(|typing| typing.redo()) {
+        let done = self.changes_text(|editor| editor.with_typing(|typing| typing.redo()));
+        if let Some(is_done) = done {
             return is_done;
         }
         let undone = self.history.undone();
@@ -646,7 +677,7 @@ impl Editor {
 
     pub(super) fn place_signature(&mut self, page: pdfapp_page::PageKey, at: Point) {
         let Some(signature) = self.signature.clone() else {
-            self.events.push(Event::MakeSignature);
+            self.events.add(Event::MakeSignature);
             return;
         };
         self.add_clip(&signature, page, Some(at), "app.editor.did.sign");

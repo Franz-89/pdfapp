@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pdfapp_core::{
-    Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, PageSize, PdfError,
-    Secret,
+    Area, Bitmap, DocInfo, ErrorCode, FileOutcome, InputFile, JobEvent, JobSpec, PageLayers,
+    PageSize, PdfError, Query, Secret,
 };
 use pdfapp_desk::RunningJob;
 
@@ -82,6 +82,33 @@ impl Service for Engine {
         })
     }
 
+    /// White, as large as asked.
+    fn render_area(
+        &self,
+        _: &InputFile,
+        area: Area,
+        _: &Query,
+    ) -> Result<Option<Bitmap>, PdfError> {
+        if self.cannot_draw.lock().unwrap().contains(&area.page) {
+            return Err(PdfError::new(ErrorCode::DamagedPdf, ""));
+        }
+        let (width, height) = (area.width, area.height);
+        let rgba = vec![255; (width * height * 4) as usize];
+        Ok(Some(Bitmap {
+            width,
+            height,
+            rgba,
+        }))
+    }
+
+    fn page_layers(&self, _: &InputFile, _: u32) -> Result<PageLayers, PdfError> {
+        Ok(PageLayers {
+            multiply: false,
+            above: false,
+            exact: true,
+        })
+    }
+
     fn submit(&self, job: JobSpec, on_event: OnEvent) -> Result<Box<dyn RunningJob>, PdfError> {
         *self.job.lock().unwrap() = Some((job, on_event));
         Ok(Box::new(Job))
@@ -97,6 +124,8 @@ pub struct Window {
     pub background: Background,
     pub tasks: Vec<Task>,
     pub folder: tempfile::TempDir,
+    /// Of the screen.
+    pub scale: f32,
 }
 
 pub const NONE: Held = Held {
@@ -131,6 +160,7 @@ impl Window {
             background,
             tasks: Vec::new(),
             folder,
+            scale: 1.0,
         };
         window.settle();
         window
@@ -168,7 +198,14 @@ impl Window {
 
     pub fn show(&mut self) {
         let size = self.home.room.size;
+        self.view.set_scale(self.scale);
         self.view.show(&self.home, size, &mut Typewriter);
+        if let Some(place) = self.view.board_place()
+            && self.home.fit_board(place, self.scale)
+        {
+            self.view.show(&self.home, size, &mut Typewriter);
+        }
+        self.view.see(self.home.board());
     }
 
     pub fn does(&mut self, event: Event) {
@@ -288,17 +325,20 @@ impl Window {
             Task::Menu(items, _) => Some(items),
             _ => None,
         });
-        let lines = menu.expect("a menu").into_iter();
-        let lines = lines.filter_map(|item| match item {
-            MenuItem::Command {
-                number,
-                name,
-                is_enabled,
-                ..
-            } => Some((number, name, is_enabled)),
-            MenuItem::Line => None,
-        });
-        lines.collect()
+        fn lines(items: Vec<MenuItem>) -> Vec<(u32, String, bool)> {
+            let line = |item| match item {
+                MenuItem::Command {
+                    number,
+                    name,
+                    is_enabled,
+                    ..
+                } => vec![(number, name, is_enabled)],
+                MenuItem::Menu { items, .. } => lines(items),
+                MenuItem::Line => Vec::new(),
+            };
+            items.into_iter().flat_map(line).collect()
+        }
+        lines(menu.expect("a menu"))
     }
 }
 

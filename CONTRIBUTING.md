@@ -172,7 +172,10 @@ macos/build.sh debug        # first: it builds the app and makes the Swift code 
     again only when what is on it is different.
   - `EditorPixelTests` compares what the app paints with the saved file as the engine draws it. The tolerance is for
     the soft edges and is not to be made larger. `PDFAPP_EDITOR_PICTURES=<folder>` saves both pictures.
-  - `EditorToolbar.ready` has the tools that the app can already use.
+  - Writing is in `CanvasWriting.swift`: the input methods of the system give the letters, and the text, its caret and its
+    lines are of the editor. After every command `Workspace.onTold` looks whether an input method is to be told to finish.
+  - The paper is white in every theme: what is painted on it takes the colours of the light one.
+  - The sheet where a person signs is `SigningSheet.swift`; what they draw on it is a `Signing` of the editor.
 - Nothing that waits runs on the main thread.
 - A debug build can be brought to a state without clicking, for a screenshot. The steps are in
   `Rehearsal.swift`:
@@ -334,6 +337,11 @@ CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_p
   The files are as large as they can be, the single pages as wide as the person wants: `Sheets` says which.
 - The pages one by one are in `src/home/pages.rs`. How many are in a row, and where something would be
   dropped, is in `pdfapp-desk`, the same for every app.
+- The document being edited is in `src/home/editor/`, and its large pages are a `Node::board`. What is on
+  them and what the pointer and the keys do there comes from `pdfapp_desk::editor`: read its guide first.
+  While something moves only the board is drawn again, and what is around it follows a moment later:
+  `App::has_only_board_news` says when. What is beside the board is `shy`: the mouse uses it and leaves the
+  keyboard on the pages.
 - The icon is drawn by `python3 windows/tools/icon.py`: run it after changing it, and commit the result.
 - `pdfapp-desktop --gallery`, in a debug build, shows every element in every state, and `--gallery-grid` a
   grid of thousands. Add new elements there.
@@ -343,6 +351,9 @@ CC_x86_64_pc_windows_msvc="$fake" CXX_x86_64_pc_windows_msvc="$fake" AR_x86_64_p
 - `PDFAPP_MEASURE_FIRST_PAGE=folder` tells how long until the first page of `first.pdf` is on the screen,
   and the memory with 0, 1 and 300 files, in `PDFAPP_MEASURE_FIRST_PAGE_FILE` or on the standard error.
   The test `a_thousand_pages_to_measure` leaves the folder in `target/tmp/measure`.
+- `PDFAPP_MEASURE_EDITOR=1` edits the document it is given: how long until its page is on the screen,
+  the frames while something is dragged and while it scrolls, and how soon a larger page is sharp. It
+  writes them in `PDFAPP_MEASURE_EDITOR_FILE` or to the standard error.
 - `PDFAPP_MEASURE_PAGES=1` puts together the document it is given, scrolls over a thousand pages, and writes
   how long the frames took, in `PDFAPP_MEASURE_PAGES_FILE` or to the standard error. CI does it after every
   release build, on a computer without a graphics card.

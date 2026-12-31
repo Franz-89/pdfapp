@@ -84,6 +84,17 @@ final class Workspace {
     /// There is a document in the editor, and it is what the window shows.
     var isEditing: Bool { canvas.file() != nil }
 
+    /// After every command, also when nothing on the pages has changed: a command can only ask for something, such as a
+    /// signature. What answers one may cause another.
+    private func tellEditorEvents() {
+        while case let events = canvas.events(), !events.isEmpty { events.forEach { onEditorEvent?($0) } }
+    }
+
+    /// After every command, whoever gave it.
+    var onTold: (() -> Void)?
+    /// A closing that was asked for does not happen: the person has changed their mind, or it could not be saved.
+    var onStay: (() -> Void)?
+
     /// Before what a person asks for: something may be written in a field, and not confirmed.
     var confirmTyped: () -> Void = {}
 
@@ -100,7 +111,6 @@ final class Workspace {
         drawn = Set(news.drawn.map { PageOfFile(file: $0.file, page: $0.page) })
         let change = Change(news.changes)
         if !change.isEmpty { observers.forEach { $0(change) } }
-        if change.contains(.editor) { canvas.events().forEach { onEditorEvent?($0) } }
         for event in news.events {
             switch event {
             case .skipped(let message): onSkipped?(message)
@@ -111,6 +121,10 @@ final class Workspace {
                 (self.waiting, staying) = ([], [])
                 waiting.forEach { $0() }
             }
+        }
+        if telling == 1 {
+            onTold?()
+            tellEditorEvents()
         }
         // The one outside may still have to say that the window can close.
         if telling == 1 { lookIfStaying() }
@@ -174,6 +188,7 @@ final class Workspace {
         let staying = staying
         (waiting, self.staying) = ([], [])
         staying.forEach { $0() }
+        onStay?()
     }
 
     // MARK: Undo

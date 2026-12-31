@@ -9,7 +9,7 @@ use crate::ui::layout::metrics::{
     FIELD_PADDING, MARK, MARK_GAP, PROGRESS_HEIGHT, ROW_ICON_GAP, ROW_PADDING, THUMB,
 };
 use crate::ui::layout::{beside_text, side_padding};
-use crate::ui::palette::Fill;
+use crate::ui::palette::{Fill, rgb};
 use crate::ui::view::slider_track;
 use crate::ui::{
     Align, Button, ButtonKind, Color, Content, Element, Icon, Item, Look, Rect, Slider, TextStyle,
@@ -50,6 +50,7 @@ impl Canvas<'_> {
                     Tone::Normal => palette.text,
                     Tone::Secondary => palette.secondary,
                     Tone::Problem => palette.problem,
+                    Tone::OnPaper => rgb(0x1B1B1B),
                 };
                 if *is_one_line {
                     // Snapping can take a part of a pixel away: a text that fits stays whole.
@@ -70,6 +71,8 @@ impl Canvas<'_> {
                     self.cut(is_made, place, look)?;
                 }
             }
+            Content::Swatch { color, selected } => self.swatch(*color, *selected, place, look),
+            Content::Board(_) => self.board(place)?,
             Content::Slider(slider) => self.slider(slider, item.rect, look, is_enabled),
             Content::Button(button) => {
                 self.button(button, element.written(), place, look, is_enabled)?;
@@ -156,14 +159,21 @@ impl Canvas<'_> {
             | Content::Group
             | Content::Scroll
             | Content::Dialog
+            | Content::Leaf
+            | Content::Object { .. }
             | Content::Grid(_) => {}
         }
         // Something in a grid does it by itself, around what it shows.
         let is_cell = element.as_sheet().is_some();
-        if look.focused && !element.is_native() && !is_cell {
+        // The signs around what is selected on a board say it better.
+        let is_said = element
+            .as_board()
+            .is_some_and(|board| board.current.is_some());
+        if look.focused && !element.is_native() && !is_cell && !is_said {
             let around = match element.content() {
                 // They touch the edges of the panel, and those above and below.
-                Content::Row { .. } | Content::Scroll => place.inset(1.0),
+                Content::Row { .. } | Content::Scroll | Content::Board(_) => place.inset(1.0),
+                Content::Swatch { .. } => place.inset(-1.0),
                 Content::Button(button) if button.kind == ButtonKind::Badge => place.inset(-2.0),
                 _ => place.inset(-3.0),
             };
@@ -188,7 +198,10 @@ impl Canvas<'_> {
             }
             ButtonKind::Quiet | ButtonKind::Link | ButtonKind::Badge | ButtonKind::Cut => {
                 let is_on = button.is_on == Some(true);
-                if is_enabled && palette.is_high_contrast {
+                let is_chosen = is_on && (button.toggles || button.has_menu);
+                if is_chosen && is_enabled && !palette.is_high_contrast {
+                    self.fill(place, RADIUS, state(palette.chosen, look));
+                } else if is_enabled && palette.is_high_contrast {
                     if look.hovered || is_on {
                         self.outline(place, RADIUS, 1.0, palette.accent.normal);
                     }
@@ -223,6 +236,12 @@ impl Canvas<'_> {
             let at = rect(place.x + padding, place.y, small, place.height);
             self.icon(icon, at, small, ink)?;
         }
+        if let Some(sample) = button.sample {
+            let y = place.center().y - small / 2.0;
+            let at = rect(place.x + padding, y, small, small).snapped(self.scale);
+            self.fill(at, 3.0, sample);
+            self.outline(at, 3.0, 1.0, palette.strong_edge);
+        }
         if button.has_menu {
             let at = rect(
                 place.right() - padding - arrow,
@@ -239,7 +258,8 @@ impl Canvas<'_> {
             (place.width - before - after + 1.0).max(0.0),
             place.height,
         );
-        let align = if button.icon.is_some() || button.has_menu {
+        let has_sign = button.icon.is_some() || button.sample.is_some();
+        let align = if has_sign || button.has_menu {
             Align::Start
         } else {
             Align::Center
@@ -428,6 +448,33 @@ impl Canvas<'_> {
             (false, false) => 12.0,
         };
         self.fill(thumb(inside), inside / 2.0, done);
+    }
+
+    /// A colour, and a ring around the one in use. None at all is a sheet with a line across.
+    fn swatch(&mut self, color: Option<Color>, is_chosen: bool, place: Rect, look: Look) {
+        let palette = *self.palette;
+        let around = place.inset(1.0);
+        if is_chosen {
+            let ring = if palette.is_high_contrast {
+                palette.accent.normal
+            } else {
+                palette.link
+            };
+            self.outline(around, RADIUS + 2.0, 2.0, ring);
+        } else if look.hovered || look.pressed {
+            self.outline(around, RADIUS + 2.0, 1.0, palette.strong_edge);
+        }
+        let inside = place.inset(5.0).snapped(self.scale);
+        self.fill(inside, RADIUS - 1.0, color.unwrap_or(rgb(0xFFFFFF)));
+        self.outline(inside, RADIUS - 1.0, 1.0, palette.strong_edge);
+        if color.is_none() {
+            let line = inside.inset(2.0);
+            self.stroke_between(
+                (line.x, line.bottom()),
+                (line.right(), line.y),
+                rgb(0xD62B2B),
+            );
+        }
     }
 
     /// Beside the first line of the text.

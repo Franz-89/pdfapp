@@ -20,7 +20,11 @@ class DeskTestCase: XCTestCase {
     /// The windows of the tests are real, and nobody sees them.
     override class func setUp() {
         super.setUp()
-        MainActor.assumeIsolated { Unseen.prepareIfNeeded() }
+        MainActor.assumeIsolated {
+            Unseen.prepareIfNeeded()
+            // `NSApp` is nothing until somebody asks for the app, and a test can be the first, or the only one.
+            _ = NSApplication.shared
+        }
     }
 
     override func setUp() async throws {
@@ -38,6 +42,13 @@ class DeskTestCase: XCTestCase {
     }
 
     static func inSight() -> [String] { Unseen.inSight() }
+
+    /// The app from here on speaks this language. Put back the one before.
+    func useLanguage(_ language: Language) throws {
+        let worker = try XCTUnwrap(ProcessInfo.processInfo.environment["PDFAPP_WORKER"])
+        let settings = folder.appendingPathComponent("habits/settings.json").path
+        app = .byHand(worker: worker, settings: settings, language: language, photos: SystemPhotos())
+    }
 
     /// The same, with the threads of the real app.
     func withThreads() throws {
@@ -65,6 +76,7 @@ class DeskTestCase: XCTestCase {
     }
 
     /// The jobs go on by themselves, in the worker.
+    /// Waits for a state and never for a time: another computer can be ten times slower.
     func settle(line: UInt = #line, until isDone: () -> Bool) {
         let limit = Date().addingTimeInterval(30)
         settle()

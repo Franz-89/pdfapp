@@ -89,10 +89,33 @@ impl Editor {
     /// The same in the place of a part of the text, in bytes, when the system says which. An empty
     /// text deletes it.
     pub fn replace_text(&mut self, new: &str, range: Option<Range<usize>>) {
+        if new.is_empty() && range.is_none() && !self.is_composing() {
+            return;
+        }
+        self.touched();
         if self.writing.is_none() || self.must_finish_input_method() {
             return;
         }
-        self.warning = None;
+        self.changes_text(|editor| editor.put_text(new, range));
+    }
+
+    /// The person does something to the text. A warning is about the last change, so it goes with the next
+    /// one, and only then: a system also sends what changes nothing, such as an empty composition after
+    /// the letters that it has just confirmed.
+    pub(super) fn changes_text<T>(&mut self, work: impl FnOnce(&mut Editor) -> T) -> T {
+        let text = |editor: &Editor| {
+            let writing = editor.writing.as_ref();
+            writing.map(|writing| writing.typing.text().to_owned())
+        };
+        let (before, warning) = (text(self), self.warning.take());
+        let answer = work(self);
+        if self.warning.is_none() && text(self) == before {
+            self.warning = warning;
+        }
+        answer
+    }
+
+    fn put_text(&mut self, new: &str, range: Option<Range<usize>>) {
         let clean = self.without_missing(new);
         if clean.is_empty() && !new.is_empty() && range.is_none() {
             // Nothing of it can be written, but a composition is over.
@@ -116,12 +139,18 @@ impl Editor {
     /// The composition of an input method changed: see [`Typing::compose`]. What the fonts do not
     /// have is seen, as [`Mark::Letters`](super::Mark::Letters), until it is confirmed.
     pub fn compose(&mut self, new: &str, selected: Range<usize>, range: Option<Range<usize>>) {
+        if new.is_empty() && !self.is_composing() {
+            // Some systems say so after every word.
+            return;
+        }
+        self.touched();
         if self.must_finish_input_method() {
             return;
         }
-        self.warning = None;
-        let left_out = self.with_typing(|typing| typing.compose(new, selected, range));
-        self.tell_left_out(left_out.unwrap_or_default());
+        self.changes_text(|editor| {
+            let left_out = editor.with_typing(|typing| typing.compose(new, selected, range));
+            editor.tell_left_out(left_out.unwrap_or_default());
+        });
     }
 
     /// The composition stays as it is: before pasting, before a command of a menu, when the focus is
@@ -167,8 +196,9 @@ impl Editor {
     /// Deletes what is selected, or up to where the motion would bring the caret.
     pub fn delete_to(&mut self, motion: Motion) {
         self.confirm();
-        self.warning = None;
-        self.with_typing(|typing| typing.delete(motion, fonts()));
+        self.changes_text(|editor| {
+            editor.with_typing(|typing| typing.delete(motion, fonts()));
+        });
     }
 
     /// Selects a part of the text, in bytes, with the caret at `head`.
@@ -351,6 +381,7 @@ impl Editor {
     pub(super) fn with_typing<T>(&mut self, work: impl FnOnce(&mut Typing) -> T) -> Option<T> {
         let answer = self.typing_does(work)?;
         self.reveal_caret();
+        self.go_on_cutting();
         Some(answer)
     }
 
@@ -366,14 +397,25 @@ impl Editor {
         Some(answer)
     }
 
-    fn reveal_caret(&mut self) {
-        let Some(writing) = &self.writing else { return };
+    /// The page of the text being written, and where the caret is on it.
+    fn caret_on_page(&self) -> Option<(PageKey, Rect)> {
+        let writing = self.writing.as_ref()?;
         let caret = writing.typing.caret(fonts());
         let place = Rect::new(caret.x, caret.top, caret.x, caret.bottom);
         let to_page = writing.object.placement.to_page();
         let corners = Quad::from(place).0.map(|corner| to_page.apply(corner));
-        if let Some(on_page) = Rect::around(corners) {
-            self.reveal(writing.object.page, on_page);
+        Some((writing.object.page, Rect::around(corners)?))
+    }
+
+    pub(super) fn caret_in_window(&self) -> Option<Rect> {
+        let (page, place) = self.caret_on_page()?;
+        let to_window = self.view.to_window(page);
+        Rect::around(Quad::from(place).0.map(|corner| to_window.apply(corner)))
+    }
+
+    pub(super) fn reveal_caret(&mut self) {
+        if let Some((page, place)) = self.caret_on_page() {
+            self.reveal(page, place);
         }
     }
 

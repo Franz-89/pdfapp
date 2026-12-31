@@ -131,9 +131,8 @@ final class EditorTests: EditorTestCase {
         let event = try XCTUnwrap(
             CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
         event.flags = held
+        // What scrolls does it a little at a time: what follows waits for it.
         canvas.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-        // What scrolls does it a little at a time.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }
 
     func testTheWheel() throws {
@@ -142,7 +141,7 @@ final class EditorTests: EditorTestCase {
         settle { self.canvas.frameShown!.scroll.y > 50 }
         let before = try XCTUnwrap(canvas.frameShown).zoom
         try wheel(0, 60, .maskCommand)
-        XCTAssertGreaterThan(try XCTUnwrap(canvas.frameShown).zoom, before)
+        settle { self.canvas.frameShown!.zoom > before }
         settle { !self.canvas.isZooming }
 
         // Two pages stand up and the one in the middle lies down: it is wider than the window.
@@ -150,7 +149,8 @@ final class EditorTests: EditorTestCase {
         workspace.edit { $0.goTo(page: 1) }
         XCTAssertEqual(try XCTUnwrap(canvas.frameShown).isFitted, true)
         try wheel(-120, 0)
-        XCTAssertEqual(try XCTUnwrap(canvas.frameShown).isFitted, false, "a hand that goes clearly sideways")
+        // A hand that goes clearly sideways.
+        settle { !self.canvas.frameShown!.isFitted }
     }
 
     func testDraggingPastTheEdgeScrolls() throws {
@@ -348,18 +348,18 @@ final class EditorTests: EditorTestCase {
 
     func testTheToolsOfTheBar() throws {
         try open(try contract())
-        let groups = EditorToolbar.groups(editor)
-        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .rectangle, .ellipse, .line, .arrow])
-        XCTAssertNotNil(groups.last?.label, "the shapes are under one button")
+        let groups = editor.tools()
+        XCTAssertEqual(groups.flatMap(\.tools).map(\.tool), [.select, .text, .image, .highlight, .rectangle, .ellipse, .line, .arrow, .ink, .signature])
+        XCTAssertNotNil(groups.first { $0.tools.count > 1 }?.label, "the shapes are under one button")
         for tool in EditorToolbar.symbols {
             XCTAssertNotNil(NSImage(systemSymbolName: tool.value, accessibilityDescription: nil), "\(tool)")
         }
         choose(.arrow)
-        XCTAssertEqual(EditorToolbar.groups(editor).last?.tools.last?.isChosen, true)
+        XCTAssertEqual(editor.tools().flatMap(\.tools).first(where: \.isChosen)?.tool, .arrow)
         // Without the pointer: in the middle of what is in sight.
         canvas.run(.insert)
         XCTAssertEqual(objects.count, 1)
-        XCTAssertEqual(EditorToolbar.groups(editor).first?.tools.first?.isChosen, true)
+        XCTAssertEqual(editor.tools().first?.tools.first?.isChosen, true)
     }
 
     // MARK: Saving, and leaving
@@ -392,8 +392,7 @@ final class EditorTests: EditorTestCase {
     private func answer(_ key: String) throws {
         let sheet = try XCTUnwrap(controller.window?.attachedSheet, "no question")
         try XCTUnwrap(descendants(sheet.contentView, of: NSButton.self).first { $0.title == text(key) }).performClick(nil)
-        settle()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        settle { sheet !== self.controller.window?.attachedSheet }
     }
 
     func testClosingAsksOnce() throws {
@@ -555,8 +554,7 @@ final class EditorTests: EditorTestCase {
             table.selectRowIndexes([1], byExtendingSelection: false)
             controller.window?.makeFirstResponder(table)
             table.sendAction(table.action, to: table.target)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            XCTAssertTrue(controller.window?.firstResponder === canvas, "\(String(describing: controller.window?.firstResponder))")
+            settle { self.controller.window?.firstResponder === self.canvas }
         }
         let before = objects[0].place.left
         try press(.rightArrow)
@@ -669,9 +667,7 @@ final class EditorTests: EditorTestCase {
         let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
         _ = try writeWidth("4")
         split.toggleInspector(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertTrue(split.splitViewItems[1].isCollapsed)
-        XCTAssertTrue(controller.window?.firstResponder === canvas)
+        settle { split.splitViewItems[1].isCollapsed && self.controller.window?.firstResponder === self.canvas }
         XCTAssertEqual(try width(), 4)
     }
 
@@ -685,13 +681,25 @@ final class EditorTests: EditorTestCase {
         XCTAssertTrue(objects[0].isSelected)
     }
 
+    /// As its button does, until the panel no longer moves.
+    private func toggle(_ split: NSSplitViewController) {
+        let wasHidden = split.splitViewItems[1].isCollapsed
+        split.toggleInspector(nil)
+        var (last, times) = (CGFloat.nan, 0)
+        settle {
+            let now = split.splitViewItems[0].viewController.view.frame.width
+            times = now == last ? times + 1 : 0
+            last = now
+            return split.splitViewItems[1].isCollapsed != wasHidden && times > 20
+        }
+    }
+
     func testThePanelOpensWhileSomethingIsTold() throws {
         try open(try contract(), size: NSSize(width: 720, height: 540))
         let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
         XCTAssertTrue(split.splitViewItems[1].isCollapsed)
         controller.editor.tell(text("app.editor.covered"))
-        split.toggleInspector(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        toggle(split)
         XCTAssertFalse(split.splitViewItems[1].isCollapsed)
         XCTAssertEqual(controller.window?.frame.width, 720)
     }
@@ -765,6 +773,7 @@ final class EditorTests: EditorTestCase {
             let before = Texts.language
             Texts.language = language
             defer { Texts.language = before }
+            try useLanguage(language)
             for width in [720.0, 1500] {
                 try open(try contract("\(language)-\(width).pdf"), size: NSSize(width: width, height: 560))
                 let message = text("app.editor.covered")
@@ -793,6 +802,7 @@ final class EditorTests: EditorTestCase {
             let before = Texts.language
             Texts.language = language
             defer { Texts.language = before }
+            try useLanguage(language)
             try open(try contract("\(language).pdf"), size: NSSize(width: 720, height: 540))
             let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
             split.splitViewItems[1].isCollapsed = false
@@ -812,12 +822,10 @@ final class EditorTests: EditorTestCase {
             }
             for _ in 0..<2 {
                 // As its button does, with the movement.
-                split.toggleInspector(nil)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+                toggle(split)
                 XCTAssertEqual(controller.window?.frame.width, width, "with the button")
             }
-            split.toggleInspector(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            toggle(split)
             show(controller)
             XCTAssertEqual(controller.window?.frame.width, width, "nor when the panel goes")
             controller.editor.tell(text("app.editor.covered"))

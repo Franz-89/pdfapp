@@ -23,14 +23,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::HSTRING;
 
-#[cfg(debug_assertions)]
-use super::WM_LOSE_DEVICE;
 use super::keyboard::{held, is_repeated, key};
 use super::{
-    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_MEASURE, TIMER_PAINT_AGAIN, TIMER_PROGRESS, TIMER_REST,
-    TIMER_TELL, TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM, WM_TEXT_SIZE, WM_USE_WAITING,
-    WM_WAKE, automation, gdi, instance, native, system,
+    LEAST_WINDOW, Shell, TIMER_DRAG, TIMER_FINGER, TIMER_FOLLOW, TIMER_MEASURE, TIMER_PAINT_AGAIN,
+    TIMER_PROGRESS, TIMER_REST, TIMER_TELL, TIMER_TIP, TIMER_WAIT, WM_NEXT_FRAME, WM_PERFORM,
+    WM_TEXT_SIZE, WM_USE_WAITING, WM_WAKE, automation, gdi, instance, native, system,
 };
+#[cfg(debug_assertions)]
+use super::{WM_DRAW_WRONG, WM_LOSE_DEVICE};
 use crate::ui::{DropKind, Ending, Event, Key, Point, TextStyle, View};
 
 impl Shell {
@@ -93,6 +93,11 @@ impl Shell {
             }
             WM_TIMER => {
                 match wparam.0 {
+                    TIMER_FOLLOW => {
+                        self.set_timer(TIMER_FOLLOW, None);
+                        self.rebuild();
+                    }
+                    TIMER_FINGER => self.finger_stays(),
                     TIMER_WAIT => {
                         self.set_timer(TIMER_WAIT, None);
                         self.tell(Event::TimeIsUp);
@@ -101,7 +106,10 @@ impl Shell {
                         self.set_timer(TIMER_REST, None);
                         self.view.borrow_mut().rested();
                     }
-                    TIMER_DRAG => self.change(|view| view.drag_further(held())),
+                    TIMER_DRAG => {
+                        self.look_while_dragging();
+                        self.change(|view| view.drag_further(held()));
+                    }
                     TIMER_PAINT_AGAIN => {
                         self.set_timer(TIMER_PAINT_AGAIN, None);
                         self.redraw();
@@ -173,6 +181,7 @@ impl Shell {
             }
             WM_ACTIVATE => {
                 if wparam.0 as u32 & 0xFFFF != WA_INACTIVE {
+                    self.look_at_button();
                     self.tell(Event::CameToFront);
                 }
                 // Windows gives the keyboard back.
@@ -254,6 +263,7 @@ impl Shell {
             }
 
             WM_MOUSEMOVE => {
+                self.look_at_movement(wparam);
                 let mut leave = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -283,6 +293,7 @@ impl Shell {
                 // SAFETY: a window of ours; it gets the pointer until the button goes up.
                 unsafe { SetCapture(self.window()) };
                 let is_soon = self.is_pressed_again();
+                self.press_begins();
                 self.change(|view| {
                     let at = self.pointer(lparam);
                     if is_soon {
@@ -297,6 +308,7 @@ impl Shell {
                 // SAFETY: as above.
                 unsafe { SetCapture(self.window()) };
                 self.is_pressed_again();
+                self.press_begins();
                 self.change(|view| view.pointer_twice(self.pointer(lparam), held()));
                 DONE
             }
@@ -317,12 +329,15 @@ impl Shell {
                 DONE
             }
             WM_LBUTTONUP => {
+                self.press_ends();
                 self.change(|view| view.pointer_up(self.pointer(lparam), held()));
                 // SAFETY: only gives the pointer back.
                 let _ = unsafe { ReleaseCapture() };
                 DONE
             }
             WM_CAPTURECHANGED => {
+                self.look_at_button();
+                self.press_ends();
                 self.change(|view| {
                     view.pointer_cancelled();
                 });
@@ -339,12 +354,27 @@ impl Shell {
                 let _ = unsafe { ScreenToClient(self.window(), &mut at) };
                 let at = self.logical(at);
                 let zooms = wparam.0 as u32 & MK_CONTROL.0 != 0;
+                // On the pages a step is always as long.
+                if self.wheel_on_board(at, 0.0, -steps) {
+                    return DONE;
+                }
                 self.change(|view| {
                     if !(zooms && view.zoom(at, steps)) {
                         view.wheel(at, -steps * step);
                     }
                 });
                 DONE
+            }
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+                self.finger(message, wparam, lparam)
+            }
+            WM_MOUSEHWHEEL => {
+                let steps = f32::from((wparam.0 >> 16) as i16) / 120.0;
+                let mut at = client_point(lparam);
+                // SAFETY: as above.
+                let _ = unsafe { ScreenToClient(self.window(), &mut at) };
+                let is_used = self.wheel_on_board(self.logical(at), steps, 0.0);
+                is_used.then_some(LRESULT(0))
             }
             WM_SETCURSOR if lparam.0 as u32 & 0xFFFF == HTCLIENT => {
                 if wparam.0 != self.window().0 as usize {
@@ -356,14 +386,15 @@ impl Shell {
                 unsafe {
                     let _ = GetCursorPos(&mut at);
                     let _ = ScreenToClient(self.window(), &mut at);
-                    let is_link = self.view.borrow().is_link_at(self.logical(at));
+                    let at = self.logical(at);
+                    let is_link = self.view.borrow().is_link_at(at);
                     // Until a dialog of Windows appears, which can take a while: then the window
                     // is disabled and does not hear of the pointer.
                     let is_opening = self.inbox.is_asking();
                     let shape = match (is_opening, is_link) {
                         (true, _) => IDC_APPSTARTING,
                         (false, true) => IDC_HAND,
-                        (false, false) => IDC_ARROW,
+                        (false, false) => self.board_pointer(at).unwrap_or(IDC_ARROW),
                     };
                     SetCursor(LoadCursorW(None, shape).ok());
                 }
@@ -383,6 +414,12 @@ impl Shell {
             #[cfg(debug_assertions)]
             WM_LOSE_DEVICE => {
                 self.painter.borrow_mut().lose_device = true;
+                self.redraw();
+                DONE
+            }
+            #[cfg(debug_assertions)]
+            WM_DRAW_WRONG => {
+                self.painter.borrow_mut().fault = super::painter::Fault::numbered(wparam.0);
                 self.redraw();
                 DONE
             }
@@ -411,7 +448,7 @@ impl Shell {
 
     /// The button of the mouse goes down: whether that is less than a double click after the
     /// last time. Windows says it by itself only of the second time, and of a still hand.
-    fn is_pressed_again(&self) -> bool {
+    pub(super) fn is_pressed_again(&self) -> bool {
         // SAFETY: only reads.
         let (now, moment) = unsafe { (GetMessageTime() as u32, GetDoubleClickTime()) };
         let before = self.pressed_at.replace(Some(now));
@@ -429,9 +466,24 @@ impl Shell {
         let focus = self.view.borrow().focus().cloned();
         self.app.borrow_mut().keyboard_on(focus);
         let has_news = self.app.borrow_mut().pump();
-        if has_news || has_events {
+        if has_events {
             self.rebuild();
+        } else if has_news {
+            self.follow();
         }
+    }
+
+    /// So many steps of the wheel to the right and down.
+    fn wheel_on_board(&self, at: Point, x: f32, y: f32) -> bool {
+        const STEP: f32 = 60.0;
+        let is_used = self
+            .view
+            .borrow_mut()
+            .wheel_on_board(at, x * STEP, y * STEP, held());
+        if is_used {
+            self.settle();
+        }
+        is_used
     }
 
     /// Windows is closing the program when this returns, so this is the only place that waits:
@@ -463,7 +515,7 @@ impl Shell {
 }
 
 /// The two numbers of 16 bits of a message of the mouse, which can be negative.
-fn client_point(lparam: LPARAM) -> POINT {
+pub(super) fn client_point(lparam: LPARAM) -> POINT {
     POINT {
         x: i32::from(lparam.0 as i16),
         y: i32::from((lparam.0 >> 16) as i16),
@@ -500,6 +552,12 @@ pub(super) unsafe extern "system" fn procedure(
         }
         Rc::increment_strong_count(pointer);
         let shell = Rc::from_raw(pointer);
+        // The others are noted when they are answered. This one may never be, and then it must be known
+        // whether it came.
+        #[cfg(debug_assertions)]
+        if message == WM_LBUTTONUP {
+            super::trace::note("up arrives");
+        }
         let answer = shell.message(message, wparam, lparam);
         #[cfg(debug_assertions)]
         super::trace::message(&shell, message, wparam, lparam);

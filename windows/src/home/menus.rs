@@ -1,13 +1,14 @@
 //! The menus: which commands are in each, and how they are called.
 
 use pdfapp_desk::PageChooser;
+use pdfapp_desk::editor::{self, Property, Tool};
 
 use super::commands::Command;
 use super::{Home, under};
 use crate::ui::{Id, MenuItem, MenuPlace, Task};
 
 /// What a line of a menu does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MenuAction {
     Command(Command),
     /// The results go beside the originals.
@@ -15,10 +16,24 @@ pub enum MenuAction {
     /// The folder already chosen.
     SameFolder,
     ChooseFolder,
+    /// Those of the document being edited.
+    Edit(editor::Command),
+    Tool(Tool),
+    Number(Property, f64),
 }
 
 impl Home {
     pub(super) fn main_menu(&mut self) {
+        if self.is_editing() {
+            self.menu.clear();
+            let mut items = self.editor_menus();
+            for group in [&[Command::Shortcuts, Command::About][..], &[Command::Exit]] {
+                items.push(MenuItem::Line);
+                items.extend(self.items_of(group));
+            }
+            self.tasks.push(Task::Menu(items, under("desk.menu")));
+            return;
+        }
         let groups: [&[Command]; 4] = [
             &[Command::AddFiles],
             &[
@@ -38,6 +53,13 @@ impl Home {
     }
 
     pub(super) fn context_menu(&mut self, id: Option<Id>, place: MenuPlace) {
+        if self.is_editing() {
+            // The key, and not the mouse, which the pages take before.
+            if id.is_some_and(|id| id.as_str() == super::editor::BOARD) {
+                self.board_menu(None);
+            }
+            return;
+        }
         if self.dialog.is_some() {
             return;
         }
@@ -110,14 +132,19 @@ impl Home {
             if !items.is_empty() {
                 items.push(MenuItem::Line);
             }
-            for &command in *group {
-                let name = self.name_of(command);
-                let keys = self.keys_of(command);
-                let is_enabled = self.can(command);
-                items.push(self.item(MenuAction::Command(command), name, keys, is_enabled, None));
-            }
+            items.extend(self.items_of(group));
         }
         self.tasks.push(Task::Menu(items, place));
+    }
+
+    fn items_of(&mut self, commands: &[Command]) -> Vec<MenuItem> {
+        let item = |&command: &Command| {
+            let name = self.name_of(command);
+            let keys = self.keys_of(command);
+            let is_enabled = self.can(command);
+            self.item(MenuAction::Command(command), name, keys, is_enabled, None)
+        };
+        commands.iter().map(item).collect()
     }
 
     /// Undo and redo say what they are about. In the middle of a line both languages use small
@@ -136,7 +163,7 @@ impl Home {
         }
     }
 
-    fn item(
+    pub(super) fn item(
         &mut self,
         action: MenuAction,
         name: String,
@@ -182,6 +209,9 @@ impl Home {
             MenuAction::Command(command) => self.run(command),
             MenuAction::Beside => self.desk.set_destination(None),
             MenuAction::SameFolder => {}
+            MenuAction::Edit(command) => self.command_on_board(command),
+            MenuAction::Tool(tool) => self.choose_tool(tool),
+            MenuAction::Number(property, value) => self.set_number(property, value),
             MenuAction::ChooseFolder => {
                 let start = self.desk.folder_to_start_from();
                 let button = self.text("app.destination.use").to_owned();

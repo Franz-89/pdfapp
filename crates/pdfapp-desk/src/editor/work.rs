@@ -23,6 +23,8 @@ pub(crate) enum Work {
     Settle(u64),
     /// Wait so long, and look whether something is taking long, with [`Editor::looked_at_time`].
     Look(Duration),
+    /// Wait so long, and then [`Editor::tidy_up`].
+    Tidy(Duration),
     /// Wait so long, and then [`Editor::let_go`] of this early highlight.
     LetGo(u64, Duration),
     /// Wait so long before asking again for what was lost. Then [`Editor::rested`].
@@ -63,11 +65,22 @@ pub(crate) enum Use {
     },
 }
 
+/// How much a person has done, to know whether they have done anything since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Moment {
+    /// See `Editor::selections`.
+    pub selections: u64,
+    /// See `Editor::touches`.
+    pub touches: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Arrival {
     pub then: Use,
-    /// What was selected when it was asked for: see `Editor::selections`.
-    pub selection: u64,
+    /// Those asked for before it have lower numbers, and are put on the pages before it.
+    pub number: u64,
+    /// What the person had done when they asked for it.
+    pub since: Moment,
 }
 
 impl Load {
@@ -301,6 +314,12 @@ impl<T> Asked<T> {
     }
 }
 
+/// What the pictures of the pages may take when the person has not moved for a while, in bytes. What
+/// is in the window and just out of it stays anyway.
+const AT_REST: usize = 100 << 20;
+/// How long that is.
+const REST: Duration = Duration::from_secs(5);
+
 /// The text of a page can be a megabyte.
 const MOST_TEXTS: usize = 24;
 
@@ -500,6 +519,7 @@ impl Editor {
         if self.pieces.done(key, answer, pause) {
             self.changed();
         }
+        self.tidy_up_later();
     }
 
     pub(crate) fn layers_found(&mut self, page: u32, layers: Option<Result<PageLayers, Lost>>) {
@@ -550,6 +570,32 @@ impl Editor {
         self.known.layers.forget(page.0);
         self.plan_again();
         self.changed();
+    }
+
+    /// Nobody sees the pages any more. They are drawn again when somebody does.
+    pub(crate) fn let_go_of_pictures(&mut self) {
+        if self.pieces.bytes() > 0 {
+            self.pieces.let_go();
+            self.changed();
+        }
+        self.plan_again();
+    }
+
+    fn tidy_up_later(&mut self) {
+        if self.pieces.bytes() > AT_REST && self.tidies.is_none() {
+            self.tidies = Some(self.moves);
+            self.orders.push_back(Work::Tidy(REST));
+        }
+    }
+
+    /// The pages passed over a while ago are not worth their memory when the person has stopped
+    /// somewhere. While they move, going back is as quick as it can be.
+    pub(crate) fn tidy_up(&mut self) {
+        if self.tidies.take() == Some(self.moves) {
+            self.pieces.shrink_to(AT_REST);
+        } else {
+            self.tidy_up_later();
+        }
     }
 
     /// What the pictures kept take, in bytes.

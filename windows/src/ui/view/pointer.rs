@@ -8,6 +8,7 @@ use crate::ui::app::{Event, Held, MenuPlace, Moved, Sweep};
 use crate::ui::element::{Element, Id, Role};
 use crate::ui::geometry::{Point, Rect};
 use crate::ui::grid::{Dragging, Sheets};
+use crate::ui::layout::Item;
 
 /// How far an impatient hand moves the mouse between two clicks. Farther, the person has gone
 /// to something else on purpose.
@@ -42,7 +43,8 @@ impl View {
         let element = item.element()?;
         // Between two sheets there is some room that belongs to nobody.
         let is_beside = element.id().as_cell().is_some() && !item.rect.inset(4.0).contains(at);
-        (element.is_control() && element.is_enabled() && !is_beside).then_some(element)
+        let is_board = element.as_board().is_some();
+        (element.is_control() && element.is_enabled() && !is_beside && !is_board).then_some(element)
     }
 
     /// Is on a link, which has its own pointer.
@@ -86,10 +88,16 @@ impl View {
             Some(_) => None,
             None => self.control_at(at).map(|element| element.id().clone()),
         };
+        self.hover_board(at);
         if hover != self.hover || bar != self.bar_hover {
             (self.hover, self.bar_hover) = (hover, bar);
             self.redraw = true;
         }
+    }
+
+    /// Where the pointer was last.
+    pub fn last_pointer(&self) -> Point {
+        self.pointer
     }
 
     /// To be read by who looks for a click that did nothing.
@@ -104,6 +112,7 @@ impl View {
     }
 
     pub fn pointer_left(&mut self) {
+        self.leave_board();
         if self.hover.take().is_some() | self.bar_hover.take().is_some() {
             self.redraw = true;
         }
@@ -116,6 +125,11 @@ impl View {
     }
 
     pub fn pointer_down(&mut self, at: Point, held: Held) {
+        self.count_click(at, false);
+        self.press(at, held);
+    }
+
+    fn press(&mut self, at: Point, held: Held) {
         self.pointer_moved(at, held);
         self.is_pointing = true;
         // Who clicks has seen where.
@@ -133,17 +147,23 @@ impl View {
             }
             return;
         }
+        if self.press_board(at) {
+            return;
+        }
         let Some(element) = self.control_at(at) else {
             self.press_beside(at, held);
             return;
         };
-        let (id, is_aside) = (element.id().clone(), element.is_aside);
+        let (id, is_aside, is_shy) = (element.id().clone(), element.is_aside, element.is_shy);
         let is_slider = element.as_slider().is_some();
         if self.place_in_grid(&id).is_some() {
             self.press_cell(&id, at, held);
             return;
         }
-        if !is_aside {
+        let board = self.board().filter(|_| is_shy).cloned();
+        if board.is_some() {
+            self.move_focus(board, false);
+        } else if !is_aside {
             self.move_focus(Some(id.clone()), false);
         }
         self.redraw = true;
@@ -156,7 +176,10 @@ impl View {
     }
 
     fn remember(&mut self, at: Point) {
-        let items = self.items.iter().filter(|item| !item.is_covered);
+        // What is on a board moves under the pointer, because of the pointer.
+        let is_there =
+            |item: &&Item| !item.is_covered && !item.element().is_some_and(Element::is_on_board);
+        let items = self.items.iter().filter(is_there);
         let places = items.filter_map(|item| Some((item.element()?.id().clone(), item.visible())));
         self.before = Some(Before {
             at,
@@ -177,7 +200,15 @@ impl View {
         far <= SHAKE
             && is_there
             && self.bar_at(at).is_none()
-            && self.element_at(at) != before.id_at(at)
+            && self.thing_at(at) != before.id_at(at)
+    }
+
+    /// The element at a point, and the board for what is on it.
+    fn thing_at(&self, at: Point) -> Option<&Id> {
+        match self.board_at(at) {
+            Some(_) => self.board(),
+            None => self.element_at(at),
+        }
     }
 
     /// The button goes down again before the person can have seen what the last time has done:
@@ -187,7 +218,8 @@ impl View {
         if self.is_replaced_at(at) {
             self.pointer_moved(at, held);
         } else {
-            self.pointer_down(at, held);
+            self.count_click(at, true);
+            self.press(at, held);
         }
     }
 
@@ -216,7 +248,7 @@ impl View {
 
     /// The other button, which opens a menu.
     pub fn menu_at(&mut self, at: Point) {
-        if self.is_dragging() {
+        if self.is_dragging() || self.menu_on_board(at) {
             return;
         }
         let id = self.control_at(at).map(|element| element.id().clone());
@@ -241,7 +273,9 @@ impl View {
         let (Some((grid, key)), Some(chosen)) = (id.as_cell(), self.chosen_in(id)) else {
             return;
         };
-        self.move_focus(Some(id.clone()), false);
+        let is_shy = self.element(&grid).is_some_and(|grid| grid.is_shy);
+        let board = self.board().filter(|_| is_shy).cloned();
+        self.move_focus(board.or_else(|| Some(id.clone())), false);
         if held.shift {
             self.choose_until(&grid, key, held.ctrl);
             return;
@@ -348,6 +382,11 @@ impl View {
                     // A click where a rectangle could have started is over too.
                     _ => self.events.push(Event::Swept(grid, Sweep::Ends)),
                 }
+                self.pointer_moved(at, held);
+                return;
+            }
+            Some(Drag::Board) => {
+                self.release_board(at);
                 self.pointer_moved(at, held);
                 return;
             }

@@ -77,7 +77,7 @@ impl View {
     pub(super) fn group_of(&self, index: usize) -> Option<usize> {
         let is_member = matches!(
             self.items[index].element()?.content(),
-            Content::Row { .. } | Content::Radio { .. }
+            Content::Row { .. } | Content::Radio { .. } | Content::Swatch { .. }
         );
         let parent = self.items[index].parent?;
         (is_member && self.items[parent].element()?.is_roving()).then_some(parent)
@@ -111,6 +111,9 @@ impl View {
 
     /// Gives the keyboard to an element, as when it is clicked. False when it cannot have it.
     pub fn set_focus(&mut self, id: &Id) -> bool {
+        if self.reach_on_board(id) {
+            return true;
+        }
         let can = self.can_focus(id);
         if can {
             self.move_focus(Some(id.clone()), self.by_keyboard);
@@ -138,6 +141,14 @@ impl View {
                 self.last_in.extend(to.clone().map(|id| (group, id)));
             }
             self.reveal(index);
+        }
+        if let Some(left) = &self.focus
+            && matches!(
+                self.element(left).map(Element::content),
+                Some(Content::Edit { .. })
+            )
+        {
+            self.events.push(Event::Left(left.clone()));
         }
         self.focus = to.clone();
         self.changes.push(Change::Focus(to));

@@ -10,6 +10,7 @@ use pdfapp_page::{
     resize_objects, rotate, rotate_objects,
 };
 
+use super::drawing::Drawing;
 use super::state::Again;
 use super::work::Work;
 use super::{Editor, KEPT_ON_PAGE, Merge, Modifiers, Tool, centered, fonts, is_text, lines};
@@ -133,11 +134,7 @@ pub(super) enum Action {
         is_drag: bool,
         now: Option<Arc<Object>>,
     },
-    Draw {
-        page: PageKey,
-        points: Vec<Point>,
-        now: Option<Arc<Object>>,
-    },
+    Draw(Box<Drawing>),
     /// Selecting in the text being written.
     InText,
 }
@@ -166,9 +163,6 @@ impl Action {
 /// The number of an object that is not one yet.
 pub(super) const UNBORN: ObjectId = ObjectId(u64::MAX);
 
-/// More points than a line drawn by hand has: a drawing that never ends is divided.
-const MOST_POINTS: usize = 20_000;
-
 impl Editor {
     /// In points of the page.
     fn reach(&self) -> f64 {
@@ -179,6 +173,7 @@ impl Editor {
 
     /// The pointer was pressed: the main button, a finger or a pen.
     pub fn press(&mut self, pointer: Pointer) {
+        self.touched();
         self.give_up_action();
         if !pointer.at.is_finite() {
             return;
@@ -201,11 +196,12 @@ impl Editor {
                 self.place_signature(page, at);
                 Action::None
             }
-            Tool::Ink => Action::Draw {
-                page,
-                points: vec![at],
-                now: None,
-            },
+            Tool::Ink => {
+                // One pixel of the screen.
+                let tolerance = 1.0 / (self.view.scale() * self.view.screen().pixels);
+                let (stroke, opacity) = (self.styles.ink, self.styles.ink_opacity);
+                Action::Draw(Box::new(Drawing::new(page, at, stroke, opacity, tolerance)))
+            }
             tool => {
                 let found = hit(self.state.on(page), page, &[], at, self.reach(), fonts());
                 match found.and_then(|found| self.text_of(found)) {
@@ -387,6 +383,25 @@ impl Editor {
         self.changed();
     }
 
+    /// The pointer moved through all these places since the last time, in order, up to where it is now. A
+    /// system can give many movements at once: a line drawn by hand goes through all of them, or a quick
+    /// one would lose its shape. For the rest it is the same as [`Editor::moved`] with the last.
+    pub fn moved_through(&mut self, pointers: &[Pointer]) {
+        let Some((last, before)) = pointers.split_last() else {
+            return;
+        };
+        if matches!(self.action, Action::Draw(_)) {
+            let mut action = std::mem::replace(&mut self.action, Action::None);
+            if let Action::Draw(drawing) = &mut action {
+                for pointer in before.iter().filter(|pointer| pointer.at.is_finite()) {
+                    self.draw_to(drawing, pointer.at);
+                }
+            }
+            self.action = action;
+        }
+        self.moved(*last);
+    }
+
     /// The pointer was released.
     pub fn release(&mut self, pointer: Pointer) {
         self.moved(pointer);
@@ -410,7 +425,7 @@ impl Editor {
                 is_drag,
                 now,
             } => self.create(page, from, to, is_drag, now),
-            Action::Draw { page, points, .. } => self.end_line(page, &points),
+            Action::Draw(drawing) => self.end_line(&drawing),
         }
         self.changed();
     }
@@ -480,7 +495,7 @@ impl Editor {
             Action::Move { .. } => return Cursor::Move,
             Action::Turn { .. } => return Cursor::Rotate,
             Action::InText => return Cursor::Text,
-            Action::Create { .. } | Action::Draw { .. } => return Cursor::Cross,
+            Action::Create { .. } | Action::Draw(_) => return Cursor::Cross,
             Action::Resize { handle, start, .. } => {
                 return self.handle_cursor(*handle, start);
             }
@@ -708,16 +723,9 @@ impl Editor {
                     .flatten()
                     .map(Arc::new);
             }
-            Action::Draw { page, points, now } => {
-                let at = self.view.to_page(*page, pointer.at);
-                if points.last() != Some(&at) {
-                    points.push(at);
-                }
-                if points.len() >= MOST_POINTS {
-                    let line = std::mem::replace(points, vec![at]);
-                    self.end_line(*page, &line);
-                }
-                *now = self.drawn(*page, points).map(Arc::new);
+            Action::Draw(drawing) => {
+                self.draw_to(drawing, pointer.at);
+                drawing.update();
             }
         }
     }
@@ -1008,18 +1016,18 @@ impl Editor {
         self.tool_is_done();
     }
 
-    fn drawn(&self, page: PageKey, points: &[Point]) -> Option<Object> {
-        // One pixel of the screen.
-        let tolerance = 1.0 / (self.view.scale() * self.view.screen().pixels);
-        let line = [points.to_vec()];
-        let mut drawn = Object::ink(UNBORN, page, &line, self.styles.ink, tolerance).ok()?;
-        drawn.opacity = self.styles.ink_opacity;
-        Some(drawn)
+    fn draw_to(&mut self, drawing: &mut Drawing, at: Point) {
+        let at = self.view.to_page(drawing.page, at);
+        drawing.push(at);
+        if drawing.is_full() {
+            let next = drawing.go_on(at);
+            self.end_line(&std::mem::replace(drawing, next));
+        }
     }
 
-    fn end_line(&mut self, page: PageKey, points: &[Point]) {
-        if let Some(drawn) = self.drawn(page, points) {
-            self.add_made(page, drawn);
+    fn end_line(&mut self, drawing: &Drawing) {
+        if let Some(drawn) = drawing.object() {
+            self.add_made(drawing.page, drawn);
         }
     }
 }

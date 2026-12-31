@@ -897,6 +897,34 @@ fn looking_at_pages_takes_two_workers_however_many_ask() {
     assert_eq!(drawers.len(), 2, "the same two processes, not new ones");
 }
 
+/// Thousands of quick requests, so that one often ends while another looks for a worker. Nothing
+/// here ends a worker, so each process that ever answers is alive until the end.
+#[test]
+fn there_are_never_three_that_look_at_pages() {
+    let desk = Desk::new(&["who.pdf"]);
+    let engine = Engine::new(EngineConfig {
+        max_workers: Some(8),
+        view_idle: Duration::from_secs(600),
+        view_memory: u64::MAX,
+        ..EngineConfig::new(fake_worker())
+    })
+    .unwrap();
+    let file = InputFile::new(desk.at("who.pdf"));
+    let drawers = Mutex::new(HashSet::new());
+    std::thread::scope(|scope| {
+        for thread in 0..6 {
+            let (engine, file, drawers) = (&engine, &file, &drawers);
+            scope.spawn(move || {
+                for n in 0..500 {
+                    let who = drawer(engine, file, thread * 500 + n);
+                    drawers.lock().unwrap().insert(who);
+                }
+            });
+        }
+    });
+    assert_eq!(drawers.into_inner().unwrap().len(), 2);
+}
+
 #[test]
 fn what_was_asked_last_is_drawn_first() {
     let desk = Desk::new(&["slow.pdf"]);

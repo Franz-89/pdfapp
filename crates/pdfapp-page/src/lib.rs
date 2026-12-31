@@ -164,6 +164,7 @@ pub use edits::{
 };
 pub use fonts::{Family, FontId, Fonts};
 pub use geometry::{Matrix, Path, Point, Quad, Rect, Segment, Size};
+pub use ink::HandLine;
 pub use object::{
     Align, Color, Content, DrawnSignature, Highlight, ImageRef, Ink, Object, ObjectId, PageKey,
     Placement, Replaced, Shape, ShapeKind, Signature, Stroke, TextBox,

@@ -52,6 +52,8 @@ pub struct Palette {
     /// The colours are those chosen in the settings of Windows, and every edge is drawn.
     pub is_high_contrast: bool,
     pub desk: Color,
+    /// Around the large pages of a document: a sheet is seen on it without an edge.
+    pub board: Color,
     pub panel: Color,
     pub separator: Color,
     pub text: Color,
@@ -94,6 +96,7 @@ pub const LIGHT: Palette = Palette {
     is_dark: false,
     is_high_contrast: false,
     desk: rgb(0xF3F3F3),
+    board: rgb(0xDEDEDE),
     panel: rgb(0xFCFCFC),
     separator: rgb(0xE2E2E2),
     text: rgb(0x1B1B1B),
@@ -156,6 +159,7 @@ pub const DARK: Palette = Palette {
     is_dark: true,
     is_high_contrast: false,
     desk: rgb(0x202020),
+    board: rgb(0x181818),
     panel: rgb(0x2B2B2B),
     separator: rgb(0x1A1A1A),
     text: rgb(0xFFFFFF),
@@ -248,6 +252,7 @@ impl Palette {
             is_dark: system.window.luminance() < 0.2,
             is_high_contrast: true,
             desk: system.window,
+            board: system.window,
             panel: system.window,
             separator: system.window_text,
             text: system.window_text,

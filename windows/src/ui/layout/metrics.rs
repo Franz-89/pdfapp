@@ -14,6 +14,8 @@ pub const SCROLL_BAR: f32 = 12.0;
 pub const SLIDER: f32 = 130.0;
 /// The part of a slider that moves.
 pub const THUMB: f32 = 20.0;
+/// A colour that can be chosen.
+pub const SWATCH: f32 = 28.0;
 /// The scissors of a cut between two pages.
 pub const CUT: f32 = 20.0;
 /// Nothing to click is smaller than this, in any direction.

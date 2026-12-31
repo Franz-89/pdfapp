@@ -237,6 +237,44 @@ const MARKERS: [(&str, Color); 5] = [
 /// As in the menus of the systems: bring to the front and so on.
 const ORDERS: [Order; 4] = [Order::Front, Order::Forward, Order::Backward, Order::Back];
 
+/// The key of the text of a command, without what it is about.
+pub(super) fn command_name(command: Command) -> &'static str {
+    match command {
+        Command::Undo => "app.menu.undo",
+        Command::Redo => "app.menu.redo",
+        Command::Zoom(_) => "app.editor.menu.view",
+        Command::Cut => "app.menu.cut",
+        Command::Copy => "app.menu.copy",
+        Command::Paste => "app.menu.paste",
+        Command::SelectAll => "app.menu.select-all",
+        Command::Escape => "app.editor.command.finish",
+        Command::Delete => "app.menu.remove",
+        Command::Duplicate => "app.editor.did.duplicate",
+        Command::Arrange(Order::Front) => "app.editor.command.front",
+        Command::Arrange(Order::Forward) => "app.editor.command.forward",
+        Command::Arrange(Order::Backward) => "app.editor.command.backward",
+        Command::Arrange(Order::Back) => "app.editor.command.back",
+        Command::Nudge(..) => "app.editor.did.move",
+        Command::Grow(..) => "app.editor.did.resize",
+        Command::Turn(degrees) if degrees < 0.0 => "app.pages.rotate-left",
+        Command::Turn(_) => "app.pages.rotate-right",
+        Command::Next => "app.editor.command.next",
+        Command::Previous => "app.editor.command.previous",
+        Command::EditText => "app.editor.command.edit-text",
+        Command::Bold => "app.editor.property.bold",
+        Command::Italic => "app.editor.property.italic",
+        Command::Insert => "app.editor.command.insert",
+        Command::BringBack => "app.editor.command.bring-back",
+        Command::NewSignature => "app.editor.signature.new",
+        Command::ForgetSignature => "app.editor.signature.forget",
+        Command::ZoomIn => "app.editor.command.zoom-in",
+        Command::ZoomOut => "app.editor.command.zoom-out",
+        Command::ActualSize => "app.editor.command.actual-size",
+        Command::FitPage => "app.editor.command.fit-page",
+        Command::FitWidth => "app.editor.command.fit-width",
+    }
+}
+
 impl Editor {
     // ------------------------------------------------------------------------------ the tools
 
@@ -274,7 +312,8 @@ impl Editor {
         Item {
             command,
             label: self.label(command),
-            shortcut: shortcut_of(command, self.system).map(|keys| keys.in_words(self)),
+            shortcut: shortcut_of(command, self.system)
+                .map(|keys| keys.in_words(self.lang, self.system)),
             is_enabled: self.can(command),
             is_checked: match command {
                 Command::Bold => Some(self.properties().bold == Shared::Same(true)),
@@ -294,40 +333,12 @@ impl Editor {
             Some(what) => format!("{}: {}", text(key), what.to_lowercase()),
             None => text(key),
         };
-        text(match command {
-            Command::Undo => return with("app.menu.undo", self.undo_name()),
-            Command::Redo => return with("app.menu.redo", self.redo_name()),
-            Command::Zoom(zoom) => return percent(zoom),
-            Command::Cut => "app.menu.cut",
-            Command::Copy => "app.menu.copy",
-            Command::Paste => "app.menu.paste",
-            Command::SelectAll => "app.menu.select-all",
-            Command::Escape => "app.editor.command.finish",
-            Command::Delete => "app.menu.remove",
-            Command::Duplicate => "app.editor.did.duplicate",
-            Command::Arrange(Order::Front) => "app.editor.command.front",
-            Command::Arrange(Order::Forward) => "app.editor.command.forward",
-            Command::Arrange(Order::Backward) => "app.editor.command.backward",
-            Command::Arrange(Order::Back) => "app.editor.command.back",
-            Command::Nudge(..) => "app.editor.did.move",
-            Command::Grow(..) => "app.editor.did.resize",
-            Command::Turn(degrees) if degrees < 0.0 => "app.pages.rotate-left",
-            Command::Turn(_) => "app.pages.rotate-right",
-            Command::Next => "app.editor.command.next",
-            Command::Previous => "app.editor.command.previous",
-            Command::EditText => "app.editor.command.edit-text",
-            Command::Bold => "app.editor.property.bold",
-            Command::Italic => "app.editor.property.italic",
-            Command::Insert => "app.editor.command.insert",
-            Command::BringBack => "app.editor.command.bring-back",
-            Command::NewSignature => "app.editor.signature.new",
-            Command::ForgetSignature => "app.editor.signature.forget",
-            Command::ZoomIn => "app.editor.command.zoom-in",
-            Command::ZoomOut => "app.editor.command.zoom-out",
-            Command::ActualSize => "app.editor.command.actual-size",
-            Command::FitPage => "app.editor.command.fit-page",
-            Command::FitWidth => "app.editor.command.fit-width",
-        })
+        match command {
+            Command::Undo => with("app.menu.undo", self.undo_name()),
+            Command::Redo => with("app.menu.redo", self.redo_name()),
+            Command::Zoom(zoom) => percent(zoom),
+            _ => text(command_name(command)),
+        }
     }
 
     fn entries(&self, groups: &[&[Command]]) -> Vec<Entry> {

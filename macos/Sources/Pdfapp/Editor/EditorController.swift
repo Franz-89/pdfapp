@@ -63,6 +63,7 @@ final class EditorController: NSViewController {
             toast.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -16),
             toast.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -32),
         ])
+        workspace.onTold = { [weak self] in self?.canvas.finishInputMethod() }
         thumbnails.onEscape = { [weak self] in self?.focus() }
         strip.onDone = { [weak self] in self?.focusAfterPointer() }
         thumbnails.onDone = { [weak self] in self?.focusAfterPointer() }
