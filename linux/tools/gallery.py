@@ -153,22 +153,24 @@ def write(app, text, at):
 
 
 def writing(app):
-    write(app, "Mario Rossi", (70, 100))
+    write(app, "Mario Rossi", (70, 40))
     app.key("ctrl+a")
 
 
 def not_written(app):
-    write(app, "Mario Rossi \u65e5\u672c", (70, 100))
+    write(app, "Mario Rossi \u65e5\u672c", (70, 40))
     said = app.text("app.editor.missing", "\u672c")
     app.find("label", said)
 
 
 def several_texts(app):
-    write(app, "Mario Rossi", (70, 100))
+    write(app, "Mario Rossi", (70, 40))
     app.key("Escape")
-    write(app, "Bologna, 31/12/2026", (70, 420))
+    write(app, "Bologna, 31/12/2026", (330, 40))
     app.key("Escape")
-    app.set_number("app.editor.property.size", "20")
+    # With larger text the panel is away.
+    if app.is_shown("spin button", app.text("app.editor.property.size")):
+        app.set_number("app.editor.property.size", "20")
     app.key("ctrl+a")
 
 

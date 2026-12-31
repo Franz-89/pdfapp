@@ -242,6 +242,7 @@ impl Typed {
             .digits(2)
             .width_chars(6)
             .max_width_chars(6)
+            .css_classes(["narrow"])
             .valign(gtk::Align::Center)
             .build();
         field.update_property(&[Said::Label(&about.label)]);
