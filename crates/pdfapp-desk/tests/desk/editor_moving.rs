@@ -907,6 +907,45 @@ fn each_image_is_saved_with_its_own_number() {
     assert_eq!(new.collect::<Vec<_>>(), ["two.png", "four.png"]);
 }
 
+/// It goes back up there while the person looks at where it had been brought, and down again.
+#[test]
+fn undo_scrolls_to_where_a_piece_goes() {
+    let mut bench = open_on(pieces());
+    bench.drag_quietly(IMAGE, (350.0, 700.0));
+    bench.edit(|editor| editor.zoom_to(2.0, Point::new(350.0, 700.0)));
+    let is_in_sight = |bench: &Bench, y: f64| {
+        let at = bench.at(350.0, y);
+        (0.0..800.0).contains(&at.y)
+    };
+    // The window does not show both.
+    bench.edit(|editor| editor.go_to(PageKey(0)));
+    bench.edit(|editor| editor.scroll_by(0.0, 900.0));
+    assert!(is_in_sight(&bench, 700.0) && !is_in_sight(&bench, 230.0));
+    bench.run(Command::Undo);
+    assert!(is_in_sight(&bench, 230.0));
+}
+
+/// What was on its way to its place is only in the page of the new document: nothing is drawn alone for it.
+#[test]
+fn nothing_is_in_hand_when_the_document_is_another_one() {
+    let mut bench = open_on(pieces());
+    bench.press_at(IMAGE);
+    bench.settle();
+    bench.service.says().is_changed = true;
+    bench.move_to((350.0, 330.0));
+    bench.release_at((350.0, 330.0));
+    assert_eq!(bench.in_hand().len(), 1);
+    bench.settle();
+    assert!(bench.editor().is_outdated());
+    bench.service.says().is_changed = false;
+    bench.service.says().alone.clear();
+    bench.desk.accept_new_document();
+    bench.settle();
+    bench.rest();
+    assert_eq!(bench.seen(350.0, 330.0), there());
+    assert!(bench.service.says().alone.is_empty());
+}
+
 /// An app keeps what it made of a picture by its number.
 #[test]
 fn another_document_has_nothing_in_hand_and_its_pictures_have_other_numbers() {
