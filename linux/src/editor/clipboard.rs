@@ -1,16 +1,18 @@
 //! What is copied from the pages: in the form of the app, whole, and as text for the other programs.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_desk::editor::{Clip, Editor};
 
-use pdfapp_page::Point;
-
 use super::EditorView;
+
+/// How many times a clipboard that somebody else is using is tried again: for half a second.
+const TRIES: usize = 5;
+const BETWEEN_TRIES: Duration = Duration::from_millis(100);
 
 glib::wrapper! {
     /// It keeps what was copied, and makes the bytes only when somebody asks for them: with images it
@@ -26,7 +28,7 @@ impl Copied {
         copied
     }
 
-    fn clip(&self) -> Option<Clip> {
+    pub fn clip(&self) -> Option<Clip> {
         self.imp().clip.borrow().clone()
     }
 }
@@ -90,48 +92,59 @@ mod imp {
 
 impl EditorView {
     pub(super) fn copy(&self, is_cut: bool) {
-        let Some(clip) = self.edit(Editor::copy) else {
-            return;
-        };
-        let copied = Copied::new(clip);
-        if self.canvas.clipboard().set_content(Some(&copied)).is_ok() && is_cut {
-            self.edit(Editor::cut);
-        }
-    }
-
-    pub(super) fn paste(self: &Rc<Self>, at: Option<Point>) {
-        let clipboard = self.canvas.clipboard();
-        // From this window there is nothing to read.
-        let ours = clipboard.content().and_downcast::<Copied>();
-        if let Some(clip) = ours.and_then(|copied| copied.clip()) {
-            return self.edit(|editor| editor.paste(&clip, at));
-        }
-        if !clipboard.formats().contain_mime_type(Clip::TYPE) {
-            return;
-        }
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Some(bytes) = read(&clipboard, &[Clip::TYPE]).await else {
+        let ours = |clip: Clip| Copied::new(clip).upcast::<gdk::ContentProvider>();
+        let text = |text: &str| gdk::ContentProvider::for_value(&text.to_value());
+        let (content, cut) = if is_cut {
+            let Some(cut) = self.edit(Editor::begin_cut) else {
                 return;
             };
-            if let Some(view) = this.upgrade() {
-                view.edit(|editor| editor.paste_bytes(bytes, at));
+            let content = match (cut.clip(), cut.text()) {
+                (Some(clip), _) => ours(clip.clone()),
+                (_, words) => text(words.unwrap_or_default()),
+            };
+            (content, Some(cut))
+        } else {
+            let copied = match self.is_writing() {
+                true => self.edit(Editor::copy_text).map(|words| text(&words)),
+                false => self.edit(Editor::copy).map(ours),
+            };
+            let Some(content) = copied else { return };
+            (content, None)
+        };
+        let (this, clipboard) = (self.this.clone(), self.canvas.clipboard());
+        glib::spawn_future_local(async move {
+            let mut is_there = clipboard.set_content(Some(&content)).is_ok();
+            for _ in 0..TRIES {
+                if is_there {
+                    break;
+                }
+                glib::timeout_future(BETWEEN_TRIES).await;
+                is_there = clipboard.set_content(Some(&content)).is_ok();
+            }
+            let Some(view) = this.upgrade() else { return };
+            match cut {
+                // Nothing is taken away before it is safe elsewhere.
+                Some(cut) if is_there => drop(view.edit(|editor| editor.finish_cut(&cut))),
+                _ if !is_there => view.show_message(view.session.text("app.editor.cannot-copy")),
+                _ => {}
             }
         });
     }
-}
 
-/// All that the clipboard has in the first of these forms that it has.
-async fn read(clipboard: &gdk::Clipboard, forms: &[&str]) -> Option<Vec<u8>> {
-    let (stream, _) = clipboard
-        .read_future(forms, glib::Priority::DEFAULT)
-        .await
-        .ok()?;
-    let into = gio::MemoryOutputStream::new_resizable();
-    let flags =
-        gio::OutputStreamSpliceFlags::CLOSE_SOURCE | gio::OutputStreamSpliceFlags::CLOSE_TARGET;
-    into.splice_future(&stream, flags, glib::Priority::DEFAULT)
-        .await
-        .ok()?;
-    Some(into.steal_as_bytes().to_vec())
+    pub(super) fn is_writing(&self) -> bool {
+        self.session
+            .read(|desk| desk.editor().is_some_and(Editor::is_writing))
+    }
+
+    /// What is selected in a text is at once what the middle button pastes, as in every field here.
+    pub(super) fn give_the_selection(&self) {
+        let selected = self.session.read(|desk| {
+            let typing = desk.editor()?.typing()?;
+            let text = typing.selected_text();
+            (!text.is_empty()).then(|| text.to_owned())
+        });
+        if let Some(text) = selected {
+            self.canvas.primary_clipboard().set_text(&text);
+        }
+    }
 }

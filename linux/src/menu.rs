@@ -5,7 +5,6 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pdfapp_core::{APP_NAME, Lang, texts};
-use pdfapp_desk::editor::Entry;
 use pdfapp_linux::APP_ID;
 
 use crate::commands::{COMMANDS, Command, Group, keys_of, tool_keys};
@@ -199,16 +198,18 @@ pub fn open_with_the_keyboard<V: WithMenu + 'static>(view: &Rc<V>, menu: &gio::M
 
 pub fn shortcuts(session: &Session) -> adw::ShortcutsDialog {
     let dialog = adw::ShortcutsDialog::new();
-    let menus = session.read(|desk| desk.editor().map(|editor| editor.menus()));
-    let is_editing = menus.is_some();
-    for menu in menus.unwrap_or_default() {
-        let section = adw::ShortcutsSection::new(Some(&menu.label));
-        for entry in &menu.entries {
-            if let Entry::Item(item) = entry
-                && let Some(keys) = editor::keys_of(item)
-            {
-                section.add(adw::ShortcutsItem::new(&item.label, &keys));
-            }
+    let groups = session.read(|desk| {
+        desk.editor()
+            .map(|_| desk.editor_shortcuts_of(&editor::OFFERED))
+    });
+    let is_editing = groups.is_some();
+    for group in groups.unwrap_or_default() {
+        let section = adw::ShortcutsSection::new(Some(&group.title));
+        for row in group.rows {
+            let keys = row.keys.iter();
+            let keys = keys.filter_map(|keys| editor::accelerators(keys, session.lang));
+            let keys: Vec<String> = keys.collect();
+            section.add(adw::ShortcutsItem::new(&row.label, &keys.join(" ")));
         }
         dialog.add(section);
     }

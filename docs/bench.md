@@ -328,6 +328,17 @@ of before made larger.
 
 The start did not change: 130 ms before the editor and 130 ms with it (medians of 10, one after the other).
 
+Writing in a text, on 2026-12-31, window of 1200 × 800 at 100%, three runs each. A letter is typed near the start
+of one paragraph, so that all the lines after it move; its time is from the key to the end of the frame that shows it:
+
+| Letters in the text | cairo: middle, longest | GL: middle, longest |
+|---|---|---|
+| 1,000 | 13–14, 20–23 ms | 14–16, 24–28 ms |
+| 100,000 | 19–20, 38–47 ms | 21–22, 35–40 ms |
+
+With cairo it was 70 ms in the middle with 100,000 letters, when GTK went through the outlines of all the letters in
+sight at every frame.
+
 ### What is added to a page
 
 `cargo run --release -p pdfapp-page --example speed`: the work an app does at every frame of the page

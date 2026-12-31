@@ -225,30 +225,51 @@ jobs:
           retention-days: 7
 
   linux-app:
-    name: Linux app (${{ matrix.os }})
+    name: Linux app (${{ matrix.part }}, ${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.linux == 'true' }}
     runs-on: ${{ matrix.os }}
     # Fedora has the GTK and libadwaita the app is written for. The same release and packages as
     # linux/tools/Dockerfile.
     container: fedora:45
-    timeout-minutes: 45
+    # About 30 on a good day. The packages alone took 30 more once, from slow mirrors.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # The tests that run the app take the most time: see `ui.sh part`. The rest is done once, with `app`.
+        part: [app, editor, pixels]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
 
+      - name: This week
+        id: week
+        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # With those of another week only what is newer is downloaded.
+      - uses: actions/cache@v6
+        with:
+          path: /var/cache/libdnf5
+          key: fedora-45-${{ runner.arch }}-${{ hashFiles('linux/tools/packages.txt') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            fedora-45-${{ runner.arch }}-${{ hashFiles('linux/tools/packages.txt') }}-
+            fedora-45-${{ runner.arch }}-
+
+      # A mirror slower than 200 kB a second for 20 seconds is left for another.
       - name: System packages
-        run: dnf install -y --setopt=install_weak_deps=False $(grep -v '^#' linux/tools/packages.txt)
+        run: |
+          dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=True \
+            --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 \
+            --setopt=minrate=200k --setopt=timeout=20 --setopt=retries=10 \
+            $(grep -v '^#' linux/tools/packages.txt)
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' }}
+          cache-save-if: ${{ github.ref == 'refs/heads/initial-development' && matrix.part == 'app' }}
           cache-workspaces: |
             .
             linux
@@ -276,20 +297,20 @@ jobs:
         run: linux/tools/check.sh build
 
       - name: Format and lint
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'app' }}
         run: linux/tools/check.sh lint
 
       - name: Tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'app' }}
         run: linux/tools/check.sh test
 
       - name: UI tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: linux/tools/check.sh ui
+        run: linux/tools/ui.sh part ${{ matrix.part }}
 
       # Also prints how long the app takes to start, and to show a document, and its memory.
       - name: Release build
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'app' }}
         env:
           PDFIUM_IS_READY: ${{ steps.pdfium-cache.outputs.cache-hit }}
         run: linux/tools/check.sh release
@@ -297,7 +318,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: linux-screenshots-${{ matrix.os }}
+          name: linux-screenshots-${{ matrix.part }}-${{ matrix.os }}
           path: linux/shots
           if-no-files-found: ignore
           retention-days: 7

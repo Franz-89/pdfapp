@@ -257,6 +257,13 @@ pub fn take_in(desk: &Rc<DeskView>, window: &impl IsA<gtk::Widget>) {
     });
 
     let this = Rc::downgrade(desk);
+    desk.editor.when_something_is_dropped(move || {
+        if let Some(desk) = this.upgrade() {
+            show_drop(&desk, None);
+        }
+    });
+
+    let this = Rc::downgrade(desk);
     target.connect_drop(move |target, value, x, y| {
         let Some(desk) = this.upgrade() else {
             return false;

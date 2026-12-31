@@ -11,15 +11,19 @@
 //! The nodes of an object are in pixels of the screen, and not in points of the page with a scale around
 //! them: with a graphics card GTK draws a path in a picture that has a whole number of the units of the path,
 //! and stretches it, so the far end of an arrow would be almost a pixel out of place.
+//!
+//! Without a graphics card GTK goes through the whole path of every node at each frame, also of those out of
+//! the part that is painted: a page of letters would take 60 ms at each letter, and at each blink of the caret.
+//! There a shape is a drawing of cairo, which skips by itself what is not touched. The pixels are the same.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gtk::{gdk, graphene, gsk, prelude::*};
+use gtk::{cairo, gdk, graphene, gsk, prelude::*};
 use pdfapp_desk::editor::{Frame, Look, Mark, Over, PageFrame, Picture, Piece, fonts};
 use pdfapp_page::{
     Blend, Cap, Color, Draw, Handle, ImageRef, Join, Matrix, PageKey, Paint, Path, Point, Quad,
@@ -32,12 +36,27 @@ const KEPT: Duration = Duration::from_secs(2);
 /// The pixels of an image that was added.
 pub type Pictures<'a> = &'a dyn Fn(ImageRef) -> Option<Arc<Picture>>;
 
+/// Makes a line of letters with a font of the system.
+pub type Letters<'a> = &'a dyn Fn(&str) -> gtk::pango::Layout;
+
+/// What is needed to paint a page beside what is in its frame.
+#[derive(Clone, Copy)]
+pub struct With<'a> {
+    /// Of the screen, in a unit of the window.
+    pub pixels: f64,
+    pub pictures: Pictures<'a>,
+    pub letters: Letters<'a>,
+    pub accent: gdk::RGBA,
+}
+
 /// The colors of what is over the pages, and what one pixel of the screen is in units of the window.
 pub struct Ink {
     pub accent: gdk::RGBA,
     /// Around the sheets, when the person asks for more contrast.
     pub edge: Option<gdk::RGBA>,
     pub pixel: f64,
+    /// Of the text being written, for its caret. `None` in the moments when it is not seen.
+    pub caret: Option<gdk::RGBA>,
 }
 
 struct Kept<T> {
@@ -70,6 +89,8 @@ pub struct Painter {
     looks: RefCell<HashMap<Drawn, Kept<Rc<[Part]>>>>,
     /// The pages as they were painted last: the same page is the same node.
     pages: RefCell<HashMap<PageKey, (PageFrame, gsk::RenderNode)>>,
+    /// GTK paints without a graphics card.
+    is_cairo: Cell<bool>,
 }
 
 fn kept<K: Eq + Hash, T: Clone>(
@@ -87,13 +108,7 @@ fn kept<K: Eq + Hash, T: Clone>(
 }
 
 impl Painter {
-    pub fn paint(
-        &self,
-        snapshot: &gtk::Snapshot,
-        frame: &Frame,
-        ink: &Ink,
-        pictures: Pictures<'_>,
-    ) {
+    pub fn paint(&self, snapshot: &gtk::Snapshot, frame: &Frame, ink: &Ink, with: With<'_>) {
         let mut pages = HashMap::new();
         for page in &frame.pages {
             let before = self.pages.borrow_mut().remove(&page.page);
@@ -102,9 +117,16 @@ impl Painter {
                     self.see(page, frame.screen.pixels);
                     node
                 }
-                _ => self.page(page, frame.screen.pixels, pictures),
+                _ => self.page(page, with),
             };
             snapshot.append_node(&node);
+            for mark in &page.marks {
+                if let (Mark::Caret { from, to }, Some(color)) = (mark, &ink.caret) {
+                    snapshot.push_clip(&rect(page.place));
+                    snapshot.append_stroke(&straight(*from, *to), &gsk::Stroke::new(1.0), color);
+                    snapshot.pop();
+                }
+            }
             if let Some(edge) = &ink.edge {
                 let outline = gsk::RoundedRect::from_rect(rect(page.place), 0.0);
                 snapshot.append_border(&outline, &[1.0; 4], &[*edge; 4]);
@@ -125,15 +147,22 @@ impl Painter {
         below: &gsk::RenderNode,
         marks: &[Mark],
         to_window: Matrix,
-        pixels: f64,
-        pictures: Pictures<'_>,
+        with: With<'_>,
     ) {
         let mut pile = Pile::default();
         pile.put(below.clone());
         for mark in marks {
-            self.put(&mut pile, mark, to_window, pixels, pictures);
+            self.put(&mut pile, mark, to_window, with);
         }
         snapshot.append_node(pile.into_node());
+    }
+
+    /// How GTK paints the window of the pages.
+    pub fn paint_for(&self, renderer: Option<&gsk::Renderer>) {
+        let is_cairo = renderer.is_some_and(|renderer| renderer.is::<gsk::CairoRenderer>());
+        if self.is_cairo.replace(is_cairo) != is_cairo {
+            self.forget_all();
+        }
     }
 
     /// The document has been closed.
@@ -174,24 +203,20 @@ impl Painter {
         }
     }
 
-    fn page(&self, page: &PageFrame, pixels: f64, pictures: Pictures<'_>) -> gsk::RenderNode {
+    fn page(&self, page: &PageFrame, with: With<'_>) -> gsk::RenderNode {
         let place = rect(page.place);
         let mut pile = Pile::default();
         pile.put(gsk::ColorNode::new(&gdk::RGBA::WHITE, &place).upcast());
         for mark in &page.marks {
-            self.put(&mut pile, mark, page.to_window, pixels, pictures);
+            self.put(&mut pile, mark, page.to_window, with);
         }
         gsk::ClipNode::new(pile.into_node(), &place).upcast()
     }
 
-    fn put(
-        &self,
-        pile: &mut Pile,
-        mark: &Mark,
-        to_window: Matrix,
-        pixels: f64,
-        pictures: Pictures<'_>,
-    ) {
+    fn put(&self, pile: &mut Pile, mark: &Mark, to_window: Matrix, with: With<'_>) {
+        let With {
+            pixels, pictures, ..
+        } = with;
         match mark {
             Mark::Piece(piece) => {
                 if let Some(node) = self.piece(piece, pixels) {
@@ -218,8 +243,39 @@ impl Painter {
                     }
                 }
             }
-            // Of a text being written: there is no such thing yet.
-            Mark::SelectedText(_) | Mark::Letters(_) | Mark::Underline(_) | Mark::Caret { .. } => {}
+            Mark::SelectedText(quads) => {
+                let mut behind = with.accent;
+                behind.set_alpha(0.3);
+                let shapes: Vec<Path> = quads.iter().map(|quad| Path::polygon(quad.0)).collect();
+                let path = path_of(shapes.iter().map(|shape| (shape, Matrix::IDENTITY)));
+                pile.put(filled(&path, &behind));
+            }
+            Mark::Letters(letters) => pile.nodes_of(|snapshot| {
+                let line = (with.letters)(&letters.text);
+                let mut font = line.context().font_description().unwrap_or_default();
+                font.set_absolute_size(letters.size * f64::from(gtk::pango::SCALE));
+                line.set_font_description(Some(&font));
+                let unit = f64::from(gtk::pango::SCALE);
+                let (wide, up) = (
+                    f64::from(line.size().0) / unit,
+                    f64::from(line.baseline()) / unit,
+                );
+                let squeeze = (letters.width / wide.max(0.01)).min(1.0);
+                snapshot.transform(Some(&transform(letters.to_window)));
+                snapshot.translate(&point(letters.at));
+                snapshot.scale(squeeze as f32, 1.0);
+                snapshot.translate(&graphene::Point::new(0.0, -up as f32));
+                snapshot.append_layout(&line, &solid(letters.color));
+            }),
+            Mark::Underline(lines) => pile.nodes_of(|snapshot| {
+                for (from, to) in lines {
+                    let line = straight(*from, *to);
+                    // The text is on a sheet, which is white in every theme.
+                    snapshot.append_stroke(&line, &gsk::Stroke::new(1.0), &gdk::RGBA::BLACK);
+                }
+            }),
+            // It blinks: see `paint`.
+            Mark::Caret { .. } => {}
         }
     }
 
@@ -301,12 +357,22 @@ impl Painter {
         snapshot.to_node()
     }
 
+    fn fill(&self, snapshot: &gtk::Snapshot, path: &gsk::Path, color: &gdk::RGBA) {
+        match path.bounds().filter(|_| self.is_cairo.get()) {
+            Some(place) => {
+                let context = drawing(snapshot, &place, color);
+                path.to_cairo(&context);
+                let _ = context.fill();
+            }
+            None => snapshot.append_fill(path, gsk::FillRule::Winding, color),
+        }
+    }
+
     /// `to` goes from points of the page to pixels: it moves and makes larger, and does not turn.
     fn append(&self, snapshot: &gtk::Snapshot, draw: &Draw, to: Matrix, pictures: Pictures<'_>) {
         match draw {
             Draw::Fill { path, paint } => {
-                let path = path_of([(path, to)]);
-                snapshot.append_fill(&path, gsk::FillRule::Winding, &color_of(paint));
+                self.fill(snapshot, &path_of([(path, to)]), &color_of(paint));
             }
             Draw::Stroke {
                 path,
@@ -327,7 +393,17 @@ impl Painter {
                 // That of a PDF.
                 stroke.set_miter_limit(10.0);
                 let path = path_of([(path, to)]);
-                snapshot.append_stroke(&path, &stroke, &color_of(paint));
+                let color = color_of(paint);
+                match path.stroke_bounds(&stroke).filter(|_| self.is_cairo.get()) {
+                    Some(place) => {
+                        let context = drawing(snapshot, &place, &color);
+                        path.to_cairo(&context);
+                        stroke.to_cairo(&context);
+                        // It can only fail when there is no memory left.
+                        let _ = context.stroke();
+                    }
+                    None => snapshot.append_stroke(&path, &stroke, &color),
+                }
             }
             Draw::Glyphs {
                 font,
@@ -341,8 +417,7 @@ impl Painter {
                     let to_page = glyph_to_page(*to_page, *size, glyph);
                     (fonts().outline(*font, glyph.glyph), then(to_page, to))
                 });
-                let path = path_of(outlines);
-                snapshot.append_fill(&path, gsk::FillRule::Winding, &color_of(paint));
+                self.fill(snapshot, &path_of(outlines), &color_of(paint));
             }
             Draw::Image {
                 image,
@@ -449,6 +524,15 @@ impl Pile {
             self.settle();
         }
         self.nodes.push(node);
+    }
+
+    /// The same for what is easier to write in this way.
+    fn nodes_of(&mut self, paint: impl FnOnce(&gtk::Snapshot)) {
+        let snapshot = gtk::Snapshot::new();
+        paint(&snapshot);
+        if let Some(node) = snapshot.to_node() {
+            self.put(node);
+        }
     }
 
     fn multiply(&mut self, node: gsk::RenderNode) {
@@ -569,6 +653,38 @@ fn transform(by: Matrix) -> gsk::Transform {
         return transform.scale(by.a as f32, by.d as f32);
     }
     transform.matrix_2d(by.a as f32, by.b as f32, by.c as f32, by.d as f32, 0.0, 0.0)
+}
+
+fn filled(path: &gsk::Path, color: &gdk::RGBA) -> gsk::RenderNode {
+    let inside = path.bounds().unwrap_or_else(graphene::Rect::zero);
+    let color = gsk::ColorNode::new(color, &inside);
+    gsk::FillNode::new(&color, path, gsk::FillRule::Winding).upcast()
+}
+
+/// Where to draw something with cairo, on whole pixels: what is out of them is cut.
+fn drawing(snapshot: &gtk::Snapshot, place: &graphene::Rect, color: &gdk::RGBA) -> cairo::Context {
+    let place = place.inset_r(-1.0, -1.0).round_extents();
+    let context = snapshot.append_cairo(&place);
+    let part = |of: f32| f64::from(of);
+    context.set_source_rgba(
+        part(color.red()),
+        part(color.green()),
+        part(color.blue()),
+        part(color.alpha()),
+    );
+    context
+}
+
+fn straight(from: Point, to: Point) -> gsk::Path {
+    let path = gsk::PathBuilder::new();
+    path.move_to(from.x as f32, from.y as f32);
+    path.line_to(to.x as f32, to.y as f32);
+    path.to_path()
+}
+
+pub fn solid(Color(red, green, blue): Color) -> gdk::RGBA {
+    let part = |of: u8| f32::from(of) / 255.0;
+    gdk::RGBA::new(part(red), part(green), part(blue), 1.0)
 }
 
 fn color_of(paint: &Paint) -> gdk::RGBA {
