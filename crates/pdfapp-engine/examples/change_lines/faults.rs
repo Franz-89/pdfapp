@@ -2,10 +2,15 @@
 
 use pdfapp_page::{Color, Point, To};
 
-use crate::judge::{Area, Shown, Trial};
+use crate::judge::{Area, Shown, Trial, letters_without_ink};
 
 /// Each with a page that has it. `after` is a page that is right.
-pub fn of(trial: &Trial, to: &To, after: &Shown, areas: &[Area]) -> Vec<(&'static str, Shown)> {
+pub fn of(
+    trial: &Trial,
+    to: &To,
+    [after, without]: [&Shown; 2],
+    areas: &[Area],
+) -> Vec<(&'static str, Shown)> {
     let mut all = Vec::new();
     let mut with = |name, spoil: &dyn Fn(&mut Shown) -> Option<()>| {
         let mut page = after.clone();
@@ -90,6 +95,23 @@ pub fn of(trial: &Trial, to: &To, after: &Shown, areas: &[Area]) -> Vec<(&'stati
         page.letters[index].c = '\u{2603}';
         Some(())
     });
+    let had_ink = |page: &Shown| {
+        let inked = page.changes(without).collect();
+        letters_without_ink(&trial.boxes(page), &inked, (page.width, page.height)) == 0
+    };
+    if had_ink(trial.before) && !trial.is_mixed(after) {
+        with("a letter of the line has no ink", &|page| {
+            // With the pixels at its edges.
+            let [left, top, right, bottom] = *trial.boxes(page).last()?;
+            let area = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
+            let pixels = 0..page.width * page.height;
+            let inside: Vec<usize> = pixels.filter(|&at| page.is_in(&area, at)).collect();
+            for at in inside {
+                page.pixels[at * 4..][..4].copy_from_slice(&without.pixels[at * 4..][..4]);
+            }
+            Some(())
+        });
+    }
     // Where the line is read, if it is.
     let line = &trial.piece.line().expect("only lines are tried").text;
     let read = crate::read::plain(change.text.as_ref().unwrap_or(line));

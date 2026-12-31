@@ -92,6 +92,24 @@ pub fn shown(
     })
 }
 
+/// How many boxes have hardly any of these pixels. `size` is that of the page.
+pub fn letters_without_ink(
+    boxes: &[Area],
+    inked: &HashSet<usize>,
+    (width, height): (usize, usize),
+) -> usize {
+    let is_empty = |area: &&Area| {
+        let side = |value: f64, most: usize| (value.max(0.0) as usize).min(most - 1);
+        let (left, right) = (side(area[0], width), side(area[2], width));
+        let (top, bottom) = (side(area[1], height), side(area[3], height));
+        let pixels = (top..=bottom).flat_map(|y| (left..=right).map(move |x| y * width + x));
+        let found = pixels.filter(|pixel| inked.contains(pixel)).count();
+        // The thinnest letters fill a tenth of their box.
+        found * 12 < (right - left + 1) * (bottom - top + 1)
+    };
+    boxes.iter().filter(is_empty).count()
+}
+
 /// Boxes in pixels: left, top, right, bottom.
 pub type Area = [f64; 4];
 
@@ -344,6 +362,9 @@ impl Trial<'_> {
             };
             return Err((what, format!("{inked} of {expected:.0}")));
         }
+        if self.have_ink(after, without) == Some(false) {
+            return Err(("a letter has no ink", String::new()));
+        }
         match read::compare(&self.before.text, &after.text, &line.text, to) {
             Reading::Right | Reading::Unknown => {}
             Reading::OtherSpaces => {
@@ -366,6 +387,32 @@ impl Trial<'_> {
             return Err(("there are more letters", what));
         }
         Ok(new)
+    }
+
+    /// The boxes in pixels of the letters of the line on a page, but for spaces.
+    pub fn boxes(&self, page: &Shown) -> Vec<Area> {
+        let same = |a: &Letter, b: &Letter| a.c == b.c && (a.at - b.at).length() < 0.06;
+        let others = self.before.letters.iter();
+        let others =
+            others.filter(|one| !self.starts.iter().any(|&at| (at - one.at).length() < 0.45));
+        let others: Vec<&Letter> = others.collect();
+        let letters = page.letters.iter().filter(|one| !one.c.is_whitespace());
+        let own = letters.filter(|one| !others.iter().any(|other| same(one, other)));
+        let own = own.map(|one| one.around);
+        own.map(|a| [a.left, a.top, a.right, a.bottom].map(|side| side * SCALE))
+            .collect()
+    }
+
+    /// Whether each letter has its ink on the page, when each had it before.
+    fn have_ink(&self, after: &Shown, without: &Shown) -> Option<bool> {
+        let size = (after.width, after.height);
+        let before = self.before.changes(without).collect();
+        if letters_without_ink(&self.boxes(self.before), &before, size) > 0 || self.is_mixed(after)
+        {
+            return None;
+        }
+        let now = after.changes(without).collect();
+        Some(letters_without_ink(&self.boxes(after), &now, size) == 0)
     }
 
     /// Whether the line is over other letters where it was not, or goes off the page.

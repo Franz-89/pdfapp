@@ -350,14 +350,14 @@ impl Trial<'_> {
     fn judged(
         &self,
         to: &To,
-        after: &Shown,
+        shown: &Shown,
         path: &Path,
         without: &Shown,
         others: Option<&[poppler::Page; 2]>,
     ) -> Result<(), Wrong> {
-        let areas = self.wrong(to, after, without)?;
+        let areas = self.wrong(to, shown, without)?;
         if env::var_os("FAULTS").is_some() {
-            for (name, page) in faults::of(self, to, after, &areas) {
+            for (name, page) in faults::of(self, to, [shown, without], &areas) {
                 let is_noticed = self.wrong(to, &page, without).is_err();
                 let said = if is_noticed { "noticed" } else { "NOT NOTICED" };
                 println!("+ fault, {name}: {said}");
@@ -374,7 +374,7 @@ impl Trial<'_> {
         let told = told.map_err(|error| ("not foreseen", error.detail))?;
         let told: Vec<_> = told.into_iter().map(|one| one.what).collect();
         if matches!(to, To::Line(_)) {
-            for said in self.foreseen(to, &told, after, without) {
+            for said in self.foreseen(to, &told, shown, without) {
                 println!("+ {said}");
                 if said.ends_with("NOT TOLD") {
                     println!("- {said}: {} {to:?}", self.name());
@@ -384,16 +384,24 @@ impl Trial<'_> {
         if is_sound(self.input) && !is_sound(&self.input_at(path)) {
             return Err(("qpdf finds faults in the file", String::new()));
         }
-        let is_mixed = matches!(to, To::Line(_)) && self.is_mixed(after);
+        let is_mixed = matches!(to, To::Line(_)) && self.is_mixed(shown);
         if is_mixed {
             println!("+ over other letters or off the page: its order is not judged");
         }
+        let (old, new) = (self.boxes(self.before), self.boxes(shown));
         if let Some([before, without]) = others {
             let page = self.piece.id.page.0;
             let after = poppler::page(path, self.input.password.as_ref(), page);
             let after = after.ok_or(("Poppler: nothing", String::new()))?;
             let text = &self.piece.line().expect("only lines are tried").text;
-            poppler::wrong(to, text, [before, without, &after], &areas, is_mixed)?;
+            poppler::wrong(
+                to,
+                text,
+                [before, without, &after],
+                &areas,
+                is_mixed,
+                [&old, &new],
+            )?;
         }
         Ok(())
     }
