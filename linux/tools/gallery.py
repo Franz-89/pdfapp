@@ -2,10 +2,11 @@
 
 import argparse
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
-from uitest import App, OtherProgram, drag, make, picture, pointer
+from uitest import App, Keeper, OtherProgram, drag, make, picture, pointer, role, wait
 
 
 class Gallery:
@@ -144,6 +145,42 @@ def shapes(app):
     app.draw("arrow", (90, 330), (300, 250))
 
 
+def write(app, text, at):
+    app.tool("text")
+    app.click_at(*at)
+    wait("the text", lambda: app.focused() is not None and role(app.focused()) == "text")
+    subprocess.run(["xdotool", "type", "--delay", "20", text], check=True)
+
+
+def writing(app):
+    write(app, "Mario Rossi", (70, 100))
+    app.key("ctrl+a")
+
+
+def not_written(app):
+    write(app, "Mario Rossi \u65e5\u672c", (70, 100))
+    said = app.text("app.editor.missing", "\u672c")
+    app.find("label", said)
+
+
+def several_texts(app):
+    write(app, "Mario Rossi", (70, 100))
+    app.key("Escape")
+    write(app, "Bologna, 31/12/2026", (70, 420))
+    app.key("Escape")
+    app.set_number("app.editor.property.size", "20")
+    app.key("ctrl+a")
+
+
+def with_image(app):
+    folder = Path(tempfile.mkdtemp())
+    with Keeper() as keeper:
+        keeper.give("image/png", picture(folder / "photo.png", 480, 300))
+        app.key("ctrl+v")
+        wait("the image", lambda: app.added())
+    shutil.rmtree(folder)
+
+
 def saved(app):
     app.click("app.editor.unsaved.save")
     app.find("button", app.text("app.action.continue"))
@@ -280,6 +317,11 @@ def main():
     show("67-editor-not-drawn", edited(fallen), torn)
     show("68-editor-signed", edited(shapes), signed)
     show("69-editor-window-menu", edited(shapes, key("F10")), lease)
+    show("70-writing", edited(writing), lease)
+    show("71-writing-not-written", edited(not_written), lease)
+    show("72-editor-texts", edited(several_texts), lease)
+    show("73-editor-image", edited(with_image), lease)
+    show("74-editor-shortcuts", edited(shapes, key("ctrl+question")), lease)
     show("30-menu", key("F10"), report)
     show("31-context", key("shift+F10"), *three)
     show("32-shortcuts", key("ctrl+question"), report)
