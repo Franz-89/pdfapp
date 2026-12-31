@@ -263,9 +263,147 @@ fn a_deleted_text_leaves_a_large_document_too() {
     };
     let pdf = tagged.finish();
     let change = change_of(&pdf, 0, "Secret", To::Gone);
-    // It is told to be somewhere else, which is too much.
     let told = super::foresee(&pdf, 0, std::slice::from_ref(&change)).unwrap();
-    assert_eq!(told[0].what, Surprise::StaysElsewhere);
+    assert_eq!(told, []);
     let all = after(&pdf, vec![change]);
     assert!(!all.contains("Secret") && all.contains("Public"));
+}
+
+fn told(pdf: &QPdf, page: u32, text: &str, to: To) -> Vec<Surprise> {
+    let change = change_of(pdf, page, text, to);
+    let all = super::foresee(pdf, page, &[change]).unwrap();
+    all.into_iter().map(|one| one.what).collect()
+}
+
+/// What describes more than the line stays, and is told when it has its words. A title is a description too.
+#[test]
+fn a_description_that_still_says_the_words_is_told() {
+    let tagged = |around: &str, own: &str, content: &str| {
+        Tagged {
+            raw: RawPdf::new(),
+            pages: vec![(
+                format!(
+                    "/P << /MCID 0 {content} >> BDC BT /F1 9 Tf 9 90 Td (Secret) Tj ET BT /F1 9 Tf 9 70 Td \
+                     (Secret plan) Tj ET EMC /P << /MCID 1 >> BDC BT /F1 9 Tf 9 50 Td (Public) Tj ET EMC"
+                ),
+                "/StructParents 0".into(),
+            )],
+            others: String::new(),
+            tags: vec![
+                format!("<< /S /Sect /K [@1 @2] {around} >>"),
+                format!("<< /S /P /P @0 /K 0 {own} >>"),
+                "<< /S /P /P @0 /K 1 /T (Public) >>".into(),
+            ],
+            parents: vec![vec![1, 2]],
+        }
+        .finish()
+    };
+    for words in [
+        "/T (About Secret things)",
+        "/Alt (A SECRET, told)",
+        "/E (Secret)",
+    ] {
+        for pdf in [
+            tagged(words, "", ""),
+            tagged("", words, ""),
+            tagged("", "", words),
+        ] {
+            // `/T` means nothing in a content.
+            let is_in_content = after(&pdf, Vec::new()).contains(&format!("/MCID 0 {words}"));
+            if is_in_content && words.starts_with("/T") {
+                continue;
+            }
+            assert_eq!(
+                told(&pdf, 0, "Secret", To::Gone),
+                [Surprise::StaysElsewhere],
+                "{words}"
+            );
+            assert_eq!(told(&pdf, 0, "Public", To::Gone), [], "{words}");
+        }
+    }
+    // The words of other lines are nothing to tell, and neither is a part of a word.
+    let pdf = tagged("/T (Secretary)", "/Alt (A chart)", "/E (Two lines)");
+    assert_eq!(told(&pdf, 0, "Secret", To::Gone), []);
+    let pdf = tagged("", "", "");
+    let all = after(&pdf, vec![change_of(&pdf, 0, "Public", To::Gone)]);
+    assert!(!all.contains("Public"), "{all}");
+}
+
+/// The words that a program recognised, under those that a person sees or over them.
+#[test]
+fn an_invisible_copy_goes_with_its_line() {
+    let page = |hidden: &str, at: f64, is_first: bool| {
+        let hidden = format!(
+            "BT 3 Tr /F1 9 Tf {at} {at} Td ({hidden}) Tj 0 -40 Td (Secret) Tj ET BT 0 Tr ET"
+        );
+        let seen = "BT /F1 9 Tf 90 90 Td (Secret) Tj ET";
+        let content = if is_first {
+            format!("{hidden} {seen}")
+        } else {
+            format!("{seen} {hidden}")
+        };
+        Tagged {
+            raw: RawPdf::new(),
+            pages: vec![(content, String::new())],
+            others: String::new(),
+            tags: Vec::new(),
+            parents: Vec::new(),
+        }
+        .finish()
+    };
+    let seen = |pdf: &QPdf, to: To| {
+        let page = ContentReader::new(pdf).unwrap().page(0).unwrap();
+        let pieces = Pieces::of(&page).seen.pieces;
+        let mut all = pieces.iter().filter(|piece| piece.accepts(&to));
+        let one = all.next().expect("the one that is seen can change");
+        assert!(all.next().is_none());
+        assert_eq!(one.line().unwrap().text, "Secret");
+        Change::new(one, to)
+    };
+    let moved = To::Line(LineChange {
+        moved: Point::new(100.0, 9.0),
+        ..LineChange::default()
+    });
+    for is_first in [true, false] {
+        // The second is read as another line.
+        for at in [90.0, 90.5, 86.5] {
+            for (to, most) in [(To::Gone, 1), (moved.clone(), 3)] {
+                let pdf = page("Secret", at, is_first);
+                let change = seen(&pdf, to.clone());
+                let told = super::foresee(&pdf, 0, std::slice::from_ref(&change)).unwrap();
+                assert_eq!(told, [], "{at}");
+                let left = after(&pdf, vec![change]).matches("Secret").count();
+                // That of another place stays.
+                assert!((1..=most).contains(&left), "{at} {to:?}: {left}");
+            }
+        }
+        let pdf = page("Secret plan", 90.0, is_first);
+        let told = super::foresee(&pdf, 0, &[seen(&pdf, To::Gone)]).unwrap();
+        assert_eq!(told[0].what, Surprise::StaysElsewhere);
+    }
+}
+
+/// Another page has the form in its list, and draws another one: the file is without it after.
+#[test]
+fn a_form_that_nothing_else_draws_is_not_told() {
+    let mut raw = RawPdf::new();
+    let entries =
+        format!("/Subtype /Form /BBox [0 0 99 99] /Resources << /Font << {HELVETICA} >> >>");
+    let one = raw.add_stream(&entries, b"BT /F1 9 Tf 5 5 Td (Secret) Tj ET");
+    let two = raw.add_stream(&entries, b"BT /F1 9 Tf 5 5 Td (Public) Tj ET");
+    let resources = raw.add(format!("<< /X {one} 0 R /Y {two} 0 R >>"));
+    let pdf = Tagged {
+        raw,
+        pages: vec![
+            ("/X Do".into(), String::new()),
+            ("/Y Do".into(), String::new()),
+        ],
+        others: format!("/XObject {resources} 0 R"),
+        tags: Vec::new(),
+        parents: Vec::new(),
+    }
+    .finish();
+    assert_eq!(told(&pdf, 0, "Secret", To::Gone), []);
+    let all = after(&pdf, vec![change_of(&pdf, 0, "Secret", To::Gone)]);
+    assert!(!all.contains("Secret") && all.contains("Public"), "{all}");
 }

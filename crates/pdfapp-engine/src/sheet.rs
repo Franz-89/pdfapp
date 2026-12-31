@@ -69,6 +69,8 @@ const MAX_DOCUMENTS: usize = 8;
 /// back.
 const MAX_CHANGED: usize = 4;
 const CHANGED_BYTES: usize = 64 << 20;
+/// What PDFium holds for each byte of a content that is only points, the most seen.
+const READ_WEIGHT: usize = 16;
 
 /// Longest side of the drawing that tells what the layers of a page hold.
 const TRIAL: f64 = 1000.0;
@@ -103,6 +105,8 @@ struct Changed {
     /// Where it is now.
     in_document: u32,
     bytes: Rc<[u8]>,
+    /// In bytes, by estimate.
+    weight: usize,
 }
 
 impl Changed {
@@ -368,6 +372,7 @@ impl Views {
             images: stamps.collect(),
             in_document: 0,
             bytes: Rc::default(),
+            weight: 0,
         };
         let stamp = Stamp::of(&input.path);
         let open = self.documents.iter().position(|open| {
@@ -382,6 +387,7 @@ impl Views {
                 self.ticks += 1;
                 let changed = Changed {
                     in_document: made.page,
+                    weight: made.bytes.len() + made.read * READ_WEIGHT,
                     bytes: made.bytes.into(),
                     ..key
                 };
@@ -410,7 +416,7 @@ impl Views {
                 continue;
             };
             count += 1;
-            size += changed.bytes.len();
+            size += changed.weight;
             if count > MAX_CHANGED || (count > 1 && size > CHANGED_BYTES) {
                 forgotten.push(open.serial);
             }

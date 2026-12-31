@@ -11,6 +11,7 @@ mod check_tests;
 mod follow;
 #[cfg(test)]
 mod follow_tests;
+mod hid;
 mod ink;
 #[cfg(test)]
 mod ink_tests;
@@ -24,8 +25,12 @@ mod out;
 mod picture;
 mod reach;
 mod show;
+mod sight;
+#[cfg(test)]
+mod sight_tests;
 #[cfg(test)]
 mod tests;
+mod under;
 mod uses;
 mod way;
 #[cfg(test)]
@@ -57,6 +62,8 @@ pub struct Applied {
     pub pages: Vec<u32>,
     /// How many images that were deleted or replaced are still in the file.
     pub staying: u32,
+    /// How long the contents of the pages are, unpacked.
+    pub read: usize,
 }
 
 /// Makes the changes. What is added to the same pages is written after, and so is seen over them.
@@ -83,6 +90,7 @@ pub fn apply(
     let mut kept: HashSet<Id> = HashSet::new();
     let mut originals: HashSet<Id> = HashSet::new();
     let mut done = Vec::with_capacity(by_page.len());
+    let mut read = 0;
     for (key, changes) in by_page {
         let Some(page) = pages.get(key.0 as usize) else {
             let (number, first) = (u64::from(key.0) + 1, changes[0].0 + 1);
@@ -93,8 +101,12 @@ pub fn apply(
                 .arg(first));
         };
         let content = reader.page(key.0)?;
+        read += content
+            .streams
+            .iter()
+            .map(|one| one.bytes.len())
+            .sum::<usize>();
         let pieces = Pieces::of(&content);
-        let mut out = Out::new(shared, &content);
         let (mut lines, mut pictures) = (Vec::new(), Vec::new());
         for (index, change) in changes {
             let (piece, original) = found(&pieces, index, change)?;
@@ -103,13 +115,30 @@ pub fn apply(
                 Original::Images(images) => pictures.push((&images[..], piece, &change.to)),
             }
         }
-        let (asked, moved) = line::change(&content, &lines, &mut out)?;
+        let count = lines.len();
+        under::add_copies(&pieces, &mut lines);
+        let mut places = line::places(&content, &lines, shared.fonts)?;
+        sight::settle(shared, page, &content, &lines, &pictures, &mut places)?;
+        let mut out = Out::new(shared, &content);
+        let moves = lines.iter().zip(&places);
+        line::write(
+            &content,
+            moves.map(|((_, line, _), to)| (*line, to.as_ref())),
+            &mut out,
+        )?;
         picture::change(&content, &pictures, &mut out)?;
         let images = std::mem::take(&mut out.removed_images);
         let untold = std::mem::take(&mut out.untold);
         let copied = write::page(pdf, page, &content, out, &mut uses)?;
         picture::forget_tags(pdf, &content, &untold, &copied.runs);
-        originals.extend(follow::follow(pdf, page, &content, &pieces.lines(), &moved));
+        let moved = line::moved(&lines[..count], &places);
+        originals.extend(follow::follow(
+            pdf,
+            page,
+            &content,
+            &under::seen(&pieces),
+            &moved,
+        ));
         if content.is_complete {
             originals.extend(copied.originals);
         } else {
@@ -117,6 +146,7 @@ pub fn apply(
             kept.extend(&images);
         }
         removed.extend(images);
+        let asked = line::asked(&lines, &places);
         if !asked.is_empty() {
             for font in shared.describe_fonts()? {
                 reader.forget_font(font);
@@ -145,6 +175,7 @@ pub fn apply(
     Ok(Applied {
         pages: done,
         staying: removed.iter().filter(|image| stays.contains(image)).count() as u32,
+        read,
     })
 }
 
@@ -182,14 +213,35 @@ pub fn foresee(pdf: &QPdf, page: u32, changes: &[Change]) -> Result<Vec<Warning>
         .filter_map(|one| place::around(from_view, one))
         .collect();
     let mut foreseen = vec![Vec::new(); changes.len()];
-    let (of_lines, moved) = line::foresee(&content, &lines, &touched, &above, &fonts)?;
-    let notes = follow::left_behind(page, &content, &pieces.lines(), &moved);
+    let count = lines.len();
+    under::add_copies(&pieces, &mut lines);
+    let mut places = line::places(&content, &lines, &fonts)?;
+    let files = BTreeMap::new();
+    let mut shared = Shared::new(pdf, &fonts, &files);
+    sight::settle(&shared, page, &content, &lines, &pictures, &mut places)?;
+    let of_lines = line::foresee(&content, &lines, &places, &touched, &above, &fonts);
+    let moved = line::moved(&lines[..count], &places);
+    let notes = follow::left_behind(page, &content, &under::seen(&pieces), &moved);
     let mut uses = Uses::default();
-    for (at, ((index, line, to), mut surprises)) in lines.iter().zip(of_lines).enumerate() {
+    let mut out = Out::new(&mut shared, &content);
+    let moves = lines.iter().zip(&places);
+    line::write(
+        &content,
+        moves.map(|((_, line, _), to)| (*line, to.as_ref())),
+        &mut out,
+    )?;
+    let said = picture::still_said(pdf, &content, &out.untold);
+    let of_lines = lines[..count].iter().zip(of_lines);
+    for (at, ((index, line, to), mut surprises)) in of_lines.enumerate() {
         if notes.contains(&at) {
             surprises.push(Surprise::NoteStays);
         }
-        if says_less(to) && is_elsewhere(pdf, &content, line, &mut uses)? {
+        let is_said = || {
+            let mut said = said.iter();
+            said.any(|said| picture::shares_words(said, &line.text))
+                || under::has_other_copy(&pieces, line)
+        };
+        if says_less(to) && (is_said() || is_elsewhere(pdf, &content, line, &mut uses)?) {
             surprises.push(Surprise::StaysElsewhere);
         }
         foreseen[*index] = surprises;
@@ -217,7 +269,7 @@ fn says_less(to: &To) -> bool {
     }
 }
 
-/// Whether a form with a line can be drawn somewhere else too.
+/// Whether a form with a line stays in the file, because something else draws it too.
 fn is_elsewhere(
     pdf: &QPdf,
     page: &PageContent,
@@ -226,12 +278,18 @@ fn is_elsewhere(
 ) -> Result<bool, PdfError> {
     let letters = line.all_letters().map(|one| &page.letters[one as usize]);
     let runs: BTreeSet<u32> = letters.map(|one| page.show(one).at.run).collect();
+    let mut forms = HashSet::new();
+    let mut places = Vec::new();
     for run in runs {
         if write::is_shared(pdf, page, run, uses)? {
-            return Ok(true);
+            forms.extend(page.stream_of(run).object);
+            places.extend(page.runs[run as usize].drawn_by);
         }
     }
-    Ok(false)
+    if forms.is_empty() || !page.is_complete {
+        return Ok(!forms.is_empty());
+    }
+    Ok(!picture::staying(pdf, page, &places, forms)?.is_empty())
 }
 
 /// The piece that a change is about, if it is still the one that was changed.

@@ -1,6 +1,9 @@
 //! What a piece of the content says of itself, for who copies it or listens to it.
 
+use qpdf::QPdf;
+
 use super::Out;
+use crate::assemble::object::text;
 use crate::content::{Operand, Operands, PageContent};
 use crate::document::{dict, number};
 use crate::edits::own;
@@ -51,6 +54,31 @@ pub fn forget_text(page: &PageContent, mark: u32, is_all: bool, out: &mut Out) {
     };
     let bytes = [&tag.written()[..], b" ", &said, b" BDC"].concat();
     out.splice(at.run, operation.range(), bytes);
+}
+
+/// What a mark says of itself, and is left when only a part of what is in it goes.
+pub fn descriptions(pdf: &QPdf, page: &PageContent, mark: u32) -> Vec<String> {
+    let at = page.marks[mark as usize].at;
+    let operands = Operands::read(page.stream(at).operands(page.operation(at)));
+    let is_left = |key: &[u8]| TEXTS[1..].iter().any(|text| text.as_bytes()[1..] == *key);
+    match operands.get(0) {
+        Some(Operand::Dictionary(entries)) => {
+            let texts = entries.chunks(2).filter_map(|pair| match pair {
+                [Operand::Name(key), Operand::Text(said)] if is_left(key) => {
+                    text(&pdf.new_binary_string(said))
+                }
+                _ => None,
+            });
+            texts.collect()
+        }
+        Some(Operand::Name(name)) => {
+            let entries = page.find(at.run, "/Properties", name).and_then(dict);
+            let entries = entries.iter();
+            let texts = entries.flat_map(|all| TEXTS[1..].iter().filter_map(|key| all.get(key)));
+            texts.filter_map(|said| text(&said)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The number by which the accessibility tags know a mark.

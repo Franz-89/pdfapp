@@ -23,13 +23,18 @@ pub fn around(
     let (outline, width, em) = match glyph {
         Glyph::Own(letter) => {
             let letter = &page.letters[*letter as usize];
-            let is_blank = letter.characters.as_deref();
-            if is_blank.is_some_and(|characters| characters.trim().is_empty()) {
+            if is_blank(letter.characters.as_deref()) {
                 return None;
             }
             (font.outline(letter.code), letter.width, 1.0)
         }
-        Glyph::Same(code) => (font.outline(*code), font.glyph(*code).width, 1.0),
+        Glyph::Same(code) => {
+            let known = font.glyph(*code);
+            if is_blank(known.characters.as_deref()) {
+                return None;
+            }
+            (font.outline(*code), known.width, 1.0)
+        }
         Glyph::Similar(id, glyph, _) => {
             let outline = fonts.outline(*id, *glyph).clone();
             (Some(outline), fonts.advance(*id, *glyph), font.em)
@@ -52,15 +57,25 @@ pub fn around(
     Rect::around(corners)
 }
 
+fn is_blank(characters: Option<&str>) -> bool {
+    characters.is_some_and(|characters| characters.trim().is_empty())
+}
+
 /// How far out of a box another one goes, in points. Less than 0 when it is inside.
 pub fn beyond(sides: Rect, of: Rect) -> f64 {
-    let out = [
+    out_of(sides, of)
+        .into_iter()
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// The same on each side: left, right, top, bottom.
+pub fn out_of(sides: Rect, of: Rect) -> [f64; 4] {
+    [
         of.left - sides.left,
         sides.right - of.right,
         of.top - sides.top,
         sides.bottom - of.bottom,
-    ];
-    out.into_iter().fold(f64::NEG_INFINITY, f64::max)
+    ]
 }
 
 /// Whether two boxes have something in common.

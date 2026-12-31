@@ -614,8 +614,11 @@ fn with_shadows(page: &PageContent, mut lines: Vec<Piece>) -> Vec<Piece> {
             continue;
         };
         let mut under = lines.remove(index + 1 + next);
-        // What is painted last is seen whole.
-        let last = |piece: &Piece| piece.letters.iter().map(|one| one.index).max();
+        // What is painted last is seen whole, unless nobody sees it, as the words that a program recognised.
+        let last = |piece: &Piece| {
+            let index = piece.letters.iter().map(|one| one.index).max();
+            (!piece.is_invisible, index)
+        };
         if last(&under) > last(&lines[index]) {
             std::mem::swap(&mut under, &mut lines[index]);
         }
