@@ -257,12 +257,13 @@ it is drawn. One run each.
 That text is one paragraph: when a word goes to the next line, all the lines after it are new.
 
 A pasted image that has to be turned into a file first, as the oldest programs give it, takes longer.
-2026-12-31, on the same kind of machines, from the pixels until the image is on the page. One run each.
+2026-12-31, on the same kind of machines, for something like a photo, from the pixels until the image is on
+the page. The shortest and the longest of three runs.
 
 | Image | x64 | ARM64 |
 |---|---|---|
-| 6,000 x 5,000, 30 million pixels | 4.5 s | 4.4 s |
-| 12,000 x 9,000, 108 million pixels | 12.7 s | 13.1 s |
+| 6,000 x 5,000, 30 million pixels | 1.2–1.6 s | 1.1–1.3 s |
+| 12,000 x 9,000, 108 million pixels | 5.1–6.4 s | 4.3–4.9 s |
 
 The window answers meanwhile, and after 0.7 seconds it shows that something is coming.
 
