@@ -17,11 +17,15 @@ pub enum Fault {
     Order,
     /// All that is on the page is one pixel away.
     Page,
+    /// Of a part of the window that is drawn again, what is near its sides stays as it was.
+    Short,
 }
 
 /// How far a colour is from the right one, in levels of 256, and a thing in pixels.
 pub const LEVELS: u8 = 3;
 pub const PIXELS: f32 = 2.0;
+/// How much of a part is left out on each side, in the units of the window.
+pub const SIDE: f32 = 12.0;
 
 impl Fault {
     /// By the number that a test sends. Zero is none.
@@ -34,6 +38,7 @@ impl Fault {
             Fault::Missing,
             Fault::Order,
             Fault::Page,
+            Fault::Short,
         ];
         number.checked_sub(1).and_then(|at| all.get(at)).copied()
     }
@@ -55,7 +60,7 @@ impl Fault {
                     marks.swap(*one, *other);
                 }
             }
-            Fault::Covers | Fault::Color | Fault::Moved | Fault::Page => {}
+            Fault::Covers | Fault::Color | Fault::Moved | Fault::Page | Fault::Short => {}
         }
     }
 }

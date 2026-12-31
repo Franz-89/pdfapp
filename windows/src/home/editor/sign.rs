@@ -2,6 +2,7 @@
 //! image.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pdfapp_desk::editor::{Editor, Look, Mark, SignatureSource, Signing, SigningWords};
 use pdfapp_page::{ObjectId, Point as At};
@@ -11,7 +12,10 @@ use crate::home::Home;
 use crate::home::dialogs::{Dialog, many_answers};
 use crate::ui::board::Images;
 use crate::ui::layout::metrics::SCROLL_BAR;
-use crate::ui::{Align, ButtonKind, Event, Length, Marks, Node, Pen, Size, Task, TextStyle, size};
+use crate::ui::{
+    Align, ButtonKind, Event, Icon, Length, Marks, Mood, Node, Pen, Picture, Size, Task, TextStyle,
+    size,
+};
 
 /// Its own units are those of the lines.
 const SHEET: Size = size(480.0, 180.0);
@@ -19,10 +23,11 @@ const SHEET: Size = size(480.0, 180.0);
 /// The signature that is in use, in the panel.
 const SMALL: Size = size(200.0, 64.0);
 
-fn marks(look: std::sync::Arc<Look>, by: At, images: Images, width: f32) -> Marks {
+fn marks(looks: Vec<Arc<Look>>, by: At, images: Images, width: f32) -> Marks {
     let id = ObjectId::default();
+    let looks = looks.into_iter();
     Marks {
-        marks: Rc::new(vec![Mark::Object { id, look, by }]),
+        marks: Rc::new(looks.map(|look| Mark::Object { id, look, by }).collect()),
         images,
         width,
     }
@@ -58,7 +63,22 @@ fn small_buttons(words: &SigningWords, is_empty: bool) -> Node {
 impl Home {
     /// Larger words in a low window: what is in the middle scrolls.
     fn signs_in_little_room(&self) -> bool {
-        self.room.size.height < 560.0 * self.room.text_scale
+        let needed = if self.editing.asks_to_sign {
+            632.0
+        } else {
+            560.0
+        };
+        self.room.size.height < needed * self.room.text_scale
+    }
+
+    /// The window was to be closed, and what is drawn would have been lost.
+    pub(in crate::home) fn asks_to_sign(&mut self) {
+        if std::mem::replace(&mut self.editing.asks_to_sign, true) {
+            // It is there already, and who listens hears only what is new.
+            let words = self.text("app.editor.unsaved.detail").to_owned();
+            self.tasks.push(Task::Say(words));
+        }
+        self.tasks.push(Task::Focus("dialog.sign".into()));
     }
 
     /// Something was drawn on the sheet, and not yet used.
@@ -81,7 +101,7 @@ impl Home {
         let is_empty = signing.is_empty();
         let drawn = (!is_empty).then(|| {
             marks(
-                signing.look(),
+                signing.looks(),
                 At::default(),
                 Images::default(),
                 SHEET.width,
@@ -123,12 +143,20 @@ impl Home {
         } else {
             content
         };
-        let dialog = self
-            .dialog_with(
-                &words.title,
-                vec![title.width(Length::Fill), content, answers],
-            )
-            .help(&words.note);
+        let mut parts = vec![title.width(Length::Fill), content];
+        if self.editing.asks_to_sign && !is_empty {
+            let words = self.text("app.editor.unsaved.detail");
+            let side = (16.0 * self.room.text_scale).round();
+            let line = Node::line(vec![
+                Node::picture(Picture::Icon(Icon::Warning, Mood::Warning), side, side),
+                Node::text("dialog.warning", words, TextStyle::Body)
+                    .told()
+                    .width(Length::Fill),
+            ]);
+            parts.push(line.spacing(8.0).width(Length::Fill));
+        }
+        parts.push(answers);
+        let dialog = self.dialog_with(&words.title, parts).help(&words.note);
         Some(if is_low {
             dialog.height(Length::Fixed(self.room.size.height - 48.0))
         } else {
@@ -152,7 +180,7 @@ impl Home {
             (height - room.height) / 2.0 - bounds.top,
         );
         let images = Images::for_signature(&look, editor.signature_picture());
-        let marks = marks(look, by, images, width as f32);
+        let marks = marks(vec![look], by, images, width as f32);
         Some(Node::drawing(marks, SMALL))
     }
 

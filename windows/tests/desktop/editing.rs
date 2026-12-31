@@ -160,7 +160,7 @@ pub fn wait_objects(app: &App, count: usize) -> Vec<Found> {
 }
 
 /// A page with words, and two marks of other programs that tint what is under them.
-fn marked(rotation: i32) -> Vec<u8> {
+pub fn marked(rotation: i32) -> Vec<u8> {
     let mut pdf = PdfBuilder::new();
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
     let tint = |pdf: &mut PdfBuilder, color: &str| {
@@ -397,16 +397,18 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
         wait_objects(&app, 1);
         app.by_id("property.fill.5").select();
         let same = |what: &str| {
-            let now = still(&app);
+            app.wait_at_rest();
+            let now = app.on_screen();
             let _ = unsafe {
                 RedrawWindow(Some(app.window), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
             };
-            let all = still(&app);
-            if now != all {
+            app.wait_at_rest();
+            let all = app.on_screen();
+            if now.count_unlike(&all) > 0 {
                 now.save(&format!("part-{scale}-{what}"));
                 all.save(&format!("all-{scale}-{what}"));
             }
-            assert!(now == all, "{what} at {scale}%");
+            assert_eq!(now.count_unlike(&all), 0, "{what} at {scale}%");
         };
         same("drawn");
         for (from, to) in [
@@ -430,6 +432,30 @@ fn only_what_changes_is_drawn_and_it_is_the_same_as_all_of_it() {
             app.press(VK_ESCAPE);
         }
         same("given-up");
+        // A line that is seen through and goes over itself, while it is drawn: of what is there already
+        // only what the end touches is drawn again.
+        app.use_it("editor.tool.ink");
+        for (which, value) in [("property.opacity", "40"), ("property.width", "9")] {
+            app.by_id(which).set_value(value);
+            app.press_enter_in(which);
+        }
+        app.come_to_front();
+        let start = on.at(120.0, 300.0);
+        move_to(start.0, start.1);
+        {
+            let _held = HeldButton::press();
+            for step in 1..=60 {
+                let turn = f64::from(step) * 0.35;
+                let far = 30.0 + f64::from(step);
+                let to = on.at(220.0 + turn.cos() * far, 300.0 + turn.sin() * far);
+                move_to(to.0, to.1);
+                std::thread::sleep(std::time::Duration::from_millis(6));
+            }
+            same("being-drawn");
+        }
+        same("let-go");
+        app.press(VK_ESCAPE);
+        app.press_with(&CTRL, VK_Z);
         // What changes while it is out of the screen is there when it comes back.
         let put = |x: i32, y: i32| {
             unsafe { SetWindowPos(app.window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER) }
@@ -1172,4 +1198,118 @@ fn a_line_is_where_the_hand_has_been() {
     ];
     near("a circle in one moment", circle, wanted, 8);
     app.close_without_saving();
+}
+
+/// Of a change only the parts that are different are drawn, and it must be the same as all of the window. A
+/// moment later all of it is drawn anyway, which would hide a mistake: here it is not. And a mistake made on
+/// purpose, parts that are drawn too narrow, must be noticed each time. These are the changes that are drawn
+/// so: a key that is not a letter draws all of the window.
+#[test]
+#[ignore = "needs a desktop"]
+fn a_part_that_is_drawn_too_narrow_is_noticed() {
+    const RIGHT: usize = 0;
+    const NARROW: usize = 7;
+    let desktop = Desktop::take();
+    let _screen = Screen::large();
+    let _theme = Theme::light();
+    let folder = Folder::new();
+    let file = folder.add("Lease agreement.pdf", &lease(2));
+    for fault in [RIGHT, NARROW] {
+        let app = editing(&desktop, &file);
+        let tell = |message: u32, what: usize| unsafe {
+            SendMessageW(app.window, WM_APP + message, Some(WPARAM(what)), None)
+        };
+        let draw_now = || {
+            let _ = unsafe { RedrawWindow(Some(app.window), None, None, RDW_UPDATENOW) };
+        };
+        // From here on all is drawn with this mistake, and all of the window without it.
+        let begin = || {
+            still(&app);
+            tell(7, fault);
+            tell(9, 1);
+            draw_now();
+        };
+        let check = |what: &str| {
+            // The app has to hear of it first.
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(app.answers());
+            draw_now();
+            let parts = app.on_screen();
+            tell(7, RIGHT);
+            draw_now();
+            // A caret can have gone meanwhile, or come: then it is the same a little later.
+            let start = Instant::now();
+            let different = loop {
+                let different = parts.count_unlike(&app.on_screen());
+                if different == 0 || start.elapsed() > Duration::from_millis(1300) {
+                    break different;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            };
+            println!("{what}, with the mistake {fault}: {different} pixels");
+            if (different > 0) != (fault == NARROW) {
+                parts.save(&format!("narrow-{fault}-{}", what.replace(' ', "-")));
+            }
+            assert_eq!(different > 0, fault == NARROW, "{what}: {different} pixels");
+            tell(9, 0);
+        };
+        still(&app);
+        app.wait_at_rest();
+        let drawings = |picture: &dyn Fn() -> Image| {
+            let before = app.drawings();
+            for _ in 0..5 {
+                picture();
+            }
+            app.drawings() - before
+        };
+        let (asked, seen) = (drawings(&|| app.client()), drawings(&|| app.on_screen()));
+        println!("for 5 pictures the window is drawn {asked} times, and {seen} from the screen");
+        // Or every picture would be of all of the window.
+        assert_eq!(seen, 0);
+        let on = sheet(&app, 612.0);
+        choose_shape(&app, Lang::En, "ellipse");
+        drag(&app, on.at(100.0, 100.0), on.at(260.0, 200.0));
+        wait_objects(&app, 1);
+
+        still(&app);
+        app.come_to_front();
+        let from = on.at(180.0, 101.0);
+        move_to(from.0, from.1);
+        {
+            begin();
+            let _held = HeldButton::press();
+            for step in 1..=5 {
+                move_to(from.0 + step * 9, from.1 + step * 6);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            check("a shape that is dragged");
+        }
+
+        app.use_it("editor.tool.ink");
+        still(&app);
+        app.come_to_front();
+        let start = on.at(120.0, 330.0);
+        move_to(start.0, start.1);
+        {
+            begin();
+            let _held = HeldButton::press();
+            for step in 1..=30 {
+                let turn = f64::from(step) * 0.4;
+                let to = on.at(120.0 + turn * 14.0, 330.0 + turn.sin() * 40.0);
+                move_to(to.0, to.1);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            check("a line that is drawn");
+        }
+        app.press(VK_ESCAPE);
+
+        app.use_it("editor.tool.text");
+        click_at(&app, on.at(100.0, 420.0));
+        app.write("Mario Rossi");
+        app.press(VK_HOME);
+        begin();
+        app.write("W");
+        check("a letter at the start of a text");
+        app.close_without_saving();
+    }
 }

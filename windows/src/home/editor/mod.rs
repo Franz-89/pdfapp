@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use pdfapp_core::Accepts;
 use pdfapp_desk::editor::{
-    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture,
+    Answer, Clip, Command, Cursor, Cut, Editor, Entry, Event as Told, Item, Key, Picture, Pointer,
     SheetState, SignatureSource, Signing, Tool,
 };
 use pdfapp_desk::{Changes, FileId, Stage};
@@ -73,8 +73,6 @@ pub struct Editing {
     /// Where the pages are in the window.
     place: Rect,
     scale: f32,
-    /// What has just happened has only changed the pages.
-    has_only_board_news: bool,
     /// One of the pages in sight, when they were last shown, cannot be drawn.
     has_failed: Cell<bool>,
     sheets: Rc<Keys>,
@@ -91,6 +89,10 @@ pub struct Editing {
     typed_page: Option<String>,
     /// The messages that are in the window now.
     said: Vec<String>,
+    /// The window was to be closed with a signature that is drawn and not used.
+    asks_to_sign: bool,
+    /// What is said under the text that is being written.
+    warned: Option<String>,
     /// What is being cut, until it is in the clipboard.
     cut: Option<Cut>,
     /// For what a colour is being chosen in the dialog of Windows.
@@ -202,14 +204,10 @@ impl Home {
         editor.map_or(Cursor::Arrow, |editor| editor.cursor(at))
     }
 
-    pub(super) fn has_only_board_news(&mut self) -> bool {
-        std::mem::take(&mut self.editing.has_only_board_news)
-    }
-
     // What has happened.
 
-    /// After every change on the desk. `is_passing` when what the person does goes on.
-    pub(super) fn take_editor(&mut self, changes: Changes, is_passing: bool) {
+    /// After every change on the desk. Whether only the pages have something new to show.
+    pub(super) fn take_editor(&mut self, changes: Changes) -> bool {
         let file = self.desk.editor().map(Editor::file);
         if self.editing.file != file {
             // It would wait for an answer, unseen.
@@ -231,7 +229,7 @@ impl Home {
             }
         }
         if file.is_none() {
-            return;
+            return false;
         }
         // Also when nothing on the pages is different: it may have only something to ask.
         for told in self.edit(Editor::take_events).unwrap_or_default() {
@@ -239,16 +237,25 @@ impl Home {
                 Told::Say(words) => self.tasks.push(Task::Say(words)),
                 Told::Tell(words) => self.say_too(words),
                 Told::ChooseImages => self.tasks.push(Task::ChooseFiles(IMAGES)),
-                Told::MakeSignature => self.dialog = Some(Dialog::Sign(Signing::default(), false)),
+                Told::MakeSignature => {
+                    self.editing.asks_to_sign = false;
+                    self.dialog = Some(Dialog::Sign(Signing::default(), false));
+                }
             }
         }
         if !changes.contains(Changes::EDITOR) {
-            return;
+            return false;
         }
         self.follow_the_page();
         // The words on a page that cannot be drawn go with it, and are not of the board.
         let is_only_board = changes == Changes::EDITOR && !self.editing.has_failed.get();
-        self.editing.has_only_board_news = is_passing && is_only_board && self.tasks.is_empty();
+        // It says why a letter has not appeared, and cannot wait for a pause.
+        let warning = self.desk.editor().and_then(Editor::warning);
+        let is_warned = self.editing.warned.as_deref() != warning;
+        if is_warned {
+            self.editing.warned = warning.map(str::to_owned);
+        }
+        is_only_board && !is_warned
     }
 
     /// The small pages show which one is in sight.
@@ -285,7 +292,6 @@ impl Home {
         let passed = last.map_or(1.0 / 60.0, |last| (now - last).as_secs_f64());
         self.edit(|editor| match hand {
             Hand::Press(pointer) => editor.press(pointer),
-            Hand::Move(pointer) => editor.moved(pointer),
             Hand::Release(pointer) => editor.release(pointer),
             Hand::GiveUp => editor.give_up(),
             Hand::Wheel { x, y, at, held } => editor.wheel(x, y, at, modifiers(held)),
@@ -309,9 +315,24 @@ impl Home {
         });
     }
 
+    /// With the button down, through all these places.
+    pub(super) fn traced(&mut self, places: &[Pointer]) {
+        self.editing.scrolled = None;
+        self.edit(|editor| editor.moved_through(places));
+    }
+
     /// Returns whether the key did something.
     pub(super) fn key_on_board(&mut self, key: Key, held: Held) -> bool {
         let answer = self.edit(|editor| editor.key(key, modifiers(held)));
+        self.has_answered(answer)
+    }
+
+    pub(super) fn digit_on_board(&mut self, character: char, digit: u8, held: Held) -> bool {
+        let answer = self.edit(|editor| editor.key_at(character, digit, modifiers(held)));
+        self.has_answered(answer)
+    }
+
+    fn has_answered(&mut self, answer: Option<Answer>) -> bool {
         let answer = answer.unwrap_or(Answer::Ignored);
         self.answer(answer);
         answer.is_for_us()

@@ -7,7 +7,7 @@ use super::bench::{CTRL, NONE, SHIFT, Window, place};
 use super::pages::text;
 use super::*;
 use crate::home::editor::BOARD;
-use crate::ui::{Change, Hand, Pasted, Point, Typed};
+use crate::ui::{Change, Hand, Pasted, Pen, Point, Typed};
 
 /// The document "a.pdf" being edited, in a window this wide.
 fn editing(width: f32) -> Window {
@@ -177,7 +177,7 @@ fn while_something_is_dragged_only_the_pages_are_asked_for() {
         .view
         .pointer_moved(point(from.x + 40.0, from.y + 10.0), NONE);
     let events = window.view.take_events();
-    assert!(matches!(events[..], [Event::Board(Hand::Move(_))]));
+    assert!(matches!(events[..], [Event::Traced(_)]));
     for event in events {
         window.home.handle(event);
     }
@@ -988,9 +988,21 @@ fn no_movement_of_a_hand_that_draws_is_lost() {
             .view
             .pointer_moved(point(from.x + step as f32, from.y), NONE);
     }
-    let moves = window.view.take_events().into_iter();
-    let moves = moves.filter(|event| matches!(event, Event::Board(Hand::Move(_))));
-    assert_eq!(moves.count(), 5);
+    // Together, and in order: the line goes through all of them and is drawn once.
+    let events = window.view.take_events();
+    let traced: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Traced(places) => Some(places.iter().map(|place| place.at.x)),
+            _ => None,
+        })
+        .collect();
+    let [places] = &traced[..] else {
+        panic!("{events:?}");
+    };
+    let places: Vec<f64> = places.clone().collect();
+    assert_eq!(places.len(), 5);
+    assert!(places.is_sorted_by(|one, next| one < next), "{places:?}");
 }
 
 impl Window {
@@ -1563,8 +1575,26 @@ fn where_one_signs_fits_at_every_height() {
                 window.press("editor.tool.signature");
                 let what = format!("signing in {height} at {text_scale}");
                 check_places(&window, &what);
-                let dialog = window.view.item(&"dialog".into()).unwrap().rect;
-                assert!(dialog.height <= height as f32 - 16.0, "{what}: {dialog:?}");
+                let fits = |window: &Window, what: &str| {
+                    check_places(window, what);
+                    let dialog = window.view.item(&"dialog".into()).unwrap().rect;
+                    assert!(dialog.height <= height as f32 - 16.0, "{what}: {dialog:?}");
+                };
+                fits(&window, &what);
+                // With one line more, after having tried to close the window.
+                window.does(Event::Pen(
+                    "dialog.pad".into(),
+                    Pen::Down(point(60.0, 90.0)),
+                ));
+                window.does(Event::Pen(
+                    "dialog.pad".into(),
+                    Pen::Moves(point(200.0, 60.0)),
+                ));
+                window.does(Event::Pen("dialog.pad".into(), Pen::Up));
+                App::close(&mut window.home);
+                window.settle();
+                assert!(window.has("dialog.warning"));
+                fits(&window, &format!("{what}, and closing"));
             }
         }
     }
@@ -1742,6 +1772,12 @@ fn a_drawn_signature_is_not_lost_by_closing_the_window() {
     window.settle();
     assert!(!window.tasks.contains(&Task::Leave) && window.has("dialog.pad"));
     assert_eq!(window.view.focus(), Some(&"dialog.sign".into()));
+    // It is seen why, and heard, also the second time.
+    let why = text("app.editor.unsaved.detail");
+    assert_eq!(window.name("dialog.warning"), why);
+    App::close(&mut window.home);
+    window.settle();
+    assert!(window.tasks.contains(&Task::Say(why.to_owned())));
     // Given up on purpose, the window closes.
     window.press("dialog.cancel");
     App::close(&mut window.home);
@@ -1773,9 +1809,16 @@ fn a_mouse_does_not_touch_a_signature_that_a_pen_draws() {
         }
         window.view.finger_up(3, at(240.0, 90.0), NONE);
         window.settle();
-        let drawn = format!("{:?}", window.element("dialog.pad").unwrap().content());
-        // Every drawing has a number of its own.
-        drawn.split_once("draws:").expect("a line").1.to_owned()
+        let pad = window.element("dialog.pad").unwrap();
+        let Content::Pad { marks: Some(marks) } = pad.content() else {
+            panic!("nothing is drawn");
+        };
+        // Without the numbers, which every drawing has of its own.
+        let draws = marks.marks.iter().filter_map(|mark| match mark {
+            editor::Mark::Object { look, .. } => Some(format!("{:?}", look.draws)),
+            _ => None,
+        });
+        draws.collect::<Vec<String>>()
     };
     assert_eq!(lines(false), lines(true));
 }
@@ -1787,4 +1830,181 @@ fn an_image_that_takes_long_is_told() {
     let words = text("app.editor.loading").to_owned();
     assert!(window.tasks.contains(&Task::Say(words)));
     assert!(!window.has("desk.toast"), "it takes no place on the pages");
+}
+
+/// A quick zigzag of which the window hears at once.
+#[test]
+fn a_line_goes_through_all_the_places_that_come_together() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.ink");
+    let at = |window: &Window, x: f64, y: f64| window.home.on_page(x, y);
+    window.view.pointer_down(at(&window, 100.0, 200.0), NONE);
+    window.settle();
+    for (x, y) in [(150.0, 100.0), (200.0, 300.0), (250.0, 200.0)] {
+        window.view.pointer_moved(at(&window, x, y), NONE);
+    }
+    window.view.pointer_up(at(&window, 250.0, 200.0), NONE);
+    window.settle();
+    let [left, top, width, height] = only_box(&window);
+    assert!(
+        top <= 105 && top + height >= 295,
+        "{left} {top} {width} {height}"
+    );
+}
+
+/// On a French keyboard the row of the digits writes & é " and so on.
+#[test]
+fn the_digits_count_by_their_place_when_what_is_there_has_no_meaning() {
+    let mut window = editing(1000.0);
+    let zoom = |window: &Window| window.editor().view().zoom();
+    window.click_page_at(450.0, 80.0);
+    window.on_board(editor::Key::Character('+'), CTRL);
+    let larger = zoom(&window);
+    assert!(App::board_digit(&mut window.home, '&', 1, CTRL));
+    window.settle();
+    let whole = zoom(&window);
+    assert_ne!(larger, whole);
+    // As with a keyboard that writes the digit there.
+    window.on_board(editor::Key::Character('+'), CTRL);
+    window.on_board(editor::Key::Character('1'), CTRL);
+    assert_eq!(zoom(&window), whole);
+    // What is there has a meaning of its own: + is not 1.
+    assert!(App::board_digit(&mut window.home, '+', 1, CTRL));
+    window.settle();
+    assert!(zoom(&window) > whole);
+}
+
+/// However much was drawn, a movement makes only the end of the signature again.
+#[test]
+fn a_movement_on_the_sheet_changes_only_the_end_of_the_line() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.signature");
+    let place = window.view.item(&"dialog.pad".into()).unwrap().rect;
+    let at = |step: usize| {
+        let turn = step as f32 * 0.1;
+        let far = 20.0 + step as f32 * 0.02;
+        let middle = place.center();
+        point(middle.x + turn.cos() * far, middle.y + turn.sin() * far)
+    };
+    let looks = |window: &Window| -> Vec<u64> {
+        let drawn = window.element("dialog.pad").unwrap();
+        let Content::Pad { marks: Some(marks) } = drawn.content() else {
+            panic!("nothing is drawn");
+        };
+        let looks = marks.marks.iter().filter_map(|mark| match mark {
+            editor::Mark::Object { look, .. } => Some(look.id),
+            _ => None,
+        });
+        looks.collect()
+    };
+    window.view.pointer_down(at(0), NONE);
+    for step in 1..2_000 {
+        window.view.pointer_moved(at(step), NONE);
+    }
+    window.settle();
+    let before = looks(&window);
+    window.view.pointer_moved(at(2_000), NONE);
+    window.settle();
+    let after = looks(&window);
+    let new = after.iter().filter(|look| !before.contains(look)).count();
+    assert!(before.len() > 3 && new <= 3, "{new} new of {}", after.len());
+}
+
+/// In a long text what is around the pages waits for a pause, but not why a letter has not appeared.
+#[test]
+fn a_letter_that_cannot_be_written_is_told_at_once() {
+    let mut window = editing(1000.0);
+    window.press("editor.tool.text");
+    window.click_page_at(300.0, 60.0);
+    window.does(Event::Typed(Typed::Letters("Mario Rossi ".repeat(1_000))));
+    let mut waits = |letters: &str| {
+        window
+            .home
+            .handle(Event::Typed(Typed::Letters(letters.to_owned())));
+        let is_only_board = App::has_only_board_news(&mut window.home);
+        App::take_tasks(&mut window.home);
+        is_only_board
+    };
+    assert!(waits("a") && waits("b"));
+    assert!(!waits("😀"), "it is told");
+    assert!(!waits("a"), "and it goes away");
+    assert!(waits("b"));
+}
+
+/// While a hand is still, with the button down, time passes many times in a second: that must cost nothing.
+#[test]
+fn a_hand_that_is_still_changes_nothing() {
+    let kinds = [
+        "a shape",
+        "a line",
+        "a highlight",
+        "moving",
+        "resizing",
+        "selecting",
+    ];
+    for what in kinds {
+        let mut window = editing(1000.0);
+        window.choose_shape("Rectangle");
+        window.drag_on_page((100.0, 100.0), (200.0, 160.0));
+        let from = match what {
+            "moving" => (100.0, 130.0),
+            "resizing" => (200.0, 160.0),
+            _ => (300.0, 300.0),
+        };
+        match what {
+            "a shape" => window.choose_shape("Ellipse"),
+            "a line" => window.press("editor.tool.ink"),
+            "a highlight" => window.press("editor.tool.highlight"),
+            "selecting" => window.click_page_at(450.0, 600.0),
+            _ => {}
+        }
+        let at = |window: &Window, far: f64| window.home.on_page(from.0 + far, from.1 + far);
+        let place = at(&window, 0.0);
+        window.view.pointer_down(place, NONE);
+        window.settle();
+        for step in 1..5 {
+            let place = at(&window, f64::from(step) * 9.0);
+            window.view.pointer_moved(place, NONE);
+            window.settle();
+        }
+        window.view.take_redraw();
+        window.view.take_damage();
+        for _ in 0..3 {
+            window.home.handle(Event::Board(Hand::Wait));
+            assert!(App::has_only_board_news(&mut window.home), "{what}");
+            let seen = window.home.board();
+            window.view.see(seen);
+            assert!(!window.view.take_redraw(), "{what}");
+            assert!(window.view.take_damage().is_empty(), "{what}");
+        }
+    }
+}
+
+/// Whatever comes before the window shows it: what is owed to it does not get lost behind something small.
+#[test]
+fn what_is_to_be_shown_waits_for_the_window() {
+    let mut window = editing(1000.0);
+    // Nothing at all, and then a button.
+    window.home.pump();
+    window.home.handle(Event::Pressed("editor.shapes".into()));
+    assert!(!App::has_only_board_news(&mut window.home));
+    // A button, and then nothing at all.
+    window.home.handle(Event::Pressed("editor.tool.ink".into()));
+    window.home.pump();
+    window.home.handle(Event::Board(Hand::Wait));
+    assert!(!App::has_only_board_news(&mut window.home));
+    // It was shown.
+    window.home.take_tasks();
+    window.home.pump();
+    assert!(App::has_only_board_news(&mut window.home));
+}
+
+/// Without a document that is edited there is no board, and everything is to be shown always.
+#[test]
+fn without_a_board_all_is_shown() {
+    let mut window = Window::new(&["a.pdf"]);
+    for _ in 0..3 {
+        window.home.pump();
+        assert!(!App::has_only_board_news(&mut window.home));
+    }
 }

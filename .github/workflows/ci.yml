@@ -328,7 +328,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.shared == 'true' || needs.changes.outputs.windows == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -386,7 +386,7 @@ jobs:
 
       - name: Use the app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        timeout-minutes: 24
+        timeout-minutes: 36
         run: cargo test -p pdfapp-windows --test desktop -- --ignored --nocapture --test-threads 1
 
       - uses: actions/upload-artifact@v7
@@ -429,7 +429,7 @@ jobs:
       - name: How quick the editor is
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 4
         env:
           PDFAPP_MEASURE_EDITOR: 1
           PDFAPP_MEASURE_EDITOR_FILE: editor.txt

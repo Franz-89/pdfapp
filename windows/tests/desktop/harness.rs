@@ -968,6 +968,44 @@ impl App<'_> {
         print(self.window, place, 1)
     }
 
+    /// What is on the screen where the window has its content. Nothing is asked of the window, which draws
+    /// itself again when it is asked for a picture: what it had drawn before would not be seen. It has to be
+    /// in front, and all of it on the screen.
+    pub fn on_screen(&self) -> Image {
+        let mut place = RECT::default();
+        let mut corner = POINT::default();
+        unsafe {
+            GetClientRect(self.window, &mut place).unwrap();
+            let _ = ClientToScreen(self.window, &mut corner);
+            // What was drawn has to be on the screen: that takes until the next picture of it.
+            for _ in 0..2 {
+                let _ = DwmFlush();
+            }
+        }
+        let (width, height) = (place.right, place.bottom);
+        Image::draw(width, height, |context, screen| {
+            let from = Some(screen);
+            let _ = unsafe {
+                BitBlt(
+                    context, 0, 0, width, height, from, corner.x, corner.y, SRCCOPY,
+                )
+            };
+        })
+    }
+
+    /// Waits until the window has drawn nothing for a while. Not for one with a caret, which blinks.
+    pub fn wait_at_rest(&self) {
+        let mut last = self.drawings();
+        let mut since = Instant::now();
+        wait("a window that rests", || {
+            let now = self.drawings();
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+            (since.elapsed() > Duration::from_millis(400)).then_some(())
+        });
+    }
+
     /// The content when it no longer changes: two pictures that are the same, not all of one
     /// colour.
     pub fn settled(&self) -> Image {
@@ -1011,12 +1049,16 @@ impl App<'_> {
         self.wait_end();
     }
 
-    /// How many times the window is drawn in this time, with nobody doing anything.
+    /// How many times the window has been drawn.
+    pub fn drawings(&self) -> isize {
+        unsafe { SendMessageW(self.window, WM_APP + 8, None, None) }.0
+    }
+
+    /// The same in this time, with nobody doing anything.
     pub fn drawings_in(&self, time: Duration) -> isize {
-        let count = || unsafe { SendMessageW(self.window, WM_APP + 8, None, None) }.0;
-        let before = count();
+        let before = self.drawings();
         sleep(time);
-        count() - before
+        self.drawings() - before
     }
 
     /// How many times the window has found out that the button had gone up without a word.
@@ -1112,7 +1154,8 @@ fn press_and_let_go() {
     ]);
 }
 
-/// Asks a window to draw itself, so another one above it does not matter.
+/// Asks a window to draw itself, so another one above it does not matter. All of it is drawn again: for what
+/// it had drawn before see [`App::on_screen`].
 fn print(window: HWND, place: RECT, only_client: u32) -> Image {
     const RENDER_FULL_CONTENT: u32 = 2;
     let flags = PRINT_WINDOW_FLAGS(only_client | RENDER_FULL_CONTENT);

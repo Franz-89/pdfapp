@@ -79,6 +79,8 @@ pub struct Home {
     /// Where one was signing when a question came over it.
     under: Option<Dialog>,
     toast: Option<String>,
+    /// Something else than the pages has changed since the window last asked.
+    owes_all: bool,
     /// Files that came during a job.
     waiting: Vec<PathBuf>,
     /// The password options that are shown as they are.
@@ -145,6 +147,7 @@ impl Home {
             dialog: None,
             under: None,
             toast: None,
+            owes_all: true,
             waiting: Vec::new(),
             in_clear: BTreeSet::new(),
             is_dragged_over: false,
@@ -220,7 +223,14 @@ impl Home {
         }
         self.tell_failure();
         self.tell_adding();
-        self.take_editor(changes, is_passing);
+        let is_only_board = self.take_editor(changes);
+        // Not only of this event: several can come before the window shows anything. When time passes with
+        // the button down there is often nothing new at all.
+        let is_little = is_passing
+            && self.is_editing()
+            && self.tasks.is_empty()
+            && (is_only_board || !has_news);
+        self.owes_all |= !is_little;
         if self.dialog.is_none() && !self.is_leaving {
             // The question has its answer, and the person stays: what was drawn is still there.
             self.dialog = self.under.take();
@@ -607,13 +617,22 @@ impl App for Home {
     }
 
     fn has_only_board_news(&mut self) -> bool {
-        Home::has_only_board_news(self)
+        // Without a board there is nothing else to show than all of it.
+        !std::mem::take(&mut self.owes_all) && self.is_editing()
     }
 
     fn board_key(&mut self, key: Key, held: Held) -> bool {
         self.awaits_pages = false;
         self.calls_to = None;
         let is_used = self.key_on_board(key, held);
+        self.look();
+        is_used
+    }
+
+    fn board_digit(&mut self, character: char, digit: u8, held: Held) -> bool {
+        self.awaits_pages = false;
+        self.calls_to = None;
+        let is_used = self.digit_on_board(character, digit, held);
         self.look();
         is_used
     }
@@ -644,7 +663,7 @@ impl App for Home {
     fn handle(&mut self, event: Event) {
         let is_passing = match &event {
             Event::Board(hand) => hand.is_passing(),
-            Event::Typed(_) => true,
+            Event::Typed(_) | Event::Traced(_) => true,
             _ => false,
         };
         self.awaits_pages &= matches!(event, Event::CameToFront | Event::TimeIsUp);
@@ -669,6 +688,7 @@ impl App for Home {
             Event::Left(id) if id.as_str() == "editor.page-number" => self.use_typed_page(true),
             Event::Left(_) => self.use_typed_number(true),
             Event::Board(hand) => self.hand(hand),
+            Event::Traced(places) => self.traced(&places),
             Event::Reached(id) => self.reached(&id),
             Event::ColorChosen(color) => self.color_chosen(color),
             Event::Edited(id, text) => self.typed(id.as_str(), &text),
@@ -774,8 +794,9 @@ impl App for Home {
         self.use_typed_number(true);
         if self.has_half_a_signature() && !self.desk.has_unsaved_edits() {
             // As with every dialog of Windows, the window under it does not close: what was drawn is in no
-            // file, and nobody would ask about it.
-            self.tasks.push(Task::Focus("dialog.sign".into()));
+            // file, and nobody would ask about it. The dialog says so.
+            self.asks_to_sign();
+            self.look();
         } else if self.desk.must_ask_to_close() {
             self.ask(Dialog::Stop);
         } else {

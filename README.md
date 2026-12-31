@@ -413,17 +413,20 @@ Much is checked by automatic tests, but these things have not been tried by a pe
 **Windows** has run only on GitHub's machines, which are virtual and have no graphics card (Windows
 Server 2025 for x64, Windows 11 for ARM64).
 
-- A real PC with its graphics card, Windows 10, two screens with different scales, a screen at 200%.
+- A real PC with its graphics card, Windows 10, two screens with different scales, a screen at 200%, and Edit
+  at 175%.
+- Another window that opens over the app while you drag something in Edit.
 - The contrast themes chosen in the settings of Windows: only their colors were tried.
 - The SmartScreen and Smart App Control warnings, an account that is not an administrator, an update
   from an older version, and starting the app by name from the Win+R box.
 
 **Linux** was tried by hand only before Edit was there, on GNOME 51 with Wayland (Fedora 45, ARM64) in a
-virtual machine. Edit has run only in the tests, on X11 and without a graphics card.
+virtual machine. Edit has run only in the tests, without a graphics card: on X11, and with simulated fingers on
+Wayland.
 
-- Edit on Wayland, on a real graphics card, at scales such as 125% and 150%, and at the end of a real session.
-- Drawing with a finger after a long press: it opened the menu. This is corrected, but only the counting of the
-  fingers was tested afterwards.
+- Edit by hand on Wayland, on a real graphics card, at scales such as 125% and 150%, and at the end of a real
+  session.
+- A hand that leans on the screen while a pen draws.
 - A real computer, two screens, KDE and other desktops, other distributions, and x86_64 by hand.
 - A desktop with an old file portal (the service that hands files to a sandbox; before version
   1.19). There the app should ask where to save.

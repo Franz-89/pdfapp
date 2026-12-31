@@ -34,19 +34,20 @@ A document of 100 pages of text. Release builds.
 | Longest frame while something is dragged | 15.1 ms | x64 29.1 ms, ARM64 15.1 ms | 21.8 ms | under 33 ms |
 | Longest frame while scrolling | 8.3 ms | x64 5.1 ms, ARM64 6.1 ms | 19.6 ms | under 33 ms |
 | Sharp after a change of the zoom | 106 ms | x64 100 ms, ARM64 121 ms | 93–106 ms | under 200 ms |
-| A letter in a text of 100,000: middle, longest | 5.9 ms, 99% in 10.4 ms | x64 18, 93 ms; ARM64 14, 52 ms | 20, 47 ms | under 33 ms |
+| A letter in a text of 100,000: middle, longest | 5.9 ms, 99% in 10.4 ms | x64 13, 78 ms; ARM64 14, 52 ms | 20, 47 ms | under 33 ms |
 | A movement in a line by hand of 6,000 points: middle, and transparent | 1.1, 1.4 ms | x64 4.4, 4.5 ms; ARM64 4.0, 4.3 ms | 1.9, 2.3 ms | under 33 ms |
 | The same with 20,000 points | 1.6, 1.8 ms | x64 7.8, 8.2 ms; ARM64 5.4, 5.8 ms | 1.5, 2.0 ms | under 33 ms |
-| An image of 6000 × 5000 pasted, until it is on the page | not measured | not in this table yet | PNG 0.7–0.9 s, JPEG 0.4 s | none set |
+| An image of 6000 × 5000 pasted, until it is on the page | not measured | x64 0.9–1.6 s, ARM64 1.1–1.3 s | PNG 0.7–0.9 s, JPEG 0.4 s | none set |
+| The same, of 12000 × 9000 | not measured | x64 3.6–6.4 s, ARM64 4.3–4.9 s | not measured | none set |
 
 - **Mac:** the figures are the work of the app for a frame, not what the screen shows, and the computer had other
   builds going on. That evening, short of memory, single frames took up to 368 ms: the system had taken the
   memory away and brought it back. In a window of 2,560 × 1,350 the page is seen in 57 ms, the longest frame of a
   drag is 16.1 ms and the zoom is sharp after 140 ms.
-- **Windows:** one run each; the longest frame of a drag was 13.7 to 29.1 ms in the runs of those days. In a text of
-  about 100,000 letters without paragraphs, a letter that makes the lines wrap again does **not** meet the target: 4 of
-  20 took more than 33 ms. The window answers while an image is pasted, and after 0.7 seconds it shows that something
-  is coming.
+- **Windows:** one run each, and more for the images; the longest frame of a drag was 13.7 to 29.1 ms in the runs of
+  those days. In a text of about 100,000 letters without paragraphs, a letter that makes the lines wrap again does
+  **not** meet the target: on x64 4 of 20 took more than 33 ms, the longest 78 ms, and 93 in the round before. The
+  window answers while an image is pasted, and after 0.7 seconds it shows that something is coming.
 - **Linux:** much the same with GL done by the processor. In a long text single letters are over the target: the
   longest took 35 to 47 ms in each of six runs. Of 1,600 movements in long lines none is. In a window of 1600 × 1000
   two frames in all the runs were over it: 34.0 ms while dragging (GL) and 90.9 ms while scrolling (cairo). On a
